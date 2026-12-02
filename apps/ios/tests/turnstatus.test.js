@@ -10,7 +10,7 @@ const CODE_REPLY = {
     usage: { prompt_tokens: 1200, completion_tokens: 60, context_tokens: 1260, cached_tokens: 1100, tokens_per_second: 27.4 } },
 };
 
-const BIG = "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS";
+const BIG = "hf.co/owner/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS";
 const SIDE = "side-model";
 const REMOTE_A = "remote/remote-a/remote-model-a";
 const REMOTE_B = "remote/remote-a/remote-model-b";
@@ -77,7 +77,7 @@ test("an older brain with no labels, no Auto and no remote models still gets bot
 });
 
 test("a chat's model is named as the picker names it, and the main entry is just Arty", () => {
-  const models = [{ id: "Arty", name: "Arty", model: "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS" }, { id: "solo/x:1b", name: "x:1b (on its own)", model: "x:1b" }];
+  const models = [{ id: "Arty", name: "Arty", model: "hf.co/owner/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS" }, { id: "solo/x:1b", name: "x:1b (on its own)", model: "x:1b" }];
   assert.equal(modelLabel(models, "auto"), "Arty Auto");
   assert.equal(modelLabel(models, "Arty"), "Arty");
   assert.equal(modelLabel(models, "solo/x:1b"), "x:1b");

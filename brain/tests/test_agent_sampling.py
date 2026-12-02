@@ -18,8 +18,10 @@ import models  # noqa: E402
 
 SHIPPED = Path(__file__).resolve().parents[1] / "brain.json"
 SIDE = "side-model:9b"
-BIG = "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS"
+BIG = "qwen3.6-35b-moe-a3b-iq4xs:latest"
 QWEN = "qwen3:14b"
+MAIN = "qwen3.8-27b-q2:latest"
+SHIPPED_MAIN = "bonsai2.5-27b-q2:latest"
 CARD = {"temperature": 0.6, "top_k": 20, "top_p": 0.95}
 AGENT = {
     "num_predict": 4096,
@@ -155,13 +157,14 @@ class ShippedSampling(unittest.TestCase):
     def test_the_shipped_values_match_each_models_card(self):
         entries = self.agent["models"]
         self.assertEqual(entries[BIG], {"temperature": 0.3, "top_k": 20, "top_p": 0.95, "presence_penalty": 0.0})
-        self.assertEqual({key: entries[QWEN][key] for key in CARD}, CARD)
-        self.assertEqual(entries[QWEN]["without_thinking"], {"temperature": 0.7, "top_p": 0.8})
-        self.assertEqual(entries["qwen2.5vl:7b"]["temperature"], 0.0001)
+        self.assertEqual(entries["qwen2.5-vl-7b-q4km:latest"]["temperature"], 0.0001)
+        self.assertEqual(entries[MAIN], {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0,
+                                         "without_thinking": {"temperature": 0.7, "top_p": 0.8, "presence_penalty": 1.5}})
+        self.assertEqual(entries[SHIPPED_MAIN], entries[MAIN])
         self.assertEqual({key: entries["default"][key] for key in CARD}, CARD)
 
     def test_the_shipped_file_names_only_the_public_models(self):
-        self.assertEqual(set(self.agent["models"]), {"default", BIG, QWEN, "qwen2.5vl:7b"})
+        self.assertEqual(set(self.agent["models"]), {"default", MAIN, BIG, SHIPPED_MAIN, "qwen2.5-vl-7b-q4km:latest"})
 
 
 if __name__ == "__main__":

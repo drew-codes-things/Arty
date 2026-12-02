@@ -20,7 +20,7 @@ from remote import (DEFAULT_TIMEOUT, GUI_ENV, PRIVATE_EXIT, PRIVATE_REFUSAL, cli
 from remote import text as remote_text
 
 ARTY_ENGINE_URL = os.environ.get("ARTY_ENGINE_URL", "http://127.0.0.1:11438")
-VISION_MODEL = os.environ.get("VISION_MODEL", "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS")
+VISION_MODEL = os.environ.get("VISION_MODEL", "bonsai2.5-27b-ptq1:latest")
 BRAIN_CONFIG = os.environ.get("BRAIN_CONFIG", "/srv/ai/brain/brain.json")
 FALLBACK_CONTEXT_TOKENS = 24576
 SHIFTS_CONTEXT = False

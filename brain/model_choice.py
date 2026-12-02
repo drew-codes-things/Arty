@@ -17,18 +17,52 @@ log = logging.getLogger("brain")
 MODEL_ID = "Arty"
 
 
-def reload_main_model(config: dict):
+class OneReload:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.thread = None
+
+    def start(self, load) -> threading.Thread:
+        with self.lock:
+            if self.thread is not None and self.thread.is_alive():
+                return self.thread
+            self.thread = threading.Thread(target=load, daemon=True)
+            self.thread.start()
+            return self.thread
+
+
+main_reload = OneReload()
+
+
+def is_main_wanted_elsewhere() -> bool:
+    return main_model_return.holds_a_session() or main_model_return.has_a_return_due()
+
+
+def config_at_wake(started_with: dict) -> dict:
+    try:
+        return connections.load_config()
+    except (OSError, ValueError, KeyError) as error:
+        log.warning("couldn't read brain.json again, so %s comes back as it was when the wait began: %s",
+                    started_with["model"], error)
+        return started_with
+
+
+def reload_main_model(started_with: dict):
     def load():
-        models.make_room(config["model"], models.vram_budget(config))
+        config = started_with
         try:
             with engine_guard.housekeeping():
+                engine_guard.wait_for_manual_rpc(started_with["model"])
+                config = config_at_wake(started_with)
+                if is_main_wanted_elsewhere():
+                    log.info("not bringing %s back: another model's session or a later return took over", config["model"])
+                    return
+                models.make_room(config["model"], models.vram_budget(config))
                 connections.http_json(f"{ARTY_ENGINE_URL}/api/generate", body=models.for_runner(config, {"model": config["model"], "keep_alive": config.get("keep_alive", "10m")}),
                           timeout=300)
-        except (urllib.error.URLError, TimeoutError, OSError) as error:
+        except (urllib.error.URLError, TimeoutError, OSError, engine_guard.TurnStopped) as error:
             log.warning("could not bring %s back after another model ran: %s", config["model"], error)
-    thread = threading.Thread(target=load, daemon=True)
-    thread.start()
-    return thread
+    return main_reload.start(load)
 
 
 ENGINE_DOWN = "the AI server's model runner isn't answering; try again in a minute"
@@ -103,6 +137,10 @@ class MainModelReturn:
     def holds_a_session(self) -> bool:
         with self.lock:
             return self.running > 0
+
+    def has_a_return_due(self) -> bool:
+        with self.lock:
+            return self.timer is not None
 
     def keeps(self, model: str) -> bool:
         with self.lock:
@@ -237,6 +275,8 @@ def warm_picture_model(config: dict):
         return None
 
     def load():
+        if models.manual_rpc_in_use():
+            return
         models.make_room(looker, models.vram_budget(config))
         try:
             with engine_guard.housekeeping():

@@ -5,6 +5,7 @@ import threading
 import urllib.error
 
 import connections
+import engine_guard
 import memory_recall
 import memory_tidy
 import models
@@ -144,12 +145,18 @@ def prefix_for(model: str, prefix) -> dict:
     return prefix
 
 
+@engine_guard.background()
 def extract_memories(config, user_text, answer, save=None, prefix=None):
     shared = prefix_for(config["model"], prefix)
     body = {"model": config["model"], "stream": False, "format": "json", "think": False, "options": {"temperature": 0, "num_predict": 512},
             "messages": [*(shared.get("messages") or []), {"role": "user", "content": EXTRACT_PROMPT % user_text[:2000]}]}
     if shared.get("tools"):
         body["tools"] = shared["tools"]
+    try:
+        engine_guard.wait_for_manual_rpc(config["model"])
+    except engine_guard.TurnStopped as error:
+        log.warning("memory extraction skipped: %s", error)
+        return
     with memory_lock:
         try:
             reply = connections.http_json(f"{ARTY_ENGINE_URL}/api/chat", body=models.for_runner(config, body))

@@ -162,11 +162,12 @@ echo "   searxng is up"
 INNER
 
 echo "== CT $CT: the embedding model for the document library (through ArtyEngine)"
-pct exec $CT -- env EMBEDDING_PULL_SECONDS="${EMBEDDING_PULL_SECONDS:-1800}" bash -s <<'INNER' || echo "   WARNING: the embedding model step failed; the rest goes on. Later, on CT $CT: ai-pull nomic-embed-text"
+pct exec $CT -- env EMBEDDING_PULL_SECONDS="${EMBEDDING_PULL_SECONDS:-1800}" EMBEDDING_SOURCE="${EMBEDDING_SOURCE:-}" bash -s <<'INNER' || echo "   WARNING: the embedding model step failed; the rest goes on. Later, on CT $CT: ai-pull nomic-embed-text"
 set -uo pipefail
 engine=${ARTY_ENGINE_URL:-http://127.0.0.1:11438}
 model=nomic-embed-text
 pull_seconds=${EMBEDDING_PULL_SECONDS:-1800}
+source=${EMBEDDING_SOURCE:-}
 later="once that is sorted, run on this container: ai-pull $model"
 if ! curl -fsS --max-time 5 "$engine/api/version" >/dev/null; then
   echo "   skipped: ArtyEngine isn't answering at $engine (install it first, README step 1); $later"
@@ -181,7 +182,7 @@ if printf '%s' "$listed" | jq -e --arg model "$model" '.models[]? | select(.name
   exit 0
 fi
 if ! reply=$(curl -sS --max-time "$pull_seconds" -w '\n%{http_code}' -H 'Content-Type: application/json' \
-    -d "$(jq -cn --arg model "$model" '{model: $model, stream: false}')" "$engine/api/pull"); then
+    -d "$(jq -cn --arg model "$model" --arg source "$source" '{model: $model} + (if $source == "" then {} else {source: $source} end) + {stream: false}')" "$engine/api/pull"); then
   echo "   skipped: the download didn't finish within $pull_seconds s or the engine stopped answering; the engine may still be downloading it, so wait for it to finish (ai-models lists it), or if it never appears, $later"
   exit 0
 fi
@@ -189,6 +190,9 @@ status=$(printf '%s\n' "$reply" | tail -n 1)
 if [ "$status" != 200 ]; then
   reason=$(printf '%s\n' "$reply" | sed '$d' | jq -r '.error // empty' 2>/dev/null)
   echo "   skipped: the engine couldn't download $model (HTTP $status: ${reason:-no reason given}); $later"
+  if [ -z "$source" ]; then
+    echo "   to download it from a GGUF build you pick, run provisioning again with EMBEDDING_SOURCE=hf.co/<owner>/<repo>:<quant>, or run on this container: ai-pull $model --from hf.co/<owner>/<repo>:<quant>"
+  fi
   exit 0
 fi
 echo "   $model is installed"

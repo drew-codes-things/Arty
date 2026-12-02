@@ -16,6 +16,7 @@ import browser_apps
 import calendar_feed
 import mail_box
 import media
+import named_model
 import own_calendar
 import own_drive
 import undo
@@ -203,7 +204,8 @@ def is_offered(name: str, connected: set[str]) -> bool:
 
 
 def own_words(user_texts: list[str]) -> str:
-    return "\n".join("" if ATTACHMENT_NOTE.match(text or "") else text or "" for text in user_texts)
+    return "\n".join("" if ATTACHMENT_NOTE.match(text or "") else named_model.without_app_inserts(text or "")
+                     for text in user_texts)
 
 
 def addresses_given(words: str) -> set[str]:

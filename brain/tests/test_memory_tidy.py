@@ -191,7 +191,8 @@ class BrainWiring(unittest.TestCase):
                 scheduler.start_memory_tidy()
             self.assertEqual(thread.call_count, starts)
             if starts:
-                self.assertIs(thread.call_args.kwargs["target"], memory_tidy.run_in_background)
+                self.assertIs(thread.call_args.kwargs["target"], scheduler.engine_guard.run_background)
+                self.assertIs(thread.call_args.kwargs["args"][0], memory_tidy.run_in_background)
 
     def test_every_scheduler_tick_checks_the_tidy(self):
         with unittest.mock.patch.object(scheduler, "due_schedules_now", return_value=[]), \

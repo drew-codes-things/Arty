@@ -363,7 +363,7 @@ def test_looking_with_a_separate_picture_model_unloads_it_afterwards(monkeypatch
 
 def test_the_hub_looks_with_the_main_model():
     hub = json.loads((Path(__file__).resolve().parent / "tool-hub.json").read_text())
-    assert hub["mcpServers"]["workspace"]["env"]["VISION_MODEL"] == "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS"
+    assert hub["mcpServers"]["workspace"]["env"]["VISION_MODEL"] == "bonsai2.5-27b-ptq1:latest"
 
 
 def test_looking_at_the_desktop_never_thinks_first(monkeypatch, tmp_path):

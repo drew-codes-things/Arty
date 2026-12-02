@@ -2,6 +2,7 @@ import contextlib
 import contextvars
 import http.client
 import json
+import logging
 import socket
 import threading
 import time
@@ -12,11 +13,19 @@ from settings import ARTY_ENGINE_URL
 
 GENERATION_PATHS = ("/api/chat", "/api/generate")
 WATCH_SECONDS = 0.25
+MOST_MANUAL_RPC_WAIT_SECONDS = 2 * 60 * 60
 NOT_STREAMED = "_debug_render_only"
 STREAM_CUT = "model error: the engine stream ended before the reply was finished"
 
 
+log = logging.getLogger("brain")
+
+
 class TurnStopped(Exception):
+    pass
+
+
+class WaitedTooLong(TurnStopped):
     pass
 
 
@@ -67,9 +76,12 @@ class OutsideWork:
 
     def is_busy(self) -> bool:
         with self.lock:
-            return self.running > 0
+            running = self.running > 0
+        return running or manual_rpc_busy()
 
     def quiet_for(self) -> float:
+        if manual_rpc_busy():
+            return 0.0
         with self.lock:
             if self.running:
                 return 0.0
@@ -97,6 +109,61 @@ def housekeeping():
         yield
     finally:
         _housekeeping.reset(token)
+
+
+@dataclass(frozen=True)
+class BackgroundWork:
+    is_cancelled: object = None
+
+
+@contextlib.contextmanager
+def background(is_cancelled=None):
+    token = _housekeeping.set(BackgroundWork(is_cancelled))
+    try:
+        yield
+    finally:
+        _housekeeping.reset(token)
+
+
+def run_background(function, *args, **kwargs):
+    with background():
+        return function(*args, **kwargs)
+
+
+def manual_rpc_busy() -> bool:
+    import models
+    return models.manual_rpc_in_use()
+
+
+def is_the_running_manual_rpc_model(model: str) -> bool:
+    import models
+    return bool(model) and model in models.manual_rpc_models_running()
+
+
+def is_cancelled(work) -> bool:
+    return isinstance(work, BackgroundWork) and bool(work.is_cancelled) and bool(work.is_cancelled())
+
+
+def wait_for_manual_rpc(model: str = "") -> None:
+    work = _housekeeping.get()
+    if not work:
+        return
+    started = time.monotonic()
+    waiting = False
+    while True:
+        if is_cancelled(work):
+            raise TurnStopped("background task cancelled while waiting for the manual RPC model")
+        if is_the_running_manual_rpc_model(model) or not manual_rpc_busy():
+            if waiting:
+                log.info("the PC-only model is done after %.0f s; background work carries on", time.monotonic() - started)
+            return
+        if not waiting:
+            log.info("background work for %s waits while a PC-only model runs", model or "the engine")
+            waiting = True
+        if time.monotonic() - started >= MOST_MANUAL_RPC_WAIT_SECONDS:
+            log.warning("gave up waiting for the PC-only model after %.0f s", time.monotonic() - started)
+            raise WaitedTooLong(f"the PC-only model was still running after {MOST_MANUAL_RPC_WAIT_SECONDS // 60} minutes")
+        time.sleep(WATCH_SECONDS)
 
 
 def current() -> Guard | None:

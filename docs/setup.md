@@ -44,12 +44,18 @@ apt install -y python3 python3-venv python3-requests pipx nodejs npm jq curl ope
 
 Install [ArtyEngine](https://github.com/drew-codes-things/ArtyEngine) as its README says, with its models in
 `/srv/ai/arty-engine/models`, listening on `127.0.0.1:11438`. Then download the models through it (once `deploy.sh` has
-run, `ai-pull <model>` does the same):
+run, `ai-pull <model> --from hf.co/<owner>/<repo>:<quant>` does the same). The shipped `brain.json` names
+`bonsai2.5-27b-q2` as the main model for chat, code and pictures, and the document library searches with
+`nomic-embed-text`. Pick a GGUF build of each on Hugging Face and install it under that name by giving its download
+name as `source`, or install the main model you prefer and put its name in `model`, `coding_model` and `vision_model`
+in `brain.json`. A GGUF pulled by its `hf.co/<owner>/<repo>:<quant>` name alone is served under a short name read
+from the file, such as `qwen3-8b-q4km`, and its download name keeps answering. `provision.sh` pulls the embedding model
+for you when `EMBEDDING_SOURCE=hf.co/<owner>/<repo>:<quant>` is set.
 
 ```bash
-for model in hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS qwen3:14b qwen2.5vl:7b nomic-embed-text; do
-  curl -fsS http://127.0.0.1:11438/api/pull -d "{\"model\": \"$model\", \"stream\": false}"
-done
+engine=http://127.0.0.1:11438
+curl -fsS $engine/api/pull -d '{"model": "bonsai2.5-27b-q2", "source": "hf.co/<owner>/<repo>:<quant>", "stream": false}'
+curl -fsS $engine/api/pull -d '{"model": "nomic-embed-text", "source": "hf.co/<owner>/<repo>:<quant>", "stream": false}'
 ```
 
 The tool hub and its MCP servers:
@@ -149,9 +155,32 @@ CT=104 ./deploy.sh
 ```
 
 It copies the brain, the tool servers, the iPhone app and the services to the container, the scripts to Arty's PC,
-and restarts everything. It keeps whichever main model is live. If your chat bots run in PufferPanel, set
+and restarts everything. If your chat bots run in PufferPanel, set
 `ARTY_DISCORD_ID` and `ARTY_TELEGRAM_ID` (their PufferPanel server ids) and `PUFFER_DIR` (PufferPanel's servers folder
 on the Proxmox host) in `hosts.env`; left empty, the bots are skipped. Run it again after every change.
+
+`brain/brain.json` is merged into the live one, not copied over it, so settings changed on the server survive:
+
+- A setting the repo file doesn't have (at any depth, such as one model's window under `model_windows`) keeps its
+  live value.
+- These home-owned settings, which pick or tune models, keep their live value even when the repo file has them:
+  `model`, `coding_model`, `vision_model`, `audio_model`, `allow_toolless_models`, `arty_models`, `helper_models`,
+  `solo_models` and `manual_rpc_models`. `model_labels`, `model_aliases`, `model_strengths`, `model_windows.num_ctx`
+  and `agent_options.models` keep each live entry and take only the repo's entries for models the live file doesn't
+  name. `unrestricted_models` is not one of them: the repo's list always wins. An add-on can add its own home-owned
+  model settings, one path per line such as `.name.models`, in `brain/local_addon/home-owned-settings.txt`. Each path
+  must end in `models`, `model`, `roles` or `exclude` and must not name an approval, permission, safety, tool or
+  secret setting; any other line stops the deploy, and the deploy prints the paths it kept. `.one_model` passes this
+  check on purpose: it only decides whether coding, pictures and asks to other models stay on the main model, so it
+  is a model routing switch, not a safety setting.
+- Every other setting both files have takes the repo's value; lists are replaced, not joined.
+
+A model you add to `arty_models` in the repo therefore has to be added to the live file by hand too, and a
+setting removed from the repo stays live until you delete it there. The deploy keeps the old live file as
+`brain.json.before-deploy` and lists every live value that now takes the repo value, so a reverted edit shows in
+its output. If the live file is missing, the repo file is installed as it is; if it exists but isn't a JSON object
+(a stray comma, a cut-off write), or `jq` is missing, the deploy stops before installing anything and says why. Keep
+private model names in the live file only: the release build refuses a `brain.json` that names them.
 
 It also installs the docs library (`doclib/` in `/srv/ai/doclib`, the `docs-library` service on port 8889, answering
 only the container itself and its Docker network) and a timer that refreshes it every Sunday at 04:30. The library

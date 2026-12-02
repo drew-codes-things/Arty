@@ -3,6 +3,8 @@ import logging
 import time
 
 import connections
+import engine_guard
+import models
 import inbox_tidy
 import notify
 import policy
@@ -58,22 +60,50 @@ def run_approved_call(call: dict) -> str:
     return connections.hub.call(name, arguments)
 
 
-def apply_decision(state: dict, waiting: dict, decision: str, note: str):
+APPROVED = "The user approved. {note}Result:\n{outcome}"
+DENIED = "The user said no to this. Don't do it; carry on without it, or finish and report."
+SEND_FAILED = "The user approved, but this one failed, so it was not sent: {error}"
+NOT_SENT_AFTER_A_FAILURE = "Not sent: an earlier message on the same approval failed first. Ask the user before trying again."
+NOT_RUN_WHILE_ASKING = ("Not run: the user was asked about the messages in this step first. Call it again if it is "
+                        "still needed.")
+
+
+def tool_result(state: dict, name: str, content: str):
+    state["messages"].append({"role": "tool", "content": content, "tool_name": name})
+
+
+def run_approved_calls(state: dict, calls: list, note: str, keep_record) -> None:
+    for index, call in enumerate(calls):
+        try:
+            outcome = run_approved_call(call)
+        except Exception as error:
+            log.exception("an approved %s failed", call["name"])
+            tool_result(state, call["name"], SEND_FAILED.format(error=error))
+            for left in calls[index + 1:]:
+                tool_result(state, left["name"], NOT_SENT_AFTER_A_FAILURE)
+            keep_record(state)
+            return
+        policy.remember_tool_result(state.setdefault("context", {}), call["name"], outcome)
+        tool_result(state, call["name"], APPROVED.format(note=note if index == 0 else "", outcome=outcome))
+        keep_record(state)
+
+
+def apply_decision(state: dict, waiting: dict, decision: str, note: str, keep_record=lambda state: None):
     call = waiting.get("call") or {}
-    if waiting.get("kind") == "approval":
-        if decision != "approve":
-            result = "The user said no to this. Don't do it; carry on without it, or finish and report."
-        else:
-            still_needed, recheck_note = fix_still_needed(waiting)
-            if still_needed:
-                outcome = run_approved_call(call)
-                policy.remember_tool_result(state.setdefault("context", {}), call["name"], outcome)
-                result = f"The user approved. {recheck_note}Result:\n{outcome}"
-            else:
-                result = recheck_note
+    calls = [call, *waiting.get("also", [])]
+    if waiting.get("kind") != "approval":
+        tool_result(state, call.get("name", "ask_user"), "The user says he has done it" + (f": {note}" if note else ".") + " Carry on.")
+    elif decision != "approve":
+        for refused in calls:
+            tool_result(state, refused.get("name", "ask_user"), DENIED)
     else:
-        result = "The user says he has done it" + (f": {note}" if note else ".") + " Carry on."
-    state["messages"].append({"role": "tool", "content": result, "tool_name": call.get("name", "ask_user")})
+        still_needed, recheck_note = fix_still_needed(waiting)
+        if still_needed:
+            run_approved_calls(state, calls, recheck_note, keep_record)
+        else:
+            tool_result(state, call.get("name", "ask_user"), recheck_note)
+    for name in waiting.get("not_run", []):
+        tool_result(state, name, NOT_RUN_WHILE_ASKING)
 
 
 INTERRUPTED_DECISION = ("Arty restarted while carrying out what the user approved, so it may or may not have happened. "
@@ -104,7 +134,8 @@ def process_task(task: dict):
         if carries_out_an_approval(waiting):
             store.update_task(task["id"], waiting={**waiting, "applying": True})
         connections.hub.refresh()
-        apply_decision(state, waiting, waiting["decision"], waiting.get("note", ""))
+        apply_decision(state, waiting, waiting["decision"], waiting.get("note", ""),
+                       lambda done: store.update_task(task["id"], history=done))
     store.update_task(task["id"], history=state, waiting=None)
     outcome = run_agent(config, state, run=AgentRun(background=True, task=task))
     tools_used = (task["tools_used"] or []) + outcome["tools_used"]
@@ -144,7 +175,26 @@ def fail_task(task: dict, error: Exception):
         log.exception("couldn't record that task %s failed", task["id"])
 
 
+def put_back_in_the_queue(task: dict, error: Exception):
+    log.info("task %s goes back in the queue: %s", task["id"], error)
+    try:
+        store.update_task(task["id"], status="queued")
+    except Exception as failure:
+        log.exception("couldn't put task %s back in the queue", task["id"])
+        fail_task(task, failure)
+
+
+def was_cancelled(task_id: int) -> bool:
+    try:
+        return (store.get_task(task_id) or {}).get("status") == "cancelled"
+    except Exception:
+        log.exception("couldn't read whether task %s was cancelled", task_id)
+        return False
+
+
 def worker_step() -> bool:
+    if models.manual_rpc_in_use():
+        return False
     try:
         task = store.claim_next_task()
     except Exception:
@@ -154,7 +204,14 @@ def worker_step() -> bool:
         return False
     log.info("task %s started: %s", task["id"], task["title"])
     try:
-        process_task(task)
+        with engine_guard.background(lambda: was_cancelled(task["id"])):
+            process_task(task)
+    except engine_guard.WaitedTooLong as error:
+        if not was_cancelled(task["id"]):
+            put_back_in_the_queue(task, error)
+    except engine_guard.TurnStopped as error:
+        if not was_cancelled(task["id"]):
+            fail_task(task, error)
     except MessageTooLong as too_long:
         log.info("task %s failed: it did not fit the model's window", task["id"])
         fail_task(task, too_long)
@@ -166,7 +223,12 @@ def worker_step() -> bool:
 
 def worker_loop():
     while True:
-        if not worker_step():
+        try:
+            busy = worker_step()
+        except Exception:
+            log.exception("the task worker hit an error; carrying on")
+            busy = False
+        if not busy:
             time.sleep(WORKER_IDLE_SECONDS)
 
 

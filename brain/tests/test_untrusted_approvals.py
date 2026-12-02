@@ -185,5 +185,70 @@ class ApprovedLater(unittest.TestCase):
         self.assertIn("Scheduled.", state["messages"][-1]["content"])
 
 
+class FailingHub(FakeHub):
+    def __init__(self, fails_on: str):
+        super().__init__()
+        self.fails_on = fails_on
+
+    def call(self, name, arguments):
+        if arguments.get("to") == self.fails_on:
+            raise OSError("the mail window closed")
+        self.calls.append(arguments.get("to"))
+        return "sent"
+
+
+class SeveralSendsOnOneCard(unittest.TestCase):
+    PRIYA = {"name": "workspace__gmail_send", "arguments": {"to": "priya@example.org", "body": "Hi Priya"}}
+    SAM = {"name": "workspace__gmail_send", "arguments": {"to": "sam@example.org", "body": "Hi Sam"}}
+    LEE = {"name": "workspace__gmail_send", "arguments": {"to": "lee@example.org", "body": "Hi Lee"}}
+
+    def decide(self, decision, fails_on="", not_run=()):
+        hub = FailingHub(fails_on)
+        state = {"messages": [], "context": {}}
+        records = []
+        waiting = {"kind": "approval", "message": "3 messages", "call": self.PRIYA, "also": [self.SAM, self.LEE],
+                   "not_run": list(not_run)}
+        with unittest.mock.patch.object(connections, "hub", hub):
+            background_tasks.apply_decision(state, waiting, decision, "",
+                                            lambda done: records.append([m["content"] for m in done["messages"]]))
+        return hub.calls, [(m["tool_name"], m["content"]) for m in state["messages"]], records
+
+    def test_one_yes_in_a_background_task_sends_every_message_on_the_card_with_a_result_each(self):
+        calls, results, records = self.decide("approve")
+        self.assertEqual(calls, ["priya@example.org", "sam@example.org", "lee@example.org"])
+        self.assertEqual([content for _, content in results], ["The user approved. Result:\nsent"] * 3)
+        self.assertEqual([len(record) for record in records], [1, 2, 3])
+
+    def test_a_send_that_fails_part_way_leaves_an_accurate_record(self):
+        with self.assertLogs("brain", "ERROR"):
+            calls, results, records = self.decide("approve", fails_on="sam@example.org")
+        self.assertEqual(calls, ["priya@example.org"])
+        self.assertEqual(results[0][1], "The user approved. Result:\nsent")
+        self.assertIn("failed, so it was not sent: the mail window closed", results[1][1])
+        self.assertEqual(results[2][1], background_tasks.NOT_SENT_AFTER_A_FAILURE)
+        self.assertEqual(records[0], ["The user approved. Result:\nsent"])
+        self.assertEqual(len(records[-1]), 3)
+
+    def test_a_no_sends_none_of_them_and_answers_each(self):
+        calls, results, _ = self.decide("deny")
+        self.assertEqual(calls, [])
+        self.assertEqual([content for _, content in results], [background_tasks.DENIED] * 3)
+
+    def test_the_step_s_other_calls_get_a_result_and_are_left_for_the_model_to_call_again(self):
+        _, results, _ = self.decide("approve", not_run=["fetch_page"])
+        self.assertEqual(results[-1], ("fetch_page", background_tasks.NOT_RUN_WHILE_ASKING))
+        _, results, _ = self.decide("deny", not_run=["fetch_page"])
+        self.assertEqual(results[-1], ("fetch_page", background_tasks.NOT_RUN_WHILE_ASKING))
+
+    def test_the_waiting_card_keeps_the_sends_after_the_first_and_names_the_other_calls(self):
+        second = {"function": {"name": "workspace__gmail_send", "arguments": self.SAM["arguments"]}}
+        fetch = {"function": {"name": "fetch_page", "arguments": {"url": "https://example.com"}}}
+        outcome = agent_loop.with_the_other_sends({"status": "waiting", "waiting": {"call": self.PRIYA}}, [second], [fetch])
+        self.assertEqual(outcome["waiting"]["also"], [self.SAM])
+        self.assertEqual(outcome["waiting"]["not_run"], ["fetch_page"])
+        asked = {"status": "done", "answer": "Before I do that"}
+        self.assertEqual(agent_loop.with_the_other_sends(dict(asked), [second], [fetch]), asked)
+
+
 if __name__ == "__main__":
     unittest.main()

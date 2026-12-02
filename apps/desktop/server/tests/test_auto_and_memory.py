@@ -91,7 +91,7 @@ def test_the_stream_to_the_window_carries_the_numbers_and_the_turn_keeps_them(mo
     assert (saved["role"], saved["content"], saved["arty"]) == ("assistant", "Fixed it.", report)
 
 
-BIG = "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS"
+BIG = "hf.co/owner/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS"
 SIDE = "side-model"
 REMOTE_A = "remote/remote-a/remote-model-a"
 REMOTE_B = "remote/remote-a/remote-model-b"

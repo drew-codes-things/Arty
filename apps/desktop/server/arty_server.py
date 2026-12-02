@@ -269,7 +269,7 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
         seen = computer.computer_look(user_text)
         tools.screen_read_before_the_reply()
         print(f"[look] {len(seen)} chars" if not seen.startswith("Looking failed") else f"[look] {seen[:200]}", flush=True)
-        note = LOOK_NOTE.format(seen=seen) + note
+        note = LOOK_NOTE.format(seen=brain._with_typed_tags_escaped(seen)) + note
     generator = brain.llm_stream(user_text, note=call.note_for(note), arty_started=arty_started)
 
     def emit(segment):

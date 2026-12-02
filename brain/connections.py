@@ -32,6 +32,8 @@ def http_json(url, body=None, headers=None, timeout=600):
 
 
 def engine_or_plain_json(url, body=None, headers=None, timeout=600):
+    if body is not None and engine_guard.is_generation(url):
+        engine_guard.wait_for_manual_rpc(str(body.get("model") or ""))
     guard = engine_guard.current()
     if guard is not None and body is not None and engine_guard.is_generation(url):
         return engine_guard.guarded_call(url, body, guard, timeout)
@@ -59,6 +61,7 @@ def stream_chat(body, on_text, timeout=600, on_thinking=None):
 
 
 def engine_stream(body, on_text, timeout=600, on_thinking=None):
+    engine_guard.wait_for_manual_rpc(str(body.get("model") or ""))
     url = f"{ARTY_ENGINE_URL}/api/chat"
     if (guard := engine_guard.current()) is not None:
         return engine_guard.guarded_call(url, body, guard, timeout, on_text, on_thinking)

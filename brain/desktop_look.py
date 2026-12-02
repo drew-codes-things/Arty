@@ -5,6 +5,7 @@ icons, terminal colours). While the user isn't talking to Arty it tinkers now an
 alone while they are. Settings: "desktop_look" in brain.json, e.g. {"tinker": true, "every_hours": 6, "hours": [9, 22]}.
 """
 import base64
+import functools
 import json
 import logging
 import os
@@ -87,6 +88,7 @@ RESULT = re.compile(r"\{.*\"ok\": true.*\}")
 
 log = logging.getLogger("brain.desktop_look")
 _lock = threading.Lock()
+_tinkering = threading.Lock()
 _last_user_message = {"time": 0.0}
 
 
@@ -213,13 +215,29 @@ def due(settings: dict, now: float | None = None) -> bool:
     return now - _load().get("changed", 0) >= settings["every_hours"] * 3600
 
 
+def skipped_while_running(lock: threading.Lock):
+    def wrap(job):
+        @functools.wraps(job)
+        def run_once(*args, **kwargs):
+            if not lock.acquire(blocking=False):
+                return None
+            try:
+                return job(*args, **kwargs)
+            finally:
+                lock.release()
+        return run_once
+    return wrap
+
+
+@skipped_while_running(_tinkering)
 def tinker(call_tool, complete, persona: str = DEFAULT_PERSONA):
     """On its own, while the user is away: a fresh motto, or a new look if it fancies one. Quietly; logged only."""
+    if _lock.locked():
+        return
+    choice = choose(complete, _load().get("look", ""), asked_for_change=False, persona=persona)
     if not _lock.acquire(blocking=False):
         return
     try:
-        state = _load()
-        choice = choose(complete, state.get("look", ""), asked_for_change=False, persona=persona)
         if time.time() - _last_user_message["time"] < IDLE_SECONDS:
             return  # they messaged while it was choosing: leave it for later
         problem = apply(call_tool, choice)

@@ -11,19 +11,30 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
 - **Models**: on the brain's container, `ai-pull <model>` downloads one (no arguments: suggestions), `ai-models`
   lists them and `ai-use <model>` switches Arty's main model. Or tell Arty "switch to <model>" in any app;
   any installed model that can use tools is accepted (list some in `arty_models` in `brain.json` to limit them). Only models that can use tools can run Arty, unless you run
-  `ai-toolless on`. Hugging Face GGUFs work too: `ai-pull hf.co/<user>/<repo>:Q4_K_M`, and
-  `ai-pull qwen2.5vl:7b --from hf.co/<user>/<repo>:Q4_K_M` installs that repository and quant under the short name
-  given (the same source again downloads nothing; another source replaces the model once its download is checked).
+  `ai-toolless on`. Hugging Face GGUFs work too: `ai-pull hf.co/<user>/<repo>:Q4_K_M` installs one under a short
+  name read from the file (such as `qwen3-8b-q4km`), and `ai-pull bonsai2.5-27b-q2 --from hf.co/<user>/<repo>:<quant>`
+  installs that repository and quant under the short name given (the same source again downloads nothing; another
+  source replaces the model once its download is checked). A model whose names hold words beyond its base model
+  (a finetune's name, for example) keeps them in its short name, and the engine lists it as restricted.
   A download shows its progress,
   Ctrl-C (or stopping the script with a signal) stops it in the engine too, and it gives up after
   `AI_PULL_MAX_SECONDS` (6 hours unless set) or when nothing arrives for `AI_PULL_STALL_SECONDS` (5 minutes unless set).
 - **Naming a model in a message**: in Arty Desktop, the phone apps and starfire's chat, a message that starts a
-  sentence with "use qwen3:14b to summarise this", "use the 14B for this", "with the 35B, write ..." or "ask the
+  sentence with "use qwen3.8-27b-q2 to summarise this", "use the 27B for this", "with the 35B, write ..." or "ask the
   remote model to ..." runs that turn on the named model, with the same access as the model list (a model you
   can't pick gets "That model isn't available to you."). Only what you typed counts: quoted text, code, screen
   descriptions, attached or mentioned files and other API callers never switch the model. A name has to be the
-  model's whole name, its friendly name (`model_labels`) or a short form of it: the size ("the 14B"), the size with
-  the rest of the friendly name, or the rest of the friendly name with "model" or "one" ("the coder one").
+  model's whole name, its friendly name (`model_labels`), one of its short names (`model_aliases`) or a short form
+  of the friendly name: the size when it is a word of its own ("the 14B"), the size with the rest of the friendly
+  name, or the rest of the friendly name with "model" or "one" ("the coder one"). "Main", "default" and "remote"
+  need the word "model" ("the remote model"; "the remote one" is ordinary speech). `model_aliases` in `brain.json`
+  maps a model id to its short names, such as `{"qwen3:14b": ["14b", "qwen3 14b"]}`, so friendly names can stay
+  long. A short name is one or more whole words (a full stop or other mark at its end is dropped); one that starts
+  with a word such as "the" or "my", ends with "model" or "one", is "main", "default" or "remote", or is an everyday
+  word such as "it" or "okay" is left out with one warning in the log. Give a short name to two models (both 27B
+  ones, say) and it asks which one you meant; "the main one" or "main" answers that question too. In a message longer
+  than one short line, a one-word short name only counts in the first sentence, so pasted text that ends "Switch to
+  outlaw." changes nothing.
   "From now on use X", "switch to X" or "go back to X" also moves the app's model list to X, so it stays until you
   pick another model. When two models match the reply asks "Which one did you mean: A or B?"; anything else is
   answered normally, and `helper_models` can't be named. The reply's model note names the model that answered.
@@ -70,6 +81,20 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   plain chat, with no Arty persona, tools or memory.
 - **Approvals**: in chat Arty asks and acts when you say yes; for background tasks, Updates in the phone and desktop
   apps shows Approve and Deny. The rules are under `approval` in `brain.json`.
+- **Messages to other people**: a message goes out without a question only when it is exactly what you typed after
+  the recipient in your latest message: "Tell Priya I'm running 10 minutes late", "Text mum where are you" or "Text mum
+  👍" send as typed. The recipient has to come straight after the sending word, only "please", "thanks", "thank you"
+  or "for me" may follow the message, and only a final full stop, question mark or exclamation mark may be left off.
+  "seven" for "7" is fine; any other change, even one letter, a mark or an emoji, means a card. "Send a message to
+  Priya" with nothing to say gets "What would you like the message to say?", and your answer to that question is sent
+  as typed. Anything else (a message Arty wrote, a changed word, a forward, a translation, words from a page or file,
+  words you said earlier in the chat, any value you didn't type such as a number or a reply-to-all flag) is shown
+  first with its recipient and exact text, and goes only after a plain yes to that card; a changed text needs a new
+  yes. Several such messages in one step share one card, and one yes sends them all. The brain's own email tools and
+  the desktop app's message tool always ask with their own card. An app tool counts as a message send when its name
+  has a sending word (send, text, message, email, post, reply, notify and the like) and no reading word (read, get,
+  list, search, find, show, fetch, view, count, check and the like), when its description says it sends, or when its
+  definition has `"sends_message": true`; `"sends_message": false` is the only way to say it doesn't.
 - **Documents**: put files in `~/library` on Arty's PC (or ask Arty to) and `search_library` finds them by meaning.
 - **Changing how it behaves**: personality in `brain/persona.md`, instructions in `brain/system-prompt.md`, settings
   in `brain/brain.json` (in `/srv/ai/brain` on the container). Changes apply on the next message.

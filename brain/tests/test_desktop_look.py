@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime
@@ -88,6 +89,33 @@ class DesktopLook(unittest.TestCase):
             return GOOD_CHOICE
         desktop_look.tinker(desktop, slow_model)
         self.assertEqual(desktop.calls, [])
+
+    def test_tinkering_asks_the_model_without_holding_the_lock_a_chat_needs(self):
+        held = []
+
+        def model(prompt):
+            held.append(desktop_look._lock.locked())
+            return GOOD_CHOICE
+        desktop_look.tinker(fake_desktop(), model)
+        self.assertEqual(held, [False])
+
+    def test_tinker_jobs_started_while_one_is_choosing_skip_and_only_one_look_is_applied(self):
+        desktop, asked, started = fake_desktop(), [], threading.Event()
+        release = threading.Event()
+
+        def slow_model(prompt):
+            asked.append(prompt)
+            started.set()
+            release.wait(5)
+            return GOOD_CHOICE
+        first = threading.Thread(target=desktop_look.tinker, args=(desktop, slow_model))
+        first.start()
+        started.wait(5)
+        for _ in range(3):
+            desktop_look.tinker(desktop, slow_model)
+        release.set()
+        first.join(5)
+        self.assertEqual((len(asked), len(desktop.calls)), (1, 1))
 
     def test_tinkering_applies_quietly_and_waits_its_turn_after(self):
         desktop = fake_desktop()

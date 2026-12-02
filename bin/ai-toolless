@@ -24,5 +24,5 @@ if ! engine_call POST /api/show 60 "$(jq -cn --arg model "$main" '{model: $model
   exit 0
 fi
 if ! printf '%s' "$reply" | jq -e '(.capabilities // []) | index("tools") != null' >/dev/null; then
-  echo "Warning: Arty's main model ($main) has no tools; switch with: ai-use qwen3:14b"
+  echo "Warning: Arty's main model ($main) has no tools; switch with: ai-use qwen3.8-27b-q2"
 fi

@@ -11,7 +11,7 @@ class TurnStatusTest {
         usage = TurnUsage(promptTokens = 1200, completionTokens = 60, contextTokens = 1260, cachedTokens = 1100, tokensPerSecond = 27.4),
     )
 
-    private val big = "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS"
+    private val big = "hf.co/owner/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS"
     private val side = "side-model"
     private val remoteA = "remote/remote-a/remote-model-a"
     private val remoteB = "remote/remote-a/remote-model-b"

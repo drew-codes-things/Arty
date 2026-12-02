@@ -89,6 +89,27 @@ class EmbeddingModelStep(unittest.TestCase):
         self.assertEqual(0, finished.returncode, finished.stderr)
         self.assertIn("may still be downloading", finished.stdout)
 
+    def test_a_source_set_on_the_host_reaches_the_container_and_the_pull(self):
+        PULLABLE.pop(EMBEDDING_MODEL)
+        source = "hf.co/owner/Embed-Text-GGUF:F16"
+        with TemporaryDirectory() as folder:
+            tools = Path(folder)
+            (tools / "pct").write_text(FAKE_PCT)
+            (tools / "pct").chmod(0o755)
+            step = EMBEDDING_STEP.search(SCRIPT.read_text()).group(0)
+            finished = subprocess.run(["bash", "-s"], input=f"CT=104\n{step}\n", capture_output=True, text=True, timeout=60,
+                                      env={**self.env, "PATH": f"{tools}:{os.environ['PATH']}", "EMBEDDING_SOURCE": source})
+        self.assertEqual(0, finished.returncode, finished.stderr)
+        self.assertEqual([{"model": EMBEDDING_MODEL, "source": source, "stream": False}], self.engine.posted("/api/pull"))
+        self.assertIn(f"{EMBEDDING_MODEL} is installed", finished.stdout)
+
+    def test_without_a_source_a_refused_pull_says_how_to_name_one(self):
+        PULLABLE.pop(EMBEDDING_MODEL)
+        finished = self.run_step()
+        self.assertEqual(0, finished.returncode, finished.stderr)
+        self.assertIn("EMBEDDING_SOURCE=hf.co/<owner>/<repo>:<quant>", finished.stdout)
+        self.assertIn(f"ai-pull {EMBEDDING_MODEL} --from hf.co/<owner>/<repo>:<quant>", finished.stdout)
+
     def test_the_step_has_its_own_heading_and_a_failure_never_stops_provisioning(self):
         text = SCRIPT.read_text()
         self.assertRegex(text, r"(?m)^pct exec \$CT -- (?:env [^\n]*? )?bash -s <<'INNER' \|\| echo \"   WARNING: [^\n]*ai-pull "

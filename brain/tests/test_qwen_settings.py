@@ -21,7 +21,7 @@ import steering  # noqa: E402
 
 CHAT_URL = f"{connections.ARTY_ENGINE_URL}/api/chat"
 HUB_URL = "http://127.0.0.1:8000/tools/search"
-BIG = "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS"
+BIG = "qwen3.6-35b-moe-a3b-iq4xs:latest"
 OVERFLOW = json.dumps({"error": {"code": 400, "message": "the request exceeds the available context size, try increasing it",
                                  "type": "exceed_context_size_error"}}).encode()
 

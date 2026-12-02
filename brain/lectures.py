@@ -13,6 +13,7 @@ import threading
 import time
 from datetime import datetime
 
+import engine_guard
 import media
 import notify
 import personal
@@ -213,7 +214,7 @@ def next_queued(find=_queued) -> dict | None:
 def worker(complete, announce):
     """Runs forever: one queued lecture at a time. announce(title, message) tells the user."""
     while True:
-        lecture = next_queued()
+        lecture = None if engine_guard.manual_rpc_busy() else next_queued()
         if lecture is None:
             _wake.wait(timeout=IDLE_WAIT_SECONDS)
             _wake.clear()
@@ -221,6 +222,9 @@ def worker(complete, announce):
         log.info("lecture %s: %s", lecture["id"], lecture["title"])
         try:
             outcome = process(lecture, complete)
+        except engine_guard.WaitedTooLong as error:
+            log.info("lecture %s goes back in the queue: %s", lecture["id"], error)
+            outcome = {"status": "queued"}
         except (LectureError, media.MediaError) as error:
             outcome = {"status": "failed", "error": str(error)}
         except Exception as error:  # one bad lecture mustn't stop the worker
@@ -230,6 +234,8 @@ def worker(complete, announce):
             _update(lecture["id"], **outcome)
         except Exception:
             log.exception("couldn't save lecture %s", lecture["id"])
+        if outcome["status"] == "queued":
+            continue
         if outcome["status"] == "done":
             announce(f"📝 Lecture notes ready: {lecture['title']}",
                      f"Notes saved, and {outcome['cards']} revision cards added. Open Lectures in the app to read them, "

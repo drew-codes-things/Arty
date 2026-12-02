@@ -6,12 +6,16 @@ import re
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from pathlib import Path
 
+import named_model
 import notify
 from settings import CONFIG_FILE, ARTY_ENGINE_URL
 
 CACHE_SECONDS = 60
+MOST_REMEMBERED_ENGINE_NAMES = 256
 PULL_TIMEOUT_SECONDS = 6 * 3600
 MODEL_NAME = re.compile(r"^[a-z0-9][a-z0-9._/-]*(:[a-z0-9._-]+)?$")
 DROPDOWN_PREFIX = "arty/"
@@ -29,11 +33,52 @@ SOLO_DESCRIPTION = "Talks straight to the model, like starfire. Nothing is saved
 log = logging.getLogger("brain.models")
 _cache = {"at": 0.0, "models": []}
 _cache_lock = threading.Lock()
+_alias_warning = {"refused": None}
 _refresh_lock = threading.Lock()
 _pulls: set[str] = set()
+_engine_names: dict[str, tuple[float, str]] = {}
+
+
+def manual_rpc_names() -> set[str]:
+    try:
+        with open(CONFIG_FILE) as handle:
+            config = json.load(handle)
+    except (OSError, ValueError):
+        return set()
+    listed = config.get("manual_rpc_models", []) if isinstance(config, dict) else []
+    return {name for name in listed if isinstance(name, str)} if isinstance(listed, list) else set()
+
+
+def rpc_runner_alias(arguments: list[str]) -> str:
+    if "--rpc" not in arguments or "-a" not in arguments:
+        return ""
+    index = arguments.index("-a") + 1
+    return arguments[index] if index < len(arguments) else ""
+
+
+def manual_rpc_models_running(proc_root=None) -> set[str]:
+    names = manual_rpc_names()
+    if not names:
+        return set()
+    running = set()
+    for path in (Path(proc_root) if proc_root is not None else Path("/proc")).glob("[0-9]*/cmdline"):
+        try:
+            arguments = path.read_bytes().decode(errors="replace").split("\0")
+        except OSError:
+            continue
+        if (alias := rpc_runner_alias(arguments)) in names:
+            running.add(alias)
+    return running
+
+
+def manual_rpc_in_use(proc_root=None) -> bool:
+    return bool(manual_rpc_models_running(proc_root))
 
 
 def _engine(path: str, body: dict | None = None, timeout: int = 30):
+    if body is not None and path in ("/api/chat", "/api/generate"):
+        import engine_guard
+        engine_guard.wait_for_manual_rpc(str(body.get("model") or ""))
     data = json.dumps(body).encode() if body is not None else None
     request = urllib.request.Request(f"{ARTY_ENGINE_URL}{path}", data=data, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -90,6 +135,8 @@ def _refresh_installed() -> list[dict]:
             "context_length": trained_context(shown.get("model_info") or {}),
             "available": entry.get("available") is not False,
             "digest": entry.get("digest") or "",
+            "label": entry.get("label") if isinstance(entry.get("label"), str) else "",
+            "restricted": entry.get("restricted") is True,
         })
     with _cache_lock:
         _cache.update(at=time.time(), models=models)
@@ -113,13 +160,45 @@ def model_labels() -> dict:
     return labels if isinstance(labels, dict) else {}
 
 
+def model_aliases() -> dict[str, tuple]:
+    try:
+        with open(CONFIG_FILE) as handle:
+            aliases, refused = named_model.alias_lists(json.load(handle).get("model_aliases"))
+    except (OSError, ValueError) as error:
+        log.warning("couldn't read the model aliases: %s", error)
+        return {}
+    warn_about_left_out_aliases(refused)
+    return aliases
+
+
+def warn_about_left_out_aliases(refused: list[str]):
+    with _cache_lock:
+        if not refused or _alias_warning["refused"] == refused:
+            return
+        _alias_warning["refused"] = list(refused)
+    log.warning("model_aliases leaves out %s: an alias is plain words that don't start with an article, end with "
+                "model or one, or equal main, default, remote or an everyday word such as it or okay", refused)
+
+
 def display_name(name: str) -> str:
     try:
         labelled = model_labels().get(name)
     except (OSError, ValueError) as error:
         log.warning("couldn't read the model labels: %s", error)
         return name
-    return labelled if isinstance(labelled, str) and labelled.strip() else name
+    if isinstance(labelled, str) and labelled.strip():
+        return labelled
+    return engine_label(name) or name
+
+
+def engine_label(name: str) -> str:
+    try:
+        found = find(name)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
+        log.warning("couldn't read the engine's label for %s: %s", name, error)
+        return ""
+    label = found.get("label") if found else ""
+    return label.strip() if isinstance(label, str) else ""
 
 
 ONE_MODEL_REFUSAL = ("Only one model runs on this server ({main}), so there is no other model to hand this to. "
@@ -163,9 +242,13 @@ def solo_entries() -> list[dict]:
     entries = []
     for _name, model in solo_installed():
         entries.append({"id": f"{SOLO_PREFIX}{model['name']}", "name": SOLO_LABEL.format(name=display_name(model["name"])),
-                        "label": display_name(model["name"]),
+                        "label": display_name(model["name"]), "restricted": is_restricted(model),
                         "object": "model", "owned_by": "home", "model": model["name"], "description": SOLO_DESCRIPTION})
     return entries
+
+
+def is_restricted(model: dict) -> bool:
+    return model.get("restricted") is True
 
 
 def _named_in(model: dict, names: list[str]) -> bool:
@@ -331,11 +414,39 @@ def is_for_coding(name: str, coding_name: str) -> bool:
     return is_coding_model or CODER_MARK in name
 
 
+def _listed_as(listed: list[dict], name: str) -> dict | None:
+    return next((model for model in listed if model["name"] == name or model["name"] == f"{name}:latest"), None)
+
+
+def engine_name_of(name: str) -> str:
+    with _cache_lock:
+        known = _engine_names.get(name)
+    if known and time.time() - known[0] < CACHE_SECONDS:
+        return known[1]
+    try:
+        answer = _engine(f"/v1/models/{urllib.parse.quote(name, safe='/:')}")
+    except urllib.error.HTTPError:
+        answer = {}
+    served = answer.get("id") if isinstance(answer, dict) and isinstance(answer.get("id"), str) else ""
+    with _cache_lock:
+        _engine_names.pop(name, None)
+        _engine_names[name] = (time.time(), served)
+        while len(_engine_names) > MOST_REMEMBERED_ENGINE_NAMES:
+            del _engine_names[next(iter(_engine_names))]
+    return served
+
+
 def find(name: str) -> dict | None:
-    for model in installed():
-        if model["name"] == name or model["name"] == f"{name}:latest":
-            return model
-    return None
+    listed = installed()
+    found = _listed_as(listed, name)
+    if found or not name or is_remote(name):
+        return found
+    try:
+        served = engine_name_of(name)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
+        log.info("couldn't ask the engine which model %s names now: %s", name, error)
+        return None
+    return _listed_as(listed, served) if served and served != name else None
 
 
 def budget_for(config: dict, model_name: str) -> int:

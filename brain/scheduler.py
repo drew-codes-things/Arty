@@ -9,6 +9,7 @@ import briefing
 import connections
 import desktop_look
 import email_watch
+import engine_guard
 import expiry
 import inbox_tidy
 import jobs
@@ -57,6 +58,10 @@ STYLE_STARTUP_GRACE_SECONDS = 300  # let the tool servers finish starting (they 
 _style_attempt = {"time": time.time() - STYLE_RETRY_SECONDS + STYLE_STARTUP_GRACE_SECONDS}
 
 
+def start_background(work, name: str, *args):
+    threading.Thread(target=engine_guard.run_background, args=(work, *args), name=name, daemon=True).start()
+
+
 def run_schedule(schedule: dict, now: datetime):
     # Move it on before acting, so a failure below can't make it fire again every tick.
     if schedule["cron"]:
@@ -76,11 +81,11 @@ def run_schedule(schedule: dict, now: datetime):
         send_reminder(schedule, now)
         return
     if jobs.job_of(schedule):
-        threading.Thread(target=run_job, args=(schedule, now), name="job", daemon=True).start()
+        start_background(run_job, "job", schedule, now)
         return
     if kind := briefing.kind_of(schedule["instructions"]):
         # Built by code from the real data (the model made up placeholder events); in the background.
-        threading.Thread(target=send_briefing, args=(schedule["title"], kind), name="briefing", daemon=True).start()
+        start_background(send_briefing, "briefing", schedule["title"], kind)
         return
     created = store.create_task(schedule["title"], schedule["instructions"], "schedule", schedule["id"])
     store.update_schedule(schedule["id"], last_task_id=created["id"])
@@ -117,21 +122,20 @@ def start_style_refresh():
     if style.due() and time.time() - _style_attempt["time"] > STYLE_RETRY_SECONDS:
         # Weekly: relearn how the user writes, from what they've written since (in the background).
         _style_attempt["time"] = time.time()
-        threading.Thread(target=style.refresh, args=(gather_writing, complete_text), name="style", daemon=True).start()
+        start_background(style.refresh, "style", gather_writing, complete_text)
 
 
 def start_email_watch():
     if email_watch.due(connections.load_config().get("email_watch", {})):
         # In the background: reading Gmail and sorting it can take a minute, and reminders mustn't wait.
-        threading.Thread(target=email_watch.check_new, name="email-watch", daemon=True,
-                         args=(connections.hub.call, complete_text, notify.send)).start()
+        start_background(email_watch.check_new, "email-watch", connections.hub.call, complete_text, notify.send)
 
 
 def start_desktop_look():
     settings = connections.load_config().get("desktop_look", {})
     if desktop_look.due(settings):
-        threading.Thread(target=desktop_look.tinker, args=(connections.hub.call, complete_text, desktop_look.persona_of(settings)),
-                         name="desktop-look", daemon=True).start()
+        start_background(desktop_look.tinker, "desktop-look", connections.hub.call, complete_text,
+                         desktop_look.persona_of(settings))
 
 
 _expiry_running = threading.Lock()
@@ -159,8 +163,7 @@ def tidy_completion(prompt: str) -> str:
 
 def start_memory_tidy():
     if memory_tidy.due(connections.load_config().get("memory_tidy", {})):
-        threading.Thread(target=memory_tidy.run_in_background, args=(memory_hub, tidy_completion), name="memory-tidy",
-                         daemon=True).start()
+        start_background(memory_tidy.run_in_background, "memory-tidy", memory_hub, tidy_completion)
 
 
 def scheduler_tick(now: datetime):

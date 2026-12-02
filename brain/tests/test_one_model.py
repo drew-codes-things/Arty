@@ -23,6 +23,7 @@ import models  # noqa: E402
 MAIN = "hf.co/owner/big-a3b-gguf:iq4_xs"
 SEEING_MAIN = {"name": MAIN, "billions": 34.7, "tools": True, "vision": True, "embedding": False, "thinking": True}
 BLIND_MAIN = {**SEEING_MAIN, "vision": False}
+OLD_PICTURE_HELPER = "qwen2.5-vl-7b-q4km:latest"
 CONFIG = {"model": MAIN, "one_model": True, "coding_model": "coder:9b", "vision_model": "looker:9b",
           "model_strengths": {"coder:9b": "code"}, "keep_alive": -1, "options": {"num_ctx": 24576, "num_predict": 2048}}
 
@@ -149,9 +150,11 @@ class HelperModelsStayOutOfPickers(unittest.TestCase):
                 unittest.mock.patch.object(models, "find", return_value=HELPER):
             self.assertEqual(attachments.vision_model()["name"], "looker:7b")
 
-    def test_the_shipped_settings_hide_the_picture_helper(self):
+    def test_the_shipped_settings_look_with_the_main_and_hide_the_old_picture_helper(self):
         shipped = json.loads((Path(__file__).resolve().parents[1] / "brain.json").read_text())
-        self.assertIn(shipped["vision_model"], shipped["helper_models"])
+        self.assertEqual(shipped["vision_model"], shipped["model"])
+        self.assertEqual(shipped["helper_models"], [OLD_PICTURE_HELPER])
+        self.assertNotIn(OLD_PICTURE_HELPER, shipped["arty_models"])
 
 
 class DirectPictureQuestionsUseTheSeeingMain(Server):

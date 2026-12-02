@@ -17,7 +17,8 @@ import model_choice  # noqa: E402
 import models  # noqa: E402
 
 SHIPPED = json.loads((Path(__file__).resolve().parents[1] / "brain.json").read_text())
-MAIN, VISION = "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS", "qwen2.5vl:7b"
+MAIN, VISION = "qwen3.6-35b-moe-a3b-iq4xs:latest", "qwen2.5vl:7b"
+SHIPPED_MAIN = "bonsai2.5-27b-q2:latest"
 INSTALLED = [{"name": MAIN, "billions": 34.7, "tools": True, "vision": False, "embedding": False, "thinking": True},
              {"name": VISION, "billions": 8.3, "tools": True, "vision": True, "embedding": False, "thinking": False}]
 
@@ -29,14 +30,14 @@ def found(name):
 class CodingRunsOnTheMainModel(unittest.TestCase):
     def setUp(self):
         run_turns_offline(self)
-        self.config = {**self.config, "model": MAIN, "coding_model": SHIPPED["coding_model"], "vision_model": SHIPPED["vision_model"]}
+        self.config = {**self.config, "model": MAIN, "coding_model": MAIN, "vision_model": VISION}
         for name, value in (("find", found), ("installed", lambda: INSTALLED), ("arty_models", lambda: [MAIN, VISION])):
             unittest.mock.patch.object(models, name, side_effect=value).start()
 
-    def test_the_shipped_config_codes_on_the_main_model_and_looks_with_the_vision_model(self):
-        self.assertEqual(MAIN, SHIPPED["model"])
-        self.assertEqual(MAIN, SHIPPED["coding_model"])
-        self.assertEqual(VISION, SHIPPED["vision_model"])
+    def test_the_shipped_config_chats_codes_and_looks_with_the_main_model(self):
+        self.assertEqual(SHIPPED_MAIN, SHIPPED["model"])
+        self.assertEqual(SHIPPED_MAIN, SHIPPED["coding_model"])
+        self.assertEqual(SHIPPED_MAIN, SHIPPED["vision_model"])
 
     def test_a_coding_chat_while_the_vision_model_is_loaded_stays_on_the_main_model_and_says_so(self):
         with self.assertLogs("brain", "INFO") as logged:

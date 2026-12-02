@@ -34,7 +34,7 @@ import room  # noqa: E402
 import room_notes  # noqa: E402
 import screen_review  # noqa: E402
 
-BIG = "hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-IQ4_XS"
+BIG = "qwen3.6-35b-moe-a3b-iq4xs:latest"
 CHAT_URL = f"{connections.ARTY_ENGINE_URL}/api/chat"
 GRAMMAR_ERROR = b'{"error": "Failed to initialize samplers: failed to parse grammar"}'
 SYSTEM = {"role": "system", "content": "You are Arty. Use your tools."}

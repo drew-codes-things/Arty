@@ -18,6 +18,7 @@ import example_checks
 import fresh_answer
 import hidden_notes
 import main_calls
+import message_source
 import models
 import policy
 import private_check
@@ -39,7 +40,8 @@ from settings import ARTY_ENGINE_URL
 from native_tools import NATIVE_TOOLS, BACKGROUND_ONLY_EXCLUDED
 from reply_rules import (PROMPT_LEAK, FUMBLED_CALL, ACTION_REQUEST, CLAIMED, CLARIFYING, SEARCH_REQUEST, PROMISE,
     TOOL_TALK, DO_REQUEST, PRETEND_TOOLS, TOOL_FAILED, FAILED_NOTE, ANSWERED_ALREADY_CHARS, NOT_ACTIONS, without_app_notes,
-    PRIVATE_CALL_NOT_RUN, SIBLING_CALL_NOT_RUN, HELD_CALL_RESULTS, ACTION_CLAIM, SCHEDULE_REQUEST, OFFERED_A_SCHEDULE,
+    PRIVATE_CALL_NOT_RUN, SIBLING_CALL_NOT_RUN, MADE_UP_MESSAGE_NOT_SENT, SIBLING_OF_MADE_UP_NOT_RUN,
+    HELD_CALL_RESULTS, ACTION_CLAIM, SCHEDULE_REQUEST, OFFERED_A_SCHEDULE,
     SCHEDULE_NOT_ASKED, is_client_refusal, has_a_deflection, is_only_a_deflection, without_deflection, is_plain_identity_question,
     is_needless_coursework_refusal, asks_to_disguise_harm, is_coursework_request, asks_for_revision)
 from steering import (DESKTOP_RUN_TOOLS, LOOKUP_TEMPERATURE, RUN_TOOLS, WRITE_ONLY_NOTE, asks_for_code, asks_for_the_computer,
@@ -393,6 +395,7 @@ class AgentRun:
     background: bool = False
     chat_approved: str | None = None
     task: dict | None = None
+    client: str = ""
     client_system: str = ""
     client_tools: list | None = None
     skip_groups: tuple = ()
@@ -1187,6 +1190,13 @@ def act_on_calls(turn: AgentTurn, message: dict, calls: list) -> dict | None:
     held = [call_gives_away_the_set_up(turn, call) for call in calls]
     if any(held):
         return refuse_calls_holding_private_text(turn, message, calls, held)
+    sends = send_decisions(turn, calls)
+    if message_source.CANCELLED in sends:
+        return cancel_sends(turn, calls, sends)
+    if message_source.ASK_FOR_THE_WORDS in sends:
+        return refuse_made_up_messages(turn, message, calls, [sent == message_source.ASK_FOR_THE_WORDS for sent in sends])
+    if (asked := confirm_sends(turn, message, calls, sends)) is not None:
+        return asked
     written = written_calls.without_call_markup(message.get("content") or "").strip()
     if answered_before_unlocking(turn, calls, written):
         # It answered a plain question, then asked for tools it doesn't need (the next round would only
@@ -1213,21 +1223,130 @@ def act_on_calls(turn: AgentTurn, message: dict, calls: list) -> dict | None:
 
 
 def refuse_calls_holding_private_text(turn: AgentTurn, message: dict, calls: list, held: list) -> dict | None:
-    turn.refused_steps += 1
-    log.info("not running %d tool call(s): %d held private text (refused step %d)", len(calls), sum(held), turn.refused_steps)
-    if turn.run.draft:
-        turn.run.draft.before_tools()
     kept = [with_held_arguments_left_out(call) if holds else call for call, holds in zip(calls, held)]
-    turn.add({"role": "assistant", "content": message.get("content") or "", "tool_calls": kept})
-    for call, holds in zip(kept, held):
-        function = call.get("function") or {}
-        record_tool_result(turn, function.get("name") or "", parse_arguments(function.get("arguments")),
-                           PRIVATE_CALL_NOT_RUN if holds else SIBLING_CALL_NOT_RUN)
-    if turn.refused_steps < REFUSED_STEPS_BEFORE_STOPPING:
+    record_refused_step(turn, message, kept, [PRIVATE_CALL_NOT_RUN if holds else SIBLING_CALL_NOT_RUN for holds in held])
+    log.info("not running %d tool call(s): %d held private text (refused step %d)", len(calls), sum(held), turn.refused_steps)
+    if not refused_too_often(turn):
         return None
     turn.keep_groups()
     names = [(call.get("function") or {}).get("name") or "" for call, holds in zip(calls, held) if holds]
     return turn.outcome("done", answer=stop_answer(turn, names))
+
+
+def call_parts(call: dict) -> tuple[str, dict]:
+    function = call.get("function") or {}
+    name = function.get("name") or ""
+    return name, repair_arguments(name, parse_arguments(function.get("arguments")))
+
+
+def tool_definitions(turn: AgentTurn) -> dict:
+    return {tool["function"]["name"]: tool["function"] for tool in [*turn.all_tools, *(turn.run.client_tools or [])]}
+
+
+def can_reach_a_tool(turn: AgentTurn, name: str) -> bool:
+    if policy.matches(name, turn.hidden):
+        return False
+    return runs_every_call_in_the_app(turn) or name in turn.client_names or was_offered(turn, name)
+
+
+def sent_after_each_request(messages: list, definitions: dict) -> list[list[str]]:
+    sent = []
+    for message in messages:
+        if message.get("role") == "user":
+            sent.append([])
+        elif message.get("role") == "assistant":
+            for call in message.get("tool_calls") or []:
+                note_sent_texts(sent, call, definitions)
+    return sent
+
+
+def note_sent_texts(sent: list[list[str]], call: dict, definitions: dict):
+    name, arguments = call_parts(call)
+    if not message_source.is_sending_tool(name, definitions.get(name)):
+        return
+    for texts in sent:
+        texts.extend(message_source.sent_texts(arguments))
+
+
+def send_decisions(turn: AgentTurn, calls: list) -> list[str | None]:
+    definitions, typed, before = tool_definitions(turn), typed_by_user(turn), reply_before_the_request(turn.messages)
+    sent = sent_after_each_request(turn.messages, definitions)
+    decided = []
+    for call in calls:
+        name, arguments = call_parts(call)
+        if not can_reach_a_tool(turn, name) or message_source.is_own_tool_for_the_user(name, turn.client_names, turn.run.client):
+            decided.append(None)
+            continue
+        asks_itself = message_source.asks_with_its_own_card(name, turn.client_names, turn.run.client)
+        decided.append(message_source.decision(name, arguments, definitions.get(name), typed, before, asks_itself, sent))
+        if decided[-1] in (message_source.SEND, message_source.APP_ASKS):
+            note_sent_texts(sent, call, definitions)
+    return decided
+
+
+def cancel_sends(turn: AgentTurn, calls: list, sends: list) -> dict:
+    log.info("not sending: the user changed their mind after being asked what to say (%d of %d call(s))",
+             sends.count(message_source.CANCELLED), len(calls))
+    turn.keep_groups()
+    return turn.outcome("done", answer=NOTHING_SENT)
+
+
+def without_trailing_space(text: str) -> str:
+    return "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").split("\n")).rstrip()
+
+
+def is_the_card_approved(approved: str | None, card: str) -> bool:
+    return approved is not None and without_trailing_space(approved) == without_trailing_space(card)
+
+
+def confirm_sends(turn: AgentTurn, message: dict, calls: list, sends: list) -> dict | None:
+    held = [call for call, sent in zip(calls, sends) if sent == message_source.CONFIRM]
+    if not held:
+        return None
+    card = message_source.confirm_cards([message_source.confirm_card(*call_parts(call)) for call in held])
+    if turn.run.background or not is_the_card_approved(turn.chat_approved, card):
+        log.info("asking before sending %d message(s) the user didn't type: %s", len(held),
+                 ", ".join(call_parts(call)[0] for call in held))
+        turn.add({"role": "assistant", "content": message.get("content") or "", "tool_calls": calls})
+        not_held = [call for call in calls if all(call is not sent for sent in held)]
+        return with_the_other_sends(wait_for_approval(turn, card, held[0], calls), held[1:], not_held)
+    turn.chat_approved = None
+    return spent_already(turn, card)
+
+
+def with_the_other_sends(outcome: dict, others: list, not_held: list = ()) -> dict:
+    if outcome.get("status") != "waiting":
+        return outcome
+    if others:
+        outcome["waiting"]["also"] = [dict(zip(("name", "arguments"), call_parts(call))) for call in others]
+    if not_held:
+        outcome["waiting"]["not_run"] = [call_parts(call)[0] for call in not_held]
+    return outcome
+
+
+def refuse_made_up_messages(turn: AgentTurn, message: dict, calls: list, made_up: list) -> dict | None:
+    record_refused_step(turn, message, calls,
+                        [MADE_UP_MESSAGE_NOT_SENT if made else SIBLING_OF_MADE_UP_NOT_RUN for made in made_up])
+    log.warning("not sending: %d of %d tool call(s) would send a message the user gave no words for (refused step %d)",
+                sum(made_up), len(calls), turn.refused_steps)
+    if not refused_too_often(turn):
+        return None
+    turn.keep_groups()
+    return turn.outcome("done", answer=ASK_FOR_THE_WORDS)
+
+
+def record_refused_step(turn: AgentTurn, message: dict, calls: list, results: list[str]):
+    turn.refused_steps += 1
+    if turn.run.draft:
+        turn.run.draft.before_tools()
+    turn.add({"role": "assistant", "content": message.get("content") or "", "tool_calls": calls})
+    for call, result in zip(calls, results):
+        function = call.get("function") or {}
+        record_tool_result(turn, function.get("name") or "", parse_arguments(function.get("arguments")), result)
+
+
+def refused_too_often(turn: AgentTurn) -> bool:
+    return turn.refused_steps >= REFUSED_STEPS_BEFORE_STOPPING
 
 
 def steps_taken_first(turn: AgentTurn) -> list[str]:
@@ -1454,6 +1573,8 @@ HELD_CALLS_ANSWER = ("I stopped there and did nothing: my {calls} call{plural} s
 HELD_CALLS_NOT_MADE = ("I stopped there without making my {calls} call{plural}: {held} still included part of my own "
                        "private instructions, which I never write, send or run.")
 STEPS_THAT_WORKED = " Before that, these steps did run: {steps}."
+ASK_FOR_THE_WORDS = message_source.ASKED_FOR_THE_WORDS
+NOTHING_SENT = "Okay, I haven't sent anything."
 
 
 agent_sessions = AgentSessions()

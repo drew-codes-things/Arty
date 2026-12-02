@@ -5,6 +5,7 @@ import time
 import urllib.parse
 
 import connections
+import engine_guard
 import notify
 import store
 
@@ -103,5 +104,5 @@ def record_alert(body: dict) -> str:
         announced.notify_all()
     if heartbeat.get("status") == 0:
         details = body.get("monitor") if isinstance(body.get("monitor"), dict) else {}
-        threading.Thread(target=self_heal, args=(details,), name="self-heal", daemon=True).start()
+        threading.Thread(target=engine_guard.run_background, args=(self_heal, details), name="self-heal", daemon=True).start()
     return title

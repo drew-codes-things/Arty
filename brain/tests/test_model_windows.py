@@ -17,6 +17,7 @@ SHIPPED = Path(__file__).resolve().parents[1] / "brain.json"
 SIDE = "side-model:9b"
 QWEN = "qwen3:14b"
 CHAT_WINDOW = 24576
+MAIN_WINDOW = 32768
 SIDE_WINDOW = 49152
 
 
@@ -26,11 +27,12 @@ def windows(enabled=True, **sizes):
 
 
 class PerModelWindow(unittest.TestCase):
-    def test_the_shipped_brain_has_it_ready_but_off(self):
+    def test_the_shipped_brain_gives_only_the_main_model_its_own_window(self):
         shipped = json.loads(SHIPPED.read_text())
-        self.assertIs(shipped["model_windows"]["enabled"], False)
-        self.assertEqual(shipped["model_windows"]["num_ctx"], {})
-        self.assertEqual(models.context_tokens(shipped, shipped["model"]), shipped["options"]["num_ctx"])
+        self.assertIs(shipped["model_windows"]["enabled"], True)
+        self.assertEqual(shipped["model_windows"]["num_ctx"], {shipped["model"]: MAIN_WINDOW})
+        self.assertEqual(models.context_tokens(shipped, shipped["model"]), MAIN_WINDOW)
+        self.assertEqual(models.context_tokens(shipped, QWEN), shipped["options"]["num_ctx"])
 
     def test_switched_on_a_listed_model_gets_its_own_window(self):
         self.assertEqual(models.context_tokens(windows(), SIDE), SIDE_WINDOW)

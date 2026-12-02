@@ -65,7 +65,8 @@ def vision_model(wanted: str = ""):
     model = next((m for m in models.installed() if m["vision"] and models.in_arty(m) and not models.is_separate(m)
                   and not models.kept_solo(m) and not models.is_remote(m["name"])), None)
     if model is None:
-        raise ApiError(400, "No vision model is installed. Run: ai-pull qwen2.5vl:7b")
+        raise ApiError(400, "No vision model is installed. Install one with ai-pull <name> --from hf.co/<owner>/<repo>:<quant> "
+                            "and name it as vision_model in brain.json")
     return model
 
 

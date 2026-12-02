@@ -57,11 +57,14 @@ bundle=$(mktemp --suffix=.tgz)
 own_apps_folder=$(mktemp -d)
 trap 'rm -f "$bundle"; rm -rf "$own_apps_folder"' EXIT
 printf '%s\n' "$own_apps" > "$own_apps_folder/own-apps.json"
+add_on_home_owned=brain/local_addon/home-owned-settings.txt
+: > "$own_apps_folder/home-owned-extra.txt"
+if [ -f "$add_on_home_owned" ]; then grep . "$add_on_home_owned" > "$own_apps_folder/home-owned-extra.txt" || true; fi
 tar czf "$bundle" --exclude=services/arty-desktop-egress.service --exclude='mcp/test_*.py' brain/*.py brain/persona.md brain/system-prompt.md brain/safety-prompt.md brain/brain.json \
   mcp/*.py mcp/tool-hub.json hub/tool_hub.py hub/web_host.py "$PINNED_DESKTOP_KEY" bin/ai-pull bin/ai-models bin/ai-use bin/ai-toolless bin/ai-engine-lib services/*.service \
   services/*.timer doclib/*.py doclib/retrieval_set.json \
   apps/ios/index.html apps/ios/app.css apps/ios/sw.js apps/ios/manifest.webmanifest apps/ios/js/*.js apps/ios/js/vendor/*.js \
-  apps/ios/fonts/*.ttf apps/ios/icons/*.png -C "$own_apps_folder" own-apps.json
+  apps/ios/fonts/*.ttf apps/ios/icons/*.png -C "$own_apps_folder" own-apps.json home-owned-extra.txt
 remote_bundle=$(ssh "$PROXMOX" mktemp --suffix=.tgz)
 [[ $remote_bundle =~ ^/tmp/tmp\.[A-Za-z0-9]+\.tgz$ ]] || { echo "unexpected temporary path on $PROXMOX: $remote_bundle" >&2; exit 1; }
 scp -q "$bundle" "$PROXMOX:$remote_bundle"
@@ -72,14 +75,29 @@ rm -f "$2"
 pct exec "$1" -- bash -c 'set -e
 [ -x /opt/ai-hub/bin/python ] || { echo "the tool hub needs its venv first: python3 -m venv /opt/ai-hub && /opt/ai-hub/bin/pip install mcp==2.3.0" >&2; exit 1; }
 cd /root && rm -rf deploy && mkdir deploy && tar xzf ai-deploy.tgz -C deploy && rm ai-deploy.tgz
-live_model=$(jq -r .model /srv/ai/brain/brain.json 2>/dev/null || true)
-live_toolless=$(jq -r ".allow_toolless_models // false" /srv/ai/brain/brain.json 2>/dev/null || echo false)
-live_labels=$(jq -c ".model_labels // {}" /srv/ai/brain/brain.json 2>/dev/null || echo "{}")
+home_owned=".model, .allow_toolless_models, .arty_models, .coding_model, .vision_model, .audio_model, .helper_models, .solo_models, .model_strengths, .model_labels, .model_aliases, .model_windows.num_ctx, .agent_options.models, .manual_rpc_models"
+extra_home_owned=deploy/home-owned-extra.txt
+if [ -s "$extra_home_owned" ]; then
+  ! LC_ALL=C grep -aqvxE "\.[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*" "$extra_home_owned" || { echo "deploy stopped before installing anything: $extra_home_owned has a line that is not a setting path such as .name or .name.part" >&2; exit 1; }
+  guarded=$(LC_ALL=C grep -aiE "unrestricted|approv|permission|secur|safety|tool|hidden|allow|auth|token|secret|password|key" "$extra_home_owned" | paste -sd" " || true)
+  [ -z "$guarded" ] || { echo "deploy stopped before installing anything: $extra_home_owned may only keep model settings, not $guarded" >&2; exit 1; }
+  not_models=$(LC_ALL=C grep -avxE "(\.[A-Za-z_][A-Za-z0-9_]*)*\.([A-Za-z0-9_]*_)?(models?|roles|exclude)" "$extra_home_owned" | paste -sd" " || true)
+  [ -z "$not_models" ] || { echo "deploy stopped before installing anything: $extra_home_owned may only keep paths ending in models, model, roles or exclude, not $not_models" >&2; exit 1; }
+  echo "brain.json: the add-on keeps these live values too: $(paste -sd" " "$extra_home_owned")"
+  home_owned="$home_owned, $(paste -sd, "$extra_home_owned")"
+fi
+live_settings=/srv/ai/brain/brain.json
+command -v jq >/dev/null || { echo "deploy stopped before installing anything: jq is needed to merge $live_settings (apt install -y jq)" >&2; exit 1; }
+if [ -e "$live_settings" ]; then
+  jq -e "type == \"object\"" "$live_settings" >/dev/null || { echo "deploy stopped before installing anything: $live_settings is not a JSON object, so it can not be merged. Fix it (or move it away to install the repo file) and deploy again" >&2; exit 1; }
+  cp -p "$live_settings" "$live_settings.before-deploy"
+  jq --slurpfile live "$live_settings" "\$live[0] as \$kept | reduce ([path($home_owned)][] | select(. as \$at | (try (\$kept | getpath(\$at)) catch null) != null)) as \$at (\$kept * .; setpath(\$at; [getpath(\$at), (\$kept | getpath(\$at))] | if map(type) == [\"object\", \"object\"] then .[0] * .[1] else .[1] end))" deploy/brain/brain.json > deploy/brain/brain.json.merged
+  reverted=$(jq -r --slurpfile merged deploy/brain/brain.json.merged ". as \$live | \$merged[0] as \$now | def reverted(\$p): (\$live | getpath(\$p)) as \$was | (\$now | getpath(\$p)) as \$is | if (\$was | type) == \"object\" and (\$is | type) == \"object\" then (\$was | keys_unsorted[]) as \$k | reverted(\$p + [\$k]) elif \$was != \$is then \"  \\(\$p | map(tostring) | join(\".\")): \\(\$was | tojson) -> \\(\$is | tojson)\" else empty end; reverted([])" "$live_settings")
+  [ -z "$reverted" ] || printf "%s\n%s\n" "brain.json: these live values now take the repo value (the old file is $live_settings.before-deploy):" "$reverted"
+  mv deploy/brain/brain.json.merged deploy/brain/brain.json
+fi
 install -m 644 deploy/brain/* /srv/ai/brain/
 install -m 644 deploy/own-apps.json /srv/ai/brain/own-apps.json
-if [ -n "$live_model" ] && [ "$live_model" != null ]; then
-  jq --arg m "$live_model" --argjson t "$live_toolless" --argjson l "$live_labels" ".model = \$m | .allow_toolless_models = \$t | .model_labels = ((.model_labels // {}) + \$l)" /srv/ai/brain/brain.json > /srv/ai/brain/brain.json.tmp && mv /srv/ai/brain/brain.json.tmp /srv/ai/brain/brain.json
-fi
 mkdir -p /srv/ai/brain/state
 install -m 644 deploy/mcp/* /srv/ai/mcp/
 install -d /srv/ai/hub

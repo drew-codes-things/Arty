@@ -36,6 +36,7 @@ import desktop_look
 import devices
 import drafts
 import email_watch
+import engine_guard
 import greetings
 import hidden_notes
 import inbox_tidy
@@ -175,17 +176,18 @@ def picker_entries(config: dict, wants_remote: bool) -> list[dict]:
     listed += [{"id": f"{models.DROPDOWN_PREFIX}{m['name']}", "name": f"Arty ({models.display_name(m['name'])}{'' if m['tools'] else ', no tools'}"
                                                                     f"{'' if models.is_available(m) else ', ' + models.OFFLINE_MARK})",
                 "label": models.display_name(m["name"]), "object": "model", "owned_by": "home", "model": m["name"],
-                "description": models.summary(m), "available": models.is_available(m)}
+                "description": models.summary(m), "available": models.is_available(m), "restricted": models.is_restricted(m)}
                for m in models.chat_models() + (models.remote_chat_models() if wants_remote else [])]
     listed += models.solo_entries()
     listed += local_addon.listed_models() if local_addon else []
     return listed
 
 
-def named_candidate(entry: dict) -> named_model.Candidate:
-    label = entry.get("label") or models.display_name(entry.get("model") or entry["id"])
+def named_candidate(entry: dict, aliases: dict) -> named_model.Candidate:
+    model = entry.get("model") or entry["id"]
+    label = entry.get("label") or models.display_name(model)
     also_called = ("main", "default") if entry["id"] == MODEL_ID else ("remote",) if models.is_remote(entry.get("model", "")) else ()
-    return named_model.Candidate(entry["id"], entry.get("model") or entry["id"], label, also_called)
+    return named_model.Candidate(entry["id"], model, label, also_called, aliases=aliases.get(model, ()))
 
 
 def downloaded_entry(model: dict) -> dict:
@@ -205,8 +207,9 @@ def model_named_in_turn(messages: list, any_installed: bool) -> named_model.Aske
     extra = [entry for entry in downloaded if entry["model"] not in shown]
     visible, locked = (visible + extra, []) if any_installed else (visible, extra)
     unique = list({entry["model"]: entry for entry in reversed(visible)}.values())[::-1]
-    return named_model.asked_model(messages, [named_candidate(entry) for entry in unique],
-                                   [named_candidate(entry) for entry in locked], message_text)
+    aliases = models.model_aliases()
+    return named_model.asked_model(messages, [named_candidate(entry, aliases) for entry in unique],
+                                   [named_candidate(entry, aliases) for entry in locked], message_text)
 
 
 def named_pick(asked: named_model.Asked) -> dict:
@@ -397,7 +400,7 @@ def arty_turn(messages, requested_model="", client_tools=None, skip_groups=(), o
         looked_up = ([*looked_up[0], *done], (looked_up[1] or "\n\nAlready done for this message:")
                      + f"\n\n[convert_file]\n{converted}", None)
     outcome = run_agent(config, state, run=AgentRun(chat_approved=policy.approved_reason(conversation, message_text),
-                                                    client_system=client_system, client_tools=client_tools,
+                                                    client=client, client_system=client_system, client_tools=client_tools,
                                                     skip_groups=skip_groups, draft=draft, looked_up=looked_up,
                                                     client_texts=hidden_notes.known_to_the_client(messages, client_tools)))
     if outcome["status"] == "client_tools":
@@ -749,7 +752,7 @@ class Handler(BaseHTTPRequestHandler):
                 {"id": f"{models.DROPDOWN_PREFIX}{m['name']}", "object": "model", "owned_by": "home", "model": m["name"],
                  "label": models.display_name(m["name"]), "description": models.summary(m), "coding": models.is_for_coding(m["name"], coding_name),
                  "context_tokens": models.context_tokens(config, m["name"]), "reply_tokens": reply_size, "agent_sampling": models.agent_sampling(config, m["name"]),
-                 "available": models.is_available(m)}
+                 "available": models.is_available(m), "restricted": models.is_restricted(m)}
                 for m in downloaded]})
         if segments in (["v1", "models"], ["models"]):
             listed = [{"id": MODEL_ID, "object": "model", "owned_by": "home"}]
@@ -1315,7 +1318,7 @@ if __name__ == "__main__":
     code_sandbox.warn_about_a_missing_token()
     notify.listeners.append(record_announcement)
     connect_inbox_tidy()
-    threading.Thread(target=lectures.worker, args=(complete_text, notify.send), name="lectures",
+    threading.Thread(target=engine_guard.run_background, args=(lectures.worker, complete_text, notify.send), name="lectures",
                      daemon=True).start()
     threading.Thread(target=worker_loop, name="worker", daemon=True).start()
     threading.Thread(target=scheduler_loop, name="scheduler", daemon=True).start()

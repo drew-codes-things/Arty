@@ -67,7 +67,8 @@ def agent_reply(config, messages, client_tools, on_text, on_thinking, client="")
     draft = drafts.Draft(on_text, tidy, never_an_offer) if on_text else None
     connections.hub.refresh()
     outcome = run_agent(config, state, run=AgentRun(client_system=client_system, client_tools=client_tools, draft=draft,
-                                                    agent=True, on_thinking=on_thinking,
+                                                    agent=True, on_thinking=on_thinking, client=client,
+                                                    chat_approved=policy.approved_reason(conversation, message_text),
                                                     client_texts=hidden_notes.known_to_the_client(messages, client_tools)))
     outcome["raw"] = {**(outcome.get("raw") or {}), ROUNDS_KEY: state.get("rounds", [])}
     earlier = content_screen.earlier_text(message_text(m) for m in content_screen.system_messages(messages) + conversation)
@@ -80,6 +81,8 @@ def agent_reply(config, messages, client_tools, on_text, on_thinking, client="")
         return content, outcome["tools_used"], outcome["raw"], outcome["calls"]
     if outcome["status"] == "waiting":
         outcome = {"answer": outcome["waiting"]["message"], "tools_used": outcome["tools_used"], "raw": outcome["raw"]}
+    if outcome.get("asks_approval"):
+        return draft.finish(outcome["answer"]) if draft else outcome["answer"], outcome["tools_used"], outcome["raw"], None
     answer = outcome.get("answer") or ""
     client_used, client_failed = client_tool_runs(conversation, by_last_result=True, whole_conversation=True)
     if refused_a_step(conversation) or not some_tool_worked(client_used, client_failed):
