@@ -5,6 +5,7 @@ export const POLL_MS = 1500;
 export const GIVE_UP_MS = 20 * 60 * 1000;
 
 const REQUEST_TIMEOUT_MS = 45000;
+const HELD_TIMEOUT_MS = 3000;
 const UPLOAD_TIMEOUT_MS = 300000;
 const ANNOUNCEMENT_GRACE_SECONDS = 15;
 const MAX_ANNOUNCEMENT_WAIT_SECONDS = 55;
@@ -12,6 +13,7 @@ const MAX_REMOTE_WAIT_SECONDS = 20;
 const SESSION_ID = /^[0-9a-f]{16}$/;
 const BYTES_PER_MEGABYTE = 1024 * 1024;
 const NOT_FOUND = 404;
+const FORBIDDEN = 403;
 const GONE = 410;
 const NETWORK_FAILURE = 0;
 const TOO_MANY_REQUESTS = 429;
@@ -117,7 +119,7 @@ export class ArtyApi {
       clearTimeout(timer);
     }
     if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
-      throw new ArtyError(REFUSED_BY_CLOUDFLARE, "Cloudflare refused the access id or secret. Check them in Connection.");
+      throw Object.assign(new ArtyError(REFUSED_BY_CLOUDFLARE, "Cloudflare refused the access id or secret. Check them in Connection."), { cloudflare: true });
     }
     if (response.status >= 400) {
       const text = await response.text().catch(() => "");
@@ -194,9 +196,10 @@ export class ArtyApi {
     return this.request("POST", this.remotePath(sessionId, "interrupt"), {});
   }
 
-  async startChat(messages, model) {
+  async startChat(messages, model, chatId = "") {
     const history = messages.map((message) => ({ role: message.role, content: messageContent(message) }));
-    const reply = await this.request("POST", "/v1/chat/jobs", { model, messages: history, client: CLIENT_NAME, arty_named_model: true });
+    const body = { model, messages: history, client: CLIENT_NAME, arty_named_model: true, ...(chatId ? { chat_id: chatId } : {}) };
+    const reply = await this.request("POST", "/v1/chat/jobs", body);
     return reply.id;
   }
 
@@ -204,11 +207,11 @@ export class ArtyApi {
     const job = await this.request("GET", `/v1/chat/jobs/${encodeURIComponent(id)}`);
     return {
       id, status: job.status, answer: job.answer ?? null, toolsUsed: job.tools_used ?? [],
-      error: job.error ?? null, partial: job.partial ?? null, arty: job.arty ?? null,
+      error: job.error ?? null, partial: job.partial ?? null, arty: job.arty ?? null, wait: job.wait ?? null,
     };
   }
 
-  async waitForAnswer(id, { onPartial = () => {}, onPick = () => {}, isCancelled = () => false, sleep = realSleep, now = Date.now } = {}) {
+  async waitForAnswer(id, { onPartial = () => {}, onPick = () => {}, onWait = () => {}, isCancelled = () => false, sleep = realSleep, now = Date.now } = {}) {
     const started = now();
     while (now() - started < GIVE_UP_MS) {
       if (isCancelled()) return { cancelled: true };
@@ -224,6 +227,7 @@ export class ArtyApi {
         return { failed: false, text: job.answer ?? "", toolsUsed: job.toolsUsed, ...(job.arty ? { arty: job.arty } : {}) };
       }
       if (job && job.status !== "running") return { failed: true, text: `Arty hit an error: ${job.error}` };
+      if (job) onWait(job.wait);
       if (job?.arty) onPick(job.arty);
       if (job?.partial) onPartial(job.partial);
       await sleep(POLL_MS);
@@ -316,6 +320,43 @@ export class ArtyApi {
 
   async deleteMemory(entity, fact) {
     return this.request("POST", "/v1/memory/delete", fact === undefined ? { entity } : { entity, fact });
+  }
+
+  async held() {
+    return (await this.request("GET", "/v1/held", undefined, HELD_TIMEOUT_MS)).held ?? [];
+  }
+
+  async undoHeld(id) {
+    return this.request("POST", `/v1/held/${encodeURIComponent(id)}/undo`, {});
+  }
+
+  async later() {
+    return (await this.request("GET", "/v1/later")).items ?? [];
+  }
+
+  async cancelLater(id) {
+    return this.request("DELETE", `/v1/later/${encodeURIComponent(id)}`);
+  }
+
+  async memoryFacts({ offset = 0, limit = 20 } = {}) {
+    return this.request("GET", `/v1/memory/facts?offset=${offset}&limit=${limit}`);
+  }
+
+  async forgetRecent(minutes) {
+    return this.request("POST", "/v1/memory/forget-recent", { minutes });
+  }
+
+  async rate(rating) {
+    try {
+      return await this.request("POST", "/v1/ratings", rating);
+    } catch (error) {
+      if (!error.cloudflare && (error.status === FORBIDDEN || error.status === NOT_FOUND)) return { refused: true, status: error.status };
+      throw error;
+    }
+  }
+
+  async removeRating(id) {
+    return this.request("DELETE", `/v1/ratings/${encodeURIComponent(id)}`);
   }
 
   async lectures() {

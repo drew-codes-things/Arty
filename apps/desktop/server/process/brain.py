@@ -8,6 +8,7 @@ the user first for anything risky, and the result goes back for the next step.
 """
 import json
 import re
+import secrets
 import threading
 import time
 from collections import Counter
@@ -35,7 +36,7 @@ PICKER_TABS = ("Arty", "Choose a model")
 REMOTE_SECTION = "Remote"
 REMOTE_PREFIXES = ("remote/", "arty/remote/")
 HELPER_MODELS = ("qwen2.5vl",)
-MEMORY_ACTIONS = {"add", "edit", "delete"}
+MEMORY_ACTIONS = {"add", "edit", "delete", "forget-recent"}
 
 
 def as_current_name(model_id):
@@ -44,6 +45,10 @@ def as_current_name(model_id):
 
 MODEL = as_current_name(str(_brain.get("model") or MAIN_MODEL))
 CLIENT_NAME = "desktop"
+CHAT_ID_HEADER = "X-Arty-Chat-Id"
+BRAIN_CALL_TIMEOUT_SECONDS = 30
+FORGET_RECENT_TIMEOUT_SECONDS = 75
+HOLD_ID_PATTERN = re.compile(r"[0-9a-f]{1,64}")
 SCREEN_NOTE_TAG = "<screen>"
 TIMEOUT_SECONDS = float(_brain.get("timeout_seconds", 600))
 # The conversation sent with each message: HISTORY_TURNS to HISTORY_TURNS + HISTORY_STEP_TURNS exchanges.
@@ -95,6 +100,10 @@ class BrainError(RuntimeError):
     """The brain couldn't be reached or refused the request; the message is for the user."""
 
 
+class BrainTimeout(BrainError):
+    pass
+
+
 class Activity(str):
     """Yielded by llm_stream around tool use. It is an empty string, so a caller that only
     joins the words is unaffected; one that wants to show progress reads `label` and
@@ -110,6 +119,13 @@ class TurnNumbers(str):
     def __new__(cls, report):
         piece = super().__new__(cls, "")
         piece.report = report
+        return piece
+
+
+class LastRound(str):
+    def __new__(cls, text):
+        piece = super().__new__(cls, "")
+        piece.text = text
         return piece
 
 
@@ -156,7 +172,7 @@ def _now_seconds():
     return int(time.time())
 
 
-def save_turn(user_text, reply, actions=(), numbers=None):
+def save_turn(user_text, reply, actions=(), numbers=None, rate_text=""):
     """Keeps the exchange as the user heard it (a cut-off reply is saved cut off)."""
     if not user_text:
         return
@@ -165,6 +181,8 @@ def save_turn(user_text, reply, actions=(), numbers=None):
         answer["actions"] = [str(action)[:MAX_SAVED_ACTION_CHARS] for action in list(actions)[:MAX_SAVED_ACTIONS]]
     if numbers:
         answer["arty"] = dict(numbers)
+    if rate_text:
+        answer["rate_text"] = rate_text
     history = load_history() + [{"role": "user", "content": user_text}, answer]
     _save_history(trimmed(history))
 
@@ -214,6 +232,42 @@ def trimmed(history):
 
 def reset_history():
     _save_history([])
+    with _history_lock:
+        _new_chat_id()
+
+
+CHAT_ID_BYTES = 12
+CHAT_ID_PATTERN = re.compile(r"[0-9a-f]{%d}" % (CHAT_ID_BYTES * 2))
+_unsaved_chat = {"id": ""}
+
+
+def _chat_id_path():
+    return _history_path().with_suffix(".chat-id")
+
+
+def _saved_chat_id():
+    try:
+        text = _chat_id_path().read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return ""
+    return text if CHAT_ID_PATTERN.fullmatch(text) else ""
+
+
+def _new_chat_id():
+    chat = secrets.token_hex(CHAT_ID_BYTES)
+    try:
+        write_private(_chat_id_path(), chat)
+    except OSError as error:
+        print(f"[chat-id] couldn't save this chat's id, keeping it in memory: {error}", flush=True)
+        _unsaved_chat["id"] = chat
+        return chat
+    _unsaved_chat["id"] = ""
+    return chat
+
+
+def chat_id():
+    with _history_lock:
+        return _saved_chat_id() or _unsaved_chat["id"] or _new_chat_id()
 
 
 # ---------- the brain ----------
@@ -239,14 +293,15 @@ def _turn_headers(messages):
 def _stream(messages, offer_tools, lead=""):
     """Asks the brain, yielding the reply's text as it arrives (the brain sends the first sentences while
     the model is still writing), with `lead` in front of the first piece. Returns the whole message."""
-    body = {"model": MODEL, "messages": messages, "stream": True, "client": CLIENT_NAME}
+    chat = chat_id()
+    body = {"model": MODEL, "messages": messages, "stream": True, "client": CLIENT_NAME, "chat_id": chat}
     if offer_tools:
         body["tools"] = offer_tools
     try:
         response = requests.post(
             f"{_base()}/chat/completions", json=body, timeout=(10, TIMEOUT_SECONDS), stream=True,
             # This app drives the user's own browser, screen and windows; the brain's versions act on its VM.
-            headers=_headers(**_turn_headers(messages)),
+            headers=_headers(**_turn_headers(messages), **{CHAT_ID_HEADER: chat}),
         )
     except route.UnprovenBrain as error:
         raise BrainError(str(error)) from None
@@ -470,11 +525,60 @@ def memory():
 def change_memory(action, change):
     if action not in MEMORY_ACTIONS:
         raise ValueError(f"unknown memory change: {action}")
+    timeout = FORGET_RECENT_TIMEOUT_SECONDS if action == "forget-recent" else BRAIN_CALL_TIMEOUT_SECONDS
     try:
-        response = requests.post(f"{_base()}/memory/{action}", json=change, timeout=30, headers=_headers())
+        response = requests.post(f"{_base()}/memory/{action}", json=change, timeout=timeout, headers=_headers())
         return response.status_code, response.json()
+    except requests.Timeout as error:
+        raise BrainTimeout(f"Arty didn't answer in time: {error}") from None
     except (requests.RequestException, ValueError) as error:
         raise BrainError(f"Couldn't change Arty's memory: {error}") from None
+
+
+def _brain_call(method, path, what, body=None, params=None):
+    try:
+        response = requests.request(method, f"{_base()}{path}", json=body, params=params, timeout=BRAIN_CALL_TIMEOUT_SECONDS,
+                                    headers=_headers())
+        return response.status_code, response.json()
+    except route.UnprovenBrain as error:
+        raise BrainError(str(error)) from None
+    except (requests.RequestException, ValueError) as error:
+        raise BrainError(f"Couldn't {what}: {error}") from None
+
+
+def held():
+    return _brain_call("GET", "/held", "check what is held")
+
+
+def undo_held(hold_id):
+    if not HOLD_ID_PATTERN.fullmatch(str(hold_id)):
+        raise ValueError(f"not a hold id: {hold_id!r}")
+    return _brain_call("POST", f"/held/{hold_id}/undo", "stop what is held")
+
+
+def wait_estimate():
+    return _brain_call("GET", "/wait", "check how busy Arty is")
+
+
+def later_items():
+    return _brain_call("GET", "/later", "read the answer-later list")
+
+
+def cancel_later(item_id):
+    return _brain_call("DELETE", f"/later/{int(item_id)}", "cancel that question")
+
+
+def memory_facts(limit, offset, query):
+    return _brain_call("GET", "/memory/facts", "read what Arty learned recently",
+                       params={"limit": limit, "offset": offset, **({"q": query} if query else {})})
+
+
+def rate_reply(rating):
+    return _brain_call("POST", "/ratings", "send that rating", body={**rating, "client": CLIENT_NAME})
+
+
+def delete_rating(rating_id):
+    return _brain_call("DELETE", f"/ratings/{int(rating_id)}", "take that rating back")
 
 
 def _clip(text):
@@ -501,8 +605,10 @@ def llm_stream(user_input, extra_system=None, note="", arty_started=False):
     lead = ""  # sets a later step's words apart from what was said before its tools ran
     reports = []
     computer_steps = 0
+    last_round_text = ""
     for _round in range(MAX_TOOL_ROUNDS + 1):
         reply = yield from _stream(messages, offer, lead)
+        last_round_text = reply.get("content") or ""
         reports.append(reply.get("arty"))
         tools.note_brain_report(reply.get("arty"))
         calls = reply.get("tool_calls") or []
@@ -550,6 +656,8 @@ def llm_stream(user_input, extra_system=None, note="", arty_started=False):
         yield ""
     else:
         yield "I stopped after a lot of steps. Tell me if you want me to keep going."
+    if last_round_text.strip():
+        yield LastRound(last_round_text.strip())
     numbers = turn_numbers(reports, computer_steps)
     if numbers:
         yield TurnNumbers(numbers)

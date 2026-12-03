@@ -50,6 +50,10 @@ import app.arty.ArtyViewModel
 import app.arty.core.Announcement
 import app.arty.core.ArtyTask
 import app.arty.core.CalendarEvent
+import app.arty.core.ForgetWindow
+import app.arty.core.Learned
+import app.arty.core.MemoryKeys
+import app.arty.core.LearnedFact
 import app.arty.core.Lecture
 import app.arty.core.MemoryEntity
 import app.arty.core.MemorySearch
@@ -66,7 +70,7 @@ private const val LECTURE_REFRESH_MS = 15_000L
 
 /** Header shared by the management tabs: kicker, title, refresh. */
 @Composable
-private fun ScreenHeader(title: String, loading: Boolean, onRefresh: () -> Unit) {
+internal fun ScreenHeader(title: String, loading: Boolean, onRefresh: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
@@ -359,13 +363,19 @@ private sealed interface MemoryChange {
     data object Adding : MemoryChange
     data class Editing(val entity: MemoryEntity, val fact: String) : MemoryChange
     data class Deleting(val entity: MemoryEntity, val fact: String?) : MemoryChange
+    data object Forgetting : MemoryChange
+    data class ConfirmForgetting(val minutes: Int) : MemoryChange
 }
+
+private fun learnedEntity(fact: LearnedFact) = MemoryEntity(fact.entity, "", emptyList())
+
+private fun nowSeconds() = System.currentTimeMillis() / 1000.0
 
 @Composable
 fun MemoryScreen(vm: ArtyViewModel) {
     var filter by remember { mutableStateOf("") }
     var change by remember { mutableStateOf<MemoryChange?>(null) }
-    LaunchedEffect(Unit) { vm.refreshMemory() }
+    LaunchedEffect(Unit) { vm.refreshMemory(); vm.refreshLearned() }
     val shown = MemorySearch.matching(vm.memory, filter)
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
@@ -381,7 +391,8 @@ fun MemoryScreen(vm: ArtyViewModel) {
             if (shown.isEmpty() && !vm.loading) EmptyState(if (filter.isBlank()) "Arty hasn't remembered anything yet. Tap + to add something." else "Nothing matches \"$filter\".")
             val arrivals = rememberArrivals()
             LazyColumn(contentPadding = PaddingValues(12.dp, 0.dp, 12.dp, 88.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(shown, key = { it.name }) { entity ->
+                if (filter.isBlank()) recentlyLearned(vm, onChange = { change = it })
+                items(shown, key = { MemoryKeys.entity(it.name) }) { entity ->
                     MemoryCard(entity, Modifier.arrival(this, arrivals, entity.name), onChange = { change = it })
                 }
             }
@@ -392,7 +403,47 @@ fun MemoryScreen(vm: ArtyViewModel) {
             modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
         ) { Icon(Icons.Filled.Add, "Add to memory") }
     }
-    MemoryDialog(vm, change, onDone = { change = null })
+    MemoryDialog(vm, change, onDone = { change = null }, onForget = { change = MemoryChange.ConfirmForgetting(it) })
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.recentlyLearned(vm: ArtyViewModel, onChange: (MemoryChange) -> Unit) {
+    item(key = MemoryKeys.LEARNED_HEAD) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Recently learned", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f).padding(start = 4.dp))
+            ArtyTextButton("Forget recent learning", onClick = { onChange(MemoryChange.Forgetting) })
+        }
+    }
+    if (vm.learned.isEmpty()) item(key = if (vm.learnedFailed) MemoryKeys.LEARNED_FAILED else MemoryKeys.LEARNED_EMPTY) {
+        Text(
+            if (vm.learnedFailed) "Couldn't load what Arty learned recently. Tap Refresh at the top to try again."
+            else "Nothing has been learned lately. Facts Arty learns from now on appear here with when and how.",
+            style = MaterialTheme.typography.bodyMedium, color = ArtyColors.TextFaint, modifier = Modifier.padding(horizontal = 4.dp),
+        )
+    }
+    items(vm.learned, key = { MemoryKeys.fact(it) }) { fact -> LearnedCard(fact, onChange) }
+    if (vm.learnedNext != null) item(key = MemoryKeys.LEARNED_MORE) { ArtyOutlinedButton(onClick = vm::moreLearned) { Text("Show more") } }
+    item(key = MemoryKeys.LEARNED_END) { Text("Everything Arty knows", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(start = 4.dp, top = 8.dp)) }
+}
+
+@Composable
+private fun LearnedCard(fact: LearnedFact, onChange: (MemoryChange) -> Unit) {
+    Card(ArtyColors.Signal) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(fact.fact, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    listOf(fact.entity, Learned.line(fact, nowSeconds())).filter { it.isNotBlank() }.joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall, color = ArtyColors.TextDim,
+                )
+            }
+            ArtyIconButton(onClick = { onChange(MemoryChange.Editing(learnedEntity(fact), fact.fact)) }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Filled.Edit, "Edit", tint = ArtyColors.TextFaint, modifier = Modifier.size(18.dp))
+            }
+            ArtyIconButton(onClick = { onChange(MemoryChange.Deleting(learnedEntity(fact), fact.fact)) }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Filled.Delete, "Delete", tint = ArtyColors.TextFaint, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
 }
 
 @Composable
@@ -424,7 +475,7 @@ private fun MemoryCard(entity: MemoryEntity, modifier: Modifier, onChange: (Memo
 }
 
 @Composable
-private fun MemoryDialog(vm: ArtyViewModel, change: MemoryChange?, onDone: () -> Unit) {
+private fun MemoryDialog(vm: ArtyViewModel, change: MemoryChange?, onDone: () -> Unit, onForget: (Int) -> Unit) {
     when (change) {
         null -> Unit
         MemoryChange.Adding -> TextInputDialog(
@@ -442,6 +493,24 @@ private fun MemoryDialog(vm: ArtyViewModel, change: MemoryChange?, onDone: () ->
             onDismiss = onDone,
             initial = listOf(change.fact),
             onConfirm = { vm.editMemory(change.entity, change.fact, it[0].take(MemorySearch.MAX_FACT_CHARS)); onDone() },
+        )
+        MemoryChange.Forgetting -> TextInputDialog(
+            "Forget recent learning",
+            listOf("Minutes" to ForgetWindow.RANGE_HINT),
+            "Next",
+            onDismiss = onDone,
+            initial = listOf(ForgetWindow.DEFAULT_MINUTES.toString()),
+            onConfirm = { values ->
+                val minutes = ForgetWindow.minutes(values[0])
+                if (minutes == null) vm.notice = ForgetWindow.RANGE_HINT else onForget(minutes)
+            },
+        )
+        is MemoryChange.ConfirmForgetting -> AlertDialog(
+            onDismissRequest = onDone,
+            title = { Text(ForgetWindow.title(change.minutes)) },
+            text = { Text("Everything Arty learned in that time is deleted, for every chat on every app. Edits and older facts stay.") },
+            confirmButton = { ArtyTextButton("Forget", onClick = { vm.forgetRecent(change.minutes); onDone() }) },
+            dismissButton = { ArtyTextButton("Keep", onClick = onDone, colour = ArtyColors.TextDim) },
         )
         is MemoryChange.Deleting -> AlertDialog(
             onDismissRequest = onDone,

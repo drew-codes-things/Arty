@@ -23,16 +23,18 @@ Store.
 
 | Screen | What it does |
 |---|---|
-| Chat | Chats kept on the phone, a model picker (Arty Auto first, then each model once; a chat keeps its model), the model and role under each reply, a status line (turns, steps, speed, tokens, cache hit, context), attachments, Arty's files and pictures, read aloud |
+| Chat | Chats kept on the phone, a model picker (Arty Auto first, then each model once; a chat keeps its model), the model and role under each reply, a status line (turns, steps, speed, tokens, cache hit, context), attachments, Arty's files and pictures, read aloud. A **wait note** above the box when Arty is busy and its replies are slow (with the estimate, when the brain has one). An **Undo bar** while Arty holds a send or a delete for a few seconds: what will happen, a countdown that keeps running if the network blips, and **Undo**. **Thumbs** under each Arty reply (not on failed replies or private models; the brain keeps them for training Arty's own model) |
 | Updates | Reminders, briefings, task results and alerts as they happen, with Approve / Deny |
 | Tasks | Background tasks: start one, approve, deny, mark done or cancel |
 | Calendar | The next 30 days from Arty and Google; add events in plain words, remove Arty's own |
-| More | Schedules, lectures (record or add a recording; read the notes), memory (search, add, edit and delete what Arty remembers, for every app), read-aloud, **Notifications** (a switch per kind: email, server, tasks, approvals, reminders, calendar, lectures, Arty's own notices, other; a switched-off kind doesn't pop up or count on the badge but stays in Updates), the keys, **Approved devices** (every computer you approved, with a two-tap **Turn off** and a **Can control Arty CLI** switch), and **Computers** (follow Arty CLI on a computer that ran `/remote`: its transcript, Allow / Deny for its questions, a message box and Stop) |
+| More | Schedules, lectures (record or add a recording; read the notes), memory (search, add, edit and delete what Arty remembers, for every app; **Recently learned** with when and how each fact was learned; **Forget what Arty learned in the last N minutes**), **Answer later** (questions Arty is saving for when it is free, with the answers, and Cancel for the waiting ones), read-aloud, **Notifications** (a switch per kind: email, server, tasks, approvals, reminders, calendar, lectures, Arty's own notices, other; a switched-off kind doesn't pop up or count on the badge but stays in Updates), the keys, **Approved devices** (every computer you approved, with a two-tap **Turn off** and a **Can control Arty CLI** switch), and **Computers** (follow Arty CLI on a computer that ran `/remote`: its transcript, Allow / Deny for its questions, a message box and Stop) |
 | Approve a computer | Opened by the link a computer shows when it asks to join (`/ios/?authorise=CODE`): type the code it shows, then Approve or Deny. A failed approve has **Try again**. In a browser with no Arty key it shows the code with a link and a QR code to starfire's Arty devices page (when the brain has `BRAIN_STARFIRE_URL`), or **Paste an API key instead** |
 
 A new question (an approval in Updates or Tasks, or a computer's Allow / Deny) shows a short **New question** flash, and
 its buttons ignore taps, clicks, Enter and Space until it has been on screen for one second, so a tap aimed at
 something that just moved cannot answer it.
+
+Every chat is sent with its own id (`chat_id`), so "undo" typed in one chat only stops what that chat held. Text from the brain (what is held, what Arty learned, saved questions and their answers) is shown as plain text, never as HTML. The Undo bar, the wait note and the thumbs need a brain with the held, wait, later and ratings routes; on an older brain the Undo bar, the wait note and the thumbs stay quiet, while the Answer later page and the Recently learned list on the Memory page show the brain's error.
 
 It talks to the brain with the same API as the Android app ([docs/API.md](../../docs/API.md)), as client `ios`.
 
@@ -73,7 +75,8 @@ open to anyone while every API call still needs both keys (see [docs/cloudflare.
 | `js/chat.js`, `js/conversations.js` | Chat screen and the chats saved on the phone (same history window as Android) |
 | `js/turnstatus.js` | The model list (Arty Auto first, then each model once), the model and role under each reply, and the status line under the chat box |
 | `js/manage.js`, `js/updates.js`, `js/tasks.js` | Tasks, calendar, schedules, lectures, memory, approved devices and Updates |
-| `js/memory.js` | Search and the default "About" for the Memory page, where facts Arty remembers can be added, edited and deleted |
+| `js/memory.js`, `js/memoryedit.js`, `js/memorylive.js` | Search and the default "About" for the Memory page, where facts Arty remembers can be added, edited and deleted; the shared edit box; Recently learned and Forget the last N minutes |
+| `js/live.js`, `js/heldwatch.js`, `js/laterpage.js` | The wording and checks for the wait note, Undo bar, thumbs and Answer later; the poller that asks `GET /v1/held` only while a turn runs or something is held; the Answer later page |
 | `js/answerguard.js` | The one-second hold and "New question" flash on approval cards |
 | `js/cardpager.js` | Pages several waiting Allow cards with < and > buttons, a "2 of 3" count and the arrow keys |
 | `js/authorise.js` | The "approve this computer" sheet, and the starfire link and QR code when this browser has no key |

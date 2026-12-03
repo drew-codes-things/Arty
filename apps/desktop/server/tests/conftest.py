@@ -131,3 +131,11 @@ def no_learning_page_seen_before_the_test():
     learning_pages.forget()
     yield
     learning_pages.forget()
+
+
+@pytest.fixture(autouse=True)
+def chat_ids_stay_in_the_test_folder(tmp_path, monkeypatch):
+    from process import brain
+
+    monkeypatch.setattr(brain, "_chat_id_path", lambda: tmp_path / "chat.chat-id")
+    monkeypatch.setitem(brain._unsaved_chat, "id", "")

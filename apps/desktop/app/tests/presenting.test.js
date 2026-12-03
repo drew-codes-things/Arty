@@ -84,10 +84,12 @@ test('memory and updates are closed to the audience, the conversation and calend
   const { audienceMaySee } = load();
   assert.equal(audienceMaySee('memory', true), false);
   assert.equal(audienceMaySee('updates', true), false);
+  assert.equal(audienceMaySee('later', true), false);
   assert.equal(audienceMaySee('calendar', true), true);
   assert.equal(audienceMaySee(null, true), true);
   assert.equal(audienceMaySee('memory', false), true);
   assert.equal(audienceMaySee('updates', false), true);
+  assert.equal(audienceMaySee('later', false), true);
 });
 
 test('the chip tells what presenting does and names the shortcut', () => {
@@ -134,7 +136,7 @@ test('the page has the chip, the badge, the script and the rules that hide what 
   assert.match(page, /<button id="present"[^>]*title="[^"]*Ctrl\+Shift\+P[^"]*"/);
   assert.match(page, /id="presenting-badge"[^>]*>Presenting</);
   assert.ok(page.indexOf('presenting.js') > -1 && page.indexOf('presenting.js') < page.indexOf('app.js'));
-  for (const hidden of ['#mem', '#upd', '#read', '#memory', '#updates', '.past']) {
+  for (const hidden of ['#mem', '#upd', '#read', '#memory', '#updates', '#inbox-tabs', '#later', '.past']) {
     assert.match(styles, new RegExp(`\\.presenting[^{}]*${hidden.replace(/[.#]/g, '\\$&')}[^{}]*\\{[^}]*display:\\s*none`), `${hidden} is hidden while presenting`);
   }
   assert.match(styles, /html\.presenting\s*\{[^}]*font-size:\s*\d+%/);

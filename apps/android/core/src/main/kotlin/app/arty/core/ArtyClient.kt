@@ -25,6 +25,7 @@ class ArtyClient(
     private val connectTimeoutMs: Int = 15_000,
     private val readTimeoutMs: Int = 45_000,
     private val uploadTimeoutMs: Int = 300_000,
+    private val quickTimeoutMs: Int = QUICK_TIMEOUT_MS,
     private val clockMs: () -> Long = { System.nanoTime() / NANOS_PER_MILLI },
 ) {
     @Volatile
@@ -36,18 +37,19 @@ class ArtyClient(
         return listed.map {
             ModelOption(
                 it.getString("id"), it.optString("name", it.getString("id")), it.optString("model"), it.optString("description"),
-                it.optBoolean("available", true), it.optString("label"),
+                it.optBoolean("available", true), it.optString("label"), it.optBoolean("private"),
             )
         }
     }
 
     /** Starts a chat turn and returns its job id; poll it with [chatJob]. */
-    fun startChat(messages: List<ChatMessage>, model: String): String {
+    fun startChat(messages: List<ChatMessage>, model: String, chatId: String? = null): String {
         val history = JSONArray()
         messages.forEach { history.put(JSONObject().put("role", it.role).put("content", it.contentJson())) }
         // "client": the brain then knows this app can open calls and texts for the user.
         val body = JSONObject().put("model", model).put("messages", history).put("client", "phone")
             .put("features", JSONArray(listOf("device_actions", "camera"))).put("arty_named_model", true)
+        chatId?.let { body.put("chat_id", it) }
         return request("POST", "/v1/chat/jobs", body).getString("id")
     }
 
@@ -88,6 +90,7 @@ class ArtyClient(
             error = job.optStringOrNull("error"),
             partial = job.optStringOrNull("partial"),
             report = TurnReport.fromJson(job.optJSONObject("arty")),
+            wait = job.optJSONObject("wait")?.toWaitInfo(),
         )
     }
 
@@ -209,6 +212,104 @@ class ArtyClient(
         val body = JSONObject().put("entity", entity)
         fact?.let { body.put("fact", it) }
         request("POST", "/v1/memory/delete", body)
+    }
+
+    fun held(): List<HeldItem> =
+        exchangeJson("GET", "/v1/held", quickTimeoutMs).optJSONArray("held")?.objectsOnly().orEmpty().mapNotNull {
+            if (it.optString("id").isBlank()) return@mapNotNull null
+            HeldItem(
+                id = it.getString("id"),
+                tool = it.optString("tool"),
+                kind = it.optString("kind"),
+                summary = it.optString("summary"),
+                state = it.optString("state"),
+                secondsLeft = if (it.has("seconds_left") && !it.isNull("seconds_left")) it.optDouble("seconds_left") else null,
+            )
+        }
+
+    fun undoHeld(id: String): UndoOutcome {
+        if (!HELD_ID.matches(id)) throw ArtyException(-1, "That isn't something Arty is holding.")
+        return try {
+            request("POST", "/v1/held/${encode(id)}/undo", JSONObject())
+            UndoOutcome.Stopped
+        } catch (error: ArtyException) {
+            when (error.status) {
+                HTTP_CONFLICT -> UndoOutcome.TooLate
+                HTTP_NOT_FOUND -> UndoOutcome.Gone
+                else -> throw error
+            }
+        }
+    }
+
+    fun wait(): WaitInfo {
+        return exchangeJson("GET", "/v1/wait", quickTimeoutMs).toWaitInfo()
+    }
+
+    private fun JSONObject.toWaitInfo() = WaitInfo(
+        delayed = optBoolean("delayed"),
+        reason = optStringOrNull("reason").orEmpty(),
+        estimateSeconds = if (has("estimate_seconds") && !isNull("estimate_seconds")) optInt("estimate_seconds") else null,
+    )
+
+    fun later(): List<LaterItem> =
+        request("GET", "/v1/later").optJSONArray("items")?.objects().orEmpty().map {
+            LaterItem(
+                id = it.opt("id")?.toString().orEmpty(),
+                message = it.optString("message"),
+                status = it.optString("status"),
+                answer = it.optStringOrNull("answer"),
+                created = it.optDouble("created", 0.0),
+            )
+        }
+
+    fun cancelLater(id: String): Boolean {
+        if (!HELD_ID.matches(id)) throw ArtyException(-1, "That isn't something Arty has queued.")
+        return try {
+            request("DELETE", "/v1/later/${encode(id)}")
+            true
+        } catch (error: ArtyException) {
+            if (error.status != HTTP_CONFLICT) throw error
+            false
+        }
+    }
+
+    fun learnedFacts(offset: Int, limit: Int = Learned.PAGE_SIZE): LearnedPage {
+        val json = request("GET", "/v1/memory/facts?offset=$offset&limit=$limit")
+        val raw = json.optJSONArray("facts")?.objectsOnly().orEmpty()
+        val facts = raw.mapNotNull {
+            val fact = it.optStringOrNull("fact") ?: return@mapNotNull null
+            val learned = (it.opt("learned") as? Number)?.toDouble() ?: return@mapNotNull null
+            LearnedFact(it.optString("entity"), fact, learned, it.optStringOrNull("source"))
+        }
+        val untimedReached = raw.any { !it.has("learned") || it.isNull("learned") }
+        val next = if (json.has("next_offset") && !json.isNull("next_offset")) json.optInt("next_offset") else null
+        return LearnedPage(facts, next.takeUnless { untimedReached })
+    }
+
+    fun forgetRecent(minutes: Int): ForgetResult {
+        if (minutes !in ForgetWindow.MIN_MINUTES..ForgetWindow.MAX_MINUTES) throw ArtyException(-1, ForgetWindow.RANGE_HINT)
+        val json = request("POST", "/v1/memory/forget-recent", JSONObject().put("minutes", minutes))
+        return ForgetResult(json.optInt("removed"), json.optJSONArray("entities_removed")?.strings().orEmpty())
+    }
+
+    fun rate(reply: String, rating: String, message: String?): RatingOutcome {
+        val body = JSONObject().put("reply", reply).put("rating", rating).put("client", RATING_CLIENT)
+        message?.takeIf { it.isNotBlank() }?.let { body.put("message", it) }
+        return try {
+            val json = request("POST", "/v1/ratings", body)
+            RatingOutcome.Saved(if (json.has("id") && !json.isNull("id")) json.optLong("id") else null)
+        } catch (error: ArtyException) {
+            if (!Ratings.isQuietRefusal(error)) throw error
+            RatingOutcome.Refused
+        }
+    }
+
+    fun removeRating(id: Long) {
+        try {
+            request("DELETE", "/v1/ratings/$id")
+        } catch (error: ArtyException) {
+            if (error.status != HTTP_NOT_FOUND) throw error
+        }
     }
 
     fun remoteSessions(): List<RemoteSession> =
@@ -333,7 +434,7 @@ class ArtyClient(
         }
         try {
             connection.requestMethod = method
-            connection.connectTimeout = connectTimeoutMs
+            connection.connectTimeout = minOf(connectTimeoutMs, timeoutMs)
             connection.readTimeout = timeoutMs
             connection.instanceFollowRedirects = false
             if (withKey) connection.setRequestProperty("Authorization", "Bearer ${config.apiKey}")
@@ -344,10 +445,11 @@ class ArtyClient(
             }
             send(connection)
             val status = connection.responseCode
-            if (status in REDIRECTS) throw ArtyException(CLOUDFLARE_REFUSED, "Cloudflare refused the access id or secret. Check them in Connection.")
+            if (status in REDIRECTS) throw redirectFailure(status, connection.getHeaderField("Location"))
             if (status >= 400) {
                 val text = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                throw ArtyException(status, if (status == 404 && into != null) "That file has expired: Arty keeps files for 24 hours." else errorMessage(status, text))
+                val message = errorMessage(status, text)
+                throw ArtyException(status, if (status == 404 && into != null) "That file has expired: Arty keeps files for 24 hours." else message.text, fromBrain = message.fromBrain)
             }
             if (into != null) {
                 connection.inputStream.use { it.copyTo(into) }
@@ -361,7 +463,22 @@ class ArtyClient(
         }
     }
 
-    private fun errorMessage(status: Int, text: String): String {
+    private fun redirectFailure(status: Int, location: String?): ArtyException =
+        if (pointsAtAccessLogin(location)) ArtyException(CLOUDFLARE_REFUSED, Problem.ACCESS_LAPSED, accessLapsed = true)
+        else ArtyException(status, "Arty's address sent the app somewhere else. Use its full https address in Brain connection.")
+
+    private fun pointsAtAccessLogin(location: String?): Boolean {
+        val target = try {
+            URI(location ?: return false)
+        } catch (error: java.net.URISyntaxException) {
+            return false
+        }
+        return target.host?.lowercase()?.endsWith(ACCESS_HOST_SUFFIX) == true || target.path?.contains(ACCESS_PATH) == true
+    }
+
+    private class ErrorText(val text: String, val fromBrain: Boolean)
+
+    private fun errorMessage(status: Int, text: String): ErrorText {
         val fromBrain = try {
             JSONObject(text).optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
                 ?: JSONObject(text).optString("message").takeIf { it.isNotBlank() }
@@ -369,10 +486,10 @@ class ArtyClient(
             null
         }
         return when {
-            fromBrain != null -> fromBrain
-            status == 401 || status == 403 -> "Access refused. The app's keys may have been changed."
-            status in 502..530 -> "Arty's server isn't answering. The machine running its brain may be off."
-            else -> "Request failed (HTTP $status)."
+            fromBrain != null -> ErrorText(fromBrain, true)
+            status == 401 || status == 403 -> ErrorText("Access refused. The app's keys may have been changed.", false)
+            status in 502..530 -> ErrorText("Arty's server isn't answering. The machine running its brain may be off.", false)
+            else -> ErrorText("Request failed (HTTP $status).", false)
         }
     }
 
@@ -407,6 +524,13 @@ class ArtyClient(
         const val MAX_UPLOAD_BYTES = 95L * 1024 * 1024 // the brain's limit, set by Cloudflare's 100 MB cap
         const val IDENTITY_NOT_PROVEN = -2
         private const val CLOUDFLARE_REFUSED = 403
+        private const val QUICK_TIMEOUT_MS = 3_000
+        private const val ACCESS_HOST_SUFFIX = "cloudflareaccess.com"
+        private const val ACCESS_PATH = "/cdn-cgi/access/"
+        private const val HTTP_CONFLICT = 409
+        private const val HTTP_NOT_FOUND = 404
+        private const val RATING_CLIENT = "android"
+        private val HELD_ID = Regex("""[A-Za-z0-9_-]{1,100}""")
         private const val IDENTITY_PATH = "/v1/identity"
         internal const val IDENTITY_PROOF_LIFETIME_MS = 5 * 60 * 1000L
         private const val NANOS_PER_MILLI = 1_000_000L
@@ -447,6 +571,8 @@ private fun ChatMessage.contentJson(): Any {
 }
 
 private fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
+
+private fun JSONArray.objectsOnly(): List<JSONObject> = (0 until length()).mapNotNull { optJSONObject(it) }
 
 private fun JSONArray.strings(): List<String> = (0 until length()).map { getString(it) }
 

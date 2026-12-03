@@ -21,6 +21,7 @@ class ArtyClientTest {
     private lateinit var server: HttpServer
     private val seen = mutableListOf<Seen>()
     private val routes = mutableMapOf<String, Pair<Int, String>>()
+    private val slowRoutes = mutableMapOf<String, Long>()
     private val identityNonces = mutableListOf<String>()
     private val identityHeaders = mutableListOf<Map<String, String>>()
     private var identityKeys = listOf("other-key", "test-key")
@@ -54,6 +55,7 @@ class ArtyClientTest {
             }
             val body = exchange.requestBody.readBytes().decodeToString()
             seen += Seen(exchange.requestMethod, exchange.requestURI.toString(), headers, body)
+            slowRoutes["${exchange.requestMethod} ${exchange.requestURI}"]?.let { Thread.sleep(it) }
             val (status, reply) = routes["${exchange.requestMethod} ${exchange.requestURI}"] ?: (404 to """{"error":{"message":"not found"}}""")
             val bytes = reply.toByteArray()
             exchange.sendResponseHeaders(status, bytes.size.toLong())
@@ -450,7 +452,7 @@ class ArtyClientTest {
 
     @Test
     fun `a Cloudflare login redirect is reported as refused and not followed`() {
-        routes["redirect /v1/memory"] = 302 to "http://127.0.0.1:${server.address.port}/login"
+        routes["redirect /v1/memory"] = 302 to "https://team.example/cdn-cgi/access/login"
         routes["GET /login"] = 200 to """{"entities":[]}"""
         val error = assertFailsWith<ArtyException> { client.memory() }
         assertEquals(403, error.status)
@@ -490,5 +492,247 @@ class ArtyClientTest {
     fun `a bad session id never reaches the brain`() {
         assertFailsWith<ArtyException> { client.remoteEvents("../devices", 0, 0) }
         assertTrue(seen.isEmpty())
+    }
+
+    @Test
+    fun `a chat job carries the chat id`() {
+        routes["POST /v1/chat/jobs"] = 202 to """{"id":"job3","status":"running"}"""
+        client.startChat(listOf(ChatMessage("user", "hello")), "Arty", chatId = "1f0c-77aa")
+        assertEquals("1f0c-77aa", JSONObject(seen.single().body).getString("chat_id"))
+    }
+
+    @Test
+    fun `a chat job without a chat id sends none`() {
+        routes["POST /v1/chat/jobs"] = 202 to """{"id":"job4","status":"running"}"""
+        client.startChat(listOf(ChatMessage("user", "hello")), "Arty")
+        assertTrue(!JSONObject(seen.single().body).has("chat_id"))
+    }
+
+    @Test
+    fun `reads what is held`() {
+        routes["GET /v1/held"] = 200 to """{"held":[{"id":"a1","tool":"email_send","kind":"send","summary":"Email to Robin","state":"counting","created":1.0,"runs_at":9.0,"seconds_left":7.4},{"id":"b2","tool":"note_delete","kind":"delete","summary":"","state":"done","seconds_left":null}]}"""
+        val held = client.held()
+        assertEquals(listOf("a1", "b2"), held.map { it.id })
+        assertEquals(7.4, held[0].secondsLeft)
+        assertNull(held[1].secondsLeft)
+        assertEquals("delete", held[1].kind)
+    }
+
+    @Test
+    fun `undo posts to the item`() {
+        routes["POST /v1/held/a1/undo"] = 200 to """{"undone":[{"id":"a1"}]}"""
+        assertEquals(UndoOutcome.Stopped, client.undoHeld("a1"))
+        assertEquals("POST /v1/held/a1/undo", "${seen.single().method} ${seen.single().path}")
+    }
+
+    @Test
+    fun `undo that comes too late is told apart`() {
+        routes["POST /v1/held/a1/undo"] = 409 to """{"error":{"message":"it already ran"}}"""
+        routes["POST /v1/held/b2/undo"] = 404 to """{"error":{"message":"unknown"}}"""
+        assertEquals(UndoOutcome.TooLate, client.undoHeld("a1"))
+        assertEquals(UndoOutcome.Gone, client.undoHeld("b2"))
+    }
+
+    @Test
+    fun `undo with any other failure is raised`() {
+        routes["POST /v1/held/a1/undo"] = 500 to """{"error":{"message":"broken"}}"""
+        assertEquals(500, assertFailsWith<ArtyException> { client.undoHeld("a1") }.status)
+    }
+
+    @Test
+    fun `an id that is not a plain id never reaches the brain`() {
+        assertFailsWith<ArtyException> { client.undoHeld("../undo") }
+        assertFailsWith<ArtyException> { client.cancelLater("1/../2") }
+        assertTrue(seen.isEmpty())
+    }
+
+    @Test
+    fun `reads the wait note`() {
+        routes["GET /v1/wait"] = 200 to """{"busy":true,"reason":"training","message":"the GPU is training my own model","delayed":true,"estimate_seconds":150,"estimate":"about 3 minutes"}"""
+        val wait = client.wait()
+        assertTrue(wait.delayed)
+        assertEquals("training", wait.reason)
+        assertEquals(150, wait.estimateSeconds)
+        routes["GET /v1/wait"] = 200 to """{"busy":false,"delayed":false,"estimate":null,"estimate_seconds":null,"message":""}"""
+        assertNull(client.wait().estimateSeconds)
+    }
+
+    @Test
+    fun `a running chat job brings its own wait note`() {
+        routes["GET /v1/chat/jobs/j9"] = 200 to """{"id":"j9","status":"running","wait":{"delayed":true,"reason":"training","estimate_seconds":90,"ahead":0}}"""
+        val wait = client.chatJob("j9").wait
+        assertEquals(WaitInfo(true, "training", 90), wait)
+        routes["GET /v1/chat/jobs/j8"] = 200 to """{"id":"j8","status":"running"}"""
+        assertNull(client.chatJob("j8").wait)
+    }
+
+    @Test
+    fun `lists the later queue and cancels a waiting item`() {
+        routes["GET /v1/later"] = 200 to """{"items":[{"id":5,"message":"why is the sky blue","status":"waiting","answer":null,"created":100.5},{"id":4,"message":"hi there you","status":"done","answer":"Hello","created":90.0}],"waiting":1}"""
+        routes["DELETE /v1/later/5"] = 200 to """{"id":5,"status":"cancelled"}"""
+        val items = client.later()
+        assertEquals(listOf("5", "4"), items.map { it.id })
+        assertNull(items[0].answer)
+        assertEquals("Hello", items[1].answer)
+        assertTrue(client.cancelLater("5"))
+    }
+
+    @Test
+    fun `cancelling an item that is already being answered says so`() {
+        routes["DELETE /v1/later/5"] = 409 to """{"error":{"message":"being answered"}}"""
+        assertEquals(false, client.cancelLater("5"))
+    }
+
+    @Test
+    fun `learned facts skip names with no time and stop paging once untimed facts start`() {
+        routes["GET /v1/memory/facts?offset=0&limit=20"] = 200 to """{"facts":[{"entity":"Robin","type":"person","fact":"likes tea","learned":1796000000,"source":"chat"},{"entity":"Nova","type":"x","fact":null,"learned":null,"source":null},{"entity":"Atlas","type":"x","fact":"old","learned":null,"source":null}],"total":60,"offset":0,"limit":20,"next_offset":20}"""
+        val page = client.learnedFacts(0)
+        assertEquals(listOf("likes tea"), page.facts.map { it.fact })
+        assertEquals("chat", page.facts.single().source)
+        assertNull(page.nextOffset)
+    }
+
+    @Test
+    fun `a full page of timed facts gives the next page`() {
+        routes["GET /v1/memory/facts?offset=0&limit=20"] = 200 to """{"facts":[{"entity":"Robin","type":"person","fact":"likes tea","learned":1796000000,"source":"chat"}],"total":60,"offset":0,"limit":20,"next_offset":20}"""
+        assertEquals(20, client.learnedFacts(0).nextOffset)
+    }
+
+    @Test
+    fun `the last learned page has no next offset`() {
+        routes["GET /v1/memory/facts?offset=20&limit=20"] = 200 to """{"facts":[],"total":20,"offset":20,"limit":20,"next_offset":null}"""
+        assertNull(client.learnedFacts(20).nextOffset)
+    }
+
+    @Test
+    fun `forgets the last minutes`() {
+        routes["POST /v1/memory/forget-recent"] = 200 to """{"minutes":15,"removed":2,"facts":[{"entity":"Robin","fact":"a"}],"entities_removed":["Robin"]}"""
+        val result = client.forgetRecent(15)
+        assertEquals(2, result.removed)
+        assertEquals(listOf("Robin"), result.entitiesRemoved)
+        assertEquals(15, JSONObject(seen.single().body).getInt("minutes"))
+    }
+
+    @Test
+    fun `forgetting outside one to 1440 minutes never reaches the brain`() {
+        listOf(0, -5, 1441, 100000).forEach { minutes -> assertFailsWith<ArtyException> { client.forgetRecent(minutes) } }
+        assertTrue(seen.isEmpty())
+        routes["POST /v1/memory/forget-recent"] = 200 to """{"minutes":1,"removed":0,"facts":[],"entities_removed":[]}"""
+        client.forgetRecent(1)
+        client.forgetRecent(1440)
+        assertEquals(2, seen.size)
+    }
+
+    @Test
+    fun `rates a reply with the question and this app's name`() {
+        routes["POST /v1/ratings"] = 201 to """{"id":12,"rating":"up"}"""
+        assertEquals(RatingOutcome.Saved(12), client.rate("It is Tuesday.", "up", "what day is it"))
+        val sent = JSONObject(seen.single().body)
+        assertEquals("It is Tuesday.", sent.getString("reply"))
+        assertEquals("up", sent.getString("rating"))
+        assertEquals("what day is it", sent.getString("message"))
+        assertEquals("android", sent.getString("client"))
+        assertTrue(!sent.has("private"))
+    }
+
+    @Test
+    fun `a refused or unknown rating is quiet`() {
+        routes["POST /v1/ratings"] = 403 to """{"error":{"message":"private"}}"""
+        assertEquals(RatingOutcome.Refused, client.rate("a reply", "down", null))
+        routes["POST /v1/ratings"] = 404 to """{"error":{"message":"not in history"}}"""
+        assertEquals(RatingOutcome.Refused, client.rate("a reply", "down", null))
+        assertTrue(!JSONObject(seen[0].body).has("message"))
+    }
+
+    @Test
+    fun `a rating that fails otherwise is raised`() {
+        routes["POST /v1/ratings"] = 500 to """{"error":{"message":"broken"}}"""
+        assertEquals(500, assertFailsWith<ArtyException> { client.rate("a reply", "up", null) }.status)
+    }
+
+    @Test
+    fun `taking a rating off is a delete and a missing one is fine`() {
+        routes["DELETE /v1/ratings/12"] = 200 to """{}"""
+        client.removeRating(12)
+        assertEquals("DELETE /v1/ratings/12", "${seen.single().method} ${seen.single().path}")
+        client.removeRating(99)
+    }
+
+    @Test
+    fun `models say which are private`() {
+        routes["GET /v1/models?remote=1"] = 200 to """{"data":[{"id":"Arty"},{"id":"arty/nova","model":"nova","private":true}]}"""
+        assertEquals(listOf(false, true), client.models().map { it.private })
+    }
+
+    @Test
+    fun `a 403 that is not the brain's own answer is not a refusal`() {
+        routes["POST /v1/ratings"] = 403 to "<html>Forbidden</html>"
+        val error = assertFailsWith<ArtyException> { client.rate("a reply", "up", null) }
+        assertTrue(!error.fromBrain)
+        assertEquals(403, error.status)
+    }
+
+    @Test
+    fun `a lapsed Cloudflare Access session is told apart and is not a refusal`() {
+        routes["redirect /v1/ratings"] = 302 to "https://team.example/cdn-cgi/access/login"
+        val error = assertFailsWith<ArtyException> { client.rate("a reply", "up", null) }
+        assertTrue(error.accessLapsed)
+        assertTrue(!Ratings.isQuietRefusal(error))
+        assertEquals(Problem.ACCESS_LAPSED, Problem.text(error, "keep that rating"))
+    }
+
+    @Test
+    fun `the brain's own words are not shown as they are`() {
+        routes["POST /v1/held/a1/undo"] = 500 to """{"error":{"message":"Traceback: sqlite error in held_actions"}}"""
+        val error = assertFailsWith<ArtyException> { client.undoHeld("a1") }
+        assertTrue(error.fromBrain)
+        assertEquals("Arty couldn't stop that just now. Try again in a bit.", Problem.text(error, "stop that"))
+    }
+
+    @Test
+    fun `a redirect that is not the Access login is not called a lapsed sign-in`() {
+        routes["redirect /v1/memory"] = 301 to "https://example.org/v1/memory"
+        val error = assertFailsWith<ArtyException> { client.memory() }
+        assertTrue(!error.accessLapsed)
+        assertTrue(!Problem.text(error, "load that").contains("Cloudflare"))
+        assertTrue(Problem.text(error, "load that").contains("full https address in Brain connection"))
+    }
+
+    @Test
+    fun `a redirect to the Access host is a lapsed sign-in`() {
+        routes["redirect /v1/memory"] = 302 to "https://myteam.cloudflareaccess.com/cdn-cgi/access/login/x"
+        assertTrue(assertFailsWith<ArtyException> { client.memory() }.accessLapsed)
+    }
+
+    @Test
+    fun `a held item without an id is skipped and the rest are kept`() {
+        routes["GET /v1/held"] = 200 to """{"held":[{"tool":"email_send","kind":"send","state":"counting","seconds_left":5},{"id":"b2","kind":"send","summary":"x","state":"counting","seconds_left":4},"junk",null]}"""
+        assertEquals(listOf("b2"), client.held().map { it.id })
+    }
+
+    @Test
+    fun `a learned fact with a bad time is skipped and the rest are kept`() {
+        routes["GET /v1/memory/facts?offset=0&limit=20"] = 200 to """{"facts":[{"entity":"Robin","fact":"a","learned":"soon"},{"entity":"Robin","fact":"b","learned":1796000000},{"entity":"Robin","fact":"c"},5],"next_offset":20}"""
+        assertEquals(listOf("b"), client.learnedFacts(0).facts.map { it.fact })
+    }
+
+    @Test
+    fun `the busy check gives up after its short timeout`() {
+        routes["GET /v1/wait"] = 200 to """{"delayed":false}"""
+        slowRoutes["GET /v1/wait"] = 1_500
+        val quick = ArtyClient(ArtyConfig("http://127.0.0.1:${server.address.port}/", "test-key"), quickTimeoutMs = 300)
+        val started = System.nanoTime()
+        assertFailsWith<ArtyException> { quick.wait() }
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 1_200)
+    }
+
+    @Test
+    fun `the held check gives up after its short timeout`() {
+        routes["GET /v1/held"] = 200 to """{"held":[]}"""
+        slowRoutes["GET /v1/held"] = 1_500
+        val quick = ArtyClient(ArtyConfig("http://127.0.0.1:${server.address.port}/", "test-key"), quickTimeoutMs = 300)
+        val started = System.nanoTime()
+        assertFailsWith<ArtyException> { quick.held() }
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 1_200)
     }
 }

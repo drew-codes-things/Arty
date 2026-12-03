@@ -79,6 +79,20 @@ internet, a fake server on another Wi-Fi could pass the challenge on to the real
   screen for one second; a button on a notice is ignored in the first second after the notice appears.
 - **Tasks**, **Schedules** and **Memory** - what Arty's working on, what's planned, and what it remembers about you.
   Memory can be searched, added to, edited and deleted; changes reach every chat on every app.
+  Memory also has **Recently learned** (what Arty picked up lately, with when and how, editable and deletable, paged)
+  and **Forget the last minutes** (1 to 1440, with a confirm).
+- **Undo bar** - when Arty holds a send or a delete for a few seconds, a bar above the message box says what will
+  happen, counts down and has **Undo**. The app asks the brain every 5 seconds during a long reply and every second
+  while something is held, and stops when the app is in the background. A failed check keeps the bar and the
+  countdown going and tries again. If the thing has already gone through, it says so; a stopped one says "Undone".
+- **Chat ids** - every chat is sent with its own id (`chat_id`), so typing "undo" in one chat only stops what that chat held.
+- **Wait note** - above the message box when Arty's computer is busy and replies are slow, with the estimate when the brain has one.
+- **Answer later** (under More) - questions Arty is saving for when its computer is free, and the answers (shown as formatted text), with **Cancel** for
+  the ones still waiting.
+- **Thumbs** - under each reply from one of Arty's own models (not failed replies, private models or remote models).
+  Tap again to take a rating back. The brain keeps rated replies for training Arty's own model, and refuses ones it can't
+  find or that are private; the thumbs then go quietly. They stay hidden until the model list has loaded. A lapsed
+  Cloudflare sign-in is reported as that, not as a refusal.
 - **Calendar** - your events, and adding new ones.
 - **Computers** (under More) - follow Arty CLI on a computer that ran `/remote`: read what it's doing, answer its
   permission questions with Allow or Deny, send it a message, or Stop the current turn. A phone with its own device key

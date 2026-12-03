@@ -1,5 +1,7 @@
 import { ConversationStore, historyToSend, newChatModel, randomId, titleFor } from "./conversations.js";
 import { h, showToast } from "./dom.js";
+import { HeldWatcher } from "./heldwatch.js";
+import { canRateReply, chatIdFor, heldLine, heldSummary, ratingRequest, undoFailure, undoneMessage, usesArtyBrain, waitNote } from "./live.js";
 import { fileNameFromPath, mediaKind } from "./links.js";
 import { renderMarkdown, speakableText } from "./markdown.js";
 import { stampLabel } from "./messagestamp.js";
@@ -8,6 +10,10 @@ import { loadPreferences, savePreferences } from "./settings.js";
 import { REMOTE_SECTION, chatStats, defaultModel, drawnTabs, modelLabel, persistedPick, pickerTab, pickerTabs, replyModelLabel, statusLine } from "./turnstatus.js";
 
 const THINKING_TICK_MS = 1000;
+const HELD_TICK_MS = 1000;
+const MS_PER_SECOND = 1000;
+const NOT_IN_HISTORY = 404;
+const CANT_RATE_NOTE = "Arty can't keep a rating for this reply.";
 const SPEECH_LANGUAGE = "en-GB";
 const MAX_COMPOSER_HEIGHT = 160;
 const RING_WARN_PERCENT = 75;
@@ -27,6 +33,11 @@ export class ChatView {
     this.turn = null;
     this.models = [];
     this.tick = null;
+    this.modelsLoaded = false;
+    this.ratingBusy = new Set();
+    this.heldRows = new Map();
+    this.heldTick = null;
+    this.held = new HeldWatcher({ api, onChange: (items) => this.renderHeld(items) });
     this.buildLayout(container);
   }
 
@@ -53,7 +64,12 @@ export class ChatView {
       this.send();
     });
     this.statusBar = h("div", { class: "status-bar", "aria-label": "Chat status", hidden: true });
-    container.replaceChildren(h("div", { class: "model-row" }, h("label", { for: "model" }, "Model"), this.modelButton, this.modelPanel), this.messageList, composer, this.statusBar);
+    this.waitNote = h("p", { class: "wait-note", role: "status", hidden: true });
+    this.heldSummary = h("p", { class: "visually-hidden", role: "status", "aria-live": "polite" });
+    this.heldList = h("div", { class: "held-list" });
+    this.heldBar = h("div", { class: "held-bar", hidden: true }, this.heldSummary, this.heldList);
+    container.replaceChildren(h("div", { class: "model-row" }, h("label", { for: "model" }, "Model"), this.modelButton, this.modelPanel), this.messageList,
+      this.waitNote, this.heldBar, composer, this.statusBar);
   }
 
   start() {
@@ -67,10 +83,11 @@ export class ChatView {
   async loadModels() {
     try {
       this.models = await this.api.models();
+      this.modelsLoaded = true;
     } catch (error) {
       showToast(`Couldn't load the models: ${error.message}`);
     }
-    this.renderModels();
+    this.render();
   }
 
   renderModels() {
@@ -133,6 +150,7 @@ export class ChatView {
     this.current = found;
     savePreferences(this.storage, { lastChat: id });
     this.render();
+    if (!this.modelsLoaded) this.loadModels();
   }
 
   newChat() {
@@ -218,7 +236,7 @@ export class ChatView {
   async startTurn(conversation) {
     this.beginTurn(conversation.id);
     try {
-      const jobId = await this.api.startChat(historyToSend(conversation.messages), conversation.model);
+      const jobId = await this.api.startChat(historyToSend(conversation.messages), conversation.model, chatIdFor(conversation.id));
       const stored = this.store.get(conversation.id);
       if (stored) this.store.save({ ...stored, pendingJobId: jobId });
       await this.awaitReply(conversation.id, jobId);
@@ -232,6 +250,73 @@ export class ChatView {
     clearInterval(this.tick);
     this.tick = setInterval(() => this.updateElapsed(), THINKING_TICK_MS);
     this.render();
+    this.held.setTurnActive(true);
+  }
+
+  noteWait(conversationId, wait) {
+    if (!this.turn) return;
+    this.showWait(usesArtyBrain(this.store.get(conversationId)?.model) ? wait : null);
+  }
+
+  showWait(wait) {
+    const note = waitNote(wait);
+    this.waitNote.textContent = note;
+    this.waitNote.hidden = note === "";
+  }
+
+  hideWait() {
+    this.showWait(null);
+  }
+
+  renderHeld(items) {
+    this.heldBar.hidden = items.length === 0;
+    const current = new Set(items.map((item) => item.id));
+    for (const [id, row] of this.heldRows) {
+      if (current.has(id)) continue;
+      row.element.remove();
+      this.heldRows.delete(id);
+    }
+    for (const item of items) {
+      if (!this.heldRows.has(item.id)) this.addHeldRow(item);
+      this.heldRows.get(item.id).item = item;
+    }
+    const summary = heldSummary(items);
+    if (this.heldSummary.textContent !== summary) this.heldSummary.textContent = summary;
+    this.updateHeldText();
+    if (items.length && !this.heldTick) this.heldTick = setInterval(() => this.updateHeldText(), HELD_TICK_MS);
+    if (!items.length) {
+      clearInterval(this.heldTick);
+      this.heldTick = null;
+    }
+  }
+
+  addHeldRow(item) {
+    const text = h("span", { class: "held-text" });
+    const button = h("button", { type: "button", class: "button small", "aria-label": `Undo: ${item.summary || item.tool}`,
+      onclick: () => this.undoHeld(this.heldRows.get(item.id).item, button) }, "Undo");
+    const element = h("div", { class: "held-item" }, text, button);
+    this.heldList.append(element);
+    this.heldRows.set(item.id, { element, text, item });
+  }
+
+  updateHeldText() {
+    const now = performance.now();
+    for (const row of this.heldRows.values()) {
+      const line = heldLine(row.item, (now - (row.item.receivedAt ?? now)) / MS_PER_SECOND);
+      if (row.text.textContent !== line) row.text.textContent = line;
+    }
+  }
+
+  async undoHeld(item, button) {
+    button.disabled = true;
+    try {
+      await this.api.undoHeld(item.id);
+      showToast(undoneMessage(item.kind));
+    } catch (error) {
+      showToast(undoFailure(error));
+    }
+    button.disabled = false;
+    this.held.refresh();
   }
 
   async awaitReply(conversationId, jobId) {
@@ -240,6 +325,7 @@ export class ChatView {
         this.turn.partial = partial;
         if (this.current.id === conversationId) this.render();
       },
+      onWait: (wait) => this.noteWait(conversationId, wait),
       onPick: (pick) => {
         if (this.turn.pick?.model === pick.model && this.turn.pick?.role === pick.role) return;
         this.turn.pick = pick;
@@ -248,7 +334,7 @@ export class ChatView {
     });
     const { text, action } = result.failed ? { text: result.text, action: null } : splitPhoneAction(result.text);
     this.finishTurn(conversationId, {
-      role: "assistant", content: text, failed: result.failed, tools: result.toolsUsed ?? [], phone: action, ...(result.arty ? { arty: result.arty } : {}),
+      role: "assistant", content: text, ...(!result.failed && result.text !== text ? { rawContent: result.text } : {}), failed: result.failed, tools: result.toolsUsed ?? [], phone: action, ...(result.arty ? { arty: result.arty } : {}),
     });
   }
 
@@ -262,6 +348,8 @@ export class ChatView {
   finishTurn(conversationId, reply) {
     clearInterval(this.tick);
     this.turn = null;
+    this.hideWait();
+    this.held.setTurnActive(false);
     const stored = this.store.get(conversationId);
     if (!stored) return this.render();
     const switched = persistedPick(reply.arty);
@@ -284,7 +372,7 @@ export class ChatView {
     this.titleElement.textContent = this.current.messages.length ? this.current.title : "Arty";
     this.renderModels();
     const showingTurn = this.turn?.conversationId === this.current.id;
-    const items = this.current.messages.map((message, index) => this.messageElement(message, index === this.current.messages.length - 1));
+    const items = this.current.messages.map((message, index) => this.messageElement(message, index === this.current.messages.length - 1, index));
     if (showingTurn) items.push(this.thinkingElement());
     if (items.length === 0) items.push(this.emptyState());
     this.messageList.replaceChildren(...items);
@@ -330,7 +418,7 @@ export class ChatView {
       this.turn.partial ? partial : null);
   }
 
-  messageElement(message, isLast) {
+  messageElement(message, isLast, index) {
     if (message.role === "user") {
       return h("div", { class: "message user" },
         message.content ? h("div", { class: "bubble" }, message.content) : null,
@@ -343,14 +431,71 @@ export class ChatView {
       h("button", { type: "button", class: "link-button", onclick: () => this.speak(message.content) }, "Read aloud"),
       h("button", { type: "button", class: "link-button", onclick: () => this.copy(message.content) }, "Copy"),
     ];
+    if (canRateReply(message, this.current.model, this.models, this.modelsLoaded)) actions.push(...this.ratingButtons(message, index));
     if (message.failed && isLast && !this.turn) actions.push(h("button", { type: "button", class: "link-button accent", onclick: () => this.retry() }, "Retry"));
     const modelLabel = replyModelLabel(message.arty, this.models);
     return h("div", { class: `message assistant${message.failed ? " failed" : ""}` },
       modelLabel ? h("div", { class: "message-model" }, modelLabel) : null,
       bubble,
       message.phone ? this.phoneActionElement(message.phone) : null,
+      message.tools?.includes("later_queued") ? h("p", { class: "notice" }, "Saved to answer later. Find it under More > Answer later.") : null,
       message.tools?.length ? h("div", { class: "message-tools" }, message.tools.map((tool) => h("span", { class: "chip" }, tool))) : null,
       h("div", { class: "message-actions" }, actions, h("span", { class: "message-time" }, stampLabel(message.sent))));
+  }
+
+  ratingButtons(message, index) {
+    const busy = this.ratingBusy.has(this.ratingKey(index));
+    const button = (value, label, symbol) => h("button", { type: "button", class: `link-button thumb${message.rating === value ? " chosen" : ""}`,
+      "aria-label": label, "aria-pressed": String(message.rating === value), disabled: busy, onclick: () => this.rateReply(index, value) }, symbol);
+    return [button("up", "Good reply", "\u{1F44D}"), button("down", "Bad reply", "\u{1F44E}")];
+  }
+
+  patchMessage(conversationId, index, changes) {
+    const stored = this.store.get(conversationId);
+    if (!stored?.messages[index]) return;
+    const messages = stored.messages.map((message, position) => (position === index ? { ...message, ...changes } : message));
+    const saved = this.store.save({ ...stored, messages });
+    if (this.current.id === conversationId) {
+      this.current = saved;
+      this.render();
+    }
+  }
+
+  ratingKey(index) {
+    return `${this.current.id}:${index}`;
+  }
+
+  async rateReply(index, value) {
+    const key = this.ratingKey(index);
+    if (this.ratingBusy.has(key)) return;
+    this.ratingBusy.add(key);
+    const conversationId = this.current.id;
+    const reply = this.current.messages[index];
+    const previous = { rating: reply.rating ?? null, ratingId: reply.ratingId ?? null };
+    const chosen = previous.rating === value ? null : value;
+    this.patchMessage(conversationId, index, { rating: chosen });
+    try {
+      await this.sendRating(conversationId, index, chosen, previous);
+    } catch (error) {
+      this.patchMessage(conversationId, index, previous);
+      showToast(`Arty didn't keep that rating: ${error.message}`);
+    } finally {
+      this.ratingBusy.delete(key);
+      this.render();
+    }
+  }
+
+  async sendRating(conversationId, index, chosen, previous) {
+    if (chosen === null) {
+      if (previous.ratingId !== null) await this.api.removeRating(previous.ratingId);
+      this.patchMessage(conversationId, index, { rating: null, ratingId: null });
+      return;
+    }
+    const answer = await this.api.rate(ratingRequest(this.store.get(conversationId)?.messages ?? [], index, chosen));
+    if (!answer.refused) return this.patchMessage(conversationId, index, { rating: chosen, ratingId: answer.id ?? null });
+    this.patchMessage(conversationId, index, { rating: null, ratingId: null, noRating: true });
+    if (answer.status === NOT_IN_HISTORY) showToast(CANT_RATE_NOTE);
+    return undefined;
   }
 
   phoneActionElement(action) {

@@ -4,7 +4,7 @@ const PRESENTING_STORAGE_KEY = 'presenting';
 const PRESENTING_CLASS = 'presenting';
 const PRESENT_SHORTCUT_LABEL = 'Ctrl+Shift+P';
 const PRESENT_SHORTCUT_KEY = 'p';
-const PRESENTING_HIDDEN_VIEWS = ['memory', 'updates'];
+const PRESENTING_HIDDEN_VIEWS = ['memory', 'updates', 'later'];
 const PRIVATE_MODEL_LABEL = /\(private\)\s*$/i;
 const AUDIENCE_MODEL_NAME = 'Arty Auto';
 const ADDRESS_PLACEHOLDER = 'the server';
@@ -45,7 +45,7 @@ function audienceMaySee(view, presenting) {
 }
 
 function presentTooltip(presenting) {
-  const hides = 'hides memory, past chats, notifications, addresses and private models, and makes the text bigger';
+  const hides = 'hides memory, the answer-later list, past chats, notifications, addresses and private models, and makes the text bigger';
   return presenting
     ? `Presentation mode is on (${PRESENT_SHORTCUT_LABEL} to turn it off)`
     : `Presentation mode: ${hides} (${PRESENT_SHORTCUT_LABEL})`;

@@ -50,7 +50,7 @@ itself and [Arty for your browser](../../extensions/browser/README.md).
   orb or press **Ctrl+Shift+Space** to talk; tap the orb or press Esc to stop it talking. **WAKE** listens for
   "Arty, ..." hands-free.
 - **Presentation mode** - for showing Arty to other people. The screen chip beside the orb, or **Ctrl+Shift+P** while
-  the window is in front, hides the Memory and Updates views, the chat history on screen, the read-aloud chip, desktop
+  the window is in front, hides the Memory, Updates and Later views, the chat history on screen, the read-aloud chip, desktop
   notifications and spoken updates, models from the private add-on, addresses in error messages and tooltips, and the
   tray's connect, phone code and Chrome sites screens; the text is bigger and a **Presenting** badge shows. Arty answers
   as normal. It is remembered between runs and off by default.
@@ -69,9 +69,17 @@ itself and [Arty for your browser](../../extensions/browser/README.md).
   message, and each reply says which model and role it used), then every model Arty offers, once each. The bar
   above the message box shows turns, steps, speed, tokens, cache hit and how full the context window is.
 - **Memory** - the **MEM** chip lists what Arty remembers, with search, add, edit and delete; changes reach every
-  chat on every app.
+  chat on every app. A **Recently learned** box on top shows what Arty picked up lately, when and from where, with
+  **Forget the last 10 minutes** to take back everything it learned in that time.
 - **Updates** - the **UPD** chip shows reminders, briefings, task results and approvals with a count of new ones.
   New ones are read out, and pop up as a desktop notification while the window isn't focused.
+  The **Later** tab beside Updates lists questions Arty is waiting to answer when the GPU is free, with Cancel,
+  and the ones it has answered. Say yes when Arty offers to answer later.
+- **Undo** - when Arty sends an email or deletes something for you, a bar above the message box says what will
+  happen, counts down the seconds and has an **Undo** button. It only checks while Arty is answering or something is
+  held. If the GPU is busy, a line under the orb says "Arty is busy, about 45 s" while the reply is on its way.
+- **Thumbs** - a thumbs up and thumbs down under each of Arty's replies. They are left off replies from private
+  models, and Arty keeps nothing from a rating it refuses.
 - **Screen and clipboard** - "Ask about my screen" (**Ctrl+Alt+Space**) and "Explain what I copied"
   (**Ctrl+Alt+E**) from the tray.
 - **Always there** - a small window in Arty's own style that lives in the tray. **Ctrl+Shift+A** shows or hides it,

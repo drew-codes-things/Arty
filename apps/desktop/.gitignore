@@ -4,6 +4,7 @@ arty_config.yaml
 cache/
 character_config.yaml
 chat_history.json
+chat_history.chat-id
 *.log
 node_modules/
 portal_token

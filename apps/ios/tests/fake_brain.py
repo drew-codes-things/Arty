@@ -54,6 +54,23 @@ announcements = [
 ]
 lectures = [{"id": 1, "title": "Networking week 6", "status": "done", "duration": 3000, "cards": 12, "error": None,
              "created": time.time() - 86400, "notes": "## Subnetting\n- /24 has 254 hosts", "transcript": "..."}]
+HOLD_SECONDS = 25
+wait_state = {"busy": True}
+ratings_state = {"refuse": False}
+held_items: list[dict] = []
+later_items = [
+    {"id": 1, "message": "Compare three NAS boxes for the homelab and say which suits a small flat", "status": "waiting", "answer": None,
+     "tools_used": [], "client": "ios", "created": time.time() - 600, "finished": None},
+    {"id": 2, "message": "What changed in the last Proxmox release?", "status": "done",
+     "answer": "**Version 9.1** added:\n\n- a new backup option\n- a storage fix\n\n<b>No markup here</b>", "tools_used": ["web_search"], "client": "ios",
+     "created": time.time() - 7200, "finished": time.time() - 3600},
+]
+ratings: dict[int, dict] = {}
+learned = [
+    {"entity": "Sam", "type": "person", "fact": "Lives nearby", "learned": time.time() - 90, "source": "chat"},
+    {"entity": "Garden", "type": "topic", "fact": "Has a pond <i>and</i> a shed", "learned": time.time() - 3000, "source": "tool"},
+    {"entity": "Sam", "type": "person", "fact": "Plays five-a-side on Thursdays", "learned": time.time() - 90000, "source": "app"},
+]
 memory = {"entities": [{"name": "Sam", "entityType": "person", "observations": ["Plays five-a-side on Thursdays", "Lives nearby"]}]}
 
 
@@ -77,6 +94,22 @@ def fake_memory_edit(action, body):
         memory["entities"].remove(entity)
         return 200, {"entity": entity["name"], "removed": "entity"}
     return 404, {"error": {"message": "not found"}}
+
+
+def held_view(item):
+    left = max(0.0, item["runs_at"] - time.time())
+    state = item["state"]
+    if state == "counting" and left <= 0:
+        state = "done"
+    return {"id": item["id"], "tool": item["tool"], "kind": item["kind"], "summary": item["summary"], "state": state,
+            "created": item["created"], "runs_at": item["runs_at"], "seconds_left": left if state == "counting" else None}
+
+
+def hold_for(said):
+    if "email" not in said.lower():
+        return
+    held_items.append({"id": f"h{next(ids)}", "tool": "email_send", "kind": "send", "summary": "Email to Robin: lunch on Friday",
+                       "state": "counting", "created": time.time(), "runs_at": time.time() + HOLD_SECONDS})
 
 
 def fake_pick(body: dict) -> dict:
@@ -143,8 +176,25 @@ class FakeBrain(BaseHTTPRequestHandler):
             return self.send_json(200, {"auto": AUTO_LISTING, "data": [
                 {"id": "Arty", "object": "model", "model": "qwen3:14b"},
                 {"id": "arty/qwen3:14b", "name": "Arty (qwen3:14b)", "object": "model", "model": "qwen3:14b"},
+                {"id": "arty/private:8b", "name": "Arty (Private 8B)", "object": "model", "model": "private:8b", "private": True},
                 {"id": "solo/side-model:12b", "name": "side-model:12b (on its own: no Arty, no memory)", "object": "model", "model": "side-model:12b"},
             ]})
+        if segments == ["v1", "held"]:
+            return self.send_json(200, {"held": [held_view(item) for item in held_items]})
+        if segments == ["v1", "wait"]:
+            busy = wait_state["busy"]
+            return self.send_json(200, {"busy": busy, "reason": "training" if busy else None, "message": "the GPU is training my own model" if busy else "",
+                                        "free_at": None, "ahead": 0, "delayed": busy, "estimate_seconds": 150 if busy else None,
+                                        "estimate": "about 3 minutes" if busy else None, "samples": 4})
+        if segments == ["v1", "later"]:
+            return self.send_json(200, {"items": later_items, "waiting": sum(1 for item in later_items if item["status"] == "waiting")})
+        if segments == ["v1", "memory", "facts"]:
+            offset = int(query.get("offset", ["0"])[0])
+            limit = int(query.get("limit", ["50"])[0])
+            page = learned[offset:offset + limit]
+            following = offset + limit
+            return self.send_json(200, {"facts": page, "total": len(learned), "offset": offset, "limit": limit,
+                                        "next_offset": following if following < len(learned) else None})
         if len(segments) == 4 and segments[:3] == ["v1", "chat", "jobs"]:
             with lock:
                 job = jobs.get(segments[3])
@@ -152,7 +202,9 @@ class FakeBrain(BaseHTTPRequestHandler):
                     return self.send_json(404, {"error": {"message": "no such chat job"}})
                 job["polls"] += 1
                 if job["polls"] <= POLLS_BEFORE_ANSWER:
-                    return self.send_json(200, {"status": "running", "partial": "Here's what I found:", "arty": job["pick"]})
+                    busy = wait_state["busy"]
+                    wait = {"busy": busy, "reason": "training" if busy else None, "delayed": busy, "estimate": "about 3 minutes" if busy else None}
+                    return self.send_json(200, {"status": "running", "partial": "Here's what I found:", "arty": job["pick"], "wait": wait})
                 report = {**job["pick"], "steps": 2, "usage": FAKE_USAGE}
                 return self.send_json(200, {"status": "done", "answer": ANSWER, "tools_used": ["weather", "calendar"], "arty": report})
         if segments == ["v1", "announcements"]:
@@ -195,13 +247,40 @@ class FakeBrain(BaseHTTPRequestHandler):
             announcements.append({"id": announcements[-1]["id"] + 1, "kind": "alert", "title": body.get("title", "Alert"),
                                   "message": body.get("message", ""), "task_id": None, "actions": [], "created": time.time()})
             return self.send_json(201, {"ok": True})
-        if len(segments) == 3 and segments[:2] == ["v1", "memory"]:
-            return self.send_json(*fake_memory_edit(segments[2], body))
         if segments == ["v1", "chat", "jobs"]:
             job_id = f"job{next(ids)}"
             with lock:
                 jobs[job_id] = {"polls": 0, "pick": fake_pick(body)}
+            hold_for(json.dumps((body.get("messages") or [{}])[-1].get("content", "")))
             return self.send_json(202, {"id": job_id})
+        if segments == ["test", "ratings"]:
+            ratings_state["refuse"] = bool(body.get("refuse", False))
+            return self.send_json(200, ratings_state)
+        if segments == ["test", "wait"]:
+            wait_state["busy"] = bool(body.get("busy", True))
+            return self.send_json(200, wait_state)
+        if len(segments) == 4 and segments[:2] == ["v1", "held"] and segments[3] == "undo":
+            item = next((held for held in held_items if held["id"] == segments[2]), None)
+            if item is None:
+                return self.send_json(404, {"error": {"message": "nothing held with that id"}})
+            if item["state"] != "counting" or item["runs_at"] <= time.time():
+                return self.send_json(409, {"error": {"message": "That already went through."}})
+            item["state"] = "cancelled"
+            return self.send_json(200, {"undone": [held_view(item)]})
+        if segments == ["v1", "memory", "forget-recent"]:
+            cutoff = time.time() - int(body["minutes"]) * 60
+            gone = [item for item in learned if item["learned"] >= cutoff]
+            learned[:] = [item for item in learned if item["learned"] < cutoff]
+            return self.send_json(200, {"minutes": body["minutes"], "removed": len(gone), "facts": [{"entity": i["entity"], "fact": i["fact"]} for i in gone],
+                                        "entities_removed": []})
+        if len(segments) == 3 and segments[:2] == ["v1", "memory"]:
+            return self.send_json(*fake_memory_edit(segments[2], body))
+        if segments == ["v1", "ratings"]:
+            if ratings_state["refuse"] or body.get("private"):
+                return self.send_json(403, {"error": {"message": "ratings are not kept for private chats"}})
+            rating_id = next(ids)
+            ratings[rating_id] = body
+            return self.send_json(201, {"id": rating_id, "rating": body["rating"]})
         if segments == ["v1", "tasks"]:
             task = {"id": next(ids), "title": body["instructions"][:40], "instructions": body["instructions"], "status": "queued",
                     "waiting": None, "result": None, "updated": time.time()}
@@ -230,6 +309,17 @@ class FakeBrain(BaseHTTPRequestHandler):
         segments, _ = self.route()
         if not self.authorised():
             return
+        if len(segments) == 3 and segments[:2] == ["v1", "ratings"]:
+            ratings.pop(int(segments[2]), None)
+            return self.send_json(200, {"ok": True})
+        if len(segments) == 3 and segments[:2] == ["v1", "later"]:
+            item = next((later for later in later_items if str(later["id"]) == segments[2]), None)
+            if item is None:
+                return self.send_json(404, {"error": {"message": "no such item"}})
+            if item["status"] != "waiting":
+                return self.send_json(409, {"error": {"message": "It is already being answered."}})
+            item["status"] = "cancelled"
+            return self.send_json(200, item)
         if len(segments) == 3 and segments[:2] == ["v1", "schedules"]:
             for schedule in schedules:
                 if schedule["id"] == int(segments[2]):

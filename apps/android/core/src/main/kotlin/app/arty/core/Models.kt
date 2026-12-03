@@ -9,7 +9,12 @@ data class ArtyConfig(
 )
 
 /** A failed request: [status] is the HTTP status, or 0 when the server couldn't be reached. */
-class ArtyException(val status: Int, message: String) : Exception(message)
+class ArtyException(
+    val status: Int,
+    message: String,
+    val fromBrain: Boolean = false,
+    val accessLapsed: Boolean = false,
+) : Exception(message)
 
 /** A file uploaded to Arty (kept there for 24 hours). [kind] is "image", "audio", "video" or "other". */
 data class Attachment(val fileId: String, val name: String, val mime: String, val kind: String, val size: Long)
@@ -26,6 +31,7 @@ data class ChatJob(
     /** The answer's first sentences while Arty writes the rest; the answer starts with them. */
     val partial: String? = null,
     val report: TurnReport? = null,
+    val wait: WaitInfo? = null,
 ) {
     val finished: Boolean get() = status != "running"
 }
@@ -56,6 +62,7 @@ data class ModelOption(
     val description: String = "",
     val available: Boolean = true,
     val label: String = "",
+    val private: Boolean = false,
 )
 
 /** A background task. When [status] is "waiting", [waitingKind] is "approval" or "user". */

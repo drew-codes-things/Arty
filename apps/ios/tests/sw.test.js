@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import vm from "node:vm";
 
 function loadWorker() {
@@ -41,4 +41,11 @@ test("app files are still cached under their own address", async () => {
   const worker = loadWorker();
   await visit(worker, "https://arty.example/ios/js/app.js");
   assert.deepEqual(worker.puts, ["https://arty.example/ios/js/app.js"]);
+});
+
+test("the offline cache lists every script the app loads", () => {
+  const worker = readFileSync(new URL("../sw.js", import.meta.url), "utf8");
+  const scripts = readdirSync(new URL("../js/", import.meta.url)).filter((name) => name.endsWith(".js"));
+  const missing = scripts.filter((name) => !worker.includes(`"js/${name}"`));
+  assert.deepEqual(missing, []);
 });

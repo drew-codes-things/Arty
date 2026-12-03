@@ -26,7 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "server"))
 
 import anyio
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -264,6 +264,7 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
     shown = []  # everything shown, spoken or not (a draft to copy is only shown)
     actions = []
     numbers = None
+    last_round = ""
     index = 0
     interrupted = False
     if look:
@@ -293,6 +294,9 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
                 if stop_at() is not None:
                     interrupted = True
                     break
+                if isinstance(delta, brain.LastRound):
+                    last_round = delta.text
+                    continue
                 if isinstance(delta, brain.TurnNumbers):
                     numbers = delta.report
                     _follow_a_staying_switch(numbers)
@@ -332,8 +336,9 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
         heard = f"{heard}..." if heard else ""
     else:
         heard = " ".join(shown)
-    brain.save_turn(user_text, heard, actions=actions, numbers=numbers)
-    yield _ndjson({"type": "interrupted" if interrupted else "done", "chunks": index, "reply": heard})
+    kept = {"rate_text": last_round} if last_round and not interrupted else {}
+    brain.save_turn(user_text, heard, actions=actions, numbers=numbers, **kept)
+    yield _ndjson({"type": "interrupted" if interrupted else "done", "chunks": index, "reply": heard, "rate_text": last_round})
 
 
 @app.post("/chat/stream")
@@ -913,9 +918,72 @@ def memory_change(action: str, change: dict):
         return JSONResponse({"error": {"message": "not found"}}, status_code=404)
     try:
         status, answer = brain.change_memory(action, change)
+    except brain.BrainTimeout as error:
+        return JSONResponse({"error": {"message": str(error)}}, status_code=504)
     except brain.BrainError as error:
         return JSONResponse({"error": {"message": str(error)}}, status_code=502)
     return JSONResponse(answer, status_code=status)
+
+
+def _brain_answer(call, *args, **kwargs):
+    try:
+        status, answer = call(*args, **kwargs)
+    except brain.BrainError as error:
+        return JSONResponse({"error": {"message": str(error)}}, status_code=502)
+    return JSONResponse(answer, status_code=status)
+
+
+MEMORY_FACTS_PAGE_MOST = 200
+RATING_TEXT_MOST = 20000
+
+
+class RatingIn(BaseModel):
+    reply: str = Field(min_length=1, max_length=RATING_TEXT_MOST)
+    rating: Literal["up", "down"]
+    message: str | None = Field(default=None, max_length=RATING_TEXT_MOST)
+    note: str | None = Field(default=None, max_length=RATING_TEXT_MOST)
+
+
+@app.get("/memory/facts")
+def memory_facts(limit: int = Query(8, ge=1, le=MEMORY_FACTS_PAGE_MOST), offset: int = Query(0, ge=0), q: str = ""):
+    return _brain_answer(brain.memory_facts, limit=limit, offset=offset, query=q)
+
+
+@app.get("/held")
+def held():
+    return _brain_answer(brain.held)
+
+
+@app.post("/held/{hold_id}/undo")
+def undo_one_held(hold_id: str):
+    if not brain.HOLD_ID_PATTERN.fullmatch(hold_id):
+        return JSONResponse({"error": {"message": "not found"}}, status_code=404)
+    return _brain_answer(brain.undo_held, hold_id)
+
+
+@app.get("/wait")
+def wait_estimate():
+    return _brain_answer(brain.wait_estimate)
+
+
+@app.get("/later")
+def later_items():
+    return _brain_answer(brain.later_items)
+
+
+@app.delete("/later/{item_id}")
+def cancel_later(item_id: int):
+    return _brain_answer(brain.cancel_later, item_id)
+
+
+@app.delete("/rating/{rating_id}")
+def take_back_rating(rating_id: int):
+    return _brain_answer(brain.delete_rating, rating_id)
+
+
+@app.post("/rating")
+def rate_reply(body: RatingIn):
+    return _brain_answer(brain.rate_reply, body.model_dump(exclude_none=True))
 
 
 @app.get("/media")

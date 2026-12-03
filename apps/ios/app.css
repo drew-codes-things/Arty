@@ -294,7 +294,7 @@ h1, h2, h3, h4, h5, h6 { margin: 0; font-weight: 600; letter-spacing: -.012em; }
 .context-ring .ring.warn { --ring-colour: var(--warn); }
 .context-ring .ring.full { --ring-colour: var(--accent); }
 
-input[type="text"], input[type="password"], input[type="search"], textarea, select {
+input[type="text"], input[type="password"], input[type="search"], input[type="number"], textarea, select {
   width: 100%; min-width: 0; min-height: var(--control-h); padding: 0 var(--s-4); border-radius: var(--r-pill); border: 1px solid var(--line-strong);
   background-color: var(--bg); font-size: var(--fs-input); outline: none; appearance: none; -webkit-appearance: none;
   transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease), background-color var(--dur) var(--ease);
@@ -407,6 +407,23 @@ input:disabled, textarea:disabled { opacity: .5; }
 .memory-fact { margin-bottom: var(--s-2); overflow-wrap: anywhere; }
 .memory-fact .row { gap: 0; }
 .memory-edit { display: grid; gap: var(--s-2); }
+.memory-recent { margin-bottom: var(--s-4); }
+.learned-list { margin: var(--s-2) 0; padding: 0; list-style: none; }
+.learned-list .memory-fact { display: grid; gap: 2px; padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
+.learned-meta { color: var(--faint); font-size: var(--fs-xs); }
+.forget-recent input { width: 100%; }
+.forget-confirm .notice { margin-top: 0; }
+.later-item .card-body { margin-top: var(--s-2); }
+.wait-note, .held-bar { margin: 0 var(--s-2) var(--s-2); padding: var(--s-2) var(--s-3); border-radius: var(--r-md); font-size: var(--fs-sm); }
+.wait-note { background: var(--warn-tint); color: var(--text); }
+.held-bar { display: grid; gap: var(--s-2); background: var(--accent-tint); border: 1px solid var(--accent-edge); }
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.held-list { display: grid; gap: var(--s-2); }
+.held-item { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
+.held-text { min-width: 0; overflow-wrap: anywhere; }
+.held-item .button { flex: none; }
+.thumb { min-width: var(--touch); justify-content: center; filter: grayscale(1); opacity: .7; }
+.thumb.chosen { filter: none; opacity: 1; background: var(--accent-tint); }
 .memory-edit textarea { width: 100%; }
 
 .drawer { position: fixed; inset: 0; z-index: 20; display: flex; }

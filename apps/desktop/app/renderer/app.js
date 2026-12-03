@@ -99,13 +99,15 @@ function markPastMessages() {
 }
 
 function hideWhatTheAudienceMustNotSee() {
-  if (!$('memory').hidden || !$('updates').hidden) showView(null);
+  if (!$('memory').hidden || !$('updates').hidden || !$('later').hidden) showView(null);
   if (!$('connect-cancel').hidden) hideConnect();
   hidePhoneCode();
   hideChromeSites();
   hideStarfireLink();
   $('memory-list').replaceChildren();
+  $('memory-recent').replaceChildren();
   $('update-list').replaceChildren();
+  $('later-list').replaceChildren();
   $('memory-search').value = '';
   memoryEntities = [];
   markPastMessages();
@@ -116,6 +118,7 @@ function showPresenting(on) {
   $('present').title = presentTooltip(on);
   $('present').setAttribute('aria-pressed', String(on));
   toggleModelMenu(false);
+  holdWatch.refreshRows();
   if (on) hideWhatTheAudienceMustNotSee();
   else for (const element of log.querySelectorAll('.past')) element.classList.remove('past');
   if (!on && log.querySelector('.msg')) log.querySelector('.empty')?.remove();
@@ -171,6 +174,7 @@ async function loadMedia(figure, name, link, kind) {
 
 function showMedia(element) {
   if (!element) return;
+  if (!element.dataset.reply) element.dataset.reply = element.textContent;
   const found = [];
   const text = element.textContent.replace(MEDIA_LINK, (whole, mark, name, link) => {
     const kind = mediaKind(link, mark === '!');
@@ -308,6 +312,9 @@ function handle(event, stream) {
       stream.replying = true;
       speech.played = 0;
       setState('thinking', 'Thinking…');
+      waitingForReply = true;
+      waitWatch.start();
+      holdWatch.beginTurn();
       break;
     case 'activity':
       addActivity(event.text);
@@ -317,6 +324,7 @@ function handle(event, stream) {
       addQuestion(event.id, event.text);
       break;
     case 'chunk':
+      stopWaiting();
       if (!stream.reply) stream.reply = add('arty', '');
       // A quoted draft (a post or email to copy) keeps its own lines.
       stream.reply.textContent += (stream.reply.textContent ? (event.quoted ? '\n\n' : ' ') : '') + event.reply;
@@ -325,10 +333,12 @@ function handle(event, stream) {
       if (event.error) add('error', event.error);
       break;
     case 'cancelled':
+      stopWaiting();
       stream.replying = false;
       if (stream.kind !== 'wake' && event.message) stateLabel.textContent = forAudience(event.message);
       break;
     case 'error':
+      stopWaiting();
       stream.replying = false;
       add('error', event.message);
       if (callState.on) hangUp();
@@ -338,13 +348,17 @@ function handle(event, stream) {
       if (movesThePicker(event.arty)) loadModels();
       break;
     case 'done':
+      stopWaiting();
       stream.replying = false;
+      if (stream.reply && event.rate_text) stream.reply.dataset.reply = event.rate_text;
       showMedia(stream.reply);
       labelReply(stream.reply, stream.numbers, Date.now());
+      addRatingButtons(stream.reply, stream.numbers);
       if (event.reply) notifyIfAway(event.reply);
       refreshStatus();
       break;
     case 'interrupted':
+      stopWaiting();
       stream.replying = false;
       labelReply(stream.reply, stream.numbers, Date.now());
       refreshStatus();
@@ -415,6 +429,8 @@ async function run(kind, path, options = {}) {
   } finally {
     stream.finished = true;
     if (current === stream) current = null;
+    stopWaiting();
+    if (stream.engaged) holdWatch.start();
     if (!current) { // an interrupted wake listener mustn't unlock the box while a reply is running
       input.disabled = false;
       send.disabled = false;
@@ -571,6 +587,7 @@ $('call-mute').addEventListener('click', toggleMute);
 
 let modelsLoaded = false;
 let listedModels = [];
+let pickedModelId = '';
 
 function modelOption(model, current) {
   const option = document.createElement('button');
@@ -650,6 +667,7 @@ async function loadModels() {
   try {
     const { models, current } = await (await api(`/models`)).json();
     listedModels = models;
+    pickedModelId = current;
     showModel(models.find((model) => model.id === current), current);
     const shown = modelsForAudience(models, presentation.on);
     if (!shown.length) return;
@@ -849,18 +867,25 @@ function showView(view) {
   $('updates').hidden = view !== 'updates';
   $('calendar').hidden = view !== 'calendar';
   $('memory').hidden = view !== 'memory';
+  $('later').hidden = view !== 'later';
   log.hidden = view !== null;
-  $('upd').classList.toggle('on', view === 'updates');
   $('cal').classList.toggle('on', view === 'calendar');
   $('mem').classList.toggle('on', view === 'memory');
+  $('upd').classList.toggle('on', view === 'updates' || view === 'later');
+  $('inbox-tabs').hidden = view !== 'updates' && view !== 'later';
+  $('tab-updates').setAttribute('aria-pressed', String(view === 'updates'));
+  $('tab-later').setAttribute('aria-pressed', String(view === 'later'));
+  if (view === 'later') showLater();
   if (view === 'updates') showUpdates();
   if (view === 'calendar') showCalendar();
   if (view === 'memory') showMemory();
 }
 
 $('cal').addEventListener('click', () => showView($('calendar').hidden ? 'calendar' : null));
-$('upd').addEventListener('click', () => showView($('updates').hidden ? 'updates' : null));
+$('upd').addEventListener('click', () => showView($('updates').hidden && $('later').hidden ? 'updates' : null));
 $('mem').addEventListener('click', () => showView($('memory').hidden ? 'memory' : null));
+$('tab-updates').addEventListener('click', () => showView('updates'));
+$('tab-later').addEventListener('click', () => showView('later'));
 
 const CONFIRM_MS = 3000;
 const MAX_FACT_CHARS = 300;
@@ -972,6 +997,63 @@ function renderMemory() {
   $('memory-list').replaceChildren(empty);
 }
 
+async function loadRecentFacts() {
+  try {
+    const response = await api(`/memory/facts?limit=${RECENT_FACTS_SHOWN}`);
+    if (!response.ok) return [];
+    return recentlyLearned((await response.json()).facts);
+  } catch {
+    return [];
+  }
+}
+
+function recentFactRow(item) {
+  const row = document.createElement('li');
+  row.className = 'memory-fact';
+  const text = document.createElement('span');
+  text.textContent = `${item.entity}: ${item.fact}`;
+  const when = document.createElement('span');
+  when.className = 'recent-when';
+  when.textContent = [learnedAgo(item.learned, Date.now() / MS_PER_SECOND), sourceLabel(item.source)].filter(Boolean).join(' · ');
+  const actions = document.createElement('span');
+  actions.className = 'fact-actions';
+  actions.append(confirmingButton('Forget', 'Sure?', () => changeMemory('delete', { entity: item.entity, fact: item.fact })));
+  row.append(text, when, actions);
+  return row;
+}
+
+async function forgetRecentMemory() {
+  try {
+    const response = await api('/memory/forget-recent', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(forgetRecentRequest()),
+    });
+    if (!response.ok) {
+      memoryStatus(forgetFailureText(response.status));
+      return;
+    }
+    const result = await response.json();
+    await showMemory();
+    memoryStatus(forgetSummary(result));
+  } catch {
+    memoryStatus('Couldn’t reach the local Arty service.');
+  }
+}
+
+function renderRecentMemory(facts) {
+  const box = $('memory-recent');
+  box.hidden = !facts.length;
+  if (!facts.length) return;
+  const head = document.createElement('div');
+  head.className = 'recent-head';
+  const title = document.createElement('span');
+  title.className = 'what';
+  title.textContent = 'Recently learned';
+  head.append(title, confirmingButton(`Forget the last ${FORGET_RECENT_MINUTES} minutes`, 'Forget them?', forgetRecentMemory));
+  const list = document.createElement('ul');
+  list.append(...facts.map(recentFactRow));
+  box.replaceChildren(head, list);
+}
+
 async function showMemory() {
   try {
     const answer = await (await api('/memory')).json();
@@ -982,6 +1064,7 @@ async function showMemory() {
   }
   if (!$('memory-about').value) $('memory-about').value = likelyOwner(memoryEntities);
   renderMemory();
+  renderRecentMemory(await loadRecentFacts());
 }
 
 $('memory-search').addEventListener('input', renderMemory);
@@ -990,6 +1073,262 @@ $('memory-form').addEventListener('submit', async (event) => {
   const fact = $('memory-fact').value.trim();
   if (await changeMemory('add', { entity: $('memory-about').value.trim(), fact })) $('memory-fact').value = '';
 });
+
+function laterStatus(text) {
+  $('later-status').textContent = text;
+  $('later-status').hidden = !text;
+}
+
+async function cancelLater(item) {
+  try {
+    const response = await api(`/later/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+    laterStatus(response.ok ? '' : laterFailureText(response.status));
+  } catch {
+    laterStatus('Couldn’t reach the local Arty service.');
+  }
+  await showLater();
+}
+
+function laterCard(item) {
+  const card = document.createElement('div');
+  card.className = 'later-card';
+  const question = document.createElement('div');
+  question.className = 'later-question';
+  question.textContent = item.message;
+  const state = document.createElement('div');
+  state.className = 'later-state';
+  state.textContent = laterStatusText(item.status);
+  card.append(question, state);
+  if (item.answer) {
+    const answer = document.createElement('div');
+    answer.className = 'later-answer';
+    answer.textContent = item.answer;
+    card.append(answer);
+  }
+  if (canCancelLater(item)) card.append(textButton('Cancel', () => cancelLater(item)));
+  return card;
+}
+
+function laterHeading(text) {
+  const heading = document.createElement('div');
+  heading.className = 'later-heading';
+  heading.textContent = text;
+  return heading;
+}
+
+function renderLater(items) {
+  const { waiting, answered } = laterSections(items);
+  const parts = [];
+  if (waiting.length) parts.push(laterHeading('Waiting'), ...waiting.map(laterCard));
+  if (answered.length) parts.push(laterHeading('Answered'), ...answered.map(laterCard));
+  if (!parts.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = laterEmptyText();
+    parts.push(empty);
+  }
+  $('later-list').replaceChildren(...parts);
+}
+
+async function showLater() {
+  try {
+    const response = await api('/later');
+    const answer = await response.json().catch(() => ({}));
+    laterStatus(response.ok ? '' : laterFailureText(response.status));
+    renderLater(response.ok ? answer.items : []);
+  } catch {
+    laterStatus('Couldn’t reach the local Arty service.');
+  }
+}
+
+const HOLD_NOTE_MS = 4000;
+let holdNote = '';
+let holdNoteTimer = null;
+let waitingForReply = false;
+
+function showHoldNote(text) {
+  holdNote = text;
+  clearTimeout(holdNoteTimer);
+  holdNoteTimer = setTimeout(() => { holdNote = ''; holdWatch.refreshRows(); }, HOLD_NOTE_MS);
+  holdWatch.refreshRows();
+}
+
+async function undoFromBar(ids) {
+  const { outcome, stopped, total } = await holdWatch.undo(ids);
+  showHoldNote(undoNote(outcome, stopped, total));
+}
+
+function holdRow(row) {
+  const line = document.createElement('div');
+  line.className = 'hold-row';
+  const text = document.createElement('span');
+  text.className = 'hold-text';
+  text.textContent = row.text;
+  const undo = document.createElement('button');
+  undo.type = 'button';
+  undo.className = 'hold-undo';
+  undo.textContent = 'Undo';
+  undo.addEventListener('click', () => undoFromBar([row.id]));
+  line.append(text, undo);
+  return line;
+}
+
+function showHolds(rows, failing) {
+  const bar = $('hold-bar');
+  const parts = rows.map(holdRow);
+  const ownIds = rows.filter((row) => row.own).map((row) => row.id);
+  if (ownIds.length > 1) {
+    const all = textButton('Undo all of these', () => undoFromBar(ownIds));
+    all.classList.add('hold-undo-all');
+    parts.push(all);
+  }
+  const note = failing && rows.length ? 'Couldn’t update this.' : holdNote;
+  if (note) {
+    const line = document.createElement('div');
+    line.className = 'hold-note';
+    line.textContent = note;
+    parts.push(line);
+  }
+  bar.replaceChildren(...parts);
+  bar.hidden = parts.length === 0;
+}
+
+async function readFromBrain(path) {
+  const response = await api(path);
+  if (!response.ok) throw new Error(`${path} answered ${response.status}`);
+  return response.json();
+}
+
+const holdWatch = createHoldWatch({
+  fetchHeld: async () => (await readFromBrain('/held')).held ?? [],
+  undoHeld: async (id) => {
+    try {
+      const response = await api(`/held/${encodeURIComponent(id)}/undo`, { method: 'POST' });
+      return { status: response.status, body: await response.json().catch(() => ({})) };
+    } catch {
+      return { status: 0, body: {} };
+    }
+  },
+  turnActive: () => Boolean(current && current.engaged),
+  isHidden: () => document.hidden,
+  hideDetails: () => presentation.on,
+  now: Date.now,
+  show: showHolds,
+  setTimer: (callback, ms) => setTimeout(callback, ms),
+  clearTimer: (timer) => clearTimeout(timer),
+});
+
+function showWaitNote(line) {
+  $('wait-note').textContent = line;
+  $('wait-note').hidden = !line;
+}
+
+const waitWatch = createWaitWatch({
+  fetchWait: () => readFromBrain('/wait'),
+  waiting: () => waitingForReply,
+  isHidden: () => document.hidden,
+  show: showWaitNote,
+  setTimer: (callback, ms) => setTimeout(callback, ms),
+  clearTimer: (timer) => clearTimeout(timer),
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  holdWatch.start();
+  if (waitingForReply && current && current.engaged) waitWatch.start();
+});
+
+function stopWaiting() {
+  waitingForReply = false;
+  waitWatch.stop();
+}
+
+const THUMB_PATHS = {
+  up: '<path d="M7 11v9H4v-9zM7 11l4-7a2 2 0 0 1 2 2v4h5a2 2 0 0 1 2 2l-1 6a2 2 0 0 1-2 2H7"/>',
+  down: '<path d="M7 13V4H4v9zM7 13l4 7a2 2 0 0 0 2-2v-4h5a2 2 0 0 0 2-2l-1-6a2 2 0 0 0-2-2H7"/>',
+};
+const THUMB_LABELS = { up: 'Good reply', down: 'Bad reply' };
+
+const replyRater = createRater({
+  send: async (body) => {
+    const response = await api('/rating', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json().catch(() => ({})) };
+  },
+  remove: async (id) => (await api(`/rating/${encodeURIComponent(id)}`, { method: 'DELETE' })).status,
+});
+
+function messageBefore(reply) {
+  for (let element = reply.previousElementSibling; element; element = element.previousElementSibling) {
+    if (element.classList.contains('you')) return element.textContent;
+  }
+  return '';
+}
+
+function thumbButton(rating, row, reply) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'icon-button';
+  button.title = THUMB_LABELS[rating];
+  button.setAttribute('aria-label', THUMB_LABELS[rating]);
+  button.setAttribute('aria-pressed', 'false');
+  const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  icon.setAttribute('viewBox', '0 0 24 24');
+  icon.innerHTML = THUMB_PATHS[rating];
+  button.append(icon);
+  button.addEventListener('click', () => rateReply(rating, row, reply));
+  return button;
+}
+
+function showRatingNote(row, note) {
+  row.querySelector('.rate-note')?.remove();
+  if (!note) return;
+  const text = document.createElement('span');
+  text.className = 'rate-note';
+  text.textContent = note;
+  row.append(text);
+}
+
+async function rateReply(rating, row, reply) {
+  if (row.dataset.busy) return;
+  row.dataset.busy = 'true';
+  const buttons = [...row.querySelectorAll('button')];
+  buttons.forEach((button) => { button.disabled = true; });
+  try {
+    const pressed = buttons.find((button) => button.getAttribute('aria-pressed') === 'true');
+    const clicked = buttons.find((button) => button.title === THUMB_LABELS[rating]);
+    if (pressed === clicked && row.dataset.ratingId) {
+      const removed = await replyRater.unrate(row.dataset.ratingId);
+      if (removed === 'removed') {
+        clicked.setAttribute('aria-pressed', 'false');
+        delete row.dataset.ratingId;
+      }
+      showRatingNote(row, removed === 'removed' ? '' : ratingNote('failed'));
+      return;
+    }
+    const { outcome, id } = await replyRater.rate({ reply: reply.dataset.reply ?? reply.textContent, message: messageBefore(reply), rating });
+    if (outcome === 'refused') {
+      for (const shown of replyRater.off() ? log.querySelectorAll('.msg-rate') : [row]) shown.remove();
+      return;
+    }
+    buttons.forEach((button) => button.setAttribute('aria-pressed', String(outcome === 'saved' && button === clicked)));
+    if (outcome === 'saved' && id !== null) row.dataset.ratingId = String(id);
+    else delete row.dataset.ratingId;
+    showRatingNote(row, ratingNote(outcome));
+  } finally {
+    delete row.dataset.busy;
+    buttons.forEach((button) => { button.disabled = false; });
+  }
+}
+
+function addRatingButtons(reply, arty) {
+  if (!reply || replyRater.off() || !canRate(arty, listedModels, pickedModelId)) return;
+  const row = document.createElement('div');
+  row.className = 'msg-rate';
+  row.append(thumbButton('up', row, reply), thumbButton('down', row, reply));
+  reply.after(row);
+}
 
 // ---------- updates ----------
 
@@ -1190,8 +1529,10 @@ async function loadHistory() {
     for (const message of messages) {
       if (typeof message.content !== 'string' || !message.content) continue;
       const element = add(message.role === 'user' ? 'you' : 'arty', message.content);
+      if (message.role !== 'user' && message.rate_text) element.dataset.reply = message.rate_text;
       if (message.role !== 'user') showMedia(element);
       if (message.role !== 'user') labelReply(element, message.arty, message.time * MS_PER_SECOND);
+      if (message.role !== 'user') addRatingButtons(element, message.arty);
     }
     showStatus(messages);
     if (presentation.on) markPastMessages();
@@ -1468,6 +1809,7 @@ async function start() {
     showConnect(known, false);
     return;
   }
+  await loadModels();
   for (let attempt = 0; attempt < SERVICE_WAIT_ATTEMPTS && !(await loadHistory()); attempt += 1) {
     await pause(SERVICE_RETRY_MS);
   }

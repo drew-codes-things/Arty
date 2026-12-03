@@ -60,6 +60,7 @@
         <img src="arty-symbol.png" alt="Arty">
       </button>
       <div id="state" class="state">Ready</div>
+      <div id="wait-note" class="wait-note" role="status" hidden></div>
       <span id="presenting-badge" class="presenting-badge">Presenting</span>
       <div id="call-bar" class="call-bar" hidden>
         <span id="call-time" class="call-time">0:00</span>
@@ -76,6 +77,10 @@
       </button>
     </div>
     <section id="log" class="log" aria-live="polite"></section>
+    <nav id="inbox-tabs" class="inbox-tabs" aria-label="Updates and later" hidden>
+      <button id="tab-updates" type="button" class="inbox-tab" aria-pressed="true">Updates</button>
+      <button id="tab-later" type="button" class="inbox-tab" aria-pressed="false" title="Questions Arty will answer when it is free">Later</button>
+    </nav>
     <section id="updates" class="log updates" hidden>
       <div id="update-list"></div>
     </section>
@@ -88,6 +93,10 @@
       <div id="event-status" class="event-status" hidden></div>
       <div id="events"></div>
     </section>
+    <section id="later" class="log later" hidden>
+      <div id="later-status" class="event-status" hidden></div>
+      <div id="later-list"></div>
+    </section>
     <section id="memory" class="log memory" hidden>
       <form id="memory-form" class="event-form">
         <input id="memory-about" placeholder="About? e.g. Rowan" maxlength="60" required>
@@ -96,6 +105,7 @@
       </form>
       <input id="memory-search" class="memory-search" type="search" placeholder="Search memory" aria-label="Search memory">
       <div id="memory-status" class="event-status" hidden></div>
+      <div id="memory-recent" class="memory-recent" hidden></div>
       <div id="memory-list"></div>
     </section>
     <div id="status-bar" class="status-bar" hidden>
@@ -179,6 +189,8 @@
       </div>
     </section>
 
+    <div id="hold-bar" class="hold-bar" role="status" hidden></div>
+
     <form id="composer" class="composer">
       <div class="input-box">
         <textarea id="input" rows="1" placeholder="Message Arty"></textarea>
@@ -201,6 +213,12 @@
   <script src="phones.js"></script>
   <script src="questions.js"></script>
   <script src="turnstatus.js"></script>
+  <script src="poller.js"></script>
+  <script src="holds.js"></script>
+  <script src="waitnote.js"></script>
+  <script src="later.js"></script>
+  <script src="recentmemory.js"></script>
+  <script src="ratings.js"></script>
   <script src="messagestamp.js"></script>
   <script src="presenting.js"></script>
   <script src="app.js"></script>

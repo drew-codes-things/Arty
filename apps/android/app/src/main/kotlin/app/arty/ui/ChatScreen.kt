@@ -124,14 +124,18 @@ private val SUGGESTIONS = listOf(
 fun ChatScreen(vm: ArtyViewModel) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val links = rememberArtyLinks(vm)
+    CompositionLocalProvider(LocalUriHandler provides links) { ChatLayout(vm, drawer, scope) }
+}
+
+@Composable
+internal fun rememberArtyLinks(vm: ArtyViewModel): UriHandler {
     val browser = LocalUriHandler.current
-    // Files Arty makes are saved to Downloads by the app (it holds the keys); other links open in the browser.
-    val links = remember(browser) {
+    return remember(browser) {
         object : UriHandler {
             override fun openUri(uri: String) = if (ArtyClient.DOWNLOAD_PATH in uri) { vm.download(uri); Unit } else browser.openUri(uri)
         }
     }
-    CompositionLocalProvider(LocalUriHandler provides links) { ChatLayout(vm, drawer, scope) }
 }
 
 @Composable
@@ -154,6 +158,8 @@ private fun ChatLayout(vm: ArtyViewModel, drawer: androidx.compose.material3.Dra
                 if (vm.current.messages.isEmpty() && vm.thinkingSince == null) EmptyChat(onPick = { vm.send(it) })
                 else MessageList(vm)
             }
+            UndoBar(vm)
+            WaitNote(vm)
             InputBar(vm)
             StatusBar(vm)
         }
@@ -341,7 +347,7 @@ private fun MessageList(vm: ArtyViewModel) {
     ) {
         itemsIndexed(messages, key = { index, _ -> messageKey(chatId, index) }) { index, message ->
             Box(Modifier.arrival(this, arrivals, messageKey(chatId, index))) {
-                if (message.role == "user") UserBubble(message) else ArtyMessage(message, vm)
+                if (message.role == "user") UserBubble(message) else ArtyMessage(message, index, vm)
             }
         }
         vm.thinkingSince?.let { since ->
@@ -369,7 +375,7 @@ private fun UserBubble(message: StoredMessage) {
 }
 
 @Composable
-private fun ArtyMessage(message: StoredMessage, vm: ArtyViewModel) {
+private fun ArtyMessage(message: StoredMessage, index: Int, vm: ArtyViewModel) {
     val context = LocalContext.current
     Row(Modifier.fillMaxWidth()) {
         ArtyAvatar()
@@ -405,6 +411,7 @@ private fun ArtyMessage(message: StoredMessage, vm: ArtyViewModel) {
                 ArtyIconButton(onClick = { copy(context, message.content) }, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Filled.Share, "Copy", tint = ArtyColors.TextFaint, modifier = Modifier.size(16.dp))
                 }
+                if (vm.canRate(message)) RatingButtons(vm, index, message.rating)
                 Text(MessageStamp.label(message.time, System.currentTimeMillis()), style = MaterialTheme.typography.labelSmall, color = ArtyColors.TextFaint)
             }
         }

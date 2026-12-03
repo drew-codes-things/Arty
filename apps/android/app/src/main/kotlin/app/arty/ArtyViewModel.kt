@@ -25,7 +25,25 @@ import app.arty.core.AppUpdateNotice
 import app.arty.core.Attachment
 import app.arty.core.ArtyException
 import app.arty.core.ArtyTask
+import app.arty.core.Cancellable
 import app.arty.core.CalendarEvent
+import app.arty.core.ChatIds
+import app.arty.core.ForgetWindow
+import app.arty.core.HeldItem
+import app.arty.core.HeldSnapshot
+import app.arty.core.HeldView
+import app.arty.core.InFlight
+import app.arty.core.LearnedFeed
+import app.arty.core.NoticeGate
+import app.arty.core.WaitCheck
+import app.arty.core.Problem
+import app.arty.core.HeldWatcher
+import app.arty.core.LaterItem
+import app.arty.core.LearnedFact
+import app.arty.core.Ratings
+import app.arty.core.RatingOutcome
+import app.arty.core.UndoOutcome
+import app.arty.core.WaitNote
 import app.arty.core.Lecture
 import app.arty.lectures.LectureRecorder
 import app.arty.core.ChatMessage
@@ -40,6 +58,8 @@ import app.arty.core.recentWindow
 import app.arty.core.withDeviceNote
 import app.arty.data.Conversation
 import app.arty.data.ConversationStore
+import app.arty.data.MessagePatch
+import app.arty.data.identity
 import app.arty.data.StoredMessage
 import app.arty.notify.Announcements
 import app.arty.notify.LiveConnection
@@ -49,6 +69,7 @@ import app.arty.ui.ArtyMedia
 import app.arty.ui.speakableText
 import app.arty.widget.ArtyWidget
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -74,6 +95,8 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         const val HISTORY_STEP = 8
         const val POLL_MS = 1_500L
         const val GIVE_UP_MS = 20 * 60 * 1000L
+        const val LATER_KEY = "later"
+        const val NOT_FOUND = 404
         const val PREFS = "arty"
         const val PREF_AUTO_SPEAK = "autoSpeak"
         const val PREF_LAST_CHAT = "lastChat"
@@ -93,6 +116,17 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val client = newArtyClient(application)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val heldContext = Dispatchers.IO.limitedParallelism(1)
+    private val heldWatcher = HeldWatcher(
+        read = { client.held() },
+        onChange = { snapshot -> viewModelScope.launch(Dispatchers.Main) { held = snapshot } },
+        schedule = { delayMs, work ->
+            val timer = viewModelScope.launch(heldContext) { delay(delayMs); work() }
+            Cancellable { timer.cancel() }
+        },
+    )
+    private val inFlight = InFlight<String>()
     private val store = ConversationStore(application.filesDir)
     private val prefs = application.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -105,6 +139,10 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     var partialReply by mutableStateOf<String?>(null); private set
     private var spokenEarly = ""
     var autoSpeak by mutableStateOf(prefs.getBoolean(PREF_AUTO_SPEAK, false)); private set
+    var held by mutableStateOf(HeldSnapshot(emptyList(), 0L)); private set
+    var modelsKnown by mutableStateOf(false); private set
+    var foreground by mutableStateOf(true); private set
+    var waitNote by mutableStateOf<String?>(null); private set
     var draft by mutableStateOf("")
     var notice by mutableStateOf<String?>(null)
     /** A saved download the notice can offer to open. */
@@ -174,6 +212,8 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     /** While the app is on screen, follows Arty's announcements live; in the background the 15-minute check does it. */
     fun setOnScreen(onScreen: Boolean) {
         this.onScreen = onScreen
+        foreground = onScreen
+        watchHeld { setForeground(onScreen) }
         if (onScreen) Announcements.clearReply(getApplication())
         following?.cancel()
         // With instant notifications on, the live connection already follows the feed.
@@ -193,6 +233,14 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     var tasks by mutableStateOf<List<ArtyTask>>(emptyList()); private set
     var schedules by mutableStateOf<List<Schedule>>(emptyList()); private set
     var memory by mutableStateOf<List<MemoryEntity>>(emptyList()); private set
+    var learned by mutableStateOf<List<LearnedFact>>(emptyList()); private set
+    var learnedNext by mutableStateOf<Int?>(null); private set
+    var learnedFailed by mutableStateOf(false); private set
+    private val learnedFeed = LearnedFeed { offset -> client.learnedFacts(offset) }
+    private val quietNotices = NoticeGate()
+    private val waitCheck = WaitCheck()
+    private var waitCheckJob: Job? = null
+    var later by mutableStateOf<List<LaterItem>>(emptyList()); private set
     var calendar by mutableStateOf<List<CalendarEvent>>(emptyList()); private set
     var lectures by mutableStateOf<List<Lecture>>(emptyList()); private set
     /** The lecture being read (with its notes and transcript), or null for the list. */
@@ -399,9 +447,11 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
             .map { ChatMessage(it.role, it.content, it.attachments) }
         val history = withDeviceNote(if (inCall) listOf(ChatMessage("system", CALL_INSTRUCTIONS)) + recent else recent, deviceNote())
         thinkingSince = System.currentTimeMillis()
+        turnChanged()
+        noteWaitWhileSending()
         waitJob = viewModelScope.launch {
             try {
-                val jobId = withContext(Dispatchers.IO) { client.startChat(history, current.model) }
+                val jobId = withContext(Dispatchers.IO) { client.startChat(history, current.model, ChatIds.plain(current.id)) }
                 update(current.copy(pendingJobId = jobId))
                 awaitReply(current.id, jobId)
             } catch (error: ArtyException) {
@@ -424,13 +474,18 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
                 null // offline for a moment: keep waiting
             }
             if (job != null && !job.finished) {
+                if (current.id == conversationId && Ratings.usesArtyBrain(current.model) && job.wait != null) {
+                    waitCheck.jobSpoke()
+                    waitNote = WaitNote.text(job.wait)
+                }
                 showPartial(conversationId, job.partial)
                 if (current.id == conversationId) thinkingPick = job.report
             }
             if (job != null && job.finished) {
                 val reply = if (job.status == "done") {
                     val (text, action) = PhoneAction.split(job.answer.orEmpty())
-                    StoredMessage("assistant", text, System.currentTimeMillis(), job.toolsUsed, phoneAction = action?.toJson(), report = job.report)
+                    StoredMessage("assistant", text, System.currentTimeMillis(), job.toolsUsed, phoneAction = action?.toJson(), report = job.report,
+                        ratedText = job.answer?.takeIf { it != text })
                 } else {
                     StoredMessage("assistant", "Arty hit an error: ${job.error}", System.currentTimeMillis(), failed = true)
                 }
@@ -456,6 +511,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         if (current.id == conversationId) {
             update(updated)
             thinkingSince = null
+            turnChanged()
             thinkingPick = null
             val readOutEarly = spokenEarly
             clearPartial()
@@ -484,6 +540,105 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         spokenEarly = ""
     }
 
+    private fun watchHeld(change: HeldWatcher.() -> Unit) {
+        viewModelScope.launch(heldContext) { heldWatcher.change() }
+    }
+
+    private fun turnChanged() {
+        val active = thinkingSince != null
+        watchHeld { setTurnActive(active) }
+        if (!active) waitNote = null
+        if (!active) stopWaitCheck()
+    }
+
+    private fun stopWaitCheck() {
+        waitCheck.cancel()
+        waitCheckJob?.cancel()
+        waitCheckJob = null
+    }
+
+    private fun noteWaitWhileSending() {
+        stopWaitCheck()
+        if (!Ratings.usesArtyBrain(current.model)) return
+        val ticket = waitCheck.begin(current.id)
+        waitCheckJob = viewModelScope.launch {
+            val note = try {
+                WaitNote.text(withContext(Dispatchers.IO) { client.wait() })
+            } catch (error: ArtyException) {
+                null
+            }
+            if (thinkingSince != null && waitCheck.shouldApply(ticket, current.id)) waitNote = note
+        }
+    }
+
+    private fun showQuietly(error: ArtyException, whatFailed: String) {
+        val text = Problem.text(error, whatFailed)
+        if (quietNotices.allow(text)) notice = text
+    }
+
+    fun undo(item: HeldItem) = viewModelScope.launch {
+        if (!inFlight.tryStart("undo:${item.id}")) return@launch
+        notice = try {
+            when (withContext(Dispatchers.IO) { client.undoHeld(item.id) }) {
+                UndoOutcome.Stopped -> HeldView.confirmation(item.kind)
+                UndoOutcome.TooLate -> "Too late to stop that one: it has already gone through."
+                UndoOutcome.Gone -> "Arty isn't holding that any more."
+            }
+        } catch (error: ArtyException) {
+            Problem.text(error, "stop that")
+        } finally {
+            inFlight.finish("undo:${item.id}")
+        }
+        watchHeld { refresh() }
+    }
+
+    fun canRate(message: StoredMessage): Boolean = Ratings.canRate(
+        message.role, message.content, message.failed, message.noRating, current.model, message.report?.model?.ifBlank { null }, models, modelsKnown,
+    )
+
+    private fun ratingKey(conversationId: String, message: StoredMessage) = "rate:$conversationId:${message.identity().hashCode()}"
+
+    fun ratingBusy(index: Int): Boolean =
+        current.messages.getOrNull(index)?.let { ratingsBusy.contains(ratingKey(current.id, it)) } ?: false
+
+    private var ratingsBusy by mutableStateOf(emptySet<String>())
+
+    fun rate(index: Int, value: String) {
+        val conversationId = current.id
+        val reply = current.messages.getOrNull(index) ?: return
+        val asked = current.messages.take(index).lastOrNull { it.role == "user" }?.content
+        val target = reply.identity()
+        val key = ratingKey(conversationId, reply)
+        if (!inFlight.tryStart(key)) return
+        ratingsBusy = ratingsBusy + key
+        viewModelScope.launch {
+            try {
+                if (reply.rating == value) {
+                    reply.ratingId?.let { id -> withContext(Dispatchers.IO) { client.removeRating(id) } }
+                    patchMessage(conversationId, target) { it.copy(rating = null, ratingId = null) }
+                    return@launch
+                }
+                when (val outcome = withContext(Dispatchers.IO) { client.rate(reply.ratedText ?: reply.content, value, asked) }) {
+                    RatingOutcome.Refused -> {
+                        patchMessage(conversationId, target) { it.copy(rating = null, ratingId = null, noRating = true) }
+                        notice = "Arty can't keep a rating for this reply."
+                    }
+                    is RatingOutcome.Saved -> patchMessage(conversationId, target) { it.copy(rating = value, ratingId = outcome.id) }
+                }
+            } catch (error: ArtyException) {
+                notice = if (error.accessLapsed) Problem.ACCESS_LAPSED else Problem.text(error, "keep that rating")
+            } finally {
+                inFlight.finish(key)
+                ratingsBusy = ratingsBusy - key
+            }
+        }
+    }
+
+    private fun patchMessage(conversationId: String, target: app.arty.data.MessageIdentity, change: (StoredMessage) -> StoredMessage) {
+        val outcome = MessagePatch.apply(store, current, conversationId, target, change) ?: return
+        if (outcome.isCurrent) update(outcome.conversation) else conversations = outcome.conversations
+    }
+
     private fun update(conversation: Conversation) {
         current = conversation.copy(updated = System.currentTimeMillis())
         store.save(current)
@@ -495,6 +650,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     fun newChat() {
         waitJob?.cancel()
         thinkingSince = null
+        turnChanged()
         thinkingPick = null
         clearPartial()
         current = Conversation(model = newChatModel())
@@ -509,14 +665,18 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun open(conversation: Conversation) {
+        if (!modelsKnown) refreshModels()
+        val conversation = MessagePatch.fresh(store, conversation)
         waitJob?.cancel()
         thinkingSince = null
+        turnChanged()
         thinkingPick = null
         clearPartial()
         current = conversation
         prefs.edit().putString(PREF_LAST_CHAT, conversation.id).apply()
         conversation.pendingJobId?.let { jobId ->
             thinkingSince = System.currentTimeMillis()
+            turnChanged()
             waitJob = viewModelScope.launch { awaitReply(conversation.id, jobId) }
         }
     }
@@ -536,6 +696,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshModels() = viewModelScope.launch {
         try {
             models = withContext(Dispatchers.IO) { client.models() }
+            modelsKnown = true
             if (current.messages.isEmpty() && models.isNotEmpty() && models.none { it.id == current.model }) {
                 current = current.copy(model = TurnStatus.defaultModel(models))
             }
@@ -768,7 +929,75 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
             withContext(Dispatchers.IO) { change() }
             notice = done
         } finally {
+            reloadMemory()
+            reloadLearned()
+        }
+    }
+
+    private suspend fun reloadMemory() {
+        try {
             memory = withContext(Dispatchers.IO) { client.memory() }
+        } catch (error: ArtyException) {
+            showQuietly(error, "load what it remembers")
+        }
+    }
+
+    private suspend fun reloadLearned() = changeLearned { learnedFeed.reload() }
+
+    private suspend fun changeLearned(step: () -> ArtyException?) {
+        val error = withContext(Dispatchers.IO) { step() }
+        learned = learnedFeed.facts
+        learnedNext = learnedFeed.next
+        learnedFailed = learnedFeed.failed
+        if (error != null) showQuietly(error, "load what it learned") else quietNotices.reset()
+    }
+
+    fun refreshLearned() = load { reloadLearned() }
+
+    fun moreLearned() = load { changeLearned { learnedFeed.more() } }
+
+    fun forgetRecent(minutes: Int) = load {
+        try {
+            val result = withContext(Dispatchers.IO) { client.forgetRecent(minutes) }
+            notice = ForgetWindow.summary(result.removed, result.entitiesRemoved, minutes)
+        } catch (error: ArtyException) {
+            notice = Problem.text(error, "forget that")
+        } finally {
+            reloadMemory()
+            reloadLearned()
+        }
+    }
+
+    fun refreshLater() {
+        if (!inFlight.tryStart(LATER_KEY)) return
+        load {
+            try {
+                later = withContext(Dispatchers.IO) { client.later() }
+                quietNotices.reset()
+            } catch (error: ArtyException) {
+                showQuietly(error, "load the answer later list")
+            } finally {
+                inFlight.finish(LATER_KEY)
+            }
+        }
+    }
+
+    fun cancelLater(item: LaterItem) {
+        if (!inFlight.tryStart("cancel:${item.id}")) return
+        load {
+            try {
+                val cancelled = withContext(Dispatchers.IO) { client.cancelLater(item.id) }
+                notice = if (cancelled) "Cancelled." else "Too late: Arty is already answering it."
+            } catch (error: ArtyException) {
+                notice = if (error.status == NOT_FOUND) "That's already gone." else Problem.text(error, "cancel that")
+            } finally {
+                inFlight.finish("cancel:${item.id}")
+            }
+            try {
+                later = withContext(Dispatchers.IO) { client.later() }
+            } catch (error: ArtyException) {
+                showQuietly(error, "load the answer later list")
+            }
         }
     }
 

@@ -19,6 +19,10 @@ data class StoredMessage(
     /** A call or text Arty set up for the phone to open (PhoneAction JSON), shown as a button under the reply. */
     val phoneAction: String? = null,
     val report: TurnReport? = null,
+    val rating: String? = null,
+    val ratingId: Long? = null,
+    val noRating: Boolean = false,
+    val ratedText: String? = null,
 )
 
 /** One chat. [pendingJobId] is set while Arty is still answering, so the reply survives the app closing. */
@@ -37,18 +41,18 @@ data class Conversation(
 }
 
 /** Chats as one small JSON file each in the app's private storage. Nothing leaves the phone except what is sent to Arty. */
-class ConversationStore(root: File) {
+class ConversationStore(root: File) : ConversationStorage {
     private val folder = File(root, "conversations").apply { mkdirs() }
 
-    fun list(): List<Conversation> =
+    override fun list(): List<Conversation> =
         folder.listFiles { file -> file.extension == "json" }.orEmpty()
             .mapNotNull { file -> runCatching { decode(JSONObject(file.readText())) }.getOrNull() }
             .sortedByDescending { it.updated }
 
-    fun load(id: String): Conversation? =
+    override fun load(id: String): Conversation? =
         File(folder, "$id.json").takeIf { it.exists() }?.let { runCatching { decode(JSONObject(it.readText())) }.getOrNull() }
 
-    fun save(conversation: Conversation) {
+    override fun save(conversation: Conversation) {
         val target = File(folder, "${conversation.id}.json")
         val temporary = File(folder, "${conversation.id}.json.tmp")
         temporary.writeText(encode(conversation).toString())
@@ -75,6 +79,10 @@ class ConversationStore(root: File) {
                     .put("failed", message.failed)
                     .put("phoneAction", message.phoneAction ?: JSONObject.NULL)
                     .put("arty", message.report?.toJson() ?: JSONObject.NULL)
+                    .put("rating", message.rating ?: JSONObject.NULL)
+                    .put("ratingId", message.ratingId ?: JSONObject.NULL)
+                    .put("noRating", message.noRating)
+                    .put("ratedText", message.ratedText ?: JSONObject.NULL)
                     .put("attachments", JSONArray().apply {
                         message.attachments.forEach {
                             put(JSONObject().put("id", it.fileId).put("name", it.name).put("mime", it.mime).put("kind", it.kind).put("size", it.size))
@@ -103,6 +111,10 @@ class ConversationStore(root: File) {
                     failed = message.optBoolean("failed"),
                     phoneAction = if (message.isNull("phoneAction")) null else message.optString("phoneAction"),
                     report = TurnReport.fromJson(message.optJSONObject("arty")),
+                    rating = if (message.isNull("rating")) null else message.optString("rating"),
+                    ratingId = if (message.isNull("ratingId")) null else message.optLong("ratingId"),
+                    noRating = message.optBoolean("noRating"),
+                    ratedText = if (message.isNull("ratedText")) null else message.optString("ratedText"),
                     attachments = (0 until attachments.length()).map { at ->
                         val file = attachments.getJSONObject(at)
                         Attachment(file.getString("id"), file.optString("name"), file.optString("mime"), file.optString("kind", "other"), file.optLong("size"))

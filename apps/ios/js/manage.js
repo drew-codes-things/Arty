@@ -2,6 +2,8 @@ import { answerGuard, flashNewQuestion } from "./answerguard.js";
 import { fill, formatClock, formatDay, formatMoment, fromUnixSeconds, h, sectionHead, showToast, twoStepButton, withBusy } from "./dom.js";
 import { renderMarkdown } from "./markdown.js";
 import { MAX_FACT_CHARS, MAX_NAME_CHARS, likelyOwner, matchingEntities } from "./memory.js";
+import { changeMemory, factEditor } from "./memoryedit.js";
+import { forgetRecentForm, renderRecentlyLearned } from "./memorylive.js";
 import { RESULT_PREVIEW_CHARS, capitalised, isWaitingForAnswer, resultPreview, taskActions } from "./tasks.js";
 
 const LECTURE_REFRESH_MS = 15000;
@@ -164,29 +166,6 @@ function eventCard(event, start, api, reload) {
     remove ? h("div", { class: "row" }, remove) : null);
 }
 
-async function changeMemory(work, done, reload) {
-  try {
-    await work();
-    showToast(done);
-  } catch (error) {
-    showToast(error.message);
-  }
-  reload();
-}
-
-function factEditor(entity, fact, api, reload) {
-  const box = h("textarea", { rows: "2", maxlength: String(MAX_FACT_CHARS), "aria-label": `Edit what Arty remembers about ${entity.name}` });
-  box.value = fact;
-  const save = h("button", { type: "submit", class: "button small primary" }, "Save");
-  const cancel = h("button", { type: "button", class: "button small", onclick: reload }, "Cancel");
-  const form = h("form", { class: "memory-edit" }, box, h("div", { class: "row" }, save, cancel));
-  form.addEventListener("submit", (event) => {
-    event.preventDefault();
-    withBusy(save, () => changeMemory(() => api.editMemory(entity.name, fact, box.value.trim()), "Saved", reload));
-  });
-  return form;
-}
-
 function factItem(entity, fact, api, reload) {
   const item = h("li", { class: "memory-fact" });
   const edit = h("button", { type: "button", class: "link-button" }, "Edit");
@@ -235,8 +214,10 @@ export async function renderMemory(container, api) {
     list.replaceChildren(...(matches.length ? matches.map((entity) => entityCard(entity, api, reload)) : [h("p", { class: "notice" }, "Nothing found.")]));
   };
   search.addEventListener("input", show);
-  fill(container, sectionHead("Memory"), addMemoryForm(entities, api, reload), search,
+  const recent = h("div", { class: "memory-recent" });
+  fill(container, sectionHead("Memory"), addMemoryForm(entities, api, reload), forgetRecentForm(api, reload), recent, search,
     h("div", { class: "notice" }, `Arty remembers ${entities.length} ${entities.length === 1 ? "thing" : "things"}. Changes here reach every chat, on every app.`), list);
+  renderRecentlyLearned(recent, api, reload);
   show();
   return undefined;
 }
