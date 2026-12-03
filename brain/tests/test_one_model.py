@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -25,6 +26,7 @@ SEEING_MAIN = {"name": MAIN, "billions": 34.7, "tools": True, "vision": True, "e
 BLIND_MAIN = {**SEEING_MAIN, "vision": False}
 OLD_PICTURE_HELPER = "qwen2.5-vl-7b-q4km:latest"
 SHIPPED_SETTINGS = Path(__file__).resolve().parents[1] / "brain.json"
+STAND_IN_PICKED_MODEL = "picked-model:latest"
 CONFIG = {"model": MAIN, "one_model": True, "coding_model": "coder:9b", "vision_model": "looker:9b",
           "model_strengths": {"coder:9b": "code"}, "keep_alive": -1, "options": {"num_ctx": 24576, "num_predict": 2048}}
 
@@ -162,11 +164,16 @@ class TheOldPictureHelperStaysHiddenWithTheShippedSettings(unittest.TestCase):
     def setUp(self):
         shipped = json.loads(SHIPPED_SETTINGS.read_text())
         self.main = shipped["model"]
-        self.picked = next(name for name in shipped["arty_models"] if name != self.main)
+        self.picked = next((name for name in shipped["arty_models"] if name != self.main), STAND_IN_PICKED_MODEL)
+        shipped["arty_models"] = list(dict.fromkeys([self.main, *shipped["arty_models"], self.picked]))
+        settings_folder = tempfile.TemporaryDirectory()
+        self.addCleanup(settings_folder.cleanup)
+        settings_file = Path(settings_folder.name) / "brain.json"
+        settings_file.write_text(json.dumps(shipped))
         found = {name: {"name": name, "billions": 9.0, "tools": name != OLD_PICTURE_HELPER, "vision": name != self.picked,
                         "embedding": False, "thinking": True, "available": True}
                  for name in (self.main, self.picked, OLD_PICTURE_HELPER)}
-        for patch in (unittest.mock.patch.object(models, "CONFIG_FILE", str(SHIPPED_SETTINGS)),
+        for patch in (unittest.mock.patch.object(models, "CONFIG_FILE", str(settings_file)),
                       unittest.mock.patch.object(models, "installed", return_value=list(found.values())),
                       unittest.mock.patch.object(models, "find", side_effect=found.get),
                       unittest.mock.patch.object(connections, "load_config", return_value=shipped),
