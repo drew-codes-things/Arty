@@ -314,7 +314,7 @@ def test_a_wake_check_is_not_held_up_by_a_long_satellite_transcription(monkeypat
             return [], None
 
     class FakeVoice:
-        def __init__(self, path):
+        def __init__(self, path, expressive=True):
             pass
 
     monkeypatch.setattr(arty_voice, "WhisperModel", FakeModel)
@@ -439,3 +439,9 @@ def test_the_headset_and_speakers_show_thinking_while_the_answer_is_written():
 
     output = asyncio.run(run())
     assert "thinking" in output.states
+
+
+def test_a_headset_session_never_plays_the_thinking_hum():
+    session = headset.HeadsetSession(FakeSenses(), None, FakeSocket())
+    assert session.assistant.cue_seconds is None
+    assert session.assistant.new_cue() is None

@@ -208,7 +208,8 @@ class SeveralSendsOnOneCard(unittest.TestCase):
         records = []
         waiting = {"kind": "approval", "message": "3 messages", "call": self.PRIYA, "also": [self.SAM, self.LEE],
                    "not_run": list(not_run)}
-        with unittest.mock.patch.object(connections, "hub", hub):
+        with unittest.mock.patch.object(connections, "hub", hub), \
+                unittest.mock.patch.object(connections, "load_config", return_value={"undo_window": False}):
             background_tasks.apply_decision(state, waiting, decision, "",
                                             lambda done: records.append([m["content"] for m in done["messages"]]))
         return hub.calls, [(m["tool_name"], m["content"]) for m in state["messages"]], records

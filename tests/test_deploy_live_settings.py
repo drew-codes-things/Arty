@@ -144,6 +144,19 @@ class LiveSettingsSurviveADeploy(unittest.TestCase):
                                                                                   picked: {"temperature": 0.7}}})
         self.assertEqual(result["unrestricted_models"], ["*-abl"])
 
+    def test_the_live_exact_name_words_keep_their_extras_and_gain_every_shipped_word(self):
+        shipped = SHIPPED | {"exact_name_words": ["unfiltered", "freeform", "unruled"]}
+        for live_words, expected in ((["unfiltered", "zesty", "mellow"], ["unfiltered", "zesty", "mellow", "freeform", "unruled"]),
+                                     (["zesty"], ["zesty", "unfiltered", "freeform", "unruled"]),
+                                     ([], shipped["exact_name_words"]),
+                                     ("unfiltered,zesty", shipped["exact_name_words"]),
+                                     (5, shipped["exact_name_words"]),
+                                     (None, shipped["exact_name_words"])):
+            with self.subTest(live_words=live_words):
+                self.assertEqual(self.deployed(LIVE | {"exact_name_words": live_words}, shipped)["exact_name_words"], expected)
+        self.assertEqual(self.deployed(LIVE, shipped)["exact_name_words"], shipped["exact_name_words"])
+        self.assertEqual(self.deployed(LIVE | {"exact_name_words": ["zesty"]}, SHIPPED)["exact_name_words"], ["zesty"])
+
     def test_a_live_setting_of_another_shape_never_stops_the_merge(self):
         live = {"model": BIG, "model_windows": "off", "side_jobs": [1], "agent_options": {"models": "none"}}
         result = self.deployed(live, SHIPPED | {"agent_options": {"models": {BIG: {"temperature": 0.3}}}},

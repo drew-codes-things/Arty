@@ -947,5 +947,62 @@ class WritingCourseworkIsNotTurnedIntoFlashcards(unittest.TestCase):
         self.assertTrue(agent_loop.was_offered(turn, "deadline_add"))
 
 
+ESSAY_WRITING_ASKS = ("write my history essay", "write me an essay on WW2", "can you write my english essay about Macbeth",
+                      "Write my history essay on the Cold War for my revision", "please do my geography essay about rivers",
+                      "write my biology essay so I can study for the test")
+ESSAY_AND_CARDS_ASKS = ("write my history essay on the Cold War, then make flashcards from it",
+                        "write my essay on Macbeth and quiz me on it after", "make me flashcards for my history essay",
+                        "quiz me on my essay topic")
+ESSAY_ASKS_WITH_MORE_WORDS = ("write a 2,000-word essay on WW2 for my revision",
+                             "write me a really long detailed essay on WW2 for revision",
+                             "write my essay about card games for revision",
+                             "draft a short, punchy 1500 word essay on Macbeth for revising")
+ESSAY_TOPIC_WORDS = ("write my economics essay about credit cards", "write an essay to test my argument about Brexit",
+                     "write my essay on the history of quiz shows")
+STUDY_ASKS_ABOUT_AN_ESSAY = (
+    "help me with revision for my history essay exam", "write me a revision plan for my essays and exams",
+    "draft some revision questions about my history essay topic", "help me with revising for my english essays",
+    "help me with my coursework revision for the exam",
+    "I need to study for my essay exam, can you write me practice questions?",
+    "write me a summary of my history essay so I can memorise it", "write me key points from my essay to revise from",
+    "write notes on my essay for revision", "write a summary of my 3,000-word essay for revision")
+
+
+class AnEssayAskNeverGetsCardOrQuizTools(unittest.TestCase):
+    def test_no_card_or_quiz_tool_is_offered_for_an_essay_ask(self):
+        for request in ESSAY_WRITING_ASKS + ESSAY_TOPIC_WORDS + ESSAY_ASKS_WITH_MORE_WORDS:
+            with self.subTest(request=request):
+                self.assertFalse(offered_under_the_live_budget(request) & STUDY_TOOLS)
+                turn = live_turn(request)
+                self.assertFalse([name for name in STUDY_TOOLS if agent_loop.was_offered(turn, name)])
+
+    def test_no_card_or_quiz_lookup_runs_before_the_model_for_an_essay_ask(self):
+        study_rules = [rule for rule in SHIPPED_CONFIG["lookups"] if rule.get("tool") in STUDY_TOOLS]
+        for request in ESSAY_WRITING_ASKS:
+            with self.subTest(request=request):
+                self.assertFalse([rule["tool"] for rule in study_rules if steering.rule_applies(rule, request)])
+
+    def test_an_essay_ask_that_also_names_cards_or_a_quiz_keeps_them(self):
+        for request in ESSAY_AND_CARDS_ASKS:
+            with self.subTest(request=request):
+                self.assertTrue(reply_rules.wants_cards_or_quizzes(request))
+                self.assertEqual(offered_under_the_live_budget(request) & STUDY_TOOLS, STUDY_TOOLS)
+
+    def test_revising_without_an_essay_still_keeps_the_card_and_quiz_tools(self):
+        for request in ("Help me revise for my biology exam on Friday", "I'm studying for my chemistry test, make some cards",
+                        "write me revision notes for my history exam"):
+            with self.subTest(request=request):
+                self.assertTrue(reply_rules.wants_cards_or_quizzes(request))
+
+    def test_study_material_or_revision_help_about_an_essay_keeps_the_card_and_quiz_tools(self):
+        for request in STUDY_ASKS_ABOUT_AN_ESSAY:
+            with self.subTest(request=request):
+                self.assertTrue(reply_rules.wants_cards_or_quizzes(request))
+                self.assertFalse(live_turn(request).withheld & STUDY_TOOLS)
+        for request in STUDY_ASKS_ABOUT_AN_ESSAY[:3]:
+            with self.subTest(request=request):
+                self.assertEqual(offered_under_the_live_budget(request) & STUDY_TOOLS, STUDY_TOOLS)
+
+
 if __name__ == "__main__":
     unittest.main()

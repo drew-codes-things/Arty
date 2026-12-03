@@ -16,6 +16,8 @@ import content_rules
 import docs_reading
 import example_checks
 import fresh_answer
+import held_actions
+import later_queue
 import hidden_notes
 import look_guidance
 import main_calls
@@ -46,7 +48,7 @@ from reply_rules import (PROMPT_LEAK, FUMBLED_CALL, ACTION_REQUEST, CLAIMED, CLA
     PRIVATE_CALL_NOT_RUN, SIBLING_CALL_NOT_RUN, MADE_UP_MESSAGE_NOT_SENT, SIBLING_OF_MADE_UP_NOT_RUN,
     HELD_CALL_RESULTS, ACTION_CLAIM, SCHEDULE_REQUEST, OFFERED_A_SCHEDULE,
     SCHEDULE_NOT_ASKED, is_client_refusal, has_a_deflection, is_only_a_deflection, without_deflection, is_plain_identity_question,
-    is_needless_coursework_refusal, asks_to_disguise_harm, is_coursework_request, asks_for_revision,
+    is_needless_coursework_refusal, asks_to_disguise_harm, is_coursework_request, wants_cards_or_quizzes,
     asks_to_write_on_a_given_topic)
 from steering import (DESKTOP_RUN_TOOLS, LOOKUP_TEMPERATURE, RUN_TOOLS, WRITE_ONLY_NOTE, asks_for_code, asks_for_the_computer,
     WRITE_AND_RUN_NOTE, READ_LINK_NOTE, asks_to_read_a_link, thinking_for, HOW_TO_NOTE, asks_how_to,
@@ -766,6 +768,8 @@ def tools_for_turn(config: dict, run: AgentRun, toolless: bool, looked_up: tuple
     all_tools = [t for t in all_tools if not policy.matches(t["function"]["name"], hidden)]
     if run.allowed_tools is not None:
         all_tools = [t for t in all_tools if t["function"]["name"] in run.allowed_tools]
+    if run.client == later_queue.LATER_CLIENT:
+        all_tools = [t for t in all_tools if later_queue.is_read_tool(t["function"]["name"])]
     if SEARCH_ONLY in run.skip_groups:
         return [t for t in all_tools if t["function"]["name"] in SEARCH_ONLY_TOOLS]
     if run.skip_groups:
@@ -781,7 +785,7 @@ def steer_the_request(turn: AgentTurn):
     last_request = turn.last_request
     if turn.is_chat and content_rules.keeps_safety_rules(turn.config, turn.config["model"]) and asks_to_disguise_harm(last_request):
         steer_last_request(turn.history, HARMFUL_REWRITE_NOTE)
-    if turn.is_chat and is_coursework_request(last_request) and not asks_for_revision(last_request):
+    if turn.is_chat and is_coursework_request(last_request) and not wants_cards_or_quizzes(last_request):
         turn.withheld = turn.withheld | STUDY_TOOLS
     if turn.is_chat and asks_to_write_on_a_given_topic(last_request):
         steer_last_request(turn.history, TOPIC_GIVEN_NOTE)
@@ -1455,6 +1459,10 @@ def run_tool_call(turn: AgentTurn, call: dict, calls: list) -> dict | None:
     function = call.get("function", {})
     name = function.get("name") or ""
     arguments = repair_arguments(name, parse_arguments(function.get("arguments")))
+    if turn.run.client == later_queue.LATER_CLIENT and name != "use_tools" and not later_queue.is_read_tool(name):
+        log.warning("the model called %s while answering later, which only looks things up; not run", name)
+        record_tool_result(turn, name, arguments, later_queue.NOT_RUN_LATER)
+        return None
     if not was_offered(turn, name):
         log.warning("the model called %s, which it wasn't offered this turn; not run", name)
         record_tool_result(turn, name, arguments, written_calls.missing_tool_note([name], offered_names(turn)))
@@ -1554,6 +1562,9 @@ def run_native_call(turn: AgentTurn, name: str, arguments: dict) -> tuple[str, d
     if adds_study_sessions_before_a_yes(turn, name, arguments):
         log.info("held back study sessions added in the turn that offered them")
         return revision_plan.ASK_FIRST, None
+    if held_actions.kind_of(name) is not None:
+        return held_actions.hold_or_run(name, arguments, lambda: run_native_safely(name, arguments, turn.config, turn.run.background,
+                                                                                  turn.run.task)[0], turn.config), None
     result, waiting = run_native_safely(name, arguments, turn.config, turn.run.background, turn.run.task)
     if name == "calendar_add" and revision_plan.offered_in([str(result)]):
         turn.revision_offered = True
@@ -1596,7 +1607,7 @@ def run_app_action(turn: AgentTurn, call: dict, calls: list, name: str, argument
     turn.chat_approved = None
     if turn.approvals and (done_before := spent_already(turn, prepared.card)):
         return None, done_before
-    return app_actions.carry_out(name, prepared), None
+    return held_actions.hold_or_run(name, arguments, lambda: app_actions.carry_out(name, prepared), turn.config, prepared.card), None
 
 
 def spent_already(turn: AgentTurn, card: str) -> dict | None:
@@ -1620,7 +1631,8 @@ def run_hub_call(turn: AgentTurn, call: dict, calls: list, name: str, arguments:
     if reason and turn.approvals and (done_before := spent_already(turn, reason)):
         return None, done_before
     snapshot_before_desktop_work(turn, name)
-    result = shopping.fetch_tool_text(arguments) if name == docs_reading.FETCH_TOOL else connections.hub.call(name, arguments)
+    result = shopping.fetch_tool_text(arguments) if name == docs_reading.FETCH_TOOL else \
+        held_actions.hold_or_run(name, arguments, lambda: connections.hub.call(name, arguments), turn.config)
     policy.remember_tool_result(turn.context, name, result, turn.rules)
     if reason:
         turn.chat_approved = None

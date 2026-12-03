@@ -4,6 +4,7 @@ import time
 
 import connections
 import engine_guard
+import held_actions
 import models
 import inbox_tidy
 import notify
@@ -72,7 +73,37 @@ def tool_result(state: dict, name: str, content: str):
     state["messages"].append({"role": "tool", "content": content, "tool_name": name})
 
 
+def held_kinds(calls: list) -> bool:
+    return any(held_actions.kind_of(call["name"]) is not None for call in calls)
+
+
+def run_in_order(calls: list) -> str:
+    results = []
+    for index, call in enumerate(calls):
+        try:
+            outcome = run_approved_call(call)
+        except Exception as error:  # noqa: BLE001
+            log.exception("an approved %s failed after its undo window", call["name"])
+            outcome = f"failed, so it was not sent: {error}"
+        results.append(f"{call['name']}: {outcome}")
+        if held_actions.did_not_work(outcome):
+            results += [f"{left['name']}: {NOT_SENT_AFTER_A_FAILURE}" for left in calls[index + 1:]]
+            return "failed: " + "\n".join(results)
+    return "\n".join(results)
+
+
+def hold_approved_calls(state: dict, calls: list, note: str, keep_record, config: dict) -> None:
+    summary = "; ".join(held_actions.describe(call["name"], call.get("arguments") or {}) for call in calls)
+    tool = next(call["name"] for call in calls if held_actions.kind_of(call["name"]) is not None)
+    held = held_actions.hold_or_run(tool, {}, lambda: run_in_order(calls), config, summary)
+    for index, call in enumerate(calls):
+        tool_result(state, call["name"], APPROVED.format(note=note if index == 0 else "", outcome=held))
+    keep_record(state)
+
+
 def run_approved_calls(state: dict, calls: list, note: str, keep_record) -> None:
+    if held_kinds(calls) and held_actions.window_seconds(config := connections.load_config()):
+        return hold_approved_calls(state, calls, note, keep_record, config)
     for index, call in enumerate(calls):
         try:
             outcome = run_approved_call(call)
@@ -204,7 +235,7 @@ def worker_step() -> bool:
         return False
     log.info("task %s started: %s", task["id"], task["title"])
     try:
-        with engine_guard.background(lambda: was_cancelled(task["id"])):
+        with engine_guard.background(lambda: was_cancelled(task["id"]), task=True):
             process_task(task)
     except engine_guard.WaitedTooLong as error:
         if not was_cancelled(task["id"]):

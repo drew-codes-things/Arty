@@ -68,6 +68,7 @@ class HeadsetSession:
         self.output = HeadsetOutput(ws)
         self.http = http
         self.assistant = Assistant(senses, self.output, http, bare_wake=True, act=self.act)
+        self.assistant.cue_seconds = None
         self.collector = senses.new_collector()
         self.pending: dict[int, asyncio.Future] = {}
         self.ids = itertools.count(1)

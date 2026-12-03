@@ -388,7 +388,7 @@ class NeverDirectlyCallable(BrowserTestCase):
                           for name in sorted(browser_apps.TOOLS)]
 
     def test_the_model_is_never_offered_them(self):
-        run = types.SimpleNamespace(background=False, agent=False, skip_groups=(), client_tools=None, allowed_tools=None)
+        run = types.SimpleNamespace(background=False, agent=False, skip_groups=(), client_tools=None, allowed_tools=None, client="")
         offered = {tool["function"]["name"] for tool in agent_loop.tools_for_turn({}, run, False, ((),))}
         self.assertFalse(offered & browser_apps.TOOLS)
 

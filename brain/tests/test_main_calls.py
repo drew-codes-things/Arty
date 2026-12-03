@@ -295,6 +295,35 @@ class SideJobsUseWhicheverBigModelIsLoaded(SetUp):
             self.sent(engine)
         self.assertEqual(engine.models, [SIDE])
 
+    def test_a_json_job_moved_to_the_side_model_leaves_the_mains_tools_behind(self):
+        self.loaded = {SIDE}
+        engine = Engine()
+        sent = []
+        tools = [{"type": "function", "function": {"name": "weather", "parameters": {"type": "object", "properties": {}}}}]
+
+        def recorded(url, body=None, headers=None, timeout=600):
+            sent.append(body)
+            return engine.json(url, body, headers, timeout)
+        with main_calls.sharing_the_card(), \
+                unittest.mock.patch.object(connections, "engine_or_plain_json", side_effect=recorded):
+            connections.http_json(CHAT_URL, body={"model": MAIN, "format": "json", "tools": tools, "messages": []})
+        self.assertEqual(engine.models, [SIDE])
+        self.assertNotIn("tools", sent[0])
+        self.assertEqual(sent[0]["format"], "json")
+
+    def test_a_tool_turn_moved_to_the_side_model_keeps_its_tools(self):
+        self.loaded = {SIDE}
+        sent = []
+        tools = [{"type": "function", "function": {"name": "weather", "parameters": {"type": "object", "properties": {}}}}]
+
+        def recorded(url, body=None, headers=None, timeout=600):
+            sent.append(body)
+            return Engine().json(url, body, headers, timeout)
+        with main_calls.sharing_the_card(), \
+                unittest.mock.patch.object(connections, "engine_or_plain_json", side_effect=recorded):
+            connections.http_json(CHAT_URL, body={"model": MAIN, "tools": tools, "messages": []})
+        self.assertEqual(sent[0]["tools"], tools)
+
     def test_a_side_job_stays_on_the_main_while_the_main_is_loaded(self):
         self.loaded = {MAIN, SIDE}
         engine = Engine()

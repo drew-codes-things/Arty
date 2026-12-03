@@ -354,6 +354,15 @@ def updates():
         raise BrainError(f"Couldn't reach Arty's updates: {error}") from None
 
 
+def hearing_words():
+    try:
+        response = requests.get(f"{_base()}/hearing-words", timeout=10, headers=_headers())
+        response.raise_for_status()
+        return response.json()["words"]
+    except (requests.RequestException, ValueError, KeyError) as error:
+        raise BrainError(f"Couldn't reach Arty's hearing words: {type(error).__name__}") from None
+
+
 def calendar_call(method, path="", body=None):
     """Arty's calendar on the brain (GET events, POST an event, DELETE /<id>), for the window's calendar view."""
     try:

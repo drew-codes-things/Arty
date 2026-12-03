@@ -20,6 +20,13 @@
   "vram_budget_mb": 11500,
   "system_prompt_file": "/srv/ai/brain/system-prompt.md",
   "keep_alive": -1,
+  "exact_name_words": [
+    "unfiltered",
+    "unaligned",
+    "unrestricted",
+    "unruled",
+    "freeform"
+  ],
   "unrestricted_models": [],
   "unrestricted_approvals": true,
   "remote_tools": [

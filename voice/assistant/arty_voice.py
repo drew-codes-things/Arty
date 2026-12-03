@@ -12,9 +12,12 @@ from faster_whisper import WhisperModel
 
 from barge_in import BargeInDetector, barge_in_from_settings
 from headset_commands import parse_volume
+from hearing import HearingPrimer, brain_fetch, hearing_setting
 from listening import WHISPER_RATE, Downsampler, Utterance, UtteranceCollector, to_float
+from lazy_model import LazyModel
 from live_text import LiveTextFailed
-from speaking import NOT_FOR_ME, SentenceBuffer, SpokenTurn, Voice, might_be_ignored, plain_speech, wav_seconds
+from speaking import NOT_FOR_ME, SentenceBuffer, SpokenTurn, Voice, expressive_setting, might_be_ignored, plain_speech, wav_seconds
+from thinking_cue import ThinkingCue, acknowledgement_wav, cue_seconds_from
 from turn_end import load_listening
 from wake_spotter import WakeSpotter, wake_spotter_from_settings
 from wake import find_switch, find_wake, has_words, is_filler
@@ -26,6 +29,8 @@ BRAIN_KEY = os.environ["ARTY_API_KEY"]
 VOICE_MODEL = os.environ.get("VOICE_MODEL", "/opt/ai-arty/models/en_GB-alan-medium.onnx")
 WAKE_MODEL = os.environ.get("WAKE_MODEL", "tiny.en")
 COMMAND_MODEL = os.environ.get("COMMAND_MODEL", "small.en")
+COMMAND_IDLE_UNLOAD_SECONDS = float(os.environ.get("COMMAND_IDLE_UNLOAD_SECONDS", "300"))
+NEVER_UNLOAD = 0
 WAKE_CHECK_SECONDS = 3
 WAKE_CHECK_BYTES = WAKE_CHECK_SECONDS * WHISPER_RATE * 2
 WAKE_PRIMER = "Hey Arty. Arty on. Arty off."
@@ -66,27 +71,38 @@ class Output(Protocol):
     async def wake_changed(self, enabled: bool) -> None: ...
 
 
+def load_whisper(name: str) -> WhisperModel:
+    return WhisperModel(name, device="cpu", compute_type="int8")
+
+
 class Senses:
 
     def __init__(self):
-        self.wake_model = WhisperModel(WAKE_MODEL, device="cpu", compute_type="int8")
-        self.command_model = WhisperModel(COMMAND_MODEL, device="cpu", compute_type="int8")
-        self.voice = Voice(VOICE_MODEL)
-        self.model_locks = {id(self.wake_model): threading.Lock(), id(self.command_model): threading.Lock()}
+        self.wake_model = LazyModel(lambda: load_whisper(WAKE_MODEL), NEVER_UNLOAD)
+        self.wake_model.use(lambda model: None)
+        self.command_model = LazyModel(lambda: load_whisper(COMMAND_MODEL), COMMAND_IDLE_UNLOAD_SECONDS)
+        self.command_model.use(lambda model: None)
+        if COMMAND_IDLE_UNLOAD_SECONDS > 0:
+            self.command_model.unload_if_idle(force=True)
+        self.voice = Voice(VOICE_MODEL, expressive_setting(os.environ))
         self.voice_lock = threading.Lock()
         self.listening = load_listening(os.environ)
         self.wake_spotter = wake_spotter_from_settings(os.environ)
         self.barge_in = barge_in_from_settings(os.environ)
+        self.hearing = HearingPrimer()
 
     def new_collector(self) -> UtteranceCollector:
         return self.listening.new_collector()
 
-    def transcribe(self, model: WhisperModel, audio: bytes, beam_size: int, primer: str | None = None) -> str:
-        with self.model_locks[id(model)]:
-            segments, _ = model.transcribe(to_float(audio), language="en", beam_size=beam_size,
-                                           condition_on_previous_text=False, without_timestamps=True,
-                                           initial_prompt=primer)
+    def transcribe(self, model: LazyModel, audio: bytes, beam_size: int, primer: str | None = None,
+                   with_names: bool = True) -> str:
+        def run(whisper: WhisperModel) -> str:
+            segments, _ = whisper.transcribe(to_float(audio), language="en", beam_size=beam_size,
+                                             condition_on_previous_text=False, without_timestamps=True,
+                                             initial_prompt=self.hearing.prompt(primer) if with_names else primer)
             return " ".join(s.text.strip() for s in segments if s.no_speech_prob < NO_SPEECH_LIMIT).strip()
+
+        return model.use(run)
 
     def wav(self, text: str) -> bytes:
         with self.voice_lock:
@@ -141,6 +157,7 @@ class Assistant:
         self.speaking = False
         self.listening_until = 0.0
         self.wake_enabled = True
+        self.cue_seconds = cue_seconds_from(os.environ)
 
     def muted(self) -> bool:
         return self.speaking or time.time() < self.muted_until
@@ -224,7 +241,7 @@ class Assistant:
         if await self.handled_by_spotter(utterance):
             return
         opening = await asyncio.to_thread(self.senses.transcribe, self.senses.wake_model,
-                                          utterance[:WAKE_CHECK_BYTES], 1, WAKE_PRIMER)
+                                          utterance[:WAKE_CHECK_BYTES], 1, WAKE_PRIMER, False)
         switch_to = find_switch(opening)
         if switch_to is not None:
             await self.switch(switch_to)
@@ -275,7 +292,7 @@ class Assistant:
         return await self.whisper_text(utterance)
 
     async def whisper_text(self, utterance: bytes) -> str:
-        return await asyncio.to_thread(self.senses.transcribe, self.senses.command_model, utterance, 2)
+        return await asyncio.to_thread(self.senses.transcribe, self.senses.command_model, utterance, 2, "")
 
     async def switch(self, enabled: bool) -> None:
         if not enabled and not self.wake_enabled:
@@ -340,22 +357,40 @@ class Assistant:
         answer = ""
         fed = 0
         reminder = asyncio.create_task(self.slow_answer_reminder(spoken, lambda: answer))
+        cue = self.new_cue()
         try:
             async for delta in self.ask_brain(question):
                 answer += delta
                 if might_be_ignored(answer):
                     continue
+                if cue:
+                    await cue.answer_began()
                 for chunk in sentences.add(answer[fed:]):
                     spoken.put_nowait(chunk)
                 fed = len(answer)
         finally:
             reminder.cancel()
+            if cue:
+                cue.abandon()
         if answer.strip() == NOT_FOR_ME:
             log.info("not meant for me; staying quiet")
             return answer, True
         for chunk in sentences.add(answer[fed:]) + sentences.flush():
             spoken.put_nowait(chunk)
         return answer, False
+
+    def new_cue(self) -> ThinkingCue | None:
+        if self.cue_seconds is None:
+            return None
+        cue = ThinkingCue(self.cue_seconds, self.play_cue, lambda: self.output.stop())
+        cue.start()
+        return cue
+
+    async def play_cue(self) -> None:
+        wav = acknowledgement_wav()
+        if self.barge:
+            self.barge.play(wav)
+        await self.output.play(wav)
 
     async def finish_speaking(self, follow_up: bool) -> None:
         self.speaking = False
@@ -613,11 +648,14 @@ async def main() -> None:
     import satellite
     senses = Senses()
     async with aiohttp.ClientSession() as http:
+        if hearing_setting(os.environ):
+            senses.hearing = HearingPrimer(brain_fetch(http, BRAIN_URL, BRAIN_KEY))
         output = HubOutput(http)
         server_room = Assistant(senses, output, http, wake_spotter=senses.wake_spotter, barge=senses.barge_in)
         server_room.act = lambda command: room_command(server_room, output, command)
         await asyncio.gather(keep_running("the server mic", HubLink(server_room).keep_listening),
                              keep_running("the room assistant", server_room.handle_utterances),
+                             keep_running("the hearing words", senses.hearing.keep_fresh),
                              keep_running("the headset server", lambda: headset.serve(senses, http)),
                              keep_running("the speech server", lambda: satellite.serve(senses)))
 

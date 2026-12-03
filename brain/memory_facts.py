@@ -1,3 +1,4 @@
+import contextlib
 import json
 import logging
 import os
@@ -23,8 +24,19 @@ log = logging.getLogger("brain")
 
 MEMORY_CHARS = 4000
 LEARNED_LOG = Path(os.environ.get("LEARNED_LOG", "/srv/ai/brain/state/learned.jsonl"))
-LEARNED_KEPT = 300
+LEARNED_KEPT_SECONDS = 8 * 24 * 3600
+LEARNED_MOST_LINES = 5000
+FORGOTTEN_KEPT_SECONDS = 24 * 3600
 _learned_lock = threading.Lock()
+edits_lock = threading.Lock()
+_forgotten_lock = threading.Lock()
+forgotten_windows: list[tuple[float, float]] = []
+CHAT_SOURCE = "chat"
+TOOL_SOURCE = "tool"
+APP_SOURCE = "app"
+MEMORY_WRITE_TOOLS = frozenset({"memory__create_entities", "memory__add_observations"})
+FAILED_TOOL_RESULT = re.compile(r"^(?:tool error|tool unavailable|unknown tool)\b")
+EXTRACTION_WAIT_SECONDS = 30
 DRAFT_FACTS = 6
 SECRET_PATTERN = re.compile(r"password|passcode|passphrase|passkey|\bpin\b|api[ _-]?key|token|card number|cvv|sort code", re.IGNORECASE)
 
@@ -84,7 +96,7 @@ def save_facts(facts):
             entities[about.lower()] = {"name": about, "observations": [fact]}
         connections.http_json(f"{HUB_URL}/memory/{route}", body=body, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=20)
         log.info("remembered: %s: %s", about, fact)
-        note_learned(existing["name"] if existing else about, fact)
+        note_learned(existing["name"] if existing else about, fact, made_entity=not existing)
 
 
 def learned_lines() -> list[str]:
@@ -98,13 +110,20 @@ def write_learned(lines: list[str]):
     temporary.replace(LEARNED_LOG)
 
 
-def note_learned(about: str, fact: str, now: float | None = None):
-    entry = json.dumps({"time": now or time.time(), "about": about, "fact": fact}, ensure_ascii=False)
+def note_learned(about: str, fact: str, now: float | None = None, source: str = CHAT_SOURCE, made_entity: bool = False):
+    entry = json.dumps({"time": now or time.time(), "about": about, "fact": fact, "source": source,
+                        **({"made_entity": True} if made_entity else {})}, ensure_ascii=False)
     try:
         with _learned_lock:
-            write_learned([*learned_lines()[-(LEARNED_KEPT - 1):], entry])
+            write_learned([*still_kept(learned_lines(), now or time.time()), entry])
     except OSError as error:
         log.warning("couldn't add to the learned-facts log for the weekly recap: %s", error)
+
+
+def still_kept(lines: list[str], now: float) -> list[str]:
+    cutoff = now - LEARNED_KEPT_SECONDS
+    kept = [line for line in lines if (entry := learned_entry(line)) is None or entry["time"] >= cutoff]
+    return kept[-(LEARNED_MOST_LINES - 1):]
 
 
 def is_forgotten(line: str, forgotten: set[tuple[str, str]]) -> bool:
@@ -145,9 +164,141 @@ def learned_since(cutoff: float) -> list[str]:
             entry = json.loads(line)
         except ValueError:
             continue
-        if isinstance(entry, dict) and float(entry.get("time") or 0) >= cutoff:
+        if isinstance(entry, dict) and float(entry.get("time") or 0) >= cutoff and str(entry.get("fact") or "").strip():
             learned.append(f"{entry.get('about')}: {entry.get('fact')}")
     return learned
+
+
+def learned_entry(line: str) -> dict | None:
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(entry, dict):
+        return None
+    try:
+        entry["time"] = float(entry.get("time") or 0)
+    except (TypeError, ValueError):
+        return None
+    return entry
+
+
+class UnreadableLearnedLog(Exception):
+    pass
+
+
+def recent_learned(cutoff: float) -> list[dict]:
+    try:
+        with _learned_lock:
+            lines = learned_lines()
+    except OSError as error:
+        raise UnreadableLearnedLog(f"{LEARNED_LOG} can't be read: {error}") from error
+    return [entry for entry in map(learned_entry, lines) if entry is not None and entry["time"] >= cutoff]
+
+
+def learned_details() -> dict[tuple[str, str], dict]:
+    try:
+        entries = recent_learned(0)
+    except UnreadableLearnedLog as error:
+        log.warning("couldn't read the learned-facts log for the memory page: %s", error)
+        return {}
+    return {learned_key(entry.get("about"), entry.get("fact")): entry for entry in entries}
+
+
+def parsed_result(result):
+    for _ in range(2):
+        if not isinstance(result, str):
+            return result
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return None
+    return result
+
+
+def made_by_create(arguments: dict, result) -> list[tuple[str, str, bool]]:
+    store_answered = isinstance(result, list) and all(isinstance(item, dict) and "name" in item for item in result)
+    made = result if store_answered else (arguments or {}).get("entities") or []
+    written = []
+    for entity in (entity for entity in made if isinstance(entity, dict)):
+        facts = [fact for fact in entity.get("observations") or [] if isinstance(fact, str) and fact.strip()]
+        written += [(str(entity.get("name") or ""), fact, store_answered) for fact in facts or [""]]
+    return written
+
+
+def added_by_observations(arguments: dict, result) -> list[tuple[str, str, bool]]:
+    if isinstance(result, list) and all(isinstance(item, dict) and "addedObservations" in item for item in result):
+        return [(str(item.get("entityName") or ""), str(fact), False) for item in result
+                for fact in item.get("addedObservations") or [] if isinstance(fact, str)]
+    return [(str(item.get("entityName") or ""), str(fact), False) for item in (arguments or {}).get("observations") or []
+            if isinstance(item, dict) for fact in item.get("contents") or [] if isinstance(fact, str)]
+
+
+def written_by_tool(name: str, arguments, result) -> list[tuple[str, str, bool]]:
+    arguments = arguments if isinstance(arguments, dict) else {}
+    parsed = parsed_result(result)
+    written = made_by_create(arguments, parsed) if name.endswith("create_entities") else added_by_observations(arguments, parsed)
+    return [(about, fact, made) for about, fact, made in written if about.strip() and (fact.strip() or made)]
+
+
+def note_tool_writes(name: str, arguments, result, now: float | None = None):
+    if name not in MEMORY_WRITE_TOOLS or FAILED_TOOL_RESULT.match(str(result or "")):
+        return
+    for about, fact, made in written_by_tool(name, arguments, result):
+        note_learned(about, fact, now, TOOL_SOURCE, made)
+
+
+@contextlib.contextmanager
+def extraction_paused():
+    held = memory_lock.acquire(timeout=EXTRACTION_WAIT_SECONDS)
+    if not held:
+        log.warning("a memory extraction still running after %d s; forgetting without waiting for it", EXTRACTION_WAIT_SECONDS)
+    try:
+        yield
+    finally:
+        if held:
+            memory_lock.release()
+
+
+def forget_learned(call, entries: list[dict]) -> tuple[list[tuple[str, str]], list[str]]:
+    wanted = {learned_key(entry.get("about"), entry.get("fact")) for entry in entries}
+    made = {str(entry.get("about")).casefold().strip() for entry in entries if entry.get("made_entity")}
+    removed, deletions, emptied = [], {}, []
+    for entity in (call("read_graph", {}) or {}).get("entities") or []:
+        name = str(entity.get("name", ""))
+        facts = [fact for fact in entity.get("observations") or [] if isinstance(fact, str)]
+        gone = [fact for fact in facts if learned_key(name, fact) in wanted]
+        if gone:
+            deletions[name] = gone
+            removed += [(name, fact) for fact in gone]
+        if name.casefold().strip() in made and len(gone) == len(facts):
+            emptied.append(name)
+    if deletions:
+        call("delete_observations", {"deletions": [{"entityName": name, "observations": facts} for name, facts in deletions.items()]})
+    if emptied:
+        call("delete_entities", {"entityNames": emptied})
+    drop_learned(removed)
+    log.info("forgot %d recently learned fact(s) and %d new name(s)", len(removed), len(emptied))
+    return removed, emptied
+
+
+def note_forgotten_window(start: float, end: float):
+    with _forgotten_lock:
+        forgotten_windows[:] = [window for window in forgotten_windows if window[1] >= end - FORGOTTEN_KEPT_SECONDS]
+        forgotten_windows.append((start, end))
+
+
+def was_forgotten(moment: float) -> bool:
+    with _forgotten_lock:
+        return any(start <= moment <= end for start, end in forgotten_windows)
+
+
+def forget_recent(call, minutes: int, now: float | None = None) -> tuple[list[tuple[str, str]], list[str]]:
+    moment = now or time.time()
+    cutoff = moment - minutes * 60
+    note_forgotten_window(cutoff, moment)
+    with edits_lock, extraction_paused():
+        return forget_learned(call, recent_learned(cutoff))
 
 
 REMEMBER_REQUEST = re.compile(r"^\W*(?:(?:hey |hi )?arty,?\s*)?(?:please |can you |could you )*remember (?:that |this:?\s*)(?P<fact>.+?)[.!]?\s*$",
@@ -157,6 +308,18 @@ FORGET_REQUEST = re.compile(r"^\W*(?:(?:hey |hi )?arty,?\s*)?(?:please |can you 
 FORGET_FILLER = {"the", "that", "fact", "about", "what", "said", "told", "you", "your", "know", "thing", "facts", "and", "for",
                  "this", "with", "from", "have", "saved", "remembered", "anything", "everything", "please"}
 MAX_FORGET_MATCHES = 3
+FORGET_WINDOW = re.compile(
+    r"^\W*(?:(?:hey |hi )?arty,?\s*)?(?:please |can you |could you )*forget (?:everything |anything |all |what )?"
+    r"(?:(?:you(?:'ve| have)? (?:learned|learnt|saved|remembered|noted)|i(?:'ve| have)? (?:said|told you)) )?"
+    r"(?:(?:in|from|over|during) )?(?:the )?(?:last|past) (?:(?P<number>\d{1,4}|an?|one|two|three|five|ten|fifteen|twenty|thirty) )?"
+    r"(?P<unit>minutes?|mins?|hours?)[.!?]?\s*$", re.IGNORECASE)
+WINDOW_NUMBERS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "five": 5, "ten": 10, "fifteen": 15, "twenty": 20, "thirty": 30}
+DEFAULT_FORGET_MINUTES = 10
+MOST_FORGET_MINUTES = 24 * 60
+MINUTES_IN_HOUR = 60
+MEMORY_NOT_ANSWERING = "My memory store isn't answering just now, so I haven't forgotten anything. Try again in a minute."
+LEARNED_LOG_UNREADABLE = ("I couldn't read my list of recently learned things, so I haven't forgotten anything. "
+                          "Try again in a minute.")
 
 
 def as_fact(text: str) -> str:
@@ -175,7 +338,42 @@ def remember_reply(said: str) -> str | None:
     return f"Got it, I'll remember that: {match.group('fact').strip()}."
 
 
+def asked_minutes(window: re.Match) -> int:
+    number = (window.group("number") or "").lower()
+    count = int(number) if number.isdigit() else WINDOW_NUMBERS.get(number)
+    plural = window.group("unit").lower().endswith("s")
+    if count is None:
+        count = DEFAULT_FORGET_MINUTES if plural and window.group("unit").lower().startswith("m") else 1
+    minutes = count * (MINUTES_IN_HOUR if window.group("unit").lower().startswith("h") else 1)
+    return max(1, min(minutes, MOST_FORGET_MINUTES))
+
+
+def window_words(minutes: int) -> str:
+    if minutes % MINUTES_IN_HOUR == 0:
+        hours = minutes // MINUTES_IN_HOUR
+        return "the last hour" if hours == 1 else f"the last {hours} hours"
+    return "the last minute" if minutes == 1 else f"the last {minutes} minutes"
+
+
+def forget_window_reply(minutes: int) -> str:
+    try:
+        removed, emptied = forget_recent(memory_hub, minutes)
+    except UnreadableLearnedLog as error:
+        log.warning("couldn't forget the last %d minutes: %s", minutes, error)
+        return LEARNED_LOG_UNREADABLE
+    except (urllib.error.URLError, TimeoutError) as error:
+        log.warning("couldn't forget the last %d minutes: the memory store failed: %s", minutes, error)
+        return MEMORY_NOT_ANSWERING
+    lines = [f"- {name}: {fact}" for name, fact in removed]
+    lines += [f"- {name}" for name in emptied if all(name != gone for gone, _ in removed)]
+    if not lines:
+        return f"I haven't learned anything new in {window_words(minutes)}, so there was nothing to forget."
+    return f"Done, I've forgotten what I learned in {window_words(minutes)}:\n" + "\n".join(lines)
+
+
 def forget_reply(said: str) -> str | None:
+    if (window := FORGET_WINDOW.match(said)) is not None:
+        return forget_window_reply(asked_minutes(window))
     match = FORGET_REQUEST.match(said)
     if not match:
         return None
@@ -217,7 +415,8 @@ def prefix_for(model: str, prefix) -> dict:
 
 
 @engine_guard.background()
-def extract_memories(config, user_text, answer, save=None, prefix=None):
+def extract_memories(config, user_text, answer, save=None, prefix=None, asked_at=None):
+    asked_at = asked_at or time.time()
     shared = prefix_for(config["model"], prefix)
     body = {"model": config["model"], "stream": False, "format": "json", "think": False, "options": {"temperature": 0, "num_predict": 512},
             "messages": [*(shared.get("messages") or []), {"role": "user", "content": EXTRACT_PROMPT % user_text[:2000]}]}
@@ -232,6 +431,9 @@ def extract_memories(config, user_text, answer, save=None, prefix=None):
         try:
             reply = connections.http_json(f"{ARTY_ENGINE_URL}/api/chat", body=models.for_runner(config, body))
             facts = json.loads(reply["message"]["content"]).get("facts") or []
+            if facts and was_forgotten(asked_at):
+                log.info("dropped facts from a turn the user has since asked Arty to forget")
+                return
             if isinstance(facts, list) and facts:
                 (save or save_facts)([f for f in facts if isinstance(f, dict)])
         except Exception as error:

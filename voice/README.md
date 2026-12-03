@@ -51,6 +51,10 @@ request anyway after 1.6 s. On the recorded test phrases this cut the wait after
 | `VOICE_TURN_PAUSE_MS` | `300` | quiet before Smart Turn is first asked whether a request has ended. Raise it (600 to 900) if short pauses cut you off; every request then ends that much later |
 | `SMART_TURN_MODEL` | `/opt/ai-arty/models/smart-turn-v3.2-cpu.onnx` | |
 | `SILERO_VAD_MODEL` | `/opt/ai-arty/models/silero_vad.onnx` | |
+| `EXPRESSIVE_VOICE` | `on` | `off` speaks every reply at one steady speed. On, each sentence gets a small speed change from its punctuation and wording (questions, exclamations, lists, long sentences, bad news); Piper has no pitch control, so only speed changes here |
+| `HEARING_WORDS` | `on` | `off` stops the assistant fetching names (people, devices, apps) from the brain's `GET /v1/hearing-words` every 15 minutes to prime speech recognition. The names are never logged |
+| `THINKING_CUE` | `on` | `off` removes the soft two-note acknowledgement played once when the brain has not started answering after `THINKING_CUE_SECONDS` |
+| `THINKING_CUE_SECONDS` | `1.8` | how long the brain may take before the acknowledgement plays (at least 0.5). The room speakers only: headset sessions never play it. If the brain decides an overheard remark was not for Arty and answers `(not for me)` after the delay, the hum has already played; that is a known limit |
 
 `fetch-models.sh [folder]` downloads these models (and Moonshine's, below) at pinned versions and refuses a file whose SHA-256 differs. If a
 model file is missing the assistant logs a warning and uses the old behaviour for that part. If Smart Turn fails

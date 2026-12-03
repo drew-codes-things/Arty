@@ -8,7 +8,7 @@ import threading
 import time
 
 from process.config import load_config, resolve
-from process.tts_func import server_voice
+from process.tts_func import prosody, server_voice
 
 _config = load_config()
 _tts = _config.get("tts") or {}
@@ -184,22 +184,46 @@ def _save_audio(audio, sample_rate):
     return buf.getvalue()
 
 
-def _kokoro_gen(text):
-    cfg = _kokoro_cfg()
-    semitones = float(cfg.get("pitch", 0.0))
+def _expressive(cfg):
+    return bool(cfg.get("expressive", True))
+
+
+def _sentences_to_speak(text, cfg):
+    if not _expressive(cfg):
+        return [(text, prosody.NEUTRAL)]
+    sentences = prosody.split_sentences(text) or [text]
+    return [(sentence, prosody.sentence_prosody(sentence)) for sentence in sentences]
+
+
+def _speak_sentence(kokoro, voice, cfg, sentence, shape):
+    semitones = float(cfg.get("pitch", 0.0)) + shape.pitch
     ratio = 2.0 ** (semitones / 12.0)
-    speed = float(cfg.get("speed", 1.0)) / ratio
+    speed = float(cfg.get("speed", 1.0)) * shape.speed / ratio
+    audio, sample_rate, timings = kokoro.create_timed(
+        sentence,
+        voice=voice,
+        speed=speed,
+        lang=cfg.get("lang", "en-us"),
+    )
+    audio = _pitch_shift(audio, semitones)
+    return audio, sample_rate, visemes_from(timings, 1.0 / ratio)
+
+
+def _kokoro_gen(text):
+    import numpy as np
+
+    cfg = _kokoro_cfg()
+    pieces, visemes, elapsed = [], [], 0.0
+    sample_rate = None
 
     with local_voice_in_use() as kokoro:
         voice = _resolve_voice(kokoro, cfg)
         try:
-            audio, sample_rate, timings = kokoro.create_timed(
-                text,
-                voice=voice,
-                speed=speed,
-                lang=cfg.get("lang", "en-us"),
-            )
-            audio = _pitch_shift(audio, semitones)
+            for sentence, shape in _sentences_to_speak(text, cfg):
+                audio, sample_rate, track = _speak_sentence(kokoro, voice, cfg, sentence, shape)
+                visemes += [dict(mark, t=round(mark["t"] + elapsed, 4)) for mark in track]
+                elapsed += len(audio) / sample_rate
+                pieces.append(audio)
         except Exception as e:
             available = ""
             try:
@@ -212,7 +236,7 @@ def _kokoro_gen(text):
                 + (f" Available voices: {available}" if available else "")
             ) from e
 
-    return _save_audio(audio, sample_rate), visemes_from(timings, 1.0 / ratio)
+    return _save_audio(np.concatenate(pieces), sample_rate), visemes
 
 
 _VISEME_BY_PHONEME = {

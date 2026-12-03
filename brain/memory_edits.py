@@ -1,9 +1,9 @@
 import logging
-import threading
 import unicodedata
 
-from api_support import ApiError
-from memory_facts import SECRET_PATTERN
+import memory_facts
+from api_support import ApiError, list_limit
+from memory_facts import SECRET_PATTERN, APP_SOURCE, DEFAULT_FORGET_MINUTES, MOST_FORGET_MINUTES, edits_lock, note_learned
 
 log = logging.getLogger("brain")
 
@@ -13,7 +13,8 @@ MAX_TYPE_CHARS = 40
 DEFAULT_TYPE = "topic"
 HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs"})
 NO_SECRETS = "Arty doesn't keep passwords, keys, codes or card details in its memory."
-edits_lock = threading.Lock()
+DEFAULT_PAGE_SIZE = 50
+LEARNED_LOG_TROUBLE = "Arty couldn't read its list of recently learned facts, so nothing was forgotten; try again in a minute."
 
 
 def folded(text: str) -> str:
@@ -82,11 +83,13 @@ def add(call, request: dict) -> dict:
         if entity is None:
             call("create_entities", {"entities": [{"name": name, "entityType": kind, "observations": []}]})
             add_fact(call, name, fact)
+            note_learned(name, fact, source=APP_SOURCE, made_entity=True)
             log.info("memory: added %s with one fact from an app", name)
             return {"entity": name, "fact": fact}
         if any(isinstance(saved, str) and folded(saved).casefold() == fact.casefold() for saved in entity.get("observations") or []):
             raise ApiError(409, f"that fact is already saved under {entity['name']}")
         add_fact(call, entity["name"], fact)
+        note_learned(entity["name"], fact, source=APP_SOURCE)
     log.info("memory: added a fact to %s from an app", entity["name"])
     return {"entity": entity["name"], "fact": fact}
 
@@ -121,4 +124,56 @@ def delete(call, request: dict) -> dict:
     return {"entity": entity["name"], "removed": "fact"}
 
 
-EDITS = {"add": add, "edit": edit, "delete": delete}
+def whole_number(value, field: str, default: int, lowest: int, highest: int) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, int) or not lowest <= value <= highest:
+        raise ApiError(400, f"{field} must be a whole number from {lowest} to {highest}")
+    return value
+
+
+def forget_recent(call, request: dict) -> dict:
+    minutes = whole_number(request.get("minutes"), "minutes", DEFAULT_FORGET_MINUTES, 1, MOST_FORGET_MINUTES)
+    try:
+        removed, emptied = memory_facts.forget_recent(call, minutes)
+    except memory_facts.UnreadableLearnedLog as error:
+        log.warning("memory: %s, so nothing was forgotten", error)
+        raise ApiError(503, LEARNED_LOG_TROUBLE) from error
+    return {"minutes": minutes, "removed": len(removed), "facts": [{"entity": name, "fact": fact} for name, fact in removed],
+            "entities_removed": emptied}
+
+
+def query_number(query: dict, name: str, default: int) -> int:
+    text = (query.get(name) or [str(default)])[0]
+    if not text.isdigit():
+        raise ApiError(400, f"{name} must be a whole number")
+    return int(text)
+
+
+def listed_facts(entities: list[dict], learned: dict) -> list[dict]:
+    known, unknown = [], []
+    for entity in reversed(entities):
+        name, kind = str(entity.get("name", "")), str(entity.get("entityType", ""))
+        facts = [fact for fact in entity.get("observations") or [] if isinstance(fact, str)]
+        for fact in reversed(facts) if facts else [None]:
+            noted = learned.get(memory_facts.learned_key(name, fact)) if fact is not None else None
+            item = {"entity": name, "type": kind, "fact": fact, "learned": noted["time"] if noted else None,
+                    "source": noted.get("source") if noted else None}
+            (known if noted else unknown).append(item)
+    return sorted(known, key=lambda item: item["learned"], reverse=True) + unknown
+
+
+def page(call, query: dict) -> dict:
+    offset = query_number(query, "offset", 0)
+    limit = list_limit(query, DEFAULT_PAGE_SIZE)
+    wanted = folded((query.get("q") or [""])[0]).casefold()
+    listed = listed_facts(entities_of(call), memory_facts.learned_details())
+    if wanted:
+        listed = [item for item in listed if wanted in f"{item['entity']} {item['fact'] or ''}".casefold()]
+    end = offset + limit
+    return {"facts": listed[offset:end], "total": len(listed), "offset": offset, "limit": limit,
+            "next_offset": end if end < len(listed) else None}
+
+
+EDITS = {"add": add, "edit": edit, "delete": delete, "forget-recent": forget_recent}
+READS = {"facts": page}

@@ -439,3 +439,94 @@ def test_the_length_of_a_spoken_sentence_comes_from_the_wav_or_is_guessed_from_t
         writer.writeframes(bytes(16000 * 2 * 2))
     assert wav_seconds(buffer.getvalue(), "ignored") == pytest.approx(2.0)
     assert wav_seconds(b"not a wav", "one two three four five") == pytest.approx(2.0)
+
+
+def test_a_slow_brain_gets_one_acknowledgement_that_is_gone_before_the_answer(monkeypatch):
+    async def run():
+        output = SlowOutput()
+        output.hold_plays = False
+        assistant = arty_voice.Assistant(FakeSenses(), output, None)
+        assistant.cue_seconds = 0.05
+        answer_may_start = asyncio.Event()
+        async def late_brain(_question):
+            await answer_may_start.wait()
+            yield FIRST_SENTENCE + " "
+
+        monkeypatch.setattr(assistant, "ask_brain", late_brain)
+        answering = asyncio.create_task(assistant.answer("hello"))
+        await asyncio.sleep(0.2)
+        acknowledgements = len(output.played)
+        answer_may_start.set()
+        await asyncio.wait_for(answering, 2)
+        return acknowledgements, len(output.played), output.stops
+
+    acknowledgements, total, stops = asyncio.run(run())
+    assert acknowledgements == 1
+    assert total == 2
+    assert stops == 0
+
+
+def test_a_quick_brain_gets_no_acknowledgement(monkeypatch):
+    async def run():
+        output = SlowOutput()
+        output.hold_plays = False
+        assistant = arty_voice.Assistant(FakeSenses(), output, None)
+        assistant.cue_seconds = 0.3
+        monkeypatch.setattr(assistant, "ask_brain", streamed(FIRST_SENTENCE + " "))
+        await asyncio.wait_for(assistant.answer("hello"), 2)
+        await asyncio.sleep(0.4)
+        return len(output.played)
+
+    assert asyncio.run(run()) == 1
+
+
+def test_the_acknowledgement_is_off_when_the_setting_is_off(monkeypatch):
+    monkeypatch.setenv("THINKING_CUE", "off")
+    assistant = arty_voice.Assistant(FakeSenses(), SlowOutput(), None)
+    assert assistant.cue_seconds is None
+    assert assistant.new_cue() is None
+
+
+class HumHoldingOutput(SlowOutput):
+
+    def __init__(self):
+        super().__init__()
+        self.hold_plays = False
+        self.log = []
+        self.hum_stopped = asyncio.Event()
+
+    async def play(self, wav):
+        first = not self.played
+        self.played.append(wav)
+        self.log.append("hum" if first else "answer")
+        self.play_started.set()
+        if first:
+            await self.hum_stopped.wait()
+
+    async def stop(self):
+        self.stops += 1
+        self.log.append("stop")
+        self.hum_stopped.set()
+
+
+def test_an_answer_that_arrives_while_the_hum_is_playing_stops_it_before_the_first_word(monkeypatch):
+    async def run():
+        output = HumHoldingOutput()
+        assistant = arty_voice.Assistant(FakeSenses(), output, None)
+        assistant.cue_seconds = 0.05
+        answer_may_start = asyncio.Event()
+
+        async def late_brain(_question):
+            await answer_may_start.wait()
+            yield FIRST_SENTENCE + " "
+
+        monkeypatch.setattr(assistant, "ask_brain", late_brain)
+        answering = asyncio.create_task(assistant.answer("hello"))
+        await asyncio.wait_for(output.play_started.wait(), 2)
+        answer_may_start.set()
+        await asyncio.wait_for(answering, 2)
+        return output.log, output.stops
+
+    log, stops = asyncio.run(run())
+    assert log == ["hum", "stop", "answer"]
+    assert stops == 1

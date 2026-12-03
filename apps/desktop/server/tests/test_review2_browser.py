@@ -22,6 +22,7 @@ BUY = {"text": "Buy now"}
 
 @pytest.fixture(autouse=True)
 def buttons_read_from_the_page():
+    browser._route.update(reply=None, last=browser.DEFAULT_BROWSER)
     browser._remember_items({"items": [{"n": 1, "kind": "button", "label": "Buy now"}, {"n": 2, "kind": "link", "label": "Next"}]})
 
 

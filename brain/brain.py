@@ -8,6 +8,7 @@ It also runs background tasks (one at a time, pausing for approval or help when
 needed), a scheduler that turns schedules into tasks, and a small REST API over all of it.
 See docs/API.md.
 """
+import hashlib
 import importlib
 import json
 import logging
@@ -22,7 +23,9 @@ import urllib.parse
 import uuid
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import NamedTuple
 
+import app_api
 import attachments
 import auto_choice
 import named_model
@@ -39,7 +42,11 @@ import email_watch
 import engine_guard
 import follow_ups
 import revision_plan
+import gpu_wait
 import greetings
+import hearing_words
+import later_queue
+import held_actions
 import hidden_notes
 import inbox_tidy
 import keepalive
@@ -48,6 +55,7 @@ import mail_box
 import main_calls
 import media
 import memory_edits
+import memory_facts
 import model_choice
 import models
 import notify
@@ -57,6 +65,7 @@ import phone_link
 import policy
 import private_text
 import quick
+import ratings
 import remote_sessions
 import reply_wait
 import research
@@ -86,7 +95,7 @@ from steering import matches_lookup, parse_arguments
 from connections import complete_text, http_json, load_config
 from replies import tidy_answer, as_written, never_an_offer
 from memory_facts import (remember_reply, forget_reply, restore_memory_reply, extract_memories, memory_hub, SECRET_PATTERN,
-    NOT_A_FACT, REMEMBER_REQUEST, as_fact, draft_facts)
+    NOT_A_FACT, REMEMBER_REQUEST, as_fact, draft_facts, memory_graph)
 from model_choice import (MODEL_ID, ENGINE_DOWN, VISION_KEEP_ALIVE, VISION_MAIN_RETURN_SECONDS, chosen_model,
     session_keep_alive, use_requested_model, arty_description, chat_model, main_model_return)
 from native_calls import NATIVE_TOOL_ERRORS, look_up_first, declined_reply, run_native, convert_attachment
@@ -125,6 +134,8 @@ GENERIC_ERROR = "Arty's brain hit an error; the details are in its log."
 MEMORY_DOWN = "Arty's memory store isn't answering; try again in a minute."
 CLIENT_DROPPED_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 CLIENT_GONE_SECONDS = 120
+EXACT_NAME_WORDS = "exact_name_words"
+SHIPPED_EXACT_NAME_WORDS = ("unfiltered", "unaligned", "unrestricted", "unruled", "freeform")
 
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -132,6 +143,8 @@ log = logging.getLogger("brain")
 
 
 SENDS_FILES = {"convert_file", *sharing.TOOLS}
+UNDO_HELD_TOOL = "undo_held"
+CHAT_ID_CHARS = 200
 DOWNLOAD_LINK = re.compile(r"!?\[[^\]]*\]\((https?://[^)\s]+/" + media.DOWNLOAD_PREFIX + r"/[^)\s]+)\)")
 
 
@@ -158,21 +171,60 @@ def private_text_of_turn(messages: list, client_tools) -> private_text.HiddenTex
                                          hidden_notes.earlier_replies(messages))
 
 
+class Caller(NamedTuple):
+    key: str
+    chat: str
+
+
+NO_CALLER = Caller("", "")
+
+
 def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on_text=None, client="", any_installed=False,
-             agent=False, on_thinking=None, on_model=None, early_text_replaced=False, names_a_model=False):
+             agent=False, on_thinking=None, on_model=None, early_text_replaced=False, names_a_model=False, caller=None):
     """One chat turn. Returns (answer, tools_used, raw, client_calls); client_calls is set when the
     model wants the calling app to run one of its own tools, and answer is then whatever text came with it.
     on_text gets the answer's first sentences early (see drafts.py); the answer starts with them unless
     early_text_replaced (the app shows the answer in their place) and a false claim among them was taken back.
     client names the calling app when it says ("phone": the Arty phone app, which can open calls and texts)."""
-    with owner_activity.chatting(), attachments.describing_for_the_turn():
+    caller = caller or NO_CALLER
+    if (undone := undo_held_reply(messages, client, caller)) is not None:
+        return undone, [UNDO_HELD_TOOL], {}, None
+    later, messages, answering_now = answer_later_or_now(messages, client)
+    if later is not None:
+        return later, [later_queue.QUEUED_TOOL], {}, None
+    started, alone = time.monotonic(), not owner_activity.is_chatting()
+    with owner_activity.chatting(), attachments.describing_for_the_turn(), \
+            held_actions.turn(conversation_key(messages, client, caller), caller.key) as held, \
+            later_queue.offers_off(answering_now):
         try:
             answer, tools_used, raw, client_calls = turn_answer(messages, requested_model, client_tools, skip_groups, on_text,
                                                                 client, any_installed, agent, on_thinking, on_model,
                                                                 early_text_replaced, names_a_model)
         except (main_calls.MainModelDown, model_choice.PickedModelGone) as down:
-            return str(down), [], {}, None
-    return phone.only_from_code(answer, tools_used), tools_used, raw, client_calls
+            return held.with_undo_note(str(down)), [], {}, None
+    if gpu_wait.is_timed(raw, alone, agent):
+        gpu_wait.reply_times.record(time.monotonic() - started, gpu_wait.busy_check.known(), raw)
+    return held.with_undo_note(phone.only_from_code(answer, tools_used)), tools_used, raw, client_calls
+
+
+def undo_held_reply(messages: list, client: str, caller: Caller) -> str | None:
+    if not messages or messages[-1].get("role") != "user":
+        return None
+    said = user_words(message_text(messages[-1]), client)
+    reply = held_actions.undo_reply(said, conversation_key(messages, client, caller))
+    if reply is not None:
+        archive_turn(connections.load_config(), said, reply, [UNDO_HELD_TOOL])
+    return reply
+
+
+def conversation_key(messages: list, client: str, caller: Caller = NO_CALLER) -> str:
+    first = next((message_text(message) for message in messages if message.get("role") == "user"), "")
+    return hashlib.sha256(json.dumps([caller, client, user_words(first, client)]).encode()).hexdigest()[:16]
+
+
+def caller_identity(authorization: str, request: dict, chat_header: str = "") -> Caller:
+    chat_id = str(request.get("chat_id") or chat_header or "")[:CHAT_ID_CHARS]
+    return Caller(held_actions.key_caller(authorization), hashlib.sha256(chat_id.encode()).hexdigest()[:16] if chat_id else "")
 
 
 def picker_entries(config: dict, wants_remote: bool) -> list[dict]:
@@ -189,11 +241,29 @@ def picker_entries(config: dict, wants_remote: bool) -> list[dict]:
     return listed
 
 
-def named_candidate(entry: dict, aliases: dict) -> named_model.Candidate:
+def named_candidate(entry: dict, aliases: dict, exact_names_only=lambda entry: False) -> named_model.Candidate:
     model = entry.get("model") or entry["id"]
     label = entry.get("label") or models.display_name(model)
     also_called = ("main", "default") if entry["id"] == MODEL_ID else ("remote",) if models.is_remote(entry.get("model", "")) else ()
-    return named_model.Candidate(entry["id"], model, label, also_called, aliases=aliases.get(model, ()))
+    return named_model.Candidate(entry["id"], model, label, also_called, aliases=aliases.get(model, ()),
+                                 exact_names_only=exact_names_only(entry))
+
+
+def private_or_unrestricted(config: dict, private_ids: set):
+    def needs_its_exact_name(entry: dict) -> bool:
+        return (entry["id"] in private_ids or models.is_restricted(entry)
+                or content_rules.is_unrestricted(config, entry.get("model") or entry["id"]))
+    return needs_its_exact_name
+
+
+def exact_name_words(config: dict) -> tuple[str, ...]:
+    if config.get(EXACT_NAME_WORDS) == []:
+        return ()
+    if words := tuple(word.lower() for word in content_rules.listed(config, EXACT_NAME_WORDS)):
+        return words
+    if config.get(EXACT_NAME_WORDS) is not None:
+        log.warning("%s in brain.json isn't a list of words, so the shipped words are used", EXACT_NAME_WORDS)
+    return SHIPPED_EXACT_NAME_WORDS
 
 
 def downloaded_entry(model: dict) -> dict:
@@ -204,8 +274,10 @@ def model_named_in_turn(messages: list, any_installed: bool) -> named_model.Aske
     if not named_model.may_name_a_model(messages, message_text):
         return None
     try:
-        visible = [entry for entry in picker_entries(connections.load_config(), True) if entry.get("model")]
+        config = connections.load_config()
+        visible = [entry for entry in picker_entries(config, True) if entry.get("model")]
         downloaded = [downloaded_entry(model) for model in models.downloaded_chat_models()]
+        private_ids = {entry["id"] for entry in local_addon.listed_models()} if local_addon else set()
     except (urllib.error.URLError, TimeoutError, OSError) as error:
         log.warning("couldn't list the models to find the one named in the message: %s", error)
         return None
@@ -213,9 +285,10 @@ def model_named_in_turn(messages: list, any_installed: bool) -> named_model.Aske
     extra = [entry for entry in downloaded if entry["model"] not in shown]
     visible, locked = (visible + extra, []) if any_installed else (visible, extra)
     unique = list({entry["model"]: entry for entry in reversed(visible)}.values())[::-1]
-    aliases = models.model_aliases()
-    return named_model.asked_model(messages, [named_candidate(entry, aliases) for entry in unique],
-                                   [named_candidate(entry, aliases) for entry in locked], message_text)
+    aliases, exact_only = models.model_aliases(), private_or_unrestricted(config, private_ids)
+    return named_model.asked_model(messages, [named_candidate(entry, aliases, exact_only) for entry in unique],
+                                   [named_candidate(entry, aliases, exact_only) for entry in locked], message_text,
+                                   exact_name_words=exact_name_words(config))
 
 
 def named_pick(asked: named_model.Asked) -> dict:
@@ -293,7 +366,7 @@ def arty_turn(messages, requested_model="", client_tools=None, skip_groups=(), o
         if remote_turn and needs_owner_data(said, client):
             log.info("a remote model was asked for something that needs the owner's own things")
             return LOCAL_MODEL_NEEDED, [], {}, None
-    if last_user is not None and not remote_turn:
+    if last_user is not None and not remote_turn and client != later_queue.LATER_CLIENT:
         if quizzing := personal.quiz_turn(said, lambda q, e, g: judge_answer(config, q, e, g), client,
                                           asks_for_something_else(said)):
             archive_turn(config, said, quizzing, ["quiz"])
@@ -379,6 +452,8 @@ def arty_turn(messages, requested_model="", client_tools=None, skip_groups=(), o
             answer = tidy_answer(answer)
             archive_turn(config, said, answer, used)
             return answer, used, {}, None
+    if last_user is not None and not remote_turn and (offered := later_offer(config, said, messages, client)):
+        return offered
     typed = typed_texts(messages)
     messages, attached = expand_attachments(messages, look_keep_alive(config, on_routed_model))
     conversation = to_engine_messages([m for m in messages if m.get("role") != "system"])
@@ -524,7 +599,7 @@ class ChatJobs:
     def running(self) -> int:
         return sum(1 for job in self.jobs.values() if job["status"] == "running")
 
-    def start(self, messages, model, client="", names_a_model=False) -> str:
+    def start(self, messages, model, client="", names_a_model=False, caller=None) -> str:
         job_id = uuid.uuid4().hex
         with self.lock:
             now = time.time()
@@ -533,16 +608,16 @@ class ChatJobs:
                 raise ChatJobs.Busy()
             self.jobs[job_id] = {"status": "running", "created": now}
             self.polled[job_id] = now
-        threading.Thread(target=self._run, args=(job_id, messages, model, client, names_a_model), daemon=True).start()
+        threading.Thread(target=self._run, args=(job_id, messages, model, client, names_a_model, caller), daemon=True).start()
         return job_id
 
-    def _run(self, job_id, messages, model, client, names_a_model=False):
+    def _run(self, job_id, messages, model, client, names_a_model=False, caller=None):
         chosen = {}
         try:
             with main_calls.answering_while(lambda: self.is_watched(job_id)):
                 answer, tools_used, raw, _ = run_turn(messages, model, on_text=lambda text: self._add_partial(job_id, text),
                                                       client=client, on_model=lambda pick: self._set_model(job_id, chosen, pick),
-                                                      early_text_replaced=True, names_a_model=names_a_model)
+                                                      early_text_replaced=True, names_a_model=names_a_model, caller=caller)
             outcome = {"status": "done", "answer": answer, "tools_used": tools_used,
                        "arty": auto_choice.turn_report(chosen, raw, tools_used)}
         except Exception:
@@ -755,9 +830,25 @@ class Handler(BaseHTTPRequestHandler):
             status, answer = error.status, {"error": {"message": str(error)}}
         return self.send_json(status, answer)
 
+    def send_answer(self, status, answer):
+        if not isinstance(answer, app_api.Lines):
+            return self.send_json(status, answer)
+        data = answer.text.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", answer.content_type)
+        self.send_header("Content-Length", str(len(data)))
+        for name, value in answer.headers:
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(data)
+
     def dispatch_get(self, segments, query):
         if segments[:2] == ["v1", "remote"]:
             return self.relay("GET", segments, query, {})
+        if segments == ["v1", "ratings", "export"]:
+            self.require_main_key(ratings.EXPORT_NEEDS_MAIN_KEY)
+        if (answered := app_api.answer("GET", segments, query, None, self.held_viewer())) is not None:
+            return self.send_answer(*answered)
         if segments == ["v1", "devices"]:
             return self.send_json(200, {"devices": store.list_devices()})
         if len(segments) == 4 and segments[:3] == ["v1", "phone-link", "offers"]:
@@ -808,7 +899,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(410, {"error": "expired"})
             if job is None:
                 raise ApiError(404, "no such chat job (the brain restarted)")
-            return self.send_json(200, {"id": segments[3], **job})
+            return self.send_json(200, {"id": segments[3], **job, **waiting_for(job)})
         if segments == ["v1", "tasks"]:
             status = (query.get("status") or [""])[0]
             limit = list_limit(query, 30)
@@ -820,8 +911,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, public_task(task, with_history="history" in query))
         if segments == ["v1", "schedules"]:
             return self.send_json(200, {"schedules": store.list_schedules(include_disabled="all" in query)})
+        if segments == ["v1", "hearing-words"]:
+            device_names = [device["name"] for device in store.list_devices()]
+            return self.send_json(200, {"words": hearing_words.hearing_words(memory_graph(), device_names, phone.COMMON_APPS)})
         if segments == ["v1", "memory"]:
             return self.send_json(200, connections.http_json(f"{HUB_URL}/memory/read_graph", body={}, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=20) or {})
+        if segments == ["v1", "memory", "facts"]:
+            return self.edit_memory("facts", query)
         if len(segments) == 3 and segments[:2] == ["v1", "files"]:
             meta = media.get(segments[2])
             if meta is None:
@@ -909,6 +1005,8 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch_delete(self, segments):
         if segments[:2] == ["v1", "remote"]:
             return self.relay("DELETE", segments, {}, {})
+        if (answered := app_api.answer("DELETE", segments, {}, None)) is not None:
+            return self.send_answer(*answered)
         if self.answered_by_addon("DELETE", segments, None):
             return
         if len(segments) == 3 and segments[:2] == ["v1", "devices"] and segments[2].isdigit():
@@ -967,6 +1065,13 @@ class Handler(BaseHTTPRequestHandler):
         except devices.DeviceError as error:
             return self.send_json(error.status, {"error": {"message": str(error)}})
 
+    def caller(self, request: dict) -> Caller:
+        return caller_identity(self.headers.get("Authorization", ""), request, self.headers.get("X-Arty-Chat-Id", ""))
+
+    def held_viewer(self) -> str | None:
+        authorization = self.headers.get("Authorization", "")
+        return held_actions.ANY_CALLER if is_main_key(authorization) else held_actions.key_caller(authorization)
+
     def require_main_key(self, refusal: str) -> None:
         if not is_main_key(self.headers.get("Authorization", "")):
             raise ApiError(403, refusal)
@@ -988,6 +1093,8 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch_post(self, segments, request):
         if segments[:2] == ["v1", "remote"]:
             return self.relay("POST", segments, {}, request)
+        if (answered := app_api.answer("POST", segments, {}, request, self.held_viewer())) is not None:
+            return self.send_answer(*answered)
         if segments == ["v1", "rules"]:
             self.require_main_key("only Arty's own key can read Arty's rules")
             return self.send_json(200, starfire_rules.rules_for(connections.load_config(), request))
@@ -1042,7 +1149,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 # "client": "phone" from the Arty phone app, which can open calls and texts (phone.py).
                 job_id = chat_jobs.start(messages, str(request.get("model") or ""), calling_client(request),
-                                         names_a_model=request.get("arty_named_model") is True)
+                                         names_a_model=request.get("arty_named_model") is True, caller=self.caller(request))
             except ChatJobs.Busy:
                 raise ApiError(503, "Arty is busy with other answers; try again in a moment") from None
             return self.send_json(202, {"id": job_id, "status": "running"})
@@ -1064,7 +1171,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def edit_memory(self, action, request):
         try:
-            done = memory_edits.EDITS[action](memory_hub, request)
+            done = (memory_edits.EDITS.get(action) or memory_edits.READS[action])(memory_hub, request)
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             log.warning("the memory store failed a %s from an app: %s", action, error)
             raise ApiError(503, MEMORY_DOWN) from error
@@ -1222,12 +1329,12 @@ class Handler(BaseHTTPRequestHandler):
         completion_id = f"chatcmpl-{uuid.uuid4().hex}"
         created = int(time.time())
         turn = (messages, requested_model, client_tools, skip_groups)
-        client = calling_client(request)
+        client, caller = calling_client(request), self.caller(request)
         chosen = {}
         if not request.get("stream"):
             try:
                 answer, tools_used, raw, client_calls = run_turn(*turn, client=client, any_installed=any_installed, agent=agent,
-                                                                 on_model=chosen.update, names_a_model=names_a_model)
+                                                                 on_model=chosen.update, names_a_model=names_a_model, caller=caller)
             except WindowOverflow as overflow:
                 return self.send_json(overflow.status, {"error": overflow.details()})
         else:
@@ -1256,7 +1363,8 @@ class Handler(BaseHTTPRequestHandler):
                     answer, tools_used, raw, client_calls = run_turn(
                         *turn, on_text=send_early, client=client, any_installed=any_installed, agent=agent,
                         on_thinking=content_screen.GuardedText(send_reasoning, earlier_words(messages), last_user_text(messages))
-                        if agent and asked_for_reasoning else None, on_model=chosen.update, names_a_model=names_a_model)
+                        if agent and asked_for_reasoning else None, on_model=chosen.update, names_a_model=names_a_model,
+                        caller=caller)
             except WindowOverflow as overflow:
                 if stream.open:
                     after_early_text = "\n\n" if sent else ""
@@ -1310,6 +1418,8 @@ def init_storage(config):
     store.init()
     personal.init(config.get("starter_deck"))
     lectures.init()
+    ratings.init()
+    later_queue.init()
 
 
 LOCAL_ADDON = "local_addon"
@@ -1334,6 +1444,44 @@ def load_local_addon():
 local_addon = load_local_addon()
 
 
+def answer_later_or_now(messages: list, client: str) -> tuple[str | None, list, bool]:
+    if not later_queue.follows_an_offer(messages):
+        return None, messages, False
+    config = connections.load_config()
+    said = user_words(message_text(messages[-1]), client)
+    decided = later_queue.after_offer(config, messages, client, said)
+    if decided is None:
+        return None, messages, False
+    kind, value = decided
+    if kind == later_queue.ANSWER_NOW:
+        return None, value, True
+    archive_turn(config, said, value, [later_queue.QUEUED_TOOL])
+    return value, messages, False
+
+
+def later_offer(config: dict, said: str, messages: list, client: str) -> tuple | None:
+    offered = later_queue.offer_reply(config, said, messages, client, system_text_of(messages))
+    if offered is None:
+        return None
+    tool = later_queue.OFFER_TOOL if later_queue.OFFER_QUESTION in offered else later_queue.QUEUED_TOOL
+    archive_turn(config, said, offered, [tool])
+    return offered, [tool], {}, None
+
+
+def chats_in_progress() -> int:
+    return owner_activity.chats
+
+
+def waiting_for(job: dict) -> dict:
+    if job.get("status") != "running":
+        return {}
+    return {"wait": gpu_wait.estimate(connections.load_config(), ahead=max(0, gpu_wait.ahead_now() - 1))}
+
+
+def addon_private_models() -> set[str]:
+    return {entry["model"] for entry in (local_addon.listed_models() if local_addon else []) if entry.get("private")}
+
+
 def calling_client(request: dict) -> str:
     return phone.client_for(client_name(request), request.get("features"))
 
@@ -1348,6 +1496,13 @@ if __name__ == "__main__":
     code_sandbox.warn_about_a_missing_token()
     notify.listeners.append(record_announcement)
     reply_wait.busy_checks.append(owner_activity.is_chatting)
+    connections.call_listeners.append(memory_facts.note_tool_writes)
+    held_actions.holding.report_dropped_after_restart()
+    gpu_wait.queue_counters.append(chats_in_progress)
+    threading.Thread(target=gpu_wait.refresh_loop, args=(connections.load_config,), name="gpu-busy", daemon=True).start()
+    threading.Thread(target=later_queue.worker_loop, args=(connections.load_config, run_turn, owner_activity.is_chatting),
+                     name="later", daemon=True).start()
+    ratings.private_model_lists.append(addon_private_models)
     connect_inbox_tidy()
     threading.Thread(target=engine_guard.run_background, args=(lectures.worker, complete_text, notify.send), name="lectures",
                      daemon=True).start()

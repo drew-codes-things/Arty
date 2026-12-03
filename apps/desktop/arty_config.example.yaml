@@ -65,6 +65,7 @@ tts:
     voice: "bm_george"        # British. Others: bm_daniel, bm_lewis, bf_emma, bf_isabella
     speed: 1.05
     pitch: 0             # semitones up (+) or down (-)
+    expressive: true
     lang: "en-gb"
 
 bridge:
@@ -79,6 +80,9 @@ wake:
   words: ["arty", "artie", "arti", "hearty"]   # how Whisper might spell the name
   listen_seconds: 10
   margin_db: 10
+
+hearing:
+  words: true
 
 # Talk over Arty to interrupt it.
 barge_in:

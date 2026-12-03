@@ -1,3 +1,4 @@
+import fnmatch
 import json
 import sys
 import tempfile
@@ -340,6 +341,22 @@ class RemoteTurns(unittest.TestCase):
     def test_artycode_on_a_local_model_still_gets_its_own_tools(self):
         _, _, _, calls = self.agent_turn("qwen3:14b", "read main.py", call("read_file", {"path": "main.py"}))
         self.assertEqual([c["function"]["name"] for c in calls], ["read_file"])
+
+    def test_a_starfire_model_picked_in_an_arty_app_runs_the_turn_with_the_harmless_tools_only(self):
+        self.config["model"] = SHIPPED["model"]
+        app_tools = [tool(name) for name in ("phone_open_app", "phone_send_text")]
+        self.engine = FakeEngine({"role": "assistant", "content": "Otters hold hands while they sleep."})
+        with unittest.mock.patch.object(models, "arty_models", return_value=[SHIPPED["model"]]), \
+                unittest.mock.patch.object(connections, "http_json", side_effect=self.engine):
+            answer, *_ = brain.run_turn([{"role": "user", "content": "tell me a fun fact about otters"}], f"arty/{REMOTE}",
+                                        client_tools=app_tools, client="phone", any_installed=False)
+        self.assertEqual(answer, "Otters hold hands while they sleep.")
+        self.assertEqual([body["model"] for body in self.engine.chat_bodies()], [REMOTE])
+        offered = self.sent_tools()
+        harmless = SHIPPED[content_rules.REMOTE_TOOLS]
+        self.assertIn("research__web_search", offered)
+        self.assertIn("calculate", offered)
+        self.assertEqual([name for name in offered if not any(fnmatch.fnmatchcase(name, pattern) for pattern in harmless)], [])
 
     def test_a_remote_chat_is_offered_no_tool_that_reaches_the_home_machines(self):
         self.chat_turn(REMOTE, "tell me a fun fact about otters", {"role": "assistant", "content": "Hi."})

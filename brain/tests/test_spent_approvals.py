@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_browser_apps import (SAM, BrowserTestCase, FakeDesktopHub, TimedEngine, answer, app_actions,  # noqa: E402
                                brain, browser_apps, call, offline_turns)
 
+import held_actions  # noqa: E402
 import jobs  # noqa: E402
 
 UPLOAD = "workspace__browser_upload"
@@ -36,6 +37,9 @@ class ApprovalsAreSpentOnce(BrowserTestCase):
     def setUp(self):
         super().setUp()
         offline_turns(self)
+        patcher = unittest.mock.patch.object(held_actions, "window_seconds", return_value=0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def turn(self, conversation, *replies):
         engine = TimedEngine(*replies)

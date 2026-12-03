@@ -47,6 +47,7 @@ from process import spake2
 from process.notice import Noticer
 from process import notifications
 from process import phone_setup
+from process.asr_func.primer import HearingPrimer
 from process.asr_func.asr_push_to_talk import build_model, transcribe_audio, transcribe_file
 from process.asr_func.listen import Ear, wake_match
 from process.asr_func.recorder import Recorder, SAMPLERATE
@@ -187,6 +188,8 @@ WAKE_WORDS = [str(w) for w in (_wake_cfg.get("words") or ["arty"])]
 WAKE_WAIT = float(_wake_cfg.get("listen_seconds", LISTEN_SECONDS))
 # Whisper spells names it hasn't been told about however it likes.
 WAKE_PROMPT = ", ".join(w.capitalize() for w in WAKE_WORDS[:1]) + "."
+_hearing_cfg = config.get("hearing") or {}
+HEARING = HearingPrimer(brain.hearing_words if _hearing_cfg.get("words", True) else None)
 _barge_cfg = config.get("barge_in") or {}
 
 # Screen awareness: the hotkey asks about whatever is in front of the user.
@@ -510,7 +513,7 @@ def _auto_stream(max_seconds, look=False):
         if _ears["button"] is ear:
             _ears["button"] = None
     yield _ndjson({"type": "transcribing"})
-    transcript = transcribe_audio(whisper(), audio)
+    transcript = transcribe_audio(whisper(), audio, prompt=HEARING.prompt())
     if not transcript and look:
         transcript = LOOK_DEFAULT
     if not transcript:
@@ -533,6 +536,10 @@ def listen_finish():
     if ear is not None:
         ear.finish()
     return {"ok": True, "listening": ear is not None}
+
+
+def _phrase_prompt(after_wake):
+    return HEARING.prompt(WAKE_PROMPT) if after_wake else WAKE_PROMPT
 
 
 def _wake_stream(timeout):
@@ -569,7 +576,7 @@ def _wake_stream(timeout):
                 continue
             # Only the wake word and what follows it is kept; everything else the mic
             # hears is transcribed and thrown away.
-            text = transcribe_audio(whisper(), event[1], prompt=WAKE_PROMPT)
+            text = transcribe_audio(whisper(), event[1], prompt=_phrase_prompt(woke_at is not None))
             if woke_at is not None:
                 if text:
                     request = text

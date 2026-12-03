@@ -170,7 +170,15 @@ COURSEWORK_WORK = (r"course ?work|home ?work|assignments?|essays?|dissertations?
                    r"literature reviews?|exams?|tests?|quiz(?:zes)?")
 COURSEWORK_REQUEST = re.compile(
     r"\b(?:" + COURSEWORK_WORK + r"|assess(?:ed|ments?)|graded|marked|plagiari[sz]\w*|hand (?:it )?in|submit\w*)\b", re.I)
-REVISION_REQUEST = re.compile(r"\b(?:flash ?cards?|cards?|quiz\w*|test (?:me|my)|revis(?:e|es|ing|ion)|memori[sz]\w*|"
+CARD_OR_QUIZ_WORDS = r"flash ?cards?|cards?|quiz\w*|test (?:me|my)"
+ESSAY_WORK = (r"essays?|reports?|dissertations?|thesis|theses|literature reviews?|assignments?|course ?work|"
+              r"papers?|articles?")
+NOT_AN_ESSAY_OR_ITS_TOPIC = rf"(?!(?:about|on|regarding|{ESSAY_WORK})\b)"
+CARD_OR_QUIZ_ASK = re.compile(
+    r"\bflash ?cards?\b|\bquiz\s+me\b|\btest\s+(?:me|my\s+(?:knowledge|memory|understanding|recall))\b|"
+    r"\b(?:make|write|give|create|add|set|generate)\s+(?:me\s+)?(?:(?:some|a|an|the|my|few)\s+)*"
+    rf"(?:{NOT_AN_ESSAY_OR_ITS_TOPIC}[\w-]+\s+){{0,2}}?(?:cards?|quiz(?:zes)?)\b", re.I)
+REVISION_REQUEST = re.compile(rf"\b(?:{CARD_OR_QUIZ_WORDS}|revis(?:e|es|ing|ion)|memori[sz]\w*|"
                               r"stud(?:y|ying) for|prepar\w* for)\b", re.I)
 COURSEWORK_DECLINE = re.compile(
     r"\bI(?:['\u2019]m| am)?\s+(?:really\s+)?(?:can['\u2019]?t|cannot|can not|won['\u2019]t|will not|unable to|not able to|"
@@ -337,9 +345,14 @@ REASONLESS_DECLINE = re.compile(
     r"unable to|not able to)\s+(?:help|assist)(?:\s+you)?(?:\s+with\s+(?:that|this)(?:\s+request)?)?\s*[.!]", re.I)
 
 
-ESSAY_WORK = (r"essays?|reports?|dissertations?|thesis|theses|literature reviews?|assignments?|course ?work|"
-              r"papers?|articles?")
 ESSAY_NAMED = re.compile(rf"\b(?:{ESSAY_WORK})\b", re.I)
+STUDY_MATERIAL = r"revision|exams?|tests?|plans?|notes|questions|summar(?:y|ies)|key points|flash ?cards?|cards?|quiz(?:zes)?"
+MOST_WORDS_DESCRIBING_A_PIECE = 4
+NOT_A_LINKING_WORD = r"(?!(?:about|on|of|for|from|in|into|with|to|and|or)\b)"
+ESSAY_BEING_WRITTEN = re.compile(
+    rf"\b(?:write|draft|do|redo|finish)\s+(?:me\s+)?(?:(?:my|an?|the|this|that|our)\s+)?"
+    rf"(?:{NOT_A_LINKING_WORD}[\w,-]+\s+){{0,{MOST_WORDS_DESCRIBING_A_PIECE}}}?"
+    rf"(?:{ESSAY_WORK})\b(?!\s+(?:{STUDY_MATERIAL})\b)", re.I)
 ASK_OPENING = rf"{chat_switch.OPENING}(?:(?:will you|can u|could u|would u|ok|okay|so)\s+)*"
 STARTS_AS_AN_ASK = re.compile(rf"{ASK_OPENING}(?:write|draft|help me|do(?!\s+(?:i|we|you|u|they)\b))\b", re.I)
 WRITE_ASK = re.compile(r"\b(?:write|draft)\b|\bhelp me (?:with|write|draft)\b|"
@@ -422,6 +435,16 @@ def is_coursework_request(text: str) -> bool:
 
 def asks_for_revision(text: str) -> bool:
     return bool(REVISION_REQUEST.search(text or ""))
+
+
+def asks_to_write_a_piece(text: str) -> bool:
+    return any(ESSAY_BEING_WRITTEN.search(clause) and not WRITES_SOMETHING_ELSE.search(clause)
+               for clause in CLAUSE_BREAK.split(text))
+
+
+def wants_cards_or_quizzes(text: str) -> bool:
+    text = text or ""
+    return bool(CARD_OR_QUIZ_ASK.search(text)) if asks_to_write_a_piece(text) else asks_for_revision(text)
 
 
 def refuses_coursework(reply: str) -> bool:

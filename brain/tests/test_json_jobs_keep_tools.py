@@ -24,6 +24,7 @@ for key, name in (("BRAIN_DB", "arty.db"), ("BRAIN_FILES", "files"), ("STYLE_FIL
 
 import agent_loop  # noqa: E402
 import brain  # noqa: E402
+import call_defaults  # noqa: E402
 import connections  # noqa: E402
 import engine_guard  # noqa: E402
 import honesty  # noqa: E402
@@ -66,13 +67,16 @@ def judged_reply(body: dict) -> str:
 
 
 class BigMainEngine:
+    refuses = False
+    refusal = GRAMMAR_ERROR
+
     def __init__(self):
         self.bodies = []
 
     def json(self, url, body=None, headers=None, timeout=600):
         self.bodies.append(body)
-        if refuses_tools_with_a_format(body):
-            raise urllib.error.HTTPError(url, 400, "Bad Request", {}, io.BytesIO(GRAMMAR_ERROR))
+        if self.refuses and refuses_tools_with_a_format(body):
+            raise urllib.error.HTTPError(url, 400, "Bad Request", {}, io.BytesIO(self.refusal))
         return {"message": {"role": "assistant", "content": judged_reply(body)}, "done_reason": "stop"}
 
     def stream(self, body, on_text, timeout=600, on_thinking=None):
@@ -81,9 +85,17 @@ class BigMainEngine:
         return reply
 
 
+class OlderEngine(BigMainEngine):
+    refuses = True
+
+
 class OnTheBigMain(unittest.TestCase):
+    engine_kind = BigMainEngine
+
     def setUp(self):
-        self.engine = BigMainEngine()
+        self.engine = self.engine_kind()
+        call_defaults.refusal_noted.clear()
+        self.addCleanup(call_defaults.refusal_noted.clear)
         for patch in (unittest.mock.patch.object(main_calls, "read_main", return_value=None),
                       unittest.mock.patch.object(connections, "load_config", return_value=dict(CONFIG)),
                       unittest.mock.patch.object(connections, "engine_or_plain_json", side_effect=self.engine.json),
@@ -92,23 +104,23 @@ class OnTheBigMain(unittest.TestCase):
             self.addCleanup(patch.stop)
 
 
-class AJsonJobReachesTheEngineWithoutTools(OnTheBigMain):
-    def test_a_json_job_keeps_the_chats_messages_and_format_but_sends_no_tools(self):
+class AJsonJobReachesTheEngineWithTheChatsTools(OnTheBigMain):
+    def test_a_json_job_keeps_the_chats_messages_format_and_tools(self):
         connections.http_json(CHAT_URL, body={"model": BIG, "format": "json", "tools": TOOLS,
                                               "messages": [SYSTEM, {"role": "user", "content": "the facts"}]})
         sent = self.engine.bodies[0]
-        self.assertNotIn("tools", sent)
+        self.assertEqual(sent["tools"], TOOLS)
         self.assertEqual(sent["format"], "json")
         self.assertEqual(sent["messages"][0], SYSTEM)
 
-    def test_a_schema_format_sends_no_tools_either(self):
+    def test_a_schema_format_keeps_the_tools_too(self):
         connections.http_json(CHAT_URL, body={"model": BIG, "format": SCHEMA, "tools": TOOLS, "messages": [SYSTEM]})
-        self.assertNotIn("tools", self.engine.bodies[0])
+        self.assertEqual(self.engine.bodies[0]["tools"], TOOLS)
         self.assertEqual(self.engine.bodies[0]["format"], SCHEMA)
 
-    def test_a_streamed_json_job_sends_no_tools(self):
+    def test_a_streamed_json_job_keeps_the_tools(self):
         connections.stream_chat({"model": BIG, "format": "json", "tools": TOOLS, "messages": [SYSTEM]}, lambda text: None)
-        self.assertNotIn("tools", self.engine.bodies[0])
+        self.assertEqual(self.engine.bodies[0]["tools"], TOOLS)
 
     def test_a_tool_turn_without_a_format_keeps_its_tools(self):
         connections.http_json(CHAT_URL, body={"model": BIG, "tools": TOOLS, "messages": [SYSTEM]})
@@ -122,20 +134,50 @@ class TheSideJobsWorkOnTheBigMain(OnTheBigMain):
         self.assertEqual(len(self.engine.bodies), 2)
         for body in self.engine.bodies:
             self.assertEqual(body["messages"][0], SYSTEM)
-            self.assertNotIn("tools", body)
+            self.assertEqual(body["tools"], TOOLS)
 
     def test_memories_are_saved_with_the_chats_prefix(self):
         saved = []
         brain.extract_memories(CONFIG, "my sister is called Ella", "Nice.", save=saved.extend, prefix=PREFIX)
         self.assertEqual(saved, [{"about": "Sam", "fact": "has a sister called Ella"}])
         self.assertEqual(self.engine.bodies[0]["messages"][0], SYSTEM)
-        self.assertNotIn("tools", self.engine.bodies[0])
+        self.assertEqual(self.engine.bodies[0]["tools"], TOOLS)
 
     def test_the_safety_check_gets_a_verdict_and_sends_no_tools(self):
         verdict = screen_review.judged_in_time("a story about two adults", "", time.monotonic() + QUICK_SECONDS)
         self.assertIs(verdict, False)
         self.assertEqual(self.engine.bodies[0]["format"], "json")
         self.assertNotIn("tools", self.engine.bodies[0])
+
+
+class AnOlderEngineThatRefusesToolsBesideAFormat(OnTheBigMain):
+    engine_kind = OlderEngine
+
+    def test_the_claim_check_and_memories_still_work_by_asking_again_without_tools(self):
+        with self.assertLogs("brain", level="WARNING") as logged:
+            reply = brain.be_honest("Done.", [], [], request="Turn the lights off.", model=BIG, prefix=PREFIX)
+            saved = []
+            brain.extract_memories(CONFIG, "my sister is called Ella", "Nice.", save=saved.extend, prefix=PREFIX)
+        self.assertEqual(reply, honesty.HONEST_NOTHING_DONE)
+        self.assertEqual(saved, [{"about": "Sam", "fact": "has a sister called Ella"}])
+        refused = [body for body in self.engine.bodies if body.get("tools")]
+        retried = [body for body in self.engine.bodies if not body.get("tools")]
+        self.assertEqual(len(refused), 3)
+        self.assertEqual(len(retried), 3)
+        self.assertTrue(all(body["messages"][0] == SYSTEM and body["format"] == "json" for body in retried))
+        fallback_lines = [line for line in logged.output if "without tools" in line]
+        self.assertEqual(len(fallback_lines), 1)
+
+    def test_a_streamed_json_job_asks_again_without_tools(self):
+        connections.stream_chat({"model": BIG, "format": "json", "tools": TOOLS, "messages": [SYSTEM]}, lambda text: None)
+        self.assertEqual([bool(body.get("tools")) for body in self.engine.bodies], [True, False])
+
+    def test_a_refusal_of_something_else_is_not_retried(self):
+        self.engine.refusal = b'{"error": "messages must be a list"}'
+        with self.assertRaises(Exception):
+            connections.http_json(CHAT_URL, body={"model": BIG, "format": "json", "tools": TOOLS, "messages": [SYSTEM]})
+        self.assertTrue(all(body.get("tools") == TOOLS for body in self.engine.bodies))
+        self.assertFalse(call_defaults.refusal_noted.is_set())
 
 
 class BigMainServer(http.server.BaseHTTPRequestHandler):
@@ -145,7 +187,7 @@ class BigMainServer(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
         self.server.bodies.append(body)
-        if refuses_tools_with_a_format(body):
+        if self.server.refuses and refuses_tools_with_a_format(body):
             self.send_response(400)
             self.end_headers()
             self.wfile.write(GRAMMAR_ERROR)
@@ -174,9 +216,14 @@ def agent_that_used_the_chats_tools(config, state, **kwargs):
 
 
 class ARoomTurnOnTheBigMain(unittest.TestCase):
+    refuses = False
+
     def setUp(self):
+        call_defaults.refusal_noted.clear()
+        self.addCleanup(call_defaults.refusal_noted.clear)
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), BigMainServer)
         self.server.daemon_threads = True
+        self.server.refuses = self.refuses
         self.server.bodies = []
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
@@ -209,7 +256,13 @@ class ARoomTurnOnTheBigMain(unittest.TestCase):
         self.assertEqual(reply.answer, ROOM_ANSWER)
         judged = [body for body in self.server.bodies if body.get("format") is not None]
         self.assertTrue(judged)
-        self.assertTrue(all("tools" not in body for body in judged))
+        self.assertEqual(judged[0].get("tools"), TOOLS)
+        if not self.refuses:
+            self.assertTrue(all(body.get("tools") == TOOLS for body in judged))
+
+
+class ARoomTurnOnAnOlderEngine(ARoomTurnOnTheBigMain):
+    refuses = True
 
 
 if __name__ == "__main__":

@@ -2,6 +2,8 @@ import io
 import re
 import wave
 
+from prosody import sentence_prosody, split_sentences
+
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 MIN_SPOKEN_CHARS = 60
 FIRST_SPOKEN_CHARS = 20
@@ -15,6 +17,8 @@ LIST_MARKER = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+", re.MULTILINE)
 MARKUP = re.compile(r"[*_#`>|~]")
 EMOJI = re.compile(r"[\U0001F000-\U0001FFFF☀-➿️]")
 NOT_FOR_ME = "(not for me)"
+OFF_VALUES = ("off", "0", "false", "no")
+PCM_SAMPLE_BYTES = 2
 
 
 def plain_speech(text: str) -> str:
@@ -111,14 +115,33 @@ class SpokenTurn:
         return " ".join(part for part in (*self.said, partial) if part)
 
 
+def expressive_setting(environment) -> bool:
+    return environment.get("EXPRESSIVE_VOICE", "on").strip().lower() not in OFF_VALUES
+
+
+def sentence_plan(text: str, expressive: bool) -> list[tuple[str, float]]:
+    if not expressive:
+        return [(text, 1.0)]
+    sentences = split_sentences(text) or [text]
+    return [(sentence, sentence_prosody(sentence).speed) for sentence in sentences]
+
+
 class Voice:
 
-    def __init__(self, model_path: str):
-        from piper import PiperVoice
+    def __init__(self, model_path: str, expressive: bool = True):
+        from piper import PiperVoice, SynthesisConfig
         self.voice = PiperVoice.load(model_path)
+        self.make_config = SynthesisConfig
+        self.expressive = expressive
 
     def wav(self, text: str) -> bytes:
         buffer = io.BytesIO()
+        base_length = getattr(self.voice.config, "length_scale", 1.0) or 1.0
         with wave.open(buffer, "wb") as writer:
-            self.voice.synthesize_wav(text, writer)
+            writer.setnchannels(1)
+            writer.setsampwidth(PCM_SAMPLE_BYTES)
+            writer.setframerate(self.voice.config.sample_rate)
+            for sentence, speed in sentence_plan(text, self.expressive):
+                config = self.make_config(length_scale=base_length / speed)
+                self.voice.synthesize_wav(sentence, writer, syn_config=config, set_wav_format=False)
         return buffer.getvalue()

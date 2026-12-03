@@ -83,6 +83,7 @@ def free_port():
 @pytest.fixture(autouse=True)
 def fresh_voice_state(monkeypatch):
     monkeypatch.setattr(server_voice, "_down_until", 0.0)
+    monkeypatch.setattr(engine, "_last_used", 0.0)
     engine.forget_kokoro()
     yield
     engine.forget_kokoro()

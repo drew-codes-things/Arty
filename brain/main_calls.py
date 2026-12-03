@@ -310,11 +310,18 @@ def is_a_server_fault(error: BaseException) -> bool:
     return isinstance(error, (urllib.error.HTTPError, RuntimeError))
 
 
+def for_the_card_mate(body: dict, mate: str) -> dict:
+    moved = {**body, "model": mate}
+    if body.get("format") is None:
+        return moved
+    return {key: value for key, value in moved.items() if key != "tools"}
+
+
 def answered(main: MainModel, body: dict, send, nothing_heard: Callable[[], bool] = lambda: True):
     if is_pinned_to_the_main():
         return send(body)
     if may_use_the_card_mate() and (mate := loaded_card_mate(main)):
-        return send({**body, "model": mate})
+        return send(for_the_card_mate(body, mate))
     try:
         return sent_when_the_card_is_free(body, send, nothing_heard)
     except Exception as error:

@@ -1,0 +1,86 @@
+from dataclasses import dataclass
+
+import connections
+import gpu_wait
+import held_actions
+import later_queue
+import ratings
+
+JSON_LINES = "application/x-ndjson"
+
+
+@dataclass(frozen=True)
+class Lines:
+    text: str
+    content_type: str = JSON_LINES
+    headers: tuple = ()
+
+
+NOT_FOUND = 404, {"error": {"message": "not found"}}
+TOO_LATE = "Too late to undo: it already ran or is running."
+
+
+def ratings_answer(method: str, rest: list[str], query: dict, body) -> tuple[int, object] | None:
+    if method == "POST" and not rest:
+        return ratings.rate(connections.load_config(), body or {})
+    if method == "GET" and not rest:
+        return 200, ratings.listed(query)
+    if method == "GET" and rest == ["export"]:
+        text, left_out = ratings.export_lines()
+        counted = ", ".join(f"{reason}={count}" for reason, count in left_out.items())
+        return 200, Lines(text, headers=(("X-Arty-Left-Out", counted),))
+    if method == "DELETE" and len(rest) == 1:
+        if not rest[0].isdigit():
+            return NOT_FOUND
+        found = ratings.delete(int(rest[0]))
+        return (200 if found else 404), {"ok": found}
+    return None
+
+
+def held_answer(method: str, rest: list[str], viewer: str | None) -> tuple[int, object] | None:
+    if method == "GET" and not rest:
+        now = held_actions.holding.clock()
+        return 200, {"held": [held.public(now) for held in held_actions.holding.seen_by(viewer)]}
+    if method != "POST" or rest[-1:] != ["undo"] or len(rest) > 2:
+        return None
+    if len(rest) == 2:
+        return undo_one(rest[0], viewer)
+    undone, _ = held_actions.holding.undo(viewer=viewer)
+    now = held_actions.holding.clock()
+    return 200, {"undone": [held.public(now) for held in undone]}
+
+
+def undo_one(held_id: str, viewer: str | None) -> tuple[int, object]:
+    _, too_late = held_actions.holding.undo(held_id, viewer=viewer)
+    if too_late:
+        return 409, {"error": {"message": TOO_LATE}}
+    found = held_actions.holding.find(held_id, viewer)
+    return (200, {"undone": [found.public(held_actions.holding.clock())]}) if found else NOT_FOUND
+
+
+def wait_answer(method: str, rest: list[str], query: dict, body) -> tuple[int, object] | None:
+    if method != "GET" or rest:
+        return None
+    return 200, gpu_wait.estimate(connections.load_config())
+
+
+def later_answer(method: str, rest: list[str], query: dict, body) -> tuple[int, object] | None:
+    if method == "GET" and not rest:
+        return 200, later_queue.listed(query)
+    if method == "POST" and not rest:
+        return later_queue.queued_from_app(connections.load_config(), body or {})
+    if method == "DELETE" and len(rest) == 1:
+        return later_queue.cancel(int(rest[0])) if rest[0].isdigit() else NOT_FOUND
+    return None
+
+
+ROUTES = {"ratings": ratings_answer, "wait": wait_answer, "later": later_answer}
+
+
+def answer(method: str, segments: list[str], query: dict, body,
+           viewer: str | None = held_actions.ANY_CALLER) -> tuple[int, object] | None:
+    if segments[:2] == ["v1", "held"]:
+        return held_answer(method, segments[2:], viewer)
+    if len(segments) < 2 or segments[0] != "v1" or segments[1] not in ROUTES:
+        return None
+    return ROUTES[segments[1]](method, segments[2:], query, body)

@@ -24,6 +24,7 @@ for key, name in (("BRAIN_DB", "arty.db"), ("BRAIN_FILES", "files"), ("STYLE_FIL
 import agent_loop  # noqa: E402
 import app_actions  # noqa: E402
 import brain  # noqa: E402
+import held_actions  # noqa: E402
 import mail_box  # noqa: E402
 import media  # noqa: E402
 import own_calendar  # noqa: E402
@@ -273,6 +274,9 @@ class ChatApproval(AppTestCase):
         super().setUp()
         self.mail()
         offline_turns(self)
+        patcher = unittest.mock.patch.object(held_actions, "window_seconds", return_value=0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def turn(self, conversation, *replies):
         with unittest.mock.patch.object(brain.connections, "http_json", side_effect=TimedEngine(*replies)):

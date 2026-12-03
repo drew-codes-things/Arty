@@ -22,12 +22,14 @@ log = logging.getLogger("brain")
 SERVERS = ["memory", "time", "fetch", "sequential-thinking", "workspace", "research", "homelab"]
 TOOL_RESULT_CHARS = 8000
 SPEC_REFRESH_SECONDS = 300
+call_listeners: list = []
 USER_NAME = owner.configured_name(CONFIG_FILE)
 
 
 def http_json(url, body=None, headers=None, timeout=600):
     def send(chosen):
-        return call_defaults.written_again_if_cut_off(chosen, lambda asked: engine_or_plain_json(url, asked, headers, timeout))
+        return call_defaults.written_again_if_cut_off(chosen, lambda asked: call_defaults.sent_without_tools_if_refused(
+            asked, lambda tried: engine_or_plain_json(url, tried, headers, timeout)))
     return main_calls.sent(url, call_defaults.with_call_defaults(url, body), send)
 
 
@@ -56,7 +58,8 @@ def stream_chat(body, on_text, timeout=600, on_thinking=None):
     url = f"{ARTY_ENGINE_URL}/api/chat"
 
     def send(chosen, hearing):
-        return call_defaults.written_again_if_cut_off(chosen, lambda asked: engine_stream(asked, hearing, timeout, on_thinking))
+        return call_defaults.written_again_if_cut_off(chosen, lambda asked: call_defaults.sent_without_tools_if_refused(
+            asked, lambda tried: engine_stream(tried, hearing, timeout, on_thinking)))
     return main_calls.streamed(url, call_defaults.with_call_defaults(url, body), on_text, send)
 
 
@@ -239,7 +242,16 @@ class ToolHub:
         except (urllib.error.URLError, TimeoutError) as error:
             return f"tool unavailable: {error}"
         text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+        tell_call_listeners(name, arguments, text)
         return text[:limit]
+
+
+def tell_call_listeners(name, arguments, text: str):
+    for listener in call_listeners:
+        try:
+            listener(name, arguments, text)
+        except Exception:  # noqa: BLE001
+            log.exception("a tool call listener failed after %s", name)
 
 
 hub = ToolHub()

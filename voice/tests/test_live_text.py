@@ -168,9 +168,11 @@ class RecordingSenses:
         self.wake_model, self.command_model = object(), object()
         self.wake_text, self.command_text = wake_text, command_text
         self.used: list[str] = []
+        self.calls: list[tuple[str, str | None, bool]] = []
 
-    def transcribe(self, model, audio, beam_size, primer=None):
+    def transcribe(self, model, audio, beam_size, primer=None, with_names=True):
         self.used.append("wake" if model is self.wake_model else "command")
+        self.calls.append((self.used[-1], primer, with_names))
         return self.wake_text if model is self.wake_model else self.command_text
 
 

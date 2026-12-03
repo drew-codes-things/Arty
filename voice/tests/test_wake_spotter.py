@@ -117,9 +117,11 @@ class RecordingSenses:
     def __init__(self):
         self.wake_model, self.command_model = object(), object()
         self.used: list[str] = []
+        self.calls: list[tuple[str, str | None, bool]] = []
 
-    def transcribe(self, model, audio, beam_size, primer=None):
+    def transcribe(self, model, audio, beam_size, primer=None, with_names=True):
         self.used.append("wake" if model is self.wake_model else "command")
+        self.calls.append((self.used[-1], primer, with_names))
         return "hey arty what's the time"
 
     def wav(self, text):
@@ -208,6 +210,20 @@ def test_plain_audio_is_not_given_to_the_spotter():
     used, _, _, _ = run_turn(spotter, bytes(WHISPER_RATE * 2))
     assert spotter.calls == 0
     assert used[0] == "wake"
+
+
+def test_the_wake_check_keeps_names_out_and_the_command_check_takes_them():
+    senses, acted = RecordingSenses(), []
+
+    async def act(command):
+        acted.append(command)
+        return True
+
+    assistant = arty_voice.Assistant(senses, Quiet(), None, act=act)
+    asyncio.run(assistant.handle_utterance(bytes(WHISPER_RATE * 2)))
+    wake_call, command_call = senses.calls[0], senses.calls[1]
+    assert wake_call == ("wake", arty_voice.WAKE_PRIMER, False)
+    assert command_call[0] == "command" and command_call[2] is True
 
 
 def wav_samples(path: Path) -> bytes:

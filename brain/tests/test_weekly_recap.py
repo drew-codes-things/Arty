@@ -129,10 +129,19 @@ class TheRecapSaysWhatFailedAndWhatWasLearned(WithAFreshStore):
         self.assertEqual(len(memory_facts.learned_since(0)), 20)
 
     def test_the_learned_log_keeps_only_the_newest(self):
-        with unittest.mock.patch.object(memory_facts, "LEARNED_KEPT", 3):
+        with unittest.mock.patch.object(memory_facts, "LEARNED_MOST_LINES", 3):
             for number in range(5):
                 memory_facts.note_learned("Robin", f"fact {number}")
         self.assertEqual(memory_facts.learned_since(0), ["Robin: fact 2", "Robin: fact 3", "Robin: fact 4"])
+
+    def test_the_learned_log_keeps_eight_days_however_busy(self):
+        now = time.time()
+        memory_facts.note_learned("Robin", "nine days ago", now - 9 * 86400)
+        memory_facts.note_learned("Robin", "seven days ago", now - 7 * 86400)
+        for number in range(400):
+            memory_facts.note_learned("Robin", f"today {number}", now)
+        learned = memory_facts.learned_since(0)
+        self.assertEqual((learned[0], len(learned)), ("Robin: seven days ago", 401))
 
 
 class TheWeeklyRecapIsOptIn(WithAFreshStore):

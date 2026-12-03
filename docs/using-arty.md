@@ -35,7 +35,18 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   ones, say) and it asks which one you meant; "the main one" or "main" answers that question too. In a message longer
   than one short line, a one-word name below the whole id (a short name or a one-word label) only counts in the first
   sentence, so pasted text that ends "Switch to outlaw." changes nothing. A model's exact id or label answers "Which
-  one did you mean?" even in quotes, brackets or bold, or with an attachment or app note after it.
+  one did you mean?" even in quotes, brackets or bold, or with an attachment or app note after it. A close answer
+  counts too: words that are all part of one offered model's id, label or short names ("the 27b one"), or a plain word
+  spelled one letter wrong (two in a word of 10 or more letters) with the same first letter ("aggresive", not
+  "filtered" or "unaltered"); words with numbers must match exactly, and "latest", "only" and "required" are not names.
+  A misspelling never picks a private model, one that matches `unrestricted_models`, one the engine lists as
+  restricted, or one whose id, label, place or short names hold a word from `exact_name_words` in `brain.json`
+  (any case; the repo file lists "unfiltered", "unaligned", "unrestricted", "unruled" and "freeform"). When the setting
+  is missing, null, not a list or holds no usable word, those five words are used; only an explicit empty list `[]`
+  turns the word check off. The deploy keeps the live list's own words and adds any repo word it lacks, and replaces
+  a live value that is not a list with the repo list. Those models need a word of their name spelled right, so
+  "unfiltred" asks again. When it fits several of the offered models Arty asks again
+  with only those, at most three times; an answer that fits none ("either", "you pick") never picks one.
   "From now on use X", "switch to X" or "go back to X" also moves the app's model list to X, so it stays until you
   pick another model. When two models match the reply asks "Which one did you mean: A or B?"; anything else is
   answered normally, and `helper_models` can't be named. The reply's model note names the model that answered.

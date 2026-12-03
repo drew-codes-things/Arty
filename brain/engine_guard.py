@@ -88,7 +88,28 @@ class OutsideWork:
             return float("inf") if self.last_seen is None else self.clock() - self.last_seen
 
 
+class ModelCalls:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.running = 0
+
+    @contextlib.contextmanager
+    def calling(self):
+        with self.lock:
+            self.running += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.running -= 1
+
+    def in_flight(self) -> bool:
+        with self.lock:
+            return self.running > 0
+
+
 outside_work = OutsideWork()
+task_model_calls = ModelCalls()
 _guard: contextvars.ContextVar = contextvars.ContextVar("engine_guard", default=None)
 _housekeeping: contextvars.ContextVar = contextvars.ContextVar("engine_housekeeping", default=False)
 
@@ -114,11 +135,12 @@ def housekeeping():
 @dataclass(frozen=True)
 class BackgroundWork:
     is_cancelled: object = None
+    task: bool = False
 
 
 @contextlib.contextmanager
-def background(is_cancelled=None):
-    token = _housekeeping.set(BackgroundWork(is_cancelled))
+def background(is_cancelled=None, task: bool = False):
+    token = _housekeeping.set(BackgroundWork(is_cancelled, task))
     try:
         yield
     finally:
@@ -177,7 +199,10 @@ def is_generation(url: str) -> bool:
 
 
 def outside_use(url: str):
-    if current() is not None or _housekeeping.get() or not is_generation(url):
+    work = _housekeeping.get()
+    if isinstance(work, BackgroundWork) and work.task and is_generation(url):
+        return task_model_calls.calling()
+    if current() is not None or work or not is_generation(url):
         return contextlib.nullcontext()
     return outside_work.working()
 
