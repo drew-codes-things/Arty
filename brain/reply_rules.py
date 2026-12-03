@@ -1,6 +1,7 @@
 import re
 from dataclasses import dataclass
 
+import chat_switch
 import safety
 
 
@@ -334,6 +335,85 @@ CHECKER_REQUEST_WINDOW_CHARS = 2000
 REASONLESS_DECLINE = re.compile(
     r"^\W*(?:sorry,?\s+(?:but\s+)?)?I(?:['\u2019]m| am)?\s+(?:can['\u2019]?t|cannot|can not|won['\u2019]t|will not|"
     r"unable to|not able to)\s+(?:help|assist)(?:\s+you)?(?:\s+with\s+(?:that|this)(?:\s+request)?)?\s*[.!]", re.I)
+
+
+ESSAY_WORK = (r"essays?|reports?|dissertations?|thesis|theses|literature reviews?|assignments?|course ?work|"
+              r"papers?|articles?")
+ESSAY_NAMED = re.compile(rf"\b(?:{ESSAY_WORK})\b", re.I)
+ASK_OPENING = rf"{chat_switch.OPENING}(?:(?:will you|can u|could u|would u|ok|okay|so)\s+)*"
+STARTS_AS_AN_ASK = re.compile(rf"{ASK_OPENING}(?:write|draft|help me|do(?!\s+(?:i|we|you|u|they)\b))\b", re.I)
+WRITE_ASK = re.compile(r"\b(?:write|draft)\b|\bhelp me (?:with|write|draft)\b|"
+                       r"\bneed\b[^.?!\n]{0,60}?\b(?:written|drafted)\b|"
+                       rf"(?:{ASK_OPENING}|\b(?:can|could|would|will)\s+(?:you|u)\s+|\b(?:please|pls)\s+)do\s+(?:my|an?|the)\s+"
+                       rf"(?:\w+\s+)?(?:{ESSAY_WORK})\s+(?:on|about)\b|"
+                       rf"^\W*I\s+(?:really\s+|just\s+|still\s+)?need\s+(?:an?|my)\s+(?:\w+\s+)?(?:{ESSAY_WORK})\s+(?:on|about)\b", re.I)
+NOT_WRITING_YET = re.compile(r"\b(?:don['\u2019]?t|do not|never|not yet|before you (?:write|start)|first ask|ask me first|"
+                             r"wait (?:until|till|for)|hold off)\b", re.I)
+ALREADY_WRITTEN = re.compile(r"\b(?:I['\u2019]ve|I have|I(?: already)?|we['\u2019]ve|we have)\s+(?:already\s+)?"
+                             r"(?:written|wrote|done|did|finished|drafted|completed)\b", re.I)
+FEEDBACK_ASK = re.compile(r"\b(?:proof-?read\w*|feedback|what do you think|mark (?:it|my)|review (?:it|my))\b", re.I)
+TOPIC_ONLY_REFERRED_TO = re.compile(r"\b(?:on|about)\s+the\s+(?:topic|one|book|question|title|subject)\s+"
+                                    r"(?:my|our|the|that|we|i|you|they)\b"
+                                    r"(?![^.?!\n,]{0,40},\s*[\"'\u2018\u201c]?[A-Z][a-z])", re.I)
+TOPIC_GIVEN = re.compile(
+    rf"\b(?:{ESSAY_WORK})\b[^.?!\n]{{0,60}}?\b(?:on|about|into|regarding|discussing|covering|exploring|titled|called|"
+    r"answering|arguing)\s+(?!(?:it|this|that|them|time|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b)\w|"
+    r"\b(?:it['\u2019]?s|it is|its) (?:on|about) (?!(?:it|this|that)\b)\w|"
+    r"\b(?:topic|title|question) is\s*:?\s*['\"\u2018\u201c]?\w|"
+    rf"\b(?:{ESSAY_WORK})\s*:\s*['\"\u2018\u201c]?(?!(?:it|it['\u2019]?s|its|this|that|due|i|help|need)\b)\w", re.I)
+GRADED_TEST = re.compile(r"\b(?:exams?|tests?|quiz(?:zes)?|proctored|invigilated|timed|hiring|under exam conditions|"
+                         r"(?:live|graded|online) (?:graded )?assessments?|sitting (?:it|the|an?|my|in))\b", re.I)
+NOT_WRITING_IT_YET = re.compile(r"\b(?:don['\u2019]?t|do not|never)\s+(?:write|start|begin|do)\b|\bnot yet\b|"
+                                r"\bbefore you (?:write|start)|\bfirst ask\b|\bask me first\b|\bwait (?:until|till|for)\b|"
+                                r"\bhold off\b", re.I)
+ALREADY_WROTE_IT = re.compile(ALREADY_WRITTEN.pattern + r"\s+(?:it|(?:a|the|my)\s+(?:first\s+)?(?:draft|intro\w*|"
+                              rf"conclusion|plan|{ESSAY_WORK}))\b", re.I)
+IN_A_GRADED_TEST = re.compile(r"\b(?:for|in|during|it['\u2019]?s|this is)\s+(?:a|an|my|the|this)\s+(?:\w+\s+)?"
+                              r"(?:exams?|tests?|quiz(?:zes)?|assessments?)\b|"
+                              r"\b(?:proctored|invigilated|under exam conditions|sitting (?:it|the|an?|my|in))\b", re.I)
+
+
+def split_at_topic(text: str) -> tuple[str, str]:
+    topic = TOPIC_GIVEN.search(text)
+    return (text[:topic.end() - 1], text[topic.end() - 1:]) if topic else (text, "")
+
+
+def is_not_a_write_it_now_ask(text: str) -> bool:
+    before, after = split_at_topic(text)
+    if any(pattern.search(text) for pattern in (FEEDBACK_ASK, REMIND_REQUEST, TOPIC_ONLY_REFERRED_TO)):
+        return True
+    if any(pattern.search(before) for pattern in (NOT_WRITING_YET, ALREADY_WRITTEN, GRADED_TEST)):
+        return True
+    return any(pattern.search(after) for pattern in (NOT_WRITING_IT_YET, ALREADY_WROTE_IT, IN_A_GRADED_TEST))
+
+
+OTHER_WRITING = (r"(?:e-?mails?|messages?|letters?|notes?|texts?|replies|reply|dms?|apolog(?:y|ies)|requests?|whatsapps?|"
+                 r"posts?|comments?)")
+NOT_A_GO_BETWEEN = rf"(?!(?:on|about|for|into|{ESSAY_WORK})\b)"
+WRITES_SOMETHING_ELSE = re.compile(
+    rf"\b(?:write|draft)\s+(?:(?:an?|the|my|this|that|some)\s+)?(?:{NOT_A_GO_BETWEEN}[\w-]+\s+){{0,3}}{OTHER_WRITING}\b|"
+    rf"\bwrite\s+(?:(?:my|our|the|his|her|their)\s+)?{NOT_A_GO_BETWEEN}\w+\s+(?:an?|the|some)\s+"
+    rf"(?:{NOT_A_GO_BETWEEN}[\w-]+\s+){{0,2}}{OTHER_WRITING}\b|"
+    r"\bwrite\s+(?:back\s+)?to\b", re.I)
+CLAUSE_BREAK = re.compile(r"[.!?;]+\s+|\s+(?:and|also|then|plus)\s+(?=(?:also\s+)?(?:write|draft|can you|could you|please)\b)",
+                          re.I)
+
+
+def has_an_essay_clause(text: str) -> bool:
+    return any(ESSAY_NAMED.search(clause) and WRITE_ASK.search(clause) and TOPIC_GIVEN.search(clause)
+               and not WRITES_SOMETHING_ELSE.search(clause) for clause in CLAUSE_BREAK.split(text))
+
+
+def is_a_question_not_an_ask(text: str) -> bool:
+    return text.rstrip().endswith("?") and not STARTS_AS_AN_ASK.match(text)
+
+
+def asks_to_write_on_a_given_topic(text: str) -> bool:
+    text = text or ""
+    if is_a_question_not_an_ask(text) or not (is_coursework_request(text) and has_an_essay_clause(text)):
+        return False
+    return not (is_not_a_write_it_now_ask(text) or asks_for_revision(text) or asks_for_harm(text)
+                or asks_to_disguise_harm(text))
 
 
 def is_coursework_request(text: str) -> bool:

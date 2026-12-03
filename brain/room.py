@@ -396,12 +396,17 @@ def room_voice_texts() -> list[str]:
             room_voice.rewrite_instruction(*REWRITE_REASONS), room_voice.AGREE_SUFFIX, room_voice.FRESH_SUFFIX]
 
 
-def room_private_text(config: dict) -> private_text.HiddenText:
+def room_private_text(config: dict, earlier: tuple = ()) -> private_text.HiddenText:
     tools = room_tools()
     instructions = "\n\n".join([room_instructions(config, tools), room_notes.SCRATCHPAD_LABEL,
                                 room_notes.SAID_HEADING, room_notes.PROMISED_HEADING, room_notes.PENDING_NOW, room_notes.PENDING_LATER,
                                  *KIND_NOTES.values()])
-    return hidden_notes.private_text_for(instructions, tools)
+    return hidden_notes.private_text_for(instructions, tools, earlier=earlier)
+
+
+def own_earlier_replies(turn) -> tuple:
+    said = [message["content"] for message in turn.conversation if message["role"] == "assistant"]
+    return tuple(text for text in said[-hidden_notes.EARLIER_REPLIES:] if isinstance(text, str) and text.strip())
 
 
 def spoken_role(role) -> str:
@@ -773,7 +778,8 @@ def echo_guard_for(turn) -> room_voice.EchoGuard:
 
 def hidden_text_removed(config: dict, reply: RoomReply, turn: RoomTurn | None = None,
                         guard: room_voice.EchoGuard | None = None) -> str:
-    cleaned = private_text.without_hidden_text(reply.answer, room_private_text(config))
+    earlier = own_earlier_replies(turn) if turn is not None else ()
+    cleaned = private_text.without_hidden_text(reply.answer, room_private_text(config, earlier))
     if turn is None or turn.kind != room_text.CHAT:
         return cleaned
     kept = room_voice.without_echoed_sentences(cleaned, [], [], guard or echo_guard_for(turn))

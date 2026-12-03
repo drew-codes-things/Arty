@@ -75,6 +75,29 @@ The briefing arrives as a notification in Updates and is also saved to your conv
 "what was in my briefing?" in any chat. The saved copy leaves out the news headlines (they come from the web, so they
 are never placed where Arty's model might read them as instructions); it says the headlines went to Updates.
 
+## Follow-ups, revision plans and the weekly recap
+
+- Follow-ups: when you mention your own or someone else's dated event in chat ("my driving test is on the 15th",
+  "On Friday, I have an exam", "my sister has an exam on Friday"), Arty asks once afterwards how it went: at 18:00
+  for a date-only event, three hours after a timed one, never between 22:00 and 09:00, and dropped if more than
+  three days late. Health events (appointments, scans, operations) are asked about that evening as "How did today
+  go?" (or "How did yesterday go?" the next morning), never by name since Updates are read out, and dropped if more
+  than a day late. Saying it was cancelled drops it (without a date, the next matching one), unless the cancel is
+  hoped against, negated or about last week, month or year; "moved to Monday" moves it, and "postponed" with no new date puts it on hold
+  until a date is given. Events up to a year ahead are kept, but a date with no year that passed in the last 30 days
+  is skipped, and so is a sentence part with two dates in it. Set `"follow_ups": false` in `brain.json` to stop both
+  noting and asking. Kept in `FOLLOW_UPS_STATE` (default `/srv/ai/brain/state/follow-ups.json`, newest 50).
+- Revision plans: mentioning your own exam with a date, or putting one in the calendar, brings one offer of study
+  sessions 14, 7, 3 and 1 days before at 18:00. Arty asks first and adds nothing on its own: when you say yes, the
+  model sees its own offer in the conversation and adds the sessions with `calendar_add`. Each exam is offered once,
+  counted once a reply was sent (`REVISION_OFFERS_STATE`, default `/srv/ai/brain/state/revision-offers.json`).
+- Weekly recap: "how was my week?" (or "give me my weekly recap") includes what didn't work and what Arty learned
+  about you. Facts are logged in `LEARNED_LOG` (default `/srv/ai/brain/state/learned.jsonl`, newest 300); "forget
+  that ..." and facts the memory tidy replaces are removed there too. Only "every week", "weekly on" or "turn on"
+  phrasing ("send me a weekly recap every week", "turn on the weekly recap") adds a Sunday 18:00 notice that the
+  recap is ready (only that, since Updates are read out); "stop the weekly recap" ends it. It is off until you ask.
+- Server alerts are kept until you ask; see `POST /hooks/notify` in `API.md`.
+
 ## Inbox tidy
 
 Inbox tidy looks at your latest 50 inbox messages and suggests, never decides:

@@ -1,8 +1,11 @@
 import json
 import logging
+import os
 import re
 import threading
+import time
 import urllib.error
+from pathlib import Path
 
 import connections
 import engine_guard
@@ -19,6 +22,9 @@ log = logging.getLogger("brain")
 
 
 MEMORY_CHARS = 4000
+LEARNED_LOG = Path(os.environ.get("LEARNED_LOG", "/srv/ai/brain/state/learned.jsonl"))
+LEARNED_KEPT = 300
+_learned_lock = threading.Lock()
 DRAFT_FACTS = 6
 SECRET_PATTERN = re.compile(r"password|passcode|passphrase|passkey|\bpin\b|api[ _-]?key|token|card number|cvv|sort code", re.IGNORECASE)
 
@@ -78,6 +84,70 @@ def save_facts(facts):
             entities[about.lower()] = {"name": about, "observations": [fact]}
         connections.http_json(f"{HUB_URL}/memory/{route}", body=body, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=20)
         log.info("remembered: %s: %s", about, fact)
+        note_learned(existing["name"] if existing else about, fact)
+
+
+def learned_lines() -> list[str]:
+    return LEARNED_LOG.read_text(encoding="utf-8").splitlines() if LEARNED_LOG.exists() else []
+
+
+def write_learned(lines: list[str]):
+    LEARNED_LOG.parent.mkdir(parents=True, exist_ok=True)
+    temporary = LEARNED_LOG.with_suffix(".tmp")
+    temporary.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    temporary.replace(LEARNED_LOG)
+
+
+def note_learned(about: str, fact: str, now: float | None = None):
+    entry = json.dumps({"time": now or time.time(), "about": about, "fact": fact}, ensure_ascii=False)
+    try:
+        with _learned_lock:
+            write_learned([*learned_lines()[-(LEARNED_KEPT - 1):], entry])
+    except OSError as error:
+        log.warning("couldn't add to the learned-facts log for the weekly recap: %s", error)
+
+
+def is_forgotten(line: str, forgotten: set[tuple[str, str]]) -> bool:
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(entry, dict) and learned_key(entry.get("about"), entry.get("fact")) in forgotten
+
+
+def learned_key(about, fact) -> tuple[str, str]:
+    return str(about).casefold().strip(), " ".join(str(fact).split()).casefold()
+
+
+def drop_learned(forgotten: list[tuple[str, str]]):
+    wanted_gone = {learned_key(about, fact) for about, fact in forgotten}
+    try:
+        with _learned_lock:
+            lines = learned_lines()
+            kept = [line for line in lines if not is_forgotten(line, wanted_gone)]
+            if len(kept) != len(lines):
+                write_learned(kept)
+    except OSError as error:
+        log.warning("couldn't take forgotten facts out of the learned-facts log: %s", error)
+
+
+def learned_since(cutoff: float) -> list[str]:
+    try:
+        lines = LEARNED_LOG.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    except OSError as error:
+        log.warning("couldn't read the learned-facts log: %s", error)
+        return []
+    learned = []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and float(entry.get("time") or 0) >= cutoff:
+            learned.append(f"{entry.get('about')}: {entry.get('fact')}")
+    return learned
 
 
 REMEMBER_REQUEST = re.compile(r"^\W*(?:(?:hey |hi )?arty,?\s*)?(?:please |can you |could you )*remember (?:that |this:?\s*)(?P<fact>.+?)[.!]?\s*$",
@@ -126,6 +196,7 @@ def forget_reply(said: str) -> str | None:
     connections.http_json(f"{HUB_URL}/memory/delete_observations", headers=headers, timeout=20,
               body={"deletions": [{"entityName": name, "observations": items} for name, items in deletions.items()]})
     log.info("forgot %d fact(s) on request", len(matches))
+    drop_learned(matches)
     forgotten = "\n".join(f"- {observation}" for _, observation in matches)
     return f"Done, I've forgotten:\n{forgotten}"
 

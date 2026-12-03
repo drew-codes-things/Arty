@@ -699,6 +699,23 @@
         "wind"
       ]
     },
+    "wake_pc": {
+      "description": "turn on the user's PC with wake-on-LAN (asks first)",
+      "tools": [
+        "wake_pc"
+      ],
+      "keywords": [
+        "turn on my pc",
+        "turn my pc on",
+        "switch on my pc",
+        "switch my pc on",
+        "wake my pc",
+        "wake up my pc",
+        "start my pc",
+        "power on my pc",
+        "wake on lan"
+      ]
+    },
     "recap": {
       "description": "what happened this week",
       "tools": [
@@ -921,6 +938,11 @@
   "background": {
     "max_rounds": 30,
     "snapshot_before_desktop_work": true
+  },
+  "wake_pc": {
+    "name": "your PC",
+    "mac": "",
+    "broadcast": "255.255.255.255"
   },
   "weather": {
     "place": "London",

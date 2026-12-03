@@ -39,6 +39,32 @@ def contains(messages, start):
     return any(text.startswith(start) or f"\n\n{start}" in text for text in texts(messages))
 
 
+BIG_MODEL = "bonsai-tiny:27b"
+BIG_WINDOW = 65536
+SMALL_MODEL = "bonsai-q2:27b"
+SMALL_WINDOW = 32768
+PER_MODEL_CONFIG = {"options": {"num_ctx": WINDOW},
+                    "model_windows": {"enabled": True, "num_ctx": {BIG_MODEL: BIG_WINDOW, SMALL_MODEL: SMALL_WINDOW}}}
+
+
+class FittingFollowsTheModelUsed(unittest.TestCase):
+    def fitted_count(self, model):
+        messages = long_chat(60)
+        body = {"model": model, "messages": messages, "options": {"num_predict": 2048}, "tools": []}
+        fitted, _ = window_fit.fit_to_window(PER_MODEL_CONFIG, body)
+        return len(fitted["messages"])
+
+    def test_a_bigger_window_keeps_more_of_the_conversation(self):
+        self.assertGreater(self.fitted_count(BIG_MODEL), self.fitted_count(SMALL_MODEL))
+        self.assertGreater(self.fitted_count(SMALL_MODEL), self.fitted_count("qwen3:14b"))
+
+    def test_the_budget_is_the_models_own_window_less_reply_tools_and_margin(self):
+        body = {"model": BIG_MODEL, "options": {"num_predict": 2048}, "tools": []}
+        tools = window_fit.text_tokens("[]")
+        expected = BIG_WINDOW - 2048 - tools - window_fit.WINDOW_MARGIN_TOKENS
+        self.assertEqual(window_fit.prompt_budget(PER_MODEL_CONFIG, body), expected)
+
+
 class FittingMessages(unittest.TestCase):
     def body(self, messages, num_predict=2048, tools=()):
         return {"model": "qwen3:14b", "messages": messages, "options": {"num_predict": num_predict}, "tools": list(tools)}

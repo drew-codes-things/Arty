@@ -126,7 +126,7 @@ class HiddenTextEchoes(VoiceTurns):
     ECHO = room_voice.FOCUS_NEWEST
 
     def removed(self, answer, kind=room_text.CHAT, said=()):
-        turn = types.SimpleNamespace(kind=kind, spoken=[room_voice.Said("m", text) for text in said])
+        turn = types.SimpleNamespace(kind=kind, conversation=[], spoken=[room_voice.Said("m", text) for text in said])
         return room.hidden_text_removed(self.config, room.RoomReply(answer), turn)
 
     def test_only_the_echoing_sentence_is_dropped(self):

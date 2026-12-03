@@ -56,7 +56,7 @@ def served(store, monkeypatch, clock):
 def computer_on(monkeypatch):
     ran = []
     monkeypatch.setattr(computer, "available", lambda: True)
-    monkeypatch.setattr(registry, "run", lambda name, arguments: ran.append((name, json.loads(arguments))) or f"{name} done")
+    monkeypatch.setattr(registry, "run", lambda name, arguments, card=None: ran.append((name, json.loads(arguments))) or f"{name} done")
     return ran
 
 

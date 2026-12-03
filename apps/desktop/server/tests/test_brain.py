@@ -25,7 +25,7 @@ def fake(monkeypatch, tmp_path):
     monkeypatch.setattr(brain.tools, "describe", lambda name, arguments: (f"doing {name}", "computer"))
     monkeypatch.setattr(brain.tools, "needs_ok", lambda name, arguments, consented: None)
     ran = []
-    monkeypatch.setattr(brain.tools, "run", lambda name, arguments: ran.append((name, json.loads(arguments))) or "opened")
+    monkeypatch.setattr(brain.tools, "run", lambda name, arguments, card=None: ran.append((name, json.loads(arguments))) or "opened")
     replies = []
     sent = []
 
@@ -433,7 +433,7 @@ def test_the_brains_report_of_an_outside_read_reaches_the_tool_checks(monkeypatc
 def test_a_shown_approval_question_is_never_saved_into_the_tools_note(fake, monkeypatch):
     monkeypatch.setattr(brain.tools, "needs_ok", lambda name, arguments, consented: f"Let Arty click “{PAGE_LABEL}”?")
     monkeypatch.setattr(confirm, "wait", lambda ask: True)
-    monkeypatch.setattr(brain.tools, "run", lambda name, arguments: "Clicked.")
+    monkeypatch.setattr(brain.tools, "run", lambda name, arguments, card=None: "Clicked.")
     fake["replies"] += [{"tool_calls": [call("chrome_click", {"item": 3})]}, {"content": "OK."}]
     pieces = [piece for piece in brain.llm_stream("click it") if isinstance(piece, brain.Activity)]
     assert [piece for piece in pieces if piece.confirm]

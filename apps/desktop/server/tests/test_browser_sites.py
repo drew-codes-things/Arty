@@ -111,7 +111,7 @@ def test_the_reply_loop_remembers_the_site_when_they_say_yes(sites, monkeypatch)
     calls = []
     monkeypatch.setattr(brain.tools, "needs_ok", lambda name, arguments, consented: "Let Arty read shop.example?")
     monkeypatch.setattr(brain.tools, "consent_given", lambda name, arguments: calls.append((name, arguments)))
-    monkeypatch.setattr(brain.tools, "run", lambda name, arguments: "page")
+    monkeypatch.setattr(brain.tools, "run", lambda name, arguments, card=None: "page")
     monkeypatch.setattr(confirm, "wait", lambda ask, timeout=None: True)
     replies = [{"content": "", "tool_calls": [{"id": "c1", "function": {"name": "chrome_read", "arguments": "{}"}}]},
                {"content": "Done."}]

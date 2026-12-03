@@ -241,7 +241,7 @@ def test_m8_read_click_read_click_on_the_same_label_stops(monkeypatch, tmp_path,
     monkeypatch.setattr(brain.tools, "definitions", lambda request_text=None: [{"type": "function", "function": {"name": "chrome_click"}}])
     monkeypatch.setattr(brain.tools, "needs_ok", lambda name, arguments, consented: None)
     ran = []
-    monkeypatch.setattr(brain.tools, "run", lambda name, arguments: ran.append(name) or "ok")
+    monkeypatch.setattr(brain.tools, "run", lambda name, arguments, card=None: ran.append(name) or "ok")
     rounds = []
     for number in numbers:
         rounds += [{"tool_calls": [_call("chrome_read", {})]}, {"tool_calls": [_call("chrome_click", {"item": number})]}]
@@ -257,7 +257,7 @@ def test_m8_the_same_click_with_and_without_a_tab_counts_as_the_same_step(monkey
     monkeypatch.setattr(brain.tools, "definitions", lambda request_text=None: None)
     monkeypatch.setattr(brain.tools, "needs_ok", lambda name, arguments, consented: None)
     ran = []
-    monkeypatch.setattr(brain.tools, "run", lambda name, arguments: ran.append(name) or "ok")
+    monkeypatch.setattr(brain.tools, "run", lambda name, arguments, card=None: ran.append(name) or "ok")
     rounds = [{"tool_calls": [_call("chrome_click", {"text": "Like"} if k % 2 else {"text": "Like", "tab": 0})]} for k in range(10)]
     monkeypatch.setattr(brain, "_stream", _replying(rounds))
     list(brain.llm_stream("like it"))
@@ -270,7 +270,7 @@ def test_m8_clicks_in_one_reply_are_capped(monkeypatch, tmp_path, sites):
     monkeypatch.setattr(brain.tools, "definitions", lambda request_text=None: None)
     monkeypatch.setattr(brain.tools, "needs_ok", lambda name, arguments, consented: None)
     ran = []
-    monkeypatch.setattr(brain.tools, "run", lambda name, arguments: ran.append(name) or "ok")
+    monkeypatch.setattr(brain.tools, "run", lambda name, arguments, card=None: ran.append(name) or "ok")
     rounds = [{"tool_calls": [_call("chrome_click", {"item": n})]} for n in range(1, 60)]
     monkeypatch.setattr(brain, "_stream", _replying(rounds))
     reply = "".join(piece for piece in brain.llm_stream("go through the pages") if not isinstance(piece, brain.Activity))

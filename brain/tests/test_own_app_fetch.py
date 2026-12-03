@@ -157,5 +157,71 @@ class BrowserReachableForms(OwnAppsAreNeverFetched):
                 self.assertEqual(connections.web_host.host_of(url), host)
 
 
+OWN_DOMAIN_APPS = {**OWN_APPS, "private_host_1": "https://home.example"}
+STARFIRE_FAMILY_PAGES = ("https://notes.home.example/", "https://tasks.home.example/list/1", "https://read.home.example/",
+                         "https://mail.home.example/inbox", "https://photos.home.example/album/2",
+                         "https://files.home.example/s/abc", "https://videodl.home.example/", "https://home.example/",
+                         "https://NOTES.Home.Example./x")
+LAN_PAGES = ("http://192.168.0.10/", "https://192.168.0.10:8451/", "http://10.0.0.5:8080/admin", "http://homelab-host:8006/",
+             "http://router.lan/", "http://[::ffff:192.168.0.10]/", "http://172.16.0.9/", "http://localhost:8000/",
+             "http://127.0.0.1:11438/api/tags", "http://100.64.0.7/")
+
+
+class StarfireFamilyAndHomePagesAreNeverRead(OwnAppsAreNeverFetched):
+    def setUp(self):
+        super().setUp()
+        self.listed.write_text(json.dumps(OWN_DOMAIN_APPS))
+
+    def test_every_app_under_a_listed_private_domain_is_refused(self):
+        for url in STARFIRE_FAMILY_PAGES:
+            with self.subTest(url=url):
+                self.assertIn("one of the user's own apps", self.fetched_text(url))
+
+    def test_home_network_pages_are_refused_without_a_request(self):
+        for url in LAN_PAGES:
+            with self.subTest(url=url):
+                self.assertIn("on this computer or the home network", self.fetched_text(url))
+
+    def test_the_hub_never_reaches_the_fetch_server_for_either(self):
+        hub = connections.ToolHub()
+        hub.routes = {"fetch__fetch": "http://127.0.0.1:8000/fetch/fetch"}
+        with unittest.mock.patch.object(connections, "http_json", side_effect=AssertionError("the fetch server was called")):
+            for url in STARFIRE_FAMILY_PAGES + LAN_PAGES:
+                with self.subTest(url=url):
+                    self.assertRegex(hub.call("fetch__fetch", {"url": url}),
+                                     "one of the user's own apps|on this computer or the home network")
+
+    def test_sites_that_only_look_like_the_private_domain_are_still_read(self):
+        for url in ("https://home.example.evil.example/", "https://myhome.example/", "https://example.org/"):
+            with self.subTest(url=url):
+                web_pages.check_outside_own_apps(url)
+
+
+PUBLIC_IP_APP = {**OWN_APPS, "private_host_1": "https://93.184.216.34:8451"}
+SAME_PUBLIC_IP_OTHER_WAYS = ("https://93.184.216.34/", "https://1572395042/", "https://0x5db8d822/",
+                             "https://0135.0270.0330.042/", "https://93.184.55330/", "https://[::ffff:93.184.216.34]/",
+                             "https://[::ffff:5db8:d822]/", "https://[64:ff9b::5db8:d822]/")
+
+
+class AnAppListedByAPublicIpIsRefusedInEverySpelling(OwnAppsAreNeverFetched):
+    def setUp(self):
+        super().setUp()
+        self.listed.write_text(json.dumps(PUBLIC_IP_APP))
+
+    def test_every_spelling_of_the_listed_ip_is_refused(self):
+        for url in SAME_PUBLIC_IP_OTHER_WAYS:
+            with self.subTest(url=url):
+                self.assertTrue(connections.web_host.is_own_app_address(url, ["93.184.216.34"]))
+                self.assertIn("one of the user's own apps", self.fetched_text(url))
+
+    def test_a_listed_ip_in_another_spelling_matches_too(self):
+        self.assertTrue(connections.web_host.is_own_app_address("https://93.184.216.34/", ["1572395042"]))
+
+    def test_other_ips_and_names_are_not_folded_together(self):
+        for host in ("93.184.216.35", "93.184.216.34.example", "example.org"):
+            with self.subTest(host=host):
+                self.assertFalse(connections.web_host.is_own_app_address(f"https://{host}/", ["93.184.216.34"]))
+
+
 if __name__ == "__main__":
     unittest.main()

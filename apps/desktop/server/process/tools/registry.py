@@ -407,7 +407,7 @@ them about how it went, which should sound like you."""
 # point at, plus a few that are always useful. Nothing matched means the core set only.
 CORE_TOOLS = {"computer_look", "computer_open", "computer_apps"}
 WORK_TOOLS = {"computer_run_command", "computer_read_file", "computer_write_file", "computer_edit_file", "computer_list_files",
-              "computer_search", "computer_find_files"}
+              "computer_search", "computer_find_files", "computer_undo_last_change"}
 STICKY_SECONDS = 1800
 _last_used = {}
 TOOL_GROUPS = [
@@ -434,6 +434,9 @@ TOOL_GROUPS = [
                 r"download|save|edit|read|bug|fix|build|compil|test|debug|error|crash|refactor|repo|project|git|commit|"
                 r"branch|function|class|method|variable|config|deploy|package|depend|log|grep|search (in|through|for)", re.I),
      WORK_TOOLS),
+    (re.compile(r"\bundo\b|\brevert|put (it|that|them|this|the \w+) back|\brestore|roll(ed)? (?:(?:it|that|this|them) )?back|"
+                r"\brollback|the way it was", re.I),
+     {"computer_undo_last_change"}),
     (re.compile(r"clipboard|copied|paste|this (error|link|text|message|snippet)", re.I), {"read_clipboard"}),
     (re.compile(r"\b(web ?cam|camera|selfie)\b|\b(photo|picture|pic) of (me|my|this|what)|\bwhat am i (holding|wearing|showing)|look at me|"
                 r"\bhow (do|does) i look\b(?!\s+(up|for|into|at|after|through|out|around)\b)|\bwhat do i look like\b", re.I),
@@ -470,7 +473,7 @@ def definitions(request_text=None):
 _GARBLED = re.compile(r"<tool_call>|</?function[=>]|</?parameter[=>]")
 
 
-def run(name, arguments):
+def run(name, arguments, card=None):
     """Run one tool call. Errors are returned as text for the model."""
     fn, on = _HANDLERS.get(name, (None, None))
     if fn is None or not on():
@@ -496,7 +499,7 @@ def run(name, arguments):
                 "them. Make one tool call at a time, with only the plain value in each "
                 "argument.")
     try:
-        result = str(fn(**args))
+        result = str(computer.undo_for_card(card) if name == computer.UNDO_TOOL else fn(**args))
     except TypeError as e:
         return f"Wrong arguments for {name}: {e}"
     except Exception as e:

@@ -15,7 +15,8 @@ for key in ("BRAIN_API_KEY", "MCPO_API_KEY"):
 _scratch = tempfile.mkdtemp(prefix="arty-notify-callers-")
 for key, name in (("BRAIN_DB", "arty.db"), ("BRAIN_FILES", "files"), ("STYLE_FILE", "style.json"),
                   ("EXPIRY_STATE", "expiry.json"), ("CALENDAR_REMINDED", "calendar-reminded.json"),
-                  ("EMAIL_WATCH_STATE", "email-watch.json"), ("DESKTOP_LOOK_STATE", "desktop-look.json")):
+                  ("EMAIL_WATCH_STATE", "email-watch.json"), ("DESKTOP_LOOK_STATE", "desktop-look.json"),
+                  ("SERVER_ALERTS_STATE", "server-alerts.json")):
     os.environ.setdefault(key, os.path.join(_scratch, name))
 
 import brain  # noqa: E402
@@ -95,7 +96,8 @@ class ServerAlerts(unittest.TestCase):
         self.assertEqual(self.heal(diagnosis), ["approvals"])
 
     def test_an_uptime_kuma_alert_is_stored_as_a_server_notice(self):
-        with unittest.mock.patch.object(alerts.threading, "Thread"):
+        with unittest.mock.patch.object(alerts.threading, "Thread"), \
+                unittest.mock.patch.object(alerts.server_alerts, "wanted", return_value=True):
             alerts.record_alert({"monitor": {"name": "Plex"}, "heartbeat": {"status": 0, "msg": "timeout"}})
         newest = store.list_announcements(0)[-1]
         self.assertEqual((newest["title"], newest["kind"], newest["category"]), ("Plex is down", "alert", "server"))
@@ -171,7 +173,8 @@ class Routes(unittest.TestCase):
 
     def test_the_homelab_hook_is_a_server_notice(self):
         sent = Captured()
-        with sent.patched(), unittest.mock.patch.object(brain, "ALERT_TOKEN", ALERT_TOKEN):
+        with sent.patched(), unittest.mock.patch.object(brain, "ALERT_TOKEN", ALERT_TOKEN), \
+                unittest.mock.patch.object(brain.server_alerts, "wanted", return_value=True):
             status, _ = self.request("POST", f"/hooks/notify?token={ALERT_TOKEN}", {"title": "SSH login", "message": "from 10.0.0.9"})
         self.assertEqual((status, sent.categories), (200, ["server"]))
 

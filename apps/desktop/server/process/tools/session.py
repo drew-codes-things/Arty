@@ -10,6 +10,8 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from collections import namedtuple
 
 from process.tools import shell, win_desktop
@@ -30,6 +32,13 @@ def kind():
 
 def have(command):
     return shutil.which(command) is not None
+
+
+def screen_locked():
+    session_id = os.environ.get("XDG_SESSION_ID", "").strip()
+    if not kind() or not session_id or not have("loginctl"):
+        return False
+    return run(["loginctl", "show-session", session_id, "-p", "LockedHint", "--value"]) == "yes"
 
 
 def run(args, timeout=2.0):
@@ -91,25 +100,136 @@ def _x11_window(window_id):
     return parse_xprop(info) if info else None
 
 
+def _kwin_windows():
+    from process.tools import desktop
+
+    if kind() != "wayland" or not desktop.available():
+        return None
+    try:
+        return desktop.window_records()
+    except desktop.DesktopError:
+        return None
+
+
+FRONT_WINDOW_CACHE_SECONDS = 1.0
+FRONT_RECORD_FIELDS = ("id", "app", "title")
+FrontAnswer = namedtuple("FrontAnswer", "window problem")
+_front_answer = {}
+_front_reading = threading.local()
+
+
+class FrontWindowUnknown(RuntimeError):
+    pass
+
+
+def kwin_names_the_front():
+    from process.tools import desktop
+
+    return kind() == "wayland" and not have("kdotool") and desktop.kwin_reachable()
+
+
+def forget_front_window():
+    _front_answer.clear()
+    _front_reading.problem = None
+
+
+def last_front_problem():
+    return getattr(_front_reading, "problem", None)
+
+
+def _is_front_record(record):
+    return isinstance(record, dict) and all(isinstance(record.get(field), str) for field in FRONT_RECORD_FIELDS) \
+        and bool(record["app"] or record["title"])
+
+
+def _ask_kwin_for_the_front():
+    from process.tools import desktop
+
+    try:
+        record = desktop.front_window_record()
+    except desktop.DesktopError as error:
+        return None, f"KWin didn't say ({error})"
+    if not _is_front_record(record):
+        return None, "KWin named no window"
+    return record, None
+
+
+def _kwin_front():
+    cached = _front_answer.get("kwin")
+    if cached is None or time.monotonic() - cached[0] >= FRONT_WINDOW_CACHE_SECONDS:
+        answer = _ask_kwin_for_the_front()
+        cached = (time.monotonic(), *answer)
+        _front_answer["kwin"] = cached
+    _answered_at, record, problem = cached
+    if problem:
+        raise FrontWindowUnknown(problem)
+    return record
+
+
+def _kwin_front_answer():
+    try:
+        record = _kwin_front()
+    except FrontWindowUnknown as unknown:
+        return FrontAnswer(None, str(unknown))
+    return FrontAnswer((record["app"], record["title"]), None)
+
+
+def _x11_front():
+    if not have("xprop"):
+        return FrontAnswer(None, None)
+    root = run(["xprop", "-root", "_NET_ACTIVE_WINDOW"])
+    if root is None:
+        return FrontAnswer(None, "xprop didn't say")
+    found = _WINDOW_ID.search(root)
+    if not found or int(found.group(), 16) == 0:
+        return FrontAnswer(None, None)
+    window = _x11_window(found.group())
+    return FrontAnswer(window, None if window else "xprop couldn't describe it")
+
+
+def _kdotool_front():
+    app = run(["kdotool", "getactivewindow", "getwindowclassname"])
+    if not app:
+        return FrontAnswer(None, "kdotool didn't say")
+    title = run(["kdotool", "getactivewindow", "getwindowname"])
+    return FrontAnswer((app, title or ""), None)
+
+
+def checked_front_window():
+    if kind() == "windows":
+        return FrontAnswer(win_desktop.front_window(), None)
+    if kind() == "x11":
+        return _x11_front()
+    if kind() == "wayland" and have("kdotool"):
+        return _kdotool_front()
+    if kwin_names_the_front():
+        return _kwin_front_answer()
+    return FrontAnswer(None, None)
+
+
+def _front_through_kwin():
+    try:
+        return _kwin_front()
+    except FrontWindowUnknown:
+        return None
+
+
+def _kwin_titles(records):
+    out = {}
+    for record in records:
+        if record["title"]:
+            out.setdefault(record["app"], []).append(record["title"])
+    return out
+
+
 def front_window():
     """(app, title) of the window in front, or None if this desktop won't say.
 
-    X11 answers through xprop. Wayland has no way to ask, except KDE with
-    kdotool installed. (xprop under Wayland only sees X11 windows, and would
+    X11 answers through xprop. (xprop under Wayland only sees X11 windows, and would
     name the wrong one whenever a Wayland app has focus.)"""
-    if kind() == "windows":
-        return win_desktop.front_window()
-    if kind() == "x11":
-        root = run(["xprop", "-root", "_NET_ACTIVE_WINDOW"])
-        found = _WINDOW_ID.search(root or "")
-        if not found or int(found.group(), 16) == 0:
-            return None
-        return _x11_window(found.group())
-    if kind() == "wayland" and have("kdotool"):
-        app = run(["kdotool", "getactivewindow", "getwindowclassname"])
-        title = run(["kdotool", "getactivewindow", "getwindowname"])
-        return (app, title or "") if app else None
-    return None
+    answer = checked_front_window()
+    _front_reading.problem = answer.problem
+    return answer.window
 
 
 def front_window_id():
@@ -120,7 +240,8 @@ def front_window_id():
         return found.group().lower() if found and int(found.group(), 16) else None
     if kind() == "wayland" and have("kdotool"):
         return run(["kdotool", "getactivewindow"]) or None
-    return None
+    front = _front_through_kwin() if kwin_names_the_front() else None
+    return front["id"] if front else None
 
 
 def activate_window(window_id):
@@ -132,13 +253,29 @@ def activate_window(window_id):
         return run(["wmctrl", "-i", "-a", window_id], timeout=ACTIVATE_SECONDS) is not None
     if kind() == "wayland" and have("kdotool"):
         return run(["kdotool", "windowactivate", window_id], timeout=ACTIVATE_SECONDS) is not None
+    if kind() == "wayland":
+        return _activate_through_kwin(window_id)
     return False
+
+
+def _activate_through_kwin(window_id):
+    from process.tools import desktop
+
+    if not desktop.available():
+        return False
+    forget_front_window()
+    try:
+        return desktop.activate_window_by_id(window_id)
+    except desktop.DesktopError:
+        return False
 
 
 def window_titles():
     """Titles of the open windows by app, {} where the desktop won't say."""
     if kind() == "windows":
         return win_desktop.window_titles()
+    if kind() == "wayland":
+        return _kwin_titles(_kwin_windows() or [])
     if kind() != "x11":
         return {}
     return _x11_client_titles()
@@ -157,6 +294,8 @@ def _x11_client_titles():
 def open_windows_with_ids():
     if kind() == "windows":
         return win_desktop.open_windows_with_ids()
+    if kind() == "wayland":
+        return [(record["id"], record["app"], record["title"]) for record in _kwin_windows() or []]
     if kind() != "x11":
         return []
     listing = run(["xprop", "-root", "_NET_CLIENT_LIST"])
@@ -173,6 +312,10 @@ def window_listing():
         return win_desktop.window_titles(), True
     if kind() == "x11":
         return _x11_client_titles(), True
+    if kind() == "wayland":
+        records = _kwin_windows()
+        if records is not None:
+            return _kwin_titles(records), True
     if kind() == "wayland" and os.environ.get("DISPLAY"):
         return _x11_client_titles(), False
     return {}, False

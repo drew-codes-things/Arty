@@ -15,6 +15,7 @@ import private_check
 import prompting
 import reply_rules
 import research
+import revision_plan
 import run_requests
 import sharing
 import shortcuts
@@ -23,6 +24,7 @@ import steering
 import style
 import timing
 import tool_guide
+import turn_manner
 import window_fit
 import written_calls
 from archive import message_text
@@ -30,6 +32,7 @@ from private_text import NOTHING_KNOWN, HiddenText, KnownText, hidden_text
 
 FORMAT_FIELD = re.compile(r"\{[^{}]*\}|%[sd]")
 CLIENT_ROLES = ("system", "user", "tool")
+EARLIER_REPLIES = 8
 SHOWN_TO_USERS = (timing.HELP,)
 
 INSTRUCTION_TEMPLATES = (
@@ -41,7 +44,9 @@ NOTE_TEMPLATES = (
     steering.WRITE_ONLY_UNCHECKED_NOTE, steering.DONT_RUN_UNCHECKED_NOTE, steering.HOW_TO_NOTE, steering.READ_LINK_NOTE,
     steering.NOTHING_TO_SIGN_IN, steering.SEARCH_RESULTS_NOTE, steering.NOTHING_DONE_NOTE, steering.PRETEND_TOOLS_NOTE,
     steering.HALF_WRITTEN_CALL_NOTE, steering.EMPTY_REPLY_NOTE, steering.COURSEWORK_NOTE, steering.UNASKED_PRIVACY_NOTE,
-    steering.HARMFUL_REWRITE_NOTE, steering.REMOTE_COMPUTER_NOTE,
+    steering.HARMFUL_REWRITE_NOTE, steering.REMOTE_COMPUTER_NOTE, steering.OWN_SCREEN_NOTE,
+    steering.TOPIC_GIVEN_NOTE, turn_manner.MOOD_NOTE, turn_manner.LONG_GAP_NOTE,
+    turn_manner.TYPED_NOTE, turn_manner.SPOKEN_NOTE, revision_plan.PLAN_NOTE,
     reply_rules.FAILED_NOTE, docs_reading.DOCS_NOTE,
     docs_reading.UNCONFIRMED_NOTE, sharing.SENT_NOTE, window_fit.LEFT_OUT_ASK, fresh_answer.FRESH_ANSWER,
     code_check.REWRITE_NOTE, example_checks.REWRITE_NOTE, research.CORRECTION_NOTE,
@@ -90,6 +95,11 @@ def known_to_the_client(messages: list, client_tools) -> KnownText:
     return KnownText(tuple(text for text in [*sent, *descriptions(client_tools or [])] if text.strip()))
 
 
-def private_text_for(instructions: str, tools: list, known: KnownText = NOTHING_KNOWN) -> HiddenText:
+def earlier_replies(messages: list) -> tuple:
+    said = [message_text(message) for message in messages if message.get("role") == "assistant"]
+    return tuple(text for text in said[-EARLIER_REPLIES:] if text.strip())
+
+
+def private_text_for(instructions: str, tools: list, known: KnownText = NOTHING_KNOWN, earlier: tuple = ()) -> HiddenText:
     tool_texts = tuple(("tool descriptions", text) for text in descriptions(tools))
-    return hidden_text((("instructions", instructions),), tool_texts, FIXED_TEXTS, known=known)
+    return hidden_text((("instructions", instructions),), tool_texts, FIXED_TEXTS, known=known, earlier=earlier)

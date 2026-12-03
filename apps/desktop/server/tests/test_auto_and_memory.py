@@ -44,7 +44,7 @@ def rounds(monkeypatch, tmp_path):
     monkeypatch.setattr(brain.tools, "definitions", lambda request_text=None: [])
     monkeypatch.setattr(brain.tools, "describe", lambda name, arguments: ("", "computer"))
     monkeypatch.setattr(brain.tools, "needs_ok", lambda name, arguments, consented: None)
-    monkeypatch.setattr(brain.tools, "run", lambda name, arguments: "done")
+    monkeypatch.setattr(brain.tools, "run", lambda name, arguments, card=None: "done")
     replies = []
 
     def stream(messages, offer, lead=""):

@@ -186,7 +186,8 @@ def quick_action(said: str, after_a_question: bool = False) -> tuple[str, str] |
         return undo_last_turn(connections.load_config()), "undo"
     if abilities.is_question(said):
         connections.hub.refresh()
-        return abilities.describe(connections.load_config().get("tool_groups", {}), set(connections.hub.routes) | set(NATIVE_TOOLS)), "abilities"
+        config = connections.load_config()
+        return abilities.describe(config.get("tool_groups", {}), set(connections.hub.routes) | set(NATIVE_TOOLS), config), "abilities"
     if worked_out := quick.calculate(said):
         return worked_out, "calculator"
     if WEATHER_QUESTION.search(said) and not DO_REQUEST.search(said) and (forecast := weather.answer(said, connections.load_config().get("weather"))):

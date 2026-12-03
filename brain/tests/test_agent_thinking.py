@@ -109,6 +109,13 @@ class AgentTurnsThatThink(unittest.TestCase):
         self.turn(model, messages=[{"role": "user", "content": "hi"}], on_thinking=thought.append)
         self.assertEqual(thought, [])
 
+    def test_reasoning_held_at_its_end_is_passed_on_when_the_turn_ends(self):
+        thought = []
+        ending = "aGVsbG8gd29ybGQgaGVsbG8gd29ybGQgaGVsbG8gd29ybGQ="
+        model = FakeModel(model_lines({"thinking": f"{PLAN} The key is "}, {"thinking": ending}, {"content": "It prints hello."}))
+        self.turn(model, on_thinking=thought.append)
+        self.assertEqual("".join(thought), f"{PLAN} The key is {ending}")
+
     def test_a_turn_that_did_not_ask_gets_no_reasoning_and_still_answers(self):
         model = FakeModel(model_lines({"thinking": PLAN}, {"content": "It prints hello."}))
         answer, _, _, _ = self.turn(model)

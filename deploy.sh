@@ -39,12 +39,31 @@ own_app_origin() {
   esac
   printf '%s' "$2"
 }
+refuse_a_part_host() {
+  local host=${2#https://}
+  host=${host%%:*}
+  case "$host" in
+    .*|*.|*..*|"") ;;
+    *.*) return 0 ;;
+  esac
+  echo "$1 must name a whole host with a dot, such as https://home.example (no leading or trailing dot, no empty part, not a single word): $2" >&2
+  exit 1
+}
 drive_origin=$(own_app_origin DRIVE_ADDRESS "${DRIVE_ADDRESS:-}")
 calendar_origin=$(own_app_origin CALENDAR_ADDRESS "${CALENDAR_ADDRESS:-}")
 starfire_origin=$(own_app_origin STARFIRE_ADDRESS "${STARFIRE_ADDRESS:-}")
 arty_site_origin=$(own_app_origin ARTY_SITE_ADDRESS "${ARTY_SITE_ADDRESS:-}")
-own_apps=$(printf '{"drive": "%s", "calendar": "%s", "starfire": "%s"}\n' "$drive_origin" "$calendar_origin" "$starfire_origin")
-own_app_hosts=$(printf '%s\n' "$drive_origin" "$calendar_origin" "$starfire_origin" | sed -e 's#^https://##' -e 's#:[0-9]*$##' | grep . || true)
+read -r -a more_own_app_addresses <<< "${OWN_APP_ADDRESSES:-}"
+more_own_app_origins=()
+more_own_apps=""
+for address in "${more_own_app_addresses[@]}"; do
+  origin=$(own_app_origin OWN_APP_ADDRESSES "$address")
+  refuse_a_part_host OWN_APP_ADDRESSES "$origin"
+  more_own_app_origins+=("$origin")
+  more_own_apps+=$(printf ', "private_host_%d": "%s"' "${#more_own_app_origins[@]}" "$origin")
+done
+own_apps=$(printf '{"drive": "%s", "calendar": "%s", "starfire": "%s"%s}\n' "$drive_origin" "$calendar_origin" "$starfire_origin" "$more_own_apps")
+own_app_hosts=$(printf '%s\n' "$drive_origin" "$calendar_origin" "$starfire_origin" "${more_own_app_origins[@]}" | sed -e 's#^https://##' -e 's#:[0-9]*$##' | grep . || true)
 if [ -n "$own_app_hosts" ]; then
   cookie_rows=$(ssh "$DESKTOP" python3 -I - $own_app_hosts < arty-pc/own-app-cookie-rows) \
     || { echo "couldn't count the own app cookies in Arty's browser profile on the desktop, so nothing was deployed" >&2; exit 1; }

@@ -3,8 +3,11 @@ import re
 from datetime import datetime
 
 import calendar_feed
+import connections
+import follow_ups
 import notify
 import personal
+import reply_wait
 import safety
 import store
 import timing
@@ -175,6 +178,16 @@ def due_schedules_now(now: datetime) -> list[dict]:
 
 def send_calendar_and_deadline_reminders():
     for event in calendar_feed.due_reminders():
-        notify.send("📅 Coming up", calendar_feed.reminder_text(event), category=notify.CALENDAR)
+        reply_wait.deliver_after_the_reply(notify.send, "📅 Coming up", calendar_feed.reminder_text(event),
+                                           name="calendar-reminder", category=notify.CALENDAR)
     for message in personal.due_deadline_reminders():
-        notify.send("⏰ Deadline", message, category=notify.REMINDERS)
+        reply_wait.deliver_after_the_reply(notify.send, "⏰ Deadline", message, name="deadline-reminder",
+                                           category=notify.REMINDERS)
+
+
+def send_follow_ups(now: datetime | None = None, config: dict | None = None):
+    config = connections.load_config() if config is None else config
+    questions = follow_ups.due_follow_ups(now, send=config.get("follow_ups", True) is not False)
+    if questions:
+        reply_wait.deliver_after_the_reply(notify.send, follow_ups.FOLLOW_UP_TITLE, " ".join(questions), name="follow-up",
+                                           category=notify.ARTY)

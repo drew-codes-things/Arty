@@ -7,6 +7,7 @@ chat_history.json
 *.log
 node_modules/
 portal_token
+restore_points/
 __pycache__/
 .pytest_cache/
 .venv/

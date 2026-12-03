@@ -82,7 +82,10 @@ itself.
 For whoever runs the server: Arty only calls the Drive and Calendar apps at the addresses set in `hosts.env`
 (`DRIVE_ADDRESS`, `CALENDAR_ADDRESS`, each `https://<host>`, plus `STARFIRE_ADDRESS` for the starfire sign-in); a
 deploy writes them to `/etc/arty/own-apps.json` on the desktop (owned by root) and to the brain, which treats those
-hosts like the other sites where a browser step needs your OK. It only makes the
+hosts like the other sites where a browser step needs your OK. List your other self-hosted apps in `OWN_APP_ADDRESSES`
+(space separated, each `https://<host>` with a whole dotted host name, so a deploy refuses `https://.example.org` or `https://example`; a host covers every name under it, so `https://<your domain>` covers all of
+them): Arty's page reader, the tool hub and Arty's browser then refuse their pages too, as they already do for home
+network addresses. It only makes the
 calls it needs (list, search, upload, share, trash; list, add, change, delete events), never app passwords, sync
 settings, emptying the Bin or deleting for good. Uploads through the browser are at most 25 MB.
 

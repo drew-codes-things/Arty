@@ -15,20 +15,22 @@ import inbox_tidy
 import jobs
 import memory_tidy
 import notify
+import reply_wait
 import shopping
 import store
 import style
 import timing
 import watchers
 import web_pages
+import weekly_recap
 
 from archive import archive_turn
 from job_gate import GpuGate
 from job_types import Services
 from reply_rules import APP_NOTES
-from schedules import send_reminder, guarded, due_schedules_now, send_calendar_and_deadline_reminders
+from schedules import send_reminder, guarded, due_schedules_now, send_calendar_and_deadline_reminders, send_follow_ups
 from connections import complete_text
-from memory_facts import memory_hub
+from memory_facts import drop_learned, memory_hub
 
 log = logging.getLogger("brain")
 
@@ -78,7 +80,10 @@ def run_schedule(schedule: dict, now: datetime):
         store.update_schedule(schedule["id"], enabled=0, next_run=None, last_run=now.timestamp())
     if schedule.get("message"):
         # A plain reminder: send the exact text, no model needed (and nothing to get wrong).
-        send_reminder(schedule, now)
+        reply_wait.deliver_after_the_reply(send_reminder, schedule, now, name="reminder")
+        return
+    if weekly_recap.is_recap(schedule):
+        start_background(send_weekly_recap, "weekly-recap")
         return
     if jobs.job_of(schedule):
         start_background(run_job, "job", schedule, now)
@@ -163,13 +168,14 @@ def tidy_completion(prompt: str) -> str:
 
 def start_memory_tidy():
     if memory_tidy.due(connections.load_config().get("memory_tidy", {})):
-        start_background(memory_tidy.run_in_background, "memory-tidy", memory_hub, tidy_completion)
+        start_background(memory_tidy.run_in_background, "memory-tidy", memory_hub, tidy_completion, drop_learned)
 
 
 def scheduler_tick(now: datetime):
     for schedule in due_schedules_now(now):
         guarded(f"schedule {schedule['id']}", lambda schedule=schedule: run_schedule(schedule, now))
     guarded("calendar or deadline reminders", send_calendar_and_deadline_reminders)
+    guarded("follow-ups", send_follow_ups)
     guarded("style refresh", start_style_refresh)
     guarded("email watch", start_email_watch)
     guarded("desktop look", start_desktop_look)
@@ -181,6 +187,10 @@ def scheduler_loop():
     while True:
         guarded("scheduler tick", lambda: scheduler_tick(datetime.now()))
         time.sleep(SCHEDULER_TICK_SECONDS)
+
+
+def send_weekly_recap():
+    weekly_recap.send_weekly_recap()
 
 
 def send_briefing(title: str, kind: str):

@@ -22,7 +22,8 @@ log = logging.getLogger("brain")
 # ---------- attachments ----------
 
 def sees_with_the_main(config: dict) -> bool:
-    return config.get("one_model") is True and bool(config.get("model")) and config.get("vision_model") == config.get("model")
+    return (config.get("one_model") is True and bool(config.get("model")) and config.get("vision_model") == config.get("model")
+            and bool(seeing_model(config["model"])))
 
 
 _turn = threading.local()
@@ -50,7 +51,9 @@ def looker_for_a_picked_model(config: dict):
     picked = getattr(_turn, "model", "")
     if not picked or picked == config.get("model"):
         return None
-    return seeing_model(picked) or next(filter(None, map(seeing_model, models.helper_models())), None)
+    if own_eyes := seeing_model(picked):
+        return own_eyes
+    return None if sees_with_the_main(config) else next(filter(None, map(seeing_model, models.helper_models())), None)
 
 
 def vision_model(wanted: str = ""):

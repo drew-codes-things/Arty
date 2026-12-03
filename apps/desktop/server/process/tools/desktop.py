@@ -1,7 +1,7 @@
 """Window and system control on a KDE Plasma desktop, for Arty's brain.
 
-Windows go through KWin scripts (loaded over D-Bus; a script reports back by print(), which
-lands in the user journal), so they work on Wayland where X11 tools can't see windows.
+Windows go through KWin scripts loaded over D-Bus, so they work on Wayland where X11 tools
+can't see windows.
 System controls use what Plasma and Debian already have: wpctl (volume), MPRIS over D-Bus
 (media), org.kde.ScreenBrightness, nmcli, bluetoothctl, loginctl, notify-send, and
 org.freedesktop.Notifications for do-not-disturb.
@@ -17,7 +17,25 @@ import uuid
 
 from process.tools import session, shell, win_system
 
+try:
+    from jeepney import DBusAddress, MatchRule, message_bus, new_method_call, new_method_return
+    from jeepney.io.blocking import open_dbus_connection
+    from jeepney.low_level import HeaderFields
+    from jeepney.wrappers import DBusErrorResponse, unwrap_msg
+except ImportError:
+    open_dbus_connection = None
+    DBusErrorResponse = OSError
+
 KWIN_REPLY_SECONDS = 3.0
+KWIN_BUS_NAME = "org.kde.KWin"
+SCRIPTING_PATH = "/Scripting"
+SCRIPTING_INTERFACE = "org.kde.kwin.Scripting"
+SCRIPT_INTERFACE = "org.kde.kwin.Script"
+REPLY_PATH = "/arty/kwin_reply"
+REPLY_INTERFACE = "org.arty.KWinReply"
+REPLY_METHOD = "Reply"
+REPLY_QUEUE_SIZE = 16
+MAX_TITLE_CHARS = 300
 COMMAND_SECONDS = 10
 BRIGHTNESS_PATH = "/org/kde/ScreenBrightness/display0"
 WINDOW_ACTIONS = ("focus", "minimise", "maximise", "restore", "close", "fullscreen", "move", "resize",
@@ -42,6 +60,11 @@ def available():
                                   and "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", ""))
 
 
+def kwin_reachable():
+    return (session.kind() == "wayland" and open_dbus_connection is not None
+            and "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", ""))
+
+
 def _run(args, timeout=COMMAND_SECONDS):
     try:
         result = subprocess.run(args, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
@@ -58,7 +81,7 @@ def _run(args, timeout=COMMAND_SECONDS):
 
 WINDOW_HELPERS = """
 function describe(w) {
-  return {id: w.internalId.toString(), title: w.caption, app: w.resourceClass, active: w === workspace.activeWindow,
+  return {id: w.internalId.toString(), title: w.caption.substring(0, maxTitleChars), app: w.resourceClass, active: w === workspace.activeWindow,
           minimised: w.minimized, desktops: w.desktops.map(d => workspace.desktops.indexOf(d) + 1),
           x: w.frameGeometry.x, y: w.frameGeometry.y, width: w.frameGeometry.width, height: w.frameGeometry.height};
 }
@@ -75,28 +98,110 @@ function find(name) {
 
 def _kwin(body, args):
     """Runs JavaScript in KWin with `args` bound, and returns what the script's `result` was."""
-    marker = f"arty-{uuid.uuid4().hex}"
-    script = f"const args = {json.dumps(args)};\n{WINDOW_HELPERS}\nlet result = null;\n{body}\nprint('{marker} ' + JSON.stringify(result));\n"
-    started = time.time()
-    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as handle:
-        handle.write(script)
-        path = handle.name
     try:
-        script_id = _run(["qdbus6", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.loadScript", path, marker])
-        _run(["qdbus6", "org.kde.KWin", f"/Scripting/Script{script_id}", "org.kde.kwin.Script.run"])
-        deadline = time.time() + KWIN_REPLY_SECONDS
-        while time.time() < deadline:
-            time.sleep(0.15)
-            log = subprocess.run(["journalctl", "--user", "--since", f"@{int(started) - 1}", "-o", "cat", "--no-pager"],
-                                 capture_output=True, text=True, timeout=COMMAND_SECONDS).stdout
-            for line in log.splitlines():
-                if marker in line:
-                    return json.loads(line.split(marker, 1)[1].strip())
-        raise DesktopError("KWin didn't answer")
+        with _session_bus() as connection:
+            return _run_script(connection, body, args)
+    except (OSError, ValueError, DBusErrorResponse) as error:
+        raise DesktopError(f"KWin couldn't be asked ({type(error).__name__}: {str(error)[:200]})") from error
+
+
+def _script_source(body, args, reply_to, marker):
+    reply = json.dumps({"to": reply_to, "path": REPLY_PATH, "interface": REPLY_INTERFACE, "method": REPLY_METHOD,
+                        "marker": marker})
+    return (f"const args = {json.dumps(args)};\nconst reply = {reply};\nconst maxTitleChars = {MAX_TITLE_CHARS};\n"
+            f"{WINDOW_HELPERS}\nlet result = null;\n{body}\n"
+            "callDBus(reply.to, reply.path, reply.interface, reply.method, reply.marker, JSON.stringify(result));\n")
+
+
+def _write_script(source):
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as handle:
+        handle.write(source)
+        return handle.name
+
+
+def _call_kwin(connection, path, interface, method, signature=None, body=()):
+    message = new_method_call(DBusAddress(path, KWIN_BUS_NAME, interface), method, signature, body)
+    return unwrap_msg(connection.send_and_get_reply(message, timeout=COMMAND_SECONDS))
+
+
+def _unload_script(connection, marker):
+    try:
+        _call_kwin(connection, SCRIPTING_PATH, SCRIPTING_INTERFACE, "unloadScript", "s", (marker,))
+    except (OSError, DBusErrorResponse) as error:
+        print(f"[desktop] KWin didn't unload script {marker}: {type(error).__name__}: {str(error)[:200]}", flush=True)
+
+
+def _kwin_owner(connection):
+    reply = connection.send_and_get_reply(message_bus.GetNameOwner(KWIN_BUS_NAME), timeout=COMMAND_SECONDS)
+    return unwrap_msg(reply)[0]
+
+
+def _is_reply_to(message, marker, kwin_owner):
+    body = message.body
+    return (message.header.fields.get(HeaderFields.sender) == kwin_owner
+            and len(body) == 2 and body[0] == marker and isinstance(body[1], str))
+
+
+def _await_reply(connection, replies, marker, kwin_owner):
+    deadline = time.monotonic() + KWIN_REPLY_SECONDS
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            message = connection.recv_until_filtered(replies, timeout=remaining)
+        except TimeoutError:
+            break
+        if _is_reply_to(message, marker, kwin_owner):
+            connection.send(new_method_return(message))
+            return json.loads(message.body[1])
+    raise DesktopError("KWin didn't answer")
+
+
+def _run_script(connection, body, args):
+    marker = f"arty-{uuid.uuid4().hex}"
+    path = _write_script(_script_source(body, args, connection.unique_name, marker))
+    rule = MatchRule(type="method_call", path=REPLY_PATH, interface=REPLY_INTERFACE, member=REPLY_METHOD)
+    try:
+        kwin_owner = _kwin_owner(connection)
+        with connection.filter(rule, bufsize=REPLY_QUEUE_SIZE) as replies:
+            script_id = _call_kwin(connection, SCRIPTING_PATH, SCRIPTING_INTERFACE, "loadScript", "ss", (path, marker))[0]
+            try:
+                if script_id < 0:
+                    raise DesktopError("KWin wouldn't load the script")
+                _call_kwin(connection, f"{SCRIPTING_PATH}/Script{script_id}", SCRIPT_INTERFACE, "run")
+                return _await_reply(connection, replies, marker, kwin_owner)
+            finally:
+                _unload_script(connection, marker)
     finally:
-        subprocess.run(["qdbus6", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting.unloadScript", marker],
-                       capture_output=True, timeout=COMMAND_SECONDS)
         os.unlink(path)
+
+
+def _session_bus():
+    if open_dbus_connection is None:
+        raise DesktopError("the jeepney package isn't installed, so KWin can't be asked")
+    try:
+        return open_dbus_connection(bus="SESSION")
+    except KeyError:
+        raise DesktopError("there is no D-Bus session bus to reach KWin on") from None
+
+
+LIST_WINDOWS_SCRIPT = "result = windows().map(describe);"
+FRONT_WINDOW_SCRIPT = "const w = workspace.activeWindow; result = w ? describe(w) : null;"
+ACTIVATE_WINDOW_SCRIPT = """
+const target = workspace.windowList().find(w => w.internalId.toString() === args.id);
+if (target) { target.minimized = false; workspace.activeWindow = target; }
+result = Boolean(target);
+"""
+
+
+def window_records():
+    return _kwin(LIST_WINDOWS_SCRIPT, {})
+
+
+def front_window_record():
+    return _kwin(FRONT_WINDOW_SCRIPT, {})
+
+
+def activate_window_by_id(window_id):
+    return _kwin(ACTIVATE_WINDOW_SCRIPT, {"id": window_id}) is True
 
 
 @_on_windows

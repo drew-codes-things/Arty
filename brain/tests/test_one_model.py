@@ -24,6 +24,7 @@ MAIN = "hf.co/owner/big-a3b-gguf:iq4_xs"
 SEEING_MAIN = {"name": MAIN, "billions": 34.7, "tools": True, "vision": True, "embedding": False, "thinking": True}
 BLIND_MAIN = {**SEEING_MAIN, "vision": False}
 OLD_PICTURE_HELPER = "qwen2.5-vl-7b-q4km:latest"
+SHIPPED_SETTINGS = Path(__file__).resolve().parents[1] / "brain.json"
 CONFIG = {"model": MAIN, "one_model": True, "coding_model": "coder:9b", "vision_model": "looker:9b",
           "model_strengths": {"coder:9b": "code"}, "keep_alive": -1, "options": {"num_ctx": 24576, "num_predict": 2048}}
 
@@ -151,10 +152,44 @@ class HelperModelsStayOutOfPickers(unittest.TestCase):
             self.assertEqual(attachments.vision_model()["name"], "looker:7b")
 
     def test_the_shipped_settings_look_with_the_main_and_hide_the_old_picture_helper(self):
-        shipped = json.loads((Path(__file__).resolve().parents[1] / "brain.json").read_text())
+        shipped = json.loads(SHIPPED_SETTINGS.read_text())
         self.assertEqual(shipped["vision_model"], shipped["model"])
         self.assertEqual(shipped["helper_models"], [OLD_PICTURE_HELPER])
         self.assertNotIn(OLD_PICTURE_HELPER, shipped["arty_models"])
+
+
+class TheOldPictureHelperStaysHiddenWithTheShippedSettings(unittest.TestCase):
+    def setUp(self):
+        shipped = json.loads(SHIPPED_SETTINGS.read_text())
+        self.main = shipped["model"]
+        self.picked = next(name for name in shipped["arty_models"] if name != self.main)
+        found = {name: {"name": name, "billions": 9.0, "tools": name != OLD_PICTURE_HELPER, "vision": name != self.picked,
+                        "embedding": False, "thinking": True, "available": True}
+                 for name in (self.main, self.picked, OLD_PICTURE_HELPER)}
+        for patch in (unittest.mock.patch.object(models, "CONFIG_FILE", str(SHIPPED_SETTINGS)),
+                      unittest.mock.patch.object(models, "installed", return_value=list(found.values())),
+                      unittest.mock.patch.object(models, "find", side_effect=found.get),
+                      unittest.mock.patch.object(connections, "load_config", return_value=shipped),
+                      unittest.mock.patch.object(brain, "arty_description", return_value=""),
+                      unittest.mock.patch.object(brain, "local_addon", None)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_it_is_left_out_of_the_chat_list_and_the_all_installed_list(self):
+        self.assertEqual([m["name"] for m in models.chat_models()], [self.main, self.picked])
+        self.assertEqual([m["name"] for m in models.downloaded_chat_models()], [self.main, self.picked])
+
+    def test_it_cannot_be_picked_by_name(self):
+        def named(said: str):
+            return brain.model_named_in_turn([{"role": "user", "content": said}], any_installed=True)
+
+        self.assertIsNone(named(f"use {OLD_PICTURE_HELPER} to describe this"))
+        self.assertEqual(named(f"use {self.picked} to describe this").candidate.model, self.picked)
+
+    def test_a_picked_model_that_cannot_see_has_its_pictures_described_by_the_main(self):
+        with attachments.describing_for_the_turn():
+            attachments.turn_runs_on(self.picked)
+            self.assertEqual(attachments.vision_model()["name"], self.main)
 
 
 class DirectPictureQuestionsUseTheSeeingMain(Server):

@@ -1140,7 +1140,9 @@ def _linked_name():
 def _link_question(name, arguments):
     shown = link.shown_step(arguments, tools.parameter_names(name))
     title = f"{computer.STEP_TITLES.get(name, name)} ({name})"
-    return link.step_card(_linked_name(), title, shown, bool(tools.needs_ok(name, arguments, set())))
+    question = tools.needs_ok(name, arguments, set())
+    change = computer.asked_change(name, question)
+    return link.step_card(_linked_name(), title, shown + link.shown_step(change, set(change)), bool(question))
 
 
 def _is_caller_gone(request):
@@ -1204,7 +1206,7 @@ def _run_asked_step(name, arguments, question, request):
     outcome = _ask_the_user(question, request, name)
     if outcome != "allowed":
         return _not_allowed(outcome)
-    return {"ok": True, "result": tools.run(name, json.dumps(arguments))}
+    return {"ok": True, "result": tools.run(name, json.dumps(arguments), card=question)}
 
 
 def _ask_and_run_step(name, arguments, question, request):

@@ -236,12 +236,12 @@ class OwnAppAddresses(unittest.TestCase):
 
 @unittest.skipUnless((ROOT / "desktop_known_hosts").is_file(), "needs the pinned desktop key file deploy.sh checks for")
 class OwnAppCookieGate(unittest.TestCase):
-    def deploy(self, **settings) -> tuple[subprocess.CompletedProcess, Path]:
+    def deploy(self, ssh: str = FAKE_SSH, **settings) -> tuple[subprocess.CompletedProcess, Path]:
         logs = Path(tempfile.mkdtemp(prefix="arty-deploy-test-"))
         self.addCleanup(subprocess.run, ["rm", "-rf", str(logs)], check=False)
         fake_bin = logs / "bin"
         fake_bin.mkdir()
-        for name, body in (("ssh", FAKE_SSH), ("scp", FAKE_SCP)):
+        for name, body in (("ssh", ssh), ("scp", FAKE_SCP)):
             (fake_bin / name).write_text(body)
             (fake_bin / name).chmod(0o755)
         env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}", "LOG_DIR": str(logs),
@@ -271,6 +271,70 @@ class OwnAppCookieGate(unittest.TestCase):
         result, logs = self.deploy(COOKIE_ROWS="0")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((logs / "scp.log").exists())
+
+
+MORE_OWN_APPS = "https://home.example https://192.0.2.16:8451"
+MORE_OWN_APPS_WRITTEN = {**OWN_APPS_WRITTEN, "private_host_1": "https://home.example",
+                         "private_host_2": "https://192.0.2.16:8451"}
+
+
+@unittest.skipUnless((ROOT / "desktop_known_hosts").is_file(), "needs the pinned desktop key file deploy.sh checks for")
+class MoreOwnAppAddresses(unittest.TestCase):
+    def deploy(self, **settings) -> tuple[subprocess.CompletedProcess, Path]:
+        return OwnAppCookieGate.deploy(self, STDIN_KEEPING_SSH, **settings)
+
+    def desktop_list(self, logs: Path) -> dict:
+        for command in sorted(logs.glob("command*")):
+            if "own-apps.json" in command.read_text():
+                return json.loads((logs / command.name.replace("command", "stdin")).read_text())
+        self.fail("own-apps.json was never written on the desktop")
+
+    def brain_list(self, logs: Path) -> dict:
+        with tarfile.open(logs / "copy0") as bundle:
+            return json.loads(bundle.extractfile("own-apps.json").read())
+
+    def test_the_brain_and_the_desktop_get_every_extra_address(self):
+        result, logs = self.deploy(OWN_APP_ADDRESSES=MORE_OWN_APPS)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.brain_list(logs), MORE_OWN_APPS_WRITTEN)
+        self.assertEqual(self.desktop_list(logs), MORE_OWN_APPS_WRITTEN)
+
+    def test_the_cookie_check_asks_about_the_extra_hosts_too(self):
+        result, logs = self.deploy(OWN_APP_ADDRESSES=MORE_OWN_APPS)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("python3 -I - drive.example.org calendar.example.org starfire.example.org home.example 192.0.2.16",
+                      (logs / "ssh.log").read_text())
+
+    def test_without_extra_addresses_the_list_is_unchanged(self):
+        result, logs = self.deploy(OWN_APP_ADDRESSES="")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.brain_list(logs), OWN_APPS_WRITTEN)
+
+    def test_an_extra_address_that_is_not_a_plain_origin_stops_the_deploy(self):
+        for address in ("https://home.example/path", "http://home.example", "home.example", "https://home.example\\x",
+                        "https://home.example\"", "*"):
+            with self.subTest(address=address):
+                result, logs = self.deploy(OWN_APP_ADDRESSES=address)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("OWN_APP_ADDRESSES must be https://<host>", result.stderr)
+                self.assertFalse((logs / "scp.log").exists())
+
+    def test_an_extra_address_that_is_not_a_whole_dotted_host_stops_the_deploy(self):
+        for address in ("https://.home.example", "https://home..example", "https://example", "https://home.example.",
+                        "https://.home.example:8451"):
+            with self.subTest(address=address):
+                result, logs = self.deploy(OWN_APP_ADDRESSES=f"https://notes.example.org {address}")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("OWN_APP_ADDRESSES must name a whole host with a dot", result.stderr)
+                self.assertFalse((logs / "scp.log").exists())
+
+    def test_the_drive_calendar_starfire_and_site_addresses_may_still_be_a_short_lan_name(self):
+        for setting, address in (("DRIVE_ADDRESS", "https://nas"), ("STARFIRE_ADDRESS", "https://starfire:8443"),
+                                 ("CALENDAR_ADDRESS", "https://localhost:8451"), ("ARTY_SITE_ADDRESS", "https://arty")):
+            with self.subTest(setting=setting):
+                result, logs = self.deploy(**{setting: address})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue((logs / "scp.log").exists())
 
 
 if __name__ == "__main__":

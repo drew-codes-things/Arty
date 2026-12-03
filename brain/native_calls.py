@@ -17,17 +17,20 @@ import personal
 import reading_tools
 import reckon
 import research
+import revision_plan
 import safety
 import sharing
 import shopping
 import store
+import wake_pc
 import weather
+import weekly_recap
 import working
 
 from api_support import optional_int
-from archive import archive_records, recall
+from archive import recall
 from native_tools import NATIVE_TOOLS
-from reply_rules import DO_REQUEST, APP_NOTES
+from reply_rules import DO_REQUEST
 from schedules import cancel_active, create_schedule
 from steering import (LOOKUP_TOOLS, MESSAGE_PLACEHOLDER, WHOLE_MESSAGE_PLACEHOLDER, QUERY_PADDING, MAX_LOOKUPS, LOOKUP_MAX_MESSAGE_CHARS,
     LOOKUP_CHARS, LOOKUP_FAILED, rule_applies, sign_in_help)
@@ -210,6 +213,8 @@ def run_native(name, arguments, config, background, task):
         return media_tools.TOOLS[name][0](arguments), None
     if name in shopping.TOOLS:
         return shopping.TOOLS[name][0](arguments, zone=local_zone(config)), None
+    if name in wake_pc.TOOLS:
+        return wake_pc.TOOLS[name][0](arguments, config), None
     if name == "weather":
         return weather_for(arguments, config.get("weather")), None
     if name == "week_recap":
@@ -217,8 +222,10 @@ def run_native(name, arguments, config, background, task):
     if name == "calendar_events":
         return calendar_feed.events(arguments.get("days", 1)), None
     if name == "calendar_add":
-        return calendar_feed.add(arguments.get("title"), arguments.get("when"), arguments.get("duration_minutes"),
-                                 arguments.get("location", ""), arguments.get("notes", "")), None
+        added = calendar_feed.add(arguments.get("title"), arguments.get("when"), arguments.get("duration_minutes"),
+                                  arguments.get("location", ""), arguments.get("notes", ""))
+        offer = revision_plan.note_after_adding(arguments.get("title"), arguments.get("when"), added, background=background)
+        return (f"{added}\n\n{offer}" if offer else added), None
     if name == "calendar_change":
         return calendar_feed.change(arguments.get("event_id"), arguments.get("title"), arguments.get("when"),
                                     arguments.get("duration_minutes"), arguments.get("location")), None
@@ -253,22 +260,7 @@ def run_native_safely(name, arguments, config, background, task):
 
 
 def week_recap(config) -> str:
-    """The last 7 days: what the user asked (one line each) and the background jobs that finished."""
-    cutoff = datetime.now().timestamp() - 7 * 86400
-    asked = []
-    for record in archive_records(config):
-        try:
-            if datetime.fromisoformat(record["time"]).timestamp() < cutoff:
-                break
-        except ValueError:
-            continue
-        if not record["user"].startswith(("[background task", "[daily briefing")):
-            asked.append(f"- {record['time'][:10]}: {APP_NOTES.sub('', record['user'])[:150]}")
-    jobs = [f"- {t['title']}" for t in store.list_tasks("done", 30) if t["updated"] >= cutoff]
-    return ("What the user asked this week (newest first):\n" + "\n".join(asked[:60] or ["- nothing"])
-            + "\n\nBackground jobs finished:\n" + "\n".join(jobs or ["- none"])
-            + "\n\nSum this up talking to the user as \"you\" (\"You asked me about...\", \"We sorted out...\"). "
-              "Don't write it as their own post or in their voice unless they ask for a post.")
+    return weekly_recap.recap_text(config)
 
 
 CONVERT_REQUEST = re.compile(r"\bconvert (?:it|this|that|them|the (?:file|image|picture|photo|video|audio|recording) )?\s*(?:in)?to (?:an? )?\.?(?P<format>[a-z0-9]{2,5})\b",

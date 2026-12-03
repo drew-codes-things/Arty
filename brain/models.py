@@ -330,6 +330,7 @@ def summary(model: dict) -> str:
 
 
 DEFAULT_CONTEXT_TOKENS = 12288
+LATEST_TAG = ":latest"
 
 
 def is_token_count(value) -> bool:
@@ -341,7 +342,7 @@ def own_window(config: dict, model: str) -> int | None:
     if not model or table.get("enabled") is not True:
         return None
     sizes = table.get("num_ctx") or {}
-    size = sizes.get(model, sizes.get(model.removesuffix(":latest")))
+    size = next((sizes[name] for name in (model, model.removesuffix(LATEST_TAG), model + LATEST_TAG) if name in sizes), None)
     return size if is_token_count(size) else None
 
 

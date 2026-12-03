@@ -37,6 +37,8 @@ import devices
 import drafts
 import email_watch
 import engine_guard
+import follow_ups
+import revision_plan
 import greetings
 import hidden_notes
 import inbox_tidy
@@ -56,16 +58,19 @@ import policy
 import private_text
 import quick
 import remote_sessions
+import reply_wait
 import research
 import room
 import safety
 import said_to_them
 import screen_review
+import server_alerts
 import sharing
 import starfire_rules
 import store
 import style
 import web_app
+import weekly_recap
 
 from announcements import record_announcement, wait_for_announcements
 from api_support import (IDENTITY_NONCE, optional_int, ApiError, same_secret, identity_proofs, text_field, list_limit,
@@ -87,7 +92,7 @@ from model_choice import (MODEL_ID, ENGINE_DOWN, VISION_KEEP_ALIVE, VISION_MAIN_
 from native_calls import NATIVE_TOOL_ERRORS, look_up_first, declined_reply, run_native, convert_attachment
 from attachments import vision_model, expand_attachments, has_new_picture, to_engine_messages, typed_texts
 from agent_loop import (know_the_page, private_upload, turn_rounds, WindowOverflow, MessageTooLong, AgentRun, run_agent,
-                        ROUNDS_KEY)
+                        ROUNDS_KEY, finished_answer)
 from honesty import client_tool_runs, empty_reply, be_honest
 from shortcuts import (addressed_to_arty, TALKED_ABOUT, recap_conversations, phone_action, camera_action, asks_for_something_else,
     quick_action, judge_answer, researched_answer, solo_turn, said_aloud, needs_owner_data, LOCAL_MODEL_NEEDED)
@@ -100,7 +105,7 @@ from api_keys import (issue_device_key, make_device_key, is_main_key, is_device_
 
 
 __all__ = ["APP_NOTES", "AgentRun", "NOT_A_FACT", "OFFER_SENTENCE", "ARTY_ENGINE_URL", "REMEMBER_REQUEST", "ROUNDS_KEY",
-           "SECRET_PATTERN", "archive_turn", "as_fact", "as_written", "expand_attachments", "extract_memories",
+           "SECRET_PATTERN", "archive_turn", "as_fact", "as_written", "expand_attachments", "extract_memories", "finished_answer",
            "http_json", "load_config", "log", "main_model_return", "message_text", "models", "never_an_offer",
            "personal", "policy", "run_agent", "tidy_answer", "to_engine_messages"]
 
@@ -149,7 +154,8 @@ def private_text_of_turn(messages: list, client_tools) -> private_text.HiddenTex
     instructions = "\n\n".join(part for part in (config.get("persona"), config.get("system_prompt"), config.get("safety_prompt"))
                                  if part)
     tools = [*connections.hub.tools, *NATIVE_TOOLS.values()]
-    return hidden_notes.private_text_for(instructions, tools, hidden_notes.known_to_the_client(messages, client_tools))
+    return hidden_notes.private_text_for(instructions, tools, hidden_notes.known_to_the_client(messages, client_tools),
+                                         hidden_notes.earlier_replies(messages))
 
 
 def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on_text=None, client="", any_installed=False,
@@ -335,6 +341,12 @@ def arty_turn(messages, requested_model="", client_tools=None, skip_groups=(), o
         if (reply := restore_memory_reply(said)) is not None:
             archive_turn(config, said, reply, ["memory__add_observations"])
             return reply, ["memory__add_observations"], {}, None
+        if (reply := weekly_recap.switch_reply(said)) is not None:
+            archive_turn(config, said, reply, ["weekly_recap"])
+            return reply, ["weekly_recap"], {}, None
+        if (reply := server_alerts.switch_reply(said, config)) is not None:
+            archive_turn(config, said, reply, ["server_alerts"])
+            return reply, ["server_alerts"], {}, None
         if (reply := desktop_look.permission_reply(said, config.get("desktop_look"))) is not None:
             archive_turn(config, said, reply, ["self_start"])
             return reply, ["self_start"], {}, None
@@ -407,7 +419,7 @@ def arty_turn(messages, requested_model="", client_tools=None, skip_groups=(), o
         if content_screen.calls_cross_the_line(outcome["content"], outcome["calls"], earlier_words(messages), said):
             log.info("held back tool calls that broke the minors rule")
             return content_screen.MINORS_REPLY, outcome["tools_used"] + ["safety_minors"], outcome["raw"], None
-        content = draft.finish(outcome["content"]) if draft else outcome["content"]
+        content = finished_answer(draft, outcome["content"]) if draft else outcome["content"]
         return content, outcome["tools_used"], outcome["raw"], outcome["calls"]
     if outcome["status"] == "waiting":  # can't happen in chat mode, but never lose the turn
         outcome = {"answer": outcome["waiting"]["message"], "tools_used": outcome["tools_used"], "raw": outcome["raw"]}
@@ -430,7 +442,7 @@ def arty_turn(messages, requested_model="", client_tools=None, skip_groups=(), o
                            draft.everything() if draft and not early_text_replaced else "", said if last_user is not None else "",
                            config["model"], config.get("keep_alive"), state.get("prefix"), outcome.get("sandbox_line", ""))
     took_back_early_text = early_text_replaced and honest != answer
-    answer = draft.finish(honest) if draft and not took_back_early_text else honest
+    answer = finished_answer(draft, honest) if draft and not took_back_early_text else honest
     # Small models sometimes describe the conversion but drop the link; never lose a file the user asked for.
     conversions = [message_text(m) for m in conversation if m.get("role") == "tool" and m.get("tool_name") in SENDS_FILES]
     for result in conversions + ([converted] if converted else []):
@@ -448,14 +460,32 @@ def arty_turn(messages, requested_model="", client_tools=None, skip_groups=(), o
         return NOT_FOR_ME, outcome["tools_used"], outcome["raw"], None
     if user_text:
         archive_turn(config, user_text, answer, outcome["tools_used"])
+        note_follow_ups(config, said)
+        note_revision_offer(said, answer)
         if config.get("auto_memory", True):
             threading.Thread(target=extract_memories, args=(config, user_text, answer), kwargs={"prefix": state.get("prefix")},
                              daemon=True).start()
     return answer, outcome["tools_used"], outcome["raw"], None
 
 
+def note_revision_offer(user_text: str, answer: str = ""):
+    try:
+        revision_plan.after_reply(user_text, reply=answer)
+    except OSError as error:
+        log.warning("couldn't note the revision plan offer: %s", error)
+
+
+def note_follow_ups(config: dict, user_text: str):
+    if not config.get("follow_ups", True):
+        return
+    try:
+        follow_ups.remember_events(user_text)
+    except OSError as error:
+        log.warning("couldn't save a follow-up for later: %s", error)
+
+
 def approval_reply(config, conversation, client, draft, outcome):
-    answer = draft.finish(outcome["answer"]) if draft else outcome["answer"]
+    answer = finished_answer(draft, outcome["answer"]) if draft else outcome["answer"]
     user_messages = [m for m in conversation if m.get("role") == "user"]
     user_text = user_words(message_text(user_messages[-1]), client) if user_messages else ""
     if user_text:
@@ -836,8 +866,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(403, {"error": {"message": "bad alert token"}})
             try:
                 body = self.body()
-                result = notify.send(str(body.get("title") or "Homelab")[:200], str(body.get("message") or "")[:3000],
-                                     urgent=bool(body.get("urgent")), category=notify.SERVER)
+                result = server_alerts.send_if_wanted(str(body.get("title") or "Homelab")[:200], str(body.get("message") or "")[:3000],
+                                                      urgent=bool(body.get("urgent")))
                 return self.send_json(200, {"result": result})
             except ApiError as error:
                 return self.send_json(error.status, {"error": {"message": str(error)}})
@@ -1317,6 +1347,7 @@ if __name__ == "__main__":
     init_storage(connections.load_config())
     code_sandbox.warn_about_a_missing_token()
     notify.listeners.append(record_announcement)
+    reply_wait.busy_checks.append(owner_activity.is_chatting)
     connect_inbox_tidy()
     threading.Thread(target=engine_guard.run_background, args=(lectures.worker, complete_text, notify.send), name="lectures",
                      daemon=True).start()

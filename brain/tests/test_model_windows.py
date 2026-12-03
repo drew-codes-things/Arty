@@ -43,6 +43,12 @@ class PerModelWindow(unittest.TestCase):
     def test_a_latest_tag_finds_the_bare_name(self):
         self.assertEqual(models.context_tokens(windows(coder=32768), "coder:latest"), 32768)
 
+    def test_a_bare_name_finds_a_latest_key_and_the_other_way_round(self):
+        self.assertEqual(models.context_tokens(windows(**{"tiny:latest": 65536}), "tiny"), 65536)
+        self.assertEqual(models.context_tokens(windows(**{"tiny:latest": 65536}), "tiny:latest"), 65536)
+        self.assertEqual(models.context_tokens(windows(tiny=65536), "tiny:latest"), 65536)
+        self.assertEqual(models.context_tokens(windows(**{"tiny:latest": 65536}), "tiny:q2"), CHAT_WINDOW)
+
     def test_switched_off_every_model_gets_the_chat_window(self):
         self.assertEqual(models.context_tokens(windows(enabled=False), SIDE), CHAT_WINDOW)
 

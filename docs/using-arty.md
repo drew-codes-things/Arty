@@ -27,14 +27,15 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   model's whole name, its friendly name (`model_labels`), one of its short names (`model_aliases`) or a short form
   of the friendly name: the size when it is a word of its own ("the 14B"), the size with the rest of the friendly
   name, or the rest of the friendly name with "model" or "one" ("the coder one"). "Main", "default" and "remote"
-  need the word "model" ("the remote model"; "the remote one" is ordinary speech). `model_aliases` in `brain.json`
+  need the word "model" or "one"; "the main one", "the default one" and "the remote one" count only as a plain order. It starts the message (or follows a short "Thanks." or "OK."), and what follows is nothing more; "please", "thanks", "now", "again", "instead", "for this" (question, one, chat), "for now" or "from now on"; "for this" and a colon with something after it ("for this: ..."), or another of those words and a colon followed by a job; one question sentence of any length ("use the remote one. What is DNS?"); or "to", "and" or a comma with a job: a writing verb ("write", "summarise", "explain", "translate"), "answer", "reply" or "respond" with this or me (or that or it at the end), "review" with this, my or the code, or "help", "fix", "check", "tell", "do", "read", "debug" or "continue" with this (or that or it at the end); "help me" counts at the end, before "with this", "with that" or "with it", or before one of these jobs ("help me fix this" does, "help me fix the TV" does not), and "tell me" not before "if", "when" or "whether". "use the remote one to pause the film", "use the main one to answer the phone", "use the remote one: the batteries are fine", "use the main one for dinner" and "The TV is too loud. Use the remote one" change nothing, and neither does an answer to a choice Arty just offered (a question whose last sentence holds "which", asks "What ... should I" or "Where ... should I", or holds the same main, default or remote word). `model_aliases` in `brain.json`
   maps a model id to its short names, such as `{"qwen3:14b": ["14b", "qwen3 14b"]}`, so friendly names can stay
   long. A short name is one or more whole words (a full stop or other mark at its end is dropped); one that starts
   with a word such as "the" or "my", ends with "model" or "one", is "main", "default" or "remote", or is an everyday
   word such as "it" or "okay" is left out with one warning in the log. Give a short name to two models (both 27B
   ones, say) and it asks which one you meant; "the main one" or "main" answers that question too. In a message longer
-  than one short line, a one-word short name only counts in the first sentence, so pasted text that ends "Switch to
-  outlaw." changes nothing.
+  than one short line, a one-word name below the whole id (a short name or a one-word label) only counts in the first
+  sentence, so pasted text that ends "Switch to outlaw." changes nothing. A model's exact id or label answers "Which
+  one did you mean?" even in quotes, brackets or bold, or with an attachment or app note after it.
   "From now on use X", "switch to X" or "go back to X" also moves the app's model list to X, so it stays until you
   pick another model. When two models match the reply asks "Which one did you mean: A or B?"; anything else is
   answered normally, and `helper_models` can't be named. The reply's model note names the model that answered.
@@ -46,8 +47,8 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   model couldn't answer just now (reason). Try again in a moment, or pick ... in the model list", naming the other
   `arty_models`, and a room turn passes. Other models run only when someone picks them. A request for the main model
   that arrives while the main is still writing a long reply for something else waits for the engine, and after 10
-  minutes ends with the engine's busy error. `helper_models` (`qwen2.5vl:7b`) are never
-  offered in a model list.
+  minutes ends with the engine's busy error. `helper_models` entries are never
+  offered in a model list or picked by name (the old 7B picture model is listed there so it stays hidden).
 - **Safety check time**: `safety_check_seconds` in `brain.json` (300 unless set, not scaled by
   `side_job_seconds_scale`) is how long the safety check may take, including the wait while background GPU work holds
   `jobs.gpu_lock` and loading the main model back onto the card. A request that needs the check and can't get it in
@@ -56,8 +57,9 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   whole wait and the check, so background work that yields to Arty lets go of the card, and hears that the check is
   over once it has finished or given up.
 - **Pictures**: `vision_model` in `brain.json` names the model that looks at pictures when the main model can't see.
-  A picked model that can't see (such as `qwen3:14b`) has its pictures described by the first `helper_models` entry
-  that can see (`qwen2.5vl:7b`), and a picked model that can see describes its own. If it isn't
+  A picked model that can't see (such as `qwen3:14b`) has its pictures described by the main model when the main can
+  see (`one_model` on and `vision_model` naming the main, as shipped); otherwise by the first `helper_models` entry
+  that can see. A picked model that can see describes its own. If it isn't
   downloaded, the first downloaded Arty model that can see is used (never a solo model). The main model and the vision
   model don't fit on the 12 GB card together, so with `route_picture_chats` (on by default) a chat with plain `Arty`
   that brings a new picture is answered by the vision model too, when it can use tools, instead of swapping the main

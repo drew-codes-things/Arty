@@ -209,6 +209,7 @@
   "analyse_sound",
   "read_image_text",
   "look_at_attachment",
+  "wake_pc",
   "email_send",
   "email_reply",
   "calendar_app_events",

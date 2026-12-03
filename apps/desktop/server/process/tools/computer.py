@@ -46,6 +46,7 @@ from process import shown_text
 from process.config import setting
 from process.tools import guard_windows
 from process.tools import portal
+from process.tools import restore_points
 from process import screen_control
 from process.tools import session
 from process.tools import shell
@@ -59,6 +60,9 @@ READ_LINES = 400
 READ_FILE_BYTES = 20_000_000
 COMMAND_GLOB_MATCHES = 200
 MAX_LABEL_CHARS = 80
+UNDO_NOTE = " (Restore point saved: computer_undo_last_change puts it back.)"
+CANT_UNDO_INPUT_NOTE = " Clicks and typing can't be undone."
+CANT_UNDO_COMMAND_NOTE = " A command can't be undone."
 _ASSIGNMENT = re.compile(r"(?:^|[\s;&|(])([A-Za-z_]\w*)=([^\s;&|)]+)")
 _CD_TARGET = re.compile(r"(?:^|[;&|(]\s*)cd\s+([^\s;&|)]+)")
 _BRACES = re.compile(r"\{([^{}]*,[^{}]*)\}")
@@ -347,18 +351,68 @@ def _with_line_ending(text, ending):
     return plain.replace("\n", ending) if ending != "\n" else plain
 
 
+def _undo_note(point):
+    return UNDO_NOTE if point is not None else restore_points.TOO_BIG_NOTE
+
+
 def computer_write_file(path, content):
     text = content if isinstance(content, str) else str(content or "")
     try:
         p = _path(path)
         if p.is_file():
             text = _with_line_ending(text, _line_ending_of(_read_text_exactly(p, errors="replace")))
+        data = text.encode("utf-8")
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text, encoding="utf-8", newline="")
+        point = restore_points.protected_write(p, "computer_write_file", data)
     except (ValueError, OSError) as e:
         return f"Could not write {path}: {e}"
     print(f"[computer] wrote {p}", flush=True)
-    return f"Wrote {p} ({len(text.splitlines())} lines)."
+    return f"Wrote {p} ({len(text.splitlines())} lines).{_undo_note(point)}"
+
+
+UNDO_TOOL = "computer_undo_last_change"
+RESTORE_LABEL_CHARS = 8
+MAX_REMEMBERED_UNDO_CARDS = 50
+_UNDO_LABEL = re.compile(r"\(restore point ([0-9a-f]{%d})\)" % RESTORE_LABEL_CHARS)
+_shown_undo_points = {}
+
+
+def _may_restore(path):
+    try:
+        return _path(str(path)) == path
+    except ValueError:
+        return False
+
+
+def _undo_label(point):
+    return f"restore point {point['id'][:RESTORE_LABEL_CHARS]}"
+
+
+def _remember_shown_undo(point):
+    _shown_undo_points[point["id"][:RESTORE_LABEL_CHARS]] = point["id"]
+    while len(_shown_undo_points) > MAX_REMEMBERED_UNDO_CARDS:
+        _shown_undo_points.pop(next(iter(_shown_undo_points)))
+
+
+def _label_on(card):
+    labels = _UNDO_LABEL.findall(card or "")
+    return labels[-1] if labels else None
+
+
+def _point_id_on(card):
+    label = _label_on(card)
+    return _shown_undo_points.get(label) if label else None
+
+
+def undo_for_card(card):
+    try:
+        return restore_points.undo(_point_id_on(card), _may_restore)
+    except OSError as e:
+        return f"Could not undo that: {e}"
+
+
+def computer_undo_last_change():
+    return undo_for_card(None)
 
 
 def computer_edit_file(path, old_text, new_text):
@@ -379,9 +433,13 @@ def computer_edit_file(path, old_text, new_text):
         return "old_text was not found in the file. Read it again and copy the text exactly."
     if count > 1:
         return f"old_text appears {count} times. Include more surrounding lines so it is unique."
-    p.write_text(current.replace(old, new, 1), encoding="utf-8", newline="")
+    try:
+        data = current.replace(old, new, 1).encode("utf-8")
+        point = restore_points.protected_write(p, "computer_edit_file", data)
+    except (ValueError, OSError) as e:
+        return f"Could not edit {path}: {e}"
     print(f"[computer] edited {p}", flush=True)
-    return f"Edited {p}."
+    return f"Edited {p}.{_undo_note(point)}"
 
 
 def computer_list_files(path="", depth=2):
@@ -646,8 +704,28 @@ def _no_control():
             "Tell them what is missing.")
 
 
+LOCKED_SCREEN_ANSWER = "Your screen is locked. Unlock it and ask again."
+DARK_SCREEN_ANSWER = ("Your screen looks all dark or blank right now, so there is nothing to see. Is something full-screen "
+                      "playing, like a film or a game?")
+BLANK_SCREEN_MOST_BRIGHTNESS = 2
+
+
+class ScreenUnavailable(RuntimeError):
+    pass
+
+
+def _refuse_if_locked():
+    if session.screen_locked():
+        raise ScreenUnavailable(LOCKED_SCREEN_ANSWER)
+
+
+def _is_blank(image):
+    return all(highest <= BLANK_SCREEN_MOST_BRIGHTNESS for _lowest, highest in image.getextrema())
+
+
 def _capture(out):
     """Take a screenshot into the file `out`, or raise."""
+    _refuse_if_locked()
     if shell.is_windows():
         win_desktop.capture(out)
         return
@@ -692,7 +770,10 @@ def _screen_image():
         raw = os.path.join(folder, "screen.png")
         _capture(raw)
         with Image.open(raw) as shot:
-            return shot.convert("RGB")
+            image = shot.convert("RGB")
+    if _is_blank(image):
+        raise ScreenUnavailable(LOCKED_SCREEN_ANSWER if session.screen_locked() else DARK_SCREEN_ANSWER)
+    return image
 
 
 def _jpeg_base64(image):
@@ -736,6 +817,8 @@ def computer_look(question=""):
         image, _w, _h = screenshot()
         ask = f"\n\nIn particular: {question.strip()}" if (question or "").strip() else ""
         reply = ask_vision(LOOK_PROMPT.format(question=ask), image)
+    except ScreenUnavailable as e:
+        return str(e)
     except Exception as e:
         return f"Looking failed: {type(e).__name__}: {str(e)[:200]}"
     print("[computer] looked at the screen", flush=True)
@@ -781,7 +864,7 @@ def _no_window(app, is_every_window):
     if is_every_window:
         return f"There is no window for {app} open, so nothing was captured."
     return (f"No window for {app} was found, but this desktop cannot list every window, "
-            "so it may be open. Nothing was captured.")
+            "so it may be open. Nothing was captured. Listing windows needs KDE Plasma with qdbus6, or kdotool.")
 
 
 def _front_note(app):
@@ -923,6 +1006,10 @@ def window_picture(app="", window=None):
         raise CannotLook("bad_request", "That app name is too long or has characters that cannot be shown.")
     if not can_see():
         raise CannotLook("cannot_see", _no_screen())
+    try:
+        _refuse_if_locked()
+    except ScreenUnavailable as locked:
+        raise CannotLook("cannot_see", str(locked))
     _refuse_secret_app(app)
     if app and window is not None:
         return _one_window_picture(app, window)
@@ -939,6 +1026,8 @@ def window_picture(app="", window=None):
         raise CannotLook("off_limits", str(refused))
     try:
         image, _width, _height = screenshot()
+    except ScreenUnavailable as unavailable:
+        raise CannotLook("cannot_see", str(unavailable))
     except Exception as failure:
         raise CannotLook("failed", f"The screenshot failed: {type(failure).__name__}: {str(failure)[:200]}")
     print("[computer] took a picture of the screen for a linked app", flush=True)
@@ -1037,8 +1126,19 @@ def is_artys_own_window(front):
     return bool(front) and _squashed(front[0]) in ARTYS_OWN_APPS
 
 
+FRONT_UNKNOWN_REFUSAL = ("Didn't: Arty couldn't tell which window is in front ({why}), and it never clicks, types, "
+                         "presses keys or takes a picture without knowing it isn't a password prompt. Nothing was done. "
+                         "Ask again in a moment.")
+
+
 def _guard_front():
+    if session.screen_locked():
+        raise PermissionError(LOCKED_SCREEN_ANSWER)
+    session.forget_front_window()
     front = session.front_window()
+    unknown = session.last_front_problem() if front is None else None
+    if unknown:
+        raise PermissionError(FRONT_UNKNOWN_REFUSAL.format(why=unknown))
     if front and _SECRET_APPS.search(" ".join(front)):
         raise PermissionError(f"{front[0]} is in front, and that's where their passwords live")
     if is_artys_own_window(front):
@@ -1189,6 +1289,8 @@ def _enter_note(text):
 def computer_type(text, app=""):
     if not can_control():
         return _no_control()
+    if session.screen_locked():
+        return LOCKED_SCREEN_ANSWER
     text = _typed_text(text)
     if not text:
         return "Nothing to type."
@@ -1275,6 +1377,8 @@ def computer_key(keys):
     """A key or a combination like ctrl+s, shift+tab, return."""
     if not can_control():
         return _no_control()
+    if session.screen_locked():
+        return LOCKED_SCREEN_ANSWER
     if not _key_parts(keys):
         return "No keys given."
     if types_a_character(keys):
@@ -1548,6 +1652,7 @@ def _window_now():
 
 
 def _left_window(window):
+    session.forget_front_window()
     now = _window_now()
     if window.window_id is not None or now.window_id is not None:
         moved = now.window_id != window.window_id
@@ -1560,6 +1665,7 @@ def _wait_for_window(window_id):
     deadline = time.monotonic() + ACTIVATE_WAIT_SECONDS
     while _front_window_id() != window_id and time.monotonic() < deadline:
         time.sleep(ACTIVATE_POLL_SECONDS)
+        session.forget_front_window()
 
 
 def _bring_back(pin):
@@ -1699,6 +1805,7 @@ def _bring_forward(app, wait=10.0, settle=0.0, matches=None):
         if time.time() >= deadline:
             return False
         time.sleep(0.25)
+        session.forget_front_window()
 
 
 def _squashed(text):
@@ -1854,7 +1961,7 @@ STEP_TITLES = {
     "computer_send_message": "send a message",
     "computer_run_command": "run a command", "computer_read_file": "read a file", "computer_write_file": "write a file",
     "computer_edit_file": "change part of a file", "computer_list_files": "list files", "computer_search": "search inside files",
-    "computer_find_files": "find files", "computer_camera": "take a photo with the webcam",
+    "computer_find_files": "find files", "computer_undo_last_change": "undo the last file change", "computer_camera": "take a photo with the webcam",
 }
 
 
@@ -1885,6 +1992,7 @@ def _described(name, args):
         "computer_edit_file": f"editing {p()}", "computer_list_files": f"looking through {p()}",
         "computer_search": f"searching {p()} for “{str(args.get('pattern', ''))[:40]}”",
         "computer_find_files": f"finding {args.get('pattern', 'files')} in {p()}",
+        "computer_undo_last_change": "putting back the last file change",
         "computer_look": "looking at your screen", "computer_apps": "checking what's open",
         "computer_scroll": f"scrolling {args.get('direction', 'down')}",
     }.get(name, name)
@@ -1917,6 +2025,13 @@ def _runs_or_starts_things(p):
     return len(parts) >= 2 and (parts[-2].lstrip("."), p.name) in _EDITOR_TASK_FILES and parts[-2].startswith(".")
 
 
+def _last_restore_point():
+    try:
+        return restore_points.last_point()
+    except OSError:
+        return None
+
+
 def needs_ok(name, args, consented):
     """The question to ask them first, or None."""
     app = (args.get("app") or "").strip()
@@ -1928,11 +2043,11 @@ def needs_ok(name, args, consented):
     if presses_keys(name, args):
         if not setting("computer", "ask_before_mouse_and_keyboard", True) or "gui" in consented:
             return None
-        return "Let Arty use your mouse and keyboard for this?"
+        return "Let Arty use your mouse and keyboard for this?" + CANT_UNDO_INPUT_NOTE
     if name == "computer_run_command":
         command = (args.get("command") or "").strip()
         if _RISKY.search(command) or (sys.platform == "win32" and guard_windows.RISKY.search(command)):
-            return f"Let Arty run this on your computer?\n{command[:300]}"
+            return f"Let Arty run this on your computer?{CANT_UNDO_COMMAND_NOTE}\n{command[:300]}"
     if name in ("computer_write_file", "computer_edit_file"):
         try:
             p = _path(args.get("path", ""))
@@ -1941,8 +2056,35 @@ def needs_ok(name, args, consented):
         if _runs_or_starts_things(p):
             return f"Let Arty change {p}? Files like this can run programs or change how your computer starts."
         if name == "computer_write_file" and p.exists():
-            return f"Let Arty overwrite {p}?"
+            return _overwrite_question(p)
+    if name == UNDO_TOOL:
+        point = _last_restore_point()
+        if point is not None:
+            _remember_shown_undo(point)
+            return f"Let Arty {_undo_action(point)} ({_undo_label(point)})?"
     return None
+
+
+def _overwrite_question(p):
+    try:
+        keeps_copy = restore_points.will_keep_copy(p)
+    except OSError:
+        keeps_copy = False
+    if keeps_copy:
+        return f"Let Arty overwrite {p}? Arty keeps a copy so the change can be undone."
+    return f"Let Arty overwrite {p}? It is too big for Arty to keep a copy of, so this change can't be undone."
+
+
+def _undo_action(point):
+    if point["existed"]:
+        return f"put {point['path']} back the way it was before its last change"
+    return f"remove {point['path']}, a file Arty created"
+
+
+def asked_change(name, question):
+    if name != UNDO_TOOL or not _label_on(question):
+        return {}
+    return {"change": question.removeprefix("Let Arty ").removesuffix("?")}
 
 
 SPECS = [
@@ -2023,6 +2165,10 @@ SPECS = [
         "parameters": {"type": "object", "properties": {
             "path": {"type": "string"}, "old_text": {"type": "string"},
             "new_text": {"type": "string"}}, "required": ["path", "old_text", "new_text"]}}),
+    ("computer_undo_last_change", computer_undo_last_change, {
+        "description": "Undo the last file change you made with computer_write_file or computer_edit_file, by putting the "
+                       "saved copy back. Not for commands, clicks or typing, which can't be undone. Asks them first.",
+        "parameters": {"type": "object", "properties": {}}}),
     ("computer_list_files", computer_list_files, {
         "description": "List files under a folder on their computer.",
         "parameters": {"type": "object", "properties": {
@@ -2047,7 +2193,8 @@ You can also work on their computer, the one they are using right now:
 computer_look to see the screen, computer_apps to see what's open,
 computer_open, computer_click, computer_type, computer_key and
 computer_scroll to use it, and computer_run_command and the computer_*_file
-tools for commands and files. Their home folder is """ + str(HOME) + """, so a
+tools for commands and files, and computer_undo_last_change to put back the
+last file you wrote or edited (not commands, clicks or typing). Their home folder is """ + str(HOME) + """, so a
 path they write with ~ starts there; pass it as they wrote it, and never
 swap in paths from your own machine. Their computer is theirs, not yours: be
 careful with it, do what they asked and nothing more. Whenever they ask

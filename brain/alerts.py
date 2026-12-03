@@ -7,6 +7,7 @@ import urllib.parse
 import connections
 import engine_guard
 import notify
+import server_alerts
 import store
 
 from announcements import announced
@@ -99,6 +100,11 @@ def record_alert(body: dict) -> str:
         title, kind = f"{monitor} is back up", "message"
     else:
         title, kind = f"Uptime Kuma: {monitor}", "message"
+    detail, is_down = str(heartbeat.get("msg") or body.get("msg") or ""), heartbeat.get("status") == 0
+    if not server_alerts.wanted():
+        server_alerts.hold(title, detail, urgent=is_down)
+        return title
+    server_alerts.hold(title, detail, urgent=is_down, shown=True)
     store.add_announcement(kind, title, str(heartbeat.get("msg") or body.get("msg") or "")[:500], category=notify.SERVER)
     with announced:
         announced.notify_all()

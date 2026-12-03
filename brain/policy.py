@@ -6,6 +6,7 @@ from urllib.parse import urlparse, urlsplit
 
 import installs
 import prices
+import wake_pc
 
 URL_LINE = re.compile(r"^(?P<title>.*) \| (?P<url>https?://\S+)$", re.MULTILINE)
 ELEMENT_LINE = re.compile(r'^\[(\d+)\] \S+ "(.*)"$', re.MULTILINE)
@@ -240,12 +241,13 @@ def inbox_rule_reason(arguments: dict) -> str | None:
     return f"always {what} mail from {str(arguments.get('sender', '')).strip()} without asking each time, from now on"
 
 
-NATIVE_APPROVALS = {"always_allow_inbox_change": inbox_rule_reason}
+NATIVE_APPROVALS = {"always_allow_inbox_change": lambda arguments, config: inbox_rule_reason(arguments),
+                    "wake_pc": wake_pc.approval_reason}
 
 
-def native_reason(name: str, arguments: dict, context: dict, rules: dict) -> str | None:
+def native_reason(name: str, arguments: dict, context: dict, rules: dict, config: dict | None = None) -> str | None:
     asked = NATIVE_APPROVALS.get(name)
-    return (asked(arguments) if asked else None) or untrusted_reason(name, arguments, context, rules)
+    return (asked(arguments, config or {}) if asked else None) or untrusted_reason(name, arguments, context, rules)
 
 
 def own_approval_reason(name: str, arguments: dict, context: dict, rules: dict) -> str | None:

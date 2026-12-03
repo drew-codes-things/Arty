@@ -265,7 +265,7 @@ def test_status_reports_whether_computer_control_is_on(served, monkeypatch):
 def computer_on(monkeypatch):
     ran = []
     monkeypatch.setattr(computer, "available", lambda: True)
-    monkeypatch.setattr(registry, "run", lambda name, arguments: ran.append((name, arguments)) or f"{name} done")
+    monkeypatch.setattr(registry, "run", lambda name, arguments, card=None: ran.append((name, arguments)) or f"{name} done")
     return ran
 
 
@@ -292,7 +292,7 @@ def test_computer_control_off_refuses_before_asking(served, monkeypatch):
     token = paired_token(served)
     monkeypatch.setattr(computer, "available", lambda: False)
     ran = []
-    monkeypatch.setattr(registry, "run", lambda *a: ran.append(a))
+    monkeypatch.setattr(registry, "run", lambda *a, **kwargs: ran.append(a))
     answer_ = client.post("/link/computer", json={"tool": "computer_apps", "arguments": {}}, headers=linked(token))
     assert answer_.status_code == 403 and "turned off" in answer_.json()["error"]
     assert ran == []
@@ -402,7 +402,7 @@ def test_stopping_arty_answers_a_waiting_link_question_with_no(served, computer_
 def test_a_failing_tool_is_reported_not_raised(served, monkeypatch):
     token = paired_token(served)
     monkeypatch.setattr(computer, "available", lambda: True)
-    monkeypatch.setattr(registry, "run", lambda name, arguments: "computer_apps failed: OSError: no screen")
+    monkeypatch.setattr(registry, "run", lambda name, arguments, card=None: "computer_apps failed: OSError: no screen")
     _fresh, before = notifications.since(0, 0)
     results = []
     thread = ask_in_thread(token, {"tool": "computer_apps", "arguments": {}}, results)

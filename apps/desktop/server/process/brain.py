@@ -527,7 +527,7 @@ def llm_stream(user_input, extra_system=None, note="", arty_started=False):
                 if confirm.wait(ask):
                     consented.add(tools.consent_key(name, question))
                     tools.consent_given(name, arguments)
-                    result = tools.run(name, arguments)
+                    result = tools.run(name, arguments, card=question)
                 else:
                     tools.consent_refused(name, arguments)
                     result = DECLINED_STEP if confirm.was_answered(ask) else UNANSWERED_STEP

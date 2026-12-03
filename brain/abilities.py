@@ -5,6 +5,8 @@ tool that's removed never shows as something Arty can do.
 import fnmatch
 import re
 
+import wake_pc
+
 QUESTION = re.compile(r"\bwhat (?:else )?(?:can|could) you do\b|\bwhat are you (?:able|capable)\b|"
                       r"\bwhat are your (?:abilities|capabilities|skills|features)\b|\bwhat can i (?:ask|get) you\b|"
                       r"^\W*(?:help|commands)\W*$", re.IGNORECASE)
@@ -60,9 +62,19 @@ def available_groups(tool_groups: dict, installed: set[str]) -> list[str]:
                    for pattern in spec.get("tools", []))]
 
 
-def describe(tool_groups: dict, installed: set[str]) -> str:
-    groups = available_groups(tool_groups, installed)
-    lines = [f"- {FOR_THE_USER.get(group) or tool_groups[group].get('description', group)}" for group in groups]
+def _is_ready(group: str, config: dict | None) -> bool:
+    return group != "wake_pc" or wake_pc.is_set_up(config)
+
+
+def _for_the_user(group: str, tool_groups: dict, config: dict | None) -> str:
+    if group == "wake_pc":
+        return wake_pc.ability(config)
+    return FOR_THE_USER.get(group) or tool_groups[group].get("description", group)
+
+
+def describe(tool_groups: dict, installed: set[str], config: dict | None = None) -> str:
+    groups = [group for group in available_groups(tool_groups, installed) if _is_ready(group, config)]
+    lines = [f"- {_for_the_user(group, tool_groups, config)}" for group in groups]
     lines += [f"- {thing}" for thing in ALWAYS]
     return ("Here's what I can do right now:\n\n" + "\n".join(lines)
             + f"\n\nWhat I can't do: {CANT}. If something isn't working, I'll tell you rather than pretend.")

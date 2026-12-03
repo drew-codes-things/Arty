@@ -55,7 +55,7 @@ def test_the_reply_loop_tells_the_tools_when_they_say_no(sites, monkeypatch):
     refused = []
     monkeypatch.setattr(brain.tools, "needs_ok", lambda name, arguments, consented: "Let Arty read evil.example?")
     monkeypatch.setattr(brain.tools, "consent_refused", lambda name, arguments: refused.append(name), raising=False)
-    monkeypatch.setattr(brain.tools, "run", lambda name, arguments: "page")
+    monkeypatch.setattr(brain.tools, "run", lambda name, arguments, card=None: "page")
     monkeypatch.setattr(confirm, "wait", lambda ask, timeout=None: False)
     replies = [{"content": "", "tool_calls": [{"id": "c1", "function": {"name": "chrome_read", "arguments": "{}"}}]},
                {"content": "Okay."}]
@@ -170,7 +170,7 @@ def test_the_reply_loop_remembers_the_question_that_was_answered(sites, monkeypa
     keys = []
     monkeypatch.setattr(brain.tools, "needs_ok", lambda name, arguments, consented: "Let Arty run the program “x” on your computer?")
     monkeypatch.setattr(brain.tools, "consent_key", lambda name, question=None: keys.append((name, question)) or "k")
-    monkeypatch.setattr(brain.tools, "run", lambda name, arguments: "ok")
+    monkeypatch.setattr(brain.tools, "run", lambda name, arguments, card=None: "ok")
     monkeypatch.setattr(confirm, "wait", lambda ask, timeout=None: True)
     replies = [{"content": "", "tool_calls": [{"id": "c1", "function": {"name": "computer_open", "arguments": "{}"}}]},
                {"content": "Done."}]

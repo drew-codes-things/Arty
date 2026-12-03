@@ -1,10 +1,14 @@
+import ipaddress
 import re
+import socket
 import unicodedata
 import urllib.parse
 
 UNCLEAR_CHARACTERS = re.compile(r"[\\\x00-\x1f\x7f]")
 PLAIN_HOST_CHARACTERS = re.compile(r"[a-z0-9._:-]+")
 DOT_LOOKALIKES = str.maketrans({"。": ".", "．": ".", "｡": "."})
+NAT64_PREFIX = ipaddress.ip_network("64:ff9b::/96")
+LAST_32_BITS = 0xFFFFFFFF
 
 
 WEB_SCHEME = re.compile(r"https?:", re.I)
@@ -13,6 +17,25 @@ PLAIN_WEB_START = re.compile(r"https?://[^/]", re.I)
 
 class UnclearAddress(ValueError):
     pass
+
+
+def older_ipv4_form(host: str) -> str:
+    try:
+        return socket.inet_ntoa(socket.inet_aton(host))
+    except OSError:
+        return host
+
+
+def plain_ip_form(host: str) -> str:
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return older_ipv4_form(host)
+    if address.version == 6 and address.ipv4_mapped:
+        return str(address.ipv4_mapped)
+    if address.version == 6 and address in NAT64_PREFIX:
+        return str(ipaddress.IPv4Address(int(address) & LAST_32_BITS))
+    return str(address)
 
 
 def canonical_host(host) -> str:
@@ -26,7 +49,7 @@ def canonical_host(host) -> str:
         raise UnclearAddress(f"the address host {host!r} can't be read plainly, so it isn't used") from None
     if not PLAIN_HOST_CHARACTERS.fullmatch(plain):
         raise UnclearAddress(f"the address host {host!r} can't be read plainly, so it isn't used")
-    return plain
+    return plain_ip_form(plain)
 
 
 def host_of(url) -> str:

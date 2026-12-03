@@ -127,7 +127,7 @@ def tidy_entity(entity: dict, complete, use_model: bool) -> list[tuple[str, str]
 
 
 def tidy(call, complete, now: float | None = None, use_model: bool = True,
-         archive_file: Path | None = None, state_file: Path | None = None) -> dict:
+         archive_file: Path | None = None, state_file: Path | None = None, on_removed=None) -> dict:
     now = time.time() if now is None else now
     archive_file, state_file = archive_file or ARCHIVE_FILE, state_file or STATE_FILE
     run = datetime.fromtimestamp(now).isoformat(timespec="seconds")
@@ -143,6 +143,8 @@ def tidy(call, complete, now: float | None = None, use_model: bool = True,
         for record in records:
             deletions.setdefault(record["entity"], []).append(record["fact"])
         call("delete_observations", {"deletions": [{"entityName": name, "observations": facts} for name, facts in deletions.items()]})
+        if on_removed:
+            on_removed([(record["entity"], record["fact"]) for record in records])
     log.info("memory tidy %s archived %d fact(s)", run, len(records))
     return {"run": run, "archived": len(records)}
 
@@ -204,11 +206,11 @@ def due(settings: dict, now: float | None = None, state_file: Path | None = None
     return not isinstance(last_run, (int, float)) or now - last_run >= MIN_HOURS_BETWEEN_RUNS * HOUR_SECONDS
 
 
-def run_in_background(call, complete) -> None:
+def run_in_background(call, complete, on_removed=None) -> None:
     if not _running.acquire(blocking=False):
         return
     try:
-        tidy(call, complete)
+        tidy(call, complete, on_removed=on_removed)
     except Exception:
         log.exception("memory tidy failed")
     finally:

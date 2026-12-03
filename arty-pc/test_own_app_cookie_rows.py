@@ -61,10 +61,21 @@ def test_cloudflare_s_own_cookies_on_the_parent_domain_are_not_counted(tmp_path)
     assert (done.returncode, done.stdout.strip()) == (0, "0"), done.stderr
 
 
-def test_any_other_parent_domain_cookie_and_every_own_app_cookie_still_count(tmp_path):
+def test_any_other_parent_domain_cookie_and_every_own_app_session_cookie_still_count(tmp_path):
     profile_with(tmp_path, [".example.org"], name="CF_Authorization")
     profile_with(tmp_path, [".example.org"], name="session_id")
-    profile_with(tmp_path, ["drive.example.org", ".starfire.example.org"], name="__cf_bm")
+    profile_with(tmp_path, ["drive.example.org", ".starfire.example.org"], name="session_id")
     profile_with(tmp_path, [".example.org"], name="__CF_BM")
     done = counted(tmp_path)
     assert (done.returncode, done.stdout.strip()) == (0, "5"), done.stderr
+
+
+def test_cloudflare_s_own_cookies_on_a_listed_whole_domain_are_not_counted(tmp_path):
+    for name in ("__cf_bm", "cf_clearance", "__cflb"):
+        profile_with(tmp_path, [".home.example", "home.example", "drive.home.example"], name=name)
+    done = counted(tmp_path, hosts=["home.example"])
+    assert (done.returncode, done.stdout.strip()) == (0, "0"), done.stderr
+    profile_with(tmp_path, [".home.example", "drive.home.example"], name="CF_Authorization")
+    profile_with(tmp_path, ["home.example"], name="session")
+    done = counted(tmp_path, hosts=["home.example"])
+    assert (done.returncode, done.stdout.strip()) == (0, "3"), done.stderr

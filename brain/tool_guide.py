@@ -113,6 +113,8 @@ GUIDE = (
           "the same as showing it.",
           ("send_screenshot", "send_screen_recording", "start_screen_recording", "send_file", "send_picture")),
     Line("- Long jobs: {start_background_task}, so the user doesn't wait in the chat.", ("start_background_task",)),
+    Line("- To turn on or wake the user's PC, call {wake_pc}. The user is asked first; only say it was sent once the result says so, and "
+         "never promise it came on.", ("wake_pc",)),
     Line("- Reminders and repeating jobs: {schedule_task}.", ("schedule_task",)),
     Line("- \"Tell me when ...\" (a page changes, a price drops, a server goes down): {add_watcher}. A daily briefing: "
          "{set_daily_briefing}. Tidying the inbox: {set_inbox_tidy}. List, pause, resume or delete these with {list_jobs}, "

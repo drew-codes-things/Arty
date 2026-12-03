@@ -93,6 +93,38 @@ def no_real_windows_are_named_or_raised(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def the_real_session_is_never_asked_if_it_is_locked(monkeypatch):
+    monkeypatch.delenv("XDG_SESSION_ID", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def the_real_kwin_is_never_asked_for_windows(monkeypatch):
+    from process.tools import desktop
+
+    def not_asked(*args):
+        raise desktop.DesktopError("KWin is not asked in tests")
+
+    monkeypatch.setattr(desktop, "window_records", lambda: not_asked())
+    monkeypatch.setattr(desktop, "front_window_record", lambda: not_asked())
+    monkeypatch.setattr(desktop, "activate_window_by_id", not_asked)
+
+
+@pytest.fixture(autouse=True)
+def the_front_window_is_not_asked_of_kwin_by_default(monkeypatch):
+    from process.tools import session
+
+    monkeypatch.setattr(session, "kwin_names_the_front", lambda: False)
+    session.forget_front_window()
+
+
+@pytest.fixture(autouse=True)
+def restore_points_stay_in_the_test_folder(tmp_path, monkeypatch):
+    from process.tools import restore_points
+
+    monkeypatch.setattr(restore_points, "RESTORE_FOLDER", tmp_path / "restore_points")
+
+
+@pytest.fixture(autouse=True)
 def no_learning_page_seen_before_the_test():
     from process import learning_pages
 

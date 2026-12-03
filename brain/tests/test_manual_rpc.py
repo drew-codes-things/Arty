@@ -395,7 +395,8 @@ class SchedulerWorkWaits(unittest.TestCase):
                           mock.patch.object(scheduler, "send_briefing", side_effect=self.model_call)],
                          lambda: scheduler.run_schedule({"id": 1, "cron": "", "message": "", "title": "Morning",
                                                          "instructions": "x"}, datetime.now())),
-            "self-heal": ([mock.patch.object(self.alerts, "self_heal", side_effect=self.model_call)],
+            "self-heal": ([mock.patch.object(self.alerts, "self_heal", side_effect=self.model_call),
+                           mock.patch.object(self.alerts.server_alerts, "wanted", return_value=True)],
                           lambda: self.alerts.record_alert({"monitor": {"name": "x"}, "heartbeat": {"status": 0}})),
         }
         for name, (patches, start) in starts.items():

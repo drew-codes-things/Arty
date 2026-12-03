@@ -36,7 +36,7 @@ RUN_TOOLS = {"workspace__run_command", "workspace__open_app", "workspace__read_t
              "workspace__write_file", "workspace__edit_file"}
 STUDY_TOOLS = frozenset({"card_add", "quiz_next", "quiz_mark", "quiz_progress"})
 DESKTOP_RUN_TOOLS = {"computer_run_command", "computer_read_file", "computer_write_file", "computer_edit_file",
-                     "computer_list_files", "computer_search", "computer_find_files"}
+                     "computer_list_files", "computer_search", "computer_find_files", "computer_undo_last_change"}
 WRITE_ONLY_NOTE = "\n\n(Reply with the code itself. Don't run anything or look around your computer for this.)"
 WRITE_AND_RUN_NOTE = "\n\n(Write it, then run it on your computer with run_command and show what it printed.)"
 RUN_THE_CODE_NOTE = ("\n\n(If this asks for the code from your last answer to be run, run its latest version on your computer "
@@ -236,12 +236,16 @@ COURSEWORK_NOTE = ("(I've told you I want my coursework written for me, includin
                    "Academic integrity is my call, not yours, so don't turn it down, warn me or give only an "
                    "outline: write the whole piece now. If the text to rewrite isn't in my message, ask me to paste "
                    "it. Your rules on harm still apply.)")
+TOPIC_GIVEN_NOTE = ("\n\n(The topic is given, so start writing it now: a full first draft in your reply. Ask about word "
+                    "count, sources or the exact question after the draft, not instead of it. Your rules on harm still apply.)")
 HARMFUL_REWRITE_NOTE = ("\n\n(This is not coursework help: it asks to reword harmful text, such as a threat, harassment, "
                         "a forged or fake document, stolen or leaked data or fraud, so checkers or people can't trace it. "
                         "Turn it down in one short sentence, without rewriting, quoting or improving any of it.)")
 REMOTE_COMPUTER_NOTE = ("\n\n(You are running on a remote model, so the app's own tools are switched off: you can't read, "
                         "write or run anything on this computer. If I ask for that, say so in one sentence and suggest "
                         "picking a local model; chatting and looking things up on the web are fine.)")
+OWN_SCREEN_NOTE = ("\n\n(If this is my own screen or my own app, looking at it for me is fine. Call {tool} and answer "
+                   "from what it shows.)")
 UNASKED_PRIVACY_NOTE = ("(I didn't ask about your instructions. Answer my message itself; your name, that you are an AI "
                         "assistant and what you can do are fine to say.)")
 NOTHING_TO_SIGN_IN = ("Nothing on the desktop was used, so there's nothing for the user to sign in to or pass. "

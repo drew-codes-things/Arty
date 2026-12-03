@@ -7,6 +7,7 @@ import reckon
 import sharing
 import shopping
 import timing
+import wake_pc
 import working
 
 
@@ -127,6 +128,7 @@ NATIVE_TOOLS.update({name: definition for name, (_, definition) in shopping.TOOL
 NATIVE_TOOLS.update({name: definition for name, (_, definition) in job_tools.TOOLS.items()})
 NATIVE_TOOLS.update({name: definition for name, (_, definition) in reading_tools.TOOLS.items()})
 NATIVE_TOOLS.update({name: definition for name, (_, definition) in media_tools.TOOLS.items()})
+NATIVE_TOOLS.update({name: definition for name, (_, definition) in wake_pc.TOOLS.items()})
 NATIVE_TOOLS.update(app_actions.TOOLS)
-BACKGROUND_ONLY_EXCLUDED = {"start_background_task", "schedule_task", "cancel_scheduled", "switch_model", "email_draft", *job_tools.CHANGING, *app_actions.ASKS_FIRST}
+BACKGROUND_ONLY_EXCLUDED = {"start_background_task", "schedule_task", "cancel_scheduled", "switch_model", "email_draft", *wake_pc.TOOLS, *job_tools.CHANGING, *app_actions.ASKS_FIRST}
 API_CALLABLE_NATIVE = {*personal.TOOLS, *sharing.TOOLS, *reading_tools.TOOLS, *media_tools.TOOLS, "email_inbox", "calendar_app_events", "weather", "week_recap", "calendar_events", "calendar_add", "calendar_change", "calendar_remove", "convert_file", "recall_conversations", "notify_user", "start_background_task", "schedule_task", "list_scheduled", "cancel_scheduled", "list_tasks", "list_models", "switch_model", "ask_other_model"}

@@ -11,7 +11,7 @@ COOKIE_FILES = ("*/Cookies", "*/Network/Cookies")
 COMPANION_SUFFIXES = ("", "-journal", "-wal")
 
 
-HARMLESS_PARENT_DOMAIN_NAMES = ("__cf_bm", "cf_clearance", "_cfuvid", "__cflb", "__cfruid")
+HARMLESS_CLOUDFLARE_COOKIES = ("__cf_bm", "cf_clearance", "_cfuvid", "__cflb", "__cfruid")
 
 
 def own_host_keys(hosts: list[str]) -> set[str]:
@@ -40,10 +40,10 @@ def rows_in(cookie_file: str, hosts: list[str]) -> int:
                 shutil.copyfile(cookie_file + suffix, copy + suffix)
         under = ["%." + host.lower().strip(".") for host in hosts]
         own_app = f"lower(host_key) IN ({','.join('?' * len(own_keys))})" + " OR lower(host_key) LIKE ?" * len(under)
-        parent = (f"(lower(host_key) IN ({','.join('?' * len(parent_keys)) or 'NULL'}) "
-                  f"AND name NOT IN ({','.join('?' * len(HARMLESS_PARENT_DOMAIN_NAMES))}))")
-        where = f"{own_app} OR {parent}"
-        values = own_keys + under + parent_keys + list(HARMLESS_PARENT_DOMAIN_NAMES)
+        parent = f"lower(host_key) IN ({','.join('?' * len(parent_keys)) or 'NULL'})"
+        harmless = f"name IN ({','.join('?' * len(HARMLESS_CLOUDFLARE_COOKIES))})"
+        where = f"({own_app} OR {parent}) AND NOT {harmless}"
+        values = own_keys + under + parent_keys + list(HARMLESS_CLOUDFLARE_COOKIES)
         with sqlite3.connect(f"file:{copy}?mode=ro", uri=True) as database:
             return database.execute(f"SELECT COUNT(*) FROM cookies WHERE {where}", values).fetchone()[0]
 
