@@ -1,5 +1,5 @@
 {
-  "model": "bonsai2.5-27b-q2:latest",
+  "model": "bonsai2.5-27b-ptq1:latest",
   "one_model": true,
   "think": "auto",
   "think_for": [
@@ -8,9 +8,9 @@
   ],
   "arty_models": [],
   "solo_models": [],
-  "vision_model": "bonsai2.5-27b-q2:latest",
+  "vision_model": "bonsai2.5-27b-ptq1:latest",
   "audio_model": "",
-  "coding_model": "bonsai2.5-27b-q2:latest",
+  "coding_model": "bonsai2.5-27b-ptq1:latest",
   "route_coding_chats": true,
   "route_picture_chats": true,
   "example_checks": [
@@ -89,7 +89,7 @@
           "presence_penalty": 1.5
         }
       },
-      "bonsai2.5-27b-q2:latest": {
+      "bonsai2.5-27b-ptq1:latest": {
         "temperature": 1.0,
         "top_p": 0.95,
         "top_k": 20,
@@ -106,7 +106,7 @@
   "model_windows": {
     "enabled": true,
     "num_ctx": {
-      "bonsai2.5-27b-q2:latest": 32768
+      "bonsai2.5-27b-ptq1:latest": 32768
     }
   },
   "persona_file": "/srv/ai/brain/persona.md",
@@ -1083,17 +1083,17 @@
     "seconds_per_hour": 1800
   },
   "model_labels": {
-    "bonsai2.5-27b-q2:latest": "Bonsai 2.5 27B Q2 (ternary)",
+    "bonsai2.5-27b-ptq1:latest": "Bonsai 2.5 27B PTQ1 (ternary)",
     "qwen3.6-35b-moe-a3b-iq4xs:latest": "Qwen3.6 35B MoE A3B IQ4_XS (Secondary, Server only)",
     "qwen3.8-27b-q2:latest": "Qwen3.8 27B Q2 (MTP 2)",
     "qwen3.6-35b-moe-a3b-iq4xs-dual-gpu:latest": "Qwen3.6 35B MoE A3B IQ4_XS (Dual GPU, PC required)",
     "qwen2.5-vl-7b-q4km:latest": "Qwen2.5-VL 7B Q4_K_M",
     "nomic-embed-text:latest": "Nomic Embed Text F16",
     "qwen3-0.6b-q8:latest": "Qwen3 0.6B Q8",
-    "Arty": "Arty (Bonsai 2.5 27B Q2 ternary, MTP 2)"
+    "Arty": "Arty (Bonsai 2.5 27B PTQ1 ternary, MTP 2)"
   },
   "model_aliases": {
-    "bonsai2.5-27b-q2:latest": [
+    "bonsai2.5-27b-ptq1:latest": [
       "bonsai",
       "bonsai 2.5"
     ],

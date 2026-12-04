@@ -45,7 +45,8 @@ apt install -y python3 python3-venv python3-requests pipx nodejs npm jq curl ope
 Install [ArtyEngine](https://github.com/drew-codes-things/ArtyEngine) as its README says, with its models in
 `/srv/ai/arty-engine/models`, listening on `127.0.0.1:11438`. Then download the models through it (once `deploy.sh` has
 run, `ai-pull <model> --from hf.co/<owner>/<repo>:<quant>` does the same). The shipped `brain.json` names
-`bonsai2.5-27b-q2` as the main model for chat, code and pictures, and the document library searches with
+`bonsai2.5-27b-ptq1` as the main model for chat, code and pictures (a PTQ1_0 build, so it runs on the engine's `ptq`
+runtime, which ArtyEngine's install guide adds), and the document library searches with
 `nomic-embed-text`. Pick a GGUF build of each on Hugging Face and install it under that name by giving its download
 name as `source`, or install the main model you prefer and put its name in `model`, `coding_model` and `vision_model`
 in `brain.json`. A GGUF pulled by its `hf.co/<owner>/<repo>:<quant>` name alone is served under a short name read
@@ -54,7 +55,7 @@ for you when `EMBEDDING_SOURCE=hf.co/<owner>/<repo>:<quant>` is set.
 
 ```bash
 engine=http://127.0.0.1:11438
-curl -fsS $engine/api/pull -d '{"model": "bonsai2.5-27b-q2", "source": "hf.co/<owner>/<repo>:<quant>", "stream": false}'
+curl -fsS $engine/api/pull -d '{"model": "bonsai2.5-27b-ptq1", "source": "hf.co/<owner>/<repo>:<quant>", "stream": false}'
 curl -fsS $engine/api/pull -d '{"model": "nomic-embed-text", "source": "hf.co/<owner>/<repo>:<quant>", "stream": false}'
 ```
 

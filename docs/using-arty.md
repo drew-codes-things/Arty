@@ -12,7 +12,7 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   lists them and `ai-use <model>` switches Arty's main model. Or tell Arty "switch to <model>" in any app;
   any installed model that can use tools is accepted (list some in `arty_models` in `brain.json` to limit them). Only models that can use tools can run Arty, unless you run
   `ai-toolless on`. Hugging Face GGUFs work too: `ai-pull hf.co/<user>/<repo>:Q4_K_M` installs one under a short
-  name read from the file (such as `qwen3-8b-q4km`), and `ai-pull bonsai2.5-27b-q2 --from hf.co/<user>/<repo>:<quant>`
+  name read from the file (such as `qwen3-8b-q4km`), and `ai-pull bonsai2.5-27b-ptq1 --from hf.co/<user>/<repo>:<quant>`
   installs that repository and quant under the short name given (the same source again downloads nothing; another
   source replaces the model once its download is checked). A model whose names hold words beyond its base model
   (a finetune's name, for example) keeps them in its short name, and the engine lists it as restricted.

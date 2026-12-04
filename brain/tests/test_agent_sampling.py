@@ -21,7 +21,7 @@ SIDE = "side-model:9b"
 BIG = "qwen3.6-35b-moe-a3b-iq4xs:latest"
 QWEN = "qwen3:14b"
 MAIN = "qwen3.8-27b-q2:latest"
-SHIPPED_MAIN = "bonsai2.5-27b-q2:latest"
+SHIPPED_MAIN = "bonsai2.5-27b-ptq1:latest"
 CARD = {"temperature": 0.6, "top_k": 20, "top_p": 0.95}
 AGENT = {
     "num_predict": 4096,

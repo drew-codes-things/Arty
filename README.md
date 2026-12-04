@@ -144,13 +144,13 @@ The whole list, including checked coding answers, safe browsing and starfire.ai:
 
 ## Limitations
 
-It can still be wrong outside the things handled in code, so check anything important. It writes about 49 to 55 tokens a
+It can still be wrong outside the things handled in code, so check anything important. It writes about 76 to 85 tokens a
 second with the Bonsai 2.5 27B main on an RTX 3060, keeps 32,768 tokens of context in a chat, runs one model on the GPU at a time, needs the home
 network for most things, and is built for a single owner. Email is read-only. The details: [limitations](docs/limitations.md).
 
 **Model size:** use a main model of about 7B or above. Smaller models are easier to trick into the wrong action, so
 Arty is not meant for them. Models from that size up are the recommended range; the ones it runs on now are
-Bonsai 2.5 27B Q2 (`bonsai2.5-27b-q2:latest`, a ternary build and the main model for chat, code and pictures),
+Bonsai 2.5 27B PTQ1 (`bonsai2.5-27b-ptq1:latest`, a ternary build and the main model for chat, code and pictures),
 with the Qwen3.8 27B Q2 (`qwen3.8-27b-q2:latest`) and the Qwen3.6 35B (`qwen3.6-35b-moe-a3b-iq4xs:latest`) run only
 when you pick them. It was first tested with `qwen3:14b` as the main model and `mimo-v2.6:9b` for code and pictures. No model is immune
 to a cleverly worded page or email, which is why Arty's approval checks stay on whichever model you use.

@@ -18,7 +18,7 @@ import models  # noqa: E402
 
 SHIPPED = json.loads((Path(__file__).resolve().parents[1] / "brain.json").read_text())
 MAIN, VISION = "qwen3.6-35b-moe-a3b-iq4xs:latest", "qwen2.5vl:7b"
-SHIPPED_MAIN = "bonsai2.5-27b-q2:latest"
+SHIPPED_MAIN = "bonsai2.5-27b-ptq1:latest"
 INSTALLED = [{"name": MAIN, "billions": 34.7, "tools": True, "vision": False, "embedding": False, "thinking": True},
              {"name": VISION, "billions": 8.3, "tools": True, "vision": True, "embedding": False, "thinking": False}]
 
