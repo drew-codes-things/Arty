@@ -116,6 +116,8 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   a new job), out of memory into `/srv/ai/memory/archived-facts.jsonl`, with the reason. Nothing is deleted: say "undo
   the memory tidy-up" to put the last night's facts back. `memory_tidy` in `brain.json` takes `"enabled": false` or
   another `"hour"`.
+- **Other accounts**: Arty only answers its owner. starfire offers Arty models to its admin accounts only, and the
+  brain refuses any request starfire marks as from another of its accounts.
 - **Where things live**: memory in `/srv/ai/memory/memory.json`, past chats in `/srv/ai/memory/conversations/`,
   tasks and schedules in `/srv/ai/brain/state/arty.db`.
 

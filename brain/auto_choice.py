@@ -6,6 +6,7 @@ import coding
 import media
 import model_choice
 import models
+import pc_lease
 import policy
 
 from attachments import is_picture_part
@@ -118,6 +119,8 @@ def turn_report(chosen: dict | None, raw: dict | None, tools_used: list | None) 
     report = {**(chosen or {}), "steps": len(tools_used or [])}
     if any(policy.matches(name, policy.UNTRUSTED_READS) for name in tools_used or []):
         report["read_outside"] = True
+    if pc_lease.INCOMPLETE_TOOL in (tools_used or []):
+        report["incomplete"] = True
     if usage := usage_numbers(raw):
         report["usage"] = usage
     return report

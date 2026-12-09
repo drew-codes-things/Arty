@@ -43,6 +43,8 @@ class Guard:
     is_interrupted: object = None
     clock: object = time.monotonic
     interrupted: bool = field(default=False)
+    watch: object = None
+    outside: bool = False
 
     def seconds_left(self) -> float:
         return self.deadline - self.clock()
@@ -237,8 +239,15 @@ def joined_reply(path: str, events: list[dict], on_text=None, on_thinking=None) 
     return {**last, "message": message}
 
 
-def read_events(response) -> list[dict]:
-    return [json.loads(line) for line in response if line.strip()]
+def read_events(response, on_line=None) -> list[dict]:
+    events = []
+    for line in response:
+        if not line.strip():
+            continue
+        if on_line:
+            on_line()
+        events.append(json.loads(line))
+    return events
 
 
 class EngineCall:
@@ -250,7 +259,7 @@ class EngineCall:
         self.sock = None
         self.stopped = False
 
-    def ask(self, body: dict, on_text, on_thinking):
+    def ask(self, body: dict, on_text, on_thinking, on_line=None):
         self.connection.connect()
         self.connection.auto_open = 0
         with self.lock:
@@ -265,7 +274,7 @@ class EngineCall:
         if body.get(NOT_STREAMED):
             raw = response.read()
             return json.loads(raw) if raw else None
-        return joined_reply(self.path, read_events(response), on_text, on_thinking)
+        return joined_reply(self.path, read_events(response, on_line), on_text, on_thinking)
 
     def hang_up(self) -> None:
         with self.lock:
@@ -277,14 +286,37 @@ class EngineCall:
         self.connection.close()
 
 
+@contextlib.contextmanager
+def watched_call(watch, model: str):
+    if watch is None:
+        yield None
+        return
+    on_line = watch.call_started(model)
+    try:
+        yield on_line
+    finally:
+        watch.call_ended(model)
+
+
+def counted_as_outside_work(guard: Guard):
+    if guard.outside and not _housekeeping.get():
+        return outside_work.working()
+    return contextlib.nullcontext()
+
+
 def guarded_call(url: str, body: dict, guard: Guard, timeout: float = 600, on_text=None, on_thinking=None):
     guard.check()
+    with counted_as_outside_work(guard), watched_call(guard.watch, str(body.get("model") or "")) as on_line:
+        return watched_guarded_call(url, body, guard, timeout, on_text, on_thinking, on_line)
+
+
+def watched_guarded_call(url: str, body: dict, guard: Guard, timeout: float, on_text, on_thinking, on_line):
     call = EngineCall(url, max(0.1, min(timeout, guard.seconds_left())))
     outcome: dict = {}
 
     def run():
         try:
-            outcome["reply"] = call.ask(streamed_body(body), on_text, on_thinking)
+            outcome["reply"] = call.ask(streamed_body(body), on_text, on_thinking, on_line)
         except Exception as error:  # noqa: BLE001
             outcome["error"] = error
 

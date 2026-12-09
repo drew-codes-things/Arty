@@ -4,6 +4,8 @@ import connections
 import gpu_wait
 import held_actions
 import later_queue
+import models
+import pc_lease
 import ratings
 
 JSON_LINES = "application/x-ndjson"
@@ -74,6 +76,35 @@ def later_answer(method: str, rest: list[str], query: dict, body) -> tuple[int, 
     return None
 
 
+BAD_PC_SESSION = (f"send holder (1 to 100 letters, digits, - or _), state ({', '.join(pc_lease.STATES)}) and, "
+                  "unless the state is ended, the model the session runs on")
+NOT_YOUR_SESSION = "that PC model session was started with another key; only that key or Arty's own key can change it"
+NOT_LEASED = {"leased": False, "seconds": 0}
+
+
+def pc_session_answer(method: str, rest: list[str], body, viewer: str | None) -> tuple[int, object] | None:
+    if method != "POST" or rest:
+        return None
+    if not isinstance(body, dict):
+        return 400, {"error": {"message": BAD_PC_SESSION}}
+    holder, state, model = body.get("holder"), body.get("state"), body.get("model")
+    if not pc_lease.is_holder(holder) or state not in pc_lease.STATES:
+        return 400, {"error": {"message": BAD_PC_SESSION}}
+    if state == pc_lease.ENDED:
+        return session_changed(pc_lease.apply(pc_lease.lease, holder, state, owner=viewer))
+    if not isinstance(model, str) or not model:
+        return 400, {"error": {"message": BAD_PC_SESSION}}
+    if not (alias := models.manual_rpc_alias(model)):
+        return 200, NOT_LEASED
+    return session_changed(pc_lease.apply(pc_lease.lease, holder, state, alias, owner=viewer))
+
+
+def session_changed(seconds: float | None) -> tuple[int, object]:
+    if seconds is None:
+        return 409, {"error": {"message": NOT_YOUR_SESSION}}
+    return 200, {"leased": seconds > 0, "seconds": seconds}
+
+
 ROUTES = {"ratings": ratings_answer, "wait": wait_answer, "later": later_answer}
 
 
@@ -81,6 +112,8 @@ def answer(method: str, segments: list[str], query: dict, body,
            viewer: str | None = held_actions.ANY_CALLER) -> tuple[int, object] | None:
     if segments[:2] == ["v1", "held"]:
         return held_answer(method, segments[2:], viewer)
+    if segments[:2] == ["v1", "pc-session"]:
+        return pc_session_answer(method, segments[2:], body, viewer)
     if len(segments) < 2 or segments[0] != "v1" or segments[1] not in ROUTES:
         return None
     return ROUTES[segments[1]](method, segments[2:], query, body)

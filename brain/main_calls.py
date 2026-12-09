@@ -292,6 +292,10 @@ def client_has_gone() -> bool:
     return client_is_here is not None and not client_is_here()
 
 
+def client_watch() -> Callable[[], bool] | None:
+    return getattr(_local, "client_is_here", None)
+
+
 def sent_when_the_card_is_free(body: dict, send, may_send_again: Callable[[], bool]):
     started = clock()
     while True:

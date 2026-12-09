@@ -59,6 +59,7 @@ import memory_facts
 import model_choice
 import models
 import notify
+import pc_turn
 import personal
 import phone
 import phone_link
@@ -143,8 +144,12 @@ log = logging.getLogger("brain")
 
 
 SENDS_FILES = {"convert_file", *sharing.TOOLS}
+OTHER_ACCOUNT_HEADER = "X-Arty-Other-Account"
+OTHER_ACCOUNT_MARK = "1"
+OTHER_ACCOUNT_REFUSED = "Arty only answers its owner: this request says it comes from another account."
 UNDO_HELD_TOOL = "undo_held"
 CHAT_ID_CHARS = 200
+TURN_ID_HEADER = "X-Arty-Turn-Id"
 DOWNLOAD_LINK = re.compile(r"!?\[[^\]]*\]\((https?://[^)\s]+/" + media.DOWNLOAD_PREFIX + r"/[^)\s]+)\)")
 
 
@@ -180,7 +185,8 @@ NO_CALLER = Caller("", "")
 
 
 def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on_text=None, client="", any_installed=False,
-             agent=False, on_thinking=None, on_model=None, early_text_replaced=False, names_a_model=False, caller=None):
+             agent=False, on_thinking=None, on_model=None, early_text_replaced=False, names_a_model=False, caller=None,
+             turn_key=""):
     """One chat turn. Returns (answer, tools_used, raw, client_calls); client_calls is set when the
     model wants the calling app to run one of its own tools, and answer is then whatever text came with it.
     on_text gets the answer's first sentences early (see drafts.py); the answer starts with them unless
@@ -195,7 +201,7 @@ def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on
     started, alone = time.monotonic(), not owner_activity.is_chatting()
     with owner_activity.chatting(), attachments.describing_for_the_turn(), \
             held_actions.turn(conversation_key(messages, client, caller), caller.key) as held, \
-            later_queue.offers_off(answering_now):
+            later_queue.offers_off(answering_now), pc_turn.turn(turn_key):
         try:
             answer, tools_used, raw, client_calls = turn_answer(messages, requested_model, client_tools, skip_groups, on_text,
                                                                 client, any_installed, agent, on_thinking, on_model,
@@ -220,6 +226,10 @@ def undo_held_reply(messages: list, client: str, caller: Caller) -> str | None:
 def conversation_key(messages: list, client: str, caller: Caller = NO_CALLER) -> str:
     first = next((message_text(message) for message in messages if message.get("role") == "user"), "")
     return hashlib.sha256(json.dumps([caller, client, user_words(first, client)]).encode()).hexdigest()[:16]
+
+
+def turn_key_for(caller: Caller, client: str, request: dict, turn_header: str = "") -> str:
+    return pc_turn.turn_key(caller.key, caller.chat, client, request.get("turn_id") or turn_header)
 
 
 def caller_identity(authorization: str, request: dict, chat_header: str = "") -> Caller:
@@ -599,7 +609,7 @@ class ChatJobs:
     def running(self) -> int:
         return sum(1 for job in self.jobs.values() if job["status"] == "running")
 
-    def start(self, messages, model, client="", names_a_model=False, caller=None) -> str:
+    def start(self, messages, model, client="", names_a_model=False, caller=None, turn_key="") -> str:
         job_id = uuid.uuid4().hex
         with self.lock:
             now = time.time()
@@ -608,16 +618,18 @@ class ChatJobs:
                 raise ChatJobs.Busy()
             self.jobs[job_id] = {"status": "running", "created": now}
             self.polled[job_id] = now
-        threading.Thread(target=self._run, args=(job_id, messages, model, client, names_a_model, caller), daemon=True).start()
+        threading.Thread(target=self._run, args=(job_id, messages, model, client, names_a_model, caller, turn_key),
+                         daemon=True).start()
         return job_id
 
-    def _run(self, job_id, messages, model, client, names_a_model=False, caller=None):
+    def _run(self, job_id, messages, model, client, names_a_model=False, caller=None, turn_key=""):
         chosen = {}
         try:
             with main_calls.answering_while(lambda: self.is_watched(job_id)):
                 answer, tools_used, raw, _ = run_turn(messages, model, on_text=lambda text: self._add_partial(job_id, text),
                                                       client=client, on_model=lambda pick: self._set_model(job_id, chosen, pick),
-                                                      early_text_replaced=True, names_a_model=names_a_model, caller=caller)
+                                                      early_text_replaced=True, names_a_model=names_a_model, caller=caller,
+                                                      turn_key=turn_key)
             outcome = {"status": "done", "answer": answer, "tools_used": tools_used,
                        "arty": auto_choice.turn_report(chosen, raw, tools_used)}
         except Exception:
@@ -700,6 +712,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def refused_another_account(self) -> bool:
+        if self.headers.get(OTHER_ACCOUNT_HEADER, "").strip() != OTHER_ACCOUNT_MARK:
+            return False
+        self.send_json(403, {"error": {"message": OTHER_ACCOUNT_REFUSED}})
+        return True
+
     def authorised(self):
         supplied = self.headers.get("Authorization", "")
         if is_main_key(supplied) or is_device_key(supplied):
@@ -763,6 +781,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         segments, query = self.route()
+        if self.refused_another_account():
+            return
         if segments[:1] == ["hooks"]:
             return self.hook("GET")
         if segments == ["health"]:
@@ -947,6 +967,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         segments, query = self.route()
+        if self.refused_another_account():
+            return
         if segments == ["hooks", "alert"]:
             token = (query.get("token") or [""])[0]
             if not ALERT_TOKEN or not same_secret(token, ALERT_TOKEN):
@@ -992,6 +1014,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         segments, _ = self.route()
+        if self.refused_another_account():
+            return
         if not self.authorised():
             return
         try:
@@ -1067,6 +1091,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def caller(self, request: dict) -> Caller:
         return caller_identity(self.headers.get("Authorization", ""), request, self.headers.get("X-Arty-Chat-Id", ""))
+
+    def turn_key(self, request: dict, caller: Caller, client: str) -> str:
+        return turn_key_for(caller, client, request, self.headers.get(TURN_ID_HEADER, ""))
 
     def held_viewer(self) -> str | None:
         authorization = self.headers.get("Authorization", "")
@@ -1148,8 +1175,10 @@ class Handler(BaseHTTPRequestHandler):
             messages = valid_messages(request.get("messages"))
             try:
                 # "client": "phone" from the Arty phone app, which can open calls and texts (phone.py).
-                job_id = chat_jobs.start(messages, str(request.get("model") or ""), calling_client(request),
-                                         names_a_model=request.get("arty_named_model") is True, caller=self.caller(request))
+                client, caller = calling_client(request), self.caller(request)
+                job_id = chat_jobs.start(messages, str(request.get("model") or ""), client,
+                                         names_a_model=request.get("arty_named_model") is True, caller=caller,
+                                         turn_key=self.turn_key(request, caller, client))
             except ChatJobs.Busy:
                 raise ApiError(503, "Arty is busy with other answers; try again in a moment") from None
             return self.send_json(202, {"id": job_id, "status": "running"})
@@ -1330,11 +1359,13 @@ class Handler(BaseHTTPRequestHandler):
         created = int(time.time())
         turn = (messages, requested_model, client_tools, skip_groups)
         client, caller = calling_client(request), self.caller(request)
+        turn_key = self.turn_key(request, caller, client)
         chosen = {}
         if not request.get("stream"):
             try:
                 answer, tools_used, raw, client_calls = run_turn(*turn, client=client, any_installed=any_installed, agent=agent,
-                                                                 on_model=chosen.update, names_a_model=names_a_model, caller=caller)
+                                                                 on_model=chosen.update, names_a_model=names_a_model, caller=caller,
+                                                                 turn_key=turn_key)
             except WindowOverflow as overflow:
                 return self.send_json(overflow.status, {"error": overflow.details()})
         else:
@@ -1364,7 +1395,7 @@ class Handler(BaseHTTPRequestHandler):
                         *turn, on_text=send_early, client=client, any_installed=any_installed, agent=agent,
                         on_thinking=content_screen.GuardedText(send_reasoning, earlier_words(messages), last_user_text(messages))
                         if agent and asked_for_reasoning else None, on_model=chosen.update, names_a_model=names_a_model,
-                        caller=caller)
+                        caller=caller, turn_key=turn_key)
             except WindowOverflow as overflow:
                 if stream.open:
                     after_early_text = "\n\n" if sent else ""

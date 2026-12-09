@@ -4,6 +4,7 @@ import logging
 import re
 import time
 import urllib.error
+import uuid
 from dataclasses import dataclass, field, replace
 
 import app_actions
@@ -14,6 +15,7 @@ import coding
 import connections
 import content_rules
 import docs_reading
+import engine_guard
 import example_checks
 import fresh_answer
 import held_actions
@@ -23,6 +25,8 @@ import look_guidance
 import main_calls
 import message_source
 import models
+import pc_lease
+import pc_turn
 import policy
 import private_check
 import private_text
@@ -417,6 +421,8 @@ class AgentRun:
     room: bool = False
     deadline: float | None = None
     is_interrupted: object = None
+    steps_key: str = ""
+    attempt: str = ""
 
 
 @dataclass
@@ -501,7 +507,7 @@ def run_agent(config, state, run: AgentRun = AgentRun()):
     Returns {"status": "done", "answer": ...} or {"status": "waiting", "waiting": {...}}.
     With a draft (drafts.Draft), the answer's safe sentences go out while the model writes."""
     try:
-        return run_rounds(config, state, run)
+        return rounds_for(config, state, run)
     except (Exception, KeyboardInterrupt):
         raise
     except BaseException as error:
@@ -517,6 +523,47 @@ def refuse_an_unrestricted_room_turn(config: dict, run: AgentRun) -> None:
     if run.room and content_rules.is_unrestricted(config, config["model"]):
         log.warning("a room turn was routed to %s, which has no safety rules; refused", config["model"])
         raise ApiError(ROOM_REFUSAL_STATUS, ROOM_REFUSES_MODEL)
+
+
+def rounds_for(config, state, run: AgentRun) -> dict:
+    if run.background or run.room:
+        return run_rounds(config, state, run)
+    run = replace(run, steps_key=pc_turn.current_turn_key(), attempt=uuid.uuid4().hex)
+    if not models.is_manual_rpc_model(config["model"]):
+        return run_rounds(config, state, run)
+    return run_pc_rounds(config, state, run)
+
+
+def run_pc_rounds(config, state, run: AgentRun) -> dict:
+    session = pc_turn.PcTurn(config["model"], main_calls.client_watch(), patience_seconds=pc_turn.patience(config),
+                             connected_silence_seconds=pc_turn.connected_silence(config),
+                             quiet_seconds=pc_turn.quiet_window(config))
+    pc_turn.steps.begin(run.steps_key, run.attempt)
+    outcome = None
+    try:
+        with session.held():
+            try:
+                outcome = run_rounds(config, state, replace(run, is_interrupted=session.is_stopped))
+            except engine_guard.TurnStopped:
+                if not session.reason:
+                    raise
+    finally:
+        pc_turn.steps.end(run.steps_key, run.attempt, cut_off=bool(session.reason))
+    if session.reason:
+        return cut_off_outcome(session.reason, state, outcome)
+    return outcome
+
+
+def steps_after_the_request(messages: list) -> list[str]:
+    last_request = max((index for index, message in enumerate(messages) if message.get("role") == "user"), default=-1)
+    return [message.get("tool_name") or "a tool" for message in messages[last_request + 1:] if message.get("role") == "tool"]
+
+
+def cut_off_outcome(reason: str, state: dict, outcome: dict | None) -> dict:
+    messages = state["messages"]
+    tools_used = (outcome or {}).get("tools_used") or steps_after_the_request(messages)
+    return {"status": "done", "answer": pc_turn.incomplete_answer(reason, tools_that_ran(messages)),
+            "tools_used": [*tools_used, pc_lease.INCOMPLETE_TOOL], "raw": (outcome or {}).get("raw") or {}, "incomplete": True}
 
 
 def run_rounds(config, state, run: AgentRun) -> dict:
@@ -1471,41 +1518,48 @@ def run_tool_call(turn: AgentTurn, call: dict, calls: list) -> dict | None:
         log.warning("the model called schedule_task but the message didn't ask for a reminder or schedule; not run")
         record_tool_result(turn, name, arguments, SCHEDULE_NOT_ASKED)
         return None
+    if earlier := pc_turn.steps.earlier(turn.run.steps_key, turn.run.attempt, name):
+        log.warning("%s already ran or started for this same message in an attempt that was cut off; not run again", name)
+        record_tool_result(turn, name, arguments, pc_turn.not_repeated(name, earlier))
+        return None
     turn.tool_log.append(name)
-    if name == "use_tools":
-        result = unlock_groups(turn, arguments)
-    elif policy.matches(name, turn.hidden):
-        result = HIDDEN_TOOL_RESULT
-    elif name in app_actions.ASKS_FIRST:
-        result, outcome = run_app_action(turn, call, calls, name, arguments)
-        if outcome is not None:
-            return outcome
-    elif refused := home_network_fetch(name, arguments):
-        result = refused
-    elif turn.run.room and name in policy.WEB_READS:
-        result = ROOM_UNSEEN_LINK
-    elif (held := policy.web_read_reason(name, arguments, turn.context, own_request(turn))) \
-            and holds_for_approval(turn, held):
-        return wait_for_approval(turn, held, call, calls)
-    elif name in NATIVE_TOOLS and (held := policy.native_reason(name, arguments, turn.context, turn.rules, turn.config)) \
-            and holds_for_approval(turn, held, background_holds=False):
-        return wait_for_approval(turn, held, call, calls)
-    elif name in NATIVE_TOOLS and held and turn.approvals and (done_before := spent_already(turn, held)):
-        return done_before
-    elif name in NATIVE_TOOLS:
-        result, outcome = run_native_call(turn, name, arguments)
-        if outcome is not None:
-            return outcome
-        policy.remember_tool_result(turn.context, name, result, turn.rules)
-    elif refused := private_upload(name, arguments):
-        result = refused
-    else:
-        result, outcome = run_hub_call(turn, call, calls, name, arguments)
-        if outcome is not None:
-            return outcome
+    step = pc_turn.steps.started(turn.run.steps_key, turn.run.attempt, name, arguments)
+    result, outcome = carried_out(turn, call, calls, name, arguments)
+    pc_turn.steps.finished(step, result, outcome is None and acted({"role": "tool", "tool_name": name, "content": result}))
+    if outcome is not None:
+        return outcome
     note_a_desktop_sign_in(turn, name, result)
     record_tool_result(turn, name, arguments, result)
     return None
+
+
+def carried_out(turn: AgentTurn, call: dict, calls: list, name: str, arguments: dict) -> tuple[str | None, dict | None]:
+    if name == "use_tools":
+        return unlock_groups(turn, arguments), None
+    if policy.matches(name, turn.hidden):
+        return HIDDEN_TOOL_RESULT, None
+    if name in app_actions.ASKS_FIRST:
+        return run_app_action(turn, call, calls, name, arguments)
+    if refused := home_network_fetch(name, arguments):
+        return refused, None
+    if turn.run.room and name in policy.WEB_READS:
+        return ROOM_UNSEEN_LINK, None
+    if (held := policy.web_read_reason(name, arguments, turn.context, own_request(turn))) \
+            and holds_for_approval(turn, held):
+        return None, wait_for_approval(turn, held, call, calls)
+    if name in NATIVE_TOOLS and (held := policy.native_reason(name, arguments, turn.context, turn.rules, turn.config)) \
+            and holds_for_approval(turn, held, background_holds=False):
+        return None, wait_for_approval(turn, held, call, calls)
+    if name in NATIVE_TOOLS and held and turn.approvals and (done_before := spent_already(turn, held)):
+        return None, done_before
+    if name in NATIVE_TOOLS:
+        result, outcome = run_native_call(turn, name, arguments)
+        if outcome is None:
+            policy.remember_tool_result(turn.context, name, result, turn.rules)
+        return result, outcome
+    if refused := private_upload(name, arguments):
+        return refused, None
+    return run_hub_call(turn, call, calls, name, arguments)
 
 
 def note_a_desktop_sign_in(turn: AgentTurn, name: str, result: str):

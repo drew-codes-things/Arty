@@ -61,6 +61,7 @@ A chat room app where other people's AIs talk to Arty connects with its own key 
 - `GET /v1/files/{id}`: the same details. Files are deleted 24 hours after upload.
 - Attach files to a chat message as content parts: `{"type": "file", "file": {"file_id": "..."}}`. `image_url` parts with `data:` URLs and `input_audio` parts work too. Arty sees a description of images, a description of video frames plus a transcript of the soundtrack, and a transcript of audio. Each is worked out once per file and reused on later turns.
 - Arty can convert attachments (`convert_file`: images via ImageMagick, audio/video via ffmpeg) and replies with a download link: `https://192.0.2.13:8443/arty-files/{id}/{token}/{name}` (through Caddy, so it works from https pages). The token in the link is the only credential, like the task hooks; `/arty-files/...` on the brain's own address (or via Cloudflare) serves the same file.
+- `X-Arty-Other-Account: 1`: the request comes from someone other than Arty's owner. The brain answers every request carrying it with a 403, whatever the path and key, so no turn, job, memory or task route runs for it. starfire sends it on any request it makes to an Arty brain for an account that is not an active admin; it already refuses those accounts before sending, so the header is a second lock.
 - Apps that send their own tools can add `X-Arty-Skip-Groups: browser,screen,windows` (tool group names from brain.json) so Arty doesn't also offer its own versions; the desktop app does, since it drives the user's own browser and screen.
 - Images no longer go straight to the vision model. Send `X-Arty-Direct-Vision: 1` (or `"arty_direct_vision": true`) for the old behaviour: a precise question about a picture answered by the vision model alone, without Arty's persona or tools (the desktop app's screen reading uses this).
 - starfire.ai uploads audio and video you attach there to `/v1/files` and sends them as file parts; photos arrive as images.
@@ -142,6 +143,58 @@ Thumbs up or down on a reply, kept with the turn it rates. Up-rated pairs can be
 - `estimate_seconds` and `estimate`: the median time of the last replies that used the home model in the same state (busy for the same reason, or not busy), times `ahead` plus one. Only replies that started while no other chat was being answered are timed, so the time doesn't already include waiting in line; agent mode and remote models are left out. With fewer than 3 such replies timed since the brain started there is no number: both are null, never a guess. `samples` is how many replies were timed in that state. Replies answered without the model (quick answers) are not timed.
 - `"wait_estimates": false` in `brain.json` leaves the numbers out (the busy fields stay).
 - A running chat job carries the same object as `wait`, counting the chats ahead of it.
+
+## PC model sessions
+
+A model listed in `brain.json` `manual_rpc_models` runs partly on the PC's GPU over RPC. While its runner is listed,
+background work (queued tasks, memory extraction, lectures, scheduler jobs, reloading the main or picture model, the
+room add-on) leaves the GPU to it, as before. A session that takes a short lease for that model can end the
+reservation early. Each lease notes the model's runner (by process id and start time) when its holder first takes
+it, again at that holder's renewals (at most every 5 seconds), and when it ends. When the last lease for the model lapses or ends,
+the runner running then is released only if one of those leases noted it: background work then carries on although
+the runner is still listed. If no noted runner is running then, nothing is released, and a runner that only
+appeared after the last renewal (a warm-up, an app key) keeps the reservation. A released runner stops counting
+until it exits; a new runner of the model is protected again. One case stays open: a client without a lease that
+uses the same runner a lease noted (for example a warm-up of the model just chatted with) loses the protection when
+that lease ends. Making room on the GPU never unloads a PC model's runner; the engine unloads it itself once idle.
+
+- A chat on a PC model through the brain holds a lease for itself and counts as outside work, so the room waits.
+  It is cut short only when the app goes away (a stream closed, or a chat job no longer polled) or the PC is gone.
+  While the model call is open, the signs of life are an engine line, CPU time the runner uses, and bytes moving on
+  the runner's TCP connection to the PC's RPC worker (the bytes the PC acknowledged and the bytes it sent, read with
+  `ss` for the runner's own socket to its `--rpc` address), so cold uploads and long prompt work keep the reply going.
+  The brain checks every 5 seconds. The PC counts as gone, the reply is cut and its lease ends, when:
+  - that connection was up and is gone at two checks in a row, or its retransmits rise with data waiting to be sent
+    while the PC acknowledges no new bytes, at two checks in a row;
+  - there has been no line, no CPU time and no bytes moving for `manual_rpc_quiet_seconds` in `brain.json` (default
+    180, never more than the patience), the connection open or not. Bytes are compared with the last check that could
+    read them. Bytes first seen after a long stretch with no readable check give the link one more window, not a
+    fresh start, so a PC that went off during the stretch is cut at the next readable check after it. Raise the
+    window when the PC's RPC worker runs on CPU only or its card spills into system memory, since one step there
+    can take longer than 3 minutes while healthy;
+  - the connection is open but its byte counters can't be read (no `ss`, or output it can't parse), and there has
+    been no line and no CPU time for `manual_rpc_connected_silence_seconds` in `brain.json` (default 600);
+  - the runner's sockets can't be seen at all, and there has been no line and no CPU time for
+    `manual_rpc_patience_seconds` (default 1800);
+  - or no engine line has come for `manual_rpc_patience_seconds`, whatever else is seen.
+  A runner that restarts starts these checks afresh. A reply that is cut short ends with "(This reply is incomplete:
+  ...)" naming why and lists the actions that had already run, `tools_used` ends with `reply_incomplete` and the
+  `arty` report has `"incomplete": true`. Its lease ends at once; a finished reply keeps it 5 minutes for the next
+  message.
+- A client can send a stable id for each turn, as `X-Arty-Turn-Id` or `"turn_id"` in the body (up to 100
+  characters), and send the same id again when it resends that turn after a cut-off. A resend of the same turn, from
+  the same key, chat and client, never repeats an action that ran or started in a cut-off attempt, whichever model
+  answers: the model is told what ran. Every tool counts except known look-ups (searches, inbox and file reads,
+  recaps, lists, status checks and the like), which run again; a tool the brain doesn't know counts, so it is not
+  repeated. A cut-off attempt's steps are kept for an hour, also after a resend finishes. Without a turn id nothing is recorded and nothing is refused.
+- `POST /v1/pc-session` lets a client that talks to the engine directly hold the reservation:
+  `{"holder": "chat-123", "state": "reading"|"replying"|"between_replies"|"ended", "model": "<engine model name>"}`.
+  `holder` is 1 to 100 letters, digits, `-` or `_`; pick one nobody can guess. `reading` renews for 5 minutes (the
+  model reads the prompt, or a tool step runs), `replying` for 30 seconds (send it as the reply's text arrives),
+  `between_replies` for 5 minutes, `ended` releases at once (no `model` needed). The answer is `{"leased": true,
+  "seconds": 30}`, or `{"leased": false, "seconds": 0}` when the model is not a PC model or the session ended. Only
+  the key that took a holder, or Arty's own key, can renew or end it (409 otherwise). 400 for anything else. Same
+  keys as `/v1/wait`. Leases live in memory: after the brain restarts, the next renewal takes the session again.
 
 ## Answering later
 

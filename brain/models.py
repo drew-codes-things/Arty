@@ -1,17 +1,22 @@
+import contextlib
+import ipaddress
 import json
 import logging
 import math
 import os
 import re
+import subprocess
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from typing import NamedTuple
 
 import named_model
 import notify
+import pc_lease
 from settings import CONFIG_FILE, ARTY_ENGINE_URL
 
 CACHE_SECONDS = 60
@@ -27,6 +32,25 @@ VRAM_BUDGET_MB = 11500
 LOAD_OVERHEAD = 1.2
 UNLOAD_WAIT_SECONDS = 30
 UNLOAD_POLL_SECONDS = 0.5
+STAT_UTIME_FIELD = 11
+STAT_STIME_FIELD = 12
+TCP_TABLES = ("tcp", "tcp6")
+TCP_ESTABLISHED = "01"
+TCP_REMOTE_FIELD = 2
+TCP_STATE_FIELD = 3
+TCP_INODE_FIELD = 9
+IPV4_BYTES = 4
+SOCKET_LINK = re.compile(r"socket:\[(\d+)\]")
+STAT_START_FIELD = 19
+RUNNER_ID_JOIN = ":"
+IPV6_ZONE = "%"
+SS_COMMAND = ("ss", "-tineH")
+SS_TIMEOUT_SECONDS = 3
+SS_SEND_QUEUE_FIELD = 2
+SS_INODE = re.compile(r"\bino:(\d+)\b")
+SS_BYTES_ACKED = re.compile(r"\bbytes_acked:(\d+)")
+SS_BYTES_RECEIVED = re.compile(r"\bbytes_received:(\d+)")
+SS_RETRANSMITS = re.compile(r"\bretrans:\d+/(\d+)")
 SOLO_LABEL = "{name} (on its own: no Arty, no memory)"
 SOLO_DESCRIPTION = "Talks straight to the model, like starfire. Nothing is saved to Arty's memory."
 
@@ -56,23 +80,218 @@ def rpc_runner_alias(arguments: list[str]) -> str:
     return arguments[index] if index < len(arguments) else ""
 
 
-def manual_rpc_models_running(proc_root=None) -> set[str]:
+def proc_folder(proc_root=None) -> Path:
+    return Path(proc_root) if proc_root is not None else Path("/proc")
+
+
+def manual_rpc_runners(proc_root=None) -> dict[str, str]:
     names = manual_rpc_names()
     if not names:
-        return set()
-    running = set()
-    for path in (Path(proc_root) if proc_root is not None else Path("/proc")).glob("[0-9]*/cmdline"):
+        return {}
+    running = {}
+    for path in proc_folder(proc_root).glob("[0-9]*/cmdline"):
         try:
             arguments = path.read_bytes().decode(errors="replace").split("\0")
         except OSError:
             continue
         if (alias := rpc_runner_alias(arguments)) in names:
-            running.add(alias)
+            running[alias] = runner_id(path.parent)
     return running
 
 
+def runner_id(folder: Path) -> str:
+    try:
+        started = (folder / "stat").read_text().rsplit(")", 1)[1].split()[STAT_START_FIELD]
+    except (OSError, IndexError):
+        started = ""
+    return f"{folder.name}{RUNNER_ID_JOIN}{started}"
+
+
+def runner_pid(runner: str) -> str:
+    return runner.split(RUNNER_ID_JOIN, 1)[0]
+
+
+def manual_rpc_models_running(proc_root=None) -> set[str]:
+    return set(manual_rpc_runners(proc_root))
+
+
 def manual_rpc_in_use(proc_root=None) -> bool:
-    return bool(manual_rpc_models_running(proc_root))
+    return pc_lease.lease.reserves(manual_rpc_runners(proc_root))
+
+
+def manual_rpc_alias(name: str) -> str:
+    if not name:
+        return ""
+    names = manual_rpc_names()
+    return next((alias for alias in (name, f"{name}{LATEST_TAG}", name.removesuffix(LATEST_TAG)) if alias in names), "")
+
+
+def is_manual_rpc_model(name: str) -> bool:
+    return bool(manual_rpc_alias(name))
+
+
+class LinkCounters(NamedTuple):
+    acked: int
+    received: int
+    retransmits: int
+    queued: int
+
+
+class RunnerActivity(NamedTuple):
+    cpu: tuple[int, ...] | None
+    connected: bool | None
+    runner: str = ""
+    links: dict[str, LinkCounters] | None = None
+
+
+def rpc_workers(arguments: list[str]) -> list[tuple[str, int]]:
+    if "--rpc" not in arguments:
+        return []
+    index = arguments.index("--rpc") + 1
+    listed = arguments[index] if index < len(arguments) else ""
+    workers = []
+    for part in listed.split(","):
+        host, _, port = part.strip().rpartition(":")
+        if host and port.isdigit():
+            workers.append((host.strip("[]").split(IPV6_ZONE, 1)[0], int(port)))
+    return workers
+
+
+def io_of(folder: Path) -> tuple[int, ...]:
+    try:
+        io = dict(line.split(":", 1) for line in (folder / "io").read_text().splitlines() if ":" in line)
+        return int(io["rchar"]), int(io["wchar"])
+    except (OSError, KeyError, ValueError):
+        return ()
+
+
+def cpu_of(folder: Path) -> tuple[int, ...] | None:
+    try:
+        stat = (folder / "stat").read_text().rsplit(")", 1)[1].split()
+        used = (int(stat[STAT_UTIME_FIELD]), int(stat[STAT_STIME_FIELD]))
+    except (OSError, ValueError, IndexError):
+        return None
+    return used + io_of(folder)
+
+
+def socket_inodes(folder: Path) -> set[str] | None:
+    try:
+        descriptors = list((folder / "fd").iterdir())
+    except OSError:
+        return None
+    inodes = set()
+    for descriptor in descriptors:
+        try:
+            target = os.readlink(descriptor)
+        except OSError:
+            continue
+        if found := SOCKET_LINK.fullmatch(target):
+            inodes.add(found.group(1))
+    return inodes
+
+
+def peer_of(hex_address: str) -> tuple[str, int]:
+    address, port = hex_address.split(":")
+    raw = bytes.fromhex(address)
+    if len(raw) == IPV4_BYTES:
+        return str(ipaddress.IPv4Address(raw[::-1])), int(port, 16)
+    ordered = b"".join(raw[start:start + IPV4_BYTES][::-1] for start in range(0, len(raw), IPV4_BYTES))
+    ip = ipaddress.IPv6Address(ordered)
+    return str(ip.ipv4_mapped or ip), int(port, 16)
+
+
+def established_peers(folder: Path, inodes: set[str]) -> dict[str, tuple[str, int]] | None:
+    peers, read_a_table = {}, False
+    for table in TCP_TABLES:
+        try:
+            rows = (folder / "net" / table).read_text().splitlines()[1:]
+        except OSError:
+            continue
+        read_a_table = True
+        for row in rows:
+            fields = row.split()
+            if len(fields) <= TCP_INODE_FIELD or fields[TCP_STATE_FIELD] != TCP_ESTABLISHED:
+                continue
+            if fields[TCP_INODE_FIELD] in inodes:
+                with contextlib.suppress(ValueError):
+                    peers[fields[TCP_INODE_FIELD]] = peer_of(fields[TCP_REMOTE_FIELD])
+    return peers if read_a_table else None
+
+
+def is_the_worker(peer: tuple[str, int], worker: tuple[str, int]) -> bool:
+    host, port = worker
+    if peer[1] != port:
+        return False
+    try:
+        return ipaddress.ip_address(host) == ipaddress.ip_address(peer[0])
+    except ValueError:
+        return True
+
+
+def worker_sockets(folder: Path, arguments: list[str]) -> set[str] | None:
+    workers = rpc_workers(arguments)
+    inodes = socket_inodes(folder)
+    if not workers or inodes is None:
+        return None
+    peers = established_peers(folder, inodes)
+    if peers is None:
+        return None
+    return {inode for inode, peer in peers.items() if any(is_the_worker(peer, worker) for worker in workers)}
+
+
+def socket_records(text: str) -> list[str]:
+    records = []
+    for line in text.splitlines():
+        if line[:1].isspace() and records:
+            records[-1] += f" {line.strip()}"
+        elif line.strip():
+            records.append(line.strip())
+    return records
+
+
+def counted(pattern: re.Pattern, record: str) -> int:
+    found = pattern.search(record)
+    return int(found.group(1)) if found else 0
+
+
+def parsed_links(text: str) -> dict[str, LinkCounters]:
+    links = {}
+    for record in socket_records(text):
+        inode, fields = SS_INODE.search(record), record.split()
+        if inode is None or len(fields) <= SS_SEND_QUEUE_FIELD or not fields[SS_SEND_QUEUE_FIELD].isdigit():
+            continue
+        links[inode.group(1)] = LinkCounters(counted(SS_BYTES_ACKED, record), counted(SS_BYTES_RECEIVED, record),
+                                             counted(SS_RETRANSMITS, record), int(fields[SS_SEND_QUEUE_FIELD]))
+    return links
+
+
+def link_counters(inodes: set[str]) -> dict[str, LinkCounters] | None:
+    if not inodes:
+        return {}
+    try:
+        listed = subprocess.run(SS_COMMAND, capture_output=True, text=True, timeout=SS_TIMEOUT_SECONDS, check=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        log.debug("couldn't read the PC link counters: %s", error)
+        return None
+    links = parsed_links(listed.stdout)
+    if not inodes <= links.keys():
+        return None
+    return {inode: links[inode] for inode in inodes}
+
+
+def manual_rpc_activity(alias: str, proc_root=None) -> RunnerActivity | None:
+    runner = manual_rpc_runners(proc_root).get(alias)
+    if runner is None:
+        return None
+    folder = proc_folder(proc_root) / runner_pid(runner)
+    try:
+        arguments = (folder / "cmdline").read_bytes().decode(errors="replace").split("\0")
+    except OSError:
+        return None
+    sockets = worker_sockets(folder, arguments)
+    connected = None if sockets is None else bool(sockets)
+    links = link_counters(sockets) if sockets else None
+    return RunnerActivity(cpu_of(folder), connected, runner, links)
 
 
 def _engine(path: str, body: dict | None = None, timeout: int = 30):
@@ -587,7 +806,7 @@ def make_room(name: str, budget_bytes: int) -> list[str]:
         in_use = sum(int(m.get("size_vram", 0)) for m in running)
         if in_use + _size_on_card(name, budget_bytes) <= budget_bytes:
             return []
-        others = [m["name"] for m in running]
+        others = [m["name"] for m in running if not is_manual_rpc_model(m["name"])]
         for other in others:
             _engine("/api/generate", {"model": other, "keep_alive": 0}, timeout=60)
         _wait_until_gone(others)

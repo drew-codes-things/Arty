@@ -1,8 +1,11 @@
 import json
 import os
+import shutil
+import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +25,7 @@ import lectures  # noqa: E402
 import memory_facts  # noqa: E402
 import model_choice  # noqa: E402
 import models  # noqa: E402
+import pc_lease  # noqa: E402
 
 PC_MODEL = "qwen3-dual-gpu:latest"
 MAIN = "main-model:27b"
@@ -41,9 +45,12 @@ class ManualRpcFixture(unittest.TestCase):
         self.proc = self.folder / "proc"
         self.proc.mkdir()
         self.write_config({"model": MAIN, "manual_rpc_models": [PC_MODEL]})
-        patcher = mock.patch.object(models, "CONFIG_FILE", str(self.config_file))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.lease = pc_lease.PcLease(runners=lambda: models.manual_rpc_runners(self.proc))
+        self.lease.renew("open-tab", PC_MODEL)
+        for patcher in (mock.patch.object(models, "CONFIG_FILE", str(self.config_file)),
+                        mock.patch.object(pc_lease, "lease", self.lease)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def write_config(self, config) -> None:
         self.config_file.write_text(json.dumps(config))
@@ -57,10 +64,156 @@ class ManualRpcFixture(unittest.TestCase):
         return models.manual_rpc_in_use(self.proc)
 
 
+SS_RECORD = ("ESTAB      0      {queued}     192.168.0.10:40000   192.0.2.10:50052 uid:0 ino:{inode} sk:1 <->\n"
+             "\t ts sack cubic wscale:10,10 rto:204 rtt:0.027/0.015 mss:1448 cwnd:10 bytes_sent:5000 "
+             "bytes_acked:{acked} bytes_received:{received} segs_out:4 {retrans}lastsnd:204 rcv_space:65495\n")
+
+
+class RunnerActivity(ManualRpcFixture):
+    def setUp(self):
+        super().setUp()
+        self.listed = ""
+        patcher = mock.patch.object(models.subprocess, "run",
+                                    side_effect=lambda *args, **kwargs: mock.Mock(stdout=self.listed))
+        self.ran = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def write_counters(self, pid: int, utime: int, stime: int, rchar: int | None = None, wchar: int | None = None,
+                       started: int = 9000) -> None:
+        folder = self.proc / str(pid)
+        if rchar is not None:
+            (folder / "io").write_text(f"rchar: {rchar}\nwchar: {wchar}\nsyscr: 1\n")
+        fields = ["S", "1", "1", "1", "0", "-1", "0", "0", "0", "0", "0", str(utime), str(stime), "0", "0", "20", "0",
+                  "8", "0", str(started), "0"]
+        (folder / "stat").write_text(f"{pid} (llama server) " + " ".join(fields) + "\n")
+
+    def write_sockets(self, pid: int, rows: dict[str, list[str]], inodes: list[str]) -> None:
+        folder = self.proc / str(pid)
+        (folder / "fd").mkdir()
+        for number, inode in enumerate(inodes, start=3):
+            os.symlink(f"socket:[{inode}]", folder / "fd" / str(number))
+        os.symlink("/dev/null", folder / "fd" / "0")
+        (folder / "net").mkdir()
+        heading = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+        for table, lines in rows.items():
+            (folder / "net" / table).write_text(heading + "".join(line + "\n" for line in lines))
+
+    def tcp_row(self, remote: str, state: str, inode: str) -> str:
+        return f"   0: 0A00A8C0:9C40 {remote} {state} 00000000:00000000 00:00000000 00000000     0        0 {inode} 1"
+
+    def test_the_runner_s_cpu_and_io_counters_are_read(self):
+        self.add_process(4001, runner_line(PC_MODEL, with_workers=True))
+        self.write_counters(4001, 7, 3, 100, 200)
+        self.assertEqual(models.manual_rpc_activity(PC_MODEL, self.proc).cpu, (7, 3, 100, 200))
+        self.assertEqual(models.manual_rpc_runners(self.proc), {PC_MODEL: "4001:9000"})
+
+    def test_a_runner_is_known_by_its_pid_and_start_time(self):
+        self.add_process(4001, runner_line(PC_MODEL, with_workers=True))
+        self.write_counters(4001, 7, 3, started=9000)
+        first = models.manual_rpc_runners(self.proc)[PC_MODEL]
+        self.write_counters(4001, 7, 3, started=9500)
+        self.assertNotEqual(models.manual_rpc_runners(self.proc)[PC_MODEL], first)
+        self.assertEqual(models.manual_rpc_activity(PC_MODEL, self.proc).runner, "4001:9500")
+
+    def test_cpu_time_is_still_read_when_io_is_not(self):
+        self.add_process(4001, runner_line(PC_MODEL, with_workers=True))
+        self.write_counters(4001, 7, 3)
+        self.assertEqual(models.manual_rpc_activity(PC_MODEL, self.proc).cpu, (7, 3))
+
+    def test_a_runner_that_cannot_be_read_or_is_not_running_gives_nothing(self):
+        self.assertIsNone(models.manual_rpc_activity(PC_MODEL, self.proc))
+        self.add_process(4001, runner_line(PC_MODEL, with_workers=True))
+        self.assertEqual(models.manual_rpc_activity(PC_MODEL, self.proc), models.RunnerActivity(None, None, "4001:"))
+        (self.proc / "4001" / "stat").write_text("nonsense\n")
+        self.assertIsNone(models.manual_rpc_activity(PC_MODEL, self.proc).cpu)
+
+    def test_an_established_connection_to_the_rpc_worker_is_seen(self):
+        self.add_process(4001, runner_line(PC_MODEL, with_workers=True))
+        self.write_sockets(4001, {"tcp": [self.tcp_row("0A0200C0:C384", "01", "777")]}, ["777"])
+        self.assertTrue(models.manual_rpc_activity(PC_MODEL, self.proc).connected)
+
+    def test_an_ipv6_mapped_connection_to_the_worker_is_seen(self):
+        self.add_process(4001, runner_line(PC_MODEL, with_workers=True))
+        mapped = "0000000000000000FFFF00000A0200C0:C384"
+        self.write_sockets(4001, {"tcp": [], "tcp6": [self.tcp_row(mapped, "01", "778")]}, ["778"])
+        self.assertTrue(models.manual_rpc_activity(PC_MODEL, self.proc).connected)
+
+    def test_a_closed_foreign_or_other_process_connection_is_not_the_worker(self):
+        self.add_process(4001, runner_line(PC_MODEL, with_workers=True))
+        rows = [self.tcp_row("0A0200C0:C384", "06", "777"), self.tcp_row("0B0200C0:C384", "01", "778"),
+                self.tcp_row("0A0200C0:C384", "01", "999")]
+        self.write_sockets(4001, {"tcp": rows}, ["777", "778"])
+        self.assertIs(models.manual_rpc_activity(PC_MODEL, self.proc).connected, False)
+
+    def test_without_its_sockets_or_tables_the_connection_cannot_be_watched(self):
+        self.add_process(4001, runner_line(PC_MODEL, with_workers=True))
+        self.assertIsNone(models.manual_rpc_activity(PC_MODEL, self.proc).connected)
+        (self.proc / "4001" / "fd").mkdir()
+        self.assertIsNone(models.manual_rpc_activity(PC_MODEL, self.proc).connected)
+
+    def test_the_bytes_the_pc_acknowledged_and_sent_are_read_for_the_worker_socket(self):
+        self.add_process(4001, runner_line(PC_MODEL, with_workers=True))
+        self.write_sockets(4001, {"tcp": [self.tcp_row("0A0200C0:C384", "01", "777")]}, ["777"])
+        self.listed = (SS_RECORD.format(queued=0, inode="999", acked=1, received=1, retrans="")
+                       + SS_RECORD.format(queued=4096, inode="777", acked=52001, received=300, retrans="retrans:1/7 "))
+        activity = models.manual_rpc_activity(PC_MODEL, self.proc)
+        self.assertEqual(activity.links, {"777": models.LinkCounters(52001, 300, 7, 4096)})
+        self.assertEqual(self.ran.call_args.args[0], models.SS_COMMAND)
+
+    def test_link_counters_that_cannot_be_read_give_nothing(self):
+        self.add_process(4001, runner_line(PC_MODEL, with_workers=True))
+        self.write_sockets(4001, {"tcp": [self.tcp_row("0A0200C0:C384", "01", "777")]}, ["777"])
+        for listed in ("", "garbage without sockets\n", SS_RECORD.format(queued=0, inode="778", acked=1, received=1,
+                                                                            retrans="")):
+            with self.subTest(listed=listed[:20]):
+                self.listed = listed
+                activity = models.manual_rpc_activity(PC_MODEL, self.proc)
+                self.assertTrue(activity.connected)
+                self.assertIsNone(activity.links)
+        self.ran.side_effect = FileNotFoundError("ss")
+        self.assertIsNone(models.manual_rpc_activity(PC_MODEL, self.proc).links)
+
+    def test_a_scoped_ipv6_worker_address_matches_its_connection(self):
+        self.assertEqual(models.rpc_workers(["x", "--rpc", "[fe80::2%eth0]:50052"]), [("fe80::2", 50052)])
+        self.assertTrue(models.is_the_worker(("fe80::2", 50052), models.rpc_workers(["--rpc", "[fe80::2%eth0]:50052"])[0]))
+
+    def test_the_rpc_workers_are_read_from_the_runner_s_command_line(self):
+        self.assertEqual(models.rpc_workers(["x", "--rpc", "192.0.2.10:50052,pc.lan:50053,[fd00::2]:50054"]),
+                         [("192.0.2.10", 50052), ("pc.lan", 50053), ("fd00::2", 50054)])
+        self.assertEqual(models.rpc_workers(["x", "--rpc"]), [])
+        self.assertTrue(models.is_the_worker(("192.0.2.77", 50053), ("pc.lan", 50053)))
+
+
+class RealLinkCounters(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("ss"), "needs ss from iproute2")
+    def test_the_counters_of_a_real_local_socket_are_read_from_ss(self):
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            with socket.create_connection(server.getsockname()) as client:
+                accepted, _ = server.accept()
+                with accepted:
+                    client.sendall(b"x" * 5000)
+                    accepted.recv(10000)
+                    accepted.sendall(b"y" * 300)
+                    client.recv(1000)
+                    inode = str(os.fstat(client.fileno()).st_ino)
+                    deadline = time.monotonic() + 5
+                    while (links := models.link_counters({inode})) and links[inode].acked < 5000 \
+                            and time.monotonic() < deadline:
+                        time.sleep(0.05)
+        self.assertGreaterEqual(links[inode].acked, 5000)
+        self.assertEqual(links[inode].received, 300)
+        self.assertEqual(links[inode].queued, 0)
+
+
 class ManualRpcInUse(ManualRpcFixture):
     def test_a_listed_model_running_with_workers_is_in_use(self):
         self.add_process(4001, runner_line(PC_MODEL, with_workers=True))
         self.assertTrue(self.in_use())
+
+    def test_a_listed_model_running_with_no_session_renewing_its_lease_is_not_in_use(self):
+        self.add_process(4001, runner_line(PC_MODEL, with_workers=True))
+        self.lease.end("open-tab")
+        self.assertFalse(self.in_use())
 
     def test_the_main_model_on_this_server_alone_is_not_in_use(self):
         self.add_process(4001, runner_line(MAIN, with_workers=False))
