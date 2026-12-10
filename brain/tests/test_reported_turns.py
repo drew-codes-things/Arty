@@ -22,17 +22,17 @@ import connections  # noqa: E402
 import honesty  # noqa: E402
 import store  # noqa: E402
 
-TELL_THEM = "my phone's low don't worry about it can you tell Jacob and Jaden and above beautiful"
+TELL_THEM = "my phone's low don't worry about it can you tell Sam and Priya and above beautiful"
 WHY = "why are you gay"
 GARBLED = "can you Sharp"
 ON_THE_CALL = {"role": "system", "content": "The user is on a voice call with you and hears your reply read aloud. Answer "
                "in one to three short, natural spoken sentences. No lists, headings, markdown, emoji or links unless they "
                "ask for them."}
-OLD_FIRST_REPLY = ("I'll pass along your message to Jacob and Jaden. Let them know you think they're above beautiful. "
+OLD_FIRST_REPLY = ("I'll pass along your message to Sam and Priya. Let them know you think they're above beautiful. "
                    "I cannot pass along messages or interact with other people on your behalf.")
 WHY_REPLY = ("I'm not gay. I'm an AI assistant named Arty, and I don't have personal attributes like sexual orientation.")
-PASSED_ALONG = "I'll pass along your message to Jacob and Jaden. Let them know you think they're above beautiful."
-CLAIM = {"text": "I'll pass along your message to Jacob and Jaden.",
+PASSED_ALONG = "I'll pass along your message to Sam and Priya. Let them know you think they're above beautiful."
+CLAIM = {"text": "I'll pass along your message to Sam and Priya.",
          "correction": "I cannot pass along messages or interact with other people on your behalf."}
 BATTERY_CALL = {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "schedule_task", "arguments": {
     "when": "in 2 minutes", "reminder_text": "Check phone battery and charging status.", "title": "Phone Battery Reminder"}}}]}
@@ -84,7 +84,7 @@ class ReportedPhoneTurns(unittest.TestCase):
     def test_turn_one_is_said_to_them_out_loud_on_the_call(self):
         engine = ReportedEngine({"role": "assistant", "content": PASSED_ALONG}, claims=[CLAIM])
         done = self.job([ON_THE_CALL, {"role": "user", "content": TELL_THEM}], engine)
-        self.assertEqual(done["answer"], "Jacob and Jaden, you're above beautiful!")
+        self.assertEqual(done["answer"], "Sam and Priya, you're above beautiful!")
         self.assertEqual(done["tools_used"], [])
         self.assertEqual(engine.model_calls, 0)
 

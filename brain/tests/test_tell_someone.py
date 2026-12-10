@@ -22,7 +22,7 @@ import phone  # noqa: E402
 import said_to_them  # noqa: E402
 import shortcuts  # noqa: E402
 
-REPORTED = "my phone's low don't worry about it can you tell Jacob and Jaden and above beautiful"
+REPORTED = "my phone's low don't worry about it can you tell Sam and Priya and above beautiful"
 CALL_MODE = ("The user is on a voice call with you and hears your reply read aloud. Answer in one to three short, "
              "natural spoken sentences. No lists, headings, markdown, emoji or links unless they ask for them.")
 
@@ -38,24 +38,24 @@ def spoken(text: str, user_name: str = "") -> str | None:
 
 class SaidToThem(unittest.TestCase):
     def test_the_reported_request_is_said_to_both_of_them(self):
-        self.assertEqual(spoken(REPORTED), "Jacob and Jaden, you're above beautiful!")
+        self.assertEqual(spoken(REPORTED), "Sam and Priya, you're above beautiful!")
 
     def test_third_person_becomes_second_person(self):
-        self.assertEqual(spoken("tell Jacob he's great"), "Jacob, you're great!")
+        self.assertEqual(spoken("tell Sam he's great"), "Sam, you're great!")
         self.assertEqual(spoken("can you tell Sam and Priya they're amazing"), "Sam and Priya, you're amazing!")
         self.assertEqual(spoken("tell Priya her painting is lovely"), "Priya, your painting is lovely!")
         self.assertEqual(spoken("tell Sam that he plays guitar really well."), "Sam, you play guitar really well.")
         self.assertEqual(spoken("tell Sam, Alex and Jo they did brilliantly"), "Sam, Alex and Jo, you did brilliantly!")
 
     def test_say_to_and_let_know_are_the_same_request(self):
-        self.assertEqual(spoken("say to Jacob he's a star"), "Jacob, you're a star!")
-        self.assertEqual(spoken("can you let Jaden know that dinner is ready"), "Jaden, dinner is ready!")
+        self.assertEqual(spoken("say to Sam he's a star"), "Sam, you're a star!")
+        self.assertEqual(spoken("can you let Priya know that dinner is ready"), "Priya, dinner is ready!")
         self.assertEqual(spoken("say goodnight to Sam and Priya"), "Sam and Priya, goodnight!")
 
     def test_the_users_own_words_are_passed_on_as_theirs(self):
         self.assertEqual(spoken("tell my mum I'll be late", "Robin"), "Mum, Robin says: \"I'll be late.\"")
-        self.assertEqual(spoken("tell Jacob I love him", "Robin"), "Jacob, Robin says: \"I love you.\"")
-        self.assertEqual(spoken("tell Jacob I love him"), "Jacob, here's a message for you: \"I love you.\"")
+        self.assertEqual(spoken("tell Sam I love him", "Robin"), "Sam, Robin says: \"I love you.\"")
+        self.assertEqual(spoken("tell Sam I love him"), "Sam, here's a message for you: \"I love you.\"")
 
     def test_telling_arty_or_asking_a_question_is_left_alone(self):
         for text in ["tell me a joke", "can you tell me the time", "how do I tell Python to ignore warnings",
@@ -67,7 +67,7 @@ class SaidToThem(unittest.TestCase):
     def test_asking_for_a_text_is_a_text(self):
         told = said_to_them.tell_request("tell Sam by text that I'm on my way")
         self.assertEqual((told["people"], told["body"], told["by_text"]), (["Sam"], "I'm on my way", True))
-        self.assertTrue(said_to_them.tell_request("tell Jacob and Jaden on WhatsApp they're above beautiful")["by_text"])
+        self.assertTrue(said_to_them.tell_request("tell Sam and Priya on WhatsApp they're above beautiful")["by_text"])
 
 
 class Turns(unittest.TestCase):
@@ -83,7 +83,7 @@ class Turns(unittest.TestCase):
 
     def test_on_a_phone_call_the_reported_request_is_said_out_loud_with_nothing_else(self):
         reply, used, engine = self.turn(REPORTED, "phone", CALL_MODE)
-        self.assertEqual(reply, "Jacob and Jaden, you're above beautiful!")
+        self.assertEqual(reply, "Sam and Priya, you're above beautiful!")
         self.assertEqual(used, [])
         self.assertEqual(engine.bodies, [])
 
@@ -114,10 +114,10 @@ class Turns(unittest.TestCase):
                 self.assertEqual(action_in(reply), {"kind": "text", "who": "Sam", "body": "I'm on my way"})
 
     def test_a_text_to_several_people_opens_one_and_names_the_rest(self):
-        reply, used, _ = self.turn("tell Jacob and Jaden by text they're above beautiful", "android")
+        reply, used, _ = self.turn("tell Sam and Priya by text they're above beautiful", "android")
         self.assertEqual(used, ["phone_text"])
-        self.assertEqual(action_in(reply)["who"], "Jacob")
-        self.assertIn("Jaden", phone.without_action(reply))
+        self.assertEqual(action_in(reply)["who"], "Sam")
+        self.assertIn("Priya", phone.without_action(reply))
 
 
 class LongMessagesStayQuick(unittest.TestCase):
