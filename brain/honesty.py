@@ -9,6 +9,7 @@ import main_calls
 import models
 
 from archive import message_text
+from message_source import name_parts, sending_verbs_in
 from settings import ARTY_ENGINE_URL
 from reply_rules import TOOL_FAILED, is_client_refusal, NOT_ACTIONS, LOOK_ONLY_TOOLS, HELD_CALL_RESULTS
 from steering import LOOKUP_TOOLS
@@ -121,21 +122,112 @@ def did_not_work(result: str) -> bool:
     return bool(TOOL_FAILED.search(result)) or is_client_refusal(result) or was_held_back(result)
 
 
-def tool_results(conversation: list[dict], whole_conversation: bool = False) -> list[dict]:
+LOOKING_TOOLS = LOOK_ONLY_TOOLS | {"read_file", "list_files", "search", "find_files", "web_search", "web_fetch",
+                                   "command_output", "todo_write"}
+LOOKING_VERB_FIRST = re.compile(r"(?:\w+__)?(?:(?:computer|desktop|chrome)_)?(?:read|list|search|find|get|fetch|view|look|show|"
+                                r"screenshot|describe|status)(?:_|$)")
+CHANGE_VERBS = frozenset(
+    "send save replace create delete edit add set write clear remove move rename copy publish upload install apply patch put "
+    "insert append drop kill stop start push commit merge submit book buy pay forward notify fix run store archive deploy "
+    "cancel approve lock tag make print".split())
+NOUN_OR_CHANGE_VERBS = frozenset("message email update done reply".split())
+LOOK_VERBS = frozenset("read list search find get fetch view look show screenshot describe".split())
+CHANNEL_NOUNS = frozenset("email mail message messages msg".split())
+CONNECTORS = frozenset("and or then".split())
+TARGET_ARGUMENTS = ("path", "file_path", "command", "url", "query", "pattern")
+
+
+def counted_from(conversation: list[dict], whole_conversation: bool) -> int:
     last_request = max((index for index, message in enumerate(conversation) if message.get("role") == "user"), default=-1)
-    counted_from = 0 if whole_conversation else last_request + 1
-    return [message for message in conversation[counted_from:] if message.get("role") == "tool" and message.get("tool_name")]
+    return 0 if whole_conversation else last_request + 1
+
+
+def tool_results(conversation: list[dict], whole_conversation: bool = False) -> list[dict]:
+    return [message for message in conversation[counted_from(conversation, whole_conversation):]
+            if message.get("role") == "tool" and message.get("tool_name")]
+
+
+def call_target(arguments) -> str:
+    if not isinstance(arguments, dict):
+        return ""
+    return next((str(arguments[key]) for key in TARGET_ARGUMENTS if arguments.get(key)), "")
+
+
+def paired_target(waiting: list[tuple[str, str, object]], name: str, call_id: str = "") -> str:
+    by_id = [index for index, (wanted, _, _) in enumerate(waiting) if call_id and wanted == call_id]
+    by_name = [index for index, (_, called, _) in enumerate(waiting) if called == name]
+    for index in by_id or by_name[:1]:
+        _, _, arguments = waiting.pop(index)
+        return call_target(arguments)
+    return ""
+
+
+def targeted_results(conversation: list[dict], whole_conversation: bool = False) -> list[tuple[dict, str]]:
+    start, waiting, found = counted_from(conversation, whole_conversation), [], []
+    for index, message in enumerate(conversation):
+        if message.get("role") == "assistant" and message.get("tool_calls"):
+            waiting = [(str(call.get("id") or ""), (call.get("function") or {}).get("name", ""),
+                        (call.get("function") or {}).get("arguments")) for call in message["tool_calls"]]
+        elif message.get("role") == "tool" and message.get("tool_name"):
+            target = paired_target(waiting, message["tool_name"], str(message.get("tool_call_id") or ""))
+            if index >= start:
+                found.append((message, target))
+    return found
+
+
+def result_key(message: dict, target: str) -> tuple[str, str]:
+    return ("target", target) if target else ("tool", message["tool_name"])
+
+
+def starts_with_a_look(parts: list[str]) -> bool:
+    if parts[:1] and parts[0] in LOOK_VERBS:
+        return True
+    return len(parts) > 1 and parts[0] in CHANNEL_NOUNS and parts[1] in LOOK_VERBS
+
+
+def has_a_change_verb(name: str) -> bool:
+    parts = name_parts(name)
+    if set(parts) & CHANGE_VERBS or sending_verbs_in(name):
+        return True
+    looking = starts_with_a_look(parts)
+    for index, part in enumerate(parts):
+        if part in NOUN_OR_CHANGE_VERBS and (not looking or parts[index - 1] in CONNECTORS):
+            return True
+    return False
+
+
+def is_change(message: dict) -> bool:
+    name = message["tool_name"]
+    if name in LOOKING_TOOLS:
+        return False
+    if has_a_change_verb(name):
+        return True
+    return not (starts_with_a_look(name_parts(name)) or LOOKING_VERB_FIRST.match(name))
+
+
+def keeps_an_earlier_failed_change(earlier: dict | None, message: dict) -> bool:
+    return earlier is not None and is_change(earlier) and did_not_work(message_text(earlier)) and not is_change(message)
 
 
 def refused_a_step(conversation: list[dict]) -> bool:
     return any(was_held_back(message_text(message)) for message in tool_results(conversation))
 
 
+def last_results(results: list[tuple[dict, str]]) -> list[dict]:
+    latest: dict[tuple[str, str], dict] = {}
+    for message, target in results:
+        key = result_key(message, target)
+        if target and keeps_an_earlier_failed_change(latest.get(key), message):
+            continue
+        latest[key] = message
+    return list(latest.values())
+
+
 def client_tool_runs(conversation: list[dict], by_last_result: bool = False,
                      whole_conversation: bool = False) -> tuple[list[str], list[tuple[str, str]]]:
-    results = tool_results(conversation, whole_conversation)
-    used = [message["tool_name"] for message in results]
-    judged = {message["tool_name"]: message for message in results}.values() if by_last_result else results
+    results = targeted_results(conversation, whole_conversation)
+    used = [message["tool_name"] for message, _ in results]
+    judged = last_results(results) if by_last_result else [message for message, _ in results]
     failed = [(message["tool_name"], message_text(message)[:300]) for message in judged if did_not_work(message_text(message))]
     return used, failed
 
@@ -151,6 +243,15 @@ def empty_reply(conversation: list[dict]) -> str:
     if not steps:
         return LOST_TRAIN_OF_THOUGHT
     return LOST_TRACK_AFTER_STEPS.format(steps="1 step" if len(steps) == 1 else f"{len(steps)} steps")
+
+
+def failed_this_request(conversation: list[dict]) -> bool:
+    return bool(client_tool_runs(conversation, by_last_result=True)[1])
+
+
+def some_step_worked(conversation: list[dict]) -> bool:
+    finished = last_results(targeted_results(conversation, whole_conversation=True))
+    return any(not did_not_work(message_text(message)) for message in finished)
 
 
 def some_tool_worked(tools_used: list[str], failed: list[tuple[str, str]]) -> bool:

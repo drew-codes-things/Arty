@@ -1,5 +1,6 @@
 package app.arty.core
 
+import org.json.JSONObject
 import kotlin.math.ceil
 
 data class HeldItem(
@@ -177,7 +178,13 @@ object ForgetWindow {
     }
 }
 
-data class ForgetResult(val removed: Int, val entitiesRemoved: List<String>)
+data class ForgetResult(val removed: Int, val entitiesRemoved: List<String>, val warning: String? = null)
+
+object MemoryWarning {
+    fun from(answer: JSONObject): String? = (answer.opt("warning") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun shown(done: String, warning: String?): String = listOfNotNull(done, warning?.trim()?.takeIf { it.isNotEmpty() }).joinToString(" ")
+}
 
 object ChatIds {
     private const val MAX_CHARS = 100

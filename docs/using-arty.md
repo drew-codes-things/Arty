@@ -94,6 +94,11 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   plain chat, with no Arty persona, tools or memory.
 - **Approvals**: in chat Arty asks and acts when you say yes; for background tasks, Updates in the phone and desktop
   apps shows Approve and Deny. The rules are under `approval` in `brain.json`.
+- **Picking a chat up days later**: the apps send when each message was written, so "tomorrow" in Friday's message
+  still means Saturday when you reply on Monday. If you say yes on Monday to something that was for Saturday, Arty
+  doesn't do it: it says the day has passed and asks when you want it instead. A chat with no dates in it just carries
+  on. A one-off scheduled job that missed its day while Arty was off isn't run late either; you get a notification
+  asking whether to reschedule it.
 - **Messages to other people**: a message goes out without a question only when it is exactly what you typed after
   the recipient in your latest message: "Tell Priya I'm running 10 minutes late", "Text mum where are you" or "Text mum
   👍" send as typed. The recipient has to come straight after the sending word, only "please", "thanks", "thank you"
@@ -116,10 +121,61 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   a new job), out of memory into `/srv/ai/memory/archived-facts.jsonl`, with the reason. Nothing is deleted: say "undo
   the memory tidy-up" to put the last night's facts back. `memory_tidy` in `brain.json` takes `"enabled": false` or
   another `"hour"`.
+- **Seeing and correcting what Arty remembers**: after a reply, ask "why do you think that about me?" (or "how do
+  you know that about me?", "is that from your memory?") and Arty lists the saved facts that reply matches, each
+  with when and how it was saved (from a chat with the message you said it in, by its memory tool, or on a memory
+  page; where a fact came from is kept for eight days). A plain "why do you think that?" is a question about the
+  reasoning and goes to the model. Then say "forget that" to stop using them in every chat, "change that to ..." to
+  correct a single fact for every future chat and device, or start a message with "just for this chat," to go by
+  something else in that chat only (nothing is saved and other chats keep the saved fact). A "why" about a reply no
+  saved fact matches is answered normally. "From now on, ..." is saved as a lasting preference and the reply ends
+  by saying what was saved; "from now on" for one thing ("in this file", "in this thread", "for this document") is
+  not saved and only holds in that chat, unless it adds "or any other" ("in this chat or any other"). The note
+  saying what was saved comes on every kind of reply. A one-off ("just this once", "for now", "for this chat", "just
+  for today", "this week", "at the moment") at the start or end of a message is never picked up on its own, though
+  "This week I started ..." and other things that happened still are; "remember that ..."
+  is always saved unless it says "just for this chat". The memory page in starfire and the apps can also edit or
+  remove any fact.
+- **What stays in chat history**: forgetting or changing a fact takes it out of Arty's memory, not out of your past
+  chats: they still hold what you said, word for word. As background for new chats, in Arty's search of past chats,
+  in "what did we talk about?" and in the weekly recap's list of what you asked, Arty leaves out the message the fact
+  was learned from (when it has three or more real words) and the forget itself. When you forget (not correct) a
+  fact, it also leaves out any later message or reply that repeats it: most of its words for a fact of three or more
+  words besides the name, or both words in one sentence for a fact of two. Arty only knows the message a fact came
+  from for eight days, and not at all for facts its memory tool saved, so when such a fact is forgotten, new chats
+  also stop getting the conversations from before the forget as background: that costs some continuity but stops a
+  reworded mention bringing the fact back. Search, "what did we talk about?" and the weekly recap still list an
+  earlier message that says the fact in other words: only the fact's own words are matched there, because leaving
+  out every earlier chat would empty those recaps. Correcting a fact, on the memory page, with "change that to"
+  or by Arty's memory tool, does the same for the background, so the old wording does not ride along, but later
+  chats about the corrected fact stay. The memory tool's delete only counts as a correction when, in the same turn
+  (or within the undo window after the delete ran), it successfully adds a new version of that fact to the same name,
+  keeping at least three quarters of its words and adding none that take it back ("no longer", "not", "cannot",
+  "removed", "private", "forgotten": these count when they start the note or sit within three words of the old fact's
+  own words, and "asked" or "mentioned" only at the start of the note; "No 5 Baker Street" is not a take-back);
+  any other delete is a forget, whatever else is still saved. A correction that comes after its delete
+  takes back only that delete's own words, never an earlier forget of the same fact. When the memory tool deletes a
+  whole name, every fact saved under it is forgotten this way too. Arty keeps at most 2000 forgotten facts' words
+  (the oldest forgets are never pushed out): if one forget would take the list past 2000, the facts that do not fit keep only
+  their source messages and the cut-off, and the reply says so like any partly applied forget. If Arty cannot read
+  its memory to check what a whole-name delete removed, the delete still happens, the cut-off is set and the reply says it is not
+  fully forgotten. The words left out
+  are kept only as hashes keyed with a secret made on the first forget (`/srv/ai/secrets/recall-left-out.key`,
+  readable by Arty only), so the file cannot be read back with a word list. While earlier forgets' words exist, Arty
+  never makes a new key: if the key is missing or replaced, it stops checking those words (their source messages and
+  the cut-off still apply), keeps them for when the key is back, logs it once and says so on the next forget, which
+  also starts a new cut-off. If a forget can't fully update the left-out list, the chat reply, the memory pages in
+  starfire and the apps, and an update (when Arty's memory tool deleted the fact after the reply, or the turn failed
+  after it) say so
+  instead of "Done". If the left-out file can't be read, Arty leaves all past chats out of those places until it is
+  fixed. The conversations list still shows everything. The nightly tidy-up's archive (below) keeps only facts it
+  moved there itself.
 - **Other accounts**: Arty only answers its owner. starfire offers Arty models to its admin accounts only, and the
   brain refuses any request starfire marks as from another of its accounts.
 - **Where things live**: memory in `/srv/ai/memory/memory.json`, past chats in `/srv/ai/memory/conversations/`,
-  tasks and schedules in `/srv/ai/brain/state/arty.db`.
+  tasks and schedules in `/srv/ai/brain/state/arty.db`, what is left out of recall in
+  `/srv/ai/brain/state/left-out-of-recall.json` with its key in `/srv/ai/secrets/recall-left-out.key` (back them up
+  together).
 
 ## Safety
 

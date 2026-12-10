@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, clipboard, globalShortcut, ipcMain, screen, dialog, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, clipboard, globalShortcut, ipcMain, screen, dialog, shell, powerMonitor } = require('electron');
 const controlIndicator = require('./control-indicator');
 const fs = require('fs');
 const path = require('path');
@@ -6,6 +6,7 @@ const { spawn } = require('child_process');
 const dependencies = require('./dependencies');
 const platform = require('./platform');
 const serviceProof = require('./service-proof');
+const artyboxWindow = require('./artybox-window');
 const updateNotice = require('./update-notice');
 
 // The window stays on top and goes where it was left, which a native Wayland window
@@ -50,6 +51,8 @@ let bridgeTrusted = false;
 const portWarning = serviceProof.createPortWarning();
 const updatePreferences = { enabled: true, dismissed: '' };
 let shownUpdate = null;
+let artyboxWin = null;
+let artyboxOpening = false;
 let updateChecker = null;
 
 // ---------- the local service (server/arty_server.py) ----------
@@ -418,6 +421,7 @@ function buildTray() {
     { label: 'Connect to another Arty…', click: () => { win.show(); win.focus(); win.webContents.send('connect'); } },
     { label: 'Link a phone…', click: () => { win.show(); win.focus(); win.webContents.send('phone-code'); } },
     { label: 'Chrome sites…', click: () => { win.show(); win.focus(); win.webContents.send('chrome-sites'); } },
+    { label: 'ArtyBox', click: openArtybox },
     { label: 'Link starfire…', click: () => { win.show(); win.focus(); win.webContents.send('starfire-link'); } },
     { label: 'Let Arty control the screen', type: 'checkbox', checked: screenControlOn, click: (item) => setScreenControl(item.checked) },
     { label: 'Tell me about new versions', type: 'checkbox', checked: updatePreferences.enabled, click: (item) => setUpdateCheck(item.checked) },
@@ -428,6 +432,50 @@ function buildTray() {
   refreshTrayMenu = () => tray.setContextMenu(menu());
   tray.on('click', toggleWindow);
   win.on('always-on-top-changed', () => tray.setContextMenu(menu()));
+}
+
+const ARTYBOX_ERROR_TITLE = 'Arty can’t open ArtyBox';
+
+async function fetchArtyboxLink() {
+  if (!bridgeTrusted) throw new Error('Arty’s local service is not trusted yet. Try again in a moment.');
+  return artyboxWindow.fetchLink({ fetch, bridgeUrl: BRIDGE_URL, token: serviceToken() });
+}
+
+function closeArtybox(message) {
+  if (artyboxWin && !artyboxWin.isDestroyed()) artyboxWin.close();
+  dialog.showErrorBox(ARTYBOX_ERROR_TITLE, message);
+}
+
+function watchArtyboxBrain(window, auth) {
+  const proving = artyboxWindow.keepProving({ auth, fetchLink: fetchArtyboxLink, onLost: closeArtybox });
+  const recheckAfterWake = () => { proving.recheck(); };
+  powerMonitor.on('resume', recheckAfterWake);
+  window.on('closed', () => {
+    proving.stop();
+    auth.revoke();
+    powerMonitor.removeListener('resume', recheckAfterWake);
+    artyboxWin = null;
+  });
+}
+
+async function openArtybox() {
+  if (artyboxWin && !artyboxWin.isDestroyed()) {
+    artyboxWin.show();
+    artyboxWin.focus();
+    return;
+  }
+  if (artyboxOpening) return;
+  artyboxOpening = true;
+  try {
+    const link = await fetchArtyboxLink();
+    const auth = artyboxWindow.createBrainAuth(link);
+    artyboxWin = artyboxWindow.openWindow({ BrowserWindow, link, auth, icon: path.join(__dirname, 'assets', 'icon.png'), onBlocked: closeArtybox });
+    watchArtyboxBrain(artyboxWin, auth);
+  } catch (error) {
+    dialog.showErrorBox(ARTYBOX_ERROR_TITLE, error.message);
+  } finally {
+    artyboxOpening = false;
+  }
 }
 
 function showUpdate(notice) {

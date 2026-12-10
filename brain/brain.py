@@ -26,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import NamedTuple
 
 import app_api
+import artybox_app
 import attachments
 import auto_choice
 import named_model
@@ -35,6 +36,7 @@ import code_sandbox
 import connections
 import content_rules
 import content_screen
+import date_gap
 import desktop_look
 import devices
 import drafts
@@ -54,6 +56,7 @@ import lectures
 import mail_box
 import main_calls
 import media
+import memory_control
 import memory_edits
 import memory_facts
 import model_choice
@@ -67,6 +70,7 @@ import policy
 import private_text
 import quick
 import ratings
+import recall_left_out
 import remote_sessions
 import reply_wait
 import research
@@ -100,9 +104,10 @@ from memory_facts import (remember_reply, forget_reply, restore_memory_reply, ex
 from model_choice import (MODEL_ID, ENGINE_DOWN, VISION_KEEP_ALIVE, VISION_MAIN_RETURN_SECONDS, chosen_model,
     session_keep_alive, use_requested_model, arty_description, chat_model, main_model_return)
 from native_calls import NATIVE_TOOL_ERRORS, look_up_first, declined_reply, run_native, convert_attachment
+from prompting import local_zone
 from attachments import vision_model, expand_attachments, has_new_picture, to_engine_messages, typed_texts
 from agent_loop import (know_the_page, private_upload, turn_rounds, WindowOverflow, MessageTooLong, AgentRun, run_agent,
-                        ROUNDS_KEY, finished_answer)
+                        ROUNDS_KEY, SCREEN_STOPPED, finished_answer)
 from honesty import client_tool_runs, empty_reply, be_honest
 from shortcuts import (addressed_to_arty, TALKED_ABOUT, recap_conversations, phone_action, camera_action, asks_for_something_else,
     quick_action, judge_answer, researched_answer, solo_turn, said_aloud, needs_owner_data, LOCAL_MODEL_NEEDED)
@@ -144,6 +149,7 @@ log = logging.getLogger("brain")
 
 
 SENDS_FILES = {"convert_file", *sharing.TOOLS}
+MEMORY_CONTROL_TOOL = recall_left_out.MEMORY_CONTROL_TOOL
 OTHER_ACCOUNT_HEADER = "X-Arty-Other-Account"
 OTHER_ACCOUNT_MARK = "1"
 OTHER_ACCOUNT_REFUSED = "Arty only answers its owner: this request says it comes from another account."
@@ -193,15 +199,16 @@ def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on
     early_text_replaced (the app shows the answer in their place) and a false claim among them was taken back.
     client names the calling app when it says ("phone": the Arty phone app, which can open calls and texts)."""
     caller = caller or NO_CALLER
+    messages, timed = date_gap.taken_times(messages)
     if (undone := undo_held_reply(messages, client, caller)) is not None:
         return undone, [UNDO_HELD_TOOL], {}, None
-    later, messages, answering_now = answer_later_or_now(messages, client)
+    later, messages, answering_now = answer_later_or_now(messages, client, date_gap.question_sent(timed))
     if later is not None:
         return later, [later_queue.QUEUED_TOOL], {}, None
     started, alone = time.monotonic(), not owner_activity.is_chatting()
     with owner_activity.chatting(), attachments.describing_for_the_turn(), \
             held_actions.turn(conversation_key(messages, client, caller), caller.key) as held, \
-            later_queue.offers_off(answering_now), pc_turn.turn(turn_key):
+            later_queue.offers_off(answering_now), pc_turn.turn(turn_key), date_gap.for_turn(timed):
         try:
             answer, tools_used, raw, client_calls = turn_answer(messages, requested_model, client_tools, skip_groups, on_text,
                                                                 client, any_installed, agent, on_thinking, on_model,
@@ -318,18 +325,35 @@ def turn_answer(messages, requested_model, client_tools, skip_groups, on_text, c
             on_model(named_pick(asked))
     if solo := models.solo_choice(requested_model):
         return solo_turn(solo["name"], messages, client)
+    guarded = content_screen.GuardedText(content_screen.after_the_held_reasoning(on_text, on_thinking), earlier_words(messages),
+                                         last_user_text(messages)) if on_text else None
+    screen_stopped = content_screen.stop_check(guarded)
     try:
-        if local_addon and (handled := local_addon.turn(messages, requested_model, client_tools, skip_groups, on_text)) is not None:
-            return handled
+        if local_addon and (handled := local_addon.turn(messages, requested_model, client_tools, skip_groups, guarded)) is not None:
+            return refused_when_stopped(handled, screen_stopped)
         private = private_text_of_turn(messages, client_tools)
-        guarded = content_screen.GuardedText(on_text, earlier_words(messages), last_user_text(messages)) if on_text else None
         stream = private_text.GuardedStream(guarded, private) if guarded else None
         answer, tools_used, raw, client_calls = arty_turn(messages, requested_model, client_tools, skip_groups, stream, client,
-                                                          any_installed, agent, on_thinking, on_model, early_text_replaced)
+                                                          any_installed, agent, on_thinking, on_model, early_text_replaced,
+                                                          screen_stopped=screen_stopped)
     except MessageTooLong as too_long:
         return str(too_long), [], {}, None
+    content_screen.finish_reading(on_thinking)
+    if screen_stopped and screen_stopped():
+        return stopped_answer(tools_used, raw)
     kept = stream.kept(answer or "") if stream else 0
     return private_text.without_hidden_text(answer, private, kept), tools_used, raw, client_calls
+
+
+def stopped_answer(tools_used: list, raw: dict):
+    log.info("held back the rest of a streamed reply that broke the minors rule")
+    return content_screen.MINORS_REPLY, content_screen.with_minors_tool(tools_used), raw, None
+
+
+def refused_when_stopped(handled: tuple, screen_stopped):
+    if screen_stopped and screen_stopped():
+        return stopped_answer(handled[1], handled[2])
+    return handled
 
 
 def last_user_text(messages: list) -> str:
@@ -344,10 +368,34 @@ def system_text_of(messages: list) -> str:
     return "\n".join(message_text(m) for m in messages if m.get("role") == "system").strip()
 
 
-def arty_turn(messages, requested_model="", client_tools=None, skip_groups=(), on_text=None, client="", any_installed=False,
-              agent=False, on_thinking=None, on_model=None, early_text_replaced=False, names_a_model=False):
+def arty_turn(*turn, **options):
+    asked_to_keep: list[tuple[str, bool]] = []
+    with memory_facts.changes_in_turn() as changes:
+        try:
+            answer, tools_used, raw, client_calls = reply_to_turn(asked_to_keep, *turn, **options)
+        except Exception:
+            memory_facts.send_update(changes.warnings)
+            raise
+    if answer == NOT_FOR_ME:
+        return answer, tools_used, raw, client_calls
+    if client_calls is None:
+        answer = memory_facts.with_warnings(changes, answer)
+    else:
+        memory_facts.warn(changes, changes.warnings)
+    if not asked_to_keep:
+        return answer, tools_used, raw, client_calls
+    said, is_new = asked_to_keep[-1]
+    saved = memory_control.save_lasting(said) if is_new else memory_control.saved_earlier_in_the_turn(said)
+    if saved and client_calls is None:
+        answer = f"{answer}\n\n{memory_control.saved_note(saved)}"
+    return answer, tools_used, raw, client_calls
+
+
+def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None, skip_groups=(), on_text=None, client="",
+                  any_installed=False, agent=False, on_thinking=None, on_model=None, early_text_replaced=False,
+                  names_a_model=False, screen_stopped=None):
     if agent:
-        return agent_turn(messages, requested_model, client_tools, on_text, any_installed, on_thinking, client)
+        return agent_turn(messages, requested_model, client_tools, on_text, any_installed, on_thinking, client, screen_stopped)
     config = connections.load_config()
     last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
     said = user_words(message_text(last_user), client) if last_user is not None else ""
@@ -357,7 +405,7 @@ def arty_turn(messages, requested_model="", client_tools=None, skip_groups=(), o
         auto_role, turn_model = "", chat_model(config, requested_model, said, has_new_picture(messages))
     use_requested_model(config, turn_model, any_installed, by_hand=not auto_role and turn_model == requested_model)
     attachments.turn_runs_on(config["model"])
-    config = content_rules.turn_config(config)
+    config = memory_control.turn_config(content_rules.turn_config(config), messages)
     log.info("this turn runs on %s%s", config["model"], f" (Arty Auto: {auto_role})" if auto_role else "")
     if on_model:
         on_model(auto_choice.picked(config, auto_role))
@@ -376,6 +424,10 @@ def arty_turn(messages, requested_model="", client_tools=None, skip_groups=(), o
         if remote_turn and needs_owner_data(said, client):
             log.info("a remote model was asked for something that needs the owner's own things")
             return LOCAL_MODEL_NEEDED, [], {}, None
+        if messages[-1].get("role") == "user" and (stale := date_gap.turn_stale_go_ahead(local_zone(config))) is not None:
+            log.info("a go-ahead came after the day it was for; asked about rescheduling instead")
+            archive_turn(config, said, stale, [date_gap.STALE_TOOL])
+            return stale, [date_gap.STALE_TOOL], {}, None
     if last_user is not None and not remote_turn and client != later_queue.LATER_CLIENT:
         if quizzing := personal.quiz_turn(said, lambda q, e, g: judge_answer(config, q, e, g), client,
                                           asks_for_something_else(said)):
@@ -415,6 +467,13 @@ def arty_turn(messages, requested_model="", client_tools=None, skip_groups=(), o
             reply = email_watch.unread(connections.hub.call)
             archive_turn(config, said, reply, ["workspace__gmail_search"])
             return reply, ["workspace__gmail_search"], {}, None
+        if (reply := memory_control.memory_reply(config, said, messages)) is not None:
+            archive_turn(config, said, reply, [MEMORY_CONTROL_TOOL])
+            return reply, [MEMORY_CONTROL_TOOL], {}, None
+        if memory_control.lasting_to_save(said):
+            if (last_role := messages[-1].get("role")) in ("user", "tool"):
+                asked_to_keep.append((said, last_role == "user"))
+            config = {**config, "auto_memory": False}
         if (reply := remember_reply(said)) is not None:
             archive_turn(config, said, reply, ["memory__add_observations"])
             return reply, ["memory__add_observations"], {}, None
@@ -499,7 +558,10 @@ def arty_turn(messages, requested_model="", client_tools=None, skip_groups=(), o
     outcome = run_agent(config, state, run=AgentRun(chat_approved=policy.approved_reason(conversation, message_text),
                                                     client=client, client_system=client_system, client_tools=client_tools,
                                                     skip_groups=skip_groups, draft=draft, looked_up=looked_up,
-                                                    client_texts=hidden_notes.known_to_the_client(messages, client_tools)))
+                                                    client_texts=hidden_notes.known_to_the_client(messages, client_tools),
+                                                    screen_stopped=screen_stopped))
+    if outcome["status"] == SCREEN_STOPPED:
+        return stopped_chat_reply(config, conversation, client, outcome)
     if outcome["status"] == "client_tools":
         if content_screen.calls_cross_the_line(outcome["content"], outcome["calls"], earlier_words(messages), said):
             log.info("held back tool calls that broke the minors rule")
@@ -536,7 +598,8 @@ def arty_turn(messages, requested_model="", client_tools=None, skip_groups=(), o
                 answer += f"\n\n{link.group(0)}"
     user_messages = [m for m in conversation if m.get("role") == "user"]
     user_text = user_words(message_text(user_messages[-1]), client) if user_messages else ""
-    if declined_answer := content_screen.declined_reply(answer, earlier_words(content_screen.system_messages(messages) + conversation), user_text):
+    screened_context = earlier_words(content_screen.system_messages(messages) + conversation)
+    if declined_answer := content_screen.declined_final_reply(answer, screened_context, user_text):
         log.info("held back a reply that broke the minors rule")
         answer = declined_answer
         outcome["tools_used"].append("safety_minors")
@@ -547,7 +610,7 @@ def arty_turn(messages, requested_model="", client_tools=None, skip_groups=(), o
         archive_turn(config, user_text, answer, outcome["tools_used"])
         note_follow_ups(config, said)
         note_revision_offer(said, answer)
-        if config.get("auto_memory", True):
+        if config.get("auto_memory", True) and not memory_control.is_for_now_only(user_text):
             threading.Thread(target=extract_memories, args=(config, user_text, answer), kwargs={"prefix": state.get("prefix")},
                              daemon=True).start()
     return answer, outcome["tools_used"], outcome["raw"], None
@@ -567,6 +630,14 @@ def note_follow_ups(config: dict, user_text: str):
         follow_ups.remember_events(user_text)
     except OSError as error:
         log.warning("couldn't save a follow-up for later: %s", error)
+
+
+def stopped_chat_reply(config, conversation, client, outcome):
+    tools_used = content_screen.with_minors_tool(outcome["tools_used"])
+    user_messages = [m for m in conversation if m.get("role") == "user"]
+    if user_messages and (user_text := user_words(message_text(user_messages[-1]), client)):
+        archive_turn(config, user_text, content_screen.MINORS_REPLY, tools_used)
+    return content_screen.MINORS_REPLY, tools_used, outcome["raw"], None
 
 
 def approval_reply(config, conversation, client, draft, outcome):
@@ -803,6 +874,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.download(segments)
         if segments[:1] == [web_app.PREFIX]:
             return self.web_app_file(segments)
+        if segments[:1] == [artybox_app.PREFIX]:
+            return self.artybox_file(segments)
         if is_room_key(self.headers.get("Authorization", "")):
             return self.room_request("GET", segments)
         if not self.authorised():
@@ -1256,21 +1329,47 @@ class Handler(BaseHTTPRequestHandler):
         while chunk := handle.read(1 << 20):
             self.wfile.write(chunk)
 
-    def web_app_file(self, segments):
-        if urllib.parse.urlsplit(self.path).path == f"/{web_app.PREFIX}":
+    def artybox_file(self, segments):
+        if artybox_app.is_avatar_route(segments):
+            return self.artybox_avatar()
+        return self.web_app_file(segments, artybox_app)
+
+    def artybox_avatar(self):
+        if not self.authorised():
+            return
+        found = artybox_app.avatar_file()
+        if found is None:
+            return self.send_json(404, {"error": {"message": "no character is set up on this Arty"}})
+        try:
+            handle = found.open("rb")
+        except OSError:
+            log.exception("the ArtyBox character could not be opened")
+            return self.send_json(503, {"error": {"message": "the character file could not be read just now"}})
+        with handle:
+            size = os.fstat(handle.fileno()).st_size
+            self.send_response(200)
+            self.send_header("Content-Length", str(size))
+            for name, value in artybox_app.AVATAR_HEADERS.items():
+                self.send_header(name, value)
+            self.end_headers()
+            while chunk := handle.read(1 << 20):
+                self.wfile.write(chunk)
+
+    def web_app_file(self, segments, served=web_app):
+        if urllib.parse.urlsplit(self.path).path == f"/{served.PREFIX}":
             self.send_response(301)
-            self.send_header("Location", f"/{web_app.PREFIX}/")
+            self.send_header("Location", f"/{served.PREFIX}/")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        found = web_app.find(segments)
+        found = served.find(segments)
         if found is None:
             return self.send_html(404, "Not found", "")
         data = found.read_bytes()
         self.send_response(200)
-        self.send_header("Content-Type", web_app.content_type(found))
+        self.send_header("Content-Type", served.content_type(found))
         self.send_header("Content-Length", str(len(data)))
-        for name, value in web_app.SECURITY_HEADERS.items():
+        for name, value in served.SECURITY_HEADERS.items():
             self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
@@ -1393,7 +1492,7 @@ class Handler(BaseHTTPRequestHandler):
                 with stream, main_calls.answering_while(lambda: stream.open):
                     answer, tools_used, raw, client_calls = run_turn(
                         *turn, on_text=send_early, client=client, any_installed=any_installed, agent=agent,
-                        on_thinking=content_screen.GuardedText(send_reasoning, earlier_words(messages), last_user_text(messages))
+                        on_thinking=content_screen.SentenceGuardedText(send_reasoning, earlier_words(messages), last_user_text(messages))
                         if agent and asked_for_reasoning else None, on_model=chosen.update, names_a_model=names_a_model,
                         caller=caller, turn_key=turn_key)
             except WindowOverflow as overflow:
@@ -1475,12 +1574,12 @@ def load_local_addon():
 local_addon = load_local_addon()
 
 
-def answer_later_or_now(messages: list, client: str) -> tuple[str | None, list, bool]:
+def answer_later_or_now(messages: list, client: str, asked: float | None = None) -> tuple[str | None, list, bool]:
     if not later_queue.follows_an_offer(messages):
         return None, messages, False
     config = connections.load_config()
     said = user_words(message_text(messages[-1]), client)
-    decided = later_queue.after_offer(config, messages, client, said)
+    decided = later_queue.after_offer(config, messages, client, said, asked)
     if decided is None:
         return None, messages, False
     kind, value = decided

@@ -40,6 +40,11 @@ function forgetSummary(answer) {
   return `Forgot ${answer.removed} ${things} from the last ${minutes} minutes.`;
 }
 
+function withMemoryWarning(text, answer) {
+  const warning = typeof answer?.warning === 'string' ? answer.warning.trim() : '';
+  return [text, warning].filter(Boolean).join(' ');
+}
+
 function forgetFailureText(status) {
   return FORGET_FAILURES[status] ?? 'Couldn’t reach Arty.';
 }

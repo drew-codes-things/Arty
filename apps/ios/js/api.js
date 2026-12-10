@@ -12,6 +12,7 @@ const MAX_ANNOUNCEMENT_WAIT_SECONDS = 55;
 const MAX_REMOTE_WAIT_SECONDS = 20;
 const SESSION_ID = /^[0-9a-f]{16}$/;
 const BYTES_PER_MEGABYTE = 1024 * 1024;
+const MS_PER_SECOND = 1000;
 const NOT_FOUND = 404;
 const FORBIDDEN = 403;
 const GONE = 410;
@@ -37,6 +38,10 @@ export class ArtyError extends Error {
 export function artyFilePath(link) {
   const found = String(link ?? "").split(/[?#]/)[0].match(ARTY_FILE_PATH);
   return found ? found[0] : null;
+}
+
+export function sentTime(message) {
+  return Number.isFinite(message.sent) && message.sent > 0 ? { time: Math.floor(message.sent / MS_PER_SECOND) } : {};
 }
 
 export function messageContent(message) {
@@ -197,7 +202,7 @@ export class ArtyApi {
   }
 
   async startChat(messages, model, chatId = "") {
-    const history = messages.map((message) => ({ role: message.role, content: messageContent(message) }));
+    const history = messages.map((message) => ({ role: message.role, content: messageContent(message), ...sentTime(message) }));
     const body = { model, messages: history, client: CLIENT_NAME, arty_named_model: true, ...(chatId ? { chat_id: chatId } : {}) };
     const reply = await this.request("POST", "/v1/chat/jobs", body);
     return reply.id;

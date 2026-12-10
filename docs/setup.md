@@ -160,6 +160,10 @@ and restarts everything. If your chat bots run in PufferPanel, set
 `ARTY_DISCORD_ID` and `ARTY_TELEGRAM_ID` (their PufferPanel server ids) and `PUFFER_DIR` (PufferPanel's servers folder
 on the Proxmox host) in `hosts.env`; left empty, the bots are skipped. Run it again after every change.
 
+A local add-on in `brain/local_addon` is deployed on its own with `brain/local_addon/deploy.sh`. Deploy the brain
+first and the add-on straight after it, every time either changes, so the running brain and add-on always match;
+`deploy.sh` reminds you when it finishes.
+
 `brain/brain.json` is merged into the live one, not copied over it, so settings changed on the server survive:
 
 - A setting the repo file doesn't have (at any depth, such as one model's window under `model_windows`) keeps its

@@ -320,4 +320,12 @@ class LiveFeaturesTest {
         assertTrue(error.message!!.contains("Brain connection"))
         assertFalse(error.message!!.contains(" in Connection"))
     }
+
+    @Test
+    fun `a partly applied memory change says so after the done words`() {
+        assertEquals("Forgotten. It's out of my memory, but not everything worked.",
+            MemoryWarning.shown("Forgotten.", "It's out of my memory, but not everything worked."))
+        assertEquals("Forgotten.", MemoryWarning.shown("Forgotten.", null))
+        assertEquals("Forgotten.", MemoryWarning.shown("Forgotten.", "  "))
+    }
 }

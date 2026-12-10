@@ -19,7 +19,16 @@ class ArtyException(
 /** A file uploaded to Arty (kept there for 24 hours). [kind] is "image", "audio", "video" or "other". */
 data class Attachment(val fileId: String, val name: String, val mime: String, val kind: String, val size: Long)
 
-data class ChatMessage(val role: String, val content: String, val attachments: List<Attachment> = emptyList())
+data class ChatMessage(
+    val role: String,
+    val content: String,
+    val attachments: List<Attachment> = emptyList(),
+    val sentAtSeconds: Long? = null,
+)
+
+private const val MILLIS_PER_SECOND = 1000L
+
+fun sentSeconds(epochMillis: Long): Long? = if (epochMillis > 0) epochMillis / MILLIS_PER_SECOND else null
 
 /** A chat turn running on the brain. [status] is "running", "done" or "failed". */
 data class ChatJob(

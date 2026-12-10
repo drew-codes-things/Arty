@@ -10,6 +10,7 @@ import { ArtyApi, approvePage } from "./api.js";
 import { forgetEverything, forgetSettings, loadPreferences, loadSettings, savePreferences } from "./settings.js";
 import { UpdatesFeed } from "./updates.js";
 import { RELEASE_PAGE_PATH, createUpdateChecker } from "./appupdate.js";
+import { ARTYBOX_PATH } from "./artybox.js";
 
 const storage = window.localStorage;
 const byId = (id) => document.getElementById(id);
@@ -48,7 +49,8 @@ function renderMore(container) {
   container.replaceChildren(
     sectionHead("More"),
     h("ul", { class: "menu" }, page("schedules", "Schedules"), page("lectures", "Lectures"), page("memory", "Memory"),
-      page("later", "Answer later"), page("devices", "Approved devices"), page("computers", "Computers")),
+      page("later", "Answer later"), page("devices", "Approved devices"), page("computers", "Computers"),
+      h("li", {}, h("a", { href: ARTYBOX_PATH, class: "menu-link" }, "ArtyBox"))),
     h("h3", { class: "kicker" }, "This iPhone"),
     h("label", { class: "toggle" }, h("span", {}, "Read Arty's replies aloud"), readAloud),
     h("label", { class: "toggle" }, h("span", {}, "Tell me about new versions"), updateCheck),

@@ -902,7 +902,7 @@ async function changeMemory(action, change) {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change),
     });
     const answer = await response.json().catch(() => ({}));
-    memoryStatus(response.ok ? '' : answer.error?.message || 'Arty couldn’t change its memory.');
+    memoryStatus(response.ok ? withMemoryWarning('', answer) : answer.error?.message || 'Arty couldn’t change its memory.');
     return response.ok;
   } catch {
     memoryStatus('Couldn’t reach the local Arty service.');
@@ -1033,7 +1033,7 @@ async function forgetRecentMemory() {
     }
     const result = await response.json();
     await showMemory();
-    memoryStatus(forgetSummary(result));
+    memoryStatus(withMemoryWarning(forgetSummary(result), result));
   } catch {
     memoryStatus('Couldn’t reach the local Arty service.');
   }

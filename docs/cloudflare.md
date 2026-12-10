@@ -84,6 +84,22 @@ A phone that scans the link code from Arty Desktop has no token yet, so the two 
 Check it: `curl -X POST https://arty.<your domain>/link/phone/begin -d '{}'` gets the brain's own 400 (not
 Cloudflare's 403), and `/v1/models` still gets Cloudflare's 401/403 without the token.
 
+### ArtyBox on the iPhone
+
+The desktop and Android apps add the service token to every ArtyBox request themselves. Safari can't, so for
+More > ArtyBox to work away from home the page needs the same kind of way in as `/ios/`:
+
+9. **Access application for ArtyBox.** Zero Trust > Access controls > Applications > Add > Self-hosted, named
+   "ArtyBox", on `arty.<your domain>` with path `artybox`. One policy, action **Bypass** for Everyone. The brain only
+   serves known file types from `apps/artybox/site` there, plus `/artybox/avatar.vrm`. That one file then sits behind
+   the brain's API key only, not the service token as well: a stated choice, since the key is still needed and the
+   brain serves only the single `.vrm` named by `ARTYBOX_VRM_FILE`. Chat (`/v1/chat/completions`) stays behind
+   "Arty API"; the page sends the token the iPhone web app saved.
+
+Check it: `/artybox/` loads without the token, `/artybox/avatar.vrm` without the API key gets the brain's 401 (not
+Cloudflare's 403), and `/v1/models` still gets Cloudflare's 401/403 without the token. Without this application the
+iPhone link to ArtyBox only works at home.
+
 ## Things to Know
 
 - Cloudflare ends any request that waits more than 100 seconds, so the app starts chat turns as jobs and polls them

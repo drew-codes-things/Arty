@@ -49,12 +49,14 @@ import app.arty.lectures.LectureRecorder
 import app.arty.core.ChatMessage
 import app.arty.core.ChatWait
 import app.arty.core.MemoryEntity
+import app.arty.core.MemoryWarning
 import app.arty.core.ModelOption
 import app.arty.core.Schedule
 import app.arty.core.TurnReport
 import app.arty.core.TurnStatus
 import app.arty.core.batteryNote
 import app.arty.core.recentWindow
+import app.arty.core.sentSeconds
 import app.arty.core.withDeviceNote
 import app.arty.data.Conversation
 import app.arty.data.ConversationStore
@@ -444,7 +446,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun startTurn() {
         val recent = recentWindow(current.messages.filterNot { it.failed }, HISTORY_MESSAGES, HISTORY_STEP) { it.role == "user" }
-            .map { ChatMessage(it.role, it.content, it.attachments) }
+            .map { ChatMessage(it.role, it.content, it.attachments, sentSeconds(it.time)) }
         val history = withDeviceNote(if (inCall) listOf(ChatMessage("system", CALL_INSTRUCTIONS)) + recent else recent, deviceNote())
         thinkingSince = System.currentTimeMillis()
         turnChanged()
@@ -924,10 +926,10 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshMemory() = load { memory = withContext(Dispatchers.IO) { client.memory() } }
 
-    private fun changeMemory(done: String, change: () -> Unit) = load {
+    private fun changeMemory(done: String, change: () -> String?) = load {
         try {
-            withContext(Dispatchers.IO) { change() }
-            notice = done
+            val warning = withContext(Dispatchers.IO) { change() }
+            notice = MemoryWarning.shown(done, warning)
         } finally {
             reloadMemory()
             reloadLearned()
@@ -959,7 +961,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     fun forgetRecent(minutes: Int) = load {
         try {
             val result = withContext(Dispatchers.IO) { client.forgetRecent(minutes) }
-            notice = ForgetWindow.summary(result.removed, result.entitiesRemoved, minutes)
+            notice = MemoryWarning.shown(ForgetWindow.summary(result.removed, result.entitiesRemoved, minutes), result.warning)
         } catch (error: ArtyException) {
             notice = Problem.text(error, "forget that")
         } finally {
@@ -1001,7 +1003,10 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun addMemory(entity: String, fact: String) = changeMemory("Remembered.") { client.addMemory(entity.trim(), fact.trim()) }
+    fun addMemory(entity: String, fact: String) = changeMemory("Remembered.") {
+        client.addMemory(entity.trim(), fact.trim())
+        null
+    }
 
     fun editMemory(entity: MemoryEntity, old: String, fact: String) =
         changeMemory("Saved.") { client.editMemory(entity.name, old, fact.trim()) }

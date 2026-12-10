@@ -43,3 +43,14 @@ def test_the_brain_is_told_the_discord_bot_is_asking(bot, monkeypatch):
     monkeypatch.setattr(bot.urllib.request, "urlopen", record)
     assert bot.ask_brain([{"role": "user", "content": "hi"}]) == "Hi."
     assert sent["client"] == "discord"
+
+
+def test_each_message_goes_to_the_brain_with_the_time_it_was_sent(bot, monkeypatch):
+    asked = []
+    clock = [1_796_000_000.4]
+    monkeypatch.setattr(bot, "ask_brain", lambda messages: asked.append(messages) or "Shall I book it?")
+    monkeypatch.setattr(bot.time, "time", lambda: clock[0])
+    bot.asyncio.run(bot.answer("channel", "book Luigi's for tomorrow at 7pm"))
+    clock[0] = 1_796_259_200.0
+    bot.asyncio.run(bot.answer("channel", "yes"))
+    assert [message.get("time") for message in asked[1][1:]] == [1_796_000_000, 1_796_000_000, 1_796_259_200]

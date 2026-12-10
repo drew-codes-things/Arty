@@ -12,6 +12,7 @@ LECTURES = "lectures"
 ARTY = "arty"
 OTHER = "other"
 CATEGORIES = (EMAIL, SERVER, TASKS, APPROVALS, REMINDERS, CALENDAR, LECTURES, ARTY, OTHER)
+NOT_DELIVERED = "notification failed: the apps' feed isn't set up"
 
 listeners = []
 
@@ -33,4 +34,4 @@ def send(title: str, message: str, actions: list[dict] | None = None, urgent: bo
             delivered = True
         except Exception:  # a feed problem must never stop the task that sent it
             log.exception("notification listener failed")
-    return "sent to Updates in the phone and desktop apps" if delivered else "notification failed: the apps' feed isn't set up"
+    return "sent to Updates in the phone and desktop apps" if delivered else NOT_DELIVERED

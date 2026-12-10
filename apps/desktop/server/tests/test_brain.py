@@ -43,20 +43,42 @@ def fake(monkeypatch, tmp_path):
 SAVED_AT_SECONDS = 1_700_000_000
 
 
-def test_a_saved_reply_keeps_the_time_it_was_saved(fake, monkeypatch):
+ASKED_AT_SECONDS = SAVED_AT_SECONDS - 90
+
+
+def test_a_saved_exchange_keeps_when_it_was_asked_and_answered(fake, monkeypatch):
     monkeypatch.setattr(brain, "_now_seconds", lambda: SAVED_AT_SECONDS)
-    brain.save_turn("hello", "hi there")
+    brain.save_turn("hello", "hi there", asked_at=ASKED_AT_SECONDS)
     assert brain.load_history() == [
-        {"role": "user", "content": "hello"},
+        {"role": "user", "content": "hello", "time": ASKED_AT_SECONDS},
         {"role": "assistant", "content": "hi there", "time": SAVED_AT_SECONDS},
     ]
 
 
-def test_the_time_is_not_sent_back_to_the_brain(fake, monkeypatch):
+def test_an_exchange_saved_without_an_asked_time_takes_the_saved_time(fake, monkeypatch):
     monkeypatch.setattr(brain, "_now_seconds", lambda: SAVED_AT_SECONDS)
     brain.save_turn("hello", "hi there")
+    assert brain.load_history()[0] == {"role": "user", "content": "hello", "time": SAVED_AT_SECONDS}
+
+
+def test_the_times_go_to_the_brain_so_it_can_read_dates_from_when_they_were_said(fake, monkeypatch):
+    monkeypatch.setattr(brain, "_now_seconds", lambda: SAVED_AT_SECONDS)
+    brain.save_turn("hello", "hi there", asked_at=ASKED_AT_SECONDS)
     sent, _ = brain._as_sent(brain.load_history())
-    assert sent == [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi there"}]
+    assert sent == [{"role": "user", "content": "hello", "time": ASKED_AT_SECONDS},
+                    {"role": "assistant", "content": "hi there", "time": SAVED_AT_SECONDS}]
+
+
+def test_an_older_history_with_no_times_is_sent_as_before(fake):
+    sent, _ = brain._as_sent([{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi", "time": "soon"}])
+    assert sent == [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"}]
+
+
+def test_the_new_message_goes_with_the_time_it_was_asked(fake, monkeypatch):
+    monkeypatch.setattr(brain, "_now_seconds", lambda: SAVED_AT_SECONDS)
+    fake["replies"] += [{"content": "Hi."}]
+    list(brain.llm_stream("hello"))
+    assert fake["sent"][0][-1]["time"] == SAVED_AT_SECONDS
 
 
 def test_runs_the_brains_tool_calls_here_and_sends_back_the_results(fake):
@@ -256,7 +278,7 @@ def test_the_next_turn_knows_which_tools_the_last_reply_used(fake):
     fake["replies"] += [{"content": "Yes."}]
     list(brain.llm_stream("did you change it?"))
     remembered, asked = fake["sent"][0][2], fake["sent"][0][3]
-    assert remembered == {"role": "assistant", "content": "Done."}
+    assert (remembered["role"], remembered["content"]) == ("assistant", "Done.")
     assert asked["role"] == "user" and asked["content"].startswith("did you change it?")
     assert "<context>For your reply above, you used or tried these tools on their computer: editing notes.txt" in asked["content"]
 
@@ -269,7 +291,7 @@ def test_tools_of_an_earlier_reply_ride_on_the_message_after_it(fake):
     sent = fake["sent"][0]
     assert [message["content"] for message in sent[1:3]] == ["tidy my notes", "Done."]
     assert sent[3]["content"].startswith("thanks") and "editing notes.txt" in sent[3]["content"]
-    assert sent[4] == {"role": "assistant", "content": "Any time."}
+    assert (sent[4]["role"], sent[4]["content"]) == ("assistant", "Any time.")
     assert "editing notes.txt" not in sent[5]["content"]
 
 

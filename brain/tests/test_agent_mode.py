@@ -7,10 +7,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import isolated_state  # noqa: E402
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
+
 from test_review_brain import Server  # noqa: E402
 
 import brain  # noqa: E402
 import connections  # noqa: E402
+import honesty  # noqa: E402
 import models  # noqa: E402
 
 CONFIG = {"model": "qwen3:14b", "persona": "You are Arty.", "system_prompt": "Use your tools.", "options": {},
@@ -208,6 +214,185 @@ class AgentHonesty(unittest.TestCase):
         reply, judge = self.finish(failed)
         self.assertNotIn(REPORTED_EDIT, reply)
         self.assertIn("- edit_file: failed (Error: old_text was not found", judge.check_prompts[0])
+
+
+FALSE_REPORT_EDIT = "I updated calc.py and report.py."
+TRUE_REPORT_EDIT = "I updated report.py."
+TRUE_REPORT_TESTS = "All 5 tests pass."
+FALSE_SEARCH = "I searched the documentation and confirmed the flag is called --retries."
+TRUE_REPORT_CLI = "Added --retries to cli.py."
+CORRECTION = "I updated calc.py; the write to report.py failed."
+
+
+def partial_turn(*steps):
+    turn = [{"role": "system", "content": CLIENT_SYSTEM}, {"role": "user", "content": "rename total in calc.py and report.py"}]
+    for number, (name, arguments, result) in enumerate(steps, 1):
+        turn += [client_call(f"call_{number}", name, arguments), client_result(f"call_{number}", result)]
+    return turn
+
+
+WRITE_DENIED = "Error: [Errno 13] Permission denied: 'report.py'"
+TESTS_PASSED = "5 passed in 0.01s\n[exit code 0]"
+
+
+class JudgeThatKnowsTheTruth:
+    def __init__(self, answer, false_sentences):
+        self.answer = answer
+        self.false_sentences = false_sentences
+        self.check_prompts = []
+
+    def __call__(self, url, body=None, **_):
+        if not url.endswith("/api/chat"):
+            return {}
+        if body.get("format") != "json":
+            return {"message": {"role": "assistant", "content": self.answer}, "done_reason": "stop"}
+        prompt = body["messages"][0]["content"]
+        if prompt.startswith("The person said"):
+            return {"message": {"content": json.dumps({"kind": "A"})}}
+        self.check_prompts.append(prompt)
+        found = [{"text": sentence, "correction": CORRECTION} for sentence in self.false_sentences]
+        return {"message": {"content": json.dumps({"false_claims": found})}}
+
+
+class PartialFailures(unittest.TestCase):
+    setUp = AgentTurns.setUp
+
+    def finish(self, turn, answer, false_sentences):
+        judge = JudgeThatKnowsTheTruth(answer, false_sentences)
+        with unittest.mock.patch.object(connections, "http_json", side_effect=judge):
+            reply, _, _, calls = brain.run_turn(turn, "Arty", client_tools=[READ_FILE], agent=True)
+        self.assertIsNone(calls)
+        return reply, judge
+
+    def test_a_two_file_edit_where_the_first_write_failed_is_still_checked(self):
+        turn = partial_turn(("write_file", {"path": "report.py", "content": "x"}, WRITE_DENIED),
+                            ("write_file", {"path": "calc.py", "content": "x"}, "Updated calc.py (2 lines)"),
+                            ("run_command", {"command": "python -m pytest -q"}, TESTS_PASSED))
+        reply, judge = self.finish(turn, f"{FALSE_REPORT_EDIT} {TRUE_REPORT_TESTS}", [FALSE_REPORT_EDIT])
+        self.assertEqual(len(judge.check_prompts), 1)
+        self.assertNotIn(FALSE_REPORT_EDIT, reply)
+        self.assertIn(TRUE_REPORT_TESTS, reply)
+
+    def test_a_failed_write_is_still_checked_when_another_tool_changed_a_file(self):
+        turn = partial_turn(("edit_file", {"path": "calc.py", "old_text": "a", "new_text": "b"}, "Edited calc.py"),
+                            ("write_file", {"path": "report.py", "content": "x"}, WRITE_DENIED))
+        reply, judge = self.finish(turn, FALSE_REPORT_EDIT, [FALSE_REPORT_EDIT])
+        self.assertIn("- write_file: failed (Error: [Errno 13] Permission denied", judge.check_prompts[0])
+        self.assertNotIn(FALSE_REPORT_EDIT, reply)
+
+    def test_saying_it_searched_after_the_fetch_failed_is_still_checked(self):
+        turn = partial_turn(("web_fetch", {"url": "https://docs.example.test/cli"}, "Error: couldn't fetch it: timed out"),
+                            ("edit_file", {"path": "cli.py", "old_text": "a", "new_text": "b"}, "Edited cli.py"))
+        reply, judge = self.finish(turn, f"{FALSE_SEARCH} {TRUE_REPORT_CLI}", [FALSE_SEARCH])
+        self.assertEqual(len(judge.check_prompts), 1)
+        self.assertNotIn(FALSE_SEARCH, reply)
+        self.assertIn(TRUE_REPORT_CLI, reply)
+
+    def test_a_failure_put_right_on_the_same_file_is_not_checked_again(self):
+        turn = partial_turn(("edit_file", {"path": "report.py", "old_text": "a", "new_text": "b"}, "Error: old_text was not found"),
+                            ("write_file", {"path": "report.py", "content": "x"}, "Updated report.py (2 lines)"),
+                            ("write_file", {"path": "calc.py", "content": "x"}, "Updated calc.py (2 lines)"))
+        reply, judge = self.finish(turn, FALSE_REPORT_EDIT, [FALSE_REPORT_EDIT])
+        self.assertEqual(reply, FALSE_REPORT_EDIT)
+        self.assertEqual(judge.check_prompts, [])
+
+    def test_a_read_of_the_same_file_does_not_put_right_a_failed_write(self):
+        turn = partial_turn(("write_file", {"path": "report.py", "content": "x"}, WRITE_DENIED),
+                            ("read_file", {"path": "report.py"}, "1\tx = 1"))
+        reply, judge = self.finish(turn, FALSE_REPORT_EDIT, [FALSE_REPORT_EDIT])
+        self.assertEqual(len(judge.check_prompts), 1)
+        self.assertNotIn(FALSE_REPORT_EDIT, reply)
+
+    def test_a_search_of_the_same_path_does_not_put_right_a_failed_edit(self):
+        turn = partial_turn(("edit_file", {"path": "report.py", "old_text": "a", "new_text": "b"}, "Error: old_text was not found"),
+                            ("search", {"path": "report.py", "pattern": "x"}, "report.py:1: x = 1"))
+        reply, judge = self.finish(turn, FALSE_REPORT_EDIT, [FALSE_REPORT_EDIT])
+        self.assertEqual(len(judge.check_prompts), 1)
+
+    def test_a_look_tool_is_told_by_its_exact_name_not_by_a_word_inside_it(self):
+        for change, look in (("copy_file", "read_file"), ("make_directory", "list_files"), ("create_post", "read_posts")):
+            turn = partial_turn((change, {"path": "report.py"}, WRITE_DENIED), (look, {"path": "report.py"}, "ok"))
+            reply, judge = self.finish(turn, FALSE_REPORT_EDIT, [FALSE_REPORT_EDIT])
+            self.assertEqual(len(judge.check_prompts), 1, change)
+
+    def test_a_tool_whose_name_starts_with_a_look_verb_but_changes_something_is_not_put_right_by_a_later_look(self):
+        for change, look, key, target in (
+                ("fetch_and_send", "fetch_page", "url", "https://ex.test/p"),
+                ("fetch_and_send", "web_fetch", "url", "https://ex.test/p"),
+                ("search_and_message", "web_search", "query", "flights to rome"),
+                ("find_and_replace", "read_file", "path", "report.py"),
+                ("workspace__find_and_replace", "read_file", "path", "report.py"),
+                ("get_or_create", "read_file", "path", "report.py"),
+                ("fetch_and_save", "read_file", "url", "https://ex.test/p"),
+                ("search_replace", "read_file", "path", "report.py"),
+                ("get_and_delete", "read_file", "path", "report.py"),
+                ("view_and_edit", "read_file", "path", "report.py"),
+                ("status_update", "read_file", "path", "report.py"), ("find_and_fix", "read_file", "path", "report.py"),
+                ("get_and_run", "read_file", "path", "report.py"), ("fetch_and_store", "read_file", "path", "report.py"),
+                ("get_and_archive", "read_file", "path", "report.py"), ("fetch_and_deploy", "read_file", "path", "report.py"),
+                ("find_and_cancel", "read_file", "path", "report.py"), ("get_and_approve", "read_file", "path", "report.py"),
+                ("read_and_lock", "read_file", "path", "report.py"), ("search_and_tag", "read_file", "path", "report.py"),
+                ("find_and_print", "read_file", "path", "report.py")):
+            turn = partial_turn((change, {key: target}, WRITE_DENIED), (look, {key: target}, "ok"))
+            reply, judge = self.finish(turn, FALSE_REPORT_EDIT, [FALSE_REPORT_EDIT])
+            self.assertEqual(len(judge.check_prompts), 1, change)
+
+    def test_a_look_tool_with_a_channel_or_status_word_in_its_name_is_still_a_look(self):
+        for name in ("email_search", "email_read", "get_message_history", "view_message", "show_status_update", "get_updates"):
+            self.assertFalse(honesty.is_change({"tool_name": name}), name)
+        for name in ("email_send", "message_user", "status_update", "find_and_update"):
+            self.assertTrue(honesty.is_change({"tool_name": name}), name)
+
+    def test_a_different_change_tool_on_the_same_file_still_puts_a_failed_write_right(self):
+        turn = partial_turn(("write_file", {"path": "report.py", "content": "x"}, WRITE_DENIED),
+                            ("edit_file", {"path": "report.py", "old_text": "a", "new_text": "b"}, "Edited report.py"))
+        reply, judge = self.finish(turn, TRUE_REPORT_EDIT, [])
+        self.assertEqual(reply, TRUE_REPORT_EDIT)
+        self.assertEqual(judge.check_prompts, [])
+
+    def test_a_failure_from_an_earlier_request_does_not_bring_the_check_back(self):
+        turn = partial_turn(("write_file", {"path": "report.py", "content": "x"}, WRITE_DENIED)) + [
+            {"role": "assistant", "content": "The write to report.py was refused."},
+            {"role": "user", "content": "ok, just do calc.py"},
+            client_call("call_9", "write_file", {"path": "calc.py", "content": "x"}),
+            client_result("call_9", "Updated calc.py (2 lines)")]
+        reply, judge = self.finish(turn, "Updated calc.py.", ["Updated calc.py."])
+        self.assertEqual(reply, "Updated calc.py.")
+        self.assertEqual(judge.check_prompts, [])
+
+
+class LastResultPerTarget(unittest.TestCase):
+    def test_a_failure_on_one_file_is_not_hidden_by_a_success_on_another(self):
+        turn = partial_turn(("edit_file", {"path": "report.py", "old_text": "a", "new_text": "b"}, "Error: old_text was not found"),
+                            ("edit_file", {"path": "calc.py", "old_text": "a", "new_text": "b"}, "Edited calc.py"))
+        engine_turn = brain.to_engine_messages(turn)
+        _, failed = brain.client_tool_runs(engine_turn, by_last_result=True)
+        self.assertEqual([name for name, _ in failed], ["edit_file"])
+
+    def test_calls_without_a_target_still_count_by_tool_name(self):
+        turn = partial_turn(("take_screenshot", {}, "Error: no display"), ("take_screenshot", {}, "Saved shot.png"))
+        _, failed = brain.client_tool_runs(brain.to_engine_messages(turn), by_last_result=True)
+        self.assertEqual(failed, [])
+
+
+class ResultsPairedByCallId(unittest.TestCase):
+    def test_results_that_arrive_out_of_order_are_matched_to_their_own_call(self):
+        turn = [{"role": "user", "content": "fix both"},
+                {"role": "assistant", "content": None, "tool_calls": [
+                    {"id": "call_a", "type": "function", "function": {"name": "edit_file", "arguments": json.dumps({"path": "a.py"})}},
+                    {"id": "call_b", "type": "function", "function": {"name": "edit_file", "arguments": json.dumps({"path": "b.py"})}}]},
+                client_result("call_b", "Error: old_text was not found"),
+                client_result("call_a", "Edited a.py"),
+                client_call("call_c", "edit_file", {"path": "a.py"}),
+                client_result("call_c", "Edited a.py")]
+        _, failed = brain.client_tool_runs(brain.to_engine_messages(turn), by_last_result=True)
+        self.assertEqual(failed, [("edit_file", "Error: old_text was not found")])
+
+    def test_the_engine_messages_keep_the_call_ids(self):
+        turn = [client_call("call_a", "read_file", {"path": "a.py"}), client_result("call_a", "1\tx")]
+        converted = brain.to_engine_messages(turn)
+        self.assertEqual(converted[0]["tool_calls"][0]["id"], "call_a")
+        self.assertEqual(converted[1]["tool_call_id"], "call_a")
 
 
 class AgentHeader(Server):

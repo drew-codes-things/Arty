@@ -1,5 +1,5 @@
 import { h, sectionHead, showToast, twoStepButton, withBusy } from "./dom.js";
-import { forgetMinutes, forgetSummary, learnedLine } from "./live.js";
+import { forgetMinutes, forgetSummary, learnedLine, withMemoryWarning } from "./live.js";
 import { changeMemory, factEditor } from "./memoryedit.js";
 
 const LEARNED_PAGE_SIZE = 20;
@@ -72,7 +72,7 @@ function confirmForget(api, minutes, reload) {
   const confirm = h("button", { type: "button", class: "button primary" }, "Forget them");
   confirm.addEventListener("click", () => withBusy(confirm, async () => {
     const answer = await api.forgetRecent(minutes);
-    showToast(forgetSummary(answer, minutes));
+    showToast(withMemoryWarning(forgetSummary(answer, minutes), answer));
     reload();
   }));
   return h("div", { class: "forget-confirm" },

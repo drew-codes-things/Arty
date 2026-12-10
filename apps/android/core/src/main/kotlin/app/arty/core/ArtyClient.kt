@@ -45,7 +45,7 @@ class ArtyClient(
     /** Starts a chat turn and returns its job id; poll it with [chatJob]. */
     fun startChat(messages: List<ChatMessage>, model: String, chatId: String? = null): String {
         val history = JSONArray()
-        messages.forEach { history.put(JSONObject().put("role", it.role).put("content", it.contentJson())) }
+        messages.forEach { history.put(it.toJson()) }
         // "client": the brain then knows this app can open calls and texts for the user.
         val body = JSONObject().put("model", model).put("messages", history).put("client", "phone")
             .put("features", JSONArray(listOf("device_actions", "camera"))).put("arty_named_model", true)
@@ -204,14 +204,13 @@ class ArtyClient(
         request("POST", "/v1/memory/add", JSONObject().put("entity", entity).put("fact", fact))
     }
 
-    fun editMemory(entity: String, old: String, fact: String) {
-        request("POST", "/v1/memory/edit", JSONObject().put("entity", entity).put("old", old).put("new", fact))
-    }
+    fun editMemory(entity: String, old: String, fact: String): String? =
+        MemoryWarning.from(request("POST", "/v1/memory/edit", JSONObject().put("entity", entity).put("old", old).put("new", fact)))
 
-    fun deleteMemory(entity: String, fact: String? = null) {
+    fun deleteMemory(entity: String, fact: String? = null): String? {
         val body = JSONObject().put("entity", entity)
         fact?.let { body.put("fact", it) }
-        request("POST", "/v1/memory/delete", body)
+        return MemoryWarning.from(request("POST", "/v1/memory/delete", body))
     }
 
     fun held(): List<HeldItem> =
@@ -289,7 +288,7 @@ class ArtyClient(
     fun forgetRecent(minutes: Int): ForgetResult {
         if (minutes !in ForgetWindow.MIN_MINUTES..ForgetWindow.MAX_MINUTES) throw ArtyException(-1, ForgetWindow.RANGE_HINT)
         val json = request("POST", "/v1/memory/forget-recent", JSONObject().put("minutes", minutes))
-        return ForgetResult(json.optInt("removed"), json.optJSONArray("entities_removed")?.strings().orEmpty())
+        return ForgetResult(json.optInt("removed"), json.optJSONArray("entities_removed")?.strings().orEmpty(), MemoryWarning.from(json))
     }
 
     fun rate(reply: String, rating: String, message: String?): RatingOutcome {
@@ -395,6 +394,10 @@ class ArtyClient(
             if (error.status in AUTH_FAILURES) identityProvenAtMs = null
             throw error
         }
+    }
+
+    fun confirmBrainBeforeSharingKey() {
+        if (isPlainHttp()) requireProvenIdentity()
     }
 
     private fun isIdentityStillProven(): Boolean {
@@ -562,6 +565,12 @@ class ArtyClient(
 }
 
 /** Plain text, or OpenAI-style content parts when files are attached. */
+private fun ChatMessage.toJson(): JSONObject {
+    val json = JSONObject().put("role", role).put("content", contentJson())
+    sentAtSeconds?.let { json.put("time", it) }
+    return json
+}
+
 private fun ChatMessage.contentJson(): Any {
     if (attachments.isEmpty()) return content
     val parts = JSONArray()

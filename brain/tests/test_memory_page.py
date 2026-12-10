@@ -8,6 +8,11 @@ import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import isolated_state  # noqa: E402
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
 for key in ("BRAIN_API_KEY", "MCPO_API_KEY"):
     os.environ.setdefault(key, "test")
 
@@ -201,7 +206,8 @@ class TheChatCanForgetAWindow(WithAJournal):
         with unittest.mock.patch.object(memory_facts, "memory_hub", self.memory):
             reply = memory_facts.forget_reply("forget everything from the last 10 minutes")
             again = memory_facts.forget_reply("forget everything from the last 10 minutes")
-        self.assertEqual(reply, "Done, I've forgotten what I learned in the last 10 minutes:\n- Robin: Has a bike")
+        self.assertEqual(reply, "Done, I've forgotten what I learned in the last 10 minutes:\n- Robin: Has a bike\n\n"
+                         + memory_facts.HISTORY_NOTE)
         self.assertEqual(again, "I haven't learned anything new in the last 10 minutes, so there was nothing to forget.")
 
     def test_trouble_is_said_and_nothing_is_claimed(self):

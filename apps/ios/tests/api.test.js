@@ -104,6 +104,18 @@ test("memory facts are added, edited and deleted through the brain's memory rout
   ]);
 });
 
+test("a chat sends each message's time in whole seconds and leaves it off when unknown", async () => {
+  const { calls, fetchImpl } = fakeFetch(reply(202, { id: "job1" }));
+  await new ArtyApi(KEYS, { fetchImpl }).startChat([
+    { role: "user", content: "book it for tomorrow", sent: 1_796_000_000_999 },
+    { role: "assistant", content: "Shall I?", sent: Number.NaN },
+    { role: "user", content: "yes", sent: 1_796_259_200_000 },
+  ], "Arty");
+  const sent = JSON.parse(calls[0].body);
+  assert.deepEqual(sent.messages.map((message) => message.time), [1_796_000_000, undefined, 1_796_259_200]);
+  assert.equal("time" in sent.messages[1], false);
+});
+
 test("a chat starts a job as the ios client with files as content parts", async () => {
   const { calls, fetchImpl } = fakeFetch(reply(202, { id: "job1" }));
   const id = await new ArtyApi(KEYS, { fetchImpl }).startChat([

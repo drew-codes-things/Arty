@@ -6,6 +6,7 @@ from datetime import datetime
 import chat_switch
 import memory_facts
 import notify
+import recall_left_out
 import store
 import timing
 
@@ -46,14 +47,14 @@ NOT_ON = "The weekly recap isn't on, so there's nothing to stop."
 
 
 def asked_this_week(config: dict, cutoff: float) -> tuple[list[str], list[str]]:
-    asked, failed = [], []
+    asked, failed, left = [], [], recall_left_out.left_out()
     for record in archive_records(config):
         try:
             if datetime.fromisoformat(record["time"]).timestamp() < cutoff:
                 break
         except ValueError:
             continue
-        if record["user"].startswith(NOT_ASKED):
+        if record["user"].startswith(NOT_ASKED) or recall_left_out.is_forgotten(record, left):
             continue
         said = APP_NOTES.sub("", record["user"])[:150]
         asked.append(f"- {record['time'][:10]}: {said}")

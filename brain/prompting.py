@@ -3,6 +3,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import content_rules
+import memory_control
 import tool_guide
 
 from archive import recent_exchanges
@@ -67,12 +68,14 @@ def with_tool_guide(instructions: str, tools: list) -> str:
 def current_context(config, request: str = ""):
     """What changes every message: memories, recent conversations and the time. It rides at the start of
     the latest user message (see with_context), after everything that can be cached."""
-    memories = config["own_memories"] if "own_memories" in config else recalled_memories(request)
+    memories = config["own_memories"] if "own_memories" in config else \
+        recalled_memories(request, config.get(memory_control.MEMORY_LEFT_OUT, frozenset()))
     log.info("loaded %d memory lines", memories.count("\n") + 1 if memories else 0)
     if memories:
         known = MEMORY_HEADING + memories
     else:
         known = NO_MEMORIES
+    known += memory_control.chat_only_lines(config)
     recent = recent_exchanges(config)
     if recent:
         known += RECENT_HEADING + recent

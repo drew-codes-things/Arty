@@ -5,6 +5,8 @@ from dataclasses import dataclass
 MIN_TERM_CHARS = 3
 FACT_SEPARATOR = "; "
 PLAIN_LINE_START = "- "
+WORD_ENDINGS = ("ing", "ed", "es", "s")
+SHORTEST_STEM = 3
 STOP_WORDS = frozenset({
     "about", "all", "and", "any", "anything", "are", "arty", "but", "can", "could", "did", "does", "for", "from", "had",
     "has", "have", "how", "into", "just", "know", "like", "need", "not", "please", "should", "some", "tell", "than",
@@ -38,6 +40,17 @@ def graph_facts(graph) -> list[Fact]:
 def query_terms(request: str) -> list[str]:
     words = re.findall(r"\w+", (request or "").lower())
     return sorted({word for word in words if len(word) >= MIN_TERM_CHARS and word not in STOP_WORDS})
+
+
+def stem(word: str) -> str:
+    for ending in WORD_ENDINGS:
+        if word.endswith(ending) and len(word) - len(ending) >= SHORTEST_STEM:
+            return word[:-len(ending)]
+    return word
+
+
+def stems(text: str) -> set[str]:
+    return {stem(word) for word in query_terms(text)}
 
 
 def relevant_positions(facts: list[Fact], request: str) -> list[int]:

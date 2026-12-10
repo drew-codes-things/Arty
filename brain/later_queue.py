@@ -8,6 +8,7 @@ import threading
 import time
 
 import chat_switch
+import date_gap
 import desktop_look
 import engine_guard
 import gpu_wait
@@ -34,6 +35,7 @@ CREATE TABLE IF NOT EXISTS later (
 );
 """
 SWITCH = "later_queue"
+ASKED_COLUMN = "asked"
 DEFAULT_MOST = 10
 LARGEST_MOST = 50
 DEFAULT_EXPIRE_HOURS = 12
@@ -110,6 +112,8 @@ class QueueFull(Exception):
 def init():
     with store.write_lock, store.connect() as connection:
         connection.executescript(SCHEMA)
+        if ASKED_COLUMN not in {row["name"] for row in connection.execute("PRAGMA table_info(later)")}:
+            connection.execute(f"ALTER TABLE later ADD COLUMN {ASKED_COLUMN} REAL")
 
 
 def setting(config: dict) -> dict:
@@ -205,7 +209,7 @@ def is_full(config: dict) -> bool:
         return True
 
 
-def add(config: dict, message: str, context: list[dict], client: str) -> tuple[dict, bool]:
+def add(config: dict, message: str, context: list[dict], client: str, asked: float | None = None) -> tuple[dict, bool]:
     with store.write_lock, store.connect() as connection:
         same = connection.execute("SELECT * FROM later WHERE message = ? AND status IN (?, ?) ORDER BY id LIMIT 1",
                                   (message, WAITING, ANSWERING)).fetchone()
@@ -215,8 +219,8 @@ def add(config: dict, message: str, context: list[dict], client: str) -> tuple[d
         waiting = connection.execute("SELECT COUNT(*) FROM later WHERE status IN (?, ?)", (WAITING, ANSWERING)).fetchone()[0]
         if waiting >= most_waiting(config):
             raise QueueFull(FULL.format(most=most_waiting(config)))
-        cursor = connection.execute("INSERT INTO later (message, context, client, status, created) VALUES (?, ?, ?, ?, ?)",
-                                    (message, json.dumps(context, ensure_ascii=False), client[:32], WAITING, time.time()))
+        cursor = connection.execute("INSERT INTO later (message, context, client, status, created, asked) VALUES (?, ?, ?, ?, ?, ?)",
+                                    (message, json.dumps(context, ensure_ascii=False), client[:32], WAITING, time.time(), asked))
         row = connection.execute("SELECT * FROM later WHERE id = ?", (cursor.lastrowid,)).fetchone()
     log.info("queued a message to answer when the GPU is free (%s)", row["id"])
     return public(row), True
@@ -316,7 +320,7 @@ def follows_an_offer(messages: list) -> bool:
     return len(messages) >= 3 and messages[-1].get("role") == "user" and is_offer(messages[-2]) and messages[-3].get("role") == "user"
 
 
-def after_offer(config: dict, messages: list, client: str, said: str) -> tuple[str, object] | None:
+def after_offer(config: dict, messages: list, client: str, said: str, asked: float | None = None) -> tuple[str, object] | None:
     if not follows_an_offer(messages) or not is_switched_on(config):
         return None
     if NOW.match(said):
@@ -324,7 +328,7 @@ def after_offer(config: dict, messages: list, client: str, said: str) -> tuple[s
     if not YES.match(said):
         return None
     try:
-        add(config, user_words(message_text(messages[-3]), client), conversation_context(messages[:-3]), client)
+        add(config, user_words(message_text(messages[-3]), client), conversation_context(messages[:-3]), client, asked)
     except QueueFull:
         log.info("the answer-later queue filled up after the offer, so the question is answered now")
         return ANSWER_NOW, messages[:-2]
@@ -356,7 +360,7 @@ def answer_one(item: dict, run_turn) -> str:
         log.info("queued message %s asks for something to be done; not run while the user is away", item["id"])
         return delivered(item, NEEDS_DOING, [])
     messages = [{"role": "system", "content": LATER_NOTE}, *json.loads(item["context"] or "[]"),
-                {"role": "user", "content": item["message"]}]
+                {"role": "user", "content": item["message"], date_gap.TIME_FIELD: item.get(ASKED_COLUMN) or item["created"]}]
     try:
         with offers_off():
             answer, tools_used, _, client_calls = engine_guard.run_background(run_turn, messages, client=LATER_CLIENT)

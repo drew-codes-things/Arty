@@ -105,8 +105,10 @@ def edit(call, request: dict) -> dict:
             return {"entity": entity["name"], "fact": new}
         add_fact(call, entity["name"], new)
         call("delete_observations", {"deletions": [{"entityName": entity["name"], "observations": [saved]}]})
+        outcome = memory_facts.drop_forgotten([(entity["name"], saved)], corrected=True)
+        note_learned(entity["name"], new, source=APP_SOURCE)
     log.info("memory: changed a fact on %s from an app", entity["name"])
-    return {"entity": entity["name"], "fact": new}
+    return memory_facts.with_outcome({"entity": entity["name"], "fact": new}, [outcome])
 
 
 def delete(call, request: dict) -> dict:
@@ -116,12 +118,15 @@ def delete(call, request: dict) -> dict:
         entity = existing_entity(call, name)
         if not fact:
             call("delete_entities", {"entityNames": [entity["name"]]})
+            outcome = memory_facts.drop_forgotten([(entity["name"], saved) for saved in entity.get("observations") or []
+                                                   if isinstance(saved, str)])
             log.info("memory: removed %s and its facts from an app", entity["name"])
-            return {"entity": entity["name"], "removed": "entity"}
+            return memory_facts.with_outcome({"entity": entity["name"], "removed": "entity"}, [outcome])
         saved = existing_fact(entity, fact)
         call("delete_observations", {"deletions": [{"entityName": entity["name"], "observations": [saved]}]})
+        outcome = memory_facts.drop_forgotten([(entity["name"], saved)])
     log.info("memory: removed a fact from %s from an app", entity["name"])
-    return {"entity": entity["name"], "removed": "fact"}
+    return memory_facts.with_outcome({"entity": entity["name"], "removed": "fact"}, [outcome])
 
 
 def whole_number(value, field: str, default: int, lowest: int, highest: int) -> int:
@@ -134,13 +139,14 @@ def whole_number(value, field: str, default: int, lowest: int, highest: int) -> 
 
 def forget_recent(call, request: dict) -> dict:
     minutes = whole_number(request.get("minutes"), "minutes", DEFAULT_FORGET_MINUTES, 1, MOST_FORGET_MINUTES)
+    outcomes: list = []
     try:
-        removed, emptied = memory_facts.forget_recent(call, minutes)
+        removed, emptied = memory_facts.forget_recent(call, minutes, outcomes=outcomes)
     except memory_facts.UnreadableLearnedLog as error:
         log.warning("memory: %s, so nothing was forgotten", error)
         raise ApiError(503, LEARNED_LOG_TROUBLE) from error
-    return {"minutes": minutes, "removed": len(removed), "facts": [{"entity": name, "fact": fact} for name, fact in removed],
-            "entities_removed": emptied}
+    return memory_facts.with_outcome({"minutes": minutes, "removed": len(removed), "entities_removed": emptied,
+                                      "facts": [{"entity": name, "fact": fact} for name, fact in removed]}, outcomes)
 
 
 def query_number(query: dict, name: str, default: int) -> int:

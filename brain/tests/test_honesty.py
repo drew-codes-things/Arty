@@ -9,6 +9,11 @@ import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import isolated_state  # noqa: E402
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
 for key in ("BRAIN_API_KEY", "MCPO_API_KEY"):  # brain reads these at import; the checks here never use them
     os.environ.setdefault(key, "test")
 _scratch = tempfile.mkdtemp(prefix="arty-honesty-")
@@ -24,6 +29,7 @@ import connections  # noqa: E402
 import honesty  # noqa: E402
 import memory_facts  # noqa: E402
 import native_calls  # noqa: E402
+import recall_left_out  # noqa: E402
 import reply_rules  # noqa: E402
 import shortcuts  # noqa: E402
 import steering  # noqa: E402
@@ -485,7 +491,8 @@ class MemoryRequests(unittest.TestCase):
     def test_remember_saves_the_fact(self):
         with unittest.mock.patch.object(memory_facts, "save_facts") as save:
             reply = brain.remember_reply("Remember that my favourite snack is popcorn")
-        save.assert_called_once_with([{"about": "Alex", "fact": "Alex's favourite snack is popcorn"}])
+        save.assert_called_once_with([{"about": "Alex", "fact": "Alex's favourite snack is popcorn"}],
+                                     recall_left_out.message_mark("Remember that my favourite snack is popcorn"))
         self.assertIn("remember", reply)
 
     def test_remember_leaves_reminders_and_secrets_alone(self):

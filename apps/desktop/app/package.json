@@ -26,6 +26,7 @@
     },
     "files": [
       "main.js",
+      "artybox-window.js",
       "dependencies.js",
       "platform.js",
       "service-proof.js",

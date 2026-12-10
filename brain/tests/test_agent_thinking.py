@@ -8,12 +8,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import isolated_state  # noqa: E402
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
+
 from test_agent_mode import AGENT_HEADERS, CLIENT_SYSTEM, CONFIG, READ_FILE, WEB_SEARCH  # noqa: E402
 from test_review_brain import Server  # noqa: E402
 
 import brain  # noqa: E402
 import agent_turns  # noqa: E402
 import connections  # noqa: E402
+import content_screen  # noqa: E402
 import keepalive  # noqa: E402
 import models  # noqa: E402
 
@@ -131,6 +137,7 @@ class ReasoningOverHttp(Server):
             if on_thinking:
                 for thought in thoughts:
                     on_thinking(thought)
+                content_screen.finish_reading(on_thinking)
             on_text("It prints hello.")
             return "It prints hello.", [], {}, None
         body = {"model": "Arty", "stream": True, "messages": [{"role": "user", "content": "hi"}], **(extra or {})}
@@ -143,8 +150,7 @@ class ReasoningOverHttp(Server):
     def test_an_agent_that_asks_gets_reasoning_as_its_own_delta_field_before_the_answer(self):
         asked, deltas, raw = self.streamed({**AGENT_HEADERS, "X-Arty-Reasoning": "1"})
         self.assertTrue(asked)
-        self.assertEqual(deltas[:3], [{"reasoning_content": "Let me "}, {"reasoning_content": "look."},
-                                      {"role": "assistant", "content": "It prints hello."}])
+        self.assertEqual(deltas[:2], [{"reasoning_content": "Let me look."}, {"role": "assistant", "content": "It prints hello."}])
         self.assertTrue(all("reasoning_content" not in delta or "content" not in delta for delta in deltas))
         self.assertEqual("".join(delta.get("content", "") for delta in deltas), "It prints hello.")
         self.assertTrue(raw.startswith(keepalive.WORKING_NOTE))
@@ -154,12 +160,12 @@ class ReasoningOverHttp(Server):
         thoughts = ("Once upon a time. ", "She was 14 ", "and they had sex. ", "The end.")
         _, deltas, _ = self.streamed({**AGENT_HEADERS, "X-Arty-Reasoning": "1"}, thoughts=thoughts)
         sent = "".join(delta.get("reasoning_content", "") for delta in deltas)
-        self.assertEqual(sent, "Once upon a time. She was 14 ")
+        self.assertEqual(sent, "Once upon a time.")
 
     def test_the_request_field_asks_for_it_too(self):
         asked, deltas, _ = self.streamed(AGENT_HEADERS, {"arty_reasoning": True})
         self.assertTrue(asked)
-        self.assertIn({"reasoning_content": "look."}, deltas)
+        self.assertIn({"reasoning_content": "Let me look."}, deltas)
 
     def test_an_agent_that_does_not_ask_gets_none(self):
         asked, deltas, _ = self.streamed(AGENT_HEADERS)

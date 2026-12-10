@@ -2,6 +2,7 @@ import re
 
 import code_check
 import code_sandbox
+import date_gap
 import desktop_look
 import docs_reading
 import email_watch
@@ -46,7 +47,7 @@ NOTE_TEMPLATES = (
     steering.HALF_WRITTEN_CALL_NOTE, steering.EMPTY_REPLY_NOTE, steering.COURSEWORK_NOTE, steering.UNASKED_PRIVACY_NOTE,
     steering.HARMFUL_REWRITE_NOTE, steering.REMOTE_COMPUTER_NOTE, steering.OWN_SCREEN_NOTE,
     steering.TOPIC_GIVEN_NOTE, turn_manner.MOOD_NOTE, turn_manner.LONG_GAP_NOTE,
-    turn_manner.TYPED_NOTE, turn_manner.SPOKEN_NOTE, revision_plan.PLAN_NOTE,
+    turn_manner.TYPED_NOTE, turn_manner.SPOKEN_NOTE, revision_plan.PLAN_NOTE, date_gap.DATES_NOTE, date_gap.DATES_LINE,
     reply_rules.FAILED_NOTE, docs_reading.DOCS_NOTE,
     docs_reading.UNCONFIRMED_NOTE, sharing.SENT_NOTE, window_fit.LEFT_OUT_ASK, fresh_answer.FRESH_ANSWER,
     code_check.REWRITE_NOTE, example_checks.REWRITE_NOTE, research.CORRECTION_NOTE,

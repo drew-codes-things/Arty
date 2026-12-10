@@ -32,6 +32,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 
+from process import artybox
 from process import brain
 from process import browser
 from process import browser_connection
@@ -47,6 +48,7 @@ from process import spake2
 from process.notice import Noticer
 from process import notifications
 from process import phone_setup
+from process import route
 from process.asr_func.primer import HearingPrimer
 from process.asr_func.asr_push_to_talk import build_model, transcribe_audio, transcribe_file
 from process.asr_func.listen import Ear, wake_match
@@ -253,6 +255,7 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
         _stream["id"] += 1
         _stream["stop_at"] = None
         stream_id = _stream["id"]
+    asked_at = int(time.time())
 
     def stop_at():
         with _stream_lock:
@@ -320,12 +323,12 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
             generator.close()
     except brain.BrainError as error:
         print(f"[brain] {error}", flush=True)
-        brain.save_turn(user_text, " ".join(spoken), actions=actions)
+        brain.save_turn(user_text, " ".join(spoken), actions=actions, asked_at=asked_at)
         yield _ndjson({"type": "error", "message": str(error)})
         return
     except Exception as error:
         print(f"[reply] {type(error).__name__}: {error}", flush=True)
-        brain.save_turn(user_text, " ".join(spoken), actions=actions)
+        brain.save_turn(user_text, " ".join(spoken), actions=actions, asked_at=asked_at)
         yield _ndjson({"type": "error", "message": REPLY_FAILED})
         return
 
@@ -337,7 +340,7 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
     else:
         heard = " ".join(shown)
     kept = {"rate_text": last_round} if last_round and not interrupted else {}
-    brain.save_turn(user_text, heard, actions=actions, numbers=numbers, **kept)
+    brain.save_turn(user_text, heard, actions=actions, numbers=numbers, asked_at=asked_at, **kept)
     yield _ndjson({"type": "interrupted" if interrupted else "done", "chunks": index, "reply": heard, "rate_text": last_round})
 
 
@@ -1049,6 +1052,18 @@ def phone_setup_code(request: Request):
     except phone_setup.NothingToShare as problem:
         return JSONResponse({"error": str(problem)}, status_code=400)
     except phone_setup.BrainRefused as problem:
+        return JSONResponse({"error": str(problem)}, status_code=502)
+
+
+@app.get("/artybox-link")
+def artybox_link(request: Request):
+    if not _from_arty_window(request):
+        return JSONResponse({"error": "Only the Arty window can open ArtyBox."}, status_code=403)
+    try:
+        return artybox.page_link()
+    except artybox.NothingToShare as problem:
+        return JSONResponse({"error": str(problem)}, status_code=400)
+    except route.UnprovenBrain as problem:
         return JSONResponse({"error": str(problem)}, status_code=502)
 
 

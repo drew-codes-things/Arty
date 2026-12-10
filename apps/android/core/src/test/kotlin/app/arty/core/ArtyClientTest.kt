@@ -11,6 +11,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -94,6 +95,21 @@ class ArtyClientTest {
         assertEquals(listOf("Arty"), client.models().map { it.name })
     }
 
+    @Test
+    fun `sharing the key with a web page over plain http first needs the brain to prove it knows the key`() {
+        client.confirmBrainBeforeSharingKey()
+        assertEquals(1, identityNonces.size)
+        identityKeys = listOf("someone-elses-key")
+        val error = assertFailsWith<ArtyException> { client.confirmBrainBeforeSharingKey() }
+        assertEquals(ArtyClient.IDENTITY_NOT_PROVEN, error.status)
+    }
+
+    @Test
+    fun `an https brain needs no identity proof before a page is opened`() {
+        ArtyClient(ArtyConfig("https://arty.example.com", "test-key")).confirmBrainBeforeSharingKey()
+        assertTrue(identityNonces.isEmpty())
+    }
+
     private fun sha256Hex(text: String): String =
         java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
 
@@ -160,6 +176,21 @@ class ArtyClientTest {
         )
         assertEquals(TurnReport("looker:7b", "vision", true, 24576), client.chatJob("job3").report)
         assertNull(client.chatJob("job4").report)
+    }
+
+    @Test
+    fun `each message goes with the second it was sent, and an unknown time is left off`() {
+        routes["POST /v1/chat/jobs"] = 202 to """{"id":"job1","status":"running"}"""
+        client.startChat(listOf(ChatMessage("user", "book it for tomorrow", sentAtSeconds = 1_796_000_000L), ChatMessage("user", "yes")), "Arty")
+        val sent = JSONObject(seen.first().body).getJSONArray("messages")
+        assertEquals(1_796_000_000L, sent.getJSONObject(0).getLong("time"))
+        assertFalse(sent.getJSONObject(1).has("time"))
+    }
+
+    @Test
+    fun `a stored time in milliseconds becomes whole seconds and none is sent for no time`() {
+        assertEquals(1_796_000_000L, sentSeconds(1_796_000_000_999L))
+        assertNull(sentSeconds(0L))
     }
 
     @Test
@@ -596,6 +627,21 @@ class ArtyClientTest {
     fun `a full page of timed facts gives the next page`() {
         routes["GET /v1/memory/facts?offset=0&limit=20"] = 200 to """{"facts":[{"entity":"Robin","type":"person","fact":"likes tea","learned":1796000000,"source":"chat"}],"total":60,"offset":0,"limit":20,"next_offset":20}"""
         assertEquals(20, client.learnedFacts(0).nextOffset)
+    }
+
+    @Test
+    fun `a forget or change that was only partly applied brings its warning back`() {
+        val warning = "It's out of my memory, but not everything worked."
+        routes["POST /v1/memory/edit"] = 200 to JSONObject().put("entity", "Rowan").put("fact", "Likes coffee").put("warning", warning).toString()
+        routes["POST /v1/memory/delete"] = 200 to JSONObject().put("entity", "Rowan").put("removed", "fact").put("warning", warning).toString()
+        routes["POST /v1/memory/forget-recent"] = 200 to JSONObject().put("removed", 1).put("warning", warning).toString()
+        assertEquals(warning, client.editMemory("Rowan", "Likes tea", "Likes coffee"))
+        assertEquals(warning, client.deleteMemory("Rowan", "Likes coffee"))
+        assertEquals(warning, client.forgetRecent(10).warning)
+        routes["POST /v1/memory/delete"] = 200 to """{"entity":"Rowan","removed":"fact","warning":{"html":"<b>x</b>"}}"""
+        assertNull(client.deleteMemory("Rowan", "Likes coffee"))
+        routes["POST /v1/memory/forget-recent"] = 200 to """{"removed":1}"""
+        assertNull(client.forgetRecent(10).warning)
     }
 
     @Test

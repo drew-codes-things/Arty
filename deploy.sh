@@ -18,6 +18,25 @@ case "$PUFFER_CT$PUFFER_UID$YT_DLP_VERSION" in
 esac
 PINNED_DESKTOP_KEY=desktop_known_hosts
 [ -s "$PINNED_DESKTOP_KEY" ] || { echo "no pinned desktop host key: run bin/pin-desktop-host-key first" >&2; exit 1; }
+ARTYBOX_SITE_DIR=${ARTYBOX_SITE_DIR:-apps/artybox/site}
+ARTYBOX_VRM_FILE=${ARTYBOX_VRM_FILE:-}
+ARTYBOX_MAX_VRM_BYTES=$((64 * 1024 * 1024))
+if [ -d "$ARTYBOX_SITE_DIR" ]; then
+  [ -f "$ARTYBOX_SITE_DIR/index.html" ] || { echo "$ARTYBOX_SITE_DIR has no index.html: build it with apps/artybox/build.sh, nothing was deployed" >&2; exit 1; }
+  not_for_anyone=$(find "$ARTYBOX_SITE_DIR" \( -type l -o -iname '*.vrm' -o -iname '*.vrma' -o -iname 'config.local.json' \) -print -quit) \
+    || { echo "part of $ARTYBOX_SITE_DIR could not be read, nothing was deployed" >&2; exit 1; }
+  [ -z "$not_for_anyone" ] || { echo "$ARTYBOX_SITE_DIR holds a link, a character or a config file, which /artybox/ would serve without a key: nothing was deployed" >&2; exit 1; }
+else
+  echo "ArtyBox is not built ($ARTYBOX_SITE_DIR), so /artybox/ is left as it is on the server"
+fi
+if [ -n "$ARTYBOX_VRM_FILE" ]; then
+  case "$ARTYBOX_VRM_FILE" in
+    *.[vV][rR][mM]) ;;
+    *) echo "ARTYBOX_VRM_FILE must name a .vrm file, nothing was deployed" >&2; exit 1 ;;
+  esac
+  [ -f "$ARTYBOX_VRM_FILE" ] && [ ! -L "$ARTYBOX_VRM_FILE" ] || { echo "ARTYBOX_VRM_FILE is not a plain file, nothing was deployed" >&2; exit 1; }
+  [ "$(stat -c %s "$ARTYBOX_VRM_FILE")" -le "$ARTYBOX_MAX_VRM_BYTES" ] || { echo "ARTYBOX_VRM_FILE is over 64 MB, which the brain refuses to serve: nothing was deployed" >&2; exit 1; }
+fi
 ARTY_DISCORD_ID=${ARTY_DISCORD_ID:-}
 ARTY_TELEGRAM_ID=${ARTY_TELEGRAM_ID:-}
 if [ -n "$ARTY_DISCORD_ID$ARTY_TELEGRAM_ID" ]; then
@@ -79,11 +98,20 @@ printf '%s\n' "$own_apps" > "$own_apps_folder/own-apps.json"
 add_on_home_owned=brain/local_addon/home-owned-settings.txt
 : > "$own_apps_folder/home-owned-extra.txt"
 if [ -f "$add_on_home_owned" ]; then grep . "$add_on_home_owned" > "$own_apps_folder/home-owned-extra.txt" || true; fi
+artybox_parts=()
+if [ -d "$ARTYBOX_SITE_DIR" ]; then
+  cp -r "$ARTYBOX_SITE_DIR" "$own_apps_folder/artybox-site"
+  artybox_parts+=(artybox-site)
+fi
+if [ -n "$ARTYBOX_VRM_FILE" ]; then
+  cp "$ARTYBOX_VRM_FILE" "$own_apps_folder/artybox-character.vrm"
+  artybox_parts+=(artybox-character.vrm)
+fi
 tar czf "$bundle" --exclude=services/arty-desktop-egress.service --exclude='mcp/test_*.py' brain/*.py brain/persona.md brain/system-prompt.md brain/safety-prompt.md brain/brain.json \
   mcp/*.py mcp/tool-hub.json hub/tool_hub.py hub/web_host.py "$PINNED_DESKTOP_KEY" bin/ai-pull bin/ai-models bin/ai-use bin/ai-toolless bin/ai-engine-lib services/*.service \
   services/*.timer doclib/*.py doclib/retrieval_set.json \
   apps/ios/index.html apps/ios/app.css apps/ios/sw.js apps/ios/manifest.webmanifest apps/ios/js/*.js apps/ios/js/vendor/*.js \
-  apps/ios/fonts/*.ttf apps/ios/icons/*.png -C "$own_apps_folder" own-apps.json home-owned-extra.txt
+  apps/ios/fonts/*.ttf apps/ios/icons/*.png -C "$own_apps_folder" own-apps.json home-owned-extra.txt "${artybox_parts[@]}"
 remote_bundle=$(ssh "$PROXMOX" mktemp --suffix=.tgz)
 [[ $remote_bundle =~ ^/tmp/tmp\.[A-Za-z0-9]+\.tgz$ ]] || { echo "unexpected temporary path on $PROXMOX: $remote_bundle" >&2; exit 1; }
 scp -q "$bundle" "$PROXMOX:$remote_bundle"
@@ -134,6 +162,21 @@ chmod -R u=rwX,go=rX /srv/ai/apps/ios.new
 rm -rf /srv/ai/apps/ios.old
 [ ! -d /srv/ai/apps/ios ] || mv /srv/ai/apps/ios /srv/ai/apps/ios.old
 mv /srv/ai/apps/ios.new /srv/ai/apps/ios || { [ ! -d /srv/ai/apps/ios.old ] || mv /srv/ai/apps/ios.old /srv/ai/apps/ios; exit 1; }
+artybox=/srv/ai/apps/artybox
+if [ -d deploy/artybox-site ]; then
+  install -d -m 755 "$artybox"
+  rm -rf "$artybox/site.new" "$artybox/site.old"
+  cp -r deploy/artybox-site "$artybox/site.new"
+  chmod -R u=rwX,go=rX "$artybox/site.new"
+  [ ! -d "$artybox/site" ] || mv "$artybox/site" "$artybox/site.old"
+  mv "$artybox/site.new" "$artybox/site" || { [ ! -d "$artybox/site.old" ] || mv "$artybox/site.old" "$artybox/site"; exit 1; }
+fi
+if [ -f deploy/artybox-character.vrm ]; then
+  install -d -m 700 -o root -g root /srv/ai/artybox
+  install -m 600 -o root -g root deploy/artybox-character.vrm /srv/ai/artybox/character.vrm
+  install -d -m 755 /etc/systemd/system/brain.service.d
+  printf "[Service]\nEnvironment=ARTYBOX_VRM_FILE=/srv/ai/artybox/character.vrm\n" > /etc/systemd/system/brain.service.d/artybox.conf
+fi
 rm -rf deploy
 systemctl daemon-reload
 if systemctl is-enabled --quiet mcpo 2>/dev/null; then systemctl disable --now mcpo; fi
@@ -143,7 +186,7 @@ systemctl start docs-library-refresh.timer
 systemctl restart tool-hub brain docs-library
 sleep 10
 systemctl is-active tool-hub brain docs-library
-rm -rf /srv/ai/apps/ios.old
+rm -rf /srv/ai/apps/ios.old /srv/ai/apps/artybox/site.old
 [ ! -d /srv/ai/apps/beta/ios ] || echo "the old copy at /srv/ai/apps/beta/ios was left in place: delete it once the new one is checked"'
 REMOTE
 scp -q arty-pc/browser_agent.py "$DESKTOP:.local/browser-agent/browser_agent.py"
@@ -221,3 +264,6 @@ for bot in "discord/arty_discord.py:$ARTY_DISCORD_ID" "telegram/arty_telegram.py
   fi
 done
 echo deployed
+if [ -f brain/local_addon/deploy.sh ]; then
+  echo "now deploy the add-on straight after the brain, so the two match: brain/local_addon/deploy.sh"
+fi

@@ -53,3 +53,17 @@ test('a refusal to forget says why in plain words', () => {
   assert.equal(context.forgetFailureText(502), 'Couldn’t reach Arty.');
   assert.equal(context.forgetFailureText(504), 'Arty is still working on it. Open Memory again in a moment to check.');
 });
+
+test('a memory change or forget that was only partly applied says so', () => {
+  const warning = 'It is out of my memory, but not everything worked.';
+  assert.equal(context.withMemoryWarning('', { entity: 'Rowan', warning }), warning);
+  assert.equal(context.withMemoryWarning('Forgot 1 thing from the last 10 minutes.', { removed: 1, warning }),
+    `Forgot 1 thing from the last 10 minutes. ${warning}`);
+  assert.equal(context.withMemoryWarning('Forgot 1 thing.', { removed: 1 }), 'Forgot 1 thing.');
+  assert.equal(context.withMemoryWarning('', { warning: { html: '<b>x</b>' } }), '');
+});
+
+test('the memory page shows the warning after a change and after forgetting recent facts', () => {
+  const page = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'renderer', 'app.js'), 'utf8');
+  assert.equal((page.match(/withMemoryWarning\(/g) ?? []).length, 2);
+});

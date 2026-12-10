@@ -9,6 +9,7 @@
 | [`apps/desktop/`](../apps/desktop/) | Arty Desktop - voice, a small window and hands on your Linux PC, with the AppImage in `release/` |
 | [`apps/android/`](../apps/android/) | Arty for Android - chat, Updates, tasks, schedules and memory, with the APKs in `release/` |
 | [`apps/ios/`](../apps/ios/) | Arty for iPhone - a Home Screen web app, served by the brain at `/ios/` |
+| [`apps/artybox/`](../apps/artybox/) | Build script for ArtyBox, the animated-character web client the brain serves at `/artybox/` |
 | [`apps/beta/quest/`](../apps/beta/quest/) | **Beta.** Arty for Quest 3 and 3S, your own virtual reality AI - an orb and panels in passthrough, talking through the voice server |
 | [**Arty CLI**](https://github.com/drew-codes-things/ArtyCode) | Arty in your terminal on Linux and Windows, its own repository (ArtyCode): reads, edits and runs code in your project, asking first. Runs on your Arty; `arty` starts it |
 | [`voice/`](../voice/) | The room mic and speakers hub, and the "Hey Arty" voice assistant |

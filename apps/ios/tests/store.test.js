@@ -44,6 +44,16 @@ test("failed replies are not sent back to Arty", () => {
   assert.ok(historyToSend(Array.from({ length: 40 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `${i}` }))).length >= HISTORY_MESSAGES);
 });
 
+test("each message goes with the time it was sent, so Arty can read its dates from then", () => {
+  const sent = historyToSend([
+    { role: "user", content: "book it for tomorrow", attachments: [], sent: 1_796_000_000_000 },
+    { role: "assistant", content: "Shall I?", sent: 1_796_000_005_000 },
+    { role: "user", content: "yes" },
+  ]);
+  assert.deepEqual(sent.map((message) => message.sent), [1_796_000_000_000, 1_796_000_005_000, undefined]);
+  assert.equal("sent" in sent[2], false);
+});
+
 test("titles come from the first message or file", () => {
   assert.equal(titleFor("  What's on today and what's the weather looking like this week?  "), "What's on today and what's the weather l");
   assert.equal(titleFor("", [{ name: "photo.jpg" }]), "photo.jpg");

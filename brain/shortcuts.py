@@ -19,6 +19,7 @@ import personal
 import phone
 import policy
 import quick
+import recall_left_out
 import research
 import safety
 import screen_review
@@ -97,7 +98,7 @@ def recap_conversations(config, said: str) -> str:
     week = bool(THIS_WEEK.search(said))
     day = (datetime.now() - timedelta(days=1 if yesterday else 0)).date().isoformat()
     week_start = (datetime.now() - timedelta(days=7)).isoformat(timespec="seconds")
-    turns = []
+    turns, left = [], recall_left_out.left_out()
     for path in sorted(Path(config["conversations_dir"]).glob("*.jsonl"))[-2:]:
         for line in path.read_text().splitlines():
             try:
@@ -105,7 +106,8 @@ def recap_conversations(config, said: str) -> str:
             except ValueError:
                 continue
             in_range = record.get("time", "") >= week_start if week else record.get("time", "").startswith(day)
-            if in_range and not is_from_a_remote_model(record) and record.get("user") and not record["user"].startswith("[background task"):
+            if in_range and not is_from_a_remote_model(record) and record.get("user") and not record["user"].startswith("[background task") \
+                    and not recall_left_out.is_forgotten(record, left):
                 turns.append(f"USER: {APP_NOTES.sub('', record['user'])[:RECAP_TURN_CHARS]}\nARTY: {str(record.get('assistant'))[:RECAP_TURN_CHARS]}")
     if not turns:
         return "We haven't talked this week." if week else "We didn't talk yesterday." if yesterday else "We haven't talked yet today."

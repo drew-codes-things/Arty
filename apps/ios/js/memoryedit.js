@@ -1,10 +1,11 @@
 import { h, showToast, withBusy } from "./dom.js";
 import { MAX_FACT_CHARS } from "./memory.js";
+import { withMemoryWarning } from "./live.js";
 
 export async function changeMemory(work, done, reload) {
   try {
-    await work();
-    showToast(done);
+    const answer = await work();
+    showToast(withMemoryWarning(done, answer));
   } catch (error) {
     showToast(error.message);
   }

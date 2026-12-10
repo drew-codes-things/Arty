@@ -21,6 +21,10 @@ log = logging.getLogger("brain")
 
 SERVERS = ["memory", "time", "fetch", "sequential-thinking", "workspace", "research", "homelab"]
 TOOL_RESULT_CHARS = 8000
+UNKNOWN_TOOL = "unknown tool "
+TOOL_ERROR = "tool error "
+TOOL_UNAVAILABLE = "tool unavailable: "
+TOOL_FAILURE_STARTS = (UNKNOWN_TOOL, TOOL_ERROR, TOOL_UNAVAILABLE)
 SPEC_REFRESH_SECONDS = 300
 call_listeners: list = []
 USER_NAME = owner.configured_name(CONFIG_FILE)
@@ -230,7 +234,7 @@ class ToolHub:
     def call(self, name, arguments, limit=TOOL_RESULT_CHARS):
         route = self.routes.get(name)
         if not route:
-            return f"unknown tool {name}"
+            return f"{UNKNOWN_TOOL}{name}"
         if name == PAGE_FETCH_TOOL:
             import shopping
 
@@ -238,12 +242,16 @@ class ToolHub:
         try:
             result = http_json(route, body=arguments or {}, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=900)
         except urllib.error.HTTPError as error:
-            return f"tool error {error.code}: {error.read().decode(errors='replace')[:500]}"
+            return f"{TOOL_ERROR}{error.code}: {error.read().decode(errors='replace')[:500]}"
         except (urllib.error.URLError, TimeoutError) as error:
-            return f"tool unavailable: {error}"
+            return f"{TOOL_UNAVAILABLE}{error}"
         text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
         tell_call_listeners(name, arguments, text)
         return text[:limit]
+
+
+def is_tool_failure(text) -> bool:
+    return isinstance(text, str) and text.startswith(TOOL_FAILURE_STARTS)
 
 
 def tell_call_listeners(name, arguments, text: str):

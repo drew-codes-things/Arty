@@ -19,6 +19,7 @@ import logging
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -91,13 +92,14 @@ def ask_brain(messages: list[dict]) -> str:
 
 async def answer(channel_key: str, prompt: str) -> str:
     history = histories[channel_key]
-    messages = [{"role": "system", "content": DISCORD_NOTE}, *history, {"role": "user", "content": prompt}]
+    asked = {"role": "user", "content": prompt, "time": int(time.time())}
+    messages = [{"role": "system", "content": DISCORD_NOTE}, *history, asked]
     try:
         reply = await asyncio.to_thread(ask_brain, messages)
     except (OSError, KeyError, ValueError) as error:  # OSError covers URLError, timeouts and dropped connections
         log.error("brain request failed: %s", error)
         return f"I couldn't reach my brain just now ({error}). The AI server may be switched off."
-    histories[channel_key] = trimmed(history + [{"role": "user", "content": prompt}, {"role": "assistant", "content": reply}])
+    histories[channel_key] = trimmed(history + [asked, {"role": "assistant", "content": reply, "time": int(time.time())}])
     return reply
 
 

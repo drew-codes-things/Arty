@@ -116,6 +116,12 @@ export function forgetSummary(answer, minutes) {
   return `Forgot ${removed} ${removed === 1 ? "fact" : "facts"} from the last ${minutes} minutes.${wentToo}`;
 }
 
+export function withMemoryWarning(done, answer) {
+  const warning = typeof answer?.warning === "string" ? answer.warning.trim() : "";
+  if (!warning) return done;
+  return `${/[.!?]$/.test(done) ? done : `${done}.`} ${warning}`;
+}
+
 export function chatIdFor(conversationId) {
   const id = String(conversationId ?? "");
   return id.length <= MAX_CHAT_ID_CHARS && PLAIN_CHAT_ID.test(id) ? id : "";

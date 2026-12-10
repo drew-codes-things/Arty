@@ -304,7 +304,7 @@ def test_a_saved_turn_keeps_the_last_rounds_words_and_sends_nothing_extra_to_the
     assert saved[1]["rate_text"] == "It is 14 degrees."
     assert "rate_text" not in saved[3]
     sent, _ = brain._as_sent(saved)
-    assert all(set(message) == {"role", "content"} for message in sent)
+    assert all(set(message) == {"role", "content", "time"} for message in sent)
 
 
 def test_the_stream_saves_the_last_round_unless_the_reply_was_cut_off(monkeypatch):

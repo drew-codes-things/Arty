@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 
 import models
+import recall_left_out
 
 from api_support import optional_int
 from reply_rules import NOT_FOR_ME, is_a_refusal, is_only_a_deflection, is_only_a_quiz_question
@@ -77,9 +78,11 @@ def recent_exchanges(config):
     wanted = int(config.get("recent_exchanges", 6))
     if wanted <= 0:
         return ""
-    records = []
+    records, left = [], recall_left_out.left_out()
     for record in replayable_records(config):
-        if is_left_out_of_recent(record["assistant"]):
+        if recall_left_out.is_from_before_a_forget(record, left):
+            break
+        if recall_left_out.is_forgotten(record, left) or is_left_out_of_recent(record["assistant"]):
             continue
         records.append(record)
         if len(records) >= wanted:
@@ -88,14 +91,15 @@ def recent_exchanges(config):
     return "\n".join(lines)
 
 
-def recall_records(config, query, limit=5):
+def recall_records(config, query, limit=5, left_out=recall_left_out.LeftOut()):
     terms = [term for term in re.findall(r"\w+", (query or "").lower()) if len(term) > 2]
     found = []
     if not terms:
         return found
     for record in replayable_records(config):
         text = f"{record.get('user', '')} {record.get('assistant', '')}".lower()
-        if all(term in text for term in terms) or (len(terms) > 2 and sum(term in text for term in terms) >= len(terms) - 1):
+        matches = all(term in text for term in terms) or (len(terms) > 2 and sum(term in text for term in terms) >= len(terms) - 1)
+        if matches and not recall_left_out.is_forgotten(record, left_out):
             found.append(record)
             if len(found) >= max(1, optional_int(limit) or 5):
                 break
@@ -105,7 +109,7 @@ def recall_records(config, query, limit=5):
 def recall(config, query, limit=5):
     if not re.findall(r"\w{3,}", query or ""):
         return "Give me a few key words to search for."
-    found = recall_records(config, query, limit)
+    found = recall_records(config, query, limit, recall_left_out.left_out())
     excerpts = [f"[{r['time'][:16].replace('T', ' ')}] User: {r['user'][:RECALL_EXCERPT_CHARS]}\n  Arty (you): {r['assistant'][:RECALL_EXCERPT_CHARS]}" for r in found]
     return "\n\n".join(excerpts) if excerpts else f"No past conversations mention: {query}"
 

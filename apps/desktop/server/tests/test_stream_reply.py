@@ -43,6 +43,19 @@ def test_the_tools_a_reply_used_are_kept_with_it(monkeypatch):
     assert saved[0][1]["actions"] == ["reading notes.txt"]
 
 
+def test_the_turn_is_saved_with_the_time_it_was_asked(monkeypatch):
+    saved = []
+
+    def reply(user_text, note="", arty_started=False):
+        yield "Done."
+
+    monkeypatch.setattr(arty_server.brain, "llm_stream", reply)
+    monkeypatch.setattr(arty_server.brain, "save_turn", lambda *args, **kwargs: saved.append(kwargs))
+    monkeypatch.setattr(arty_server.time, "time", lambda: 1_700_000_000.5)
+    events_of(arty_server._stream_reply("tidy my notes", speak=False))
+    assert saved[0]["asked_at"] == 1_700_000_000
+
+
 def test_a_reply_that_starts_from_a_screen_look_counts_as_having_read_the_screen(monkeypatch):
     seen = {}
 

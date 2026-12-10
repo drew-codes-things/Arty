@@ -6,3 +6,13 @@ apps/*/release/
 
 hosts.env
 desktop_known_hosts
+
+apps/artybox/site/
+apps/artybox/site.new/
+
+*.vrm
+*.vrma
+*.VRM
+*.VRMA
+*.Vrm
+*.Vrma

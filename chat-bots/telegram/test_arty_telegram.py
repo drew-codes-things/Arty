@@ -135,3 +135,18 @@ def test_the_brain_is_told_the_telegram_bot_is_asking(bot, monkeypatch):
     monkeypatch.setattr(bot.urllib.request, "urlopen", record)
     assert bot.ask_brain([{"role": "user", "content": "hi"}]) == "Hi."
     assert sent["client"] == "telegram"
+
+
+def said(text, sent_at, message_id):
+    return {"from": {"id": 42}, "chat": {"id": 42, "type": "private"}, "text": text, "message_id": message_id, "date": sent_at}
+
+
+def test_each_message_goes_to_the_brain_with_the_time_it_was_sent(bot, monkeypatch):
+    bot.handle(pairing("right-code-123456"), ME)
+    asked = []
+    monkeypatch.setattr(bot, "keep_typing", lambda chat_id, done: None)
+    monkeypatch.setattr(bot, "ask_brain", lambda messages: asked.append(messages) or "Shall I book it?")
+    monkeypatch.setattr(bot.time, "time", lambda: 1_796_000_100.0)
+    bot.handle(said("book Luigi's for tomorrow at 7pm", 1_796_000_000, 2), ME)
+    bot.handle(said("yes", 1_796_259_200, 3), ME)
+    assert [message.get("time") for message in asked[1][1:]] == [1_796_000_000, 1_796_000_100, 1_796_259_200]

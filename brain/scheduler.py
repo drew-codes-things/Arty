@@ -7,6 +7,7 @@ from pathlib import Path
 
 import briefing
 import connections
+import date_gap
 import desktop_look
 import email_watch
 import engine_guard
@@ -31,11 +32,13 @@ from reply_rules import APP_NOTES
 from schedules import send_reminder, guarded, due_schedules_now, send_calendar_and_deadline_reminders, send_follow_ups
 from connections import complete_text
 from memory_facts import drop_learned, memory_hub
+from prompting import local_zone
 
 log = logging.getLogger("brain")
 
 
 SCHEDULER_TICK_SECONDS = 30
+MISSED_RETRY_SECONDS = (30, 60, 120, 300, 600, 1800)
 
 
 def gather_writing() -> tuple[list[str], list[str]]:
@@ -64,7 +67,48 @@ def start_background(work, name: str, *args):
     threading.Thread(target=engine_guard.run_background, args=(work, *args), name=name, daemon=True).start()
 
 
+def zone_if_missed(schedule: dict, now: datetime):
+    due = schedule.get("next_run")
+    if schedule["cron"] or not due or not date_gap.is_long_overdue(float(due), now.timestamp()):
+        return None
+    zone = local_zone(connections.load_config())
+    return zone if date_gap.missed_its_day(float(due), now.timestamp(), zone) else None
+
+
+def late_reminder(schedule: dict, zone) -> dict:
+    return {**schedule, "message": date_gap.late_reminder(schedule["message"], float(schedule["next_run"]), zone)}
+
+
+def is_waiting_to_tell_again(schedule: dict, now: datetime) -> bool:
+    attempts = schedule.get("attempts") or 0
+    if schedule["cron"] or schedule.get("message") or not attempts or not schedule.get("last_run"):
+        return False
+    gap = MISSED_RETRY_SECONDS[min(attempts, len(MISSED_RETRY_SECONDS)) - 1]
+    return now.timestamp() - float(schedule["last_run"]) < gap
+
+
+def keep_until_told(schedule: dict):
+    attempts = (schedule.get("attempts") or 0) + 1
+    if attempts > len(MISSED_RETRY_SECONDS):
+        log.error("schedule %s missed its day and the owner couldn't be told after %d tries; giving up", schedule["id"], attempts)
+        return
+    log.warning("schedule %s missed its day but the owner couldn't be told (%s); kept to try again", schedule["id"],
+                notify.NOT_DELIVERED)
+    store.update_schedule(schedule["id"], enabled=1, next_run=schedule["next_run"], attempts=attempts)
+
+
+def tell_missed(schedule: dict, zone):
+    sent = notify.send(date_gap.MISSED_TITLE, date_gap.missed_message(schedule["title"], float(schedule["next_run"]), zone),
+                       category=notify.ARTY)
+    if sent == notify.NOT_DELIVERED:
+        keep_until_told(schedule)
+        return
+    log.info("schedule %s was due on a day that has passed, so it wasn't run; asked about rescheduling", schedule["id"])
+
+
 def run_schedule(schedule: dict, now: datetime):
+    if is_waiting_to_tell_again(schedule, now):
+        return
     # Move it on before acting, so a failure below can't make it fire again every tick.
     if schedule["cron"]:
         due = datetime.fromtimestamp(schedule["next_run"]) if schedule.get("next_run") else now
@@ -78,9 +122,14 @@ def run_schedule(schedule: dict, now: datetime):
             store.update_schedule(schedule["id"], next_run=following, last_run=now.timestamp())
     else:
         store.update_schedule(schedule["id"], enabled=0, next_run=None, last_run=now.timestamp())
+    missed_zone = zone_if_missed(schedule, now)
     if schedule.get("message"):
         # A plain reminder: send the exact text, no model needed (and nothing to get wrong).
-        reply_wait.deliver_after_the_reply(send_reminder, schedule, now, name="reminder")
+        reminder = late_reminder(schedule, missed_zone) if missed_zone else schedule
+        reply_wait.deliver_after_the_reply(send_reminder, reminder, now, name="reminder")
+        return
+    if missed_zone:
+        tell_missed(schedule, missed_zone)
         return
     if weekly_recap.is_recap(schedule):
         start_background(send_weekly_recap, "weekly-recap")

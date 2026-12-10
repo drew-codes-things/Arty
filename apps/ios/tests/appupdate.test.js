@@ -115,5 +115,5 @@ test("the page has the notice, the More screen the switch, and the worker caches
   assert.match(app, /target: "_blank"/);
   assert.match(worker, /"js\/appupdate\.js"/);
   assert.match(worker, /"js\/version\.js"/);
-  assert.match(worker, /arty-ios-v21/);
+  assert.match(worker, /arty-ios-v22/);
 });

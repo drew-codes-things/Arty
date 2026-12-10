@@ -6,6 +6,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import isolated_state  # noqa: E402
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
+
 from test_agent_mode import CLIENT_SYSTEM, CONFIG, READ_FILE, WEB_SEARCH, FakeEngine  # noqa: E402
 from test_agent_options import CLIENT_FOLLOW_UPS, HARD_REQUEST, nudged_mid_task  # noqa: E402
 

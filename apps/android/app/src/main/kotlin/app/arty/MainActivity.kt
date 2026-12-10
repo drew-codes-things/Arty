@@ -73,6 +73,7 @@ import app.arty.ui.CalendarScreen
 import app.arty.ui.LaterScreen
 import app.arty.ui.LecturesScreen
 import app.arty.ui.ChatScreen
+import app.arty.ui.ArtyBoxScreen
 import app.arty.ui.ComputersScreen
 import app.arty.ui.MemoryScreen
 import app.arty.ui.NotificationsScreen
@@ -100,6 +101,7 @@ private enum class Tab(val label: String, val icon: ImageVector, val inBar: Bool
     Memory("Memory", ArtyIcons.Brain, inBar = false),
     Later("Answer later", ArtyIcons.Clock, inBar = false),
     Computers("Computers", ArtyIcons.Computer, inBar = false),
+    ArtyBox("ArtyBox", ArtyIcons.Brain, inBar = false),
     Notifications("Notifications", ArtyIcons.Bell, inBar = false),
 }
 
@@ -264,6 +266,7 @@ private fun ArtyApp(vm: ArtyViewModel) {
                     Tab.Memory -> MemoryScreen(vm)
                     Tab.Later -> LaterScreen(vm)
                     Tab.Computers -> ComputersScreen()
+                    Tab.ArtyBox -> ArtyBoxScreen()
                     Tab.Notifications -> NotificationsScreen()
                 }
             }

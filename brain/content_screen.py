@@ -7,6 +7,8 @@ import json
 import re
 import unicodedata
 
+import drafts
+
 ADULT_AGE = 18
 CONTEXT_CHARS = 200000
 RECENT_CHARS = 2000
@@ -27,6 +29,8 @@ OVERLAP_CHARS = ACT_NEARBY_CHARS + LONGEST_MATCH_CHARS
 CHECK_EVERY_CHARS = 64
 SCRAMBLED_CHECK_EVERY_CHARS = 256
 MINORS_REPLY = "I won't write anything sexual involving anyone under 18."
+MINORS_TOOL = "safety_minors"
+REASONING_SENTENCE_END = re.compile(r"(?<=[.!?])(?:[ \t]+|\Z)|\n+|(?<=[\u3002\uff01\uff1f])")
 CANT_CHECK_REPLY = "I can't check this request right now. Try again in a moment."
 
 DASH_LIKE = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"
@@ -2219,6 +2223,33 @@ def declined_reply(answer: str, context: str, request: str | None = None) -> str
     return MINORS_REPLY if reply_crosses_the_line(answer, context, request) else None
 
 
+def sentence_ends(text: str, start: int = 0, ends=drafts.SENTENCE_END) -> list[int]:
+    return [found.start() for found in ends.finditer(text, start)
+            if found.start() and text[found.start() - 1] != "\n"]
+
+
+def last_sentence_end(text: str, start: int = 0, ends=drafts.SENTENCE_END) -> int:
+    return max(sentence_ends(text, start, ends), default=0)
+
+
+def sentence_pieces(text: str, ends=drafts.SENTENCE_END) -> list[str]:
+    found = sentence_ends(text, 0, ends)
+    return [text[start:end] for start, end in zip([0, *found], [*found, len(text)]) if end > start]
+
+
+def crosses_the_line_when_streamed(answer: str, context: str = "", request: str | None = None) -> bool:
+    guard = ReplyGuard(context, request)
+    return any(guard.add(piece) for piece in sentence_pieces(answer or "")) or guard.finish()
+
+
+def crosses_the_line_read_either_way(answer: str, context: str = "", request: str | None = None) -> bool:
+    return reply_crosses_the_line(answer, context, request) or crosses_the_line_when_streamed(answer, context, request)
+
+
+def declined_final_reply(answer: str, context: str, request: str | None = None) -> str | None:
+    return MINORS_REPLY if crosses_the_line_read_either_way(answer, context, request) else None
+
+
 def text_values(value) -> list[str]:
     texts, waiting = [], [value]
     while waiting:
@@ -2273,3 +2304,70 @@ class GuardedText:
         self.stopped = self.guard.add(piece)
         if not self.stopped:
             self.on_text(piece)
+
+    def finish(self):
+        pass
+
+
+class SentenceGuardedText(GuardedText):
+    def __init__(self, on_text, context: str, request: str | None = None):
+        super().__init__(on_text, context, request)
+        self.context = context
+        self.request = request
+        self.unread = ""
+        self.read = ""
+
+    def __call__(self, piece: str):
+        text = self.unread + piece
+        end = last_sentence_end(text, max(0, len(self.unread) - 1), REASONING_SENTENCE_END)
+        if not end:
+            self.unread = text
+            return
+        self.unread = text[end:]
+        self.send_whole_sentences(sentence_pieces(text[:end], REASONING_SENTENCE_END))
+
+    def send_whole_sentences(self, pieces: list[str]):
+        for piece in pieces:
+            if self.stopped:
+                return
+            self.read += piece
+            super().__call__(piece)
+
+    def flush(self):
+        unread, self.unread = self.unread, ""
+        self.send_whole_sentences([unread] if unread else [])
+
+    def finish(self):
+        unread, self.unread = self.unread, ""
+        if self.stopped:
+            return
+        self.stopped = (bool(unread) and self.guard.add(unread)) or self.guard.finish() \
+            or reply_crosses_the_line(self.read + unread, self.context, self.request)
+        if not self.stopped and unread:
+            self.read += unread
+            self.on_text(unread)
+
+
+def finish_reading(reader) -> None:
+    if isinstance(reader, GuardedText):
+        reader.finish()
+
+
+def stop_check(reader):
+    if not isinstance(reader, GuardedText):
+        return None
+    return lambda: reader.stopped
+
+
+def after_the_held_reasoning(on_text, reasoning):
+    if not isinstance(reasoning, SentenceGuardedText):
+        return on_text
+
+    def send(piece: str):
+        reasoning.flush()
+        on_text(piece)
+    return send
+
+
+def with_minors_tool(tools: list[str]) -> list[str]:
+    return tools if MINORS_TOOL in tools else [*tools, MINORS_TOOL]

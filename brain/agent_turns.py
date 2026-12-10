@@ -17,8 +17,8 @@ from reply_rules import user_words
 from replies import as_written, never_an_offer, without_em_dashes
 from model_choice import AGENT_QUIET_SECONDS, use_requested_model, agent_model
 from attachments import expand_attachments, to_engine_messages, typed_texts
-from agent_loop import ROUNDS_KEY, AgentRun, run_agent
-from honesty import client_tool_runs, some_tool_worked, refused_a_step, be_honest
+from agent_loop import ROUNDS_KEY, SCREEN_STOPPED, AgentRun, run_agent
+from honesty import client_tool_runs, failed_this_request, some_step_worked, refused_a_step, be_honest
 
 log = logging.getLogger("brain")
 
@@ -30,7 +30,7 @@ def unanswered_user_words(messages: list, client: str) -> str:
     return "\n".join(text for text in asked if text)
 
 
-def agent_turn(messages, requested_model, client_tools, on_text, any_installed, on_thinking=None, client=""):
+def agent_turn(messages, requested_model, client_tools, on_text, any_installed, on_thinking=None, client="", screen_stopped=None):
     config = connections.load_config()
     main_config = dict(config)
     turn_model = agent_model(config, requested_model)
@@ -38,13 +38,13 @@ def agent_turn(messages, requested_model, client_tools, on_text, any_installed, 
                                               by_hand=turn_model == requested_model)
     attachments.turn_runs_on(config["model"])
     try:
-        return agent_reply(config, messages, client_tools, on_text, on_thinking, client)
+        return agent_reply(config, messages, client_tools, on_text, on_thinking, client, screen_stopped)
     finally:
         if holds_another_model:
             model_choice.main_model_return.release(main_config, AGENT_QUIET_SECONDS)
 
 
-def agent_reply(config, messages, client_tools, on_text, on_thinking, client=""):
+def agent_reply(config, messages, client_tools, on_text, on_thinking, client="", screen_stopped=None):
     last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
     said = user_words(message_text(last_user), client) if last_user is not None else ""
     if last_user is not None:
@@ -69,8 +69,12 @@ def agent_reply(config, messages, client_tools, on_text, on_thinking, client="")
     outcome = run_agent(config, state, run=AgentRun(client_system=client_system, client_tools=client_tools, draft=draft,
                                                     agent=True, on_thinking=on_thinking, client=client,
                                                     chat_approved=policy.approved_reason(conversation, message_text),
-                                                    client_texts=hidden_notes.known_to_the_client(messages, client_tools)))
+                                                    client_texts=hidden_notes.known_to_the_client(messages, client_tools),
+                                                    screen_stopped=screen_stopped))
     outcome["raw"] = {**(outcome.get("raw") or {}), ROUNDS_KEY: state.get("rounds", [])}
+    if outcome["status"] == SCREEN_STOPPED:
+        log.info("held back the rest of an agent reply that broke the minors rule")
+        return content_screen.MINORS_REPLY, content_screen.with_minors_tool(outcome["tools_used"]), outcome["raw"], None
     earlier = content_screen.earlier_text(message_text(m) for m in content_screen.system_messages(messages) + conversation)
     if outcome["status"] == "client_tools":
         if content_screen.calls_cross_the_line(outcome["content"], outcome["calls"], earlier, said):
@@ -85,11 +89,11 @@ def agent_reply(config, messages, client_tools, on_text, on_thinking, client="")
         return draft.finish(outcome["answer"]) if draft else outcome["answer"], outcome["tools_used"], outcome["raw"], None
     answer = outcome.get("answer") or ""
     client_used, client_failed = client_tool_runs(conversation, by_last_result=True, whole_conversation=True)
-    if refused_a_step(conversation) or not some_tool_worked(client_used, client_failed):
+    if refused_a_step(conversation) or failed_this_request(conversation) or not some_step_worked(conversation):
         answer = be_honest(answer, client_used + outcome["tools_used"], client_failed, draft.everything() if draft else "",
                            said, config["model"], config.get("keep_alive"), None, outcome.get("sandbox_line", ""))
     answer = tidy(answer)
-    if declined_answer := content_screen.declined_reply(answer, earlier, said):
+    if declined_answer := content_screen.declined_final_reply(answer, earlier, said):
         log.info("held back an agent reply that broke the minors rule")
         answer = declined_answer
         outcome["tools_used"].append("safety_minors")

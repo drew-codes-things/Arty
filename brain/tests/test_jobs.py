@@ -4,6 +4,7 @@ import unittest.mock
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import isolated_state
 import job_fakes
 from job_fakes import FakeClock, FakeTools, Sent, services
 
@@ -20,6 +21,9 @@ import policy
 import scheduler
 import store
 from job_gate import GpuGate, quiet_now
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
 
 PAGE_URL = "https://shop.example.org/kettle"
 SEARCH = ("1. Council approves new bridge (2026-11-20)\n   https://news.example.org/a\n   snippet one\n"

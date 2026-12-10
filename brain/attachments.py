@@ -193,11 +193,13 @@ def to_engine_messages(messages):
             for call in message["tool_calls"]:
                 function = call.get("function", {})
                 names[call.get("id", "")] = function.get("name", "")
-                calls.append({"function": {"name": function.get("name", ""), "arguments": parse_arguments(function.get("arguments"))}})
+                engine_call = {"function": {"name": function.get("name", ""), "arguments": parse_arguments(function.get("arguments"))}}
+                calls.append({"id": call["id"], **engine_call} if call.get("id") else engine_call)
             out.append({"role": "assistant", "content": message_text(message), "tool_calls": calls})
         elif role == "tool":
-            out.append({"role": "tool", "content": message_text(message),
-                        "tool_name": message.get("tool_name") or names.get(message.get("tool_call_id", ""), "")})
+            engine_result = {"role": "tool", "content": message_text(message),
+                             "tool_name": message.get("tool_name") or names.get(message.get("tool_call_id", ""), "")}
+            out.append({**engine_result, "tool_call_id": message["tool_call_id"]} if message.get("tool_call_id") else engine_result)
         else:
             out.append({**message, "content": message_text(message)})
     return out

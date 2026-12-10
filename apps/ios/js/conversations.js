@@ -25,7 +25,7 @@ export function recentWindow(messages, size, step, isUser) {
 export function historyToSend(messages) {
   const sendable = messages.filter((message) => !message.failed);
   return recentWindow(sendable, HISTORY_MESSAGES, HISTORY_STEP, (message) => message.role === "user")
-    .map(({ role, content, attachments }) => ({ role, content, attachments: attachments ?? [] }));
+    .map(({ role, content, attachments, sent }) => ({ role, content, attachments: attachments ?? [], ...(Number.isFinite(sent) ? { sent } : {}) }));
 }
 
 export function titleFor(text, attachments = []) {

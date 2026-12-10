@@ -140,7 +140,7 @@ class ALongConversationIsTrimmed(unittest.TestCase):
         messages.append({"role": "user", "content": "newest"})
         sent = []
 
-        def engine(body, draft, risky, on_thinking):
+        def engine(body, draft, risky, on_thinking, stopped=None):
             sent.append(body["messages"])
             if len(sent) == 1:
                 raise self.overflow()
@@ -156,7 +156,7 @@ class ALongConversationIsTrimmed(unittest.TestCase):
     def test_a_chat_that_still_does_not_fit_says_it_is_too_long(self):
         messages = [{"role": "system", "content": "rules"}, {"role": "user", "content": "q"},
                     {"role": "assistant", "content": "a"}, {"role": "user", "content": "newest"}]
-        def engine(body, draft, risky, on_thinking):
+        def engine(body, draft, risky, on_thinking, stopped=None):
             raise self.overflow()
         with unittest.mock.patch.object(agent_loop, "engine_reply", side_effect=engine), \
                 unittest.mock.patch.object(agent_loop.models, "context_tokens", return_value=24576):

@@ -14,6 +14,7 @@ import code_sandbox
 import coding
 import connections
 import content_rules
+import date_gap
 import docs_reading
 import engine_guard
 import example_checks
@@ -23,6 +24,7 @@ import later_queue
 import hidden_notes
 import look_guidance
 import main_calls
+import memory_facts
 import message_source
 import models
 import pc_lease
@@ -30,6 +32,7 @@ import pc_turn
 import policy
 import private_check
 import private_text
+import recall_left_out
 import revision_plan
 import run_requests
 import sharing
@@ -63,7 +66,7 @@ from steering import (DESKTOP_RUN_TOOLS, LOOKUP_TEMPERATURE, RUN_TOOLS, WRITE_ON
     HARMFUL_REWRITE_NOTE, STUDY_TOOLS, REMOTE_COMPUTER_NOTE, OWN_SCREEN_NOTE, with_plain_quotes,
     TOPIC_GIVEN_NOTE)
 from connections import TOOL_RESULT_CHARS
-from prompting import system_prompt, with_memories_left_out, with_persona_left_out, with_tool_guide, current_context
+from prompting import system_prompt, with_memories_left_out, with_persona_left_out, with_tool_guide, current_context, local_zone
 from native_calls import run_native_safely
 from honesty import client_tool_runs, did_not_work, tool_results, acted_for_sure
 
@@ -257,11 +260,30 @@ def cut_short_note(config: dict, raw: dict, agent: bool) -> str:
     return WINDOW_END_NOTE
 
 
-def engine_reply(body: dict, draft, risky, on_thinking) -> dict:
+class ScreenStopped(Exception):
+    pass
+
+
+def end_if_the_screen_stopped(stopped) -> None:
+    if stopped is not None and stopped():
+        raise ScreenStopped("the content screen stopped the reply")
+
+
+def ended_by_a_screen_stop(feed, stopped):
+    if feed is None or stopped is None:
+        return feed
+
+    def fed(piece: str):
+        feed(piece)
+        end_if_the_screen_stopped(stopped)
+    return fed
+
+
+def engine_reply(body: dict, draft, risky, on_thinking, stopped=None) -> dict:
     with main_calls.writing_the_reply():
         if draft:
-            return connections.stream_chat(body, lambda piece: draft.feed(piece, risky), timeout=REPLY_SECONDS,
-                                           on_thinking=on_thinking)
+            return connections.stream_chat(body, ended_by_a_screen_stop(lambda piece: draft.feed(piece, risky), stopped),
+                                           timeout=REPLY_SECONDS, on_thinking=ended_by_a_screen_stop(on_thinking, stopped))
         return connections.http_json(f"{ARTY_ENGINE_URL}/api/chat", body=body, timeout=REPLY_SECONDS)
 
 
@@ -329,23 +351,24 @@ def without_oldest_turns(messages) -> list | None:
     return messages[:lead] + kept
 
 
-def trimmed_reply(body: dict, config: dict, draft, risky, on_thinking, reason: str) -> dict | None:
+def trimmed_reply(body: dict, config: dict, draft, risky, on_thinking, reason: str, stopped=None) -> dict | None:
     shorter = without_oldest_turns(body.get("messages"))
     if shorter is None:
         return None
     log.warning("a chat did not fit %s's window (%s); sending it again without its oldest %d message(s)",
                 config["model"], reason, len(body["messages"]) - len(shorter))
     try:
-        return engine_reply({**body, "messages": shorter}, draft, risky, on_thinking)
+        return engine_reply({**body, "messages": shorter}, draft, risky, on_thinking, stopped)
     except (urllib.error.HTTPError, RuntimeError) as error:
         if not WINDOW_OVERFLOW.search(engine_error_text(error)):
             raise
         return None
 
 
-def model_reply(body: dict, config: dict, draft, risky, on_thinking, agent: bool, ran: list[tuple[str, str]]) -> dict:
+def model_reply(body: dict, config: dict, draft, risky, on_thinking, agent: bool, ran: list[tuple[str, str]],
+                stopped=None) -> dict:
     try:
-        return engine_reply(body, draft, risky, on_thinking)
+        return engine_reply(body, draft, risky, on_thinking, stopped)
     except main_calls.MainModelDown as down:
         if ran:
             log.warning("%s could not answer after %d tool call(s) ran (%s)", config["model"], len(ran), down.reason)
@@ -359,7 +382,7 @@ def model_reply(body: dict, config: dict, draft, risky, on_thinking, agent: bool
         if overflowed and agent:
             log.warning("an agent conversation did not fit %s's window: %s", config["model"], reason)
             raise WindowOverflow(config["model"], models.context_tokens(config, config["model"])) from None
-        if overflowed and not ran and (trimmed := trimmed_reply(body, config, draft, risky, on_thinking, reason)):
+        if overflowed and not ran and (trimmed := trimmed_reply(body, config, draft, risky, on_thinking, reason, stopped)):
             return trimmed
         if overflowed:
             return overflowed_reply(config, reason, ran)
@@ -371,7 +394,7 @@ def model_reply(body: dict, config: dict, draft, risky, on_thinking, agent: bool
             return failed_after_tools_reply(ran, reason)
         log.warning("the engine failed a reply from %s (%s); trying once more", config["model"], reason)
     try:
-        return engine_reply(body, draft, risky, on_thinking)
+        return engine_reply(body, draft, risky, on_thinking, stopped)
     except main_calls.MainModelDown:
         raise
     except (urllib.error.HTTPError, RuntimeError, OSError) as error:
@@ -423,6 +446,7 @@ class AgentRun:
     is_interrupted: object = None
     steps_key: str = ""
     attempt: str = ""
+    screen_stopped: object = None
 
 
 @dataclass
@@ -471,6 +495,7 @@ class AgentTurn:
     private_set_up: str = ""
     approval_key: str | None = None
     withheld: frozenset = frozenset()
+    memory_changes: memory_facts.ModelChanges = field(default_factory=memory_facts.current_changes)
     approvals: bool = True
 
     @property
@@ -492,6 +517,7 @@ class AgentTurn:
 
 
 BACKGROUND_TOOL_ROUNDS = 30
+SCREEN_STOPPED = "screen_stopped"
 OUT_OF_TIME_ANSWER = "I ran out of time on this one. Ask me again, perhaps a shorter way."
 TOO_MANY_STEPS_ANSWER = "I stopped after too many tool steps. Tell me how you'd like me to continue."
 ROOM_UNSEEN_LINK = ("Not read: in the room you never open web pages, whoever names them. Answer from your search "
@@ -569,7 +595,16 @@ def cut_off_outcome(reason: str, state: dict, outcome: dict | None) -> dict:
 def run_rounds(config, state, run: AgentRun) -> dict:
     refuse_an_unrestricted_room_turn(config, run)
     turn = start_turn(config, state, run)
+    try:
+        return rounds_until_answered(turn)
+    except ScreenStopped:
+        return stopped_by_the_screen(turn)
+
+
+def rounds_until_answered(turn: AgentTurn) -> dict:
+    run = turn.run
     for round_number in range(turn.max_rounds):
+        end_if_the_screen_stopped(run.screen_stopped)
         if is_cancelled(run.task):
             return turn.outcome("cancelled")
         if has_run_out_of_time(run):
@@ -579,6 +614,12 @@ def run_rounds(config, state, run: AgentRun) -> dict:
             return without_private_text(turn, outcome)
     turn.keep_groups()
     return turn.outcome("done", answer=TOO_MANY_STEPS_ANSWER)
+
+
+def stopped_by_the_screen(turn: AgentTurn) -> dict:
+    log.info("the content screen stopped the reply: its model call was ended and no more of its tool calls run")
+    turn.keep_groups()
+    return turn.outcome(SCREEN_STOPPED)
 
 
 def has_run_out_of_time(run: AgentRun) -> bool:
@@ -773,7 +814,7 @@ def add_turn_notes(config: dict, run: AgentRun, history: list, messages: list, l
     in_owner_voice = config.get("writes_in_owner_voice", True) and style.is_writing_request(request)
     voice = style.voice_note() if in_owner_voice else ""
     if not run.agent:
-        notes = (current_context(config, recall_words(messages)) + looked_up[1] + voice
+        notes = (current_context(config, recall_words(messages)) + date_gap.turn_note(local_zone(config)) + looked_up[1] + voice
                  + manner_notes(config, run, request, messages, in_owner_voice, request if typed is None else typed))
         with_context(history, notes)
         steer_away_from_repeats(history, messages, request, run.background)
@@ -916,7 +957,8 @@ def agent_round(turn: AgentTurn, round_number: int) -> dict | None:
                             "tools": body.get("tools") or []}
     risky = start_draft_round(turn, tools)
     turn.raw = model_reply(body, turn.config, turn.run.draft, risky, turn.shown_thinking, turn.run.agent,
-                           tools_that_ran(turn.messages))
+                           tools_that_ran(turn.messages), turn.run.screen_stopped)
+    end_if_the_screen_stopped(turn.run.screen_stopped)
     log_model_timings(turn.raw)
     if turn.run.agent:
         turn.state.setdefault("rounds", []).append(round_timings(turn.config["model"], turn.raw, body.get("think")))
@@ -1325,6 +1367,7 @@ def act_on_calls(turn: AgentTurn, message: dict, calls: list) -> dict | None:
         return turn.outcome("done", answer=code_sandbox.without_lookalike_summaries(written))
     if turn.run.draft:
         turn.run.draft.before_tools()
+    end_if_the_screen_stopped(turn.run.screen_stopped)
     client_calls = calls if runs_every_call_in_the_app(turn) else \
         [call for call in calls if call.get("function", {}).get("name") in turn.client_names]
     if client_calls:
@@ -1676,6 +1719,35 @@ def spent_already(turn: AgentTurn, card: str) -> dict | None:
     return turn.outcome("done", answer=app_actions.already_done(done_at, turn.config))
 
 
+def stored_facts_the_call_deletes(name: str, arguments: dict) -> list[tuple[str, str]] | None:
+    if name == recall_left_out.DELETE_NAMES_TOOL:
+        return memory_facts.stored_under(recall_left_out.names_in_tool_call(arguments))
+    return memory_facts.stored_among(recall_left_out.forgotten_in_tool_call(arguments))
+
+
+def call_hub_tool(name: str, arguments: dict, changes: memory_facts.ModelChanges | None = None) -> str:
+    changes = changes if changes is not None else memory_facts.current_changes()
+    if name == recall_left_out.ADD_TOOL:
+        result = connections.hub.call(name, arguments)
+        if not connections.is_tool_failure(result):
+            memory_facts.note_added_by_the_model(recall_left_out.added_in_tool_call(arguments), changes)
+        return result
+    if name not in recall_left_out.MODEL_DELETE_TOOLS:
+        return connections.hub.call(name, arguments)
+    stored = stored_facts_the_call_deletes(name, arguments)
+    result = connections.hub.call(name, arguments)
+    if connections.is_tool_failure(result):
+        return result
+    notes = memory_facts.warn_deleted_unchecked(changes) if stored is None else memory_facts.drop_deleted_by_the_model(stored, changes)
+    return "\n\n".join([result, *notes])
+
+
+def paired(turn: AgentTurn) -> memory_facts.ModelChanges:
+    changes = turn.memory_changes
+    changes.pairing_seconds = max(memory_facts.SHORTEST_PAIRING_SECONDS, held_actions.window_seconds(turn.config))
+    return changes
+
+
 def run_hub_call(turn: AgentTurn, call: dict, calls: list, name: str, arguments: dict) -> tuple[str | None, dict | None]:
     know_the_page(name, turn.context)
     reason = policy.approval_reason(name, arguments, turn.context, turn.rules)
@@ -1686,7 +1758,7 @@ def run_hub_call(turn: AgentTurn, call: dict, calls: list, name: str, arguments:
         return None, done_before
     snapshot_before_desktop_work(turn, name)
     result = shopping.fetch_tool_text(arguments) if name == docs_reading.FETCH_TOOL else \
-        held_actions.hold_or_run(name, arguments, lambda: connections.hub.call(name, arguments), turn.config)
+        held_actions.hold_or_run(name, arguments, lambda: call_hub_tool(name, arguments, paired(turn)), turn.config)
     policy.remember_tool_result(turn.context, name, result, turn.rules)
     if reason:
         turn.chat_approved = None

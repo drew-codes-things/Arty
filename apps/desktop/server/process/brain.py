@@ -172,18 +172,19 @@ def _now_seconds():
     return int(time.time())
 
 
-def save_turn(user_text, reply, actions=(), numbers=None, rate_text=""):
+def save_turn(user_text, reply, actions=(), numbers=None, rate_text="", asked_at=None):
     """Keeps the exchange as the user heard it (a cut-off reply is saved cut off)."""
     if not user_text:
         return
-    answer = {"role": "assistant", "content": reply or "(no reply)", "time": _now_seconds()}
+    saved_at = _now_seconds()
+    answer = {"role": "assistant", "content": reply or "(no reply)", "time": saved_at}
     if actions:
         answer["actions"] = [str(action)[:MAX_SAVED_ACTION_CHARS] for action in list(actions)[:MAX_SAVED_ACTIONS]]
     if numbers:
         answer["arty"] = dict(numbers)
     if rate_text:
         answer["rate_text"] = rate_text
-    history = load_history() + [{"role": "user", "content": user_text}, answer]
+    history = load_history() + [{"role": "user", "content": user_text, "time": asked_at or saved_at}, answer]
     _save_history(trimmed(history))
 
 
@@ -205,17 +206,23 @@ def _without_tools_note(text):
     return cleaned.strip() if cleaned != text else text
 
 
+def _with_time(sent, message):
+    stamp = message.get("time")
+    is_a_time = isinstance(stamp, (int, float)) and not isinstance(stamp, bool)
+    return {**sent, "time": stamp} if is_a_time else sent
+
+
 def _as_sent(history):
     sent, pending_note = [], ""
     for message in history:
         role, content = message.get("role"), message.get("content")
         if role == "assistant":
-            sent.append({"role": role, "content": _without_tools_note(str(content or ""))})
+            sent.append(_with_time({"role": role, "content": _without_tools_note(str(content or ""))}, message))
             pending_note = _tools_note(message.get("actions"))
             continue
         if role == "user":
             content = f"{_with_typed_tags_escaped(str(content or ''))}{pending_note}"
-        sent.append({"role": role, "content": content})
+        sent.append(_with_time({"role": role, "content": content}, message))
         if role == "user":
             pending_note = ""
     return sent, pending_note
@@ -597,7 +604,7 @@ def llm_stream(user_input, extra_system=None, note="", arty_started=False):
     messages += remembered
     note = "\n\n".join(part for part in (note, tools.request_note(user_input)) if part)
     messages.append({"role": "user", "content": _with_typed_tags_escaped(user_input) + (f"\n\n{note}" if note else "") + tools_note
-                     + context.as_note()})
+                     + context.as_note(), "time": _now_seconds()})
     offer = tools.definitions(user_input)
     consented = set()  # things they've said yes to during this reply
     recent_calls = []

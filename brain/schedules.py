@@ -149,16 +149,29 @@ def cancel_active(schedule_id: int) -> str:
     return "Cancelled."
 
 
+def try_reminder_again(schedule: dict, now: datetime) -> bool:
+    attempts = (schedule.get("attempts") or 0) + 1
+    if schedule["cron"] or attempts >= REMINDER_MAX_ATTEMPTS:
+        return False
+    store.update_schedule(schedule["id"], enabled=1, next_run=now.timestamp() + REMINDER_RETRY_SECONDS, attempts=attempts,
+                          message=schedule["message"])
+    return True
+
+
 def send_reminder(schedule: dict, now: datetime):
     try:
-        notify.send("⏰ Reminder", reminder_wording(schedule["message"]), category=notify.REMINDERS)
+        sent = notify.send("⏰ Reminder", reminder_wording(schedule["message"]), category=notify.REMINDERS)
     except Exception:
-        attempts = (schedule.get("attempts") or 0) + 1
-        if schedule["cron"] or attempts >= REMINDER_MAX_ATTEMPTS:
-            log.exception("reminder %s couldn't be sent (attempt %d); not trying again", schedule["id"], attempts)
+        if not try_reminder_again(schedule, now):
+            log.exception("reminder %s couldn't be sent (attempt %d); not trying again", schedule["id"],
+                          (schedule.get("attempts") or 0) + 1)
             return
         log.exception("reminder %s couldn't be sent; trying again in a minute", schedule["id"])
-        store.update_schedule(schedule["id"], enabled=1, next_run=now.timestamp() + REMINDER_RETRY_SECONDS, attempts=attempts)
+        return
+    if sent == notify.NOT_DELIVERED:
+        again = try_reminder_again(schedule, now)
+        log.warning("reminder %s wasn't delivered (%s); %s", schedule["id"], sent,
+                    "trying again in a minute" if again else "not trying again")
 
 
 def guarded(job: str, action):

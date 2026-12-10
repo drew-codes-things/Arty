@@ -345,14 +345,15 @@ def handle(message: dict, me: dict):
         content = [{"type": "text", "text": prompt or "(no message, just this)"},
                    {"type": "file", "file": {"file_id": brain_file, "filename": name}}]
     history = histories[chat_id]
+    asked = {"role": "user", "content": content, "time": message.get("date") or int(time.time())}
     thinking = threading.Event()
     threading.Thread(target=keep_typing, args=(chat_id, thinking), daemon=True).start()
     try:
-        answer = ask_brain([{"role": "system", "content": TELEGRAM_NOTE}, *history, {"role": "user", "content": content}])
+        answer = ask_brain([{"role": "system", "content": TELEGRAM_NOTE}, *history, asked])
         answer = send_made_files(chat_id, answer, reply_to)
     finally:
         thinking.set()
-    histories[chat_id] = trimmed(history + [{"role": "user", "content": content}, {"role": "assistant", "content": answer}])
+    histories[chat_id] = trimmed(history + [asked, {"role": "assistant", "content": answer, "time": int(time.time())}])
     reply(chat_id, answer, reply_to=reply_to)
 
 

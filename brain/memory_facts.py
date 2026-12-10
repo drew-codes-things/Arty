@@ -1,4 +1,6 @@
 import contextlib
+import contextvars
+import math
 import json
 import logging
 import os
@@ -6,14 +8,18 @@ import re
 import threading
 import time
 import urllib.error
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import NamedTuple
 
 import connections
 import engine_guard
 import memory_recall
 import memory_tidy
 import models
+import notify
 import owner
+import recall_left_out
 
 from environment import HUB_KEY
 from settings import HUB_URL, ARTY_ENGINE_URL
@@ -39,6 +45,43 @@ FAILED_TOOL_RESULT = re.compile(r"^(?:tool error|tool unavailable|unknown tool)\
 EXTRACTION_WAIT_SECONDS = 30
 DRAFT_FACTS = 6
 SECRET_PATTERN = re.compile(r"password|passcode|passphrase|passkey|\bpin\b|api[ _-]?key|token|card number|cvv|sort code", re.IGNORECASE)
+FOR_THIS_CHAT_WORDS = r"(?:just |only )?(?:for|in) this (?:chat|conversation)(?: only)?|this (?:chat|conversation) only"
+FOR_NOW_WORDS = (r"(?:just )?this once|(?:just|only) this time|this time only|for now|for the time being|(?:just |only )?for today"
+                 r"|(?:just|only) today|today only|this week(?:end)?|at the moment")
+
+
+STARTED_VERBS = (r"started|began|moved|joined|switched|became|bought|found|met|married|finished|graduated|retired|quit|"
+                 r"adopted|opened|launched|signed|passed|won|took|went|made")
+TELLS_WHAT_HAPPENED = (rf",?\s+(?:(?:i|we)\s+(?:{STARTED_VERBS})\b|i(?:'m| am)\s+an?\s+(?!(?:bit|little)\b)\w)")
+
+
+def as_a_clause(words: str, unless_after: str = "") -> re.Pattern:
+    unless = f"(?!{unless_after})" if unless_after else ""
+    return re.compile(rf"(?:(?:^|[,.;:!?(]\s*)(?:{words})\b{unless}|(?<=\w\s)(?:{words})(?=\s*(?:[,.;:!?)]|$)))",
+                      re.IGNORECASE)
+
+
+FOR_THIS_CHAT = as_a_clause(FOR_THIS_CHAT_WORDS)
+FOR_NOW = as_a_clause(FOR_NOW_WORDS, TELLS_WHAT_HAPPENED)
+HISTORY_NOTE = ("Your chat history still has what you said, word for word: forgetting takes a fact out of my memory, "
+                "not out of past chats. New chats also stop getting the message I learned it from, when I know which one it was.")
+PARTLY_FORGOTTEN_TITLE = "Not fully forgotten"
+SHORTEST_PAIRING_SECONDS = 10.0
+NEW_VERSION_SHARE = 0.75
+TAKES_IT_BACK_WORDS = frozenset({"no", "not", "never", "anymore", "forget", "forgets", "forgot", "forgotten", "cannot", "dont",
+                                 "cant", "wont", "doesnt", "didnt", "isnt", "arent", "wasnt", "remove", "removed", "removes",
+                                 "delete", "deleted", "deletes", "erase", "erased", "erases", "drop", "dropped", "private",
+                                 "outdated", "recall"})
+MENTIONS_ONLY_AT_THE_START = frozenset({"ask", "asks", "asked", "request", "requested", "mention", "mentioned", "mentioning"})
+NEGATED_WORD_ENDING = "n't"
+WORD_IN_A_NOTE = re.compile(r"[a-z0-9']+")
+NOTE_START_WORDS = 2
+WORDS_NEAR_THE_FACT = 3
+PARTLY_FORGOTTEN = ("It's out of my memory, but I couldn't fully update the list of past chats to leave out, so "
+                    "earlier chats may still bring it up in search, the recaps or new chats until that is fixed.")
+OLDER_UNCHECKED = ("Things you asked me to forget earlier can't be checked word by word right now, because the key for that "
+                   "list is missing or has changed. I've kept them for when it is fixed, and new chats won't get the "
+                   "conversations from before now as background.")
 
 
 EXTRACT_PROMPT = owner.fill("""You extract lasting facts that OWNER states about their own life, so their assistant can remember them.
@@ -77,7 +120,16 @@ NOT_A_FACT = re.compile(r"\b(in \d+ (seconds?|minutes?|hours?)|remind|reminder|t
                         r"\.(png|jpe?g|wav|mp3|mp4)\b|test|is asking|asked (arty|the assistant|you)|ai assistant|talking about)\b", re.IGNORECASE)
 
 
-def save_facts(facts):
+def is_one_off(text: str) -> bool:
+    words = (text or "").strip()
+    return bool(FOR_THIS_CHAT.search(words) or FOR_NOW.search(words))
+
+
+def is_for_this_chat(text: str) -> bool:
+    return bool(FOR_THIS_CHAT.search((text or "").strip()))
+
+
+def save_facts(facts, said_mark: str = ""):
     graph = connections.http_json(f"{HUB_URL}/memory/read_graph", body={}, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=20) or {}
     entities = {e.get("name", "").lower(): e for e in graph.get("entities") or []}
     for item in facts:
@@ -96,7 +148,7 @@ def save_facts(facts):
             entities[about.lower()] = {"name": about, "observations": [fact]}
         connections.http_json(f"{HUB_URL}/memory/{route}", body=body, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=20)
         log.info("remembered: %s: %s", about, fact)
-        note_learned(existing["name"] if existing else about, fact, made_entity=not existing)
+        note_learned(existing["name"] if existing else about, fact, made_entity=not existing, said_mark=said_mark)
 
 
 def learned_lines() -> list[str]:
@@ -110,9 +162,11 @@ def write_learned(lines: list[str]):
     temporary.replace(LEARNED_LOG)
 
 
-def note_learned(about: str, fact: str, now: float | None = None, source: str = CHAT_SOURCE, made_entity: bool = False):
+def note_learned(about: str, fact: str, now: float | None = None, source: str = CHAT_SOURCE, made_entity: bool = False,
+                 said_mark: str = ""):
     entry = json.dumps({"time": now or time.time(), "about": about, "fact": fact, "source": source,
-                        **({"made_entity": True} if made_entity else {})}, ensure_ascii=False)
+                        **({"made_entity": True} if made_entity else {}), **({"said": said_mark} if said_mark else {})},
+                       ensure_ascii=False)
     try:
         with _learned_lock:
             write_learned([*still_kept(learned_lines(), now or time.time()), entry])
@@ -138,7 +192,13 @@ def learned_key(about, fact) -> tuple[str, str]:
     return str(about).casefold().strip(), " ".join(str(fact).split()).casefold()
 
 
-def drop_learned(forgotten: list[tuple[str, str]]):
+def said_mark_of(line: str) -> str:
+    entry = learned_entry(line)
+    mark = entry.get("said") if entry else None
+    return mark if isinstance(mark, str) else ""
+
+
+def drop_learned_lines(forgotten: list[tuple[str, str]]) -> list[str] | None:
     wanted_gone = {learned_key(about, fact) for about, fact in forgotten}
     try:
         with _learned_lock:
@@ -147,7 +207,189 @@ def drop_learned(forgotten: list[tuple[str, str]]):
             if len(kept) != len(lines):
                 write_learned(kept)
     except OSError as error:
-        log.warning("couldn't take forgotten facts out of the learned-facts log: %s", error)
+        log.error("couldn't take forgotten facts out of the learned-facts log: %s", error)
+        return None
+    return [line for line in lines if is_forgotten(line, wanted_gone)]
+
+
+def drop_learned(forgotten: list[tuple[str, str]]) -> list[str]:
+    return [mark for line in drop_learned_lines(forgotten) or [] if (mark := said_mark_of(line))]
+
+
+def marked_keys(lines: list[str]) -> set[tuple[str, str]]:
+    entries = [entry for line in lines if said_mark_of(line) and (entry := learned_entry(line))]
+    return {learned_key(entry.get("about"), entry.get("fact")) for entry in entries}
+
+
+def drop_forgotten(forgotten: list[tuple[str, str]], corrected: bool = False) -> recall_left_out.Outcome:
+    if not forgotten:
+        return recall_left_out.Outcome()
+    dropped = drop_learned_lines(forgotten)
+    marks = [mark for line in dropped or [] if (mark := said_mark_of(line))]
+    if corrected:
+        outcome = recall_left_out.leave_out(marks, cut_recent=True)
+    else:
+        marked = marked_keys(dropped or [])
+        unmarked = any(learned_key(about, fact) not in marked for about, fact in forgotten)
+        outcome = recall_left_out.leave_out(marks, forgotten, cut_recent=unmarked)
+    return replace(outcome, applied=False) if dropped is None else outcome
+
+
+def outcome_notes(outcome: recall_left_out.Outcome) -> list[str]:
+    notes = [] if outcome.applied else [PARTLY_FORGOTTEN]
+    return notes + ([OLDER_UNCHECKED] if outcome.older_unchecked else [])
+
+
+def with_outcome(answer: dict, outcomes: list[recall_left_out.Outcome]) -> dict:
+    notes = [note for outcome in outcomes for note in outcome_notes(outcome)]
+    return {**answer, "warning": " ".join(dict.fromkeys(notes))} if notes else answer
+
+
+def forgotten_reply(heading: str, listed: str, outcome: recall_left_out.Outcome) -> str:
+    shown = heading if outcome.applied else "I've taken these out of my memory, but not everything worked:"
+    return "\n\n".join([f"{shown}\n{listed}", *outcome_notes(outcome), HISTORY_NOTE])
+
+
+def stored_pairs() -> list[tuple[str, str]] | None:
+    graph = memory_graph()
+    if graph is None:
+        return None
+    return [(str(entity.get("name") or ""), fact) for entity in graph.get("entities") or [] if isinstance(entity, dict)
+            for fact in entity.get("observations") or [] if isinstance(fact, str)]
+
+
+def stored_among(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    stored_now = stored_pairs()
+    if stored_now is None:
+        return pairs
+    stored = {learned_key(about, fact) for about, fact in stored_now}
+    return [(about, fact) for about, fact in pairs if learned_key(about, fact) in stored]
+
+
+def stored_under(names: set[str]) -> list[tuple[str, str]] | None:
+    stored_now = stored_pairs()
+    return None if stored_now is None else [(about, fact) for about, fact in stored_now if about in names]
+
+
+class ModelForget(NamedTuple):
+    moment: float
+    about: str
+    fact: str
+    signature_id: str
+
+
+@dataclass
+class ModelChanges:
+    added: list[tuple[float, str, str]] = field(default_factory=list)
+    forgotten: list[ModelForget] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    pairing_seconds: float = SHORTEST_PAIRING_SECONDS
+    in_reply: bool = True
+
+
+_model_changes: contextvars.ContextVar = contextvars.ContextVar("memory_model_changes", default=None)
+
+
+@contextlib.contextmanager
+def changes_in_turn():
+    changes = ModelChanges()
+    token = _model_changes.set(changes)
+    try:
+        yield changes
+    finally:
+        changes.in_reply = False
+        _model_changes.reset(token)
+
+
+def current_changes() -> ModelChanges:
+    return _model_changes.get() or ModelChanges(in_reply=False)
+
+
+def note_words(text: str) -> list[str]:
+    return WORD_IN_A_NOTE.findall(text.casefold().replace("\u2019", "'"))
+
+
+def is_a_taking_back_word(word: str, following: str) -> bool:
+    if word == "no":
+        return not following.isdigit()
+    return word in TAKES_IT_BACK_WORDS or word.endswith(NEGATED_WORD_ENDING)
+
+
+def takes_it_back(fact: str, new_fact: str) -> bool:
+    old_words, words = set(note_words(fact)), note_words(new_fact)
+    fact_stems = memory_recall.stems(fact)
+    near = {index + offset for index, word in enumerate(words) if memory_recall.stem(word) in fact_stems
+            for offset in range(-WORDS_NEAR_THE_FACT, WORDS_NEAR_THE_FACT + 1)}
+    for index, word in enumerate(words):
+        if word in old_words:
+            continue
+        at_the_start = index < NOTE_START_WORDS
+        if word in MENTIONS_ONLY_AT_THE_START:
+            if at_the_start:
+                return True
+            continue
+        if is_a_taking_back_word(word, words[index + 1] if index + 1 < len(words) else "") and (at_the_start or index in near):
+            return True
+    return False
+
+
+def is_new_version(old: tuple[str, str], new: tuple[str, str]) -> bool:
+    (about, fact), (new_about, new_fact) = old, new
+    if learned_key(about, "") != learned_key(new_about, "") or learned_key(about, fact) == learned_key(new_about, new_fact):
+        return False
+    if takes_it_back(fact, new_fact):
+        return False
+    old_words = memory_recall.stems(fact) - memory_recall.stems(about)
+    kept = old_words & memory_recall.stems(new_fact)
+    return bool(old_words) and len(kept) >= math.ceil(len(old_words) * NEW_VERSION_SHARE)
+
+
+def send_update(notes: list[str]) -> None:
+    if notes:
+        notify.send(PARTLY_FORGOTTEN_TITLE, " ".join(notes), category=notify.ARTY)
+
+
+def warn(changes: ModelChanges, notes: list[str]) -> None:
+    if changes.in_reply:
+        changes.warnings.extend(note for note in notes if note not in changes.warnings)
+        return
+    send_update(notes)
+
+
+def with_warnings(changes: ModelChanges, answer: str) -> str:
+    missing = [note for note in changes.warnings if note not in answer]
+    return "\n\n".join([answer, *missing]) if missing else answer
+
+
+def drop_deleted_by_the_model(deleted: list[tuple[str, str]], changes: ModelChanges) -> list[str]:
+    replacements = [(about, fact) for _, about, fact in changes.added]
+    corrected = [pair for pair in deleted if any(is_new_version(pair, new) for new in replacements)]
+    forgotten = [pair for pair in deleted if pair not in corrected]
+    corrected_outcome, forgotten_outcome = drop_forgotten(corrected, corrected=True), drop_forgotten(forgotten)
+    moment = time.monotonic()
+    ids = forgotten_outcome.signature_ids or ("",) * len(forgotten)
+    changes.forgotten.extend(ModelForget(moment, about, fact, signature_id) for (about, fact), signature_id in zip(forgotten, ids))
+    notes = list(dict.fromkeys(note for outcome in (corrected_outcome, forgotten_outcome) for note in outcome_notes(outcome)))
+    warn(changes, notes)
+    return notes
+
+
+def warn_deleted_unchecked(changes: ModelChanges) -> list[str]:
+    outcome = recall_left_out.leave_out([], cut_recent=True)
+    notes = list(dict.fromkeys([PARTLY_FORGOTTEN, *outcome_notes(outcome)]))
+    warn(changes, notes)
+    return notes
+
+
+def note_added_by_the_model(added: list[tuple[str, str]], changes: ModelChanges) -> None:
+    moment = time.monotonic()
+    changes.added.extend((moment, about, fact) for about, fact in added)
+    recent = [entry for entry in changes.forgotten if moment - entry.moment <= changes.pairing_seconds]
+    replaced = [entry for entry in recent if any(is_new_version((entry.about, entry.fact), new) for new in added)]
+    if not replaced:
+        return
+    changes.forgotten[:] = [entry for entry in changes.forgotten if entry not in replaced]
+    recall_left_out.correct_instead([entry.signature_id for entry in replaced])
 
 
 def learned_since(cutoff: float) -> list[str]:
@@ -260,7 +502,7 @@ def extraction_paused():
             memory_lock.release()
 
 
-def forget_learned(call, entries: list[dict]) -> tuple[list[tuple[str, str]], list[str]]:
+def forget_learned(call, entries: list[dict], outcomes: list | None = None) -> tuple[list[tuple[str, str]], list[str]]:
     wanted = {learned_key(entry.get("about"), entry.get("fact")) for entry in entries}
     made = {str(entry.get("about")).casefold().strip() for entry in entries if entry.get("made_entity")}
     removed, deletions, emptied = [], {}, []
@@ -277,7 +519,9 @@ def forget_learned(call, entries: list[dict]) -> tuple[list[tuple[str, str]], li
         call("delete_observations", {"deletions": [{"entityName": name, "observations": facts} for name, facts in deletions.items()]})
     if emptied:
         call("delete_entities", {"entityNames": emptied})
-    drop_learned(removed)
+    outcome = drop_forgotten(removed)
+    if outcomes is not None:
+        outcomes.append(outcome)
     log.info("forgot %d recently learned fact(s) and %d new name(s)", len(removed), len(emptied))
     return removed, emptied
 
@@ -293,12 +537,12 @@ def was_forgotten(moment: float) -> bool:
         return any(start <= moment <= end for start, end in forgotten_windows)
 
 
-def forget_recent(call, minutes: int, now: float | None = None) -> tuple[list[tuple[str, str]], list[str]]:
+def forget_recent(call, minutes: int, now: float | None = None, outcomes: list | None = None) -> tuple[list[tuple[str, str]], list[str]]:
     moment = now or time.time()
     cutoff = moment - minutes * 60
     note_forgotten_window(cutoff, moment)
     with edits_lock, extraction_paused():
-        return forget_learned(call, recent_learned(cutoff))
+        return forget_learned(call, recent_learned(cutoff), outcomes)
 
 
 REMEMBER_REQUEST = re.compile(r"^\W*(?:(?:hey |hi )?arty,?\s*)?(?:please |can you |could you )*remember (?:that |this:?\s*)(?P<fact>.+?)[.!]?\s*$",
@@ -331,10 +575,10 @@ def as_fact(text: str) -> str:
 
 def remember_reply(said: str) -> str | None:
     match = REMEMBER_REQUEST.match(said)
-    if not match or SECRET_PATTERN.search(said) or NOT_A_FACT.search(match.group("fact")):
+    if not match or SECRET_PATTERN.search(said) or NOT_A_FACT.search(match.group("fact")) or is_for_this_chat(said):
         return None
     fact = as_fact(match.group("fact"))
-    save_facts([{"about": USER_NAME, "fact": fact}])
+    save_facts([{"about": USER_NAME, "fact": fact}], recall_left_out.message_mark(said))
     return f"Got it, I'll remember that: {match.group('fact').strip()}."
 
 
@@ -356,8 +600,9 @@ def window_words(minutes: int) -> str:
 
 
 def forget_window_reply(minutes: int) -> str:
+    outcomes: list[recall_left_out.Outcome] = []
     try:
-        removed, emptied = forget_recent(memory_hub, minutes)
+        removed, emptied = forget_recent(memory_hub, minutes, outcomes=outcomes)
     except UnreadableLearnedLog as error:
         log.warning("couldn't forget the last %d minutes: %s", minutes, error)
         return LEARNED_LOG_UNREADABLE
@@ -368,7 +613,8 @@ def forget_window_reply(minutes: int) -> str:
     lines += [f"- {name}" for name in emptied if all(name != gone for gone, _ in removed)]
     if not lines:
         return f"I haven't learned anything new in {window_words(minutes)}, so there was nothing to forget."
-    return f"Done, I've forgotten what I learned in {window_words(minutes)}:\n" + "\n".join(lines)
+    outcome = outcomes[-1] if outcomes else recall_left_out.Outcome()
+    return forgotten_reply(f"Done, I've forgotten what I learned in {window_words(minutes)}:", "\n".join(lines), outcome)
 
 
 def forget_reply(said: str) -> str | None:
@@ -394,9 +640,9 @@ def forget_reply(said: str) -> str | None:
     connections.http_json(f"{HUB_URL}/memory/delete_observations", headers=headers, timeout=20,
               body={"deletions": [{"entityName": name, "observations": items} for name, items in deletions.items()]})
     log.info("forgot %d fact(s) on request", len(matches))
-    drop_learned(matches)
+    outcome = drop_forgotten(matches)
     forgotten = "\n".join(f"- {observation}" for _, observation in matches)
-    return f"Done, I've forgotten:\n{forgotten}"
+    return forgotten_reply("Done, I've forgotten:", forgotten, outcome)
 
 def memory_hub(route: str, body: dict):
     return connections.http_json(f"{HUB_URL}/memory/{route}", body=body, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=20)
@@ -416,6 +662,9 @@ def prefix_for(model: str, prefix) -> dict:
 
 @engine_guard.background()
 def extract_memories(config, user_text, answer, save=None, prefix=None, asked_at=None):
+    if is_one_off(user_text):
+        log.info("a one-off request: nothing from it is saved to memory")
+        return
     asked_at = asked_at or time.time()
     shared = prefix_for(config["model"], prefix)
     body = {"model": config["model"], "stream": False, "format": "json", "think": False, "options": {"temperature": 0, "num_predict": 512},
@@ -435,7 +684,11 @@ def extract_memories(config, user_text, answer, save=None, prefix=None, asked_at
                 log.info("dropped facts from a turn the user has since asked Arty to forget")
                 return
             if isinstance(facts, list) and facts:
-                (save or save_facts)([f for f in facts if isinstance(f, dict)])
+                found = [f for f in facts if isinstance(f, dict)]
+                if save:
+                    save(found)
+                else:
+                    save_facts(found, recall_left_out.message_mark(user_text))
         except Exception as error:
             log.warning("memory extraction failed: %s", error)
 
@@ -447,9 +700,19 @@ def memory_graph():
         return None
 
 
-def recalled_memories(request: str = ""):
+def without_facts(graph: dict, left_out) -> dict:
+    if not left_out:
+        return graph
+    hidden = {(entity, " ".join(fact.split())) for entity, fact in left_out}
+    entities = [dict(entity, observations=[fact for fact in entity.get("observations") or []
+                                           if (entity.get("name"), " ".join(str(fact).split())) not in hidden])
+                for entity in graph.get("entities") or [] if isinstance(entity, dict)]
+    return {**graph, "entities": entities}
+
+
+def recalled_memories(request: str = "", left_out=frozenset()):
     graph = memory_graph()
-    return "" if graph is None else memory_recall.memory_lines(graph, request, MEMORY_CHARS)
+    return "" if graph is None else memory_recall.memory_lines(without_facts(graph, left_out), request, MEMORY_CHARS)
 
 
 def draft_facts(request: str):

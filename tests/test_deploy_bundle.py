@@ -100,6 +100,13 @@ class DeployBundle(unittest.TestCase):
         self.assertEqual(first_destination, "proxmox:/tmp/tmp.Fake1234.tgz")
         self.assertNotIn("/tmp/ai-deploy.tgz", (self.logs / "ssh.log").read_text())
 
+    def test_it_ends_by_saying_to_deploy_the_add_on_straight_after(self):
+        self.assertEqual(self.run_result.returncode, 0, self.run_result.stderr)
+        self.assertTrue((ROOT / "brain/local_addon/deploy.sh").is_file())
+        last_line = self.run_result.stdout.strip().splitlines()[-1]
+        self.assertIn("deploy the add-on straight after the brain", last_line)
+        self.assertIn("brain/local_addon/deploy.sh", last_line)
+
 
 
 @unittest.skipUnless((ROOT / "desktop_known_hosts").is_file(), "needs the pinned desktop key file deploy.sh checks for")
@@ -335,6 +342,102 @@ class MoreOwnAppAddresses(unittest.TestCase):
                 result, logs = self.deploy(**{setting: address})
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue((logs / "scp.log").exists())
+
+
+ARTYBOX_CHARACTER_BYTES = b"glTF fake character"
+ARTYBOX_LIMIT_BYTES = 64 * 1024 * 1024
+
+
+@unittest.skipUnless((ROOT / "desktop_known_hosts").is_file(), "needs the pinned desktop key file deploy.sh checks for")
+class ArtyboxShipping(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="arty-deploy-artybox-"))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.folder)], check=False)
+        self.site = self.folder / "site"
+        (self.site / "assets").mkdir(parents=True)
+        (self.site / "index.html").write_text("<!doctype html>")
+        (self.site / "assets" / "index.js").write_text("export {};")
+        self.character = self.folder / "Character.vrm"
+        self.character.write_bytes(ARTYBOX_CHARACTER_BYTES)
+
+    def deploy(self, **settings) -> tuple[subprocess.CompletedProcess, Path]:
+        return OwnAppCookieGate.deploy(self, STDIN_KEEPING_SSH, **{"ARTYBOX_SITE_DIR": str(self.site), **settings})
+
+    def members(self, logs: Path) -> list[str]:
+        with tarfile.open(logs / "copy0") as bundle:
+            return bundle.getnames()
+
+    def remote_script(self, logs: Path) -> str:
+        return next(stdin.read_text() for stdin in sorted(logs.glob("stdin*")) if "pct push" in stdin.read_text())
+
+    def test_a_built_site_is_shipped_and_swapped_in_beside_the_ios_app(self):
+        result, logs = self.deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue({"artybox-site/index.html", "artybox-site/assets/index.js"} <= set(self.members(logs)))
+        remote = self.remote_script(logs)
+        self.assertIn('cp -r deploy/artybox-site "$artybox/site.new"', remote)
+        self.assertIn('mv "$artybox/site.new" "$artybox/site"', remote)
+
+    def test_without_a_built_site_the_server_copy_is_left_alone(self):
+        result, logs = self.deploy(ARTYBOX_SITE_DIR=str(self.folder / "not-built"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ArtyBox is not built", result.stdout)
+        self.assertFalse([name for name in self.members(logs) if name.startswith("artybox-")])
+
+    def test_a_site_holding_a_character_a_config_or_a_link_stops_the_deploy_before_anything_is_copied(self):
+        for name in ("model.vrm", "MODEL.VRM", "idle.vrma", "config.local.json", "linked.js"):
+            with self.subTest(name=name):
+                planted = self.site / "assets" / name
+                if name == "linked.js":
+                    planted.symlink_to(self.character)
+                else:
+                    planted.write_text("x")
+                result, logs = self.deploy()
+                planted.unlink()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("would serve without a key", result.stderr)
+                self.assertFalse((logs / "scp.log").exists())
+
+    def test_a_site_without_an_index_stops_the_deploy(self):
+        (self.site / "index.html").unlink()
+        result, logs = self.deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("has no index.html", result.stderr)
+        self.assertFalse((logs / "scp.log").exists())
+
+    def test_the_character_is_shipped_outside_the_site_and_kept_root_only(self):
+        result, logs = self.deploy(ARTYBOX_VRM_FILE=str(self.character))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with tarfile.open(logs / "copy0") as bundle:
+            self.assertEqual(bundle.extractfile("artybox-character.vrm").read(), ARTYBOX_CHARACTER_BYTES)
+            self.assertFalse([name for name in bundle.getnames() if name.startswith("artybox-site/") and name.lower().endswith(".vrm")])
+        remote = self.remote_script(logs)
+        self.assertIn("install -d -m 700 -o root -g root /srv/ai/artybox", remote)
+        self.assertIn("install -m 600 -o root -g root deploy/artybox-character.vrm /srv/ai/artybox/character.vrm", remote)
+        self.assertIn("Environment=ARTYBOX_VRM_FILE=/srv/ai/artybox/character.vrm", remote)
+        self.assertLess(remote.index("brain.service.d/artybox.conf"), remote.index("systemctl daemon-reload"))
+        self.assertLess(remote.index("brain.service.d/artybox.conf"), remote.index("rm -rf deploy\n"))
+
+    def test_without_a_character_setting_none_is_shipped(self):
+        result, logs = self.deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("artybox-character.vrm", self.members(logs))
+
+    def test_a_character_setting_that_is_not_one_plain_vrm_under_the_limit_stops_the_deploy(self):
+        other = self.folder / "character.glb"
+        other.write_bytes(ARTYBOX_CHARACTER_BYTES)
+        linked = self.folder / "linked.vrm"
+        linked.symlink_to(self.character)
+        too_big = self.folder / "huge.vrm"
+        with too_big.open("wb") as handle:
+            handle.truncate(ARTYBOX_LIMIT_BYTES + 1)
+        for path, said in ((other, "must name a .vrm file"), (self.folder / "missing.vrm", "is not a plain file"),
+                           (linked, "is not a plain file"), (too_big, "is over 64 MB")):
+            with self.subTest(path=path.name):
+                result, logs = self.deploy(ARTYBOX_VRM_FILE=str(path))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(said, result.stderr)
+                self.assertFalse((logs / "scp.log").exists())
 
 
 if __name__ == "__main__":

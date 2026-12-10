@@ -51,6 +51,10 @@ def _proven_home():
     return LOCAL_URL
 
 
+def recheck():
+    _route["checked"] = float("-inf")
+
+
 def base():
     if not REMOTE_URL:
         return _proven_home()
@@ -62,10 +66,16 @@ def base():
     return _route["base"]
 
 
-def access_headers():
-    if not REMOTE_URL or base() != REMOTE_URL or not ACCESS_CLIENT_ID:
+def access_headers_for(chosen):
+    if not REMOTE_URL or chosen != REMOTE_URL or not ACCESS_CLIENT_ID:
         return {}
     return {"CF-Access-Client-Id": ACCESS_CLIENT_ID, "CF-Access-Client-Secret": ACCESS_CLIENT_SECRET}
+
+
+def access_headers():
+    if not REMOTE_URL:
+        return {}
+    return access_headers_for(base())
 
 
 def describe():
