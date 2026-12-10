@@ -2,8 +2,7 @@ Arty Desktop includes code adapted from other MIT-licensed projects:
 
 - The speech recognition (Whisper, voice activity, wake word), text-to-speech (Kokoro)
   and desktop control (screenshots, KDE RemoteDesktop portal input, file and command
-  tools) modules under server/process/ are adapted from an MIT-licensed desktop
-  companion app by Jacob Matthews, which was itself built on
+  tools) modules under server/process/ include code built on
   rayenfeng/riko_project (https://github.com/rayenfeng/riko_project), MIT licensed.
 
 Those portions remain under the MIT licence:
