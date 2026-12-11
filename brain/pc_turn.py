@@ -321,6 +321,10 @@ class StepLedger:
             elif any(step.attempt == attempt for step in self.steps.get(key, [])):
                 self.kept_until[key] = self.clock() + KEEP_STEPS_SECONDS
 
+    def forget(self, key: str) -> None:
+        with self.lock:
+            self.drop(key, lambda step: (key, step.attempt) not in self.recording)
+
     def drop(self, key: str, is_dropped) -> None:
         kept = [step for step in self.steps.get(key, []) if not is_dropped(step)]
         if kept:

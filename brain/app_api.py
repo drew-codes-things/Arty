@@ -39,6 +39,10 @@ def ratings_answer(method: str, rest: list[str], query: dict, body) -> tuple[int
     return None
 
 
+def undoes_one_held(method: str, segments: list[str]) -> bool:
+    return method == "POST" and len(segments) == 4 and segments[:2] == ["v1", "held"] and segments[3] == "undo"
+
+
 def held_answer(method: str, rest: list[str], viewer: str | None) -> tuple[int, object] | None:
     if method == "GET" and not rest:
         now = held_actions.holding.clock()

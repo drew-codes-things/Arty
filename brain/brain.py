@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import re
+import socket
 import sqlite3
 import sys
 import threading
@@ -54,6 +55,7 @@ import inbox_tidy
 import keepalive
 import lectures
 import mail_box
+import request_target
 import main_calls
 import media
 import memory_control
@@ -62,6 +64,7 @@ import memory_facts
 import model_choice
 import models
 import notify
+import pc_lease
 import pc_turn
 import personal
 import phone
@@ -83,6 +86,8 @@ import sharing
 import starfire_rules
 import store
 import style
+import thinking_choice
+import turn_records
 import web_app
 import weekly_recap
 
@@ -97,17 +102,17 @@ from reply_rules import (OFFER_SENTENCE, trim_offers, ACTION_REQUEST, REMIND_REQ
     VOICE_MODE, user_words, APP_NOTES)
 from schedules import create_schedule, ensure_reminder
 from steering import matches_lookup, parse_arguments
-from connections import complete_text, http_json, load_config
+from connections import complete_text, complete_without_thinking, http_json, load_config
 from replies import tidy_answer, as_written, never_an_offer
 from memory_facts import (remember_reply, forget_reply, restore_memory_reply, extract_memories, memory_hub, SECRET_PATTERN,
     NOT_A_FACT, REMEMBER_REQUEST, as_fact, draft_facts, memory_graph)
 from model_choice import (MODEL_ID, ENGINE_DOWN, VISION_KEEP_ALIVE, VISION_MAIN_RETURN_SECONDS, chosen_model,
     session_keep_alive, use_requested_model, arty_description, chat_model, main_model_return)
-from native_calls import NATIVE_TOOL_ERRORS, look_up_first, declined_reply, run_native, convert_attachment
+from native_calls import NATIVE_TOOL_ERRORS, NO_LOOKUP, LookedUp, look_up_first, declined_reply, run_native, convert_attachment
 from prompting import local_zone
 from attachments import vision_model, expand_attachments, has_new_picture, to_engine_messages, typed_texts
 from agent_loop import (know_the_page, private_upload, turn_rounds, WindowOverflow, MessageTooLong, AgentRun, run_agent,
-                        ROUNDS_KEY, SCREEN_STOPPED, finished_answer)
+                        ROUNDS_KEY, SCREEN_STOPPED, STOPPED_BY_THE_USER, finished_answer)
 from honesty import client_tool_runs, empty_reply, be_honest
 from shortcuts import (addressed_to_arty, TALKED_ABOUT, recap_conversations, phone_action, camera_action, asks_for_something_else,
     quick_action, judge_answer, researched_answer, solo_turn, said_aloud, needs_owner_data, LOCAL_MODEL_NEEDED)
@@ -156,6 +161,11 @@ OTHER_ACCOUNT_REFUSED = "Arty only answers its owner: this request says it comes
 UNDO_HELD_TOOL = "undo_held"
 CHAT_ID_CHARS = 200
 TURN_ID_HEADER = "X-Arty-Turn-Id"
+RESUMABLE_HEADER = "X-Arty-Resumable"
+TURN_OWNER = "owner"
+NO_SUCH_TURN = "no such turn (it finished long ago or the brain restarted)"
+TURN_ID_REUSED = "that turn id was already used for a different message; send a new turn id for each request"
+REPLAY_POLL_SECONDS = 1.0
 DOWNLOAD_LINK = re.compile(r"!?\[[^\]]*\]\((https?://[^)\s]+/" + media.DOWNLOAD_PREFIX + r"/[^)\s]+)\)")
 
 
@@ -167,6 +177,10 @@ HASHTAG_LINE = re.compile(r"\n\s*(#\w+\s*){2,}\s*$")
 def look_keep_alive(config, on_other_model):
     turn_runs_on_the_looker = on_other_model and config["model"] == config.get("vision_model")
     return config.get("keep_alive", 0) if turn_runs_on_the_looker else 0
+
+
+def chosen_writer():
+    return complete_without_thinking if thinking_choice.is_instant() else complete_text
 
 
 def facts_for_draft(config, said):
@@ -185,6 +199,7 @@ def private_text_of_turn(messages: list, client_tools) -> private_text.HiddenTex
 class Caller(NamedTuple):
     key: str
     chat: str
+    owner: str = ""
 
 
 NO_CALLER = Caller("", "")
@@ -192,7 +207,7 @@ NO_CALLER = Caller("", "")
 
 def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on_text=None, client="", any_installed=False,
              agent=False, on_thinking=None, on_model=None, early_text_replaced=False, names_a_model=False, caller=None,
-             turn_key=""):
+             turn_key="", thinking=None):
     """One chat turn. Returns (answer, tools_used, raw, client_calls); client_calls is set when the
     model wants the calling app to run one of its own tools, and answer is then whatever text came with it.
     on_text gets the answer's first sentences early (see drafts.py); the answer starts with them unless
@@ -208,7 +223,8 @@ def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on
     started, alone = time.monotonic(), not owner_activity.is_chatting()
     with owner_activity.chatting(), attachments.describing_for_the_turn(), \
             held_actions.turn(conversation_key(messages, client, caller), caller.key) as held, \
-            later_queue.offers_off(answering_now), pc_turn.turn(turn_key), date_gap.for_turn(timed):
+            later_queue.offers_off(answering_now), pc_turn.turn(turn_key), date_gap.for_turn(timed), \
+            thinking_choice.for_turn(thinking):
         try:
             answer, tools_used, raw, client_calls = turn_answer(messages, requested_model, client_tools, skip_groups, on_text,
                                                                 client, any_installed, agent, on_thinking, on_model,
@@ -231,17 +247,41 @@ def undo_held_reply(messages: list, client: str, caller: Caller) -> str | None:
 
 
 def conversation_key(messages: list, client: str, caller: Caller = NO_CALLER) -> str:
+    if caller.chat:
+        return hashlib.sha256(json.dumps([caller.owner, caller.chat]).encode()).hexdigest()[:16]
     first = next((message_text(message) for message in messages if message.get("role") == "user"), "")
-    return hashlib.sha256(json.dumps([caller, client, user_words(first, client)]).encode()).hexdigest()[:16]
+    named = [[caller.key, caller.chat], client, user_words(first, client)]
+    return hashlib.sha256(json.dumps(named).encode()).hexdigest()[:16]
 
 
-def turn_key_for(caller: Caller, client: str, request: dict, turn_header: str = "") -> str:
-    return pc_turn.turn_key(caller.key, caller.chat, client, request.get("turn_id") or turn_header)
+def held_owner(messages: list, client: str, caller: Caller) -> str:
+    return conversation_key(date_gap.taken_times(messages)[0], client, caller)
+
+
+def turn_key_for(caller: Caller, request: dict, turn_header: str = "") -> str:
+    return pc_turn.turn_key(caller.owner, caller.chat, turn_records.ANY_CLIENT, request.get("turn_id") or turn_header)
+
+
+def turn_owner(authorization: str) -> str:
+    if is_main_key(authorization) or is_device_key(authorization):
+        return TURN_OWNER
+    return held_actions.key_caller(authorization)
 
 
 def caller_identity(authorization: str, request: dict, chat_header: str = "") -> Caller:
     chat_id = str(request.get("chat_id") or chat_header or "")[:CHAT_ID_CHARS]
-    return Caller(held_actions.key_caller(authorization), hashlib.sha256(chat_id.encode()).hexdigest()[:16] if chat_id else "")
+    return Caller(held_actions.key_caller(authorization), hashlib.sha256(chat_id.encode()).hexdigest()[:16] if chat_id else "",
+                  turn_owner(authorization))
+
+
+def has_hung_up(connection: socket.socket) -> bool:
+    try:
+        waiting = connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
+    return waiting == b""
 
 
 def picker_entries(config: dict, wants_remote: bool) -> list[dict]:
@@ -459,7 +499,7 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
         if email_watch.is_request(said):
             # Code reads the list and the model only sorts and sums up: a failed check is reported, never "nothing".
             connections.hub.refresh()
-            reply = email_watch.answer(connections.hub.call, complete_text)
+            reply = email_watch.answer(connections.hub.call, complete_without_thinking)
             archive_turn(config, said, reply, ["workspace__gmail_search"])
             return reply, ["workspace__gmail_search"], {}, None
         if email_watch.is_unread_request(said):
@@ -503,7 +543,7 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
             archive_turn(config, said, reply, ["learn_style"])
             return reply, ["learn_style"], {}, None
         if not on_routed_model and style.is_new_draft(said) and \
-                (reply := style.draft(said, complete_text, config.get("user_name", ""), known=facts_for_draft(config, said))) is not None:
+                (reply := style.draft(said, chosen_writer(), config.get("user_name", ""), known=facts_for_draft(config, said))) is not None:
             archive_turn(config, said, reply, ["draft"])
             return reply, ["draft"], {}, None
         if (not on_routed_model and research.is_quick_question(said) and not research.is_request(said)
@@ -540,7 +580,7 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
     if new_message and last_user is not None and VOICE_MODE in client_system and not addressed_to_arty(config, said, conversation):
         log.info("voice heard something not meant for Arty; not answering or saving it")
         return NOT_FOR_ME, [], {}, None
-    looked_up = look_up_first(config, said) if new_message and last_user is not None else ([], "", None)
+    looked_up = LookedUp(*look_up_first(config, said)) if new_message and last_user is not None else NO_LOOKUP
     converted = convert_attachment(said, message_text(users[-1])) if attached and new_message and users and last_user is not None else None
     if looked_up[2]:
         archive_turn(config, said, looked_up[2], [])
@@ -553,8 +593,9 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
             return result, looked_up[0], {}, None
     if converted:
         done = ["convert_file"] if converted.startswith("Converted") else []
-        looked_up = ([*looked_up[0], *done], (looked_up[1] or "\n\nAlready done for this message:")
-                     + f"\n\n[convert_file]\n{converted}", None)
+        notes = (looked_up.notes or "\n\nAlready done for this message:") + f"\n\n[convert_file]\n{converted}"
+        looked_up = looked_up._replace(used=[*looked_up.used, *done], notes=notes, blocked=None)
+    config = thinking_choice.with_user_choice(config)
     outcome = run_agent(config, state, run=AgentRun(chat_approved=policy.approved_reason(conversation, message_text),
                                                     client=client, client_system=client_system, client_tools=client_tools,
                                                     skip_groups=skip_groups, draft=draft, looked_up=looked_up,
@@ -562,6 +603,8 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
                                                     screen_stopped=screen_stopped))
     if outcome["status"] == SCREEN_STOPPED:
         return stopped_chat_reply(config, conversation, client, outcome)
+    if outcome.get(STOPPED_BY_THE_USER):
+        return finished_answer(draft, outcome["answer"]) if draft else outcome["answer"], outcome["tools_used"], outcome["raw"], None
     if outcome["status"] == "client_tools":
         if content_screen.calls_cross_the_line(outcome["content"], outcome["calls"], earlier_words(messages), said):
             log.info("held back tool calls that broke the minors rule")
@@ -667,12 +710,14 @@ class ChatJobs:
         self.jobs: dict[str, dict] = {}
         self.pruned: dict[str, None] = {}
         self.polled: dict[str, float] = {}
+        self.by_turn: dict[str, str] = {}
         self.lock = threading.Lock()
 
     def prune(self, now: float):
         for old in [k for k, j in self.jobs.items() if now - j["created"] > self.KEEP_SECONDS]:
             del self.jobs[old]
             self.polled.pop(old, None)
+            self.by_turn = {turn: job for turn, job in self.by_turn.items() if job != old}
             self.pruned[old] = None
         while len(self.pruned) > PRUNED_JOBS_KEPT:
             del self.pruned[next(iter(self.pruned))]
@@ -680,32 +725,66 @@ class ChatJobs:
     def running(self) -> int:
         return sum(1 for job in self.jobs.values() if job["status"] == "running")
 
-    def start(self, messages, model, client="", names_a_model=False, caller=None, turn_key="") -> str:
+    def start(self, messages, model, client="", names_a_model=False, caller=None, turn_key="", fingerprint="", thinking=None) -> str:
         job_id = uuid.uuid4().hex
         with self.lock:
             now = time.time()
             self.prune(now)
-            if self.running() >= MAX_RUNNING_CHAT_JOBS:
+            record, resumed = turn_records.records.claim(turn_key, fingerprint=fingerprint)
+            if resumed and (earlier := self.live_job_for(turn_key)):
+                return earlier
+            if not resumed and self.running() >= MAX_RUNNING_CHAT_JOBS:
+                turn_records.records.fail(record)
                 raise ChatJobs.Busy()
             self.jobs[job_id] = {"status": "running", "created": now}
             self.polled[job_id] = now
-        threading.Thread(target=self._run, args=(job_id, messages, model, client, names_a_model, caller, turn_key),
+            if turn_key:
+                self.by_turn[turn_key] = job_id
+        if resumed:
+            threading.Thread(target=self._follow, args=(job_id, record), daemon=True).start()
+            return job_id
+        record.conversation = held_owner(messages, client, caller or NO_CALLER)
+        record.completion_id, record.completed_at = f"chatcmpl-{uuid.uuid4().hex}", int(now)
+        threading.Thread(target=self._run, args=(job_id, messages, model, client, names_a_model, caller, record, thinking),
                          daemon=True).start()
         return job_id
 
-    def _run(self, job_id, messages, model, client, names_a_model=False, caller=None, turn_key=""):
+    def live_job_for(self, turn_key: str) -> str | None:
+        job_id = self.by_turn.get(turn_key)
+        if job_id in self.jobs and self.jobs[job_id]["status"] != "failed":
+            return job_id
+        return None
+
+    def _run(self, job_id, messages, model, client, names_a_model=False, caller=None, record=None, thinking=None):
         chosen = {}
-        try:
-            with main_calls.answering_while(lambda: self.is_watched(job_id)):
-                answer, tools_used, raw, _ = run_turn(messages, model, on_text=lambda text: self._add_partial(job_id, text),
-                                                      client=client, on_model=lambda pick: self._set_model(job_id, chosen, pick),
-                                                      early_text_replaced=True, names_a_model=names_a_model, caller=caller,
-                                                      turn_key=turn_key)
-            outcome = {"status": "done", "answer": answer, "tools_used": tools_used,
-                       "arty": auto_choice.turn_report(chosen, raw, tools_used)}
-        except Exception:
-            log.exception("chat job %s failed", job_id)
+        record = record or turn_records.records.claim("")[0]
+        with turn_records.records.running(record):
+            try:
+                with main_calls.answering_while(lambda: self.is_watched(job_id) and not record.stopped):
+                    answer, tools_used, raw, _ = run_turn(messages, model, on_text=lambda text: self._add_partial(job_id, record, text),
+                                                          client=client, on_model=lambda pick: self._set_model(job_id, chosen, pick),
+                                                          early_text_replaced=True, names_a_model=names_a_model, caller=caller,
+                                                          turn_key=record.key, thinking=thinking)
+                report = auto_choice.turn_report(chosen, raw, tools_used)
+                outcome = {"status": "done", "answer": answer, "tools_used": tools_used, "arty": report}
+                turn_records.records.finish(record, answer, tools_used, [], "stop", {}, report, record.completion_id,
+                                            record.completed_at, replayable=pc_lease.INCOMPLETE_TOOL not in (tools_used or []))
+            except Exception:
+                log.exception("chat job %s failed", job_id)
+                outcome = {"status": "failed", "error": GENERIC_ERROR}
+        self._settle(job_id, stopped_job_outcome(record) if record.stopped else outcome)
+
+    def _follow(self, job_id, record):
+        finished = record.wait_until_finished_or_stopped(turn_records.REPLAY_WAIT_SECONDS)
+        if record.stopped:
+            outcome = stopped_job_outcome(record)
+        elif finished and record.state == turn_records.DONE:
+            outcome = {"status": "done", "answer": record.answer, "tools_used": record.tools_used, "arty": record.report}
+        else:
             outcome = {"status": "failed", "error": GENERIC_ERROR}
+        self._settle(job_id, outcome)
+
+    def _settle(self, job_id, outcome):
         with self.lock:
             if job_id in self.jobs:
                 self.jobs[job_id].update(outcome)
@@ -716,10 +795,12 @@ class ChatJobs:
             if job_id in self.jobs:
                 self.jobs[job_id]["arty"] = dict(pick)
 
-    def _add_partial(self, job_id, text):
+    def _add_partial(self, job_id, record, text):
+        record.add_text(text)
+        shown = record.shown_text()
         with self.lock:
             if job_id in self.jobs:
-                self.jobs[job_id]["partial"] = self.jobs[job_id].get("partial", "") + text
+                self.jobs[job_id]["partial"] = shown
 
     def get(self, job_id):
         with self.lock:
@@ -737,6 +818,11 @@ class ChatJobs:
         with self.lock:
             self.prune(time.time())
             return job_id in self.pruned
+
+
+def stopped_job_outcome(record) -> dict:
+    return {"status": "done", "answer": record.stopped_text(), "tools_used": record.tools_used,
+            "arty": {**record.report, "stopped": True}}
 
 
 chat_jobs = ChatJobs()
@@ -760,6 +846,15 @@ def device_started(request: devices.Request) -> dict:
 
 class Handler(BaseHTTPRequestHandler):
     timeout = REQUEST_IDLE_SECONDS
+
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        if request_target.is_plain(self.path):
+            return True
+        self.close_connection = True
+        self.send_error(400, "Use a plain address: no #, backslash, empty or dot segments")
+        return False
 
     def log_message(self, fmt, *args):
         log.info("%s %s", self.address_string(), logged_request_line(fmt % args))
@@ -875,7 +970,7 @@ class Handler(BaseHTTPRequestHandler):
         if segments[:1] == [web_app.PREFIX]:
             return self.web_app_file(segments)
         if segments[:1] == [artybox_app.PREFIX]:
-            return self.artybox_file(segments)
+            return self.web_app_file(segments, artybox_app)
         if is_room_key(self.headers.get("Authorization", "")):
             return self.room_request("GET", segments)
         if not self.authorised():
@@ -936,11 +1031,17 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def dispatch_get(self, segments, query):
+        if artybox_app.is_character_route(segments):
+            return self.artybox_character()
+        if artybox_app.is_characters_route(segments):
+            return self.artybox_characters()
+        if (wanted := artybox_app.character_route_id(segments)) is not None:
+            return self.artybox_listed_character(wanted)
         if segments[:2] == ["v1", "remote"]:
             return self.relay("GET", segments, query, {})
         if segments == ["v1", "ratings", "export"]:
             self.require_main_key(ratings.EXPORT_NEEDS_MAIN_KEY)
-        if (answered := app_api.answer("GET", segments, query, None, self.held_viewer())) is not None:
+        if (answered := app_api.answer("GET", segments, query, None, self.held_viewer("GET", segments))) is not None:
             return self.send_answer(*answered)
         if segments == ["v1", "devices"]:
             return self.send_json(200, {"devices": store.list_devices()})
@@ -986,6 +1087,8 @@ class Handler(BaseHTTPRequestHandler):
                 name = tool["function"]["name"]
                 listed.append({**tool, "groups": [group for group, spec in groups.items() if policy.matches(name, spec.get("tools", []))]})
             return self.send_json(200, {"tools": listed})
+        if len(segments) == 4 and segments[:3] == ["v1", "chat", "turns"]:
+            return self.send_json(200, self.turn_state(segments[3]))
         if len(segments) == 4 and segments[:3] == ["v1", "chat", "jobs"]:
             job = chat_jobs.get(segments[3])
             if job is None and chat_jobs.expired(segments[3]):
@@ -1165,12 +1268,35 @@ class Handler(BaseHTTPRequestHandler):
     def caller(self, request: dict) -> Caller:
         return caller_identity(self.headers.get("Authorization", ""), request, self.headers.get("X-Arty-Chat-Id", ""))
 
-    def turn_key(self, request: dict, caller: Caller, client: str) -> str:
-        return turn_key_for(caller, client, request, self.headers.get(TURN_ID_HEADER, ""))
+    def turn_key(self, request: dict, caller: Caller) -> str:
+        return turn_key_for(caller, request, self.headers.get(TURN_ID_HEADER, ""))
 
-    def held_viewer(self) -> str | None:
+    def turn_state(self, turn_id: str) -> dict:
+        record = turn_records.records.get(self.turn_key({"turn_id": turn_id}, self.caller({})))
+        if record is None:
+            raise ApiError(404, NO_SUCH_TURN)
+        turn_records.records.attach(record)
+        now = held_actions.holding.clock()
+        held = [{**item.public(now), "kind": "held", "action": item.kind} for item in held_actions.holding.listed()
+                if record.conversation and item.owner == record.conversation and item.state in held_actions.CANCELLABLE
+                and item.created >= record.created_wall]
+        return {**turn_records.view(record, held), "turn_id": turn_id}
+
+    def claimed_turn(self, request: dict, caller: Caller) -> tuple[turn_records.TurnRecord, bool]:
+        try:
+            return turn_records.records.claim(self.turn_key(request, caller), self.asks_to_resume(request),
+                                              turn_records.fingerprint(request.get("messages")))
+        except turn_records.TurnIdReused:
+            raise ApiError(409, TURN_ID_REUSED) from None
+
+    def asks_to_resume(self, request: dict) -> bool:
+        return self.headers.get(RESUMABLE_HEADER, "") == "1" or request.get("resumable") is True
+
+    def held_viewer(self, method: str, segments: list[str]) -> str | None:
         authorization = self.headers.get("Authorization", "")
-        return held_actions.ANY_CALLER if is_main_key(authorization) else held_actions.key_caller(authorization)
+        if is_main_key(authorization) or (app_api.undoes_one_held(method, segments) and is_device_key(authorization)):
+            return held_actions.ANY_CALLER
+        return held_actions.key_caller(authorization)
 
     def require_main_key(self, refusal: str) -> None:
         if not is_main_key(self.headers.get("Authorization", "")):
@@ -1193,7 +1319,7 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch_post(self, segments, request):
         if segments[:2] == ["v1", "remote"]:
             return self.relay("POST", segments, {}, request)
-        if (answered := app_api.answer("POST", segments, {}, request, self.held_viewer())) is not None:
+        if (answered := app_api.answer("POST", segments, {}, request, self.held_viewer("POST", segments))) is not None:
             return self.send_answer(*answered)
         if segments == ["v1", "rules"]:
             self.require_main_key("only Arty's own key can read Arty's rules")
@@ -1244,6 +1370,11 @@ class Handler(BaseHTTPRequestHandler):
             if created is None:
                 raise ApiError(400, message)
             return self.send_json(201, {**created, "message": message})
+        if len(segments) == 5 and segments[:3] == ["v1", "chat", "turns"] and segments[4] == "stop":
+            stopped = turn_records.records.stop(self.turn_key({"turn_id": segments[3]}, self.caller(request)))
+            if stopped is None:
+                raise ApiError(404, NO_SUCH_TURN)
+            return self.send_json(200, {"stopped": stopped.stopped})
         if segments == ["v1", "chat", "jobs"]:
             messages = valid_messages(request.get("messages"))
             try:
@@ -1251,9 +1382,13 @@ class Handler(BaseHTTPRequestHandler):
                 client, caller = calling_client(request), self.caller(request)
                 job_id = chat_jobs.start(messages, str(request.get("model") or ""), client,
                                          names_a_model=request.get("arty_named_model") is True, caller=caller,
-                                         turn_key=self.turn_key(request, caller, client))
+                                         turn_key=self.turn_key(request, caller),
+                                         fingerprint=turn_records.fingerprint(request.get("messages")),
+                                         thinking=thinking_choice.requested(request))
             except ChatJobs.Busy:
                 raise ApiError(503, "Arty is busy with other answers; try again in a moment") from None
+            except turn_records.TurnIdReused:
+                raise ApiError(409, TURN_ID_REUSED) from None
             return self.send_json(202, {"id": job_id, "status": "running"})
         if segments == ["v1", "lectures"]:
             try:
@@ -1329,14 +1464,7 @@ class Handler(BaseHTTPRequestHandler):
         while chunk := handle.read(1 << 20):
             self.wfile.write(chunk)
 
-    def artybox_file(self, segments):
-        if artybox_app.is_avatar_route(segments):
-            return self.artybox_avatar()
-        return self.web_app_file(segments, artybox_app)
-
-    def artybox_avatar(self):
-        if not self.authorised():
-            return
+    def artybox_character(self):
         found = artybox_app.avatar_file()
         if found is None:
             return self.send_json(404, {"error": {"message": "no character is set up on this Arty"}})
@@ -1345,6 +1473,34 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             log.exception("the ArtyBox character could not be opened")
             return self.send_json(503, {"error": {"message": "the character file could not be read just now"}})
+        self.send_character(handle)
+
+    def artybox_characters(self):
+        try:
+            scanned = artybox_app.current_scan()
+        except OSError:
+            log.exception("the ArtyBox characters folder could not be read")
+            return self.send_json(503, {"error": {"message": "the characters folder could not be read just now"}})
+        data = json.dumps(artybox_app.public_listing(scanned), ensure_ascii=False).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "private, no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def artybox_listed_character(self, wanted):
+        try:
+            found = artybox_app.character_by_id(wanted)
+            handle = artybox_app.open_character(found) if found else None
+        except OSError:
+            log.exception("an ArtyBox character from the folder could not be opened")
+            return self.send_json(503, {"error": {"message": "the character file could not be read just now"}})
+        if handle is None:
+            return self.send_json(404, {"error": {"message": "no such character on this Arty"}})
+        self.send_character(handle)
+
+    def send_character(self, handle):
         with handle:
             size = os.fstat(handle.fileno()).st_size
             self.send_response(200)
@@ -1352,8 +1508,17 @@ class Handler(BaseHTTPRequestHandler):
             for name, value in artybox_app.AVATAR_HEADERS.items():
                 self.send_header(name, value)
             self.end_headers()
+            self.stream_after_headers(handle, "the ArtyBox character")
+
+    def stream_after_headers(self, handle, what):
+        try:
             while chunk := handle.read(1 << 20):
                 self.wfile.write(chunk)
+        except CLIENT_DROPPED_ERRORS:
+            raise
+        except OSError:
+            self.close_connection = True
+            log.exception("%s stopped part way, so the connection was closed", what)
 
     def web_app_file(self, segments, served=web_app):
         if urllib.parse.urlsplit(self.path).path == f"/{served.PREFIX}":
@@ -1429,15 +1594,69 @@ class Handler(BaseHTTPRequestHandler):
                              "choices": [{"index": 0, "message": {"role": "assistant", "content": answer}, "finish_reason": "stop"}]})
 
     def limited_chat(self, request):
-        if not direct_chat_slots.acquire(blocking=False):
-            raise ApiError(503, "Arty is busy with other chats; try again in a moment")
-        try:
-            return self.chat(request)
-        finally:
-            direct_chat_slots.release()
+        client, caller = calling_client(request), self.caller(request)
+        record, resumed = self.claimed_turn(request, caller)
+        if resumed:
+            return self.replay_turn(record, bool(request.get("stream")))
+        with turn_records.records.running(record):
+            if not direct_chat_slots.acquire(blocking=False):
+                raise ApiError(503, "Arty is busy with other chats; try again in a moment")
+            try:
+                return self.answer_chat(request, record, client, caller)
+            finally:
+                direct_chat_slots.release()
 
-    def chat(self, request):
+    def waited_for(self, record) -> bool | None:
+        deadline = time.monotonic() + turn_records.REPLAY_WAIT_SECONDS
+        while time.monotonic() < deadline:
+            if record.stopped or record.wait_until_finished(REPLAY_POLL_SECONDS):
+                return True
+            if has_hung_up(self.connection):
+                return None
+        return False
+
+    def replay_turn(self, record, streaming):
+        turn_records.records.attach(record)
+        if not streaming:
+            waited = self.waited_for(record)
+            if waited is None:
+                log.info("%s hung up while waiting for a turn it sent again", self.address_string())
+                return None
+            if record.stopped:
+                return self.send_json(200, stopped_body(record))
+            if not waited:
+                raise ApiError(409, "that turn is still running; ask again in a moment")
+            if record.state != turn_records.DONE:
+                raise ApiError(500, GENERIC_ERROR)
+            return self.send_json(200, completion_body(record))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        sent, stream = [], keepalive.Stream(self.wfile, STREAM_WORKING_EVERY_SECONDS)
+        send_chunk = chunk_sender(stream, record.completion_id, record.completed_at)
+        with stream:
+            finished = False
+            while stream.open and not finished:
+                texts, finished = record.wait_for_news(len(sent), STREAM_WORKING_EVERY_SECONDS)
+                for text in texts:
+                    sent.append(text)
+                    send_chunk({"role": "assistant", "content": text} if len(sent) == 1 else {"content": text})
+            if not stream.open:
+                return
+            if record.stopped:
+                finish_stopped_stream(send_chunk, stream, sent, record)
+                return
+            if record.state != turn_records.DONE:
+                after_early_text = "\n\n" if sent else ""
+                send_chunk({"role": "assistant", "content": f"{after_early_text}({GENERIC_ERROR})"}, finish="stop")
+                stream.write(b"data: [DONE]\n\n")
+                return
+            finish_stream(send_chunk, stream, sent, record)
+
+    def answer_chat(self, request, record, client, caller):
         messages = valid_messages(request.get("messages"))
+        record.conversation = held_owner(messages, client, caller)
         # Apps asking a precise question about a picture (e.g. a desktop screenshot) can skip Arty and ask the
         # vision model directly. Everything else, attachments included, goes through Arty with its tools.
         if self.headers.get("X-Arty-Direct-Vision", "") == "1" or request.get("arty_direct_vision") is True:
@@ -1452,19 +1671,20 @@ class Handler(BaseHTTPRequestHandler):
         names_a_model = not agent and (self.headers.get("X-Arty-Named-Model", "") == "1" or request.get("arty_named_model") is True)
         asked_for_reasoning = self.headers.get("X-Arty-Reasoning", "") == "1" or request.get("arty_reasoning") is True
         requested_model = str(request.get("model") or "")
+        thinking = thinking_choice.requested(request)
         if any_installed:
             chosen_model("", requested_model, any_installed)
         completion_id = f"chatcmpl-{uuid.uuid4().hex}"
         created = int(time.time())
+        record.completion_id, record.completed_at = completion_id, created
         turn = (messages, requested_model, client_tools, skip_groups)
-        client, caller = calling_client(request), self.caller(request)
-        turn_key = self.turn_key(request, caller, client)
+        turn_key = record.key
         chosen = {}
         if not request.get("stream"):
             try:
                 answer, tools_used, raw, client_calls = run_turn(*turn, client=client, any_installed=any_installed, agent=agent,
                                                                  on_model=chosen.update, names_a_model=names_a_model, caller=caller,
-                                                                 turn_key=turn_key)
+                                                                 turn_key=turn_key, thinking=thinking)
             except WindowOverflow as overflow:
                 return self.send_json(overflow.status, {"error": overflow.details()})
         else:
@@ -1474,27 +1694,25 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             sent, stream = [], keepalive.Stream(self.wfile, STREAM_WORKING_EVERY_SECONDS)
 
-            def send_chunk(delta, finish=None, **extra):
-                chunk = {"id": completion_id, "object": "chat.completion.chunk", "created": created, "model": MODEL_ID,
-                         "choices": [{"index": 0, "delta": delta, "finish_reason": finish}], **extra}
-                return stream.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            send_chunk = chunk_sender(stream, completion_id, created)
 
             def send_early(text):
                 # The answer's first sentences, while the model writes the rest (drafts.py). An app that hangs
                 # up mustn't stop the turn: the answer is still archived.
                 sent.append(text)
+                record.add_text(text)
                 if stream.open and not send_chunk({"role": "assistant", "content": text} if len(sent) == 1 else {"content": text}):
                     log.warning("%s hung up during a streamed answer", self.address_string())
 
             def send_reasoning(text):
                 send_chunk({"reasoning_content": text})
             try:
-                with stream, main_calls.answering_while(lambda: stream.open):
+                with stream, main_calls.answering_while(lambda: turn_records.records.keeps_going(record, stream.open)):
                     answer, tools_used, raw, client_calls = run_turn(
                         *turn, on_text=send_early, client=client, any_installed=any_installed, agent=agent,
                         on_thinking=content_screen.SentenceGuardedText(send_reasoning, earlier_words(messages), last_user_text(messages))
                         if agent and asked_for_reasoning else None, on_model=chosen.update, names_a_model=names_a_model,
-                        caller=caller, turn_key=turn_key)
+                        caller=caller, turn_key=turn_key, thinking=thinking)
             except WindowOverflow as overflow:
                 if stream.open:
                     after_early_text = "\n\n" if sent else ""
@@ -1509,8 +1727,6 @@ class Handler(BaseHTTPRequestHandler):
                     send_chunk({"role": "assistant", "content": f"{after_early_text}({GENERIC_ERROR})"}, finish="stop")
                     stream.write(b"data: [DONE]\n\n")
                 return
-            if not stream.open:
-                return
         usage = {"prompt_tokens": raw.get("prompt_eval_count", 0), "completion_tokens": raw.get("eval_count", 0)}
         usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
         if raw.get("prompt_eval_cached_count") is not None:
@@ -1522,26 +1738,55 @@ class Handler(BaseHTTPRequestHandler):
                          "function": {"name": c["function"]["name"], "arguments": json.dumps(parse_arguments(c["function"].get("arguments")))}}
                         for c in client_calls or []]
         finish = "tool_calls" if openai_calls else "stop"
-        if request.get("stream"):
-            already = "".join(sent)
-            if answer.startswith(already):  # Draft.finish makes sure of it
-                rest = answer[len(already):]
-            else:
-                log.warning("the answer didn't continue its early sentences; sending it whole after them")
-                rest = "\n\n" + answer
-            if rest or not sent:
-                send_chunk({"content": rest} if sent else {"role": "assistant", "content": rest})
-            if openai_calls:
-                send_chunk({"tool_calls": [{"index": i, **call} for i, call in enumerate(openai_calls)]})
-            send_chunk({}, finish=finish, usage=usage, arty=report)
-            stream.write(b"data: [DONE]\n\n")
-            return
-        self.send_json(200, {
-            "id": completion_id, "object": "chat.completion", "created": created, "model": MODEL_ID,
-            "choices": [{"index": 0, "message": {"role": "assistant", "content": answer, **({"tool_calls": openai_calls} if openai_calls else {})},
-                         "finish_reason": finish}],
-            "usage": usage, "tools_used": tools_used, "arty": report,
-        })
+        turn_records.records.finish(record, answer, tools_used, openai_calls, finish, usage, report, completion_id, created,
+                                    replayable=pc_lease.INCOMPLETE_TOOL not in (tools_used or []))
+        if not request.get("stream"):
+            return self.send_json(200, completion_body(record))
+        if stream.open:
+            finish_stream(send_chunk, stream, sent, record)
+
+
+def chunk_sender(stream, completion_id, created):
+    def send_chunk(delta, finish=None, **extra):
+        chunk = {"id": completion_id, "object": "chat.completion.chunk", "created": created, "model": MODEL_ID,
+                 "choices": [{"index": 0, "delta": delta, "finish_reason": finish}], **extra}
+        return stream.write(f"data: {json.dumps(chunk)}\n\n".encode())
+    return send_chunk
+
+
+def finish_stream(send_chunk, stream, sent, record):
+    already = "".join(sent)
+    if record.answer.startswith(already):
+        rest = record.answer[len(already):]
+    else:
+        log.warning("the answer didn't continue its early sentences; sending it whole after them")
+        rest = "\n\n" + record.answer
+    if rest or not sent:
+        send_chunk({"content": rest} if sent else {"role": "assistant", "content": rest})
+    if record.calls:
+        send_chunk({"tool_calls": [{"index": i, **call} for i, call in enumerate(record.calls)]})
+    send_chunk({}, finish=record.finish_reason, usage=record.usage, arty=record.report)
+    stream.write(b"data: [DONE]\n\n")
+
+
+def finish_stopped_stream(send_chunk, stream, sent, record):
+    send_chunk({} if sent else {"role": "assistant", "content": ""}, finish="stop", usage=record.usage,
+               arty={**record.report, "stopped": True})
+    stream.write(b"data: [DONE]\n\n")
+
+
+def stopped_body(record):
+    message = {"role": "assistant", "content": record.stopped_text()}
+    return {"id": record.completion_id, "object": "chat.completion", "created": record.completed_at, "model": MODEL_ID,
+            "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+            "usage": record.usage, "tools_used": record.tools_used, "arty": {**record.report, "stopped": True}}
+
+
+def completion_body(record):
+    message = {"role": "assistant", "content": record.answer, **({"tool_calls": record.calls} if record.calls else {})}
+    return {"id": record.completion_id, "object": "chat.completion", "created": record.completed_at, "model": MODEL_ID,
+            "choices": [{"index": 0, "message": message, "finish_reason": record.finish_reason}],
+            "usage": record.usage, "tools_used": record.tools_used, "arty": record.report}
 
 
 def init_storage(config):

@@ -162,3 +162,10 @@ fun artyFieldColors(container: Color = ArtyColors.Sunken): TextFieldColors = Out
     unfocusedPlaceholderColor = ArtyColors.TextFaint,
     disabledPlaceholderColor = ArtyColors.TextFaint,
 )
+
+@Composable
+fun artyBareFieldColors(): TextFieldColors = artyFieldColors(container = Color.Transparent).copy(
+    focusedIndicatorColor = Color.Transparent,
+    unfocusedIndicatorColor = Color.Transparent,
+    disabledIndicatorColor = Color.Transparent,
+)

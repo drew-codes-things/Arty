@@ -33,6 +33,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -40,6 +41,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -84,6 +87,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
@@ -99,12 +103,15 @@ import app.arty.core.TurnStatus
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import app.arty.core.Attachment
 import app.arty.core.MainModel
 import app.arty.core.MessageStamp
 import app.arty.core.ModelOption
+import app.arty.core.ReplyMode
 import app.arty.data.Conversation
 import app.arty.data.StoredMessage
 import kotlinx.coroutines.delay
@@ -304,7 +311,6 @@ private fun ChatTopBar(vm: ArtyViewModel, onMenu: () -> Unit) {
             }
         }
     }
-    HorizontalDivider(color = ArtyColors.Line)
 }
 
 @Composable
@@ -335,15 +341,16 @@ private fun MessageList(vm: ArtyViewModel) {
     val itemCount = messages.size + if (vm.thinkingSince != null) 1 else 0
     val arrivals = rememberArrivals()
     val chatId = vm.current.id
-    LaunchedEffect(itemCount, vm.current.id, vm.partialReply) {
+    val tail = ScrollTail.of(messages.lastOrNull()?.content, vm.thinkingSince != null)
+    LaunchedEffect(itemCount, vm.current.id, vm.partialReply, tail) {
         if (itemCount > 0) listState.animateScrollToItem(itemCount - 1)
     }
     if (vm.partialReply != null) arrivals.markSeen(messageKey(chatId, messages.size))
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
         itemsIndexed(messages, key = { index, _ -> messageKey(chatId, index) }) { index, message ->
             Box(Modifier.arrival(this, arrivals, messageKey(chatId, index))) {
@@ -377,10 +384,9 @@ private fun UserBubble(message: StoredMessage) {
 @Composable
 private fun ArtyMessage(message: StoredMessage, index: Int, vm: ArtyViewModel) {
     val context = LocalContext.current
-    Row(Modifier.fillMaxWidth()) {
-        ArtyAvatar()
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
+    Column(Modifier.fillMaxWidth()) {
+        MessageHead(TurnStatus.replyModelLabel(message.report, vm.models), message.time.takeUnless { message.failed }?.let { MessageStamp.label(it, System.currentTimeMillis()) })
+        Column(Modifier.fillMaxWidth()) {
             if (message.failed) {
                 Text(message.content, style = MaterialTheme.typography.bodyMedium, color = ArtyColors.SignalText)
                 ArtyOutlinedButton(onClick = vm::retry, modifier = Modifier.padding(top = 6.dp)) {
@@ -390,7 +396,6 @@ private fun ArtyMessage(message: StoredMessage, index: Int, vm: ArtyViewModel) {
                 }
                 return@Column
             }
-            ReplyModel(message.report, vm.models)
             MarkdownText(message.content)
             PhoneAction.fromJson(message.phoneAction)?.let { action ->
                 ArtyOutlinedButton(onClick = { vm.openPhoneAction(action) }, modifier = Modifier.padding(top = 6.dp)) {
@@ -406,14 +411,29 @@ private fun ArtyMessage(message: StoredMessage, index: Int, vm: ArtyViewModel) {
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ArtyIconButton(onClick = { vm.speak(message.content) }, modifier = Modifier.size(36.dp)) {
-                    Icon(ArtyIcons.Speaker, "Read aloud", tint = ArtyColors.TextFaint, modifier = Modifier.size(18.dp))
+                    Icon(ArtyIcons.Speaker, "Read aloud", tint = ArtyColors.TextDim, modifier = Modifier.size(18.dp))
                 }
                 ArtyIconButton(onClick = { copy(context, message.content) }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Filled.Share, "Copy", tint = ArtyColors.TextFaint, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Filled.Share, "Copy", tint = ArtyColors.TextDim, modifier = Modifier.size(16.dp))
                 }
                 if (vm.canRate(message)) RatingButtons(vm, index, message.rating)
-                Text(MessageStamp.label(message.time, System.currentTimeMillis()), style = MaterialTheme.typography.labelSmall, color = ArtyColors.TextFaint)
             }
+        }
+    }
+}
+
+@Composable
+private fun MessageHead(model: String, stamp: String?) {
+    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        ArtyAvatar()
+        Spacer(Modifier.width(10.dp))
+        Text(
+            model, style = MaterialTheme.typography.labelLarge, color = ArtyColors.Text,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+        )
+        if (stamp != null) {
+            Spacer(Modifier.width(8.dp))
+            Text(stamp, style = MaterialTheme.typography.labelSmall, color = ArtyColors.TextFaint, maxLines = 1)
         }
     }
 }
@@ -421,7 +441,7 @@ private fun ArtyMessage(message: StoredMessage, index: Int, vm: ArtyViewModel) {
 @Composable
 private fun ArtyAvatar() {
     Box(
-        Modifier.size(30.dp).clip(CircleShape).background(ArtyColors.Raised).border(1.dp, ArtyColors.Line, CircleShape),
+        Modifier.size(28.dp).clip(CircleShape).background(ArtyColors.Surface).border(1.dp, ArtyColors.Line, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         Image(painterResource(R.drawable.arty_symbol), contentDescription = null, modifier = Modifier.size(20.dp))
@@ -446,7 +466,7 @@ private fun Thinking(since: Long, partial: String?, pick: TurnReport?, models: L
                 Spacer(Modifier.width(10.dp))
                 Text("writing$dots", style = MaterialTheme.typography.labelLarge, color = ArtyColors.TextDim)
             }
-            Column(Modifier.padding(start = 40.dp)) { ReplyModel(pick, models) }
+            Column(Modifier.padding(start = 38.dp)) { ReplyModel(pick, models) }
             MarkdownText(partial)
         }
         return
@@ -480,7 +500,7 @@ private fun StatusBar(vm: ArtyViewModel) {
     val stats = TurnStatus.chatStats(vm.current.messages.map { it.role to it.report })
     if (stats.turns == 0) return
     Row(
-        Modifier.fillMaxWidth().background(ArtyColors.Surface).padding(horizontal = 16.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -608,69 +628,110 @@ private fun InputBar(vm: ArtyViewModel) {
             vm.notice = "No speech recogniser on this phone. Install or enable Google speech services."
         }
     }
-    PendingFiles(vm.pendingFiles, vm::removePending)
-    Row(
-        Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.Bottom,
+    var composerFocused by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp)
+            .softShadow(ComposerShape)
+            .background(ArtyColors.Surface, ComposerShape)
+            .border(1.dp, if (composerFocused) ArtyColors.LineControl else ArtyColors.LineStrong, ComposerShape),
     ) {
-        Box {
-            ArtyIconButton(enabled = !thinking, onClick = { attachMenu = true }) {
-                Icon(ArtyIcons.Attach, "Attach a photo, video, audio or file", tint = if (thinking) ArtyColors.TextFaint else ArtyColors.TextDim)
-            }
-            DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }, shape = MaterialTheme.shapes.medium) {
-                DropdownMenuItem(
-                    text = { Text("Take a photo", style = MaterialTheme.typography.bodyMedium) },
-                    onClick = { attachMenu = false; vm.requestPhoto() },
-                )
-                DropdownMenuItem(
-                    text = { Text("Photos & videos", style = MaterialTheme.typography.bodyMedium) },
-                    onClick = {
-                        attachMenu = false
-                        pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                    },
-                )
-                DropdownMenuItem(
-                    text = { Text("Files (audio, documents…)", style = MaterialTheme.typography.bodyMedium) },
-                    onClick = { attachMenu = false; pickFiles.launch("*/*") },
-                )
-            }
-        }
-        OutlinedTextField(
-            value = vm.draft,
-            onValueChange = { vm.draft = it },
-            placeholder = { Text(if (thinking) "Arty is working on it…" else "Message Arty", color = ArtyColors.TextFaint) },
-            maxLines = 6,
-            textStyle = MaterialTheme.typography.bodyLarge,
-            shape = ComposerShape,
-            colors = artyFieldColors(container = ArtyColors.Surface),
-            modifier = Modifier.weight(1f).softShadow(ComposerShape),
-        )
-        if (vm.draft.isBlank() && vm.pendingFiles.isEmpty()) {
-            ArtyIconButton(enabled = !thinking, onClick = {
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-GB")
-                    .putExtra(RecognizerIntent.EXTRA_PROMPT, "Talk to Arty")
-                try {
-                    listen.launch(intent)
-                } catch (error: ActivityNotFoundException) {
-                    vm.notice = "No speech recogniser on this phone. Install or enable Google speech services."
+        PendingFiles(vm.pendingFiles, vm::removePending)
+        ReplyModeSwitch(vm.replyMode, vm::chooseReplyMode)
+        Row(
+            Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            Box {
+                ArtyIconButton(enabled = !thinking, onClick = { attachMenu = true }) {
+                    Icon(ArtyIcons.Attach, "Attach a photo, video, audio or file", tint = if (thinking) ArtyColors.TextFaint else ArtyColors.TextDim)
                 }
-            }) { Icon(ArtyIcons.Mic, "Speak", tint = if (thinking) ArtyColors.TextFaint else ArtyColors.Signal) }
-        } else {
-            ArtyIconButton(
-                enabled = vm.canSend,
-                onClick = { vm.send(vm.draft) },
-                modifier = Modifier.padding(start = 6.dp).size(44.dp).clip(CircleShape)
-                    .background(if (vm.canSend) ArtyColors.Signal else ArtyColors.Raised),
-            ) {
-                Icon(Icons.Filled.Send, "Send", tint = if (vm.canSend) ArtyColors.OnSignal else ArtyColors.TextFaint, modifier = Modifier.size(20.dp))
+                DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }, shape = MaterialTheme.shapes.medium) {
+                    DropdownMenuItem(
+                        text = { Text("Take a photo", style = MaterialTheme.typography.bodyMedium) },
+                        onClick = { attachMenu = false; vm.requestPhoto() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Photos & videos", style = MaterialTheme.typography.bodyMedium) },
+                        onClick = {
+                            attachMenu = false
+                            pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Files (audio, documents…)", style = MaterialTheme.typography.bodyMedium) },
+                        onClick = { attachMenu = false; pickFiles.launch("*/*") },
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = vm.draft,
+                onValueChange = { vm.draft = it },
+                placeholder = { Text(if (thinking) "Arty is working on it…" else "Message Arty", color = ArtyColors.TextFaint) },
+                maxLines = 6,
+                textStyle = MaterialTheme.typography.bodyLarge,
+                shape = ComposerShape,
+                colors = artyBareFieldColors(),
+                modifier = Modifier.weight(1f).onFocusChanged { composerFocused = it.isFocused },
+            )
+            if (vm.draft.isBlank() && vm.pendingFiles.isEmpty()) {
+                ArtyIconButton(enabled = !thinking, onClick = {
+                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-GB")
+                        .putExtra(RecognizerIntent.EXTRA_PROMPT, "Talk to Arty")
+                    try {
+                        listen.launch(intent)
+                    } catch (error: ActivityNotFoundException) {
+                        vm.notice = "No speech recogniser on this phone. Install or enable Google speech services."
+                    }
+                }) { Icon(ArtyIcons.Mic, "Speak", tint = if (thinking) ArtyColors.TextFaint else ArtyColors.SignalText) }
+            } else {
+                ArtyIconButton(
+                    enabled = vm.canSend,
+                    onClick = { vm.send(vm.draft) },
+                    modifier = Modifier.padding(start = 6.dp).size(44.dp).clip(CircleShape)
+                        .background(if (vm.canSend) ArtyColors.Signal else ArtyColors.Raised),
+                ) {
+                    Icon(Icons.Filled.Send, "Send", tint = if (vm.canSend) ArtyColors.OnSignal else ArtyColors.TextFaint, modifier = Modifier.size(20.dp))
+                }
             }
         }
     }
 }
 
 private val ComposerShape = RoundedCornerShape(ArtyRadius.ExtraLarge)
+private val ReplyModeShape = RoundedCornerShape(percent = 50)
+private val MinTouchTarget = 48.dp
+
+@Composable
+private fun ReplyModeSwitch(chosen: ReplyMode, onChoose: (ReplyMode) -> Unit) {
+    Row(
+        Modifier.padding(start = 8.dp, end = 8.dp).selectableGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ReplyMode.entries.forEach { mode -> ReplyModeOption(mode, mode == chosen) { onChoose(mode) } }
+    }
+}
+
+@Composable
+private fun ReplyModeOption(mode: ReplyMode, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.sizeIn(minWidth = MinTouchTarget, minHeight = MinTouchTarget)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .clearAndSetSemantics { contentDescription = mode.description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            mode.label,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (selected) ArtyColors.Text else ArtyColors.TextDim,
+            modifier = Modifier.clip(ReplyModeShape)
+                .background(if (selected) ArtyColors.Raised else Color.Transparent, ReplyModeShape)
+                .border(1.dp, if (selected) ArtyColors.LineStrong else Color.Transparent, ReplyModeShape)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+    }
+}
 
 @Composable
 private fun ConversationDrawer(

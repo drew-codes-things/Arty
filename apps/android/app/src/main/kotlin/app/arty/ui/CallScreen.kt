@@ -148,12 +148,7 @@ fun CallScreen(vm: ArtyViewModel) {
         }
         delay(250) // let read-aloud release the audio first, so Arty doesn't hear itself
         heard = ""
-        recognizer.startListening(
-            Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-GB")
-                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true),
-        )
+        recognizer.startListening(listeningIntent())
     }
 
     val lastReply = vm.current.messages.lastOrNull { it.role == "assistant" }?.content.orEmpty()
@@ -198,6 +193,13 @@ fun CallScreen(vm: ArtyViewModel) {
         }
     }
 }
+
+private const val SPEECH_LANGUAGE = "en-GB"
+
+internal fun listeningIntent(): Intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, SPEECH_LANGUAGE)
+    .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
 
 private const val ORB_BREATH = 1.08f
 private const val ORB_GLOW_ALPHA = 0.2f

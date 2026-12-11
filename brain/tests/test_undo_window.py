@@ -431,7 +431,7 @@ class Routes(Server):
         status, reply = self.request(method, path, headers={"Authorization": f"Bearer {key}"}, authorised=False)
         return status, json.loads(reply)
 
-    def test_a_device_sees_and_undoes_only_its_own_holds_and_the_main_key_all(self):
+    def test_a_device_lists_and_undoes_all_of_only_its_own_holds_but_undoes_any_one_by_id(self):
         phone_a = brain.make_device_key("Sam's phone", "127.0.0.1")["api_key"]
         phone_b = brain.make_device_key("Robin's tablet", "127.0.0.1")["api_key"]
         mine = self.hold_for(f"Bearer {phone_a}", "sending to Robin")
@@ -439,12 +439,12 @@ class Routes(Server):
         task = self.hold_for("", "a task's send")
         seen = [item["id"] for item in self.as_key(phone_a, "GET", "/v1/held")[1]["held"]]
         self.assertEqual(seen, [mine.id, task.id])
-        self.assertEqual(self.as_key(phone_a, "POST", f"/v1/held/{theirs.id}/undo")[0], 404)
         undone = [item["id"] for item in self.as_key(phone_a, "POST", "/v1/held/undo")[1]["undone"]]
         self.assertEqual(undone, [mine.id, task.id])
         self.assertEqual(theirs.state, held_actions.COUNTING)
         self.assertEqual([item["id"] for item in self.call("GET", "/v1/held")[1]["held"]], [mine.id, theirs.id, task.id])
-        self.assertEqual(self.call("POST", f"/v1/held/{theirs.id}/undo")[1]["undone"][0]["state"], "cancelled")
+        self.assertEqual(self.as_key(phone_a, "POST", f"/v1/held/{theirs.id}/undo")[1]["undone"][0]["state"], "cancelled")
+        self.assertEqual(theirs.state, held_actions.CANCELLED)
 
     def test_the_chat_routes_pass_the_caller_on(self):
         seen = []

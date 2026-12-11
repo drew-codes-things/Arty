@@ -226,7 +226,7 @@ class WorkingOut(unittest.TestCase):
     def test_the_lookup_rule_hands_the_whole_message_to_the_program_and_its_result_to_the_model(self):
         said = "Arty, a train leaves at 14:47 and the journey takes 3 hours 38 minutes. What time does it arrive?"
         with unittest.mock.patch.object(working, "work_out", return_value=working.WORKED_OUT.format(printed="Answer: 18:25")) as work:
-            used, notes, blocked = native_calls.look_up_first({"lookups": [WORK_RULE]}, said)
+            used, notes, blocked, _ = native_calls.look_up_first({"lookups": [WORK_RULE]}, said)
         work.assert_called_once_with(said)
         self.assertEqual((used, blocked), (["work_out"], None))
         self.assertIn("Answer: 18:25", notes)
@@ -234,7 +234,7 @@ class WorkingOut(unittest.TestCase):
     def test_a_lookup_with_nothing_to_work_out_is_left_out(self):
         with unittest.mock.patch.object(working, "work_out", return_value=working.COULD_NOT_WORK_OUT):
             self.assertEqual(native_calls.look_up_first({"lookups": [WORK_RULE]}, "What is 17% of 2,350 plus 3.5 squared?"),
-                             ([], "", None))
+                             native_calls.NO_LOOKUP)
 
     def test_the_shipped_lookups_work_out_sums_but_not_word_puzzles(self):
         with unittest.mock.patch.object(working, "work_out", return_value=working.NOTHING_TO_WORK_OUT) as work:

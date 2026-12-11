@@ -71,7 +71,10 @@ What the brain checks whatever the caller says:
   message, under the same `approval` rules as above. Background tasks wait for the Approve button instead.
 - Private files are never uploaded, in a chat or a background task.
 - **Outside content taints the turn.** Once a turn (or a background task) has read something from outside, a web page,
-  a search result, an email, a fetched or library document, a file or the screen (`untrusted_reads` under `approval`),
+  a search result, an email, a fetched or library document, a file, the screen, a terminal, window titles, a YouTube
+  page, a git repository, the game server list, calendar invites, or stored text that could have come from any of those (notes, lists,
+  deadlines, revision cards, past conversations, the task and schedule lists, the weekly recap) (`untrusted_reads` under
+  `approval`),
   the actions in `after_untrusted` wait for a yes or the Approve button even when the rules above would let them
   through: memory writes, commands, typing, key presses and clicks on the desktop, writing files, the clipboard, email
   drafts, Nextcloud uploads, and starting or scheduling background work. The reason ends "asked for after reading

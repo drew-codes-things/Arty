@@ -6,6 +6,7 @@ import { fileNameFromPath, mediaKind } from "./links.js";
 import { renderMarkdown, speakableText } from "./markdown.js";
 import { stampLabel } from "./messagestamp.js";
 import { allowCard, isCameraAction, phoneLink, photoQuestion, splitPhoneAction } from "./phone.js";
+import { REPLY_MODES, nextReplyMode, thinksFor } from "./replymode.js";
 import { loadPreferences, savePreferences } from "./settings.js";
 import { REMOTE_SECTION, chatStats, defaultModel, drawnTabs, modelLabel, persistedPick, pickerTab, pickerTabs, replyModelLabel, statusLine } from "./turnstatus.js";
 
@@ -58,7 +59,9 @@ export class ChatView {
     this.pendingList = h("div", { class: "pending" });
     const attachButton = h("button", { type: "button", class: "icon-button", "aria-label": "Attach files", onclick: () => this.fileInput.click() },
       h("span", { "aria-hidden": "true" }, "+"));
-    const composer = h("form", { class: "composer" }, this.pendingList, h("div", { class: "composer-row" }, attachButton, this.textInput, this.sendButton), this.fileInput, this.cameraInput);
+    this.replyModeSwitch = this.buildReplyModeSwitch();
+    const composer = h("form", { class: "composer" }, this.pendingList, this.replyModeSwitch,
+      h("div", { class: "composer-row" }, attachButton, this.textInput, this.sendButton), this.fileInput, this.cameraInput);
     composer.addEventListener("submit", (event) => {
       event.preventDefault();
       this.send();
@@ -70,6 +73,37 @@ export class ChatView {
     this.heldBar = h("div", { class: "held-bar", hidden: true }, this.heldSummary, this.heldList);
     container.replaceChildren(h("div", { class: "model-row" }, h("label", { for: "model" }, "Model"), this.modelButton, this.modelPanel), this.messageList,
       this.waitNote, this.heldBar, composer, this.statusBar);
+  }
+
+  buildReplyModeSwitch() {
+    this.replyModeButtons = Object.entries(REPLY_MODES).map(([mode, { label, description }]) => [mode, h("button", {
+      type: "button", class: "reply-option", role: "radio", "aria-label": description, title: description,
+      onclick: () => this.chooseReplyMode(mode),
+    }, h("span", {}, label))]);
+    const group = h("div", { class: "reply-mode", role: "radiogroup", "aria-label": "Reply mode", onkeydown: (event) => this.moveReplyMode(event) },
+      this.replyModeButtons.map(([, button]) => button));
+    this.showReplyMode(loadPreferences(this.storage).replyMode);
+    return group;
+  }
+
+  chooseReplyMode(mode) {
+    this.showReplyMode(savePreferences(this.storage, { replyMode: mode }).replyMode);
+  }
+
+  moveReplyMode(event) {
+    const next = nextReplyMode(loadPreferences(this.storage).replyMode, event.key);
+    if (!next) return;
+    event.preventDefault();
+    this.chooseReplyMode(next);
+    this.replyModeButtons.find(([mode]) => mode === next)[1].focus();
+  }
+
+  showReplyMode(chosen) {
+    for (const [mode, button] of this.replyModeButtons) {
+      button.setAttribute("aria-checked", String(mode === chosen));
+      button.setAttribute("tabindex", mode === chosen ? "0" : "-1");
+      button.className = mode === chosen ? "reply-option chosen" : "reply-option";
+    }
   }
 
   start() {
@@ -236,7 +270,8 @@ export class ChatView {
   async startTurn(conversation) {
     this.beginTurn(conversation.id);
     try {
-      const jobId = await this.api.startChat(historyToSend(conversation.messages), conversation.model, chatIdFor(conversation.id));
+      const thinking = thinksFor(loadPreferences(this.storage).replyMode);
+      const jobId = await this.api.startChat(historyToSend(conversation.messages), conversation.model, chatIdFor(conversation.id), thinking);
       const stored = this.store.get(conversation.id);
       if (stored) this.store.save({ ...stored, pendingJobId: jobId });
       await this.awaitReply(conversation.id, jobId);

@@ -3,6 +3,7 @@ package app.arty.core
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ArtyBoxLinkTest {
@@ -31,14 +32,32 @@ class ArtyBoxLinkTest {
     }
 
     @Test
-    fun theKeyGoesOnlyToTheChatAndAvatarPathsOfTheSameHost() {
+    fun theKeyGoesOnlyToTheChatAndCharacterPathsOfTheSameHost() {
         val key = mapOf("Authorization" to "Bearer k-123")
         assertEquals(key, ArtyBoxLink.headersFor(home, homePage, "http://192.0.2.7:8081/v1/chat/completions"))
-        assertEquals(key, ArtyBoxLink.headersFor(home, homePage, "http://192.0.2.7:8081/artybox/avatar.vrm"))
+        assertEquals(key, ArtyBoxLink.headersFor(home, homePage, "http://192.0.2.7:8081/v1/artybox/character"))
         for (other in listOf(
             "http://192.0.2.7:8081/artybox/", "http://192.0.2.7:8081/artybox/assets/x.js", "http://192.0.2.7:8081/v1/memory",
+            "http://192.0.2.7:8081/artybox/avatar.vrm", "http://192.0.2.7:8081/v1/artybox/character/x", "http://192.0.2.7:8081/v1/artybox/addons",
             "http://192.0.2.7:8081/v1/chat/completions/x", "http://192.0.2.7:9999/v1/chat/completions", "https://192.0.2.7:8081/v1/chat/completions",
             "http://192.0.2.7.evil.test:8081/v1/chat/completions", "http://192.0.2.7:8081@evil.test/v1/chat/completions", "not a url",
+        )) {
+            assertTrue(ArtyBoxLink.headersFor(home, homePage, other).isEmpty(), other)
+        }
+    }
+
+    @Test
+    fun theKeyGoesToTheOwnerCharactersListAndToACharacterIdFromItAndNoWider() {
+        val key = mapOf("Authorization" to "Bearer k-123")
+        val id = "0123456789abcdef"
+        assertEquals(key, ArtyBoxLink.headersFor(home, homePage, "http://192.0.2.7:8081/v1/artybox/characters"))
+        assertEquals(key, ArtyBoxLink.headersFor(home, homePage, "http://192.0.2.7:8081/v1/artybox/characters/$id"))
+        for (other in listOf(
+            "http://192.0.2.7:8081/v1/artybox/characters/", "http://192.0.2.7:8081/v1/artybox/characters/$id/x",
+            "http://192.0.2.7:8081/v1/artybox/characters/${id.uppercase()}", "http://192.0.2.7:8081/v1/artybox/characters/${id}0",
+            "http://192.0.2.7:8081/v1/artybox/characters/x", "http://192.0.2.7:8081/v1/artybox/characters/%2e%2e",
+            "http://192.0.2.7:8081/artybox/v1/artybox/characters/$id", "http://192.0.2.7:9999/v1/artybox/characters/$id",
+            "http://192.0.2.7:8081/v1/artybox/charactersx",
         )) {
             assertTrue(ArtyBoxLink.headersFor(home, homePage, other).isEmpty(), other)
         }
@@ -48,6 +67,7 @@ class ArtyBoxLinkTest {
     fun awayTheAccessTokenGoesToEveryRequestOnTheHostAndTheKeyOnlyToTheApiPaths() {
         assertEquals(ArtyBoxLink.accessHeaders(away), ArtyBoxLink.headersFor(away, awayPage, "https://arty.example.com/artybox/assets/x.js"))
         assertEquals(ArtyBoxLink.accessHeaders(away) + ("Authorization" to "Bearer k-123"), ArtyBoxLink.headersFor(away, awayPage, "https://arty.example.com/v1/chat/completions"))
+        assertEquals(ArtyBoxLink.accessHeaders(away) + ("Authorization" to "Bearer k-123"), ArtyBoxLink.headersFor(away, awayPage, "https://arty.example.com/v1/artybox/character"))
         assertTrue(ArtyBoxLink.headersFor(away, awayPage, "https://cdn.example.com/x.js").isEmpty())
     }
 
@@ -69,6 +89,20 @@ class ArtyBoxLinkTest {
         assertTrue(ArtyBoxLink.isSameHost(awayPage, "https://arty.example.com/artybox/assets/x.js"))
         assertFalse(ArtyBoxLink.isSameHost(awayPage, "https://cdn.example.com/x.js"))
         assertFalse(ArtyBoxLink.isSameHost(awayPage, "https://arty.example.com@evil.test/"))
+    }
+
+    @Test
+    fun hostAndSchemeAreComparedIgnoringCase() {
+        assertTrue(ArtyBoxLink.isSameHost("https://Arty.Example.com/artybox/", "https://arty.example.com"))
+        assertTrue(ArtyBoxLink.isSameHost("HTTPS://arty.example.com/artybox/", "https://ARTY.example.com/x"))
+        assertFalse(ArtyBoxLink.isSameHost("https://arty.example.com/artybox/", "http://arty.example.com/"))
+    }
+
+    @Test
+    fun noOriginForAPortOutsideOneToSixtyFiveThousand() {
+        for (port in listOf(0, 65536, 99999)) assertNull(ArtyBoxLink.origin("https://arty.example.com:$port/artybox/"), "$port")
+        assertEquals("https://arty.example.com:65535", ArtyBoxLink.origin("https://arty.example.com:65535/artybox/"))
+        assertEquals("https://arty.example.com", ArtyBoxLink.origin("HTTPS://Arty.Example.com/artybox/"))
     }
 
     @Test

@@ -1,12 +1,17 @@
 import fnmatch
+import functools
 import hashlib
 import json
+import logging
 import re
 from urllib.parse import urlparse, urlsplit
 
 import installs
+import outside_commands
 import prices
 import wake_pc
+
+log = logging.getLogger("brain")
 
 URL_LINE = re.compile(r"^(?P<title>.*) \| (?P<url>https?://\S+)$", re.MULTILINE)
 ELEMENT_LINE = re.compile(r'^\[(\d+)\] \S+ "(.*)"$', re.MULTILINE)
@@ -35,13 +40,26 @@ UNTRUSTED_READS = ["fetch__*", "research__web_search", "research__read_document"
                    "computer_look", "computer_camera",
                    "computer_search", "computer_find_files", "computer_list_files", "read_clipboard", "desktop_notifications",
                    "desktop_windows", "email_inbox", "email_read", "calendar_app_events", "arty_browser_*",
-                   "read_web_page", "check_price"]
+                   "read_web_page", "check_price", "workspace__look_at_desktop", "workspace__youtube_info", "workspace__youtube_play",
+                   "workspace__read_terminal", "workspace__find_on_screen", "workspace__linkedin_posts", "workspace__list_windows",
+                   "workspace__active_window", "research__git", "homelab__nextcloud_list", "homelab__pufferpanel_servers",
+                   "calendar_events", "note_search", "quiz_next", "quiz_progress", "list_show", "list_add", "list_done",
+                   "deadlines_show", "deadline_done", "recall_conversations", "list_tasks", "list_scheduled",
+                   "week_recap"]
 AFTER_UNTRUSTED = ["memory__create_*", "memory__add_*", "memory__delete_*", "workspace__run_command", "workspace__type_text",
                    "workspace__open_app", "workspace__press_keys", "workspace__click", "workspace__write_file", "workspace__edit_file",
                    "workspace__set_clipboard", "workspace__email_draft_link", "email_draft", "homelab__nextcloud_upload",
                    "start_background_task", "schedule_task", "add_watcher", "set_daily_briefing", "set_inbox_tidy",
                    "always_allow_inbox_change", "pause_job", "resume_job", "delete_job", "workspace__own_app_request",
                    "workspace__drive_upload", "workspace__gmail_send"]
+SCREEN_NOTE = re.compile(r"<\s*screen\b", re.IGNORECASE)
+LOCAL_CLIENT_TOOLS = ["read_file", "list_files", "glob", "grep", "search", "write_file", "edit_file", "multi_edit",
+                      "notebook_edit", "run_command", "command_output", "stop_command", "todo_write", "undo_edits"]
+ALWAYS_OUTSIDE_CLIENT_TOOLS = ["web_*", "*browser_*"]
+CLIENT_COMMAND_TOOLS = ["run_command"]
+THINKING_SAFE_TOOLS = frozenset({
+    "use_tools", "time__get_current_time", "time__convert_time", "calculate", "date_maths", "date_facts", "clock_maths",
+    "place_time", "convert_units", "list_clear", "note_save", "note_delete", "deadline_add", "card_add", "quiz_mark"})
 UNTRUSTED_NOTE = "asked for after reading outside content (a web page, email or file)"
 WEB_READS = {"read_web_page": "url", "check_price": "url", "fetch__fetch": "url"}
 WEB_LINK = re.compile(r"https?://[^\s<>\"'`\])]+")
@@ -110,7 +128,7 @@ def page_unknown(name: str, context: dict) -> bool:
 
 def remember_tool_result(context: dict, tool_name: str, result: str, rules: dict | None = None):
     """Track guest names from Proxmox status, and the browser's current page and numbered items."""
-    if matches(tool_name, (rules or {}).get("untrusted_reads", UNTRUSTED_READS)):
+    if matches(tool_name, configured_names(rules, "untrusted_reads", UNTRUSTED_READS)):
         context["untrusted"] = True
         remember_links(context, result)
     if tool_name == "homelab__proxmox_status":
@@ -137,13 +155,60 @@ def starting_context(has_attachment: bool) -> dict:
 
 
 def remember_client_results(context: dict, tool_names: list[str], rules: dict | None = None):
-    reads = (rules or {}).get("untrusted_reads", UNTRUSTED_READS)
+    reads = configured_names(rules, "untrusted_reads", UNTRUSTED_READS)
     if any(matches(name, reads) for name in tool_names):
         context["untrusted"] = True
 
 
+@functools.cache
+def warn_about_bad_names(key: str, shown: str) -> None:
+    log.warning("brain.json approval.%s must be a list of tool names, not %s; using the built-in list", key, shown)
+
+
+def configured_names(rules: dict | None, key: str, built_in: list[str]) -> list[str]:
+    names = (rules or {}).get(key, built_in)
+    if isinstance(names, list) and all(isinstance(name, str) for name in names):
+        return names
+    warn_about_bad_names(key, repr(names))
+    return built_in
+
+
+def keeps_thinking_after(tool_name: str) -> bool:
+    return tool_name in THINKING_SAFE_TOOLS
+
+
+def carries_a_screen_note(texts: list[str]) -> bool:
+    return any(SCREEN_NOTE.search(text) for text in texts)
+
+
+def reads_outside_content(tool_names: list[str], rules: dict | None = None) -> bool:
+    reads = configured_names(rules, "untrusted_reads", UNTRUSTED_READS)
+    return any(matches(name, reads) for name in tool_names)
+
+
+def client_results_read_outside_content(tool_names: list[str], rules: dict | None = None) -> bool:
+    if not tool_names:
+        return False
+    outside = ALWAYS_OUTSIDE_CLIENT_TOOLS + UNTRUSTED_READS + configured_names(rules, "untrusted_reads", UNTRUSTED_READS)
+    local = configured_names(rules, "local_client_tools", LOCAL_CLIENT_TOOLS)
+    return any(matches(name, outside) or not matches(name, local) for name in tool_names)
+
+
+def command_reads_outside(arguments) -> bool:
+    command = arguments.get("command") if isinstance(arguments, dict) else None
+    if not isinstance(command, str):
+        return True
+    return outside_commands.reads_outside(command)
+
+
+def client_result_reads_outside(name: str, arguments, rules: dict | None = None) -> bool:
+    if client_results_read_outside_content([name], rules):
+        return True
+    return matches(name, CLIENT_COMMAND_TOOLS) and command_reads_outside(arguments)
+
+
 def remember_client_links(context: dict, results: list[tuple[str, str]], rules: dict | None = None):
-    reads = (rules or {}).get("untrusted_reads", UNTRUSTED_READS)
+    reads = configured_names(rules, "untrusted_reads", UNTRUSTED_READS)
     for name, text in results:
         if matches(name, reads):
             remember_links(context, text)

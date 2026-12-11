@@ -139,6 +139,8 @@ ROUND_THREE_ASKS = {
     ],
     "a node tool the project may lack": ["npx tsc --noEmit", "npx eslint .", "npx jest", "npx prettier --check .", "npm exec tsc",
                                           "npm exec -- eslint ."],
+    "npx where the last option allows installs": ["npx --no --yes semver 1.2.3", "npx --no-install -y semver",
+                                                  "npx --offline --yes=true semver"],
 }
 ROUND_THREE_NOT_INSTALLS = [
     'gh issue create --title "pip install fails on 3.13"', 'pytest -k "pip install"', 'ack "pip install" docs',
@@ -161,7 +163,7 @@ EVERYDAY = ["ls -la ~/projects", "python3 script.py", "cd ~/projects/app && npm 
             "go build ./...", "go run main.go", "apt list --installed", "apt show nodejs", "dpkg -l | grep node", "snap list",
             "gem list", "echo install", "cat install.sh", "git status", "javac Solution.java && java Solution",
             "venv/bin/python -m pip install -r requirements.txt", "cd app && source venv/bin/activate && python3 -m pip install x",
-            "npx --no tsc --noEmit", "npm run install-deps", "pip uninstall -y requests", "pipx list", "uv pip install requests",
+            "npx --no tsc --noEmit", "npx --yes --no semver 1.2.3", "npm run install-deps", "pip uninstall -y requests", "pipx list", "uv pip install requests",
             "curl -o data.json https://example.org/data && python3 parse.py data.json", "curl -s https://example.org | grep title",
             "go test ./install/...", "dpkg -I pkg.deb", "dpkg -L nodejs", "apt list --upgradable"]
 

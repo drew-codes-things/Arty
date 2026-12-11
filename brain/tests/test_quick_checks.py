@@ -32,7 +32,7 @@ class QuickChecks(unittest.TestCase):
         with unittest.mock.patch.object(brain.research, "run", return_value=("answer", [])) as run:
             brain.researched_answer("search the web for the latest debian release", quick=True)
         self.assertIs(run.call_args.kwargs["classify"], connections.classify_text)
-        self.assertIs(run.call_args.args[2], brain.complete_text)
+        self.assertIs(run.call_args.args[2], brain.complete_without_thinking)
 
 
 if __name__ == "__main__":

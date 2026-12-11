@@ -1,4 +1,5 @@
 import { CONVERSATIONS_KEY } from "./conversations.js";
+import { DEFAULT_REPLY_MODE, storedReplyMode } from "./replymode.js";
 
 const SETTINGS_KEY = "arty.connection";
 const PREFERENCES_KEY = "arty.preferences";
@@ -42,10 +43,11 @@ export function forgetEverything(storage) {
 
 export function loadPreferences(storage) {
   const saved = { readAloud: false, lastChat: null, lastSeenUpdate: 0, quietCategories: [], updateCheck: true, dismissedUpdate: "",
-    ...(readJson(storage, PREFERENCES_KEY) ?? {}) };
+    replyMode: DEFAULT_REPLY_MODE, ...(readJson(storage, PREFERENCES_KEY) ?? {}) };
   if (typeof saved.updateCheck !== "boolean") saved.updateCheck = true;
   if (typeof saved.dismissedUpdate !== "string") saved.dismissedUpdate = "";
   if (!Array.isArray(saved.quietCategories)) saved.quietCategories = [];
+  saved.replyMode = storedReplyMode(saved.replyMode);
   return saved;
 }
 

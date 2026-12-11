@@ -86,19 +86,19 @@ Cloudflare's 403), and `/v1/models` still gets Cloudflare's 401/403 without the 
 
 ### ArtyBox on the iPhone
 
-The desktop and Android apps add the service token to every ArtyBox request themselves. Safari can't, so for
-More > ArtyBox to work away from home the page needs the same kind of way in as `/ios/`:
+The desktop and Android apps add the service token to every ArtyBox request themselves. Safari can't add it to the
+page itself, so for More > ArtyBox to work away from home the page's files need the same kind of way in as `/ios/`:
 
 9. **Access application for ArtyBox.** Zero Trust > Access controls > Applications > Add > Self-hosted, named
-   "ArtyBox", on `arty.<your domain>` with path `artybox`. One policy, action **Bypass** for Everyone. The brain only
-   serves known file types from `apps/artybox/site` there, plus `/artybox/avatar.vrm`. That one file then sits behind
-   the brain's API key only, not the service token as well: a stated choice, since the key is still needed and the
-   brain serves only the single `.vrm` named by `ARTYBOX_VRM_FILE`. Chat (`/v1/chat/completions`) stays behind
-   "Arty API"; the page sends the token the iPhone web app saved.
+   "ArtyBox", on `arty.<your domain>` with path `artybox`. One policy, action **Bypass** for Everyone. Only `/artybox/...`
+   is affected: the brain serves nothing there but known file types from `apps/artybox/site`, which hold no keys. The
+   character is at `/v1/artybox/character`, outside that path, so like chat (`/v1/chat/completions`) it stays behind
+   "Arty API": it needs the service token and the API key. The page sends both as headers, read from what the iPhone
+   web app saved.
 
-Check it: `/artybox/` loads without the token, `/artybox/avatar.vrm` without the API key gets the brain's 401 (not
-Cloudflare's 403), and `/v1/models` still gets Cloudflare's 401/403 without the token. Without this application the
-iPhone link to ArtyBox only works at home.
+Check it: `/artybox/` loads without the token; `/v1/artybox/character` and `/v1/models` without the token get
+Cloudflare's 401/403; `/v1/artybox/character` with the token and the API key is the character. Without this
+application the iPhone link to ArtyBox only works at home.
 
 ## Things to Know
 

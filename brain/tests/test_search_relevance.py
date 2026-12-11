@@ -70,20 +70,20 @@ class SearchResultsAboutTheQuestion(unittest.TestCase):
             self.assertEqual(research.relevant_results(text, "kubefrost flags"), text)
 
     def test_a_lookup_whose_results_are_about_something_else_is_reported_as_not_checked(self):
-        used, notes, blocked = lookup_notes(ONE_WORD_RESULTS, DJANGO_QUESTION)
+        used, notes, blocked, _ = lookup_notes(ONE_WORD_RESULTS, DJANGO_QUESTION)
         self.assertNotIn("research__web_search", used)
         self.assertIn("couldn't be checked", notes)
-        self.assertIn("No results about:", notes)
+        self.assertIn(native_calls.NOTHING_FOUND_REASON, notes)
         self.assertNotIn("Cambridge Dictionary", notes)
         self.assertIsNone(blocked)
 
     def test_a_lookup_with_no_results_is_reported_as_not_checked(self):
-        used, notes, _ = lookup_notes("No results for: kubefrost CLI flags", "What flags does the kubefrost CLI take for snapshotting?")
+        used, notes, _, _ = lookup_notes("No results for: kubefrost CLI flags", "What flags does the kubefrost CLI take for snapshotting?")
         self.assertNotIn("research__web_search", used)
         self.assertIn("couldn't be checked", notes)
 
     def test_a_lookup_keeps_only_the_results_about_the_question(self):
-        used, notes, _ = lookup_notes(MIXED_RESULTS, DJANGO_QUESTION)
+        used, notes, _, _ = lookup_notes(MIXED_RESULTS, DJANGO_QUESTION)
         self.assertIn("research__web_search", used)
         self.assertIn("Django's Tasks framework", notes)
         self.assertNotIn("Cambridge Dictionary", notes)

@@ -533,6 +533,21 @@ class ArtyClientTest {
     }
 
     @Test
+    fun `a chat job carries the chosen reply mode as a real boolean`() {
+        routes["POST /v1/chat/jobs"] = 202 to """{"id":"job5","status":"running"}"""
+        client.startChat(listOf(ChatMessage("user", "hello")), "Arty", replyMode = ReplyMode.THINKING)
+        client.startChat(listOf(ChatMessage("user", "hello")), "Arty", replyMode = ReplyMode.INSTANT)
+        assertEquals(listOf(true, false), seen.map { JSONObject(it.body).get("arty_thinking") })
+    }
+
+    @Test
+    fun `a chat job without a reply mode leaves thinking to the brain`() {
+        routes["POST /v1/chat/jobs"] = 202 to """{"id":"job6","status":"running"}"""
+        client.startChat(listOf(ChatMessage("user", "hello")), "Arty")
+        assertFalse(JSONObject(seen.single().body).has("arty_thinking"))
+    }
+
+    @Test
     fun `a chat job without a chat id sends none`() {
         routes["POST /v1/chat/jobs"] = 202 to """{"id":"job4","status":"running"}"""
         client.startChat(listOf(ChatMessage("user", "hello")), "Arty")

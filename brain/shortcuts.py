@@ -36,7 +36,7 @@ from reply_rules import (REMIND_REQUEST, CHAT_APP, reminder_from, DO_REQUEST, AD
     without_app_notes, user_words, VOICE_MODE, ON_A_PHONE_CALL)
 from schedules import CANCEL_REMINDER, cancel_by_name, set_reminder
 from memory_facts import REMEMBER_REQUEST, FORGET_REQUEST
-from connections import complete_text, classify_text
+from connections import complete_text, complete_without_thinking, classify_text
 
 log = logging.getLogger("brain")
 
@@ -231,9 +231,10 @@ def judge_answer(config, question: str, expected: str, given: str) -> tuple[bool
 
 def researched_answer(said: str, quick: bool) -> tuple[str, list[str]]:
     if quick:
-        return research.run(said, shopping.with_pinned_fetch(connections.hub.call), complete_text, pages=research.QUICK_PAGES,
-                            browser=False, classify=classify_text)
-    return research.run(said, shopping.with_pinned_fetch(connections.hub.call), complete_text, classify=classify_text)
+        return research.run(said, shopping.with_pinned_fetch(connections.hub.call), complete_without_thinking,
+                            pages=research.QUICK_PAGES, browser=False, classify=classify_text)
+    return research.run(said, shopping.with_pinned_fetch(connections.hub.call), complete_without_thinking,
+                        classify=classify_text)
 
 
 def solo_conversation(messages):

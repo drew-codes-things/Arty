@@ -119,7 +119,7 @@ class TheLocalLibraryIsReadFirst(unittest.TestCase):
 
     def test_the_coding_lookup_carries_the_local_section(self):
         with unittest.mock.patch.object(local_docs, "best_sections", found((WHATS_NEW_URL, WHATS_NEW_HEADING, WHATS_NEW_TEXT))):
-            used, notes, _ = lookup_with(DJANGO_RESULTS, {}, question=TSTRING_QUESTION)
+            used, notes, _, _ = lookup_with(DJANGO_RESULTS, {}, question=TSTRING_QUESTION)
         self.assertIn("def lower_upper(template):", notes)
         self.assertIn(docs_reading.FETCH_TOOL, used)
 

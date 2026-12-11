@@ -46,6 +46,7 @@ def as_current_name(model_id):
 MODEL = as_current_name(str(_brain.get("model") or MAIN_MODEL))
 CLIENT_NAME = "desktop"
 CHAT_ID_HEADER = "X-Arty-Chat-Id"
+THINKING_FIELD = "arty_thinking"
 BRAIN_CALL_TIMEOUT_SECONDS = 30
 FORGET_RECENT_TIMEOUT_SECONDS = 75
 HOLD_ID_PATTERN = re.compile(r"[0-9a-f]{1,64}")
@@ -297,13 +298,19 @@ def _turn_headers(messages):
     return {"X-Arty-Client-Tools": "1", "X-Arty-Skip-Groups": "browser,screen,windows", **named}
 
 
-def _stream(messages, offer_tools, lead=""):
+def thinking_option(thinking):
+    return {} if thinking is None else {"thinking": thinking}
+
+
+def _stream(messages, offer_tools, lead="", thinking=None):
     """Asks the brain, yielding the reply's text as it arrives (the brain sends the first sentences while
     the model is still writing), with `lead` in front of the first piece. Returns the whole message."""
     chat = chat_id()
     body = {"model": MODEL, "messages": messages, "stream": True, "client": CLIENT_NAME, "chat_id": chat}
     if offer_tools:
         body["tools"] = offer_tools
+    if thinking is not None:
+        body[THINKING_FIELD] = thinking
     try:
         response = requests.post(
             f"{_base()}/chat/completions", json=body, timeout=(10, TIMEOUT_SECONDS), stream=True,
@@ -593,7 +600,7 @@ def _clip(text):
     return text if len(text) <= TOOL_RESULT_CHARS else text[:TOOL_RESULT_CHARS] + "\n…(cut short)"
 
 
-def llm_stream(user_input, extra_system=None, note="", arty_started=False):
+def llm_stream(user_input, extra_system=None, note="", arty_started=False, thinking=None):
     """Yields the reply text (and Activity markers while tools run). The caller saves the
     turn with save_turn, since only it knows how much was actually heard. `note` rides on
     this message only (small models heed it there far more than in the system prompt)."""
@@ -614,7 +621,7 @@ def llm_stream(user_input, extra_system=None, note="", arty_started=False):
     computer_steps = 0
     last_round_text = ""
     for _round in range(MAX_TOOL_ROUNDS + 1):
-        reply = yield from _stream(messages, offer, lead)
+        reply = yield from _stream(messages, offer, lead, **thinking_option(thinking))
         last_round_text = reply.get("content") or ""
         reports.append(reply.get("arty"))
         tools.note_brain_report(reply.get("arty"))

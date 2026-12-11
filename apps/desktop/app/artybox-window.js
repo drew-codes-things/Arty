@@ -1,8 +1,12 @@
 'use strict';
 
+const path = require('node:path');
+
 const ARTYBOX_PATH = '/artybox/';
 const NATIVE_SEARCH = '?native=1';
-const KEYED_PATHS = new Set(['/v1/chat/completions', '/artybox/avatar.vrm']);
+const KEYED_PATHS = new Set(['/v1/chat/completions', '/v1/artybox/character', '/v1/artybox/characters']);
+const KEYED_CHARACTER_PATH = /^\/v1\/artybox\/characters\/[0-9a-f]{16}$/;
+const DESKTOP_PRELOAD = path.join(__dirname, 'artybox-preload.js');
 const KEY_HEADER = 'Authorization';
 const ACCESS_HEADERS = ['CF-Access-Client-Id', 'CF-Access-Client-Secret'];
 const HANDED_HEADERS = new Set([KEY_HEADER, ...ACCESS_HEADERS]);
@@ -41,6 +45,10 @@ function isPlainPageAddress(text) {
   return url !== null && isArtyboxPage(text) && url.hash === '' && url.username === '' && url.password === '' && url.search === NATIVE_SEARCH;
 }
 
+function isKeyedPath(pathname) {
+  return KEYED_PATHS.has(pathname) || KEYED_CHARACTER_PATH.test(pathname);
+}
+
 function handedHeaders(raw) {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const entries = Object.entries(raw);
@@ -68,7 +76,7 @@ function createBrainAuth({ url, headers, now = Date.now }) {
     if (target === null || target.origin !== origin) return {};
     const extra = {};
     for (const name of ACCESS_HEADERS) if (proven.headers[name]) extra[name] = proven.headers[name];
-    if (KEYED_PATHS.has(target.pathname)) extra[KEY_HEADER] = proven.headers[KEY_HEADER];
+    if (isKeyedPath(target.pathname)) extra[KEY_HEADER] = proven.headers[KEY_HEADER];
     return extra;
   }
 
@@ -149,7 +157,7 @@ function windowOptions(icon) {
     title: 'ArtyBox',
     icon,
     autoHideMenuBar: true,
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, partition: SESSION_PARTITION },
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, partition: SESSION_PARTITION, preload: DESKTOP_PRELOAD },
   };
 }
 

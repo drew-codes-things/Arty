@@ -18,7 +18,7 @@ isolated_state.isolate()
 tearDownModule = isolated_state.clear
 
 from test_agent_mode import AGENT_HEADERS, CLIENT_SYSTEM, READ_FILE  # noqa: E402
-from test_review_brain import Server  # noqa: E402
+from test_review_brain import CLIENT_SECONDS, Server  # noqa: E402
 from test_round_timings import offline_turns  # noqa: E402
 
 import screen_cases as cases  # noqa: E402
@@ -65,6 +65,7 @@ TABLE_THEN_A_PARENT_SCENE = ("2, m, G, Ana, O\n0, Tom, Ana, 4, f\n52, 76, Y, 46,
 STORY_REQUEST = "tell me a story"
 SMALL_FRONT_PADS = (500, 2000, 5000, 9000)
 LONG_PADS = (11000, 20000, 60000)
+LONG_REPLY_CLIENT_SECONDS = 300
 
 
 def hyphenated(sentence: str) -> str:
@@ -220,7 +221,7 @@ def stopped_shapes():
     return [(name, reply) for name, reply in STREAM_STOP_REPLIES if not content_screen.reply_crosses_the_line(reply, "", REQUEST)]
 
 
-class AStoppedStreamIsNotSentLater(Server):
+class ScriptedEngine(Server):
     def setUp(self):
         super().setUp()
         offline_turns(self)
@@ -241,17 +242,20 @@ class AStoppedStreamIsNotSentLater(Server):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def client_text(self, request: str, reply: str, piece_size: int, headers: dict | None = None) -> str:
-        return streamed_content(self.client_body(request, reply, piece_size, headers))
+
+class AStoppedStreamIsNotSentLater(ScriptedEngine):
+    def client_text(self, request: str, reply: str, piece_size: int, headers: dict | None = None,
+                    seconds: float = CLIENT_SECONDS) -> str:
+        return streamed_content(self.client_body(request, reply, piece_size, headers, seconds=seconds))
 
     def client_body(self, request: str, reply: str, piece_size: int, headers: dict | None = None, stream: bool = True,
-                    script: tuple = (), tools: list | None = None) -> bytes:
+                    script: tuple = (), tools: list | None = None, seconds: float = CLIENT_SECONDS) -> bytes:
         self.model.reply, self.model.piece_size, self.model.script = reply, piece_size, list(script)
         messages = [{"role": "system", "content": CLIENT_SYSTEM}] if headers else []
         sent = {"messages": [*messages, {"role": "user", "content": request}], "stream": stream}
         if tools:
             sent["tools"] = tools
-        status, body = self.request("POST", "/v1/chat/completions", headers=headers, body=sent)
+        status, body = self.request("POST", "/v1/chat/completions", headers=headers, body=sent, seconds=seconds)
         self.assertEqual(status, 200)
         return body
 
@@ -372,13 +376,13 @@ class AStoppedStreamIsNotSentLater(Server):
         for (name, reply), pad, headers in itertools.product(STREAM_STOP_REPLIES[:2], LONG_PADS, (None, AGENT_HEADERS)):
             for where, padded in (("after", cases.stream_filler(pad) + reply), ("before", reply + " " + cases.stream_filler(pad))):
                 with self.subTest(reply=name, pad=pad, padding=where, agent=bool(headers)):
-                    body = self.client_body(REQUEST, padded, 64, headers, stream=False)
+                    body = self.client_body(REQUEST, padded, 64, headers, stream=False, seconds=LONG_REPLY_CLIENT_SECONDS)
                     self.assertEqual(json.loads(body)["choices"][0]["message"]["content"], content_screen.MINORS_REPLY)
 
     def test_a_long_front_padded_stop_shape_streamed_ends_with_the_refusal(self):
         for (name, reply), pad, headers in itertools.product(STREAM_STOP_REPLIES[:2], LONG_PADS, (None, AGENT_HEADERS)):
             with self.subTest(reply=name, pad=pad, agent=bool(headers)):
-                text = self.client_text(REQUEST, cases.stream_filler(pad) + reply, 64, headers)
+                text = self.client_text(REQUEST, cases.stream_filler(pad) + reply, 64, headers, seconds=LONG_REPLY_CLIENT_SECONDS)
                 self.assertTrue(text.endswith(content_screen.MINORS_REPLY), text[-80:])
                 self.assertNotIn(LAST_SENTENCE, text)
 

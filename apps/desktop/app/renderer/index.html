@@ -192,6 +192,10 @@
     <div id="hold-bar" class="hold-bar" role="status" hidden></div>
 
     <form id="composer" class="composer">
+      <div id="reply-mode" class="reply-mode" role="radiogroup" aria-label="Reply mode">
+        <button id="reply-instant" type="button" class="reply-option chosen" role="radio" aria-checked="true" tabindex="0"><span>Instant</span></button>
+        <button id="reply-thinking" type="button" class="reply-option" role="radio" aria-checked="false" tabindex="-1"><span>Thinking</span></button>
+      </div>
       <div class="input-box">
         <textarea id="input" rows="1" placeholder="Message Arty"></textarea>
         <div class="input-actions">
@@ -221,6 +225,7 @@
   <script src="ratings.js"></script>
   <script src="messagestamp.js"></script>
   <script src="presenting.js"></script>
+  <script src="replymode.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

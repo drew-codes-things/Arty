@@ -137,7 +137,7 @@ def test_linux_without_either_cannot_tell():
 def test_a_notice_is_offered_to_the_window_and_answered_by_arty(monkeypatch):
     sent, saved = [], []
 
-    def llm_stream(user_input, extra_system=None, note="", arty_started=False):
+    def llm_stream(user_input, extra_system=None, note="", arty_started=False, thinking=None):
         sent.append((user_input, note) if not arty_started else (user_input, note, "started by Arty"))
         yield "Welcome back."
 

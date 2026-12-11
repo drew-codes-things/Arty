@@ -30,7 +30,7 @@ from job_gate import GpuGate
 from job_types import Services
 from reply_rules import APP_NOTES
 from schedules import send_reminder, guarded, due_schedules_now, send_calendar_and_deadline_reminders, send_follow_ups
-from connections import complete_text
+from connections import complete_text, complete_without_thinking
 from memory_facts import drop_learned, memory_hub
 from prompting import local_zone
 
@@ -161,7 +161,7 @@ def job_services(send=notify.send) -> Services:
     if not connections.hub.routes:
         connections.hub.refresh()
     return Services(call_tool=job_tool_call,
-                    complete=complete_text, send=send,
+                    complete=complete_without_thinking, send=send,
                     record_chat=lambda user_text, answer: archive_turn(config, user_text, answer, []),
                     settings=settings, gate=GpuGate.from_settings(settings), mailbox=inbox_tidy.connected(),
                     place=config.get("weather"), read_price=shopping.read_price)
@@ -182,7 +182,7 @@ def start_style_refresh():
 def start_email_watch():
     if email_watch.due(connections.load_config().get("email_watch", {})):
         # In the background: reading Gmail and sorting it can take a minute, and reminders mustn't wait.
-        start_background(email_watch.check_new, "email-watch", connections.hub.call, complete_text, notify.send)
+        start_background(email_watch.check_new, "email-watch", connections.hub.call, complete_without_thinking, notify.send)
 
 
 def start_desktop_look():
@@ -250,7 +250,7 @@ def build_and_send_briefing(title: str, kind: str, send):
     try:
         if not connections.hub.routes:
             connections.hub.refresh()
-        text = briefing.build(kind, connections.hub.call, complete_text, connections.load_config().get("weather"))
+        text = briefing.build(kind, connections.hub.call, complete_without_thinking, connections.load_config().get("weather"))
     except Exception as error:  # a broken briefing must still say something, never vanish
         log.exception("%s briefing failed", kind)
         text = f"I couldn't put your {kind} briefing together ({error})."

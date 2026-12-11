@@ -60,6 +60,7 @@ covering how to install it, how to use it, and what it's been run and tested on.
 | [Arty for your browser](extensions/browser/README.md) | Lets Arty Desktop use your own browser (Chrome, Edge, Brave, Chromium, Firefox) | Released: 1.5.1 |
 | [Arty for Quest](apps/beta/quest/README.md) | **Beta.** Your own virtual reality AI, an orb and panels in passthrough | Built from source |
 | [Arty CLI](https://github.com/drew-codes-things/ArtyCode) | Arty in your terminal on Linux and Windows, its own repository (ArtyCode) | Own repository |
+| [ArtyBox](https://github.com/drew-codes-things/ArtyBox) | Talk with Arty through an animated character in your browser, served by the brain at `/artybox/`; its own repository (ArtyBox), built with [`apps/artybox/`](apps/artybox/README.md) | Own repository |
 | [Voice](voice/README.md) | The room mic and speakers hub, and the "Hey Arty" voice assistant | Installed from this repository |
 | [Telegram](chat-bots/telegram/README.md) and [Discord](chat-bots/discord/README.md) bots | Arty in chat apps, owner-only | Installed from this repository |
 | [Arty's PC](arty-pc/README.md) | Scripts for Arty's own computer: its browser agent, terminal, document reader and desktop look | Installed from this repository |
@@ -76,14 +77,14 @@ together: [how to link them](docs/arty-cli-and-starfire.md).
 
 ## Download
 
-Everything to install is on the [Releases](../../releases) page. The latest release is **Arty 1.8.0**
-([release notes](docs/release-notes-2026-11-27-1.8.0.md)):
+Everything to install is on the [Releases](../../releases) page. The latest release is **Arty 1.9.0**
+([release notes](docs/release-notes-2026-12-10-1.9.0.md)):
 
 | Download | What it is |
 |---|---|
-| `Arty-1.8.0-x86_64.AppImage` | [Arty Desktop](apps/desktop/README.md) for Linux |
-| `Arty-Setup-1.8.0.exe` | [Arty Desktop](apps/desktop/README.md) for Windows 10 and 11 |
-| `Arty-1.8.0.apk` | [Arty for Android](apps/android/README.md), which asks for your server on first start |
+| `Arty-1.9.0-x86_64.AppImage` | [Arty Desktop](apps/desktop/README.md) for Linux |
+| `Arty-Setup-1.9.0.exe` | [Arty Desktop](apps/desktop/README.md) for Windows 10 and 11 |
+| `Arty-1.9.0.apk` | [Arty for Android](apps/android/README.md), which asks for your server on first start |
 | `Arty-Browser-Extension-1.8.zip` | [Arty for your browser](extensions/browser/README.md) for Chrome, Edge, Brave and Chromium: unzip it, then **Load unpacked** |
 | `Arty-Browser-Extension-1.8.xpi` | The same extension for Firefox, not signed by Mozilla (see its README) |
 

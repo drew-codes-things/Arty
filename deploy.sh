@@ -20,10 +20,17 @@ PINNED_DESKTOP_KEY=desktop_known_hosts
 [ -s "$PINNED_DESKTOP_KEY" ] || { echo "no pinned desktop host key: run bin/pin-desktop-host-key first" >&2; exit 1; }
 ARTYBOX_SITE_DIR=${ARTYBOX_SITE_DIR:-apps/artybox/site}
 ARTYBOX_VRM_FILE=${ARTYBOX_VRM_FILE:-}
+ARTYBOX_VRM_DIR=${ARTYBOX_VRM_DIR:-}
+ARTYBOX_PINS_FILE=${ARTYBOX_PINS_FILE:-apps/artybox/default-avatars.sha256}
 ARTYBOX_MAX_VRM_BYTES=$((64 * 1024 * 1024))
+ARTYBOX_MAX_FOLDER_VRM_BYTES=$((256 * 1024 * 1024))
+ARTYBOX_MAX_CHARACTERS=200
+ARTYBOX_MAX_MANIFEST_BYTES=$((1024 * 1024))
+ARTYBOX_MAX_FOLDER_TOTAL_BYTES=$((4 * 1024 * 1024 * 1024))
+. apps/artybox/site-check.sh
 if [ -d "$ARTYBOX_SITE_DIR" ]; then
   [ -f "$ARTYBOX_SITE_DIR/index.html" ] || { echo "$ARTYBOX_SITE_DIR has no index.html: build it with apps/artybox/build.sh, nothing was deployed" >&2; exit 1; }
-  not_for_anyone=$(find "$ARTYBOX_SITE_DIR" \( -type l -o -iname '*.vrm' -o -iname '*.vrma' -o -iname 'config.local.json' \) -print -quit) \
+  not_for_anyone=$(artybox_unpinned_file "$ARTYBOX_SITE_DIR" "$ARTYBOX_PINS_FILE") \
     || { echo "part of $ARTYBOX_SITE_DIR could not be read, nothing was deployed" >&2; exit 1; }
   [ -z "$not_for_anyone" ] || { echo "$ARTYBOX_SITE_DIR holds a link, a character or a config file, which /artybox/ would serve without a key: nothing was deployed" >&2; exit 1; }
 else
@@ -36,6 +43,35 @@ if [ -n "$ARTYBOX_VRM_FILE" ]; then
   esac
   [ -f "$ARTYBOX_VRM_FILE" ] && [ ! -L "$ARTYBOX_VRM_FILE" ] || { echo "ARTYBOX_VRM_FILE is not a plain file, nothing was deployed" >&2; exit 1; }
   [ "$(stat -c %s "$ARTYBOX_VRM_FILE")" -le "$ARTYBOX_MAX_VRM_BYTES" ] || { echo "ARTYBOX_VRM_FILE is over 64 MB, which the brain refuses to serve: nothing was deployed" >&2; exit 1; }
+fi
+artybox_characters=()
+artybox_characters_manifest=""
+artybox_characters_bytes=0
+if [ -n "$ARTYBOX_VRM_DIR" ]; then
+  [ -d "$ARTYBOX_VRM_DIR" ] && [ ! -L "$ARTYBOX_VRM_DIR" ] || { echo "ARTYBOX_VRM_DIR is not a plain folder, nothing was deployed" >&2; exit 1; }
+  listed=$(find "$ARTYBOX_VRM_DIR" -mindepth 1 -maxdepth 1 ! -name '.*' -iname '*.vrm' -print) || { echo "ARTYBOX_VRM_DIR could not be read, nothing was deployed" >&2; exit 1; }
+  while IFS= read -r character; do
+    [ -n "$character" ] || continue
+    name=${character##*/}
+    [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._\ -]*\.[vV][rR][mM]$ ]] || { echo "ARTYBOX_VRM_DIR holds $name: character names may only use letters, digits, spaces and . _ -, nothing was deployed" >&2; exit 1; }
+    [ -f "$character" ] && [ ! -L "$character" ] || { echo "ARTYBOX_VRM_DIR holds $name, which is not a plain file, nothing was deployed" >&2; exit 1; }
+    size=$(stat -c %s "$character")
+    if [ "$size" -gt "$ARTYBOX_MAX_FOLDER_VRM_BYTES" ]; then
+      echo "ArtyBox character $name is $size bytes, too big for the 256 MB limit, so it was left out"
+      continue
+    fi
+    artybox_characters+=("$character")
+    artybox_characters_bytes=$((artybox_characters_bytes + size))
+  done <<< "$listed"
+  [ "$artybox_characters_bytes" -le "$ARTYBOX_MAX_FOLDER_TOTAL_BYTES" ] || { echo "ARTYBOX_VRM_DIR holds $artybox_characters_bytes bytes of characters, over the 4 GiB limit for all characters together, nothing was deployed" >&2; exit 1; }
+  [ "${#artybox_characters[@]}" -gt 0 ] || { echo "ARTYBOX_VRM_DIR holds no .vrm file small enough to serve, nothing was deployed" >&2; exit 1; }
+  [ "${#artybox_characters[@]}" -le "$ARTYBOX_MAX_CHARACTERS" ] || { echo "ARTYBOX_VRM_DIR holds more than $ARTYBOX_MAX_CHARACTERS characters, nothing was deployed" >&2; exit 1; }
+  manifest="$ARTYBOX_VRM_DIR/artybox-addons.json"
+  if [ -e "$manifest" ] || [ -L "$manifest" ]; then
+    [ -f "$manifest" ] && [ ! -L "$manifest" ] || { echo "ARTYBOX_VRM_DIR artybox-addons.json is not a plain file, nothing was deployed" >&2; exit 1; }
+    [ "$(stat -c %s "$manifest")" -le "$ARTYBOX_MAX_MANIFEST_BYTES" ] || { echo "ARTYBOX_VRM_DIR artybox-addons.json is over 1 MB, nothing was deployed" >&2; exit 1; }
+    artybox_characters_manifest=$manifest
+  fi
 fi
 ARTY_DISCORD_ID=${ARTY_DISCORD_ID:-}
 ARTY_TELEGRAM_ID=${ARTY_TELEGRAM_ID:-}
@@ -107,6 +143,12 @@ if [ -n "$ARTYBOX_VRM_FILE" ]; then
   cp "$ARTYBOX_VRM_FILE" "$own_apps_folder/artybox-character.vrm"
   artybox_parts+=(artybox-character.vrm)
 fi
+if [ "${#artybox_characters[@]}" -gt 0 ]; then
+  mkdir "$own_apps_folder/artybox-characters"
+  cp -- "${artybox_characters[@]}" "$own_apps_folder/artybox-characters/"
+  [ -z "$artybox_characters_manifest" ] || cp -- "$artybox_characters_manifest" "$own_apps_folder/artybox-characters/artybox-addons.json"
+  artybox_parts+=(artybox-characters)
+fi
 tar czf "$bundle" --exclude=services/arty-desktop-egress.service --exclude='mcp/test_*.py' brain/*.py brain/persona.md brain/system-prompt.md brain/safety-prompt.md brain/brain.json \
   mcp/*.py mcp/tool-hub.json hub/tool_hub.py hub/web_host.py "$PINNED_DESKTOP_KEY" bin/ai-pull bin/ai-models bin/ai-use bin/ai-toolless bin/ai-engine-lib services/*.service \
   services/*.timer doclib/*.py doclib/retrieval_set.json \
@@ -176,6 +218,19 @@ if [ -f deploy/artybox-character.vrm ]; then
   install -m 600 -o root -g root deploy/artybox-character.vrm /srv/ai/artybox/character.vrm
   install -d -m 755 /etc/systemd/system/brain.service.d
   printf "[Service]\nEnvironment=ARTYBOX_VRM_FILE=/srv/ai/artybox/character.vrm\n" > /etc/systemd/system/brain.service.d/artybox.conf
+fi
+if [ -d deploy/artybox-characters ]; then
+  install -d -m 700 -o root -g root /srv/ai/artybox
+  [ -d /srv/ai/artybox/characters ] || [ ! -d /srv/ai/artybox/characters.old ] || mv /srv/ai/artybox/characters.old /srv/ai/artybox/characters
+  rm -rf /srv/ai/artybox/characters.new /srv/ai/artybox/characters.old
+  install -d -m 700 -o root -g root /srv/ai/artybox/characters.new
+  find deploy/artybox-characters -mindepth 1 -maxdepth 1 -type f -iname "*.vrm" -exec install -m 600 -o root -g root -t /srv/ai/artybox/characters.new {} +
+  [ ! -f deploy/artybox-characters/artybox-addons.json ] || install -m 600 -o root -g root deploy/artybox-characters/artybox-addons.json /srv/ai/artybox/characters.new/
+  [ ! -d /srv/ai/artybox/characters ] || mv /srv/ai/artybox/characters /srv/ai/artybox/characters.old
+  mv /srv/ai/artybox/characters.new /srv/ai/artybox/characters || { [ ! -d /srv/ai/artybox/characters.old ] || mv /srv/ai/artybox/characters.old /srv/ai/artybox/characters; exit 1; }
+  rm -rf /srv/ai/artybox/characters.old
+  install -d -m 755 /etc/systemd/system/brain.service.d
+  printf "[Service]\nEnvironment=ARTYBOX_VRM_DIR=/srv/ai/artybox/characters\n" > /etc/systemd/system/brain.service.d/artybox-characters.conf
 fi
 rm -rf deploy
 systemctl daemon-reload

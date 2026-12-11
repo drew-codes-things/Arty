@@ -60,6 +60,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.vector.ImageVector
 import app.arty.ui.ArtyColors
@@ -221,19 +222,25 @@ private fun ArtyApp(vm: ArtyViewModel) {
                     Tab.entries.filter { it.inBar }.forEach { item ->
                         val waiting = (item == Tab.Tasks && vm.tasks.any { it.status == "waiting" }) ||
                             (item == Tab.Updates && tab != Tab.Updates && vm.unseenUpdates > 0)
+                        val selected = tab == item || (item == Tab.More && !tab.inBar)
                         NavigationBarItem(
-                            selected = tab == item || (item == Tab.More && !tab.inBar),
+                            selected = selected,
                             onClick = { tab = item },
                             icon = {
                                 BadgedBox(badge = { if (waiting) Badge(containerColor = ArtyColors.Signal) }) {
                                     Icon(item.icon, contentDescription = item.label)
                                 }
                             },
-                            label = { Text(item.label, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall) },
+                            label = {
+                                Text(
+                                    item.label, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                            },
                             colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = ArtyColors.SignalText, selectedTextColor = ArtyColors.SignalText,
-                                unselectedIconColor = ArtyColors.TextFaint, unselectedTextColor = ArtyColors.TextFaint,
-                                indicatorColor = ArtyColors.SignalSoft,
+                                selectedIconColor = ArtyColors.SignalText, selectedTextColor = ArtyColors.Text,
+                                unselectedIconColor = ArtyColors.TextDim, unselectedTextColor = ArtyColors.TextDim,
+                                indicatorColor = ArtyColors.LineStrong,
                             ),
                         )
                     }

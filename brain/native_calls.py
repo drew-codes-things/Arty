@@ -3,6 +3,7 @@ import re
 import sqlite3
 import urllib.error
 from datetime import datetime
+from typing import NamedTuple
 
 import app_actions
 import calendar_feed
@@ -40,6 +41,35 @@ from model_choice import session_keep_alive
 
 log = logging.getLogger("brain")
 WEB_SEARCH_TOOL = "research__web_search"
+UNREACHABLE_REASON = "it couldn't be reached; the server it runs on may be down"
+LOOKUP_FAILURE_REASONS = {
+    "isn't running": "it isn't running; it starts with my desktop session, so it may need a restart",
+    "is paused": "it is paused while a website sign-in window is open on my desktop; finish or close that sign-in and ask again",
+    "not reachable": UNREACHABLE_REASON,
+    "connection refused": UNREACHABLE_REASON,
+    "timed out": "it timed out; asking again in a minute may work",
+    "isn't set up": "it isn't set up yet; it needs its address and key in my settings"}
+LOOKUP_ERROR_REASON = "it reported an error"
+NOTHING_FOUND_REASON = "the search found nothing about this"
+LOOKUP_LABELS = {"homelab__proxmox_status": "the Proxmox server status", "homelab__service_status": "the service status",
+                 "weather": "the weather", "calendar_events": "your calendar", "deadlines_show": "your deadlines",
+                 "list_show": "your lists", "quiz_progress": "your revision progress", "week_recap": "the weekly recap",
+                 WEB_SEARCH_TOOL: "the web search", "workspace__gmail_unread": "your email", "date_facts": "the date facts",
+                 "place_time": "the time there", "currency_facts": "the currency rates",
+                 "workspace__look_at_desktop": "the look at my desktop", "homelab__pufferpanel_servers": "the game servers",
+                 "list_scheduled": "the scheduled jobs", "work_out": "the working out"}
+NOTHING_FOUND_LEAD = "no results"
+FAILURE_HEAD_CHARS = 200
+
+
+class LookedUp(NamedTuple):
+    used: list
+    notes: str
+    blocked: str | None
+    failed: tuple = ()
+
+
+NO_LOOKUP = LookedUp([], "", None)
 
 
 NATIVE_TOOL_ERRORS = (ValueError, TypeError, KeyError, AttributeError, OSError, sqlite3.Error, urllib.error.URLError)
@@ -55,14 +85,27 @@ def found_no_place(name: str, result) -> bool:
     return name == "place_time" and reckon.NO_PLACE_FOUND in str(result)
 
 
-def look_up_first(config, said: str) -> tuple[list[str], str, str | None]:
+def lookup_label(name: str) -> str:
+    return LOOKUP_LABELS.get(name, name)
+
+
+def lookup_failure_reason(name: str, result) -> str:
+    head = str(result)[:FAILURE_HEAD_CHARS].lower()
+    if reason := next((reason for phrase, reason in LOOKUP_FAILURE_REASONS.items() if phrase in head), None):
+        return reason
+    if name == WEB_SEARCH_TOOL and head.startswith(NOTHING_FOUND_LEAD):
+        return NOTHING_FOUND_REASON
+    return LOOKUP_ERROR_REASON
+
+
+def look_up_first(config, said: str) -> LookedUp:
     """Runs the read-only tools a message plainly needs ("what are the IPs", "will it rain") before the
     model answers, so a small model only has to put the result into words instead of picking among dozens
     of tools (which it often gets wrong). Rules: "lookups" in brain.json. Returns (tool names, notes text,
     and a reply to give instead when a lookup hit a sign-in wall)."""
-    used, results, blocked, failed = [], [], None, []
+    used, results, blocked, failed, failed_names = [], [], None, [], []
     if len(said) > LOOKUP_MAX_MESSAGE_CHARS:
-        return [], "", None
+        return NO_LOOKUP
     for rule in config.get("lookups", []):
         name = rule.get("tool", "")
         if len(used) >= MAX_LOOKUPS or name in used or name not in LOOKUP_TOOLS:
@@ -100,7 +143,8 @@ def look_up_first(config, said: str) -> tuple[list[str], str, str | None]:
                 used.append(docs_reading.FETCH_TOOL)
                 results.append(page)
                 continue
-            failed.append(str(result).strip())
+            failed.append(f"{lookup_label(name)}: {lookup_failure_reason(name, result)}")
+            failed_names.append(name)
             continue
         used.append(name)
         results.append(f"[{name}]\n{str(result)[:LOOKUP_CHARS]}")
@@ -109,13 +153,13 @@ def look_up_first(config, said: str) -> tuple[list[str], str, str | None]:
             used.append(docs_reading.FETCH_TOOL)
             results.append(page)
     if blocked and not results:
-        return [], "", blocked
+        return LookedUp([], "", blocked, tuple(failed_names))
     if not results and not failed:
-        return [], "", None
+        return NO_LOOKUP
     results += [f"[couldn't be checked; if the user asked about this, tell them it didn't work and why]\n{reason}" for reason in failed]
-    return used, ("\n\nAlready looked up for this message. Answer the message from this, and only this, unless it "
-                  "asks for something else (don't call these tools again):\n"
-                  + "\n\n".join(results)), blocked
+    return LookedUp(used, ("\n\nAlready looked up for this message. Answer the message from this, and only this, unless it "
+                           "asks for something else (don't call these tools again):\n"
+                           + "\n\n".join(results)), blocked, tuple(failed_names))
 
 
 def filled_in(value, query: str, said: str):

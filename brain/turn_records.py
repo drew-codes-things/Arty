@@ -1,0 +1,273 @@
+import contextlib
+import hashlib
+import json
+import threading
+import time
+from dataclasses import dataclass, field
+
+import pc_turn
+
+KEEP_SECONDS = 3600
+MAX_RECORDS = 500
+RESUME_GRACE_SECONDS = 120
+REPLAY_WAIT_SECONDS = 900
+RESULT_CHARS = 500
+ARGUMENT_CHARS = 500
+ARGUMENT_NAMES_KEPT = 20
+ARGUMENT_NAME_CHARS = 100
+ANY_CLIENT = ""
+RUNNING, DONE, FAILED = "running", "done", "failed"
+STEP_STARTED, STEP_CONFIRMED, STEP_FAILED = "started", "confirmed", "failed"
+
+
+class TurnIdReused(ValueError):
+    pass
+
+
+@dataclass
+class Step:
+    name: str
+    arguments: dict
+    result: str | None = None
+    state: str = STEP_STARTED
+
+
+@dataclass
+class TurnRecord:
+    key: str
+    created: float
+    created_wall: float = field(default_factory=time.time)
+    resumable: bool = False
+    state: str = RUNNING
+    stopped: bool = False
+    last_seen: float = 0.0
+    partial: list[str] = field(default_factory=list)
+    steps: list[Step] = field(default_factory=list)
+    answer: str = ""
+    tools_used: list[str] = field(default_factory=list)
+    calls: list[dict] = field(default_factory=list)
+    finish_reason: str = "stop"
+    usage: dict = field(default_factory=dict)
+    report: dict = field(default_factory=dict)
+    completion_id: str = ""
+    completed_at: int = 0
+    job_id: str = ""
+    fingerprint: str = ""
+    conversation: str = ""
+    replayable: bool = True
+    texts_before_stop: int = 0
+    past_last_stop: bool = False
+    changed: threading.Condition = field(default_factory=threading.Condition, repr=False)
+
+    @property
+    def is_running(self) -> bool:
+        return self.state == RUNNING
+
+    @property
+    def is_followed(self) -> bool:
+        return self.is_running or self.stopped or (self.state == DONE and self.replayable)
+
+    def shown_texts(self) -> list[str]:
+        return self.partial[:self.texts_before_stop] if self.stopped else self.partial
+
+    def stopped_text(self) -> str:
+        with self.changed:
+            return "".join(self.partial[:self.texts_before_stop])
+
+    def shown_text(self) -> str:
+        with self.changed:
+            return "".join(self.shown_texts())
+
+    def add_text(self, text: str) -> None:
+        with self.changed:
+            self.partial.append(text)
+            self.changed.notify_all()
+
+    def wait_for_news(self, texts_seen: int, seconds: float) -> tuple[list[str], bool]:
+        with self.changed:
+            self.changed.wait_for(lambda: len(self.shown_texts()) > texts_seen or not self.is_running or self.stopped, seconds)
+            return self.shown_texts()[texts_seen:], not self.is_running or self.stopped
+
+    def wait_until_finished(self, seconds: float) -> bool:
+        with self.changed:
+            return self.changed.wait_for(lambda: not self.is_running, seconds)
+
+    def wait_until_finished_or_stopped(self, seconds: float) -> bool:
+        with self.changed:
+            return self.changed.wait_for(lambda: not self.is_running or self.stopped, seconds)
+
+
+class TurnRecords:
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.items: dict[str, TurnRecord] = {}
+
+    def clear(self) -> None:
+        with self.lock:
+            self.items.clear()
+
+    def forget_old(self) -> None:
+        now = self.clock()
+        for key in [key for key, record in self.items.items() if now - record.created > KEEP_SECONDS]:
+            del self.items[key]
+        finished = [key for key, record in self.items.items() if not record.is_running]
+        for key in finished[:max(0, len(self.items) - MAX_RECORDS)]:
+            del self.items[key]
+
+    def claim(self, key: str, resumable: bool = False, fingerprint: str = "") -> tuple[TurnRecord, bool]:
+        fresh = TurnRecord(key, self.clock(), resumable=resumable, last_seen=self.clock(), fingerprint=fingerprint)
+        if not key:
+            return fresh, False
+        with self.lock:
+            self.forget_old()
+            existing = self.items.get(key)
+            if existing is not None and existing.fingerprint != fingerprint:
+                raise TurnIdReused(key)
+            if existing is not None and existing.is_followed:
+                return existing, True
+            if existing is not None:
+                fresh.steps = list(existing.steps)
+            self.items[key] = fresh
+            return fresh, False
+
+    def get(self, key: str) -> TurnRecord | None:
+        with self.lock:
+            self.forget_old()
+            return self.items.get(key) if key else None
+
+    def step_started(self, key: str, name: str, arguments: dict) -> int | None:
+        record = self.get(key)
+        if record is None:
+            return None
+        with record.changed:
+            record.steps.append(Step(name, shortened_arguments(arguments)))
+            record.changed.notify_all()
+            return len(record.steps) - 1
+
+    def step_finished(self, key: str, index: int | None, result, confirmed: bool) -> None:
+        record = self.get(key)
+        if record is None or index is None:
+            return
+        with record.changed:
+            step = record.steps[index]
+            step.result = str(result)[:RESULT_CHARS]
+            step.state = STEP_CONFIRMED if confirmed else STEP_FAILED
+            record.changed.notify_all()
+
+    def finish(self, record: TurnRecord, answer: str, tools_used: list, calls: list, finish_reason: str, usage: dict,
+               report: dict, completion_id: str, completed_at: int, replayable: bool = True) -> None:
+        with record.changed:
+            record.replayable = replayable
+            record.answer, record.tools_used, record.calls = answer, list(tools_used or []), list(calls)
+            record.finish_reason, record.usage, record.report = finish_reason, usage, report
+            record.completion_id, record.completed_at = completion_id, completed_at
+            record.state = DONE
+            record.changed.notify_all()
+        if replayable:
+            pc_turn.steps.forget(record.key)
+
+    def fail(self, record: TurnRecord) -> None:
+        with record.changed:
+            if record.is_running:
+                record.state = FAILED
+                record.changed.notify_all()
+
+    @contextlib.contextmanager
+    def running(self, record: TurnRecord):
+        try:
+            yield record
+        finally:
+            self.fail(record)
+
+    def stop(self, key: str) -> TurnRecord | None:
+        record = self.get(key)
+        if record is None:
+            return None
+        with record.changed:
+            if record.is_running and not record.stopped and not record.past_last_stop:
+                record.stopped = True
+                record.texts_before_stop = len(record.partial)
+                record.changed.notify_all()
+        return record
+
+    def pass_the_last_stop(self, key: str) -> bool:
+        record = self.get(key)
+        if record is None:
+            return True
+        with record.changed:
+            if record.stopped:
+                return False
+            record.past_last_stop = True
+            return True
+
+    def was_stopped(self, key: str) -> bool:
+        record = self.get(key)
+        return record is not None and record.stopped
+
+    def is_kept(self, key: str) -> bool:
+        return self.get(key) is not None
+
+    def keeps_going(self, record: TurnRecord, stream_is_open: bool) -> bool:
+        if record.stopped:
+            return False
+        if stream_is_open:
+            record.last_seen = self.clock()
+            return True
+        return record.resumable and self.clock() - record.last_seen < RESUME_GRACE_SECONDS
+
+    def attach(self, record: TurnRecord) -> None:
+        record.last_seen = self.clock()
+
+
+def fingerprint(messages) -> str:
+    return hashlib.sha256(json.dumps(messages, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+
+
+def shortened_value(value):
+    if isinstance(value, str):
+        return value[:ARGUMENT_CHARS]
+    written = json.dumps(value, ensure_ascii=False, default=str)
+    return value if len(written) <= ARGUMENT_CHARS else written[:ARGUMENT_CHARS]
+
+
+def shortened_arguments(arguments) -> dict:
+    if not isinstance(arguments, dict):
+        return {}
+    kept = list(arguments.items())[:ARGUMENT_NAMES_KEPT]
+    return {str(name)[:ARGUMENT_NAME_CHARS]: shortened_value(value) for name, value in kept}
+
+
+def step_view(step: Step) -> dict:
+    return {"name": step.name, "arguments": step.arguments, "result": step.result, "state": step.state}
+
+
+def confirmed_step(record: TurnRecord) -> dict | None:
+    confirmed = [step for step in record.steps if step.state == STEP_CONFIRMED]
+    if not confirmed:
+        return None
+    last = confirmed[-1]
+    return {"name": last.name, "arguments": last.arguments, "result": last.result}
+
+
+def pending_tool_calls(record: TurnRecord) -> list[dict]:
+    if record.state != DONE or record.stopped:
+        return []
+    return [{"kind": "tool_call", "id": call["id"], "name": call["function"]["name"],
+             "arguments": json.loads(call["function"]["arguments"])} for call in record.calls]
+
+
+def shown_answer(record: TurnRecord) -> str:
+    if record.stopped:
+        return record.stopped_text()
+    return record.answer if record.state == DONE else ""
+
+
+def view(record: TurnRecord, held: list[dict]) -> dict:
+    return {"turn_id": record.key, "state": record.state, "stopped": record.stopped, "partial": record.shown_text(),
+            "answer": shown_answer(record), "steps": [step_view(step) for step in record.steps],
+            "last_confirmed_step": confirmed_step(record), "pending": [*pending_tool_calls(record), *held],
+            "finish_reason": record.finish_reason if record.state == DONE else ""}
+
+
+records = TurnRecords()

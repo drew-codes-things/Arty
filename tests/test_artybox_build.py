@@ -1,3 +1,4 @@
+import hashlib
 import os
 import shutil
 import stat
@@ -7,7 +8,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILD = ROOT / "apps" / "artybox" / "build.sh"
+ARTYBOX_APP = ROOT / "apps" / "artybox"
+BUILD = ARTYBOX_APP / "build.sh"
+BUILD_HELPERS = ("site-check.sh", "default-avatars.sha256")
+PINNED_PATH = "avatars/default.vrm"
+PINNED_BYTES = b"the freely licensed default"
 RACE_FILES = 200
 RACE_RUNS = 5
 REFUSED = "was not copied"
@@ -21,6 +26,9 @@ class ArtyboxBuildGuardTest(unittest.TestCase):
         self.script = base / "repo" / "apps" / "artybox" / "build.sh"
         self.script.parent.mkdir(parents=True)
         shutil.copy2(BUILD, self.script)
+        for helper in BUILD_HELPERS:
+            shutil.copy2(ARTYBOX_APP / helper, self.script.parent / helper)
+        self.pins = self.script.parent / "default-avatars.sha256"
         self.site = self.script.parent / "site"
         self.source = base / "artybox"
         (self.source / "node_modules").mkdir(parents=True)
@@ -68,6 +76,23 @@ class ArtyboxBuildGuardTest(unittest.TestCase):
                 (self.dist / name).write_bytes(b"x")
                 self.assert_refused()
                 (self.dist / name).unlink()
+
+    def pin_default(self, data: bytes):
+        self.pins.write_text(f"{hashlib.sha256(data).hexdigest()}  {PINNED_PATH}\n")
+        character = self.dist / PINNED_PATH
+        character.parent.mkdir(parents=True, exist_ok=True)
+        return character
+
+    def test_a_pinned_default_character_is_copied(self):
+        self.pin_default(PINNED_BYTES).write_bytes(PINNED_BYTES)
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.site / PINNED_PATH).read_bytes(), PINNED_BYTES)
+
+    def test_a_character_that_is_not_pinned_is_refused(self):
+        self.pin_default(PINNED_BYTES).write_bytes(PINNED_BYTES)
+        (self.dist / "avatars" / "someone.vrm").write_bytes(b"someone else's character")
+        self.assert_refused()
 
     def test_a_folder_that_cannot_be_read_stops_the_copy(self):
         hidden = self.dist / "hidden"

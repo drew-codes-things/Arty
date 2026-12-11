@@ -201,9 +201,10 @@ export class ArtyApi {
     return this.request("POST", this.remotePath(sessionId, "interrupt"), {});
   }
 
-  async startChat(messages, model, chatId = "") {
+  async startChat(messages, model, chatId = "", thinking = null) {
     const history = messages.map((message) => ({ role: message.role, content: messageContent(message), ...sentTime(message) }));
-    const body = { model, messages: history, client: CLIENT_NAME, arty_named_model: true, ...(chatId ? { chat_id: chatId } : {}) };
+    const body = { model, messages: history, client: CLIENT_NAME, arty_named_model: true, ...(chatId ? { chat_id: chatId } : {}),
+      ...(typeof thinking === "boolean" ? { arty_thinking: thinking } : {}) };
     const reply = await this.request("POST", "/v1/chat/jobs", body);
     return reply.id;
   }

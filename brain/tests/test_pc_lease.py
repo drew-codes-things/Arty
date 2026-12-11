@@ -35,6 +35,7 @@ import models  # noqa: E402
 import pc_lease  # noqa: E402
 import pc_turn  # noqa: E402
 import policy  # noqa: E402
+import turn_records  # noqa: E402
 
 PC_MODEL = "pc-only-model:latest"
 MAIN = "qwen3:14b"
@@ -689,6 +690,25 @@ class PcReplies(LeaseFixture):
                 self.assertTrue(results[0].startswith(f"Not run again: {SAVE} already ran"), results)
                 self.assertIn("likes tea", results[0])
 
+    def test_a_main_model_turn_that_broke_after_an_action_does_not_repeat_it_when_sent_again(self):
+        asked = user("remember that Robin likes tea")
+        self.worker.scripts += [[tool_call(SAVE, SAVED)]]
+        with unittest.mock.patch.object(agent_loop, "note_a_desktop_sign_in", side_effect=RuntimeError("engine fell over")):
+            with self.assertRaises(RuntimeError):
+                self.reply(copy.deepcopy(asked), model=MAIN)
+        results = self.resend(asked)
+        self.assertEqual(self.hub.calls, [(SAVE, SAVED)])
+        self.assertTrue(results[0].startswith(f"Not run again: {SAVE} already ran"), results)
+
+    def test_a_main_model_turn_writes_its_steps_into_the_turn_record(self):
+        key = pc_turn.turn_key("app-key", "", "android", TURN)
+        record, _ = turn_records.records.claim(key)
+        self.addCleanup(turn_records.records.clear)
+        self.worker.scripts += [[tool_call(SAVE, SAVED)], [piece("Saved.", True)]]
+        self.reply(user("remember that Robin likes tea"), model=MAIN)
+        self.assertEqual([(step.name, step.state) for step in record.steps], [(SAVE, "confirmed")])
+        self.assertEqual(turn_records.confirmed_step(record)["name"], SAVE)
+
     def test_a_new_turn_with_the_same_words_may_run_the_action(self):
         asked = user("remember that Robin likes tea")
         self.cut_off_after_saving(asked)
@@ -827,9 +847,9 @@ class StepsOfACutOffReply(unittest.TestCase):
 
     def test_the_brain_reads_the_turn_id_from_the_request_or_its_header(self):
         caller = brain.Caller("app-key", "chat")
-        self.assertEqual(brain.turn_key_for(caller, "android", {"turn_id": TURN}),
-                         brain.turn_key_for(caller, "android", {}, TURN))
-        self.assertEqual(brain.turn_key_for(caller, "android", {}), "")
+        self.assertEqual(brain.turn_key_for(caller, {"turn_id": TURN}),
+                         brain.turn_key_for(caller, {}, TURN))
+        self.assertEqual(brain.turn_key_for(caller, {}), "")
 
 
 class FreshAutoAfterACutOff(unittest.TestCase):

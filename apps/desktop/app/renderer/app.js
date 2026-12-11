@@ -34,6 +34,16 @@ const presentation = createPresentation({
   changed: showPresenting,
 });
 
+const replyMode = createReplyMode({
+  initial: readText(REPLY_MODE_STORAGE_KEY),
+  save: (value) => saveSetting(REPLY_MODE_STORAGE_KEY, value),
+  changed: showReplyMode,
+});
+
+function readText(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
 function readSetting(key, fallback) {
   try {
     const value = localStorage.getItem(key);
@@ -111,6 +121,27 @@ function hideWhatTheAudienceMustNotSee() {
   $('memory-search').value = '';
   memoryEntities = [];
   markPastMessages();
+}
+
+const REPLY_MODE_BUTTONS = Object.freeze({ instant: 'reply-instant', thinking: 'reply-thinking' });
+
+function showReplyMode(mode) {
+  for (const [name, id] of Object.entries(REPLY_MODE_BUTTONS)) {
+    const button = $(id);
+    button.title = REPLY_MODES[name].description;
+    button.setAttribute('aria-label', REPLY_MODES[name].description);
+    button.setAttribute('aria-checked', String(name === mode));
+    button.tabIndex = name === mode ? 0 : -1;
+    button.classList.toggle('chosen', name === mode);
+  }
+}
+
+function moveReplyMode(event) {
+  const next = nextReplyMode(replyMode.mode, event.key);
+  if (!next) return;
+  event.preventDefault();
+  replyMode.set(next);
+  $(REPLY_MODE_BUTTONS[next]).focus();
 }
 
 function showPresenting(on) {
@@ -448,7 +479,8 @@ function sendText(text, look = false) {
   input.value = '';
   autosize();
   run('chat', '/chat/stream', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: message, speak: true, look }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: message, speak: true, look, thinking: replyMode.thinking }),
   });
 }
 
@@ -469,7 +501,8 @@ function explainCopied(copied) {
   add('you', `(explain what I copied) ${preview}`);
   const text = `Explain this, which I've just copied. If it's an error, say what's wrong and how to fix it; if it's code, what it does.\n\n"""\n${copied}\n"""`;
   run('chat', '/chat/stream', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text, speak: true }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, speak: true, thinking: REPLY_MODES.instant.thinking, copied: true }),
   });
 }
 
@@ -478,7 +511,7 @@ function askAboutScreen() {
   if (speech.playing) stopSpeaking();
   if (current && current.engaged) return;
   if (input.value.trim()) return sendText(input.value, true);
-  run('listen', '/listen/auto?look=true');
+  run('listen', listenPath(replyMode, true));
 }
 
 function talk() {
@@ -488,7 +521,7 @@ function talk() {
     return;
   }
   if (current && current.engaged) return;
-  run('listen', '/listen/auto');
+  run('listen', listenPath(replyMode));
 }
 
 function listenForWake() {
@@ -502,7 +535,7 @@ function canTakeCallTurn() {
 
 function queueCallTurn() {
   setTimeout(() => {
-    if (canTakeCallTurn()) run('listen', '/listen/auto');
+    if (canTakeCallTurn()) run('listen', listenPath(REPLY_MODES.instant));
   }, CALL_TURN_GAP_MS);
 }
 
@@ -1451,6 +1484,9 @@ $('composer').addEventListener('submit', (event) => {
   sendText(input.value);
 });
 mic.addEventListener('click', talk);
+$('reply-instant').addEventListener('click', () => replyMode.set('instant'));
+$('reply-thinking').addEventListener('click', () => replyMode.set('thinking'));
+$('reply-mode').addEventListener('keydown', moveReplyMode);
 $('look').addEventListener('click', askAboutScreen);
 orb.addEventListener('click', talk);
 document.addEventListener('keydown', (event) => {
@@ -1799,6 +1835,7 @@ window.arty?.onConnect(whenNotPresenting(async () => showConnect(await readConne
 
 async function start() {
   presentation.start();
+  replyMode.start();
   $('wake').classList.toggle('on', wakeOn);
   $('read').classList.toggle('on', readOn);
   settle();

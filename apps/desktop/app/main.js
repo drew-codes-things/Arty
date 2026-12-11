@@ -6,6 +6,7 @@ const { spawn } = require('child_process');
 const dependencies = require('./dependencies');
 const platform = require('./platform');
 const serviceProof = require('./service-proof');
+const serviceStart = require('./service-start');
 const artyboxWindow = require('./artybox-window');
 const updateNotice = require('./update-notice');
 
@@ -24,6 +25,7 @@ const SCREEN_MARGIN = 24;
 const RESTART_DELAYS_MS = [1000, 2000, 5000, 10000, 30000];
 const HEALTH_CHECK_MS = 5000;
 const STUCK_AFTER_MS = 45000;
+const STARTUP_GRACE_MS = 150000;
 const LOG_MAX_BYTES = 5 * 1024 * 1024;
 // Tray menu > Transparency: how solid the window's background is (the words stay solid).
 const TRANSPARENCY_CHOICES = [
@@ -46,6 +48,7 @@ let quitting = false;
 let restartCount = 0;
 let restartTimer = null;
 let lastHealthy = Date.now();
+let bridgeStartedAt = 0;
 let solidity = DEFAULT_SOLIDITY;
 let bridgeTrusted = false;
 const portWarning = serviceProof.createPortWarning();
@@ -102,7 +105,7 @@ async function waitForNewBridgeToProveItself() {
 }
 
 async function warnPortTaken() {
-  if (!portWarning.shouldShow()) return;
+  if (quitting || !portWarning.shouldShow()) return;
   const { response } = await dialog.showMessageBox({
     type: 'error', buttons: ['Quit Arty', 'Keep waiting'], defaultId: 0, cancelId: 1,
     title: 'Something else is using Arty’s port',
@@ -121,13 +124,14 @@ async function portTakenBySomethingElse() {
   }
 }
 
-async function startBridge() {
+async function spawnBridgeOnce() {
   if (await bridgeAlive()) return; // a dev run or an earlier copy already has it
   if (await portTakenBySomethingElse()) {
     bridgeTrusted = false;
     warnPortTaken().catch((error) => console.error(`Arty: port warning failed: ${error}`));
     return;
   }
+  if (quitting) return;
   const { root, data, python, script } = backend();
   if (!fs.existsSync(python) || !fs.existsSync(script)) {
     dialog.showErrorBox('Arty can’t find its local service', `Expected:\n  ${python}\n  ${script}\n\nRun ${platform.setupCommand()} in the project folder.`);
@@ -145,6 +149,7 @@ async function startBridge() {
     output = 'ignore';
   }
   bridgeTrusted = false;
+  bridgeStartedAt = Date.now();
   bridge = spawn(python, [script], {
     cwd: root,
     windowsHide: true,
@@ -158,6 +163,8 @@ async function startBridge() {
   });
   waitForNewBridgeToProveItself().catch((error) => console.error(`Arty: checking the new local service failed: ${error}`));
 }
+
+const startBridge = serviceStart.singleFlight(spawnBridgeOnce);
 
 function run(command, args, options = {}) {
   return new Promise((resolve) => {
@@ -262,7 +269,7 @@ function watchBridge() {
     } else if (!bridge && !restartTimer) {
       // It wasn't started by this window (it was already running), and now it's gone.
       await startBridge();
-    } else if (bridge && Date.now() - lastHealthy > STUCK_AFTER_MS) {
+    } else if (bridge && serviceStart.isStuck({ now: Date.now(), lastHealthy, startedAt: bridgeStartedAt, stuckAfterMs: STUCK_AFTER_MS, startupGraceMs: STARTUP_GRACE_MS })) {
       lastHealthy = Date.now();
       try { bridge.kill('SIGKILL'); } catch { /* already gone */ }
     }

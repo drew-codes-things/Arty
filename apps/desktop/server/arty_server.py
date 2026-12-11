@@ -16,6 +16,7 @@ import re
 import secrets
 import queue
 import signal
+import socket
 import sys
 import threading
 import time
@@ -29,7 +30,7 @@ import anyio
 from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.background import BackgroundTask
 
 from process import artybox
@@ -198,6 +199,7 @@ _barge_cfg = config.get("barge_in") or {}
 # In <screen> tags so the brain can keep the description out of its long-term history.
 LOOK_NOTE = ("<screen>This is about what's on my screen right now. Here is what it shows: {seen} "
              "Answer from that. If there's an error, say what it means and how to fix it.</screen>")
+INSTANT = False
 LOOK_DEFAULT = "What's on my screen? If there's an error or a problem, explain it and how to fix it."
 MEDIA_CHUNK_BYTES = 64 * 1024
 REPLY_FAILED = "Something went wrong on this computer partway through that reply. Try again, and check service.log if it keeps happening."
@@ -231,7 +233,9 @@ def _ndjson(event):
 class ChatIn(BaseModel):
     text: str
     speak: bool = True
+    thinking: StrictBool | None = None
     look: bool = False  # answer about what's on the screen
+    copied: StrictBool = False
 
 
 def _speak_segment(segment, index, speak):
@@ -248,7 +252,7 @@ def _speak_segment(segment, index, speak):
     return event
 
 
-def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False):
+def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False, thinking=None):
     """Streams the reply a sentence at a time, synthesising as it goes. An /interrupt
     stops it, and only what was actually heard is kept in the history."""
     with _stream_lock:
@@ -277,7 +281,8 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
         tools.screen_read_before_the_reply()
         print(f"[look] {len(seen)} chars" if not seen.startswith("Looking failed") else f"[look] {seen[:200]}", flush=True)
         note = LOOK_NOTE.format(seen=brain._with_typed_tags_escaped(seen)) + note
-    generator = brain.llm_stream(user_text, note=call.note_for(note), arty_started=arty_started)
+    generator = brain.llm_stream(user_text, note=call.note_for(note), arty_started=arty_started,
+                                 **brain.thinking_option(INSTANT if look else thinking))
 
     def emit(segment):
         nonlocal index
@@ -349,7 +354,8 @@ def chat_stream(body: ChatIn):
     text = body.text.strip()
     if not text:
         return StreamingResponse(iter([_ndjson({"type": "error", "message": "Empty message."})]), media_type="application/x-ndjson")
-    return StreamingResponse(_stream_reply(text, body.speak, body.look), media_type="application/x-ndjson")
+    thinking = INSTANT if body.copied else body.thinking
+    return StreamingResponse(_stream_reply(text, body.speak, body.look, thinking=thinking), media_type="application/x-ndjson")
 
 
 class CallIn(BaseModel):
@@ -454,7 +460,7 @@ def notice_reply(body: NoticeReplyIn):
     notice = take_notice(body.id)
     if notice is None:
         return StreamingResponse(iter([_ndjson({"type": "cancelled"})]), media_type="application/x-ndjson")
-    return StreamingResponse(_stream_reply(notice.said(), body.speak, note=notice.prompt(), arty_started=True),
+    return StreamingResponse(_stream_reply(notice.said(), body.speak, note=notice.prompt(), arty_started=True, thinking=INSTANT),
                              media_type="application/x-ndjson")
 
 
@@ -485,12 +491,12 @@ def confirm_answer(body: ConfirmIn):
 
 # ---------- listening ----------
 
-def _reply_to(transcript, look=False):
+def _reply_to(transcript, look=False, thinking=None):
     yield _ndjson({"type": "transcript", "text": transcript})
-    yield from _stream_reply(transcript, True, look)
+    yield from _stream_reply(transcript, True, look, thinking=thinking)
 
 
-def _auto_stream(max_seconds, look=False):
+def _auto_stream(max_seconds, look=False, thinking=None):
     try:
         ear = Ear(max_seconds=max_seconds, pause_ms=PAUSE_MS).open()
     except Exception as error:
@@ -510,7 +516,7 @@ def _auto_stream(max_seconds, look=False):
                 yield _ndjson({"type": "speech"})
             elif event[0] == "silence":
                 if look:  # nothing said: just explain what's on the screen
-                    yield from _reply_to(LOOK_DEFAULT, look=True)
+                    yield from _reply_to(LOOK_DEFAULT, look=True, thinking=thinking)
                 else:
                     yield _ndjson({"type": "cancelled", "message": "Didn't hear anything."})
                 return
@@ -527,15 +533,16 @@ def _auto_stream(max_seconds, look=False):
     if not transcript:
         yield _ndjson({"type": "cancelled", "message": "Didn't catch that."})
         return
-    yield from _reply_to(transcript, look)
+    yield from _reply_to(transcript, look, thinking)
 
 
 @app.get("/listen/auto")
-def listen_auto(max_seconds: float = 0, look: bool = False):
+def listen_auto(max_seconds: float = 0, look: bool = False, thinking: Literal["true", "false"] | None = None):
     """Listens until you pause (or /listen/finish), then replies. For the mic button; with look,
     the answer is about what's on the screen (and silence asks what's there)."""
     threading.Thread(target=whisper, daemon=True).start()
-    return StreamingResponse(_auto_stream(min(max_seconds or LISTEN_SECONDS, 60.0), look), media_type="application/x-ndjson")
+    chosen = None if thinking is None else thinking == "true"
+    return StreamingResponse(_auto_stream(min(max_seconds or LISTEN_SECONDS, 60.0), look, chosen), media_type="application/x-ndjson")
 
 
 @app.post("/listen/finish")
@@ -599,7 +606,7 @@ def _wake_stream(timeout):
                 yield _ndjson({"type": "wake", "listen_seconds": WAKE_WAIT})
     finally:
         ear.close()
-    yield from _reply_to(request)
+    yield from _reply_to(request, thinking=INSTANT)
 
 
 @app.get("/wake/listen")
@@ -1453,9 +1460,36 @@ def warmup():
     return {"ok": True}
 
 
-if __name__ == "__main__":
+PORT_TAKEN_EXIT_CODE = 1
+
+
+def bind_service_socket(host, port):
+    service_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    exclusive_option = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+    if exclusive_option is not None:
+        service_socket.setsockopt(socket.SOL_SOCKET, exclusive_option, 1)
+    else:
+        service_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        service_socket.bind((host, port))
+        service_socket.listen()
+    except OSError as error:
+        service_socket.close()
+        raise OSError(f"Arty's service could not take {host}:{port}: {error}") from error
+    return service_socket
+
+
+def serve():
     import uvicorn
 
+    bridge = config.get("bridge") or {}
+    host = bridge.get("host", "127.0.0.1")
+    port = int(bridge.get("port", 8765))
+    try:
+        service_socket = bind_service_socket(host, port)
+    except OSError as error:
+        print(f"[service] {error}; leaving the saved key alone and exiting", file=sys.stderr, flush=True)
+        sys.exit(PORT_TAKEN_EXIT_CODE)
     _write_token()
     pairing_code()
     offer_link_if_wanted()
@@ -1463,5 +1497,9 @@ if __name__ == "__main__":
     notifications.start()
     brain.watch_announcements(notifications.record_announcement)
     start_noticing()
-    bridge = config.get("bridge") or {}
-    uvicorn.run(app, host=bridge.get("host", "127.0.0.1"), port=int(bridge.get("port", 8765)), log_level="warning")
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
+    server.run(sockets=[service_socket])
+
+
+if __name__ == "__main__":
+    serve()

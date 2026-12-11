@@ -29,6 +29,7 @@ import message_source
 import models
 import pc_lease
 import pc_turn
+import turn_records
 import policy
 import private_check
 import private_text
@@ -67,7 +68,7 @@ from steering import (DESKTOP_RUN_TOOLS, LOOKUP_TEMPERATURE, RUN_TOOLS, WRITE_ON
     TOPIC_GIVEN_NOTE)
 from connections import TOOL_RESULT_CHARS
 from prompting import system_prompt, with_memories_left_out, with_persona_left_out, with_tool_guide, current_context, local_zone
-from native_calls import run_native_safely
+from native_calls import LookedUp, NO_LOOKUP, run_native_safely
 from honesty import client_tool_runs, did_not_work, tool_results, acted_for_sure
 
 log = logging.getLogger("brain")
@@ -267,6 +268,20 @@ class ScreenStopped(Exception):
 def end_if_the_screen_stopped(stopped) -> None:
     if stopped is not None and stopped():
         raise ScreenStopped("the content screen stopped the reply")
+
+
+class UserStopped(Exception):
+    pass
+
+
+def end_if_the_user_stopped(run) -> None:
+    if run.steps_key and turn_records.records.was_stopped(run.steps_key):
+        raise UserStopped("the user stopped this turn")
+
+
+def close_the_turn_to_stops(run) -> None:
+    if run.steps_key and not turn_records.records.pass_the_last_stop(run.steps_key):
+        raise UserStopped("the user stopped this turn as its rounds ended")
 
 
 def ended_by_a_screen_stop(feed, stopped):
@@ -497,6 +512,7 @@ class AgentTurn:
     withheld: frozenset = frozenset()
     memory_changes: memory_facts.ModelChanges = field(default_factory=memory_facts.current_changes)
     approvals: bool = True
+    read_outside_content: bool = False
 
     @property
     def is_chat(self) -> bool:
@@ -518,6 +534,8 @@ class AgentTurn:
 
 BACKGROUND_TOOL_ROUNDS = 30
 SCREEN_STOPPED = "screen_stopped"
+STOPPED_BY_THE_USER = "stopped_by_the_user"
+USER_STOPPED_ANSWER = "Stopped here, as you asked. Nothing more was done after that."
 OUT_OF_TIME_ANSWER = "I ran out of time on this one. Ask me again, perhaps a shorter way."
 TOO_MANY_STEPS_ANSWER = "I stopped after too many tool steps. Tell me how you'd like me to continue."
 ROOM_UNSEEN_LINK = ("Not read: in the room you never open web pages, whoever names them. Answer from your search "
@@ -556,8 +574,19 @@ def rounds_for(config, state, run: AgentRun) -> dict:
         return run_rounds(config, state, run)
     run = replace(run, steps_key=pc_turn.current_turn_key(), attempt=uuid.uuid4().hex)
     if not models.is_manual_rpc_model(config["model"]):
-        return run_rounds(config, state, run)
+        return run_remembered_rounds(config, state, run)
     return run_pc_rounds(config, state, run)
+
+
+def run_remembered_rounds(config, state, run: AgentRun) -> dict:
+    pc_turn.steps.begin(run.steps_key, run.attempt)
+    cut_off = True
+    try:
+        outcome = run_rounds(config, state, run)
+        cut_off = False
+        return outcome
+    finally:
+        pc_turn.steps.end(run.steps_key, run.attempt, cut_off=cut_off or turn_records.records.is_kept(run.steps_key))
 
 
 def run_pc_rounds(config, state, run: AgentRun) -> dict:
@@ -574,7 +603,8 @@ def run_pc_rounds(config, state, run: AgentRun) -> dict:
                 if not session.reason:
                     raise
     finally:
-        pc_turn.steps.end(run.steps_key, run.attempt, cut_off=bool(session.reason))
+        pc_turn.steps.end(run.steps_key, run.attempt,
+                          cut_off=bool(session.reason) or turn_records.records.is_kept(run.steps_key))
     if session.reason:
         return cut_off_outcome(session.reason, state, outcome)
     return outcome
@@ -596,15 +626,20 @@ def run_rounds(config, state, run: AgentRun) -> dict:
     refuse_an_unrestricted_room_turn(config, run)
     turn = start_turn(config, state, run)
     try:
-        return rounds_until_answered(turn)
+        outcome = rounds_until_answered(turn)
+        close_the_turn_to_stops(run)
+        return outcome
     except ScreenStopped:
         return stopped_by_the_screen(turn)
+    except UserStopped:
+        return stopped_by_the_user(turn)
 
 
 def rounds_until_answered(turn: AgentTurn) -> dict:
     run = turn.run
     for round_number in range(turn.max_rounds):
         end_if_the_screen_stopped(run.screen_stopped)
+        end_if_the_user_stopped(run)
         if is_cancelled(run.task):
             return turn.outcome("cancelled")
         if has_run_out_of_time(run):
@@ -620,6 +655,12 @@ def stopped_by_the_screen(turn: AgentTurn) -> dict:
     log.info("the content screen stopped the reply: its model call was ended and no more of its tool calls run")
     turn.keep_groups()
     return turn.outcome(SCREEN_STOPPED)
+
+
+def stopped_by_the_user(turn: AgentTurn) -> dict:
+    log.info("the user stopped the turn: no more of its tool calls run")
+    turn.keep_groups()
+    return turn.outcome("done", answer=USER_STOPPED_ANSWER, stopped_by_the_user=True)
 
 
 def has_run_out_of_time(run: AgentRun) -> bool:
@@ -736,6 +777,7 @@ def own_instructions(config: dict, run: AgentRun, toolless: bool) -> str:
 def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
     connections.hub.refresh()
     asked_for_client_tools = bool(run.client_tools)
+    offered_by_the_client = offered_client_names(run)
     run = for_the_model(config, run)
     config = {**config, "tool_budget": models.budget_for(config, config["model"])}
     messages = state["messages"]
@@ -752,7 +794,8 @@ def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
         if private_turn else instructions
     asked_for_set_up_itself = private_turn and private_check.asks_for_the_set_up_itself(user_texts)
     history = [{"role": "system", "content": seen}] + messages
-    looked_up = run.looked_up or ([], "", None)
+    looked_up = LookedUp(*(run.looked_up or NO_LOOKUP))
+    looked_up_names = [*looked_up.used, *looked_up.failed]
     own_words = typed_request(state, messages)
     add_turn_notes(with_memories_left_out(config) if asked_for_set_up_itself else config, run, history, messages, looked_up,
                    own_words)
@@ -761,6 +804,7 @@ def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
     rules = config.get("approval", {})
     steps_this_turn = client_tool_runs(messages)[0]
     policy.remember_client_results(context, steps_this_turn, rules)
+    policy.remember_client_results(context, looked_up_names, rules)
     policy.remember_client_links(context, [(m["tool_name"], message_text(m)) for m in tool_results(messages)], rules)
     web_pages.start_reply(hashlib.sha256(request_text.encode("utf-8", "surrogateescape")).hexdigest())
     context["failed"] = []  # tools that didn't work this turn (see be_honest)
@@ -779,7 +823,9 @@ def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
         shown_thinking=private_text.GuardedStream(run.on_thinking, private) if shows_thinking else None,
         chat_approved=run.chat_approved, private=private,
         asked_about_set_up=asked_about_set_up, user_requests="\n\n".join(user_texts), private_set_up=instructions,
-        approval_key=approval_key, approvals=content_rules.approvals_apply(config, config["model"]))
+        approval_key=approval_key, approvals=content_rules.approvals_apply(config, config["model"]),
+        read_outside_content=results_read_outside_content(messages, offered_by_the_client, rules, run.background)
+        or own_results_read_outside_content(looked_up_names, rules) or policy.carries_a_screen_note(user_messages(messages)))
     turn.revision_offered = (revision_plan.offered_in(texts_from_the_request(history))
                              or revision_plan.declines_an_offer(own_words, reply_before_the_request(messages)))
     steer_the_request(turn)
@@ -790,6 +836,98 @@ def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
     turn.answer_from_lookups = bool(looked_up[0]) and not run.background and not ACTION_REQUEST.search(last_request) \
         and not DO_REQUEST.search(last_request)
     return turn
+
+
+RESULT_ROLES = ("tool", "function")
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    name: str
+    arguments: object
+
+
+def offered_client_names(run: AgentRun) -> set[str]:
+    return {str((tool.get("function") or {}).get("name") or "") for tool in run.client_tools or [] if isinstance(tool, dict)}
+
+
+def role_of(message) -> str:
+    return str(message.get("role") or "").lower() if isinstance(message, dict) else ""
+
+
+def called_tools(message: dict) -> list[tuple[str, str, object]]:
+    calls = message.get("tool_calls")
+    found = []
+    for call in calls if isinstance(calls, list) else []:
+        function = (call.get("function") if isinstance(call, dict) else None) or {}
+        if isinstance(function, dict):
+            found.append((str(call.get("id") or ""), str(function.get("name") or ""), function.get("arguments")))
+    return found
+
+
+def readable_arguments(raw):
+    if not isinstance(raw, str):
+        return raw
+    try:
+        return json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+
+
+def matching_call(waiting: list, call_id: str, name: str) -> tuple[str, str, object] | None:
+    for index, (waiting_id, waiting_name, _) in enumerate(waiting):
+        if (call_id and waiting_id == call_id) or (not call_id and name and waiting_name == name):
+            return waiting.pop(index)
+    return None
+
+
+def tool_results_with_calls(messages: list) -> list[ToolResult]:
+    waiting, results = [], []
+    for message in messages:
+        role = role_of(message)
+        if role == "assistant":
+            waiting = called_tools(message)
+        elif role in RESULT_ROLES:
+            call_id = message.get("tool_call_id")
+            name = str(message.get("tool_name") or message.get("name") or "")
+            call = matching_call(waiting, call_id if isinstance(call_id, str) else "", name)
+            results.append(ToolResult((call[1] if call else "") or name, readable_arguments(call[2]) if call else None))
+    return results
+
+
+def own_results_read_outside_content(tool_names: list[str], rules: dict) -> bool:
+    trusted = all(policy.keeps_thinking_after(name) for name in tool_names)
+    return not trusted or policy.reads_outside_content(tool_names, rules)
+
+
+def result_reads_outside_content(result: ToolResult, offered: set[str], rules: dict, resumes_own_steps: bool) -> bool:
+    if result.name in offered:
+        return policy.client_result_reads_outside(result.name, result.arguments, rules)
+    if resumes_own_steps:
+        return own_results_read_outside_content([result.name], rules)
+    return True
+
+
+def results_read_outside_content(messages: list, offered: set[str], rules: dict, resumes_own_steps: bool) -> bool:
+    return any(result_reads_outside_content(result, offered, rules, resumes_own_steps)
+               for result in tool_results_with_calls(messages))
+
+
+def user_messages(messages: list) -> list[str]:
+    return [message_text(message) for message in messages if role_of(message) == "user"]
+
+
+def has_read_outside_content(turn: AgentTurn) -> bool:
+    return turn.read_outside_content or bool(turn.context.get("untrusted"))
+
+
+def thinks_this_round(turn: AgentTurn) -> bool:
+    if not turn.think:
+        return False
+    if has_read_outside_content(turn):
+        log.info("thinking is off for this call: the turn has read outside content")
+        return False
+    return True
 
 
 def newest_request(messages: list) -> str:
@@ -993,13 +1131,14 @@ def offered_tools(turn: AgentTurn, round_number: int) -> list:
 
 def request_body(turn: AgentTurn, tools: list) -> dict:
     config, agent = turn.config, turn.run.agent
+    think = thinks_this_round(turn)
     if not (agent and turn.run.client_system):
         turn.history[0] = {"role": "system", "content": with_tool_guide(turn.instructions, tools)}
-    options = models.agent_options(config, config["model"], bool(turn.think)) if agent else config.get("options", {})
+    options = models.agent_options(config, config["model"], think) if agent else config.get("options", {})
     if turn.answer_from_lookups:
         options = {**options, "temperature": LOOKUP_TEMPERATURE}  # stick to the looked-up facts
     body = models.for_runner(config, with_thinking({"model": config["model"], "messages": turn.history, "stream": False,
-                                                    "options": options, "keep_alive": config.get("keep_alive", "10m")}, turn.think,
+                                                    "options": options, "keep_alive": config.get("keep_alive", "10m")}, think,
                                                    raises_reply_size=not agent))
     if tools:
         body["tools"] = tools
@@ -1262,6 +1401,7 @@ def search_for_the_model(turn: AgentTurn, answer: str):
     # Sent back once and still no search: run it ourselves and have the model answer from the results.
     turn.searched_for_it = True
     results = connections.hub.call("research__web_search", {"query": turn.last_request[:200]})
+    policy.remember_tool_result(turn.context, "research__web_search", results, turn.rules)
     turn.tool_log.append("research__web_search")
     log.info("searched for the model: %s", turn.last_request[:80])
     send_back(turn, answer, SEARCH_RESULTS_NOTE.format(results=results[:TOOL_RESULT_CHARS]))
@@ -1563,12 +1703,18 @@ def run_tool_call(turn: AgentTurn, call: dict, calls: list) -> dict | None:
         return None
     if earlier := pc_turn.steps.earlier(turn.run.steps_key, turn.run.attempt, name):
         log.warning("%s already ran or started for this same message in an attempt that was cut off; not run again", name)
-        record_tool_result(turn, name, arguments, pc_turn.not_repeated(name, earlier))
+        replayed = pc_turn.not_repeated(name, earlier)
+        policy.remember_tool_result(turn.context, name, replayed, turn.rules)
+        record_tool_result(turn, name, arguments, replayed)
         return None
+    end_if_the_user_stopped(turn.run)
     turn.tool_log.append(name)
     step = pc_turn.steps.started(turn.run.steps_key, turn.run.attempt, name, arguments)
+    recorded = turn_records.records.step_started(turn.run.steps_key, name, arguments)
     result, outcome = carried_out(turn, call, calls, name, arguments)
-    pc_turn.steps.finished(step, result, outcome is None and acted({"role": "tool", "tool_name": name, "content": result}))
+    confirmed = outcome is None and acted({"role": "tool", "tool_name": name, "content": result})
+    pc_turn.steps.finished(step, result, confirmed)
+    turn_records.records.step_finished(turn.run.steps_key, recorded, result, confirmed)
     if outcome is not None:
         return outcome
     note_a_desktop_sign_in(turn, name, result)
@@ -1780,6 +1926,8 @@ def record_tool_result(turn: AgentTurn, name: str, arguments: dict, result: str)
         turn.context["failed"].append((name, result.strip().splitlines()[0][:200] if result.strip() else "no result"))
         result += FAILED_NOTE
     turn.add({"role": "tool", "content": result, "tool_name": name})
+    if own_results_read_outside_content([name], turn.rules):
+        turn.read_outside_content = True
     if turn.run.background and turn.run.task:
         save_progress(turn.run.task, turn.state, turn.requested)
 

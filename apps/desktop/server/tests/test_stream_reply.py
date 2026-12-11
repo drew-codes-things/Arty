@@ -59,7 +59,7 @@ def test_the_turn_is_saved_with_the_time_it_was_asked(monkeypatch):
 def test_a_reply_that_starts_from_a_screen_look_counts_as_having_read_the_screen(monkeypatch):
     seen = {}
 
-    def reply(user_text, note="", arty_started=False):
+    def reply(user_text, note="", arty_started=False, thinking=None):
         tools.start_reply(user_text, arty_started)
         seen["read"] = tools._reply["read_a_web_page"]
         seen["asked"] = tools.needs_ok("computer_run_command", json.dumps({"command": "ls ~/Downloads"}), set())
@@ -77,7 +77,7 @@ def test_a_reply_that_starts_from_a_screen_look_counts_as_having_read_the_screen
 def test_a_closing_tag_on_the_screen_cannot_end_the_screen_note(monkeypatch):
     notes = []
 
-    def reply(user_text, note="", arty_started=False):
+    def reply(user_text, note="", arty_started=False, thinking=None):
         notes.append(note)
         yield "Done."
 

@@ -84,12 +84,12 @@ test('navigation stays on the same origin and under /artybox/', () => {
   assert.equal(artybox.stayedOnArtybox(page, 'not a url'), false);
 });
 
-test('the window is sandboxed with no preload, no node and its own in-memory session', () => {
+test('the window is sandboxed with only the desktop flag preload, no node and its own in-memory session', () => {
   const { webPreferences } = artybox.windowOptions('icon.png');
   assert.equal(webPreferences.nodeIntegration, false);
   assert.equal(webPreferences.contextIsolation, true);
   assert.equal(webPreferences.sandbox, true);
-  assert.equal(webPreferences.preload, undefined);
+  assert.equal(webPreferences.preload, path.join(appFolder, 'artybox-preload.js'));
   assert.equal(webPreferences.partition, 'artybox');
 });
 
@@ -101,13 +101,14 @@ test('the window loads the plain page, with no key anywhere in the address', () 
   assert.deepEqual(window.openHandler(), { action: 'deny' });
 });
 
-test('the key goes only to the chat and avatar paths of the exact brain origin', () => {
+test('the key goes only to the chat and character paths of the exact brain origin', () => {
   const { window } = open(HOME_PAGE, KEY);
   assert.deepEqual(window.requestHooks[0].filter, { urls: ['http://192.0.2.7:8081/*'] });
   assert.deepEqual(sent(window, 'http://192.0.2.7:8081/v1/chat/completions'), { Accept: '*/*', Authorization: 'Bearer k-1' });
-  assert.deepEqual(sent(window, 'http://192.0.2.7:8081/artybox/avatar.vrm'), { Accept: '*/*', Authorization: 'Bearer k-1' });
+  assert.deepEqual(sent(window, 'http://192.0.2.7:8081/v1/artybox/character'), { Accept: '*/*', Authorization: 'Bearer k-1' });
   for (const other of [
     'http://192.0.2.7:8081/artybox/', 'http://192.0.2.7:8081/artybox/assets/x.js', 'http://192.0.2.7:8081/v1/memory',
+    'http://192.0.2.7:8081/artybox/avatar.vrm', 'http://192.0.2.7:8081/v1/artybox/character/x', 'http://192.0.2.7:8081/v1/artybox/addons',
     'http://192.0.2.7:8081/v1/chat/completions/x', 'http://192.0.2.7:8082/v1/chat/completions', 'https://192.0.2.7:8081/v1/chat/completions',
     'http://192.0.2.7.evil.test:8081/v1/chat/completions', 'not a url',
   ]) {
@@ -115,11 +116,54 @@ test('the key goes only to the chat and avatar paths of the exact brain origin',
   }
 });
 
+test('the key goes to the owner characters list and to a character id from it, and no wider', () => {
+  const { window } = open(HOME_PAGE, KEY);
+  const id = '0123456789abcdef';
+  assert.deepEqual(sent(window, 'http://192.0.2.7:8081/v1/artybox/characters'), { Accept: '*/*', Authorization: 'Bearer k-1' });
+  assert.deepEqual(sent(window, `http://192.0.2.7:8081/v1/artybox/characters/${id}`), { Accept: '*/*', Authorization: 'Bearer k-1' });
+  for (const other of [
+    'http://192.0.2.7:8081/v1/artybox/characters/', `http://192.0.2.7:8081/v1/artybox/characters/${id}/x`,
+    `http://192.0.2.7:8081/v1/artybox/characters/${id.toUpperCase()}`, `http://192.0.2.7:8081/v1/artybox/characters/${id}0`,
+    'http://192.0.2.7:8081/v1/artybox/characters/x', 'http://192.0.2.7:8081/v1/artybox/characters/%2e%2e',
+    `http://192.0.2.7:8081/artybox/v1/artybox/characters/${id}`, `http://192.0.2.7:8082/v1/artybox/characters/${id}`,
+    'http://192.0.2.7:8081/v1/artybox/charactersx',
+  ]) {
+    assert.deepEqual(sent(window, other), { Accept: '*/*' }, other);
+  }
+});
+
+test('the preload hands the page only a frozen desktop flag and no way to reach the app', () => {
+  const Module = require('node:module');
+  const exposed = [];
+  const fakeElectron = { contextBridge: { exposeInMainWorld: (name, value) => exposed.push([name, value]) } };
+  const realLoad = Module._load;
+  Module._load = (request, ...rest) => (request === 'electron' ? fakeElectron : realLoad(request, ...rest));
+  try {
+    const preload = path.join(appFolder, 'artybox-preload.js');
+    delete require.cache[preload];
+    require(preload);
+  } finally {
+    Module._load = realLoad;
+  }
+  assert.equal(exposed.length, 1);
+  const [name, value] = exposed[0];
+  assert.equal(name, 'ArtyBoxDesktop');
+  assert.deepEqual(value, { desktop: true });
+  assert.ok(Object.isFrozen(value));
+  assert.doesNotMatch(read('artybox-preload.js'), /ipcRenderer|require\('(?!electron')/);
+});
+
+test('the preload is packaged with the app', () => {
+  assert.ok(JSON.parse(read('package.json')).build.files.includes('artybox-preload.js'));
+});
+
 test('away from home the Access token goes to every request on the brain origin, the key only to the API paths', () => {
   const { window } = open();
   assert.deepEqual(sent(window, 'https://arty.example/artybox/assets/x.js'), { Accept: '*/*', 'CF-Access-Client-Id': 'id.access', 'CF-Access-Client-Secret': 's' });
   assert.deepEqual(sent(window, 'https://arty.example/v1/chat/completions'), { Accept: '*/*', ...AWAY_HEADERS });
+  assert.deepEqual(sent(window, 'https://arty.example/v1/artybox/character'), { Accept: '*/*', ...AWAY_HEADERS });
   assert.deepEqual(sent(window, 'https://other.example/v1/chat/completions'), { Accept: '*/*' });
+  assert.deepEqual(sent(window, 'https://other.example/v1/artybox/character'), { Accept: '*/*' });
 });
 
 test('a redirect off the page origin is blocked and reported once, without the address', () => {

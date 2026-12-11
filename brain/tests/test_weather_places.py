@@ -116,9 +116,9 @@ class WeatherForPlaces(unittest.TestCase):
     def test_the_home_lookup_is_skipped_for_other_places_and_climate(self):
         config = {"weather": HOME, "lookups": [{"tool": "weather", "pattern": "weather", "arguments": {"days": 2}}]}
         with mock.patch.object(weather, "get_json", side_effect=FakeOpenMeteo()):
-            used, _, _ = brain.look_up_first(config, "what's the weather usually like there then?")
+            used, _, _, _ = brain.look_up_first(config, "what's the weather usually like there then?")
             self.assertEqual(used, [])
-            used, _, _ = brain.look_up_first(config, "what's the weather today?")
+            used, _, _, _ = brain.look_up_first(config, "what's the weather today?")
             self.assertEqual(used, ["weather"])
 
 
@@ -168,7 +168,7 @@ class DaysTimesAndPeopleAreNotPlaces(unittest.TestCase):
         config = {"weather": HOME, "lookups": [{"tool": "weather", "pattern": "weather|forecast|rain", "arguments": {"days": 7}}]}
         for question in ("weather for Friday", "will it rain at lunchtime?", "is it going to rain for us tomorrow?"):
             with mock.patch.object(weather, "get_json", side_effect=FakeOpenMeteo(places=(), days=weather.MAX_DAYS)):
-                used, _, _ = brain.look_up_first(config, question)
+                used, _, _, _ = brain.look_up_first(config, question)
             self.assertEqual(used, ["weather"], question)
 
 

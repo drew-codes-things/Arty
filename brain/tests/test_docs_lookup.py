@@ -69,11 +69,11 @@ result = email_users.enqueue(emails=["user@example.com"], subject="You have a me
 
 """ + "The project began a long time ago and went through many releases with many people. " * 80
 
-SNAPSHOTTER_RESULTS = """1. GitHub - kubernetes-csi/external-snapshotter: Sidecar container that watches snapshots
-   https://github.com/kubernetes-csi/external-snapshotter
+SNAPSHOTTER_RESULTS = """1. Volume Snapshotter: Sidecar container that watches snapshots
+   https://docs.example.com/snapshots/
    If your Kubernetes distribution does not bundle the snapshot controller, install it. Snapshots deploy into the default namespace."""
 
-SNAPSHOTTER_PAGE = ("Contents of https://github.com/kubernetes-csi/external-snapshotter:\n# CSI Snapshotter\n\n"
+SNAPSHOTTER_PAGE = ("Contents of https://docs.example.com/snapshots/:\n# CSI Snapshotter\n\n"
                     + "The snapshot controller watches VolumeSnapshot objects in a Kubernetes namespace and takes snapshots.\n\n"
                     + "```\n--leader-election --kubeconfig=/path --snapshot-name-prefix=snapshot\n```\n\n" * 6)
 
@@ -110,7 +110,7 @@ def lookup_with(results, pages, fetched=None, question=DJANGO_QUESTION, delay=0.
 class CodingLookupsReadTheDocs(unittest.TestCase):
     def test_the_official_docs_page_is_read_over_a_blog_listed_first(self):
         fetched = []
-        used, notes, _ = lookup_with(DJANGO_RESULTS, {"https://docs.djangoproject.com/en/6.1/topics/tasks/": DJANGO_PAGE}, fetched)
+        used, notes, _, _ = lookup_with(DJANGO_RESULTS, {"https://docs.djangoproject.com/en/6.1/topics/tasks/": DJANGO_PAGE}, fetched)
         self.assertEqual(fetched, ["https://docs.djangoproject.com/en/6.1/topics/tasks/"])
         self.assertEqual(used, ["research__web_search", "fetch__fetch"])
         self.assertIn("from django.tasks import task", notes)
@@ -118,13 +118,13 @@ class CodingLookupsReadTheDocs(unittest.TestCase):
         self.assertIn("https://docs.djangoproject.com/en/6.1/topics/tasks/", notes)
 
     def test_the_model_is_told_to_follow_the_docs_over_its_memory(self):
-        _, notes, _ = lookup_with(DJANGO_RESULTS, {"https://docs.djangoproject.com/en/6.1/topics/tasks/": DJANGO_PAGE})
+        _, notes, _, _ = lookup_with(DJANGO_RESULTS, {"https://docs.djangoproject.com/en/6.1/topics/tasks/": DJANGO_PAGE})
         self.assertIn("follow this page, not your memory", notes)
         self.assertIn("use only the classes, methods and functions it shows", notes)
 
     def test_without_a_docs_site_the_top_result_is_read(self):
         fetched = []
-        used, notes, _ = lookup_with(FORUM_RESULTS, {"https://community.openai.com/t/client-openai-returns-error-proxies/1035249": FORUM_PAGE},
+        used, notes, _, _ = lookup_with(FORUM_RESULTS, {"https://community.openai.com/t/client-openai-returns-error-proxies/1035249": FORUM_PAGE},
                                      fetched, OPENAI_QUESTION)
         self.assertEqual(fetched, ["https://community.openai.com/t/client-openai-returns-error-proxies/1035249"])
         self.assertIn("fetch__fetch", used)
@@ -134,9 +134,9 @@ class CodingLookupsReadTheDocs(unittest.TestCase):
 
     def test_a_name_neither_the_page_nor_the_results_mention_is_reported_unconfirmed(self):
         fetched = []
-        used, notes, _ = lookup_with(SNAPSHOTTER_RESULTS, {"https://github.com/kubernetes-csi/external-snapshotter": SNAPSHOTTER_PAGE},
+        used, notes, _, _ = lookup_with(SNAPSHOTTER_RESULTS, {"https://docs.example.com/snapshots/": SNAPSHOTTER_PAGE},
                                      fetched, KUBEFROST_QUESTION)
-        self.assertEqual(fetched, ["https://github.com/kubernetes-csi/external-snapshotter"])
+        self.assertEqual(fetched, ["https://docs.example.com/snapshots/"])
         self.assertEqual(used, ["research__web_search", "fetch__fetch"])
         self.assertNotIn("--leader-election", notes)
         self.assertIn("never mentions kubefrost", notes)
@@ -144,7 +144,7 @@ class CodingLookupsReadTheDocs(unittest.TestCase):
 
     def test_a_page_missing_a_name_the_results_do_mention_is_just_left_out(self):
         results = SNAPSHOTTER_RESULTS + "\n2. kubefrost: freeze a namespace\n   https://blog.example.com/kubefrost\n   kubefrost snapshots."
-        used, notes, _ = lookup_with(results, {"https://github.com/kubernetes-csi/external-snapshotter": SNAPSHOTTER_PAGE},
+        used, notes, _, _ = lookup_with(results, {"https://docs.example.com/snapshots/": SNAPSHOTTER_PAGE},
                                      question=KUBEFROST_QUESTION)
         self.assertEqual(used, ["research__web_search"])
         self.assertNotIn("--leader-election", notes)
@@ -153,14 +153,14 @@ class CodingLookupsReadTheDocs(unittest.TestCase):
     def test_a_slow_page_is_given_up_quickly_and_the_search_results_still_used(self):
         started = time.monotonic()
         with unittest.mock.patch.object(docs_reading, "FETCH_SECONDS", 0.2):
-            used, notes, _ = lookup_with(DJANGO_RESULTS, {"https://docs.djangoproject.com/en/6.1/topics/tasks/": DJANGO_PAGE},
+            used, notes, _, _ = lookup_with(DJANGO_RESULTS, {"https://docs.djangoproject.com/en/6.1/topics/tasks/": DJANGO_PAGE},
                                          delay=1.5)
         self.assertLess(time.monotonic() - started, 1.0)
         self.assertEqual(used, ["research__web_search"])
         self.assertIn("Django's Tasks framework", notes)
 
     def test_a_failed_fetch_leaves_just_the_search_results(self):
-        used, notes, _ = lookup_with(DJANGO_RESULTS, {})
+        used, notes, _, _ = lookup_with(DJANGO_RESULTS, {})
         self.assertEqual(used, ["research__web_search"])
         self.assertNotIn("couldn't be checked", notes)
 

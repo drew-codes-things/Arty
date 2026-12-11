@@ -94,8 +94,8 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   plain chat, with no Arty persona, tools or memory.
 - **Approvals**: in chat Arty asks and acts when you say yes; for background tasks, Updates in the phone and desktop
   apps shows Approve and Deny. The rules are under `approval` in `brain.json`.
-- **Picking a chat up days later**: the apps send when each message was written, so "tomorrow" in Friday's message
-  still means Saturday when you reply on Monday. If you say yes on Monday to something that was for Saturday, Arty
+- **Picking a chat up days later**: the apps send when each message was written, so a reminder for "tomorrow" in Friday's message
+  still lands on Saturday when you reply on Monday. If you say yes on Monday to something that was for Saturday, Arty
   doesn't do it: it says the day has passed and asks when you want it instead. A chat with no dates in it just carries
   on. A one-off scheduled job that missed its day while Arty was off isn't run late either; you get a notification
   asking whether to reschedule it.

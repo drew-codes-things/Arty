@@ -1,20 +1,30 @@
 package app.arty.ui
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Network
 import android.util.Log
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,9 +33,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.arty.Connection
 import app.arty.core.ArtyBoxGate
 import app.arty.core.ArtyBoxLink
+import app.arty.core.ArtyBoxMic
 import app.arty.core.ArtyClient
 import app.arty.core.ArtyConfig
 import app.arty.core.HeldBodies
@@ -123,10 +138,39 @@ private fun ArtyBoxWebView(config: ArtyConfig, gate: ArtyBoxGate, onGateClosed: 
     val scope = rememberCoroutineScope()
     val held = remember(config) { HeldBodies() }
     WatchNetwork(gate, onGateClosed)
+    val context = LocalContext.current
+    val chrome = remember(config) { ArtyBoxChrome(ArtyBoxLink.page(config)) }
+    val voice = remember(config) { ArtyBoxVoiceBridge(context, ArtyBoxLink.page(config)) }
+    var askingMic by remember { mutableStateOf(false) }
+    val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        askingMic = false
+        chrome.micAnswered(granted)
+        voice.micAnswered(granted)
+    }
+    SideEffect {
+        val hasMic = { ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED }
+        val requestMic = {
+            if (!askingMic) {
+                askingMic = true
+                askMic.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+        chrome.hasMic = hasMic
+        chrome.requestMic = requestMic
+        voice.hasMic = hasMic
+        voice.requestMic = requestMic
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, voice) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) voice.halt() }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     AndroidView(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().imePadding(),
         factory = { context ->
             WebView(context).apply {
+                layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.allowFileAccess = false
@@ -135,25 +179,57 @@ private fun ArtyBoxWebView(config: ArtyConfig, gate: ArtyBoxGate, onGateClosed: 
                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 settings.cacheMode = WebSettings.LOAD_NO_CACHE
                 addJavascriptInterface(BodyBridge(held), BRIDGE_NAME)
-                webViewClient = ArtyBoxClient(config, gate, held) { scope.launch { onGateClosed() } }
+                voice.attach(this)
+                webChromeClient = chrome
+                webViewClient = ArtyBoxClient(config, gate, held, voice::halt) { scope.launch { onGateClosed() } }
                 loadUrl(ArtyBoxLink.url(config))
             }
         },
         onRelease = { webView ->
             webView.stopLoading()
             webView.removeJavascriptInterface(BRIDGE_NAME)
+            voice.detach(webView)
             webView.destroy()
         },
     )
+}
+
+private class ArtyBoxChrome(private val page: String) : WebChromeClient() {
+    var hasMic: () -> Boolean = { false }
+    var requestMic: () -> Unit = {}
+    private var waiting: Pair<PermissionRequest, Array<String>>? = null
+
+    override fun onPermissionRequest(request: PermissionRequest) {
+        val allowed = ArtyBoxMic.grantable(page, request.origin.toString(), request.resources.toList()).toTypedArray()
+        if (allowed.isEmpty()) return request.deny()
+        waiting?.first?.deny()
+        waiting = null
+        if (hasMic()) return request.grant(allowed)
+        waiting = request to allowed
+        requestMic()
+    }
+
+    override fun onPermissionRequestCanceled(request: PermissionRequest) {
+        if (waiting?.first == request) waiting = null
+    }
+
+    fun micAnswered(granted: Boolean) {
+        val (request, allowed) = waiting ?: return
+        waiting = null
+        if (granted) request.grant(allowed) else request.deny()
+    }
 }
 
 private class ArtyBoxClient(
     private val config: ArtyConfig,
     private val gate: ArtyBoxGate,
     private val held: HeldBodies,
+    private val onPageRestarted: () -> Unit,
     private val onGateClosed: () -> Unit,
 ) : WebViewClient() {
     private val page = ArtyBoxLink.page(config)
+
+    override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) = onPageRestarted()
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
         !ArtyBoxLink.staysOnArtyBox(page, request.url.toString())

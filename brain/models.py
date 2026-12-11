@@ -850,7 +850,8 @@ def ask(name: str, prompt: str, config: dict, keep_alive=0) -> str:
     make_room(model["name"], vram_budget(config))
     try:
         reply = _engine("/api/chat", for_runner(config, {"model": model["name"], "messages": [{"role": "user", "content": prompt}],
-                                                         "stream": False, "options": options, "keep_alive": keep_alive}),
+                                                         "stream": False, "think": False, "options": options,
+                                                         "keep_alive": keep_alive}),
                         timeout=900)
     except (urllib.error.URLError, TimeoutError) as error:
         return f"{name} didn't answer: {error}"

@@ -443,7 +443,7 @@ class Honesty(unittest.TestCase):
         config = {"lookups": [{"tool": "workspace__gmail_unread", "pattern": "emails?"}]}
         down = "The browser isn't running on the desktop (it starts with the desktop session)."
         with unittest.mock.patch.object(connections.hub, "call", lambda name, arguments: down):
-            used, notes, reply = brain.look_up_first(config, "any new emails?")
+            used, notes, reply, _ = brain.look_up_first(config, "any new emails?")
         self.assertEqual((used, reply), ([], None))
         self.assertIn("couldn't be checked", notes)
         self.assertIn("isn't running", notes)
@@ -453,17 +453,18 @@ class Honesty(unittest.TestCase):
         config = {"lookups": [{"tool": "homelab__proxmox_status", "pattern": "servers?"}]}
         refused = "tool error 500: Error executing tool proxmox_status: Connection refused"
         with unittest.mock.patch.object(connections.hub, "call", lambda name, arguments: refused):
-            used, notes, reply = brain.look_up_first(config, "remind me at 8pm to connect my microphone to the server")
+            used, notes, reply, _ = brain.look_up_first(config, "remind me at 8pm to connect my microphone to the server")
         self.assertIsNone(reply)
         self.assertIn("unless it asks for something else", notes)
-        self.assertIn("Connection refused", notes)
+        self.assertIn("the Proxmox server status: it couldn't be reached", notes)
+        self.assertNotIn("Error executing tool", notes)
 
 
     def test_view_lookups_are_skipped_when_the_message_changes_something(self):
         config = {"lookups": [{"tool": "homelab__proxmox_status", "pattern": "list", "skip_for_changes": True}]}
         with unittest.mock.patch.object(connections.hub, "call", lambda name, arguments: "1. milk"):
-            self.assertEqual(brain.look_up_first(config, "Add this to my to-do list: build the iOS app"), ([], "", None))
-            used, notes, _ = brain.look_up_first(config, "what's on my to-do list")
+            self.assertEqual(brain.look_up_first(config, "Add this to my to-do list: build the iOS app"), native_calls.NO_LOOKUP)
+            used, notes, _, _ = brain.look_up_first(config, "what's on my to-do list")
         self.assertEqual(used, ["homelab__proxmox_status"])
         self.assertIn("1. milk", notes)
 
@@ -473,7 +474,7 @@ class Honesty(unittest.TestCase):
         results = {"weather": "Tomorrow: dry, 14°C.", "workspace__gmail_unread": "tool unavailable: timed out"}
         with unittest.mock.patch.object(native_calls, "run_native", lambda name, *rest: (results[name], None)), \
                 unittest.mock.patch.object(connections.hub, "call", lambda name, arguments: results[name]):
-            used, notes, reply = brain.look_up_first(config, "will it rain, and any new emails?")
+            used, notes, reply, _ = brain.look_up_first(config, "will it rain, and any new emails?")
         self.assertEqual((used, reply), (["weather"], None))
         self.assertIn("dry, 14°C", notes)
         self.assertIn("couldn't be checked", notes)
@@ -558,8 +559,8 @@ class HomelabNames(unittest.TestCase):
         self.assertEqual([rule["tool"] for rule in config["lookups"]],
                          ["homelab__proxmox_status", "homelab__proxmox_status", "weather"])
         with unittest.mock.patch.object(connections.hub, "call", lambda name, arguments: "Host pve1: online"):
-            used, notes, _ = brain.look_up_first(config, "is PVE1 ok?")
-            self.assertEqual(brain.look_up_first(config, "is nasXhome ok?"), ([], "", None))
+            used, notes, _, _ = brain.look_up_first(config, "is PVE1 ok?")
+            self.assertEqual(brain.look_up_first(config, "is nasXhome ok?"), native_calls.NO_LOOKUP)
         self.assertEqual(used, ["homelab__proxmox_status"])
         self.assertIn("Host pve1: online", notes)
         self.assertEqual(steering.with_homelab_names(lookups, ()), lookups)
@@ -599,7 +600,7 @@ class PlaceTimeLookup(unittest.TestCase):
         for said in ("What's the time in Tokyo?", "what time is it in new york right now", "time in tokyo?",
                      "what's the time difference between London and Sydney", "current time in Paris please"):
             with self.subTest(said=said):
-                used, notes, _ = looked_up(said)
+                used, notes, _, _ = looked_up(said)
                 self.assertEqual(used, ["place_time"])
                 self.assertIn("(Asia/Tokyo)" if "okyo" in said else "it is", notes)
 
@@ -607,22 +608,22 @@ class PlaceTimeLookup(unittest.TestCase):
         for said in ("I had a great time in Paris last year", "first time in a while I've cooked",
                      "how much time in the oven for a chicken", "we spent some time in Rome"):
             with self.subTest(said=said):
-                self.assertEqual(looked_up(said), ([], "", None))
+                self.assertEqual(looked_up(said), native_calls.NO_LOOKUP)
 
     def test_a_clock_question_naming_no_place_is_not_a_lookup(self):
         for said in ("what time is it in the morning when the bins go out", "what's the time difference, roughly?"):
             with self.subTest(said=said):
-                self.assertEqual(looked_up(said), ([], "", None))
+                self.assertEqual(looked_up(said), native_calls.NO_LOOKUP)
 
     def test_a_clock_question_naming_no_place_does_not_take_another_lookups_slot(self):
-        used, notes, _ = looked_up("what time is it in the morning, will it rain, and what's in my diary",
+        used, notes, _, _ = looked_up("what time is it in the morning, will it rain, and what's in my diary",
                                    lookups=[PLACE_RULE] + OTHER_LOOKUPS)
         self.assertEqual(used, ["weather", "calendar_events"])
         self.assertNotIn("No place found", notes)
 
     def test_home_is_the_brains_own_time_zone(self):
         config = {"lookups": [PLACE_RULE], "time_zone": "America/New_York"}
-        _, notes, _ = brain.look_up_first(config, "what's the time in Tokyo?")
+        _, notes, _, _ = brain.look_up_first(config, "what's the time in Tokyo?")
         self.assertIn("At home (America/New_York)", notes)
         self.assertNotIn("Europe/London", notes)
 

@@ -150,7 +150,8 @@ LOOKUP_CHARS = 2500
 
 
 # A lookup that didn't work: an error, or the desktop's browser not answering.
-LOOKUP_FAILED = re.compile(TOOL_FAILED.pattern + r"|isn't running|is paused|not reachable|timed out|isn't set up", re.I)
+LOOKUP_FAILED = re.compile(TOOL_FAILED.pattern
+                           + r"|^\W*(?:the [\w ]{0,40}?)?(?:isn't running|is paused|not reachable|timed out|isn't set up)", re.I)
 
 
 def on_my_desktop(config) -> str:

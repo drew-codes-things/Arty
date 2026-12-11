@@ -282,5 +282,9 @@ def complete_text(prompt: str, json_mode: bool = False, think: bool | None = Non
         return (http_json(f"{ARTY_ENGINE_URL}/api/chat", body=body).get("message") or {}).get("content") or ""
 
 
+def complete_without_thinking(prompt: str, json_mode: bool = False) -> str:
+    return complete_text(prompt, json_mode, think=False)
+
+
 def classify_text(prompt: str) -> str:
     return complete_text(prompt, think=False)

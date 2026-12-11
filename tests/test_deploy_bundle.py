@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import subprocess
@@ -346,6 +347,13 @@ class MoreOwnAppAddresses(unittest.TestCase):
 
 ARTYBOX_CHARACTER_BYTES = b"glTF fake character"
 ARTYBOX_LIMIT_BYTES = 64 * 1024 * 1024
+ARTYBOX_FOLDER_LIMIT_BYTES = 256 * 1024 * 1024
+ARTYBOX_FOLDER_TOTAL_BYTES = 4 * 1024 * 1024 * 1024
+ARTYBOX_PINS = ROOT / "apps" / "artybox" / "default-avatars.sha256"
+
+
+def pinned_paths() -> dict[str, str]:
+    return {line.split()[1]: line.split()[0] for line in ARTYBOX_PINS.read_text().splitlines() if line.strip()}
 
 
 @unittest.skipUnless((ROOT / "desktop_known_hosts").is_file(), "needs the pinned desktop key file deploy.sh checks for")
@@ -435,6 +443,164 @@ class ArtyboxShipping(unittest.TestCase):
                            (linked, "is not a plain file"), (too_big, "is over 64 MB")):
             with self.subTest(path=path.name):
                 result, logs = self.deploy(ARTYBOX_VRM_FILE=str(path))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(said, result.stderr)
+                self.assertFalse((logs / "scp.log").exists())
+
+
+    def plant_pinned_default(self, path: str, data: bytes) -> None:
+        target = self.site / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+    def test_a_pinned_default_with_its_pinned_bytes_is_shipped(self):
+        path = "avatars/default.vrm"
+        self.plant_pinned_default(path, b"the real default")
+        result, logs = self.deploy(ARTYBOX_PINS_FILE=str(self.pins_for({path: b"the real default"})))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"artybox-site/{path}", self.members(logs))
+
+    def pins_for(self, files: dict[str, bytes]) -> Path:
+        pins = self.folder / "pins.sha256"
+        pins.write_text("".join(f"{hashlib.sha256(data).hexdigest()}  {path}\n" for path, data in files.items()))
+        return pins
+
+    def test_the_repo_pins_name_the_two_bundled_defaults(self):
+        self.assertEqual(sorted(pinned_paths()), ["avatars/default.vrm", "avatars/placeholder.vrm"])
+        for digest in pinned_paths().values():
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+
+    def test_a_pinned_path_holding_other_bytes_stops_the_deploy(self):
+        path = "avatars/default.vrm"
+        self.plant_pinned_default(path, b"someone else's character")
+        result, logs = self.deploy(ARTYBOX_PINS_FILE=str(self.pins_for({path: b"the real default"})))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("would serve without a key", result.stderr)
+        self.assertFalse((logs / "scp.log").exists())
+
+    def test_pinned_bytes_at_another_path_stop_the_deploy(self):
+        self.plant_pinned_default("characters/default.vrm", b"the real default")
+        result, logs = self.deploy(ARTYBOX_PINS_FILE=str(self.pins_for({"avatars/default.vrm": b"the real default"})))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("would serve without a key", result.stderr)
+        self.assertFalse((logs / "scp.log").exists())
+
+    def characters_folder(self, name: str = "characters") -> Path:
+        folder = self.folder / name
+        folder.mkdir()
+        (folder / "First Look.vrm").write_bytes(b"glTF first")
+        (folder / "second-look.VRM").write_bytes(b"glTF second")
+        (folder / ".hidden.vrm").write_bytes(b"glTF hidden")
+        (folder / "notes.json").write_text("{}")
+        (folder / "previews").mkdir()
+        (folder / "previews" / "nested.vrm").write_bytes(b"glTF nested")
+        return folder
+
+    def test_a_characters_folder_ships_only_its_own_plain_vrm_files(self):
+        result, logs = self.deploy(ARTYBOX_VRM_DIR=str(self.characters_folder()))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        shipped = sorted(name for name in self.members(logs) if name.startswith("artybox-characters/"))
+        self.assertEqual(shipped, ["artybox-characters/First Look.vrm", "artybox-characters/second-look.VRM"])
+        remote = self.remote_script(logs)
+        self.assertIn("install -d -m 700 -o root -g root /srv/ai/artybox/characters.new", remote)
+        self.assertIn("Environment=ARTYBOX_VRM_DIR=/srv/ai/artybox/characters", remote)
+        self.assertIn("brain.service.d/artybox-characters.conf", remote)
+        self.assertLess(remote.index("brain.service.d/artybox-characters.conf"), remote.index("systemctl daemon-reload"))
+
+    def test_a_characters_folder_ships_its_wardrobe_manifest_and_installs_it(self):
+        folder = self.characters_folder()
+        (folder / "artybox-addons.json").write_text('{"format": "artybox-addons", "version": 2}')
+        result, logs = self.deploy(ARTYBOX_VRM_DIR=str(folder))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("artybox-characters/artybox-addons.json", self.members(logs))
+        remote = self.remote_script(logs)
+        self.assertIn("deploy/artybox-characters/artybox-addons.json /srv/ai/artybox/characters.new/", remote)
+
+    def test_a_wardrobe_manifest_that_is_not_a_small_plain_file_stops_the_deploy(self):
+        linked = self.characters_folder("linked-manifest")
+        (linked / "artybox-addons.json").symlink_to(self.character)
+        big = self.characters_folder("big-manifest")
+        with (big / "artybox-addons.json").open("wb") as handle:
+            handle.truncate(1024 * 1024 + 1)
+        for folder, said in ((linked, "artybox-addons.json is not a plain file"), (big, "artybox-addons.json is over 1 MB")):
+            with self.subTest(said=said):
+                result, logs = self.deploy(ARTYBOX_VRM_DIR=str(folder))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(said, result.stderr)
+                self.assertFalse((logs / "scp.log").exists())
+
+    def test_the_characters_install_stops_on_a_failed_copy_and_puts_the_old_folder_back(self):
+        result, logs = self.deploy(ARTYBOX_VRM_DIR=str(self.characters_folder()))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        remote = self.remote_script(logs)
+        self.assertIn('-exec install -m 600 -o root -g root -t /srv/ai/artybox/characters.new {} +', remote)
+        self.assertNotIn('/srv/ai/artybox/characters.new/ \\;', remote)
+        self.assertIn("mv /srv/ai/artybox/characters.new /srv/ai/artybox/characters || "
+                      "{ [ ! -d /srv/ai/artybox/characters.old ] || mv /srv/ai/artybox/characters.old /srv/ai/artybox/characters; exit 1; }",
+                      remote)
+
+    def test_a_crashed_earlier_install_gets_its_old_characters_back_before_the_cleanup(self):
+        result, logs = self.deploy(ARTYBOX_VRM_DIR=str(self.characters_folder()))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        remote = self.remote_script(logs).splitlines()
+        start = remote.index("if [ -d deploy/artybox-characters ]; then")
+        cleanup = next(index for index, line in enumerate(remote) if line.strip().startswith("rm -rf /srv/ai/artybox/characters.new"))
+        steps = "\n".join(line.strip() for line in remote[start + 1:cleanup + 1] if not line.strip().startswith("install "))
+        server = Path(tempfile.mkdtemp(prefix="arty-artybox-server-"))
+        (server / "characters.old").mkdir()
+        (server / "characters.old" / "kept.vrm").write_bytes(b"glTF kept")
+        (server / "characters.new").mkdir()
+        run = subprocess.run(["bash", "-euc", steps.replace("/srv/ai/artybox", str(server))], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue((server / "characters" / "kept.vrm").is_file())
+        self.assertEqual((server / "characters" / "kept.vrm").read_bytes(), b"glTF kept")
+        self.assertFalse((server / "characters.old").exists())
+        self.assertFalse((server / "characters.new").exists())
+
+    def test_a_characters_folder_over_the_total_size_limit_stops_the_deploy(self):
+        folder = self.characters_folder("too-much")
+        for number in range(ARTYBOX_FOLDER_TOTAL_BYTES // ARTYBOX_FOLDER_LIMIT_BYTES + 1):
+            with (folder / f"big {number}.vrm").open("wb") as handle:
+                handle.truncate(ARTYBOX_FOLDER_LIMIT_BYTES)
+        result, logs = self.deploy(ARTYBOX_VRM_DIR=str(folder))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("over the 4 GiB limit for all characters together", result.stderr)
+        self.assertFalse((logs / "scp.log").exists())
+
+    def test_without_a_characters_folder_none_is_shipped(self):
+        result, logs = self.deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse([name for name in self.members(logs) if name.startswith("artybox-characters")])
+
+    def test_a_character_over_the_limit_is_skipped_and_named_not_shipped(self):
+        folder = self.characters_folder()
+        with (folder / "huge.vrm").open("wb") as handle:
+            handle.truncate(ARTYBOX_FOLDER_LIMIT_BYTES + 1)
+        with (folder / "large.vrm").open("wb") as handle:
+            handle.truncate(ARTYBOX_LIMIT_BYTES + 1)
+        result, logs = self.deploy(ARTYBOX_VRM_DIR=str(folder))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("huge.vrm", result.stdout)
+        self.assertIn("too big", result.stdout)
+        self.assertNotIn("artybox-characters/huge.vrm", self.members(logs))
+        self.assertIn("artybox-characters/large.vrm", self.members(logs))
+
+    def test_a_characters_folder_that_is_not_safe_stops_the_deploy(self):
+        linked_folder = self.folder / "linked-folder"
+        linked_folder.symlink_to(self.characters_folder())
+        with_link = self.folder / "with-link"
+        with_link.mkdir()
+        (with_link / "linked.vrm").symlink_to(self.character)
+        odd_name = self.folder / "odd-name"
+        odd_name.mkdir()
+        (odd_name / "bad$(name).vrm").write_bytes(b"glTF odd")
+        nothing = self.folder / "nothing"
+        nothing.mkdir()
+        (nothing / "readme.txt").write_text("no characters")
+        for folder, said in ((self.folder / "missing", "is not a plain folder"), (linked_folder, "is not a plain folder"),
+                             (with_link, "not a plain file"), (odd_name, "may only use"), (nothing, "holds no .vrm file")):
+            with self.subTest(folder=folder.name):
+                result, logs = self.deploy(ARTYBOX_VRM_DIR=str(folder))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(said, result.stderr)
                 self.assertFalse((logs / "scp.log").exists())

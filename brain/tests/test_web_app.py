@@ -89,9 +89,9 @@ class ServingOverHttp(unittest.TestCase):
         self.assertEqual(response.status, 301)
         self.assertEqual(response.getheader("Location"), "/ios/")
 
-    def test_escaping_the_folder_is_not_found(self):
+    def test_escaping_the_folder_is_refused(self):
         response, body = self.get("/ios/../outside.html")
-        self.assertEqual(response.status, 404)
+        self.assertEqual(response.status, 400)
         self.assertNotIn(b"outside", body)
 
     def test_the_api_still_needs_the_key(self):

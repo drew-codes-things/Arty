@@ -43,13 +43,14 @@ class ArtyClient(
     }
 
     /** Starts a chat turn and returns its job id; poll it with [chatJob]. */
-    fun startChat(messages: List<ChatMessage>, model: String, chatId: String? = null): String {
+    fun startChat(messages: List<ChatMessage>, model: String, chatId: String? = null, replyMode: ReplyMode? = null): String {
         val history = JSONArray()
         messages.forEach { history.put(it.toJson()) }
         // "client": the brain then knows this app can open calls and texts for the user.
         val body = JSONObject().put("model", model).put("messages", history).put("client", "phone")
             .put("features", JSONArray(listOf("device_actions", "camera"))).put("arty_named_model", true)
         chatId?.let { body.put("chat_id", it) }
+        replyMode?.let { body.put(THINKING_FIELD, it.thinks) }
         return request("POST", "/v1/chat/jobs", body).getString("id")
     }
 
@@ -514,6 +515,7 @@ class ArtyClient(
 
     companion object {
         private const val UNNAMED_DOWNLOAD = "arty-file"
+        private const val THINKING_FIELD = "arty_thinking"
 
         fun downloadName(link: String): String =
             plainName(link.substringBefore('?').substringBefore('#').substringAfterLast('/')).ifBlank { UNNAMED_DOWNLOAD }

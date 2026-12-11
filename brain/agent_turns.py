@@ -17,7 +17,7 @@ from reply_rules import user_words
 from replies import as_written, never_an_offer, without_em_dashes
 from model_choice import AGENT_QUIET_SECONDS, use_requested_model, agent_model
 from attachments import expand_attachments, to_engine_messages, typed_texts
-from agent_loop import ROUNDS_KEY, SCREEN_STOPPED, AgentRun, run_agent
+from agent_loop import ROUNDS_KEY, SCREEN_STOPPED, STOPPED_BY_THE_USER, AgentRun, run_agent
 from honesty import client_tool_runs, failed_this_request, some_step_worked, refused_a_step, be_honest
 
 log = logging.getLogger("brain")
@@ -75,6 +75,8 @@ def agent_reply(config, messages, client_tools, on_text, on_thinking, client="",
     if outcome["status"] == SCREEN_STOPPED:
         log.info("held back the rest of an agent reply that broke the minors rule")
         return content_screen.MINORS_REPLY, content_screen.with_minors_tool(outcome["tools_used"]), outcome["raw"], None
+    if outcome.get(STOPPED_BY_THE_USER):
+        return draft.finish(outcome["answer"]) if draft else outcome["answer"], outcome["tools_used"], outcome["raw"], None
     earlier = content_screen.earlier_text(message_text(m) for m in content_screen.system_messages(messages) + conversation)
     if outcome["status"] == "client_tools":
         if content_screen.calls_cross_the_line(outcome["content"], outcome["calls"], earlier, said):

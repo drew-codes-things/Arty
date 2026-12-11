@@ -312,8 +312,8 @@ class RoomReadsNoPages(unittest.TestCase):
         with unittest.mock.patch.object(connections.hub, "call", hub), \
                 unittest.mock.patch.object(docs.shopping, "fetch_tool_text",
                                            lambda arguments: hub(docs.docs_reading.FETCH_TOOL, arguments)):
-            used, notes, _ = room.native_calls.look_up_first(room.room_config(docs.SHIPPED_CONFIG), docs.DJANGO_QUESTION)
-            owner_used, _, _ = room.native_calls.look_up_first(docs.SHIPPED_CONFIG, docs.DJANGO_QUESTION)
+            used, notes, _, _ = room.native_calls.look_up_first(room.room_config(docs.SHIPPED_CONFIG), docs.DJANGO_QUESTION)
+            owner_used, _, _, _ = room.native_calls.look_up_first(docs.SHIPPED_CONFIG, docs.DJANGO_QUESTION)
         self.assertEqual(used, ["research__web_search"])
         self.assertNotIn("from django.tasks import task", notes)
         self.assertEqual(fetched, [page])

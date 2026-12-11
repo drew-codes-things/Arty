@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const RENDERER = path.join(__dirname, '..', 'renderer');
-const SCRIPTS = ['bridge.js', 'sites.js', 'phones.js', 'questions.js', 'turnstatus.js', 'messagestamp.js', 'presenting.js', 'poller.js',
+const SCRIPTS = ['bridge.js', 'sites.js', 'phones.js', 'questions.js', 'turnstatus.js', 'messagestamp.js', 'presenting.js', 'replymode.js', 'poller.js',
   'holds.js', 'waitnote.js', 'later.js', 'recentmemory.js', 'ratings.js', 'app.js'];
 
 function matches(element, compound) {
@@ -82,7 +82,7 @@ class FakeElement {
   requestSubmit() { for (const handler of this.listeners.submit || []) handler({ preventDefault() {} }); }
 }
 
-function createWorld({ routes = {}, hidden = false } = {}) {
+function createWorld({ routes = {}, hidden = false, storage = {} } = {}) {
   const byId = new Map();
   const documentListeners = {};
   const document = {
@@ -109,7 +109,7 @@ function createWorld({ routes = {}, hidden = false } = {}) {
   };
   const context = vm.createContext({
     document, fetch, console, Promise, Math, Number, Array, Set, Map, Object, String, JSON, Date, Error, URL, TextDecoder, AbortController, AbortSignal,
-    localStorage: { getItem: () => null, setItem() {} },
+    localStorage: { getItem: (key) => storage[key] ?? null, setItem: (key, value) => { storage[key] = String(value); } },
     Notification: class { close() {} },
     Audio: class {},
     setTimeout: (callback, ms) => { timers.push({ callback, ms }); return timers.length; },

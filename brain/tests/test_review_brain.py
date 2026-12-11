@@ -41,6 +41,9 @@ NEWS_PAGE = "News | https://news.example.org/a\n[3] link \"Read more\""
 LINKEDIN_PAGE = "Feed | https://www.linkedin.com/feed/\n[3] button \"Post\""
 
 
+CLIENT_SECONDS = 10
+
+
 class Server(unittest.TestCase):
     def setUp(self):
         store.init()
@@ -50,8 +53,8 @@ class Server(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
-    def request(self, method, path, body=None, headers=None, authorised=True):
-        connection = http.client.HTTPConnection(*self.server.server_address, timeout=10)
+    def request(self, method, path, body=None, headers=None, authorised=True, seconds=CLIENT_SECONDS):
+        connection = http.client.HTTPConnection(*self.server.server_address, timeout=seconds)
         self.addCleanup(connection.close)
         sent = {"Authorization": f"Bearer {KEY}"} if authorised else {}
         sent.update(headers or {})

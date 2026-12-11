@@ -5,6 +5,8 @@ import shlex
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
+import outside_commands
+
 SHELL_PUNCTUATION = "();<>|&"
 LOOSE_TOKEN = re.compile(r"[();<>|&]+|[^\s();<>|&]+")
 ENV_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -858,12 +860,7 @@ def has_global_flag(words: list[str], settings: dict) -> bool:
 
 
 def package_runner_fetches(words: list[str]) -> bool:
-    for word in words[1:]:
-        if word in NPX_LOCAL_ONLY:
-            return False
-        if not word.startswith("-"):
-            return True
-    return True
+    return not outside_commands.installs_nothing(words[1:], NPX_LOCAL_ONLY)
 
 
 def creates_from_a_package(program: str, words: list[str], action: str) -> bool:

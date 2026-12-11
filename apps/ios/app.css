@@ -56,6 +56,7 @@
   --control-h: 44px;
   --control-h-sm: 36px;
   --touch: 44px;
+  --touch-target: 48px;
 
   --sans: "IBM Plex Sans", -apple-system, system-ui, sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
@@ -263,6 +264,17 @@ h1, h2, h3, h4, h5, h6 { margin: 0; font-weight: 600; letter-spacing: -.012em; }
   transition: border-color var(--dur) var(--ease);
 }
 .composer-row:focus-within { border-color: var(--line-control); }
+.reply-mode { display: flex; margin: 0 0 calc(var(--s-1) * -1) var(--s-1); }
+.reply-option {
+  display: grid; place-items: center; min-width: var(--touch-target); min-height: var(--touch-target); padding: 0;
+  border: 0; background: transparent; color: var(--muted); font-size: var(--fs-sm); font-weight: 500;
+}
+.reply-option span {
+  padding: var(--s-1) var(--s-3); border: 1px solid transparent; border-radius: var(--r-pill);
+  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.reply-option:active span { background: var(--press); color: var(--text); }
+.reply-option.chosen span { background: var(--raised); border-color: var(--line-strong); color: var(--text); }
 .composer-row .icon-button { font-size: 26px; line-height: 1; }
 .composer textarea, .composer textarea:focus, .composer textarea:hover {
   flex: 1; min-height: var(--touch); max-height: 160px; padding: 10px var(--s-1); resize: none;

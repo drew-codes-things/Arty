@@ -41,6 +41,7 @@ import app.arty.core.HeldWatcher
 import app.arty.core.LaterItem
 import app.arty.core.LearnedFact
 import app.arty.core.Ratings
+import app.arty.core.ReplyMode
 import app.arty.core.RatingOutcome
 import app.arty.core.UndoOutcome
 import app.arty.core.WaitNote
@@ -101,6 +102,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         const val NOT_FOUND = 404
         const val PREFS = "arty"
         const val PREF_AUTO_SPEAK = "autoSpeak"
+        const val PREF_REPLY_MODE = "replyMode"
         const val PREF_LAST_CHAT = "lastChat"
         const val PREF_MODEL_CHOICE = "modelChoice"
         const val PREF_UPDATE_CHECK = "updateCheck"
@@ -141,6 +143,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     var partialReply by mutableStateOf<String?>(null); private set
     private var spokenEarly = ""
     var autoSpeak by mutableStateOf(prefs.getBoolean(PREF_AUTO_SPEAK, false)); private set
+    var replyMode by mutableStateOf(ReplyMode.stored(prefs.getString(PREF_REPLY_MODE, null))); private set
     var held by mutableStateOf(HeldSnapshot(emptyList(), 0L)); private set
     var modelsKnown by mutableStateOf(false); private set
     var foreground by mutableStateOf(true); private set
@@ -453,7 +456,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         noteWaitWhileSending()
         waitJob = viewModelScope.launch {
             try {
-                val jobId = withContext(Dispatchers.IO) { client.startChat(history, current.model, ChatIds.plain(current.id)) }
+                val jobId = withContext(Dispatchers.IO) { client.startChat(history, current.model, ChatIds.plain(current.id), ReplyMode.forTurn(replyMode, inCall)) }
                 update(current.copy(pendingJobId = jobId))
                 awaitReply(current.id, jobId)
             } catch (error: ArtyException) {
@@ -753,6 +756,11 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleAutoSpeak() {
         autoSpeak = !autoSpeak
         prefs.edit().putBoolean(PREF_AUTO_SPEAK, autoSpeak).apply()
+    }
+
+    fun chooseReplyMode(mode: ReplyMode) {
+        replyMode = mode
+        prefs.edit().putString(PREF_REPLY_MODE, mode.stored).apply()
     }
 
     // ---- tasks, schedules, memory ----
