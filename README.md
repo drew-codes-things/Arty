@@ -77,8 +77,9 @@ together: [how to link them](docs/arty-cli-and-starfire.md).
 
 ## Download
 
-Everything to install is on the [Releases](../../releases) page. The latest release is **Arty 1.9.0**
-([release notes](docs/release-notes-2026-12-10-1.9.0.md)):
+Everything to install is on the [Releases](../../releases) page. The latest release is **Arty 1.9.1**, a server update
+([release notes](docs/release-notes-2026-12-12-1.9.1.md)); the apps are still the 1.9.0 builds
+([1.9.0 notes](docs/release-notes-2026-12-10-1.9.0.md)):
 
 | Download | What it is |
 |---|---|

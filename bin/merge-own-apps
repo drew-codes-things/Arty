@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+import os
+import sys
+
+SHOWN_SUFFIXES = ("_URL", "_USER")
+SECRET_SUFFIXES = ("_PASSWORD", "_SECRET", "_KEY")
+SHOW_FLAG = "--show"
+PRIVATE_MODE = 0o600
+SAVED_MARKER = "<set>"
+
+
+def setting_name(line: str) -> str | None:
+    if line.lstrip().startswith("#"):
+        return None
+    name, separator, _ = line.partition("=")
+    return name.strip() if separator and name.strip() else None
+
+
+def setting_value(line: str) -> str:
+    return line.partition("=")[2].strip()
+
+
+def read_changes(lines) -> dict[str, str]:
+    changes = {}
+    for line in lines:
+        text = line.rstrip("\n")
+        name = setting_name(text)
+        if name is not None:
+            changes[name] = text.partition("=")[2]
+    return changes
+
+
+def merge(current_lines: list[str], changes: dict[str, str]) -> list[str]:
+    merged, written = [], set()
+    for line in current_lines:
+        name = setting_name(line)
+        if name not in changes:
+            merged.append(line)
+        elif name not in written:
+            merged.append(f"{name}={changes[name]}")
+            written.add(name)
+    merged.extend(f"{name}={value}" for name, value in changes.items() if name not in written)
+    return merged
+
+
+def public_view(current_lines: list[str]) -> list[str]:
+    shown = []
+    for line in current_lines:
+        name, value = setting_name(line), setting_value(line)
+        if name is None or not value:
+            continue
+        if name.endswith(SHOWN_SUFFIXES):
+            shown.append(f"{name}={value}")
+        elif name.endswith(SECRET_SUFFIXES):
+            shown.append(f"{name}={SAVED_MARKER}")
+    return shown
+
+
+def write_private(path: str, lines: list[str]) -> None:
+    temporary = path + ".tmp"
+    try:
+        os.remove(temporary)
+    except FileNotFoundError:
+        pass
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_MODE)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write("".join(f"{line}\n" for line in lines))
+    os.replace(temporary, path)
+
+
+def read_current(path: str) -> list[str]:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read().splitlines()
+    except FileNotFoundError:
+        return []
+
+
+def main(arguments: list[str]) -> int:
+    if len(arguments) not in (2, 3) or (len(arguments) == 3 and arguments[2] != SHOW_FLAG):
+        print(f"usage: merge-own-apps FILE [{SHOW_FLAG}] < CHANGES", file=sys.stderr)
+        return 2
+    current = read_current(arguments[1])
+    if len(arguments) == 3:
+        for line in public_view(current):
+            print(line)
+        return 0
+    write_private(arguments[1], merge(current, read_changes(sys.stdin)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -2,44 +2,81 @@
 set -euo pipefail
 PROXMOX=${PROXMOX:-proxmox}
 CT=${CT:-104}
-SECRETS_FILE=/srv/ai/secrets/own-apps.env
+SECRETS_FILE=${SECRETS_FILE:-/srv/ai/secrets/own-apps.env}
+HERE=$(cd "$(dirname "$0")" && pwd)
+MERGE_SCRIPT=$(cat "$HERE/merge-own-apps")
+CURRENT=$(mktemp)
+CHANGES=$(mktemp)
+trap 'rm -f "$CURRENT" "$CHANGES"' EXIT
 
-ask() {
-  local prompt=$1 default=${2:-} answer
-  read -rp "$prompt${default:+ [$default]}: " answer
-  printf '%s' "${answer:-$default}"
+on_brain() {
+  if [ -n "${OWN_APPS_LOCAL:-}" ]; then
+    bash -c "$1"
+  else
+    ssh "$PROXMOX" "pct exec $CT -- bash -c $(printf '%q' "$1")"
+  fi
 }
 
-echo "Connects Arty to your own Starfire Calendar and Starfire Drive apps. Leave a URL empty to skip that app. Secrets are never printed."
+current_value() {
+  { grep -m1 "^$1=" "$CURRENT" || true; } | cut -d= -f2-
+}
+
+note_change() {
+  printf '%s=%s\n' "$1" "$2" >> "$CHANGES"
+}
+
+ask_setting() {
+  local name=$1 label=$2 current answer
+  current=$(current_value "$name")
+  read -rp "$label${current:+ [$current]}: " answer
+  if [ -n "$answer" ] && [ "$answer" != "$current" ]; then
+    note_change "$name" "$answer"
+  fi
+  return 0
+}
+
+ask_secret() {
+  local name=$1 label=$2 current answer
+  current=$(current_value "$name")
+  read -rsp "$label (hidden${current:+, Enter keeps the saved one}): " answer
+  echo
+  if [ -n "$answer" ]; then
+    note_change "$name" "$answer"
+  fi
+  return 0
+}
+
+on_brain "python3 -c $(printf '%q' "$MERGE_SCRIPT") '$SECRETS_FILE' --show" > "$CURRENT"
+
+echo "Connects Arty to your own Starfire apps. Press Enter to keep what is saved; only what you type is changed. Secrets are never printed."
 echo
 echo "Calendar: switch on CalDAV in the Starfire Calendar app and make an app password in its Settings first."
-calendar_url=$(ask "CalDAV address of the calendar Arty may change (ends in /dav/<you>/<calendar>/)" "")
-calendar_user=""
-calendar_password=""
-if [ -n "$calendar_url" ]; then
-  calendar_user=$(ask "Calendar user name")
-  read -rsp "Starfire Calendar app password (hidden): " calendar_password
-  echo
-fi
+ask_setting OWN_CALENDAR_URL "CalDAV address of the calendar Arty may change (ends in /dav/<you>/<calendar>/)"
+ask_setting OWN_CALENDAR_USER "Calendar user name"
+ask_secret OWN_CALENDAR_PASSWORD "Starfire Calendar app password"
 echo
 echo "Drive: Arty signs in the way the sign-in proxy does, so the Starfire Drive app must trust this container's address."
-drive_url=$(ask "Drive address Arty can reach, e.g. http://<server>:<port>" "")
-drive_user=""
-drive_secret=""
-drive_public=""
-if [ -n "$drive_url" ]; then
-  drive_user=$(ask "Drive user name (the one the sign-in proxy passes)")
-  read -rsp "Drive proxy secret (hidden): " drive_secret
-  echo
-  drive_public=$(ask "Public Drive address for share links" "$drive_url")
+ask_setting OWN_DRIVE_URL "Drive address Arty can reach, e.g. http://<server>:<port>"
+ask_setting OWN_DRIVE_USER "Drive user name (the one the sign-in proxy passes)"
+ask_secret OWN_DRIVE_PROXY_SECRET "Drive proxy secret"
+ask_setting OWN_DRIVE_PUBLIC_URL "Public Drive address for share links"
+echo
+echo "Tasks, Read Later and Notes: each app has its own AGENT_KEY (see docs/acting-in-your-apps.md)."
+ask_setting OWN_TASKS_URL "Tasks app address Arty can reach, e.g. http://<server>:<port>"
+ask_secret OWN_TASKS_KEY "Tasks app key"
+ask_setting OWN_READ_LATER_URL "Read Later app address Arty can reach"
+ask_secret OWN_READ_LATER_KEY "Read Later app key"
+ask_setting OWN_KEEP_URL "Notes app address Arty can reach"
+ask_secret OWN_KEEP_KEY "Notes app key"
+
+if [ ! -s "$CHANGES" ]; then
+  echo "Nothing changed."
+  exit 0
 fi
 
-printf '%s\n' "OWN_CALENDAR_URL=$calendar_url" "OWN_CALENDAR_USER=$calendar_user" "OWN_CALENDAR_PASSWORD=$calendar_password" \
-  "OWN_DRIVE_URL=$drive_url" "OWN_DRIVE_USER=$drive_user" "OWN_DRIVE_PROXY_SECRET=$drive_secret" \
-  "OWN_DRIVE_PUBLIC_URL=$drive_public" |
-  ssh "$PROXMOX" "pct exec $CT -- bash -c 'umask 077; cat > $SECRETS_FILE.tmp && mv $SECRETS_FILE.tmp $SECRETS_FILE'"
-echo "Saved on CT $CT (root only)."
-if [ -n "$calendar_url" ]; then
+on_brain "python3 -c $(printf '%q' "$MERGE_SCRIPT") '$SECRETS_FILE'" < "$CHANGES"
+echo "Saved on CT $CT (root only). Lines you did not change were kept."
+if [ -z "${OWN_APPS_LOCAL:-}" ] && grep -q '^OWN_CALENDAR_URL=.' "$CURRENT" "$CHANGES"; then
   echo "Checking Arty can read the calendar:"
   ssh "$PROXMOX" "pct exec $CT -- bash -c '. /srv/ai/secrets/brain.env; curl -s -X POST -H \"Authorization: Bearer \$ARTY_API_KEY\" -H \"Content-Type: application/json\" -d \"{\\\"arguments\\\":{\\\"days\\\":1}}\" http://127.0.0.1:8081/v1/tools/calendar_app_events'" | python3 -c 'import sys, json; lines = (json.load(sys.stdin).get("result") or "no answer").splitlines(); events = [line for line in lines if line.startswith("#")]; print(f"read {len(events)} events for today" if events or lines[0].startswith("Nothing") or lines[0].startswith("[") else lines[0])'
 fi

@@ -802,7 +802,7 @@ class StepsOfACutOffReply(unittest.TestCase):
                      "workspace__read_file", "homelab__service_status", "use_tools", "homelab__nextcloud_list",
                      "homelab__nextcloud_get", "homelab__nextcloud_search", "homelab__list_desktop_snapshots",
                      "homelab__proxmox_status", "homelab__pufferpanel_servers", "homelab__diagnose",
-                     "homelab__weekly_report"):
+                     "homelab__weekly_report", "tasks_today", "keep_search", "read_later_list"):
             with self.subTest(read=name):
                 self.assertFalse(pc_turn.is_an_action(name))
         for name in ("email_send", "workspace__gmail_send", SAVE, "memory__delete_entities", "calendar_add",
@@ -811,7 +811,8 @@ class StepsOfACutOffReply(unittest.TestCase):
                      "workspace__window_action", "homelab__snapshot_desktop", "quiz_mark", "quiz_next", "research__git",
                      "workspace__youtube_play", "workspace__browser_play", "workspace__browser_open", "convert_file",
                      "research__reindex_library", "a_tool_added_tomorrow__do_something", "homelab__nextcloud_upload",
-                     "homelab__start_guest", "homelab__pufferpanel_power"):
+                     "homelab__start_guest", "homelab__pufferpanel_power", "tasks_add", "tasks_done", "keep_add",
+                     "read_later_add"):
             with self.subTest(action=name):
                 self.assertTrue(pc_turn.is_an_action(name))
 

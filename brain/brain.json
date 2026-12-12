@@ -577,6 +577,60 @@
         "epub"
       ]
     },
+    "tasks_app": {
+      "description": "the user's own Starfire Tasks app: what is due today, add a task, tick one off",
+      "tools": [
+        "tasks_today",
+        "tasks_add",
+        "tasks_done"
+      ],
+      "keywords": [
+        "my tasks",
+        "task list",
+        "tasks app",
+        "starfire tasks",
+        "to my tasks",
+        "due today",
+        "overdue",
+        "tick off my task",
+        "mark my task",
+        "my to-do app"
+      ]
+    },
+    "read_later_app": {
+      "description": "the user's own Starfire Read Later app: save a link to read later, see the reading list",
+      "tools": [
+        "read_later_add",
+        "read_later_list"
+      ],
+      "keywords": [
+        "read later",
+        "read-later",
+        "reading list",
+        "save this link",
+        "save this article",
+        "save that link",
+        "bookmark",
+        "starfire read"
+      ]
+    },
+    "keep_app": {
+      "description": "the user's own Starfire Notes app: save a note, find notes",
+      "tools": [
+        "keep_add",
+        "keep_search"
+      ],
+      "keywords": [
+        "keep notes",
+        "my notes app",
+        "starfire notes",
+        "note that",
+        "make a note",
+        "jot down",
+        "jot this",
+        "in my notes"
+      ]
+    },
     "calendar": {
       "description": "the user's calendar: events, meetings, appointments",
       "tools": [

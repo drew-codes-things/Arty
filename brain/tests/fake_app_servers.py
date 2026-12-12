@@ -357,3 +357,33 @@ class FakeDrive(_Running):
     @property
     def url(self) -> str:
         return f"http://{LOOPBACK}:{self.port}"
+
+
+class FakeKeyedApp(_Running):
+    def __init__(self, key="k" * 40, redirect_to=""):
+        self.key, self.redirect_to = key, redirect_to
+        self.requests: list[dict] = []
+        self.answers: dict[tuple[str, str], tuple[int, object]] = {}
+        outer = self
+
+        class Handler(_QuietHandler):
+            def respond(self):
+                parts = urllib.parse.urlsplit(self.path)
+                raw = self.body()
+                outer.requests.append({"method": self.command, "path": parts.path, "query": urllib.parse.parse_qs(parts.query),
+                                       "body": json.loads(raw) if raw else None, "authorization": self.headers.get("Authorization")})
+                if outer.redirect_to:
+                    self.answer(302, headers={"Location": outer.redirect_to})
+                elif self.headers.get("Authorization") != f"Bearer {outer.key}":
+                    self.answer(401, b'{"error": "that key is not accepted"}')
+                else:
+                    status, value = outer.answers.get((self.command, parts.path), (404, {"error": "no such route"}))
+                    self.answer(status, json.dumps(value).encode())
+
+            do_GET = do_POST = respond
+
+        super().__init__(ThreadingHTTPServer((LOOPBACK, 0), Handler))
+
+    @property
+    def url(self) -> str:
+        return f"http://{LOOPBACK}:{self.port}"

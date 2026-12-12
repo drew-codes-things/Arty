@@ -263,7 +263,7 @@ When the GPU is busy (same check as `GET /v1/wait`), a chat message that would n
 - For apps: `GET /v1/calendar?days=30` (Arty's and Google's events as JSON: id (Arty's only), title, start, end, all_day, location, repeats, calendar), `POST /v1/calendar` with `{title, when, duration_minutes, location}`, `DELETE /v1/calendar/{id}`.
 - Google Calendar is optional and shown alongside: each calendar's "secret address in iCal format", stored root-only in `/srv/ai/secrets/calendar.env` by `bin/set-calendar` (run from the laptop; it never prints the links).
 - 15 minutes before each timed event, Arty sends "📅 Coming up" to Updates in the phone and desktop apps. The briefings include the day's events.
-- Your own Starfire Calendar app (over CalDAV), your own mailbox (IMAP and SMTP) and your own Starfire Drive app: `calendar_app_events` and `email_inbox` can be called with `POST /v1/tools/<name>`; the tools that send, change, save or share answer `400` there, because they only run in a chat after a yes. See [Email, Calendar and Drive](acting-in-your-apps.md).
+- Your own Starfire Calendar app (over CalDAV), your own mailbox (IMAP and SMTP) and your own Starfire Drive app: `calendar_app_events` and `email_inbox` can be called with `POST /v1/tools/<name>`; the tools that send, change, save or share answer `400` there, because they only run in a chat after a yes. The Starfire Tasks, Read Later and Notes tools (`tasks_today`, `read_later_list`, `keep_search` and the rest) are not callable here at all. See [Email, Calendar and Drive](acting-in-your-apps.md).
 
 ## Lectures
 

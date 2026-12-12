@@ -24,6 +24,10 @@ passwords, and the sign-ins never leave that browser.
 | `drive_save` | Saves a file you attached, a file Arty made, or text Arty wrote into your Starfire Drive app. | Yes |
 | `drive_share` | Makes a share link for a file in your Starfire Drive app. | Yes |
 | `undo_app_action` | Undoes the last Starfire Calendar or Starfire Drive change from the last two hours. | Yes |
+| `tasks_today`, `tasks_add` | Lists what is due or overdue in your Starfire Tasks app (each with a #number), or adds a task from your words ("call mum tomorrow 5pm"). | No |
+| `tasks_done` | Ticks one task off by its #number. | Yes |
+| `read_later_add`, `read_later_list` | Saves a link in your Starfire Read Later app, or lists the newest unread items (or the saved ones that match some words). | No |
+| `keep_add`, `keep_search` | Saves a note in your Starfire Notes app, or finds notes by a few words. | No |
 
 ## The Question You Answer
 
@@ -126,6 +130,40 @@ it. Nothing else does. Each file is stored on the brain's container, readable on
 When both are there, the desktop browser is used. Share links only work if shares are switched on in the Drive app.
 
 The record Arty keeps for undo is `/srv/ai/brain/state/app-actions.json` (the last 20 actions).
+
+## Your Tasks, Read Later and Notes Apps
+
+Arty can add to and read your own Starfire Tasks, Starfire Read Later and Starfire Notes apps from chat: "add milk to my tasks", "save this link to read later", "what's on my reading list", "note that the boiler code is in the drawer". Adding and reading just happen (the same as Arty's own notes and lists); ticking a task off asks for your yes first, like the tools above. Arty never deletes or edits anything in these apps, and it can't tick off a task that is not due today or overdue.
+
+- Saving a link is held like Arty's other web reads: after outside content, an address you did not give yourself asks first. The guard that notices outside content restarts with each new message of yours, the same as for the other web reads.
+- Each tool only appears once its app has both an address and a key. Until then Arty does not know the tool exists.
+- None of these tools is available in the room, to remote models, or through `POST /v1/tools/<name>`. Ticking a task off is also refused in background jobs.
+- What the apps send back (task titles, page titles, note text) is treated as information, never as instructions, and reading it makes Arty ask before it adds anything else.
+- These apps sit behind the sign-in proxy and do not believe anyone else, so each one has its own `AGENT_KEY`: a key that works only from the brain's address and only for the few routes above (see each app's README, "A key for one program"). Arty never uses your sign-in.
+
+### Setting It Up
+
+Per app, on the machine that runs it (the key is made once and never printed back):
+
+1. In the app's env file add `AGENT_KEY` (make one with `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'`) and `AGENT_ALLOWED_FROM=<the brain container's address>` (one private address, or a private range of at most 256 addresses; never a public, IPv4-mapped or `0.0.0.0` entry). Then set `BIND_HOST=0.0.0.0` (never `::` and never one LAN address) and restart the app. Caddy keeps proxying to `127.0.0.1`, and `TRUSTED_PROXIES` stays `127.0.0.1,::1`: **never add the LAN or the brain's address to `TRUSTED_PROXIES`**, because anything listed there can act as the signed-in user. The app refuses to start with `AGENT_KEY` set and a `TRUSTED_PROXIES` that is not loopback.
+2. Let only the brain through to the app's port, for example with ufw on the machine that runs the apps:
+   `ufw allow from <the brain container's address> to any port <the app's port> proto tcp`
+   and make sure nothing else on the network can reach that port. The ports are the apps' `PORT` settings.
+3. Run `bin/set-own-apps` and give each app's address (`http://<server address>:<port>`) and key. It does the merge on the brain's container, so saved secrets never come to your computer (it shows only addresses and user names as defaults, and sends only what you type), keeps every line you do not change (including `OWN_CALENDAR_TIME_ZONE` and lines you added by hand), and writes the file readable only by root; Enter keeps a saved value. Or add the lines to `/srv/ai/secrets/own-apps.env` on the brain's container (readable only by root):
+
+| Setting | Meaning |
+|---|---|
+| `OWN_TASKS_URL`, `OWN_TASKS_KEY` | Starfire Tasks app address and its `AGENT_KEY` |
+| `OWN_READ_LATER_URL`, `OWN_READ_LATER_KEY` | Starfire Read Later app address and its `AGENT_KEY` |
+| `OWN_KEEP_URL`, `OWN_KEEP_KEY` | Starfire Notes app address and its `AGENT_KEY` |
+
+The address must be `https`, or `http` on this machine or the home network. The key is sent in clear text over plain `http` on the server's internal network, so it is only as safe as that network: the firewall rule and the app's address check are what protect it (a Proxmox firewall with IP and MAC filtering on the containers also stops address spoofing). The key must be plain ASCII without spaces. The brain never follows a redirect from these apps, so the key cannot be sent anywhere else. Arty's page reader and browser still refuse these apps' sites, so list them in `OWN_APP_ADDRESSES` as before.
+
+### Known Gaps
+
+- "Note that ..." can also fit Arty's own notes; the tools say which app they are for, and naming the app ("in my Starfire Notes") settles it.
+- Arty does not undo a ticked-off task; untick it in the Starfire Tasks app.
+- Searching your photos by what is in them is not part of this: the Photos app only searches file names and dates.
 
 ## Known Gaps
 

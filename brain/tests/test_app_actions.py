@@ -31,6 +31,7 @@ import own_calendar  # noqa: E402
 import own_drive  # noqa: E402
 import policy  # noqa: E402
 import shortcuts  # noqa: E402
+import web_app_tools  # noqa: E402
 from fake_app_servers import FakeCalDav, FakeDrive, FakeImap, FakeSmtp  # noqa: E402
 from native_tools import BACKGROUND_ONLY_EXCLUDED, NATIVE_TOOLS  # noqa: E402
 from test_round_timings import TimedEngine, answer, offline_turns  # noqa: E402
@@ -261,7 +262,7 @@ class OfferedOnceConnected(AppTestCase):
         self.settings_file(own_drive, "drive.env", {})
         self.assertEqual(self.offered(), {"email_inbox", "email_read", "email_draft", "email_send", "email_reply"})
         self.own_apps()
-        self.assertEqual(self.offered(), set(app_actions.TOOLS))
+        self.assertEqual(self.offered(), set(app_actions.TOOLS) - set(web_app_tools.TOOLS))
 
 
 SEND = {"to": SAM, "subject": "Late", "body": "Running late, sorry."}

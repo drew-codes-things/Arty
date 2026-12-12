@@ -19,7 +19,10 @@ import media
 import named_model
 import own_calendar
 import own_drive
+import own_web_apps
 import undo
+import web_app_tools
+from own_web_apps import WebAppError
 
 STATE_FILE = Path(os.environ.get("APP_ACTIONS_STATE", "/srv/ai/brain/state/app-actions.json"))
 KEPT_ACTIONS = 20
@@ -174,8 +177,10 @@ TOOL_APPS = {"email_inbox": {"email"}, "email_read": {"email"}, "email_draft": {
              "calendar_app_move": {"calendar"}, "calendar_app_cancel": {"calendar"}, "drive_save": {"drive"},
              "drive_share": {"drive"}, "undo_app_action": {"calendar", "drive"}, "set_inbox_tidy": {"email"},
              "always_allow_inbox_change": {"email"}}
+TOOLS.update(web_app_tools.TOOLS)
+TOOL_APPS.update({name: {f"web_{web_app_tools.TOOL_APP[name].lower()}"} for name in web_app_tools.TOOLS})
 ASKS_FIRST = frozenset({"email_send", "email_reply", "calendar_app_add", "calendar_app_move", "calendar_app_cancel",
-                        "drive_save", "drive_share", "undo_app_action"})
+                        "drive_save", "drive_share", "undo_app_action"}) | web_app_tools.ASKS_FIRST
 
 
 def _is_set_up(load) -> bool:
@@ -196,7 +201,8 @@ def browser_apps_reachable() -> set[str]:
 
 def connected_apps() -> set[str]:
     loaders = {"email": mail_box.load_settings, "calendar": own_calendar.load_settings, "drive": own_drive.load_settings}
-    return {app for app, load in loaders.items() if _is_set_up(load)} | browser_apps_reachable()
+    web_apps = {f"web_{app.lower()}" for app in own_web_apps.APP_NAMES if web_app_tools.is_set_up(app)}
+    return {app for app, load in loaders.items() if _is_set_up(load)} | browser_apps_reachable() | web_apps
 
 
 def is_offered(name: str, connected: set[str]) -> bool:
@@ -696,21 +702,23 @@ PREPARERS = {
     "drive_save": lambda arguments, words, config: prepare_drive_save(arguments),
     "drive_share": lambda arguments, words, config: prepare_drive_share(arguments),
     "undo_app_action": lambda arguments, words, config: prepare_undo(config),
+    "tasks_done": lambda arguments, words, config: Prepared(*web_app_tools.prepare_tasks_done(arguments)),
 }
 QUIET_RUNNERS = {
     "email_inbox": lambda arguments, config: email_inbox(arguments),
     "email_read": lambda arguments, config: email_read(arguments),
     "email_draft": lambda arguments, config: email_draft(arguments),
     "calendar_app_events": calendar_app_events,
+    **{name: (lambda arguments, config, run=run: run(arguments)) for name, run in web_app_tools.RUNNERS.items()},
 }
-APP_ERRORS = (Refused, mail_box.MailError, own_calendar.CalendarAppError, own_drive.DriveAppError,
+APP_ERRORS = (Refused, WebAppError, mail_box.MailError, own_calendar.CalendarAppError, own_drive.DriveAppError,
               browser_apps.BrowserAppError, OSError, ValueError, KeyError, TypeError)
 
 
 def _failure(name: str, error: Exception) -> str:
     if isinstance(error, browser_apps.SignInNeeded):
         return str(error)
-    if isinstance(error, Refused):
+    if isinstance(error, (Refused, WebAppError)):
         return f"Couldn't do that. {error}"
     log.warning("%s failed: %s: %s", name, type(error).__name__, error)
     return f"tool error: {name} didn't work ({type(error).__name__}: {error})."

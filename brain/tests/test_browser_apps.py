@@ -30,6 +30,7 @@ import mail_box  # noqa: E402
 import own_calendar  # noqa: E402
 import own_drive  # noqa: E402
 import policy  # noqa: E402
+import web_app_tools  # noqa: E402
 from api_support import ApiError  # noqa: E402
 from test_app_actions import AppTestCase, call  # noqa: E402
 from test_round_timings import TimedEngine, answer, offline_turns  # noqa: E402
@@ -376,7 +377,7 @@ class GmailThroughTheBrowser(BrowserTestCase):
 
     def test_mailbox_only_tools_stay_off_without_mail_settings(self):
         offered = {name for name in app_actions.TOOLS if app_actions.is_offered(name, app_actions.connected_apps())}
-        self.assertEqual(offered, set(app_actions.TOOLS) - {"email_inbox", "email_read", "email_draft"})
+        self.assertEqual(offered, set(app_actions.TOOLS) - set(web_app_tools.TOOLS) - {"email_inbox", "email_read", "email_draft"})
 
 
 class NeverDirectlyCallable(BrowserTestCase):

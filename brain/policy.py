@@ -10,6 +10,7 @@ import installs
 import outside_commands
 import prices
 import wake_pc
+import web_app_tools
 
 log = logging.getLogger("brain")
 
@@ -45,13 +46,13 @@ UNTRUSTED_READS = ["fetch__*", "research__web_search", "research__read_document"
                    "workspace__active_window", "research__git", "homelab__nextcloud_list", "homelab__pufferpanel_servers",
                    "calendar_events", "note_search", "quiz_next", "quiz_progress", "list_show", "list_add", "list_done",
                    "deadlines_show", "deadline_done", "recall_conversations", "list_tasks", "list_scheduled",
-                   "week_recap"]
+                   "week_recap", *web_app_tools.READS]
 AFTER_UNTRUSTED = ["memory__create_*", "memory__add_*", "memory__delete_*", "workspace__run_command", "workspace__type_text",
                    "workspace__open_app", "workspace__press_keys", "workspace__click", "workspace__write_file", "workspace__edit_file",
                    "workspace__set_clipboard", "workspace__email_draft_link", "email_draft", "homelab__nextcloud_upload",
                    "start_background_task", "schedule_task", "add_watcher", "set_daily_briefing", "set_inbox_tidy",
                    "always_allow_inbox_change", "pause_job", "resume_job", "delete_job", "workspace__own_app_request",
-                   "workspace__drive_upload", "workspace__gmail_send"]
+                   "workspace__drive_upload", "workspace__gmail_send", *web_app_tools.WRITES]
 SCREEN_NOTE = re.compile(r"<\s*screen\b", re.IGNORECASE)
 LOCAL_CLIENT_TOOLS = ["read_file", "list_files", "glob", "grep", "search", "write_file", "edit_file", "multi_edit",
                       "notebook_edit", "run_command", "command_output", "stop_command", "todo_write", "undo_edits"]
@@ -61,7 +62,7 @@ THINKING_SAFE_TOOLS = frozenset({
     "use_tools", "time__get_current_time", "time__convert_time", "calculate", "date_maths", "date_facts", "clock_maths",
     "place_time", "convert_units", "list_clear", "note_save", "note_delete", "deadline_add", "card_add", "quiz_mark"})
 UNTRUSTED_NOTE = "asked for after reading outside content (a web page, email or file)"
-WEB_READS = {"read_web_page": "url", "check_price": "url", "fetch__fetch": "url"}
+WEB_READS = {"read_web_page": "url", "check_price": "url", "fetch__fetch": "url", "read_later_add": "url"}
 WEB_LINK = re.compile(r"https?://[^\s<>\"'`\])]+")
 LINK_END = ".,;:!?"
 NAMED_HOST = re.compile(r"[a-z0-9][a-z0-9.-]*")

@@ -1728,7 +1728,10 @@ def carried_out(turn: AgentTurn, call: dict, calls: list, name: str, arguments: 
     if policy.matches(name, turn.hidden):
         return HIDDEN_TOOL_RESULT, None
     if name in app_actions.ASKS_FIRST:
-        return run_app_action(turn, call, calls, name, arguments)
+        result, outcome = run_app_action(turn, call, calls, name, arguments)
+        if outcome is None:
+            policy.remember_tool_result(turn.context, name, result, turn.rules)
+        return result, outcome
     if refused := home_network_fetch(name, arguments):
         return refused, None
     if turn.run.room and name in policy.WEB_READS:

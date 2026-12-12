@@ -41,7 +41,7 @@ STARTED_BEFORE = ("Not run again: {name} was already started for this same messa
 NAMED_READS = frozenset({
     "analyse_sound", "ask_other_model", "ask_user", "email_inbox", "email_read", "identify_song", "list_jobs",
     "list_models", "list_tasks", "look_at_attachment", "quiz_progress", "read_attached_file", "read_image_text",
-    "spreadsheet", "week_recap", "homelab__diagnose", "homelab__list_desktop_snapshots", "homelab__nextcloud_get",
+    "spreadsheet", "tasks_today", "keep_search", "read_later_list", "week_recap", "homelab__diagnose", "homelab__list_desktop_snapshots", "homelab__nextcloud_get",
     "homelab__nextcloud_list", "homelab__nextcloud_search", "homelab__proxmox_status", "homelab__pufferpanel_servers", "homelab__service_status",
     "homelab__weekly_report", "workspace__active_window", "workspace__browser_read", "workspace__find_on_screen",
     "workspace__get_clipboard", "workspace__gmail_message", "workspace__gmail_read", "workspace__gmail_search",
