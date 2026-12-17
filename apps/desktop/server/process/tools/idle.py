@@ -1,11 +1,18 @@
 import ctypes
 import os
+import re
+import subprocess
 
 from process.tools import shell
 
 TICK_WRAP = 2 ** 32
 MILLISECONDS = 1000
 DBUS_TIMEOUT_SECONDS = 2
+NANOSECONDS = 1_000_000_000
+IOREG_SECONDS = 2
+IOREG = "/usr/sbin/ioreg"
+MAC_IDLE_COMMAND = (IOREG, "-c", "IOHIDSystem")
+MAC_IDLE_FIELD = re.compile(r'"HIDIdleTime"\s*=\s*(\d+)')
 DESKTOPS_REPORTING_LOCK_TIME_IN_MILLISECONDS = ("KDE",)
 
 
@@ -28,6 +35,16 @@ def windows_idle_seconds() -> float | None:
     tick_count = ctypes.windll.kernel32.GetTickCount
     tick_count.restype = ctypes.c_uint
     return idle_from_ticks(tick_count(), info.dwTime)
+
+
+def mac_idle_seconds(command=MAC_IDLE_COMMAND) -> float | None:
+    try:
+        finished = subprocess.run(list(command), capture_output=True, text=True, timeout=IOREG_SECONDS,
+                                  stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = MAC_IDLE_FIELD.search(finished.stdout) if finished.returncode == 0 else None
+    return int(found.group(1)) / NANOSECONDS if found else None
 
 
 def screensaver_call(method: str) -> int:
@@ -70,4 +87,8 @@ def linux_idle_seconds(call=screensaver_call, desktop: str | None = None) -> flo
 
 
 def seconds_idle() -> float | None:
-    return windows_idle_seconds() if shell.is_windows() else linux_idle_seconds()
+    if shell.is_windows():
+        return windows_idle_seconds()
+    if shell.is_macos():
+        return mac_idle_seconds()
+    return linux_idle_seconds()

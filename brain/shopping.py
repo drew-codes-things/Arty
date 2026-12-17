@@ -8,6 +8,9 @@ import prices
 import research
 import web_pages
 
+from sandbox_rules import ADDRESS, PUBLIC_WEB, ToolPolicy
+from tool_places import OWN_APPS_LIST, TOOL_HUB
+
 SEARCH_TOOL = "research__web_search"
 GENERAL_SEARCH_RESULTS = 8
 GENERAL_PAGES = 2
@@ -383,4 +386,8 @@ TOOLS = {
          "shops": {"type": "string", "description": "shops the user named, comma separated (e.g. 'amazon uk, argos'); leave out for Amazon UK"},
          "url": {"type": "string", "description": "a product page's address, to check just that page"}},
         [])),
+}
+POLICIES = {
+    "read_web_page": ToolPolicy(reads=(OWN_APPS_LIST,), hosts=(PUBLIC_WEB,), arguments={"url": ADDRESS}),
+    "check_price": ToolPolicy(reads=(OWN_APPS_LIST,), hosts=(PUBLIC_WEB, TOOL_HUB), arguments={"url": ADDRESS}),
 }

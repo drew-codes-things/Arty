@@ -37,6 +37,7 @@ Guides and reference for Arty. Each app and part also has its own README in its 
 |---|---|
 | [The Arty API](API.md) | Every route the apps and your own code can call |
 | [Who can run Arty's tools](tools-trust-boundary.md) | Which routes need a key, and what the checks do and do not cover |
+| [What each tool may touch](tool-sandbox.md) | The folders, web addresses and programs each tool is allowed, and how the brain enforces them |
 
 ## Release notes
 

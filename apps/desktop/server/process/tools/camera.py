@@ -8,7 +8,7 @@ import tempfile
 import time
 
 from process.config import setting
-from process.tools import computer, session, shell, win_system
+from process.tools import computer, mac_system, session, shell, win_system
 
 SETTING_SECTION = "camera"
 DEFAULT_DEVICE = "/dev/video0"
@@ -61,7 +61,19 @@ WINDOWS_VIDEO_SIZE = "1280x720"
 WINDOWS_JPEG_QUALITY = 90
 WINDOWS_CAMERAS_SCRIPT = ("Get-PnpDevice -PresentOnly -Class Camera,Image -ErrorAction SilentlyContinue | "
                           "Where-Object { $_.Status -eq 'OK' } | ForEach-Object { $_.FriendlyName }\nexit 0")
+MAC_CAMERA_LIST_SECONDS = 30
+MAC_LIST_TIMEOUT_SECONDS = 15
+MAC_FRAME_RATE = "30"
+MAC_LIST_ARGUMENTS = ["-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""]
+FFMPEG = "ffmpeg"
+MAC_VIDEO_HEADING = "AVFoundation video devices"
+MAC_AUDIO_HEADING = "AVFoundation audio devices"
+MAC_DEVICE_LINE = re.compile(r"\]\s*\[(\d+)\]\s*(.+?)\s*$")
+MAC_SCREEN_PREFIX = "Capture screen"
+MAC_CAMERA_SETTINGS = "System Settings > Privacy & Security > Camera"
+NO_FFMPEG_ON_MAC = "ffmpeg isn't installed, so Arty can't use the webcam on this Mac (brew install ffmpeg adds it)."
 _windows_cameras = {"names": [], "at": None, "problem": ""}
+_mac_cameras = {"devices": [], "at": None, "problem": ""}
 
 
 class CameraError(RuntimeError):
@@ -76,6 +88,8 @@ def device():
     chosen = setting(SETTING_SECTION, "device", "")
     if shell.is_windows():
         return str(chosen or (windows_cameras() or [""])[0])
+    if shell.is_macos():
+        return str(chosen or (mac_cameras() or [("", "")])[0][0])
     return str(chosen or DEFAULT_DEVICE)
 
 
@@ -93,13 +107,55 @@ def windows_cameras():
     return _windows_cameras["names"]
 
 
+def mac_video_devices(listing):
+    devices, in_video = [], False
+    for line in listing.splitlines():
+        if MAC_VIDEO_HEADING in line:
+            in_video = True
+        elif MAC_AUDIO_HEADING in line:
+            break
+        elif in_video and (found := MAC_DEVICE_LINE.search(line)) and not found.group(2).startswith(MAC_SCREEN_PREFIX):
+            devices.append((found.group(1), found.group(2)))
+    return devices
+
+
+def mac_ffmpeg():
+    return mac_system.known_tool(FFMPEG)
+
+
+def list_mac_cameras():
+    ffmpeg = mac_ffmpeg()
+    if ffmpeg is None:
+        return [], NO_FFMPEG_ON_MAC
+    try:
+        finished = subprocess.run([ffmpeg, *MAC_LIST_ARGUMENTS], capture_output=True, text=True, timeout=MAC_LIST_TIMEOUT_SECONDS,
+                                  stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as error:
+        return [], f"ffmpeg couldn't list the cameras ({type(error).__name__})"
+    return mac_video_devices(finished.stderr), ""
+
+
+def mac_cameras():
+    now = time.monotonic()
+    if _mac_cameras["at"] is None or now - _mac_cameras["at"] > MAC_CAMERA_LIST_SECONDS:
+        devices, problem = list_mac_cameras()
+        if problem:
+            print(f"[camera] listing the webcams failed: {problem}", flush=True)
+        _mac_cameras.update(devices=devices, at=now, problem=problem)
+    return _mac_cameras["devices"]
+
+
 def listing_problem():
+    if shell.is_macos():
+        return _mac_cameras["problem"]
     return _windows_cameras["problem"] if shell.is_windows() else ""
 
 
 def has_webcam():
     if shell.is_windows():
         return bool(windows_cameras())
+    if shell.is_macos():
+        return bool(mac_cameras())
     return bool(glob.glob(DEVICE_PATTERN))
 
 
@@ -114,6 +170,8 @@ def has_av():
 def can_capture():
     if shell.is_windows():
         return session.have("ffmpeg") or has_av()
+    if shell.is_macos():
+        return mac_ffmpeg() is not None
     return session.have("fswebcam") or session.have("ffmpeg")
 
 
@@ -124,6 +182,8 @@ def available():
 def why_not():
     if not enabled():
         return "The camera is switched off in Arty's settings."
+    if shell.is_macos() and mac_ffmpeg() is None:
+        return NO_FFMPEG_ON_MAC
     if not has_webcam():
         problem = listing_problem()
         if problem:
@@ -135,6 +195,9 @@ def why_not():
 
 
 def capture_command(out, webcam):
+    if shell.is_macos():
+        return [mac_ffmpeg() or FFMPEG, "-hide_banner", "-loglevel", "error", "-f", "avfoundation", "-framerate", MAC_FRAME_RATE, "-i",
+                webcam, "-vf", f"select=gte(n\\,{SKIPPED_FRAMES})", "-frames:v", "1", "-y", out]
     if shell.is_windows():
         return ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "dshow", "-video_size", WINDOWS_VIDEO_SIZE, "-i",
                 f"video={webcam}", "-vf", f"select=gte(n\\,{SKIPPED_FRAMES})", "-frames:v", "1", "-y", out]
@@ -175,7 +238,8 @@ def capture_image(webcam):
         except (OSError, subprocess.SubprocessError) as error:
             raise CameraError(f"the camera didn't answer ({type(error).__name__})") from None
         if result.returncode != 0 or not os.path.exists(out) or os.path.getsize(out) == 0:
-            raise CameraError("the camera gave no picture (is another program using it?)")
+            raise CameraError("the camera gave no picture (is another program using it" +
+                              (f", or is Arty off under {MAC_CAMERA_SETTINGS}?)" if shell.is_macos() else "?)"))
         with open(out, "rb") as handle:
             return handle.read()
 
@@ -187,6 +251,9 @@ def now():
 def show_notice(text=NOTICE_TEXT, seconds=NOTICE_SECONDS * 2):
     if shell.is_windows():
         win_system.desktop_notify(NOTICE_TITLE, text)
+        return
+    if shell.is_macos():
+        mac_system.desktop_notify(NOTICE_TITLE, text)
         return
     session.run(["notify-send", "--app-name=Arty", "--urgency=critical", f"--expire-time={int(seconds * 1000)}",
                  NOTICE_TITLE, text])

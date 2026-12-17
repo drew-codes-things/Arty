@@ -35,6 +35,8 @@ Everything else answers 401 without a key.
 - **Arty's own tools** (reminders, calendar, lists, models and the rest) can only be run this way if they are in
   `API_CALLABLE_NATIVE`. Others answer 400 ("only works inside a conversation").
 - **Hub tools** (`research__`, `workspace__`, `homelab__` and so on) run when the name is known to the tool hub.
+- **Every tool's sandbox rules** ([What each tool may touch](tool-sandbox.md)) are checked first: a path or web
+  address in the arguments that the tool's policy doesn't allow answers 403.
 - Before a hub tool runs, the brain still:
   - refuses to upload a private file (keys, passwords, a browser profile) with `workspace__browser_upload` (403);
   - reads the current browser page first for the click, type, key press and upload tools, so it knows which site it is acting on;

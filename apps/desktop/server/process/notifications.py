@@ -103,7 +103,7 @@ def desktop_notifications(limit=10):
     """The tool: the latest notifications from other apps, newest last."""
     items = [n for n in _recent if n["kind"] == "app"][-max(1, min(int(limit or 10), KEEP)):]
     if not items and not _can_watch():
-        system = {"win32": "Windows"}.get(sys.platform, "this system")
+        system = {"win32": "Windows", "darwin": "macOS"}.get(sys.platform, "this system")
         return f"Reading other apps' notifications isn't available on {system} yet, so I can't tell you what you missed."
     if not items:
         return "No notifications since Arty started."

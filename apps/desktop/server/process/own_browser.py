@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -30,6 +31,12 @@ WINDOWS_BINARIES = (("PROGRAMFILES", r"Google\Chrome\Application\chrome.exe"),
                     ("PROGRAMFILES", r"Microsoft\Edge\Application\msedge.exe"),
                     ("PROGRAMFILES", r"BraveSoftware\Brave-Browser\Application\brave.exe"),
                     ("LOCALAPPDATA", r"Chromium\Application\chrome.exe"))
+MAC_BINARIES = ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                "/Applications/Chromium.app/Contents/MacOS/Chromium",
+                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+                "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser")
+MAC_USER_APPLICATIONS = "~/Applications"
+MAC_USER_BINARIES = ("Google Chrome.app/Contents/MacOS/Google Chrome", "Chromium.app/Contents/MacOS/Chromium")
 DISABLED_FEATURES = ("Translate", "IsolateSandboxedIframes")
 ENABLED_FEATURES = ("LocalNetworkAccessChecks", "LocalNetworkAccessChecksWebRTC")
 COMMON_ARGUMENTS = ("--no-first-run", "--no-default-browser-check", "--disable-sync", "--password-store=basic",
@@ -271,9 +278,27 @@ def call_expression(function_source, args, hints_line):
     return f"(() => {{ {hints_line} return ({function_source})({shown}); }})()"
 
 
-def chromium_binary(platform=None, environ=None, which=shutil.which, exists=os.path.isfile):
+def user_applications_are_safe(folder=None):
+    folder = os.path.expanduser(MAC_USER_APPLICATIONS) if folder is None else folder
+    try:
+        info = os.stat(folder)
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+
+
+def mac_candidates(safe_folder):
+    user_folder = os.path.expanduser(MAC_USER_APPLICATIONS)
+    user = [os.path.join(user_folder, relative) for relative in MAC_USER_BINARIES] if safe_folder(user_folder) else []
+    return [*MAC_BINARIES, *user]
+
+
+def chromium_binary(platform=None, environ=None, which=shutil.which, exists=os.path.isfile,
+                    safe_folder=user_applications_are_safe):
     platform = sys.platform if platform is None else platform
     environ = os.environ if environ is None else environ
+    if platform == "darwin":
+        return next((path for path in mac_candidates(safe_folder) if exists(path)), "")
     if platform != "win32":
         return next((found for found in map(which, LINUX_BINARIES) if found), "")
     for variable, relative in WINDOWS_BINARIES:
@@ -388,6 +413,13 @@ def _moved_above_reserved(fd):
     return moved
 
 
+def _spawn_in_own_session(arguments, wiring):
+    try:
+        return os.posix_spawn(arguments[0], arguments, os.environ, file_actions=wiring, setsid=True)
+    except NotImplementedError:
+        return os.posix_spawn(arguments[0], arguments, os.environ, file_actions=wiring)
+
+
 def start_with_pipe(arguments):
     to_browser_read, to_browser_write = os.pipe()
     from_browser_read, from_browser_write = os.pipe()
@@ -395,7 +427,7 @@ def start_with_pipe(arguments):
     wiring = [(os.POSIX_SPAWN_OPEN, fd, os.devnull, os.O_RDWR, 0) for fd in (0, 1, 2)]
     wiring += [(os.POSIX_SPAWN_DUP2, child_read, CHILD_READ_FD), (os.POSIX_SPAWN_DUP2, child_write, CHILD_WRITE_FD)]
     try:
-        pid = os.posix_spawn(arguments[0], arguments, os.environ, file_actions=wiring, setsid=True)
+        pid = _spawn_in_own_session(arguments, wiring)
     except OSError:
         os.close(from_browser_read)
         os.close(to_browser_write)

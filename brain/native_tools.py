@@ -8,7 +8,11 @@ import sharing
 import shopping
 import timing
 import wake_pc
+import weather
 import working
+
+from sandbox_rules import Named, ToolPolicy
+from tool_places import BRAIN_DATABASE
 
 
 def _tool(name: str, description: str, properties: dict, required: list[str]) -> dict:
@@ -132,3 +136,18 @@ NATIVE_TOOLS.update({name: definition for name, (_, definition) in wake_pc.TOOLS
 NATIVE_TOOLS.update(app_actions.TOOLS)
 BACKGROUND_ONLY_EXCLUDED = {"start_background_task", "schedule_task", "cancel_scheduled", "switch_model", "email_draft", *wake_pc.TOOLS, *job_tools.CHANGING, *app_actions.ASKS_FIRST}
 API_CALLABLE_NATIVE = {*personal.TOOLS, *sharing.TOOLS, *reading_tools.TOOLS, *media_tools.TOOLS, "email_inbox", "calendar_app_events", "weather", "week_recap", "calendar_events", "calendar_add", "calendar_change", "calendar_remove", "convert_file", "recall_conversations", "notify_user", "start_background_task", "schedule_task", "list_scheduled", "cancel_scheduled", "list_tasks", "list_models", "switch_model", "ask_other_model"}
+WEATHER_SERVICE = Named("the weather service", lambda: (weather.FORECAST_URL, weather.GEOCODE_URL))
+NATIVE_POLICIES = {
+    "weather": ToolPolicy(hosts=(WEATHER_SERVICE,)),
+    "list_scheduled": ToolPolicy(writes=(BRAIN_DATABASE,)),
+    "list_tasks": ToolPolicy(writes=(BRAIN_DATABASE,)),
+    **personal.POLICIES,
+    **reckon.POLICIES,
+    **shopping.POLICIES,
+}
+NATIVE_ON_DEFAULT = frozenset({
+    "recall_conversations", "ask_user", "notify_user", "start_background_task", "schedule_task", "cancel_scheduled",
+    "list_models", "ask_other_model", "calendar_events", "calendar_add", "calendar_change", "calendar_remove",
+    "week_recap", "convert_file", "switch_model", *sharing.TOOLS, *working.TOOLS, *job_tools.TOOLS, *reading_tools.TOOLS,
+    *media_tools.TOOLS, *wake_pc.TOOLS, *app_actions.TOOLS,
+})

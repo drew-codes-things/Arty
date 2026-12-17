@@ -18,8 +18,8 @@ AUTOMATION_OFF = (f"Arty isn't allowed to ask System Events which app is in fron
                   f"Turn on System Events under Arty in {AUTOMATION_PANE}")
 NOT_AUTHORISED_FOR_APPLE_EVENTS = "-1743"
 
-SCREENCAPTURE = "screencapture"
-OSASCRIPT = "osascript"
+SCREENCAPTURE = "/usr/sbin/screencapture"
+OSASCRIPT = "/usr/bin/osascript"
 CAPTURE_SECONDS = 15
 ASK_SECONDS = 5
 MAX_DETAIL_CHARS = 200

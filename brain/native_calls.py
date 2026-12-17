@@ -25,6 +25,7 @@ import sharing
 import secret_scrub
 import shopping
 import store
+import tool_sandbox
 import wake_pc
 import weather
 import weekly_recap
@@ -201,7 +202,10 @@ def weather_for(arguments: dict, home: dict | None) -> str:
 
 
 def run_native(name, arguments, config, background, task):
-    result, waiting = native_tool_result(name, arguments, config, background, task)
+    if refused := tool_sandbox.refusal(name, arguments):
+        return refused, None
+    result, waiting = tool_sandbox.run_confined(name, lambda: native_tool_result(name, arguments, config, background, task),
+                                                lambda refused: (refused, None))
     return held_actions.scrubbed_result(result), waiting
 
 

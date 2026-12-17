@@ -288,9 +288,11 @@ def _session_idle_seconds():
         return None
 
 
-def watch_here(platform_is_windows=None, desktop_kind=None, desktop_name=None):
+def watch_here(platform_is_windows=None, desktop_kind=None, desktop_name=None, platform_is_macos=None):
     if (shell.is_windows() if platform_is_windows is None else platform_is_windows):
         return _working_reader(idle.windows_idle_seconds)
+    if (shell.is_macos() if platform_is_macos is None else platform_is_macos):
+        return _working_reader(idle.mac_idle_seconds)
     kind = session.kind() if desktop_kind is None else desktop_kind
     name = idle.current_desktop() if desktop_name is None else desktop_name
     attempts = []

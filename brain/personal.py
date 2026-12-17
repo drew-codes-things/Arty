@@ -11,6 +11,9 @@ from datetime import datetime
 
 import store
 
+from sandbox_rules import ToolPolicy
+from tool_places import BRAIN_DATABASE
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS list_items (
   id INTEGER PRIMARY KEY, list TEXT NOT NULL, item TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL
@@ -390,3 +393,4 @@ def quiz_turn(text: str, judge, client: str = "", something_else: bool = False) 
     # The model's feedback adds something when they're right; when wrong, the answer itself says it all.
     verdict = f"Right! {feedback}".strip() if correct else f"Not quite: the answer is {card['answer']}."
     return _ask(quiz, quiz["topic"], verdict)
+POLICIES = {name: ToolPolicy(writes=(BRAIN_DATABASE,)) for name in TOOLS}

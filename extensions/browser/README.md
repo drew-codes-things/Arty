@@ -121,7 +121,8 @@ Version 1.7 asks Arty Desktop for the pairing code through the browser's native 
 extension connects without pasting anything. Arty Desktop looks for browsers that have the extension (by its fixed id
 in Chrome, Chromium, Edge, Brave, Opera and Vivaldi, by `arty-browser@arty.home` in Firefox) each time it starts, and
 for each one writes a small connector (`app.arty.desktop`) into your own user folders only: a manifest in the
-browser's `NativeMessagingHosts` folder on Linux, a key under `HKEY_CURRENT_USER` on Windows. No administrator rights
+browser's `NativeMessagingHosts` folder on Linux, the same folder under `~/Library/Application Support` on macOS (Mozilla's
+is `~/Library/Application Support/Mozilla/NativeMessagingHosts`), a key under `HKEY_CURRENT_USER` on Windows. No administrator rights
 are used. The connector is a short standalone Python script in Arty Desktop's data folder. It answers only the Arty
 extension (the browser starts it only for the extension id or add-on id named in its manifest, and the script checks
 that again before reading anything), takes one message of at most 4 KB, and replies with the pairing code or with
@@ -138,7 +139,9 @@ itself has a **Connect** button, which turns connecting by itself on and writes 
 is open it connects within half a minute. The button under the list switches connecting by itself off (which
 removes every connector Arty wrote) and on again. On Linux, switch it off there before deleting the Arty AppImage; the Windows
 uninstaller removes the connector by itself. Opera and Vivaldi on Windows read Chrome's key, and on Linux the
-connector is written into their own config folders: both are not tested yet.
+connector is written into their own config folders: both are not tested yet. On macOS the connector goes into
+each browser's own folder under `~/Library/Application Support` (`Google/Chrome`, `Chromium`, `Microsoft Edge`,
+`BraveSoftware/Brave-Browser`, `Vivaldi`, `com.operasoftware.Opera`); switch it off there before deleting Arty Desktop.
 
 After pulling a newer version, click the reload icon on its card. Version 1.2 has a fixed extension id that Arty
 Desktop checks, so when updating from 1.1 remove the old card and choose **Load unpacked** again; Arty Desktop

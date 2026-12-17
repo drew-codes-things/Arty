@@ -1,9 +1,12 @@
 import subprocess
 import sys
 import types
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from process.tools import mac_desktop
 
@@ -137,7 +140,7 @@ def test_a_screenshot_is_taken_with_screencapture_as_an_argument_list(bridge, tm
 
     monkeypatch.setattr(mac_desktop.subprocess, "run", run)
     mac_desktop.capture(out)
-    assert ran == [["screencapture", "-x", "-m", "-t", "png", str(out)]]
+    assert ran == [[mac_desktop.SCREENCAPTURE, "-x", "-m", "-t", "png", str(out)]]
 
 
 def test_a_screenshot_without_screen_recording_is_refused_before_capturing(bridge, commands, tmp_path):
@@ -261,16 +264,16 @@ def test_open_windows_are_listed_from_quartz_with_their_numbers(bridge):
 
 def test_the_front_app_comes_from_system_events_and_its_title_from_quartz(bridge, commands):
     bridge.windows = [window(5, 40, "Finder", "Desktop"), window(6, 41, "TextEdit", "notes.txt")]
-    commands.answers["osascript"] = ("41\tTextEdit\tcom.apple.TextEdit\n", "", 0)
+    commands.answers[mac_desktop.OSASCRIPT] = ("41\tTextEdit\tcom.apple.TextEdit\n", "", 0)
     front = mac_desktop.front_window()
     assert front == ("TextEdit", "notes.txt") and front.bundle_id == "com.apple.TextEdit"
     assert mac_desktop.front_window_id() == "6"
     script = commands.ran[0]
-    assert script[0] == "osascript" and script[1::2] == ["-e"] * len(mac_desktop.FRONT_APP_SCRIPT)
+    assert script[0] == mac_desktop.OSASCRIPT and script[1::2] == ["-e"] * len(mac_desktop.FRONT_APP_SCRIPT)
 
 
 def test_a_front_app_with_no_window_has_no_title_or_id(bridge, commands):
-    commands.answers["osascript"] = ("41\tFinder\t\n", "", 0)
+    commands.answers[mac_desktop.OSASCRIPT] = ("41\tFinder\t\n", "", 0)
     front = mac_desktop.front_window()
     assert front == ("Finder", "") and front.bundle_id == ""
     assert mac_desktop.front_window_id() is None
@@ -278,22 +281,22 @@ def test_a_front_app_with_no_window_has_no_title_or_id(bridge, commands):
 
 def test_a_system_password_prompt_on_screen_counts_as_in_front(bridge, commands):
     bridge.windows = [window(5, 40, "Safari", "Mail"), window(3, 99, "SecurityAgent", "", layer=8)]
-    commands.answers["osascript"] = ("40\tSafari\n", "", 0)
+    commands.answers[mac_desktop.OSASCRIPT] = ("40\tSafari\n", "", 0)
     assert mac_desktop.front_window() == ("SecurityAgent", "")
     assert commands.ran == []
 
 
 def test_automation_denied_names_the_settings_pane(bridge, commands):
-    commands.answers["osascript"] = ("", "execution error: Not authorized to send Apple events to System Events. (-1743)", 1)
+    commands.answers[mac_desktop.OSASCRIPT] = ("", "execution error: Not authorized to send Apple events to System Events. (-1743)", 1)
     with pytest.raises(mac_desktop.MacUnavailable, match="Privacy & Security > Automation"):
         mac_desktop.front_window()
 
 
 def test_a_system_events_failure_is_an_error_not_a_guess(bridge, commands):
-    commands.answers["osascript"] = ("", "boom", 1)
+    commands.answers[mac_desktop.OSASCRIPT] = ("", "boom", 1)
     with pytest.raises(RuntimeError, match="didn't say which app"):
         mac_desktop.front_window()
-    commands.answers["osascript"] = ("nonsense", "", 0)
+    commands.answers[mac_desktop.OSASCRIPT] = ("nonsense", "", 0)
     with pytest.raises(RuntimeError, match="named no app"):
         mac_desktop.front_window()
 
@@ -301,7 +304,7 @@ def test_a_system_events_failure_is_an_error_not_a_guess(bridge, commands):
 def test_activating_a_window_raises_its_app_by_process_number(bridge, commands):
     bridge.windows = [window(9, 1234, "TextEdit", "notes.txt")]
     assert mac_desktop.activate_window("9") is True
-    assert commands.ran == [["osascript", "-e", 'tell application "System Events"',
+    assert commands.ran == [[mac_desktop.OSASCRIPT, "-e", 'tell application "System Events"',
                              "-e", "set frontmost of (first application process whose unix id is 1234) to true",
                              "-e", "end tell"]]
 
@@ -309,7 +312,7 @@ def test_activating_a_window_raises_its_app_by_process_number(bridge, commands):
 def test_activating_a_window_that_is_gone_or_refused_says_no(bridge, commands):
     assert mac_desktop.activate_window("9; do shell script \"reboot\"") is False
     bridge.windows = [window(9, 1234, "TextEdit", "notes.txt")]
-    commands.answers["osascript"] = ("", "no", 1)
+    commands.answers[mac_desktop.OSASCRIPT] = ("", "no", 1)
     assert mac_desktop.activate_window("9") is False
 
 

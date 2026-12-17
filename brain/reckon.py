@@ -12,6 +12,8 @@ from zoneinfo import TZPATH, ZoneInfo, ZoneInfoNotFoundError, available_timezone
 import calendar_feed
 import quick
 
+from sandbox_rules import Named, ToolPolicy
+
 CURRENCY_URL = "https://api.frankfurter.dev/v1/latest"
 CURRENCY_TIMEOUT_SECONDS = 15
 
@@ -423,3 +425,6 @@ TOOLS = {
          "from_currency": {"type": "string", "description": "three-letter code, e.g. USD"},
          "to_currency": {"type": "string", "description": "three-letter code, e.g. GBP"}}, ["amount", "from_currency", "to_currency"])),
 }
+CURRENCY_SERVICE = Named("the currency rates service", lambda: CURRENCY_URL)
+RATES_TOOLS = ("convert_currency", "currency_facts")
+POLICIES = {name: ToolPolicy(hosts=(CURRENCY_SERVICE,)) if name in RATES_TOOLS else ToolPolicy() for name in TOOLS}

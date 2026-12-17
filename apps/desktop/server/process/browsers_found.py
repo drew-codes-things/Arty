@@ -72,6 +72,25 @@ def linux_places(home):
     return places
 
 
+def mac_places(home):
+    support = home / "Library" / "Application Support"
+    chromium_roots = [
+        ("Chrome", support / "Google" / "Chrome"), ("Chrome", support / "Google" / "Chrome Beta"),
+        ("Chrome", support / "Google" / "Chrome Canary"), ("Chromium", support / "Chromium"),
+        ("Edge", support / "Microsoft Edge"), ("Edge", support / "Microsoft Edge Beta"),
+        ("Edge", support / "Microsoft Edge Dev"), ("Brave", support / "BraveSoftware" / "Brave-Browser"),
+        ("Vivaldi", support / "Vivaldi"),
+    ]
+    places = [BrowserPlace(name, CHROMIUM_FAMILY, root, host_folder=root / "NativeMessagingHosts")
+              for name, root in chromium_roots]
+    opera = support / "com.operasoftware.Opera"
+    places.append(BrowserPlace("Opera", CHROMIUM_FAMILY, opera, profile_at_root=True,
+                               host_folder=opera / "NativeMessagingHosts"))
+    places.append(BrowserPlace("Firefox", FIREFOX_FAMILY, support / "Firefox" / "Profiles",
+                               host_folder=support / "Mozilla" / "NativeMessagingHosts"))
+    return places
+
+
 def windows_places(local_app_data, roaming_app_data):
     chrome_key = r"Software\Google\Chrome\NativeMessagingHosts"
     chromium_roots = [
@@ -94,6 +113,8 @@ def places_here(home=None, environ=None, platform=None):
     home = Path.home() if home is None else home
     environ = os.environ if environ is None else environ
     platform = sys.platform if platform is None else platform
+    if platform == "darwin":
+        return mac_places(home)
     if platform != "win32":
         return linux_places(home)
     local = Path(environ.get("LOCALAPPDATA") or home / "AppData" / "Local")

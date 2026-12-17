@@ -15,6 +15,8 @@ from pathlib import Path
 import secret_scrub
 import web_host
 
+from sandbox_rules import confined_tools
+
 LOG_FILE = Path(os.environ.get("OUTBOUND_LOG", "/srv/ai/brain/state/outbound.log"))
 LOG_FILE_BYTES = 5 * 1024 * 1024
 LOG_FILES_KEPT = 3
@@ -342,10 +344,15 @@ def for_tool(name: str):
 
 def keeping_the_tool(work):
     name = current_tool.get()
+    confined = confined_tools.get()
 
     def work_as_that_tool(*arguments, **keywords):
-        with for_tool(name):
-            return work(*arguments, **keywords)
+        token = confined_tools.set(confined)
+        try:
+            with for_tool(name):
+                return work(*arguments, **keywords)
+        finally:
+            confined_tools.reset(token)
     return work_as_that_tool
 
 

@@ -1,0 +1,245 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		15CEED812D0B03D6CA948457 /* ArtyApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3477BB2C660A5B8F573B393 /* ArtyApp.swift */; };
+		273BD454B8A380B209A503D4 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C1BCE4542DFA85C18411C64 /* RootView.swift */; };
+		4587E39B994158611532C7EF /* SetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F2136B9AF135CE175B57C3B /* SetupView.swift */; };
+		B70173750CB38FD168736995 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF3CF9E73F2CBE78C79263A0 /* SettingsView.swift */; };
+		645D1D8401DF31D9E89D98C6 /* ServerStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05D0FEE0811E8309E4D00FBF /* ServerStore.swift */; };
+		23564C5D3C579DC46C44FE75 /* WebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39441614BFE88EDD3ACA2B5D /* WebView.swift */; };
+		B834DAFA73A08DDEC66FD6CD /* QRScannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0EF15DE2725B90B9A1E9D1A /* QRScannerView.swift */; };
+		3E99AB8AB0531FCE93D6E5D0 /* ServerAddress.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58F8CA5875599AE716C90608 /* ServerAddress.swift */; };
+		6FDECD3F5CF1A871B15DE852 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 3134A126B3DD834177B5F213 /* Assets.xcassets */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		B3477BB2C660A5B8F573B393 /* ArtyApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ArtyApp.swift"; path = "Arty/ArtyApp.swift"; sourceTree = "<group>"; };
+		4C1BCE4542DFA85C18411C64 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RootView.swift"; path = "Arty/RootView.swift"; sourceTree = "<group>"; };
+		5F2136B9AF135CE175B57C3B /* SetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SetupView.swift"; path = "Arty/SetupView.swift"; sourceTree = "<group>"; };
+		AF3CF9E73F2CBE78C79263A0 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SettingsView.swift"; path = "Arty/SettingsView.swift"; sourceTree = "<group>"; };
+		05D0FEE0811E8309E4D00FBF /* ServerStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ServerStore.swift"; path = "Arty/ServerStore.swift"; sourceTree = "<group>"; };
+		39441614BFE88EDD3ACA2B5D /* WebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "WebView.swift"; path = "Arty/WebView.swift"; sourceTree = "<group>"; };
+		C0EF15DE2725B90B9A1E9D1A /* QRScannerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "QRScannerView.swift"; path = "Arty/QRScannerView.swift"; sourceTree = "<group>"; };
+		58F8CA5875599AE716C90608 /* ServerAddress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ServerAddress.swift"; path = "Arty/Logic/ServerAddress.swift"; sourceTree = "<group>"; };
+		3134A126B3DD834177B5F213 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = "Assets.xcassets"; path = "Arty/Assets.xcassets"; sourceTree = "<group>"; };
+		3FE12B2055043071F15670C3 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Info.plist"; path = "Arty/Info.plist"; sourceTree = "<group>"; };
+		5DD92675775C11295A4C9AA8 /* Config.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = "Config.xcconfig"; path = "Config.xcconfig"; sourceTree = "<group>"; };
+		F5BF48AA40CAD7891EB709FC /* Arty.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Arty.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		EB741EB20F8932ADC61B0107 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		3C3442C5B9F6532FA522C9A7 = {
+			isa = PBXGroup;
+			children = (
+				F2CA56FC95C50A028788B4CC /* Arty */,
+				21668EE9FCAFF0BA5525BCCF /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		F2CA56FC95C50A028788B4CC /* Arty */ = {
+			isa = PBXGroup;
+			children = (
+				5DD92675775C11295A4C9AA8,
+				3FE12B2055043071F15670C3,
+				B3477BB2C660A5B8F573B393,
+				4C1BCE4542DFA85C18411C64,
+				5F2136B9AF135CE175B57C3B,
+				AF3CF9E73F2CBE78C79263A0,
+				05D0FEE0811E8309E4D00FBF,
+				39441614BFE88EDD3ACA2B5D,
+				C0EF15DE2725B90B9A1E9D1A,
+				58F8CA5875599AE716C90608,
+				3134A126B3DD834177B5F213,
+			);
+			name = Arty;
+			sourceTree = "<group>";
+		};
+		21668EE9FCAFF0BA5525BCCF /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				F5BF48AA40CAD7891EB709FC /* Arty.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		42AEFBAE01D2DFD981F7DA7D /* Arty */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 6B8556283B90617561D0BB27;
+			buildPhases = (
+				78B9FD9EA24CAE7E052DA17C /* Sources */,
+				EB741EB20F8932ADC61B0107 /* Frameworks */,
+				966E70EE9C017A93B235DDBA /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Arty;
+			productName = Arty;
+			productReference = F5BF48AA40CAD7891EB709FC /* Arty.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		46F86FAA6BBF9AC94A7E4595 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1500;
+				LastUpgradeCheck = 1500;
+			};
+			buildConfigurationList = 3C279D365CC8AEBC74749558;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 3C3442C5B9F6532FA522C9A7;
+			productRefGroup = 21668EE9FCAFF0BA5525BCCF /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				42AEFBAE01D2DFD981F7DA7D /* Arty */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		966E70EE9C017A93B235DDBA /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6FDECD3F5CF1A871B15DE852,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		78B9FD9EA24CAE7E052DA17C /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				15CEED812D0B03D6CA948457,
+				273BD454B8A380B209A503D4,
+				4587E39B994158611532C7EF,
+				B70173750CB38FD168736995,
+				645D1D8401DF31D9E89D98C6,
+				23564C5D3C579DC46C44FE75,
+				B834DAFA73A08DDEC66FD6CD,
+				3E99AB8AB0531FCE93D6E5D0,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		FD7E4D21FFDF940543A1256D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5DD92675775C11295A4C9AA8;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1";
+			};
+			name = Debug;
+		};
+		5EEE261088B5F6B0AA72F858 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Arty/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ARTY_BUNDLE_ID)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+		7A3E63A72106614A7A8F59AB /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 5DD92675775C11295A4C9AA8;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		63BB53D6519523D009E1C78F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Arty/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(ARTY_BUNDLE_ID)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		3C279D365CC8AEBC74749558 /* Build configuration list for PBXProject */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FD7E4D21FFDF940543A1256D /* Debug */,
+				7A3E63A72106614A7A8F59AB /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		6B8556283B90617561D0BB27 /* Build configuration list for PBXNativeTarget */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5EEE261088B5F6B0AA72F858 /* Debug */,
+				63BB53D6519523D009E1C78F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+}

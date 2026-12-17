@@ -93,6 +93,7 @@ import starfire_rules
 import store
 import style
 import thinking_choice
+import tool_sandbox
 import turn_records
 import web_app
 import weekly_recap
@@ -1489,6 +1490,8 @@ class Handler(BaseHTTPRequestHandler):
         arguments = request.get("arguments") or {}
         if not isinstance(arguments, dict):
             raise ApiError(400, "arguments must be an object")
+        if refused := tool_sandbox.refusal(name, arguments):
+            raise ApiError(403, refused)
         if name in NATIVE_TOOLS:
             if name not in API_CALLABLE_NATIVE:
                 raise ApiError(400, f"{name} only works inside a conversation")

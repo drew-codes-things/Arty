@@ -43,6 +43,7 @@ import shopping
 import store
 import style
 import tool_guide
+import tool_sandbox
 import turn_manner
 import web_pages
 import window_fit
@@ -1759,6 +1760,8 @@ def carried_out(turn: AgentTurn, call: dict, calls: list, name: str, arguments: 
         return refused, None
     if turn.run.room and name in policy.WEB_READS:
         return ROOM_UNSEEN_LINK, None
+    if refused := tool_sandbox.refusal(name, arguments):
+        return refused, None
     if (held := policy.web_read_reason(name, arguments, turn.context, own_request(turn))) \
             and holds_for_approval(turn, held):
         return None, wait_for_approval(turn, held, call, calls)
@@ -1929,7 +1932,8 @@ def run_hub_call(turn: AgentTurn, call: dict, calls: list, name: str, arguments:
     if reason and turn.approvals and (done_before := spent_already(turn, reason)):
         return None, done_before
     snapshot_before_desktop_work(turn, name)
-    result = shopping.fetch_tool_text(arguments) if name == docs_reading.FETCH_TOOL else \
+    result = tool_sandbox.run_confined(name, lambda: shopping.fetch_tool_text(arguments), str) \
+        if name == docs_reading.FETCH_TOOL else \
         held_actions.hold_or_run(name, arguments, lambda: call_hub_tool(name, arguments, paired(turn)), turn.config)
     policy.remember_tool_result(turn.context, name, result, turn.rules)
     if reason:

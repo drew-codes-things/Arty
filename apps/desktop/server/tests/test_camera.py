@@ -2,6 +2,7 @@ import base64
 import json
 import os
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -587,3 +588,130 @@ def test_on_windows_every_photo_still_asks_and_a_background_reply_never_gets_it(
     monkeypatch.setitem(registry._reply, "arty_started", True)
     assert "computer_camera" not in {tool["function"]["name"] for tool in registry.definitions("use the webcam") or []}
     assert registry.run("computer_camera", "{}") == "There is no tool called computer_camera."
+
+
+MAC_FFMPEG_LISTING = """[AVFoundation indev @ 0x7f8] AVFoundation video devices:
+[AVFoundation indev @ 0x7f8] [0] FaceTime HD Camera
+[AVFoundation indev @ 0x7f8] [1] USB Webcam
+[AVFoundation indev @ 0x7f8] [2] Capture screen 0
+[AVFoundation indev @ 0x7f8] AVFoundation audio devices:
+[AVFoundation indev @ 0x7f8] [0] MacBook Microphone
+"""
+
+
+class MacWebcam:
+    def __init__(self, monkeypatch, listing=MAC_FFMPEG_LISTING, tools=("ffmpeg",)):
+        self.events = []
+        self.listed = []
+        self.listing = listing
+        monkeypatch.setattr(camera.shell, "is_macos", lambda: True)
+        monkeypatch.setattr(camera, "enabled", lambda: True)
+        monkeypatch.setitem(camera._mac_cameras, "at", None)
+        monkeypatch.setattr(camera.subprocess, "run", self.run)
+        monkeypatch.setattr(camera.mac_system, "desktop_notify", lambda title, message="": self.events.append(("notice", title, message)))
+        monkeypatch.setattr(camera.time, "sleep", lambda seconds: self.events.append("wait"))
+        monkeypatch.setattr(camera.mac_system, "known_tool", lambda name: f"/opt/homebrew/bin/{name}" if name in tools else None)
+        monkeypatch.setattr(camera, "capture_image", self.capture)
+        monkeypatch.setattr(computer, "ask_vision", lambda prompt, image, max_tokens=300: PHOTO_TEXT)
+        monkeypatch.setitem(registry._reply, "arty_started", False)
+        monkeypatch.setattr(registry, "_last_used", {})
+
+    def run(self, argv, **kwargs):
+        self.listed.append(argv)
+        return types.SimpleNamespace(returncode=1, stdout="", stderr=self.listing)
+
+    def capture(self, device):
+        self.events.append(f"capture {device}")
+        return FAKE_PHOTO
+
+
+@pytest.fixture
+def mac_webcam(monkeypatch):
+    return MacWebcam(monkeypatch)
+
+
+def test_on_macos_the_cameras_are_listed_without_the_screens_and_the_first_is_used(mac_webcam):
+    assert camera.mac_cameras() == [("0", "FaceTime HD Camera"), ("1", "USB Webcam")]
+    assert camera.available()
+    assert camera.device() == "0"
+    assert mac_webcam.listed[0][:5] == ["/opt/homebrew/bin/ffmpeg", "-hide_banner", "-f", "avfoundation", "-list_devices"]
+
+
+def test_the_macos_camera_list_is_not_asked_for_on_every_message(mac_webcam):
+    camera.available()
+    camera.available()
+    assert len(mac_webcam.listed) == 1
+
+
+def test_on_macos_a_chosen_device_beats_the_first_listed(mac_webcam, monkeypatch):
+    monkeypatch.setattr(camera, "setting", lambda section, key, default=None: "1" if key == "device" else default)
+    assert camera.device() == "1"
+
+
+def test_on_macos_a_notice_comes_first_then_the_photo_is_taken_and_looked_at(mac_webcam):
+    result = camera.computer_camera()
+    assert mac_webcam.events == [("notice", camera.NOTICE_TITLE, camera.NOTICE_TEXT), "wait", "capture 0"]
+    assert result.startswith(camera.PHOTO_START) and PHOTO_TEXT in result
+
+
+def test_a_mac_with_only_screens_has_no_webcam(monkeypatch):
+    webcam = MacWebcam(monkeypatch, listing="[AVFoundation indev @ 0x1] AVFoundation video devices:\n"
+                                            "[AVFoundation indev @ 0x1] [0] Capture screen 0\n"
+                                            "[AVFoundation indev @ 0x1] AVFoundation audio devices:\n")
+    assert camera.computer_camera() == "No webcam was found on this computer."
+    assert webcam.events == []
+
+
+def test_a_mac_without_ffmpeg_says_how_to_get_it_and_announces_nothing(monkeypatch):
+    webcam = MacWebcam(monkeypatch, tools=())
+    assert "brew install ffmpeg" in camera.computer_camera()
+    assert webcam.events == [] and webcam.listed == []
+
+
+def test_an_ffmpeg_that_cannot_list_reads_as_no_camera_with_the_reason(monkeypatch):
+    webcam = MacWebcam(monkeypatch)
+
+    def broken(argv, **kwargs):
+        raise OSError("blocked")
+
+    monkeypatch.setattr(camera.subprocess, "run", broken)
+    assert not camera.has_webcam()
+    assert camera.why_not() == "Listing the webcams failed (ffmpeg couldn't list the cameras (OSError)), so Arty can't take a photo."
+    assert webcam.events == []
+
+
+def test_the_macos_capture_command_uses_avfoundation_with_the_device_index(mac_webcam):
+    command = camera.capture_command("out.jpg", "1")
+    assert command[0] == "/opt/homebrew/bin/ffmpeg" and "avfoundation" in command and "v4l2" not in command and "dshow" not in command
+    assert command[command.index("-i") + 1] == "1"
+    assert command[command.index("-framerate") + 1] == camera.MAC_FRAME_RATE
+    assert command[-1] == "out.jpg"
+
+
+def test_a_failed_macos_capture_names_the_camera_permission(monkeypatch):
+    monkeypatch.setattr(camera.shell, "is_macos", lambda: True)
+    monkeypatch.setattr(camera.subprocess, "run", lambda *args, **kwargs: types.SimpleNamespace(returncode=1))
+    with pytest.raises(camera.CameraError) as error:
+        camera.capture_image("0")
+    assert camera.MAC_CAMERA_SETTINGS in str(error.value)
+
+
+def test_linux_capture_failures_keep_their_old_wording(monkeypatch):
+    monkeypatch.setattr(camera.subprocess, "run", lambda *args, **kwargs: types.SimpleNamespace(returncode=1))
+    with pytest.raises(camera.CameraError) as error:
+        camera.capture_image("/dev/video0")
+    assert str(error.value) == "the camera gave no picture (is another program using it?)"
+
+
+def test_on_macos_every_photo_still_asks_and_a_background_reply_never_gets_it(mac_webcam, monkeypatch):
+    assert "photo" in camera.needs_ok("computer_camera", {})
+    monkeypatch.setitem(registry._reply, "arty_started", True)
+    assert not registry._camera_allowed()
+
+
+def test_ffmpeg_on_macos_is_only_taken_from_the_fixed_known_folders(monkeypatch):
+    monkeypatch.setattr(camera.shell, "is_macos", lambda: True)
+    monkeypatch.setattr(camera.session, "have", lambda program: True)
+    monkeypatch.setattr(camera.mac_system, "known_tool", lambda name: None)
+    assert not camera.can_capture()
+    assert camera.list_mac_cameras() == ([], camera.NO_FFMPEG_ON_MAC)

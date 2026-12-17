@@ -15,7 +15,7 @@ import tempfile
 import time
 import uuid
 
-from process.tools import session, shell, win_system
+from process.tools import mac_system, session, shell, win_system
 
 try:
     from jeepney import DBusAddress, MatchRule, message_bus, new_method_call, new_method_return
@@ -46,18 +46,20 @@ class DesktopError(RuntimeError):
     """Something on the desktop said no; the message goes back to Arty."""
 
 
-def _on_windows(function):
+def _on_this_system(function):
     @functools.wraps(function)
     def choose(*args, **kwargs):
         if shell.is_windows():
             return getattr(win_system, function.__name__)(*args, **kwargs)
+        if shell.is_macos():
+            return getattr(mac_system, function.__name__)(*args, **kwargs)
         return function(*args, **kwargs)
     return choose
 
 
 def available():
-    return shell.is_windows() or (session.kind() == "wayland" and session.have("qdbus6")
-                                  and "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", ""))
+    return (shell.is_windows() or shell.is_macos()
+            or (session.kind() == "wayland" and session.have("qdbus6") and "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "")))
 
 
 def kwin_reachable():
@@ -204,7 +206,7 @@ def activate_window_by_id(window_id):
     return _kwin(ACTIVATE_WINDOW_SCRIPT, {"id": window_id}) is True
 
 
-@_on_windows
+@_on_this_system
 def desktop_windows():
     try:
         listed = _kwin("result = {windows: windows().map(describe), desktops: workspace.desktops.length, "
@@ -244,7 +246,7 @@ else {
 """
 
 
-@_on_windows
+@_on_this_system
 def desktop_window(action, window="", x=None, y=None, width=None, height=None, desktop=None):
     if action not in WINDOW_ACTIONS:
         return f"action must be one of: {', '.join(WINDOW_ACTIONS)}."
@@ -259,7 +261,7 @@ def desktop_window(action, window="", x=None, y=None, width=None, height=None, d
     return f"Done: {action.replace('_', ' ')} on {done['app']} ({done['title'][:60]})."
 
 
-@_on_windows
+@_on_this_system
 def desktop_switch(desktop):
     try:
         outcome = _kwin("const d = workspace.desktops[args.desktop - 1]; if (d) { workspace.currentDesktop = d; result = true; } "
@@ -278,7 +280,7 @@ def _volume_state():
     return level, "MUTED" in text
 
 
-@_on_windows
+@_on_this_system
 def system_volume(level=None, change=None, mute=None):
     try:
         if level is not None:
@@ -310,7 +312,7 @@ def _player_property(player, prop):
 MEDIA_METHODS = {"play_pause": "PlayPause", "play": "Play", "pause": "Pause", "next": "Next", "previous": "Previous", "stop": "Stop"}
 
 
-@_on_windows
+@_on_this_system
 def system_media(action="status"):
     try:
         players = _players()
@@ -339,7 +341,7 @@ def system_media(action="status"):
     return f"{name}: {state.group(1) if state else 'unknown'}, {what}."
 
 
-@_on_windows
+@_on_this_system
 def system_brightness(percent=None):
     destination = ["qdbus6", "org.kde.ScreenBrightness", BRIGHTNESS_PATH]
     try:
@@ -353,7 +355,7 @@ def system_brightness(percent=None):
     return f"Screen brightness is {round(current / maximum * 100)}%."
 
 
-@_on_windows
+@_on_this_system
 def system_wifi(state="status"):
     try:
         if state in ("on", "off"):
@@ -366,7 +368,7 @@ def system_wifi(state="status"):
     return f"Wi-Fi is {'on' if radio == 'enabled' else 'off'}" + (f", connected to {connected}." if connected else ".")
 
 
-@_on_windows
+@_on_this_system
 def system_bluetooth(state="status"):
     try:
         if state in ("on", "off"):
@@ -380,7 +382,7 @@ def system_bluetooth(state="status"):
     return f"Bluetooth is {'on' if powered else 'off'}" + (f", connected to {', '.join(names)}." if names else ".")
 
 
-@_on_windows
+@_on_this_system
 def system_lock():
     try:
         _run(["loginctl", "lock-session"])
@@ -392,7 +394,7 @@ def system_lock():
 _dnd = {"connection": None, "cookie": None}
 
 
-@_on_windows
+@_on_this_system
 def system_do_not_disturb(on=True):
     """Holds a notification inhibition on a connection of our own: it lasts while that connection does."""
     from jeepney import DBusAddress, new_method_call
@@ -413,7 +415,7 @@ def system_do_not_disturb(on=True):
     return "Do not disturb is on: notifications are held back." if on else "Do not disturb is off."
 
 
-@_on_windows
+@_on_this_system
 def system_status():
     parts = []
     try:
@@ -442,7 +444,7 @@ def system_status():
     return "This computer: " + ", ".join(parts) + "."
 
 
-@_on_windows
+@_on_this_system
 def desktop_notify(title, message=""):
     try:
         _run(["notify-send", "--app-name=Arty", str(title)[:120], str(message)[:500]])

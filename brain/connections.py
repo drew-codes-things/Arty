@@ -242,12 +242,18 @@ class ToolHub:
         route = self.routes.get(name)
         if not route:
             return f"{UNKNOWN_TOOL}{name}"
+        import tool_sandbox
+
+        if refused := tool_sandbox.refusal(name, arguments or {}):
+            return refused
         if name == PAGE_FETCH_TOOL:
             import shopping
 
-            return shopping.fetch_tool_text(arguments or {})[:limit]
+            return tool_sandbox.run_confined(name, lambda: shopping.fetch_tool_text(arguments or {}), str)[:limit]
         try:
-            result = http_json(route, body=arguments or {}, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=900)
+            result = tool_sandbox.run_confined(name, lambda: http_json(route, body=arguments or {},
+                                                                       headers={"Authorization": f"Bearer {HUB_KEY}"},
+                                                                       timeout=900), str)
         except urllib.error.HTTPError as error:
             body = secret_scrub.scrubbed(error.read(TOOL_ERROR_READ_BYTES).decode(errors="replace"))
             return f"{TOOL_ERROR}{error.code}: {body[:TOOL_ERROR_BODY_CHARS]}"
