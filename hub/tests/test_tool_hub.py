@@ -287,9 +287,12 @@ class RunningHub(unittest.TestCase):
         os.environ["HUB_URL"] = f"http://127.0.0.1:{self.port}"
         sys.path.insert(0, str(REPO / "brain"))
         import connections
+        import hub_policies
         connections.HUB_URL = os.environ["HUB_URL"]
         connections.HUB_KEY = KEY
         connections.SERVERS = ["fake"]
+        hub_policies.SERVER_POLICIES["fake__*"] = hub_policies.HUB_ONLY
+        self.addCleanup(hub_policies.SERVER_POLICIES.pop, "fake__*")
         hub = connections.ToolHub()
         hub.refresh()
         names = {tool["function"]["name"] for tool in hub.tools}

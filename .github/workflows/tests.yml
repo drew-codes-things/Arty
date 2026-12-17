@@ -114,6 +114,19 @@ jobs:
       - name: Run the hub tests
         run: python -m unittest discover -s tests
 
+  ios-native:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/ios-native
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run the project generator tests
+        run: python -m unittest discover -s tests
+
   mcp-servers:
     runs-on: ubuntu-latest
     defaults:
