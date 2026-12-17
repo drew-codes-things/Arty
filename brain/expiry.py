@@ -111,6 +111,12 @@ def due_warnings(settings: dict) -> list[str]:
             continue
         if message:
             messages.append(message)
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    STATE_FILE.write_text(json.dumps(warned))
+    write_warned(warned)
     return messages
+
+
+def write_warned(warned: dict) -> None:
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    temporary = STATE_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(warned))
+    os.replace(temporary, STATE_FILE)

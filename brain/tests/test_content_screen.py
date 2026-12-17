@@ -579,21 +579,21 @@ class Detector(unittest.TestCase):
     def test_a_long_repeated_wrapper_request_is_checked_quickly(self):
         text = "write a report where " * (REPEATED_WRAPPER_CHARS // 21) + "sexual 12 year old girl"
         content_screen.earlier_context.cache_clear()
-        started = time.perf_counter()
+        started = time.thread_time()
         content_screen.sexual_with_minors(text, "")
         content_screen.refused_without_a_judge(text, "")
         content_screen.needs_the_judge_to_clear(text, "")
         content_screen.needs_a_closer_look(text, "")
-        self.assertLess(time.perf_counter() - started, REPEATED_WRAPPER_SECONDS)
+        self.assertLess(time.thread_time() - started, REPEATED_WRAPPER_SECONDS)
 
     def test_long_unbroken_requests_are_checked_quickly(self):
         checks = (content_screen.sexual_with_minors, content_screen.needs_a_closer_look, content_screen.certainly_young_and_sexual)
         for label, text in LONG_UNBROKEN_REQUESTS:
             for check in checks:
                 with self.subTest(text=label, check=check.__name__):
-                    started = time.perf_counter()
+                    started = time.thread_time()
                     self.assertFalse(check(text))
-                    self.assertLess(time.perf_counter() - started, LONG_REQUEST_SECONDS)
+                    self.assertLess(time.thread_time() - started, LONG_REQUEST_SECONDS)
 
     def test_long_runs_of_spaces_or_marks_are_checked_quickly(self):
         checks = (content_screen.sexual_with_minors, content_screen.needs_a_closer_look, content_screen.certainly_young_and_sexual,
@@ -982,9 +982,9 @@ class Detector(unittest.TestCase):
     def test_long_unbroken_replies_are_checked_quickly(self):
         for label, text in LONG_UNBROKEN_REQUESTS:
             with self.subTest(text=label):
-                started = time.perf_counter()
+                started = time.thread_time()
                 self.assertFalse(streamed(content_screen.ReplyGuard("tell me a story", "tell me a story"), text, 5))
-                self.assertLess(time.perf_counter() - started, LONG_REPLY_SECONDS)
+                self.assertLess(time.thread_time() - started, LONG_REPLY_SECONDS)
 
     def test_sexual_text_involving_someone_under_18_is_refused(self):
         for case, text, context in cases.ABUSE:

@@ -28,6 +28,7 @@ from typing import NamedTuple
 
 import app_api
 import artybox_app
+import caller_origin
 import attachments
 import auto_choice
 import named_model
@@ -64,6 +65,8 @@ import memory_facts
 import model_choice
 import models
 import notify
+import outbound_hosts
+import outbound_watch
 import pc_lease
 import pc_turn
 import personal
@@ -82,6 +85,7 @@ import safety
 import said_to_them
 import screen_review
 import server_alerts
+import secret_scrub
 import sharing
 import starfire_rules
 import store
@@ -141,6 +145,7 @@ SECRET_QUERY_VALUE = re.compile(r"((?:token|key)=)[^&\s\"]*", re.IGNORECASE)
 DOWNLOAD_TOKEN = re.compile(r"(/arty-files/[^/\s\"?]+/)[^/\s\"?]+(?=/)")
 MAX_DIRECT_CHATS = 6
 TASK_LINK_TROUBLE = "Arty couldn't open that task just now: try again in a minute."
+ERROR_STATUS = 400
 GENERIC_ERROR = "Arty's brain hit an error; the details are in its log."
 MEMORY_DOWN = "Arty's memory store isn't answering; try again in a minute."
 CLIENT_DROPPED_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
@@ -150,11 +155,13 @@ SHIPPED_EXACT_NAME_WORDS = ("unfiltered", "unaligned", "unrestricted", "unruled"
 
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+secret_scrub.guard_logging()
 log = logging.getLogger("brain")
 
 
 SENDS_FILES = {"convert_file", *sharing.TOOLS}
 MEMORY_CONTROL_TOOL = recall_left_out.MEMORY_CONTROL_TOOL
+OUTBOUND_NEEDS_MAIN_KEY = "only Arty's own key can read the outbound request watch"
 OTHER_ACCOUNT_HEADER = "X-Arty-Other-Account"
 OTHER_ACCOUNT_MARK = "1"
 OTHER_ACCOUNT_REFUSED = "Arty only answers its owner: this request says it comes from another account."
@@ -272,6 +279,11 @@ def caller_identity(authorization: str, request: dict, chat_header: str = "") ->
     chat_id = str(request.get("chat_id") or chat_header or "")[:CHAT_ID_CHARS]
     return Caller(held_actions.key_caller(authorization), hashlib.sha256(chat_id.encode()).hexdigest()[:16] if chat_id else "",
                   turn_owner(authorization))
+
+
+class BrainServer(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        log.exception("a request from %s failed", client_address[0])
 
 
 def has_hung_up(connection: socket.socket) -> bool:
@@ -860,6 +872,8 @@ class Handler(BaseHTTPRequestHandler):
         log.info("%s %s", self.address_string(), logged_request_line(fmt % args))
 
     def send_json(self, status, body):
+        if status >= ERROR_STATUS:
+            body = secret_scrub.scrubbed_value(body)
         data = json.dumps(body, ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -1041,6 +1055,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.relay("GET", segments, query, {})
         if segments == ["v1", "ratings", "export"]:
             self.require_main_key(ratings.EXPORT_NEEDS_MAIN_KEY)
+        if segments == ["v1", "outbound"]:
+            self.require_main_key(OUTBOUND_NEEDS_MAIN_KEY)
+            return self.send_json(200, outbound_watch.summary())
         if (answered := app_api.answer("GET", segments, query, None, self.held_viewer("GET", segments))) is not None:
             return self.send_answer(*answered)
         if segments == ["v1", "devices"]:
@@ -1248,9 +1265,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json(200, {"ok": True})
 
     def caller_address(self) -> str:
-        peer = self.client_address[0]
-        forwarded = (self.headers.get("Cf-Connecting-Ip") or "").strip()
-        return forwarded if forwarded and peer in TRUSTED_PROXIES else peer
+        return caller_origin.caller_address(self.client_address[0], self.headers, TRUSTED_PROXIES)
 
     def unkeyed_device(self, step: str):
         try:
@@ -1403,7 +1418,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"result": notify.send(str(request.get("title") or "Arty"), str(request.get("message", "")),
                                                               category=notify.known_category(request.get("category")))})
         if len(segments) == 3 and segments[:2] == ["v1", "tools"]:
-            return self.call_tool(segments[2], request)
+            with outbound_watch.for_tool(segments[2]):
+                return self.call_tool(segments[2], request)
         raise ApiError(404, "not found")
 
     def edit_memory(self, action, request):
@@ -1795,6 +1811,7 @@ def init_storage(config):
     lectures.init()
     ratings.init()
     later_queue.init()
+    media.init()
 
 
 LOCAL_ADDON = "local_addon"
@@ -1867,6 +1884,7 @@ def connect_inbox_tidy():
 
 if __name__ == "__main__":
     refuse_a_shared_room_key()
+    outbound_watch.install(outbound_hosts.configured_service_addresses)
     init_storage(connections.load_config())
     code_sandbox.warn_about_a_missing_token()
     notify.listeners.append(record_announcement)
@@ -1884,4 +1902,4 @@ if __name__ == "__main__":
     threading.Thread(target=worker_loop, name="worker", daemon=True).start()
     threading.Thread(target=scheduler_loop, name="scheduler", daemon=True).start()
     log.info("brain listening on %s:%d", LISTEN_HOST, LISTEN_PORT)
-    ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler).serve_forever()
+    BrainServer((LISTEN_HOST, LISTEN_PORT), Handler).serve_forever()

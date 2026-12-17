@@ -10,6 +10,7 @@ import posixpath
 import re
 import shlex
 import subprocess
+import sys
 
 SETTINGS_FILE = os.environ.get("WORKSPACE_ENV", "/srv/ai/secrets/workspace.env")
 USER = os.environ.get("WORKSPACE_USER", "ai")
@@ -35,6 +36,36 @@ PATH_SEPARATORS = re.compile(r"[/=:\s()`;|&<>]+")
 GLOB_CHARACTERS = re.compile(r"[*?\[{]")
 BRACE_GROUP = re.compile(r"\{[^{}]*\}")
 QUOTING = re.compile(r"[\\'\"]")
+EXPANDED = "\x00"
+HOME_VARIABLE = re.compile(r"\$\{HOME\}|\$HOME\b")
+COMMAND_SUBSTITUTION = re.compile(r"\$\([^()]*\)|`[^`]*`")
+ANSI_C_QUOTED = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.DOTALL)
+ANSI_C_ESCAPE = re.compile(r"\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|c.|.)", re.DOTALL)
+ANSI_C_SIMPLE_ESCAPES = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t",
+                         "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+HEX_CODES = "xuU"
+CONTROL_ESCAPE = "c"
+CONTROL_BITS = 0x1F
+BYTE_BITS = 0xFF
+NUL = "\x00"
+ANSI_C_START = "$'"
+WORD_BREAKS = frozenset(" \t\n;&|()<>")
+HEREDOC_MARK = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z_][\w.-]*)\2")
+HERE_STRING_MARK = "<<<"
+INNERMOST_BRACES = re.compile(r"\{([^{}]*)\}")
+OPEN_LITERAL, CLOSE_LITERAL = "\ue000", "\ue001"
+MOST_BRACE_READINGS = 64
+MOST_BRACE_STEPS = 256
+RANGE_MARK = ".."
+NUMBER_RANGE = re.compile(r"-?\d+\.\.-?\d+(?:\.\.-?\d+)?")
+NUMBER_PLACEHOLDER = "0"
+EXTENDED_PATTERN_GROUP = re.compile(r"([?*+@!])\(([^()]*)\)")
+EXACT_PATTERN_GROUPS = frozenset("@?")
+OPTIONAL_PATTERN_GROUP = "?"
+ZSH_ALTERNATIVES = re.compile(r"(?<=/)\(([^()|]*(?:\|[^()|]*)+)\)")
+HOME_ROOTS = frozenset({"home"})
+ROOT_HOME = "root"
+EXPANSION = re.compile(r"\$\{[^{}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?$!-]|\$|`")
 
 
 def clip(text: str, limit: int = OUTPUT_LIMIT) -> str:
@@ -77,8 +108,9 @@ def ssh(command: str, stdin: bytes | None = None, timeout: int = DEFAULT_TIMEOUT
         f"{USER}@{host}", command,
     ]
     errors = subprocess.STDOUT if merge_errors else subprocess.PIPE
+    feed = {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
     try:
-        done = subprocess.run(args, input=stdin, stdout=subprocess.PIPE, stderr=errors, timeout=timeout + SSH_GRACE_SECONDS)
+        done = subprocess.run(args, **feed, stdout=subprocess.PIPE, stderr=errors, timeout=timeout + SSH_GRACE_SECONDS)
     except subprocess.TimeoutExpired:
         return 124, b"timed out"
     output = done.stdout
@@ -112,19 +144,132 @@ def quoted(path: str) -> str:
     return shlex.quote(expanded)
 
 
-def segment_names(segment: str, name: str) -> bool:
+def ansi_c_character(escape: re.Match) -> str:
+    code = escape.group(1)
+    if code[0] in HEX_CODES:
+        number = int(code[1:], 16)
+        return chr(number) if number <= sys.maxunicode else ""
+    if code[0].isdigit() and code[0] < "8":
+        return chr(int(code, 8) & BYTE_BITS)
+    if code[0] == CONTROL_ESCAPE and len(code) == 2:
+        return chr(ord(code[1]) & CONTROL_BITS)
+    return ANSI_C_SIMPLE_ESCAPES.get(code, "\\" + code)
+
+
+def end_of_word(text: str, start: int) -> int:
+    position = start
+    while position < len(text) and text[position] not in WORD_BREAKS:
+        position += 1
+    return position
+
+
+def end_of_ansi_c(text: str, start: int) -> int:
+    position = start
+    while position < len(text) and text[position] != "'":
+        position += 2 if text[position] == "\\" else 1
+    return min(position, len(text))
+
+
+def end_of_single_quotes(text: str, start: int) -> int:
+    closing = text.find("'", start + 1)
+    return len(text) if closing == -1 else closing + 1
+
+
+def end_of_double_quotes(text: str, start: int) -> int:
+    position = start + 1
+    while position < len(text) and text[position] != '"':
+        position += 2 if text[position] == "\\" else 1
+    return min(position + 1, len(text))
+
+
+def end_of_line(text: str, start: int) -> int:
+    newline = text.find("\n", start)
+    return len(text) if newline == -1 else newline
+
+
+def end_of_heredoc_bodies(text: str, start: int, waiting: list[tuple[bool, str]]) -> int:
+    position = start
+    while waiting and position < len(text):
+        line_end = end_of_line(text, position)
+        strip_tabs, delimiter = waiting[0]
+        line = text[position:line_end]
+        if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+            waiting.pop(0)
+        position = line_end + 1
+    return min(position, len(text))
+
+
+def with_ansi_c_decoded(text: str, nul_ends_the_word: bool = False) -> str:
+    pieces, position, waiting = [], 0, []
+    while position < len(text):
+        character, at_word_start = text[position], position == 0 or text[position - 1] in WORD_BREAKS
+        if character == "\\":
+            end = position + 2
+        elif character == "'":
+            end = end_of_single_quotes(text, position)
+        elif character == '"':
+            end = end_of_double_quotes(text, position)
+        elif text.startswith(ANSI_C_START, position):
+            end = end_of_ansi_c(text, position + len(ANSI_C_START))
+            decoded = ANSI_C_ESCAPE.sub(ansi_c_character, text[position + len(ANSI_C_START):end])
+            pieces.append(shlex.quote(decoded.partition(NUL)[0]))
+            position = end_of_word(text, end + 1) if nul_ends_the_word and NUL in decoded else end + 1
+            continue
+        elif character == "#" and at_word_start:
+            end = end_of_line(text, position)
+        elif (heredoc := HEREDOC_MARK.match(text, position)) and not text.startswith(HERE_STRING_MARK, position):
+            waiting.append((bool(heredoc.group(1)), heredoc.group(3)))
+            end = heredoc.end()
+        elif character == "\n" and waiting:
+            end = end_of_heredoc_bodies(text, position + 1, waiting)
+        else:
+            end = position + 1
+        pieces.append(text[position:end])
+        position = end
+    return "".join(pieces)
+
+
+def with_ansi_c_marked(text: str) -> str:
+    return ANSI_C_QUOTED.sub(EXPANDED, text)
+
+
+def with_expansions_marked(text: str) -> str:
+    text = HOME_VARIABLE.sub("~", text)
+    while (marked := COMMAND_SUBSTITUTION.sub(EXPANDED, text)) != text:
+        text = marked
+    return EXPANSION.sub(EXPANDED, text)
+
+
+def may_be_hidden(segment: str, under_home: bool) -> bool:
+    return segment.startswith(".") or (under_home and segment.startswith(EXPANDED))
+
+
+def segment_names(segment: str, name: str, under_home: bool = False) -> bool:
     if segment == name:
         return True
-    if not GLOB_CHARACTERS.search(segment) or (name.startswith(".") and not segment.startswith(".")):
+    if not GLOB_CHARACTERS.search(segment) and EXPANDED not in segment:
         return False
-    return fnmatch.fnmatchcase(name, BRACE_GROUP.sub("*", segment))
+    if name.startswith(".") and not may_be_hidden(segment, under_home):
+        return False
+    return fnmatch.fnmatchcase(name, BRACE_GROUP.sub("*", segment).replace(EXPANDED, "*"))
+
+
+def window_names(window: list[str], folder: tuple, under_home: bool) -> bool:
+    return len(window) == len(folder) and all(segment_names(segment, name, under_home and index == 0)
+                                              for index, (segment, name) in enumerate(zip(window, folder)))
+
+
+def is_in_a_home_folder(segments: list[str], start: int) -> bool:
+    if start > 0 and (segments[start - 1].startswith("~") or segments[start - 1] == ROOT_HOME):
+        return True
+    return start > 1 and segments[start - 2] in HOME_ROOTS
 
 
 def names_private_folder(segments: list[str]) -> bool:
     for start in range(len(segments)):
+        under_home = is_in_a_home_folder(segments, start)
         for folder in PRIVATE_FOLDERS:
-            window = segments[start:start + len(folder)]
-            if len(window) == len(folder) and all(map(segment_names, window, folder)):
+            if window_names(segments[start:start + len(folder)], folder, under_home):
                 return True
     return any(segment == folder[-1] for segment in segments for folder in PRIVATE_FOLDERS if len(folder) > 1)
 
@@ -138,9 +283,62 @@ def unquoted_words(text: str) -> list[str]:
         return QUOTING.sub("", text).split()
 
 
+def pattern_group_as_braces(group: re.Match) -> str:
+    kind, alternatives = group.group(1), group.group(2).split("|")
+    if kind in EXACT_PATTERN_GROUPS:
+        return "{" + ",".join([*alternatives, ""] if kind == OPTIONAL_PATTERN_GROUP else alternatives) + "}"
+    return EXPANDED
+
+
+def with_pattern_groups_as_braces(text: str) -> str:
+    return ZSH_ALTERNATIVES.sub(lambda group: "{" + group.group(1).replace("|", ",") + "}",
+                                EXTENDED_PATTERN_GROUP.sub(pattern_group_as_braces, text))
+
+
+def brace_alternatives(body: str) -> list[str] | None:
+    if "," in body:
+        return body.split(",")
+    if NUMBER_RANGE.fullmatch(body):
+        return [NUMBER_PLACEHOLDER]
+    return [EXPANDED] if RANGE_MARK in body else None
+
+
+def brace_readings(word: str) -> list[str]:
+    pending, done = [word], []
+    for _step in range(MOST_BRACE_STEPS):
+        if not pending:
+            return done
+        reading = pending.pop()
+        group = INNERMOST_BRACES.search(reading)
+        if group is None:
+            done.append(reading.replace(OPEN_LITERAL, "{").replace(CLOSE_LITERAL, "}"))
+            continue
+        alternatives = brace_alternatives(group.group(1))
+        if alternatives is None:
+            alternatives = [OPEN_LITERAL + group.group(1) + CLOSE_LITERAL]
+        if len(pending) + len(done) + len(alternatives) > MOST_BRACE_READINGS:
+            return [BRACE_GROUP.sub(EXPANDED, word)]
+        pending.extend(reading[:group.start()] + alternative + reading[group.end():] for alternative in alternatives)
+    return [BRACE_GROUP.sub(EXPANDED, word)]
+
+
+def names_private_folder_in(text: str) -> bool:
+    return any(names_private_folder([part for part in PATH_SEPARATORS.split(reading) if part])
+               for word in unquoted_words(with_expansions_marked(with_pattern_groups_as_braces(text)))
+               for reading in brace_readings(word))
+
+
+def ansi_c_readings(text: str) -> list[str]:
+    if ANSI_C_START not in text:
+        return [text]
+    return list(dict.fromkeys([text, with_ansi_c_decoded(text), with_ansi_c_decoded(text, nul_ends_the_word=True)]))
+
+
 def touches_private_folders(text: str) -> bool:
-    return any(names_private_folder([part for part in PATH_SEPARATORS.split(word) if part])
-               for word in unquoted_words(text))
+    if EXPANDED in text:
+        return True
+    readings = dict.fromkeys([with_ansi_c_marked(text), *ansi_c_readings(text)])
+    return any(names_private_folder_in(reading) for reading in readings)
 
 
 def private_path(path: str) -> bool:

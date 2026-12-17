@@ -244,6 +244,69 @@ from Arty Desktop's tray menu > **Link a phone…**, or type the details in
   value is failed. Put an example input in the question when you want the whole script checked.
 - Homelab tools: put the keys in `/srv/ai/secrets/homelab.env` (Uptime Kuma: `UPTIME_KUMA_API_KEY`, created under
   Settings > API Keys) and run `systemctl restart tool-hub brain`.
+- Backups: `arty-backup` makes an encrypted, timestamped copy of everything Arty remembers and proves it by restoring it.
+  See [Backups](#backups) below.
+
+---
+
+## Backups
+
+`arty-backup` is installed by `deploy.sh` into `/usr/local/bin` inside the brain's container. It covers, under `/srv/ai`:
+the notes, tasks, schedules, read-later list and devices (`brain/state/arty.db`, copied with SQLite's own backup so a
+running brain is fine), every other file in `brain/state` (learned facts, follow-ups, library database and so on),
+the memory graph and conversations (`memory/`), the settings (`brain/brain.json`, `brain/own-apps.json`), uploaded
+files (`brain/files`), every file in `secrets/` (the API keys and sign-ins) and the workspace key and known hosts in
+`mcp/`. Left out on purpose: the model files and media models (large and downloaded again), the docs library (rebuilt
+by its weekly refresh), the ArtyBox characters (kept on your own computer and deployed from there) and the
+`brain/*.py` code (it is in this repository).
+
+One-off setup, as root in the brain's container. The key lives outside `/srv/ai`, so it is never inside a backup:
+
+```bash
+( umask 077; openssl rand -base64 48 > /etc/arty-backup.key )
+```
+
+Copy that file somewhere safe that is not this server (a password manager). A backup cannot be opened without it, and
+losing the server loses the file. The command refuses to run if the key is missing, empty, shorter than 32 characters, a symbolic link, owned by
+another user, readable by anyone else, or inside the backup set, and it never prints it.
+
+```bash
+umask 077
+arty-backup                       # back up now
+arty-backup verify FILE           # restore FILE into a scratch folder and check it again
+arty-backup restore FILE FOLDER   # real restore into a new or empty folder
+```
+
+Run it by hand with `umask 077` (the command sets it for itself as well). A backup is written to `/srv/ai/backups`
+(mode 700) as `arty-backup-<UTC time>.tar.gz.enc`: AES-256 through `openssl`, with an HMAC-SHA256 over the encrypted
+bytes added at the end, made from a key derived from the key file. The HMAC is checked before anything is decrypted,
+so a changed byte is refused without unpacking. The archive is streamed through `openssl`, and the unencrypted copy of
+the state exists only in a private scratch folder under `/var/tmp` (never under `/srv/ai`, which is synced to a cloud
+drive). The scratch folder is removed when the command ends or is stopped by `systemctl stop` or a shutdown; a run
+killed outright leaves some behind, and the next run removes it: folders named `arty-backup-work-*` or
+`arty-restore-*` in `/var/tmp`, `.arty-backup-*.partial` files, and old `.work-*` or `.restore-*` folders in
+`/srv/ai/backups`. The nightly timer runs with its own private `/var/tmp` and never sees what a manual run left in the
+real `/var/tmp`, so only a later manual run clears those; look there after a manual run was killed. Only one run happens at a
+time.
+
+Before a backup is kept, `arty-backup` decrypts and unpacks it into that scratch folder, checks that every file is
+there and every SHA-256 equals the manifest, and has the brain's own store open the restored `arty.db` and read its
+counts. The memory graph and every JSON file must parse; an unparseable line (for example one cut off mid-write) in a `.jsonl` file under `memory/` is skipped, because
+the brain's own readers skip every such line; other files must parse completely. Symbolic links, files that disappear while being copied, and unfinished
+temporary files (`.meta-*`, `.upload-*`, `*.tmp`) are left out. If the check fails, the new file is deleted, the old
+backups stay, the command exits with an error, and the nightly run tells you through Arty's notifications. The newest 7
+backups (named exactly like the file above) are kept; `ARTY_BACKUP_KEEP` changes that and must be a whole number of 1
+or more.
+
+`deploy.sh` installs `arty-backup.service` and `arty-backup.timer` (03:20 nightly), makes `/srv/ai/backups`, and turns
+the timer on only when `/etc/arty-backup.key` exists; otherwise it says so. Check it with
+`systemctl list-timers arty-backup.timer` and `journalctl -u arty-backup`.
+
+To restore for real: `systemctl stop brain tool-hub`, run `umask 077; arty-backup restore FILE /root/arty-restored`,
+look inside, copy what you need back (for example `cp -a /root/arty-restored/. /srv/ai/`, which keeps the folder modes
+because every restored folder is mode 700), then `systemctl start tool-hub brain`. The restored tree has the same
+layout as `/srv/ai`. Other paths can be set with `ARTY_ROOT`, `ARTY_BACKUP_DIR`, `ARTY_BACKUP_KEY`,
+`ARTY_BACKUP_SCRATCH` and `ARTY_BRAIN_DIR`.
 
 ---
 
@@ -264,6 +327,8 @@ is not set (Proxmox, Uptime Kuma, Nextcloud, PufferPanel, Arty's PC) simply says
 | `PUFFERPANEL_URL`, `PUFFERPANEL_CLIENT_ID`, `PUFFERPANEL_CLIENT_SECRET` | `/srv/ai/secrets/homelab.env` | Game servers |
 | `CALENDAR_TIMEZONE` | `/srv/ai/secrets/brain.env` | Your calendar's time zone |
 | `HOMELAB_NAMES` | `/srv/ai/secrets/brain.env` | Comma-separated names of your Proxmox host and guests: a message naming one gets the server status looked up first |
+| `OUTBOUND_KNOWN_HOSTS` | `/srv/ai/secrets/brain.env` | Comma-separated extra hosts the outbound request watch treats as known services, on top of the ones the brain is set up to use (see [API.md](API.md#outbound-request-watch)) |
+| `OUTBOUND_LOG` | `/srv/ai/secrets/brain.env` | Where the outbound request watch writes its log (default `/srv/ai/brain/state/outbound.log`) |
 | `BRAIN_TRUSTED_PROXIES` | `/srv/ai/secrets/brain.env` | Comma-separated addresses of the proxy in front of the brain (the Cloudflare tunnel's machine), the only ones whose `Cf-Connecting-Ip` is believed |
 | `BRAIN_STARFIRE_URL` | `/srv/ai/secrets/brain.env` | starfire's address (for example `https://<STARFIRE_ADDRESS>`). When a computer asks to be approved in a browser with no Arty key, the approve page links to starfire's Arty devices page with a QR code. Leave it out and the page only offers pasting a key |
 | `ROOM_API_KEY`, `ROOM_ADDRESSES` | `/srv/ai/secrets/brain.env` | A separate key for a shared AI chat room app, and the comma-separated addresses it may come from. That key only gets the room chat (see [API.md](API.md#shared-chat-room)); it must differ from every other key or the brain won't start; leave both out to turn it off |

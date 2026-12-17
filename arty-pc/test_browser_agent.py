@@ -728,6 +728,10 @@ class FakeChrome:
         self.contexts = [context]
         self.unseen_tabs = []
         self.closed_targets = []
+        self.let_go = False
+
+    def close(self):
+        self.let_go = True
 
     def targets(self):
         seen = [{"targetId": tab.target_id, "type": "page", "url": tab.url} for tab in self.contexts[0].pages]
@@ -748,7 +752,7 @@ class FakeChrome:
         return FakeBrowserSession(self)
 
     def is_connected(self):
-        return True
+        return not self.let_go
 
 
 @pytest.fixture
@@ -760,6 +764,45 @@ def attached_browser(monkeypatch):
         chromium=types.SimpleNamespace(connect_over_cdp=lambda address: chrome), stop=lambda: None)
     monkeypatch.setattr(agent, "chrome_listening", lambda: True)
     return browser, context
+
+
+class TestAClosedTab:
+    def test_a_tab_closed_mid_action_is_retried_on_a_reattached_browser(self, attached_browser, monkeypatch):
+        browser, context = attached_browser
+        browser.page()
+        monkeypatch.setattr(agent, "AGENT_TOKEN", TOKEN)
+        monkeypatch.setattr(agent, "browser", browser)
+        attempts = []
+
+        def act(action, args):
+            attempts.append(action)
+            if len(attempts) == 1:
+                raise FakePlaywrightError("Target page, context or browser has been closed")
+            return {"url": browser.page().url}
+        monkeypatch.setattr(browser, "act", act)
+        first = post(agent.Handler, "/open", {"url": "https://example.com"}, headers())
+        second = post(agent.Handler, "/open", {"url": "https://example.com"}, headers())
+        assert first[0][0] == 200, first
+        assert second[0][0] == 200, second
+        assert attempts == ["open", "open", "open"]
+
+
+    def test_the_old_connection_is_let_go_before_reattaching(self, monkeypatch):
+        context = FakeContext()
+        connections = []
+
+        def connect(address):
+            connections.append(FakeChrome(context))
+            return connections[-1]
+
+        browser = agent.Browser()
+        browser.playwright = types.SimpleNamespace(chromium=types.SimpleNamespace(connect_over_cdp=connect),
+                                                   stop=lambda: None)
+        monkeypatch.setattr(agent, "chrome_listening", lambda: True)
+        browser.page()
+        browser.context = None
+        browser.page()
+        assert [connection.let_go for connection in connections] == [True, False]
 
 
 class TestCrashedTabs:

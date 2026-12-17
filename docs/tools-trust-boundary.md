@@ -121,7 +121,11 @@ What the brain checks whatever the caller says:
   when the app connected: a machine in the middle at home could pass the nonce on to the real brain and then read the
   key from the next request. TLS on the home network side is the real fix.
 - **Who is asking.** The device flow uses the `Cf-Connecting-Ip` header only when the request comes straight from an
-  address in `BRAIN_TRUSTED_PROXIES` (the Cloudflare tunnel's machine); otherwise it uses the connection's own address.
+  address in `BRAIN_TRUSTED_PROXIES` (the Cloudflare tunnel's machine), and only if it holds a real address; otherwise
+  it uses the connection's own address. A request from this machine that carries any forwarding header
+  (`X-Forwarded-For`, `Forwarded`, `X-Real-Ip`, `Cf-Connecting-Ip`, `Via` and the like) came through a tunnel or proxy,
+  so its address is shown as "unknown, came through a proxy" and never matches `ROOM_ADDRESSES`. Being the owner never
+  depends on the address or the Host header: only Arty's own key, an approved device key or a linked phone counts.
 
 ## What This Means in Practice
 

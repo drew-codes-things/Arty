@@ -1,6 +1,7 @@
 import importlib
 import io
 import json
+import logging
 import os
 import re
 import sys
@@ -150,3 +151,22 @@ def test_each_message_goes_to_the_brain_with_the_time_it_was_sent(bot, monkeypat
     bot.handle(said("book Luigi's for tomorrow at 7pm", 1_796_000_000, 2), ME)
     bot.handle(said("yes", 1_796_259_200, 3), ME)
     assert [message.get("time") for message in asked[1][1:]] == [1_796_000_000, 1_796_000_100, 1_796_259_200]
+
+
+@pytest.mark.parametrize("saved", ["", "  \n", "12x", "-5", "\x00\x00"])
+def test_a_damaged_offset_file_asks_for_every_held_update_instead_of_stopping_the_bot(bot, monkeypatch, tmp_path, saved,
+                                                                                     caplog):
+    monkeypatch.setattr(bot, "OFFSET_FILE", tmp_path / ".offset")
+    (tmp_path / ".offset").write_text(saved)
+    with caplog.at_level(logging.WARNING):
+        assert bot.read_offset() == 0
+    said = " ".join(record.getMessage() for record in caplog.records)
+    assert "damaged" in said and "every update Telegram still holds" in said and "next update" not in said
+
+
+def test_a_saved_offset_is_read_back_and_a_missing_file_is_zero(bot, monkeypatch, tmp_path):
+    monkeypatch.setattr(bot, "OFFSET_FILE", tmp_path / ".offset")
+    assert bot.read_offset() == 0
+    bot.save_offset(9001)
+    assert bot.read_offset() == 9001
+    assert sorted(path.name for path in tmp_path.iterdir()) == [".offset"]

@@ -126,7 +126,7 @@ def request_fields(payload) -> tuple[str, str, str, bool]:
         raise BadRequest("send a JSON object")
     language, code, variant = payload.get("language"), payload.get("code"), payload.get("version", "")
     input_excuse = payload.get("input_excuse", True)
-    if language not in languages.PLANS:
+    if not isinstance(language, str) or language not in languages.PLANS:
         raise BadRequest(f"unknown language {str(language)[:40]!r}; known: {', '.join(sorted(languages.PLANS))}")
     if not isinstance(code, str) or not code.strip():
         raise BadRequest("code must be a non-empty string")
@@ -447,15 +447,23 @@ def run_step(run: Path, step: languages.Step, plan: languages.Plan, go_cache: Pa
     return StepResult(result, exit_code, read_capped(run / "err") + stdout, round(time.monotonic() - started, 2), stdout)
 
 
-def prepared_run(plan: languages.Plan) -> Path:
-    run = RUNS / uuid.uuid4().hex
-    work = run / "work"
-    work.mkdir(parents=True, mode=0o700)
+def filled_work_folder(work: Path, plan: languages.Plan) -> None:
     for name, text in plan.files.items():
         (work / name).write_text(text)
     shutil.chown(work, SANDBOX_USER, SANDBOX_USER)
     for path in work.iterdir():
         shutil.chown(path, SANDBOX_USER, SANDBOX_USER)
+
+
+def prepared_run(plan: languages.Plan) -> Path:
+    run = RUNS / uuid.uuid4().hex
+    work = run / "work"
+    work.mkdir(parents=True, mode=0o700)
+    try:
+        filled_work_folder(work, plan)
+    except BaseException:
+        shutil.rmtree(run)
+        raise
     return run
 
 

@@ -8,6 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import caller_origin  # noqa: E402
 import devices  # noqa: E402
 from test_review_brain import KEY, Server  # noqa: E402
 
@@ -147,7 +148,7 @@ class DeviceSafety(Server):
     def test_a_forwarded_address_from_an_untrusted_peer_is_ignored(self):
         started = json.loads(self.start(headers={"Cf-Connecting-Ip": "203.0.113.9"})[1])
         status, body = self.request("GET", f"/v1/device/pending?code={started['user_code']}")
-        self.assertEqual((status, json.loads(body)["address"]), (200, "127.0.0.1"))
+        self.assertEqual((status, json.loads(body)["address"]), (200, caller_origin.UNKNOWN_ORIGIN))
 
     def test_spoofed_addresses_cannot_get_round_the_per_address_limit(self):
         for number in range(devices.MAX_PER_ADDRESS):

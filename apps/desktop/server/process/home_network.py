@@ -4,6 +4,7 @@ import socket
 from process import connection
 
 resolve = socket.getaddrinfo
+HOME, PUBLIC, UNKNOWN = "home", "public", "unknown"
 
 
 def _is_home_address(address):
@@ -43,11 +44,20 @@ def _is_home_name(name):
     return name == "localhost" or name.endswith(".localhost") or "." not in name or name.endswith(connection.HOME_NAME_ENDINGS)
 
 
-def is_home_network_host(host):
+def host_verdict(host):
     name = str(host or "").strip().lower().rstrip(".")
     if not name:
-        return False
+        return UNKNOWN
     address = _literal_address(name) or _number_address(name)
     if address is not None:
-        return _is_home_address(address)
-    return _is_home_name(name) or any(_is_home_address(found) for found in _resolved_addresses(name))
+        return HOME if _is_home_address(address) else PUBLIC
+    if _is_home_name(name):
+        return HOME
+    found = _resolved_addresses(name)
+    if not found:
+        return UNKNOWN
+    return HOME if any(_is_home_address(address) for address in found) else PUBLIC
+
+
+def is_home_network_host(host):
+    return host_verdict(host) == HOME

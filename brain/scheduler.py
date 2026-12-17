@@ -17,6 +17,7 @@ import jobs
 import memory_tidy
 import notify
 import reply_wait
+import secret_scrub
 import shopping
 import store
 import style
@@ -253,5 +254,5 @@ def build_and_send_briefing(title: str, kind: str, send):
         text = briefing.build(kind, connections.hub.call, complete_without_thinking, connections.load_config().get("weather"))
     except Exception as error:  # a broken briefing must still say something, never vanish
         log.exception("%s briefing failed", kind)
-        text = f"I couldn't put your {kind} briefing together ({error})."
+        text = f"I couldn't put your {kind} briefing together ({secret_scrub.error_text(error)})."
     send(title, text, category=notify.ARTY)

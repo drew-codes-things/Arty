@@ -57,10 +57,50 @@ itself and [Arty for your browser](../../extensions/browser/README.md).
 - **Hands** - off until you turn **HANDS** on. Then Arty can look at the screen, open apps, click, type, press keys,
   scroll, run commands and read or write files. The first click or key press in each reply, programs that aren't
   installed apps, changes to startup files (`~/.bashrc`, autostart, `~/.local/bin`) and anything risky - deleting,
-  sending, installing, overwriting - show an Allow / Not now card first. A new card flashes **New question** and
-  ignores clicks, Enter and Space for its first second on screen, so keys or a click meant for something else
-  cannot answer it. Passwords, keys, browser profiles, `.env`
-  files and Arty's own settings are off limits.
+  sending, installing, overwriting - show an Allow / Not now card first. A command runs without a card only when
+  every program in the line is on a short list of everyday tools used in ways that only read or report: listing and
+  reading files, searching, `git status`, `log`, `diff` and the like, package and service listings, and network
+  lookups such as `curl -s` of a web address or `ping`. Everything else asks first, and so does any line Arty can't
+  follow: a `$(...)` or backtick, arithmetic, a variable or wildcard in a command's name, a quoted or escaped command
+  name, a here-document, `xargs`, `shopt` or `set -o`, setting or exporting a variable (`printf -v` included) other
+  than a few language, time zone, terminal and display ones, an invisible or control character, or a line over 8 KB.
+  Lines that list every variable (`env` or `export` on their own, `printenv`, `set` with nothing after it, `jq`
+  reading `env` or using escapes in its program, `ps e`), print a variable other than a short harmless list (home,
+  user, folder, path, shell, language, terminal, display, host name and the line's own loop names), list `git config`
+  or `pip config`, read credential keys, remote addresses or `core.sshCommand` from git settings or `git remote -v`,
+  read a repository's `.git/config`, `gsettings` password or login keys or `~/.gitconfig`, or reach another program's
+  `/proc` files, even after a `cd`, through a wildcard or through a link, ask first too. Test runners, build tools
+  and `python -m` modules (`pytest`, `npm test`, `make`, `cargo`, `go test` and the like) run without a card only
+  when the folder they run in, and any project folder named on the line, holds no file Arty wrote or changed and no
+  line you allowed there in the last 7 days; after an allowed line Arty notes the files and folders it added or
+  changed in the folders it ran in or named, and after lines that unpack, copy, sync or update from git (`tar`,
+  `unzip`, `rsync`, `cp`, `patch`, `git pull` and the like, or a script piped into a shell) it also looks four levels
+  down and counts a whole top folder as changed when anything inside it changed, or when it has too many entries to
+  check. `git` asks inside a folder Arty recorded that way and inside a repository whose git folder isn't a `.git`
+  folder (a bare repository, or a `.git` file or worktree pointing at one), since its settings can run programs. Arty
+  follows git's own search for the repository, skipping a `.git` folder that isn't a real one as git does, but does
+  not apply `GIT_CEILING_DIRECTORIES` or `safe.directory`; both only make git stop earlier, and neither has been
+  tested with this check. `go` aimed at a package from the internet asks first. After Arty writes your global git
+  settings or the `less` key file, `git`, `less` and `man` ask first. Arty keeps that list in a private file next to
+  its restore points; if the list can't be read or goes missing, they ask. Commands that read or change that file or
+  the restore points ask first, and Arty's own file tools refuse them. On Windows, PowerShell commands are still
+  checked against a list of risky patterns instead. The card shows the whole command, keeps its line breaks and
+  spells out invisible characters. A new card flashes **New question** and ignores clicks, Enter and Space for its
+  first second on screen, so keys or a click meant for something else cannot answer it. Commands that name a known
+  mouse or keyboard tool (`xdotool`, `ydotool`, `wtype` and the like) or an input device are refused, so typing goes
+  through the checked tools; a tool missing from that list gets the card like any other unknown program. A known list
+  of places is off limits: password managers, keys, browser profiles, chat apps, `.env` files, shell, editor and
+  console history, `pip` settings, cloud and package-registry logins and Arty's own settings. The list can't name
+  every app, so the card is still the last check. Searches such as `grep -r`, `rg` or `find`, and copies or archives
+  of whole folders, run inside ordinary folders and are refused when they would walk through those places, also
+  through a link inside the folder; a folder with too many entries to check for such links asks first. Known gaps:
+  listings that only show names (`ls -lR`, `tree -l`, `du -L`) still follow links, so a name inside an off-limits
+  place can show; network lookups such as `ping` and `host` run without a card and can carry a short name out; files
+  under `/sys` read without a card; a `GIT_DIR` set in your own environment before Arty starts is not followed;
+  `XDG_*` variables count as harmless; `grep -r` or `rg --hidden` inside a repository can read its `.git/config`;
+  folders more than four levels down can change unnoticed, and so can files written by a script whose contents Arty
+  can't follow; and an allowed line can delete Arty's list of written files and its mark together, after which the
+  list starts again empty.
   Before clicking, typing, pressing keys or scrolling, Arty checks that a password manager isn't the window in
   front. That check needs to know which window is in front: Windows and X11 always say, KDE on Wayland only with
   `kdotool` installed, and other Wayland desktops (GNOME and the rest) don't say at all. Without it, input goes to

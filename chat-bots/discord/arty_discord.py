@@ -45,9 +45,19 @@ load_config(HERE / "config.env")
 import discord  # noqa: E402  (after the deps path and config are set up)
 from discord import app_commands  # noqa: E402
 
-if not os.environ.get("DISCORD_BOT_TOKEN"):
+REQUIRED_SETTINGS = ("DISCORD_BOT_TOKEN", "DISCORD_OWNER_ID", "ARTY_API_KEY")
+
+
+def unusable_settings():
+    missing = [name for name in REQUIRED_SETTINGS if not os.environ.get(name, "").strip()]
+    if not missing and not os.environ["DISCORD_OWNER_ID"].strip().isdecimal():
+        return ["DISCORD_OWNER_ID (it must be the owner's numeric Discord ID)"]
+    return missing
+
+
+if unusable_settings():
     # Exit cleanly (code 0) so PufferPanel's crash recovery doesn't restart it in a loop.
-    print("Put the bot token in config.env (DISCORD_BOT_TOKEN=...) using PufferPanel's Files tab, then start again.")
+    print("Put these in config.env using PufferPanel's Files tab, then start again: " + ", ".join(unusable_settings()))
     sys.exit(0)
 
 TOKEN = os.environ["DISCORD_BOT_TOKEN"]

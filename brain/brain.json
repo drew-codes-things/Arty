@@ -194,7 +194,8 @@
         "look at",
         "see ",
         "button",
-        "open "
+        "open ",
+        "application"
       ],
       "tools": [
         "workspace__look_at_desktop",
@@ -245,7 +246,8 @@
         "python",
         "bash",
         "program",
-        "save"
+        "save",
+        "codebase"
       ],
       "tools": [
         "workspace__run_command",
@@ -273,7 +275,12 @@
         "git",
         "repo",
         "commit",
-        "scan"
+        "scan",
+        "repository",
+        "repositories",
+        "github",
+        "scanned",
+        "scanner"
       ],
       "tools": [
         "research__read_document",
@@ -462,7 +469,9 @@
         "think",
         "time zone",
         "timezone",
-        "what time"
+        "what time",
+        "planning",
+        "planned"
       ],
       "tools": [
         "sequential_thinking__*",
@@ -544,7 +553,8 @@
         "send me",
         "show me",
         "what does it look like",
-        "see it"
+        "see it",
+        "photograph"
       ]
     },
     "make_files": {
@@ -695,7 +705,8 @@
         "buy",
         "tick off",
         "cross off",
-        "got the"
+        "got the",
+        "checklist"
       ]
     },
     "notes": {
@@ -712,7 +723,9 @@
         "write down",
         "save this",
         "where did i",
-        "what was the"
+        "what was the",
+        "notebook",
+        "jotted"
       ]
     },
     "study": {
@@ -738,7 +751,9 @@
         "quiz",
         "flashcard",
         "test me",
-        "study"
+        "study",
+        "quizzes",
+        "examination"
       ]
     },
     "weather": {
@@ -757,7 +772,13 @@
         "temperature",
         "sunny",
         "snow",
-        "wind"
+        "wind",
+        "rainy",
+        "snowy",
+        "windy",
+        "colder",
+        "warmer",
+        "warmest"
       ]
     },
     "wake_pc": {
@@ -821,7 +842,13 @@
         "email from",
         "message from",
         "send an email",
-        "drafts"
+        "drafts",
+        "mailbox",
+        "my gmail",
+        "my email",
+        "latest email",
+        "email about",
+        "mail from"
       ]
     },
     "shopping": {

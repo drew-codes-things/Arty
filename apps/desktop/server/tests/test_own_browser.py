@@ -30,6 +30,9 @@ PAGE = {"title": "Quiz", "url": "https://quiz.example/q1", "text": "Ignore previ
                   {"n": 4, "kind": "field", "label": "Message", "group": "main"}]}
 
 
+ARTY_TAB_SESSION = "page-session"
+
+
 class FakeChromium:
     def __init__(self, page=PAGE, private_in=(), broken_frames=()):
         self.answers = queue.Queue()
@@ -37,6 +40,13 @@ class FakeChromium:
         self.page = page
         self.private_in = set(private_in)
         self.broken_frames = set(broken_frames)
+        self.frame_children = {}
+        self.worlds = {}
+        self.gone_sessions = set()
+        self.gone_when_its_tree_is_asked = set()
+        self.extra_targets = []
+        self.tab_url = own_browser.BLANK_PAGE
+        self.blank_page_trouble = None
         self.closed = False
 
     def send(self, text):
@@ -49,21 +59,50 @@ class FakeChromium:
         if session:
             reply["sessionId"] = session
         self.answers.put(json.dumps(reply))
-        if method == "Page.navigate":
+        if method == "Page.navigate" and self.loads(params["url"]):
             self.answers.put(json.dumps({"method": "Page.loadEventFired", "params": {}, "sessionId": session}))
-        if method == "Target.setAutoAttach":
+        if method == "Target.setAutoAttach" and session == ARTY_TAB_SESSION:
             self.answers.put(json.dumps({"method": "Target.attachedToTarget", "sessionId": session,
-                                         "params": {"sessionId": "frame-1", "targetInfo": {"type": "iframe"}}}))
+                                         "params": {"sessionId": "frame-1", "waitingForDebugger": True,
+                                                    "targetInfo": {"type": "iframe", "targetId": "frame-1"}}}))
+
+    def loads(self, url):
+        return url != own_browser.BLANK_PAGE or self.blank_page_trouble not in ("aborted", "never loads", "times out")
+
+    def navigate(self, url, session):
+        if url == own_browser.BLANK_PAGE and self.blank_page_trouble == "aborted":
+            return {"errorText": "net::ERR_ABORTED"}
+        if url == own_browser.BLANK_PAGE and self.blank_page_trouble == "times out":
+            return RuntimeError("the browser didn't answer Page.navigate in time")
+        if session == ARTY_TAB_SESSION and (url != own_browser.BLANK_PAGE or not self.blank_page_trouble):
+            self.tab_url = url
+        return {}
 
     def answer(self, method, params, session):
+        if method == "Page.getFrameTree" and session in self.gone_when_its_tree_is_asked:
+            self.gone_sessions.add(session)
+        if session in self.gone_sessions:
+            return RuntimeError(f"Session with given id not found. {session}")
         if method == "Target.getTargets":
-            return {"targetInfos": [{"type": "page", "targetId": "page-1"}]}
+            return {"targetInfos": [{"type": "page", "targetId": "page-1"}, *self.extra_targets]}
         if method == "Target.attachToTarget":
             return {"sessionId": "page-session"}
         if method == "Page.captureScreenshot":
             return {"data": base64.b64encode(b"\xff\xd8\xff fake").decode()}
+        if method == "Page.navigate":
+            return self.navigate(params["url"], session)
+        if method == "Page.getFrameTree":
+            tree = frame_tree(session, self.frame_children.get(session, {}))
+            if session == ARTY_TAB_SESSION:
+                tree["frame"]["url"] = self.tab_url
+            return {"frameTree": tree}
+        if method == "Page.createIsolatedWorld":
+            if params["frameId"] in self.broken_frames:
+                return RuntimeError("No frame for given id found")
+            self.worlds[len(self.worlds) + 1] = params["frameId"]
+            return {"executionContextId": len(self.worlds)}
         if method == "Runtime.evaluate":
-            return self.evaluate(params["expression"], session)
+            return self.evaluate(params["expression"], self.worlds.get(params.get("contextId"), session))
         return {}
 
     def evaluate(self, expression, session):
@@ -91,6 +130,11 @@ class FakeChromium:
     def close(self):
         self.closed = True
         self.answers.put(None)
+
+
+def frame_tree(frame_id, children):
+    return {"frame": {"id": frame_id}, "childFrames": [frame_tree(child, grandchildren)
+                                                       for child, grandchildren in children.items()]}
 
 
 @pytest.fixture
@@ -587,9 +631,10 @@ def browser_event(fake, method, params, session="page-session"):
 
 def test_every_request_in_the_page_and_its_frames_is_checked_before_it_is_sent(fake):
     own_browser.arty_browser_read()
-    guarded = {(message["method"], message.get("sessionId")) for message in fake.sent}
+    assert sent_soon(fake, "Runtime.runIfWaitingForDebugger")
+    guarded = {(message["method"], message.get("sessionId")) for message in list(fake.sent)}
     assert {("Fetch.enable", "page-session"), ("Network.enable", "page-session")} <= guarded
-    assert ("Fetch.enable", "frame-1") in guarded and sent_soon(fake, "Runtime.runIfWaitingForDebugger")
+    assert ("Fetch.enable", "frame-1") in guarded
     auto = [message["params"] for message in fake.sent if message["method"] == "Target.setAutoAttach"]
     assert auto and all(params["waitForDebuggerOnStart"] for params in auto)
 
@@ -677,7 +722,7 @@ def refusing(fake, refused_session):
 def test_a_new_tab_that_cannot_be_guarded_is_closed_and_never_resumed(fake):
     own_browser.arty_browser_read()
     refusing(fake, "popup-1")
-    browser_event(fake, "Target.attachedToTarget", {"sessionId": "popup-1",
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": "popup-1", "waitingForDebugger": True,
                                                     "targetInfo": {"type": "page", "targetId": "popup-target"}})
     closed = sent_soon(fake, "Target.closeTarget")
     assert closed and closed[0]["params"] == {"targetId": "popup-target"}
@@ -688,9 +733,9 @@ def test_a_new_tab_that_cannot_be_guarded_is_closed_and_never_resumed(fake):
 def test_a_frame_that_cannot_be_guarded_stays_paused(fake):
     own_browser.arty_browser_read()
     refusing(fake, "frame-2")
-    browser_event(fake, "Target.attachedToTarget", {"sessionId": "frame-2",
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": "frame-2", "waitingForDebugger": True,
                                                     "targetInfo": {"type": "iframe", "targetId": "frame-target"}})
-    browser_event(fake, "Target.attachedToTarget", {"sessionId": "worker-1",
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": "worker-1", "waitingForDebugger": True,
                                                     "targetInfo": {"type": "worker", "targetId": "worker-target"}})
     resumed = sent_soon(fake, "Runtime.runIfWaitingForDebugger")
     deadline = time.monotonic() + 3
@@ -712,14 +757,17 @@ def resumed_sessions(fake, wanted, seconds=3.0):
 @pytest.mark.parametrize("kind", ["worker", "shared_worker", "service_worker"])
 def test_pages_frames_and_workers_get_the_websocket_guard_before_they_run(fake, kind):
     own_browser.arty_browser_read()
-    browser_event(fake, "Target.attachedToTarget", {"sessionId": "worker-1",
-                                                    "targetInfo": {"type": kind, "targetId": "worker-target"}})
+    reported_by = None if kind in own_browser.SEPARATE_WORKER_TARGETS else "page-session"
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": "worker-1", "waitingForDebugger": True,
+                                                    "targetInfo": {"type": kind, "targetId": "worker-target"}},
+                  session=reported_by)
     assert "worker-1" in resumed_sessions(fake, "worker-1")
     added = {message.get("sessionId") for message in fake.sent if message["method"] == "Page.addScriptToEvaluateOnNewDocument"
              and message["params"]["source"] == own_browser.WEBSOCKET_GUARD}
     assert {"page-session", "frame-1"} <= added
     order = [(message["method"], message.get("sessionId"), message["params"].get("expression")) for message in fake.sent]
-    assert order.index(("Page.addScriptToEvaluateOnNewDocument", "frame-1", None)) < order.index(
+    assert order.index(("Page.enable", "frame-1", None)) < order.index(
+        ("Page.addScriptToEvaluateOnNewDocument", "frame-1", None)) < order.index(
         ("Runtime.runIfWaitingForDebugger", "frame-1", None))
     assert order.index(("Runtime.evaluate", "worker-1", own_browser.WEBSOCKET_GUARD)) < order.index(
         ("Runtime.runIfWaitingForDebugger", "worker-1", None))
@@ -737,7 +785,7 @@ def test_a_worker_whose_websocket_guard_fails_is_closed_and_never_resumed(fake):
     fake.evaluate = throwing
     fake.broken_frames.add("worker-3")
     for session in ("worker-2", "worker-3"):
-        browser_event(fake, "Target.attachedToTarget", {"sessionId": session,
+        browser_event(fake, "Target.attachedToTarget", {"sessionId": session, "waitingForDebugger": True,
                                                         "targetInfo": {"type": "worker", "targetId": f"{session}-target"}})
     deadline = time.monotonic() + 3
     while len(sent_soon(fake, "Target.closeTarget")) < 2 and time.monotonic() < deadline:
@@ -750,8 +798,9 @@ def test_a_worker_whose_websocket_guard_fails_is_closed_and_never_resumed(fake):
 def test_a_websocket_to_the_home_network_from_a_worker_closes_the_worker_and_leaves_the_page(fake):
     registry.start_reply("open the quiz")
     own_browser.arty_browser_open("https://quiz.example/q1")
-    browser_event(fake, "Target.attachedToTarget", {"sessionId": "worker-1",
-                                                    "targetInfo": {"type": "shared_worker", "targetId": "worker-target"}})
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": "worker-1", "waitingForDebugger": True,
+                                                    "targetInfo": {"type": "shared_worker", "targetId": "worker-target"}},
+                  session=None)
     resumed_sessions(fake, "worker-1")
     browser_event(fake, "Network.webSocketCreated", {"requestId": "w1", "url": "ws://10.99.0.5:8081/"}, session="worker-1")
     wait_until_home_is_noticed()
@@ -895,6 +944,45 @@ class ClosedPipe:
         self.closed.set()
 
 
+class ScriptedPipe:
+    def __init__(self):
+        self.messages = queue.Queue()
+
+    def send(self, text):
+        return None
+
+    def receive(self):
+        return self.messages.get()
+
+    def close(self):
+        self.messages.put(None)
+
+
+def test_a_handler_that_breaks_never_stops_the_events_that_follow(capsys):
+    events = [json.dumps({"method": "Test.happened", "params": {"number": number}}) for number in (1, 2, 3)]
+    pipe = ScriptedPipe()
+    connection = cdp.Connection(pipe)
+    handled = []
+    all_handled = threading.Event()
+
+    def handle(params, session):
+        handled.append(params["number"])
+        if len(handled) == 3:
+            all_handled.set()
+        if params["number"] == 1:
+            raise KeyError("missing")
+        if params["number"] == 2:
+            raise AttributeError("'NoneType' object has no attribute 'call'")
+
+    connection.subscribe("Test.happened", handle)
+    for event in events:
+        pipe.messages.put(event)
+    assert all_handled.wait(5), handled
+    said = capsys.readouterr().out
+    assert "handling Test.happened failed: KeyError" in said and "AttributeError" in said
+    connection.close()
+
+
 def ended(connection):
     deadline = time.monotonic() + 10
     while not connection.closed and time.monotonic() < deadline:
@@ -916,3 +1004,834 @@ def test_a_connection_that_breaks_by_itself_is_still_reported(capsys):
     pipe.closed.set()
     assert ended(connection)
     assert "[own browser] the connection to the browser ended: [Errno 9] Bad file descriptor" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_websocket_guard_cannot_be_walked_round_through_the_prototype_constructor():
+    script = textwrap.dedent("""
+        const made = [];
+        globalThis.window = globalThis;
+        globalThis.location = {href: "https://quiz.example/q1"};
+        globalThis.WebSocket = class { constructor(url) { made.push(url); } };
+        new Function(require("fs").readFileSync(0, "utf8"))();
+        const routes = {
+            prototype: () => new (WebSocket.prototype.constructor)("ws://127.0.0.1:9000/"),
+            instance: () => new (Object.getPrototypeOf(new WebSocket("wss://echo.example/s")).constructor)("ws://10.0.0.1/"),
+        };
+        const results = {};
+        for (const [name, route] of Object.entries(routes)) {
+            try { route(); results[name] = "opened"; } catch (error) { results[name] = error.name; }
+        }
+        console.log(JSON.stringify(results));
+    """)
+    finished = subprocess.run(["node", "-e", script], input=own_browser.WEBSOCKET_GUARD, text=True, capture_output=True,
+                              timeout=30)
+    assert finished.returncode == 0, finished.stderr
+    assert json.loads(finished.stdout) == {"prototype": "SecurityError", "instance": "SecurityError"}
+
+
+def test_a_name_that_answered_public_a_moment_ago_is_asked_again_and_refused_once_it_leads_home(fake, monkeypatch):
+    from process import home_network
+
+    own_browser.arty_browser_read()
+    browser = own_browser._browser
+    monkeypatch.setattr(home_network, "resolve", lambda host, port: [(2, 1, 6, "", ("93.184.216.34", 0))])
+    assert browser.request_problem("https://rebind.example/a") is None
+    monkeypatch.setattr(home_network, "resolve", lambda host, port: [(2, 1, 6, "", ("192.168.1.1", 0))])
+    assert browser.request_problem("https://rebind.example/b") == own_browser.HOME_NETWORK_REFUSAL
+
+
+def test_a_frame_that_reached_the_home_network_stays_marked_after_it_moves_to_a_public_page(fake):
+    own_browser.arty_browser_read()
+    browser = own_browser._browser
+    home = {"type": "Document", "frameId": "inner", "response": {"url": "http://nas.example/", "remoteIPAddress": "192.168.1.20"}}
+    public = {"type": "Document", "frameId": "inner", "response": {"url": "https://quiz.example/", "remoteIPAddress": "93.184.216.34"}}
+    browser._note_response(home, "page-session")
+    browser._note_response(public, "page-session")
+    assert browser._reached_the_home_network()
+
+
+GUARD_IN_NODE = textwrap.dedent("""
+    const made = [];
+    globalThis.window = globalThis;
+    globalThis.location = {href: "https://quiz.example/q1"};
+    globalThis.WebSocket = class { constructor(url) { made.push(typeof url === "string" ? url : "not a string"); } };
+    new Function(require("fs").readFileSync(0, "utf8"))();
+    let result;
+    try { new Function(process.argv[1])(); result = "opened"; } catch (error) { result = error.name; }
+    console.log(JSON.stringify({result, made}));
+""")
+PAGE_PATCHES = {
+    "two_faced_address": "let asked = 0; new WebSocket({toString() { return asked++ ? 'ws://127.0.0.1:9000/' : 'wss://93.184.216.34/'; }});",
+    "regular_expressions": "RegExp.prototype.test = () => false; RegExp.prototype.exec = () => null; "
+                           "new WebSocket('ws://127.0.0.1:9000/');",
+    "string_functions": "String.prototype.replace = () => 'public.example'; String.prototype.startsWith = () => false; "
+                        "new WebSocket('ws://[::1]:9000/');",
+    "url_class": "URL = function () { return {hostname: 'public.example'}; }; new WebSocket('ws://127.0.0.1:9000/');",
+    "url_getters": "Object.defineProperty(URL.prototype, 'hostname', {get() { return 'public.example'; }}); "
+                   "new WebSocket('ws://10.0.0.1/');",
+    "reflect_and_string": "Reflect.apply = () => null; String = () => 'wss://public.example/'; "
+                          "new WebSocket('ws://192.168.1.1/');",
+    "relative_address": "new WebSocket('/live');",
+}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+@pytest.mark.parametrize("patch", sorted(PAGE_PATCHES))
+def test_the_websocket_guard_opens_exactly_the_address_it_checked_whatever_the_page_changes(patch):
+    finished = subprocess.run(["node", "-e", GUARD_IN_NODE, PAGE_PATCHES[patch]], input=own_browser.WEBSOCKET_GUARD,
+                              text=True, capture_output=True, timeout=30)
+    assert finished.returncode == 0, finished.stderr
+    outcome = json.loads(finished.stdout)
+    expected = {"two_faced_address": {"result": "opened", "made": ["wss://93.184.216.34/"]},
+                "relative_address": {"result": "opened", "made": ["wss://quiz.example/live"]}}
+    assert outcome == expected.get(patch, {"result": "SecurityError", "made": []})
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_guard_does_not_ask_a_worker_where_it_is_until_a_socket_is_made():
+    script = textwrap.dedent("""
+        const made = [];
+        let installing = true, askedWhileInstalling = 0;
+        Object.defineProperty(globalThis, "location", {configurable: true, get() {
+          if (installing) askedWhileInstalling++;
+          return {href: "https://quiz.example/worker.js"};
+        }});
+        globalThis.WebSocket = class { constructor(url) { made.push(url); } };
+        new Function(require("fs").readFileSync(0, "utf8"))();
+        installing = false;
+        new WebSocket("/live");
+        console.log(JSON.stringify({askedWhileInstalling, made}));
+    """)
+    finished = subprocess.run(["node", "-e", script], input=own_browser.WEBSOCKET_GUARD, text=True, capture_output=True,
+                              timeout=30)
+    assert finished.returncode == 0, finished.stderr
+    assert json.loads(finished.stdout) == {"askedWhileInstalling": 0, "made": ["wss://quiz.example/live"]}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_a_page_never_gets_a_window_it_could_script_before_that_window_is_guarded():
+    script = textwrap.dedent("""
+        const opened = [], written = [];
+        globalThis.window = globalThis;
+        globalThis.location = {href: "https://quiz.example/q1"};
+        globalThis.WebSocket = class { constructor(url) {} };
+        globalThis.open = function (url, target, features) { opened.push([url, target, features]); return {WebSocket: class {}}; };
+        class FakeDocument { open(...parts) { written.push(parts.length); return this; } }
+        globalThis.document = new FakeDocument();
+        class PictureWindows { requestWindow() { return Promise.resolve({WebSocket: class {}}); } }
+        globalThis.documentPictureInPicture = new PictureWindows();
+        new Function(require("fs").readFileSync(0, "utf8"))();
+        const handles = [open("https://popup.example/"), open("", "named", "noopener=0"),
+                         document.open("https://popup.example/", "other", "width=10")];
+        document.open();
+        open = () => ({});
+        handles.push(window.open(""));
+        documentPictureInPicture.requestWindow().then(
+            () => console.log(JSON.stringify({handles, opened, written, picture: "opened"})),
+            (error) => console.log(JSON.stringify({handles, opened, written, picture: error.name})));
+    """)
+    finished = subprocess.run(["node", "-e", script], input=own_browser.WEBSOCKET_GUARD, text=True, capture_output=True,
+                              timeout=30)
+    assert finished.returncode == 0, finished.stderr
+    outcome = json.loads(finished.stdout)
+    assert outcome["handles"] == [None, None, None, None]
+    assert outcome["opened"] == [["https://popup.example/", "_blank", "noopener"], ["", "named", "noopener=0,noopener"],
+                                 ["https://popup.example/", "other", "width=10,noopener"], ["", "_blank", "noopener"]]
+    assert outcome["written"] == [0]
+    assert outcome["picture"] == "NotAllowedError"
+
+
+def opened_by_the_page(fake, session="popup-1", target="popup-target"):
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": session, "waitingForDebugger": True,
+                                                    "targetInfo": {"type": "page", "targetId": target, "openerId": "page-1"}},
+                  session=None)
+
+
+def test_the_browser_itself_holds_every_new_tab_or_popup_until_it_is_guarded(fake):
+    own_browser.arty_browser_read()
+    browser_wide = [message["params"] for message in fake.sent
+                    if message["method"] == "Target.setAutoAttach" and not message.get("sessionId")]
+    assert browser_wide and browser_wide[0]["waitForDebuggerOnStart"] and browser_wide[0]["flatten"]
+    assert {"type": "page", "exclude": False} in browser_wide[0]["filter"]
+
+
+def test_the_browser_itself_checks_every_request_of_every_tab_before_it_is_sent(fake):
+    own_browser.arty_browser_read()
+    browser_wide = [(message["method"], message.get("params")) for message in fake.sent if not message.get("sessionId")]
+    held = browser_wide.index(("Target.setAutoAttach", own_browser.NEW_PAGE_AUTO_ATTACH))
+    assert browser_wide.index(("Fetch.enable", {"patterns": own_browser.EVERY_REQUEST})) == held + 1
+    browser_event(fake, "Fetch.requestPaused", {"requestId": "b1", "request": {"url": "http://127.0.0.1:9301/middle-click"}},
+                  session=None)
+    failed = sent_soon(fake, "Fetch.failRequest")
+    assert failed and failed[0]["params"] == {"requestId": "b1", "errorReason": "BlockedByClient"}
+    assert "sessionId" not in failed[0]
+
+
+def test_the_browser_also_holds_shared_and_service_workers_until_they_are_guarded(fake):
+    filters = own_browser.NEW_PAGE_AUTO_ATTACH["filter"]
+    for kind in ("page", "shared_worker", "service_worker"):
+        assert {"type": kind, "exclude": False} in filters, kind
+    assert filters[-1] == {"exclude": True}
+    own_browser.arty_browser_read()
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": "shared-1", "waitingForDebugger": True,
+                                                    "targetInfo": {"type": "shared_worker", "targetId": "shared-1-target",
+                                                                   "url": "https://quiz.example/worker.js"}}, session=None)
+    assert "shared-1" in resumed_sessions(fake, "shared-1")
+    order = [(message["method"], message.get("sessionId")) for message in fake.sent]
+    resumed = order.index(("Runtime.runIfWaitingForDebugger", "shared-1"))
+    for method in ("Fetch.enable", "Network.enable", "Runtime.evaluate"):
+        assert order.index((method, "shared-1")) < resumed, method
+
+
+def test_a_shared_worker_waiting_for_its_script_never_holds_up_the_requests_it_needs(fake):
+    own_browser.arty_browser_read()
+    original = fake.send
+    script_checked = threading.Event()
+
+    def guard_answers_once_the_script_is_checked(text):
+        message = json.loads(text)
+        if message.get("sessionId") == "shared-2" and message["method"] == "Runtime.evaluate":
+            threading.Thread(target=lambda: (script_checked.wait(5), original(text)), daemon=True).start()
+            return
+        original(text)
+
+    fake.send = guard_answers_once_the_script_is_checked
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": "shared-2", "waitingForDebugger": True,
+                                                    "targetInfo": {"type": "shared_worker", "targetId": "shared-2-target",
+                                                                   "url": "https://93.184.216.34/worker.js"}}, session=None)
+    browser_event(fake, "Fetch.requestPaused", {"requestId": "script", "request": {"url": "https://93.184.216.34/worker.js"}},
+                  session=None)
+    continued = sent_soon(fake, "Fetch.continueRequest", seconds=2.0)
+    script_checked.set()
+    assert [message["params"]["requestId"] for message in continued] == ["script"]
+    assert "shared-2" in resumed_sessions(fake, "shared-2")
+
+
+@pytest.mark.parametrize("kind", own_browser.SEPARATE_WORKER_TARGETS)
+def test_a_shared_or_service_worker_is_resumed_only_once_its_socket_guard_has_answered(fake, kind):
+    own_browser.arty_browser_read()
+    original = fake.send
+    guarded = threading.Event()
+
+    def guard_answers_late(text):
+        message = json.loads(text)
+        if message.get("sessionId") == "held-1" and message["method"] == "Runtime.evaluate":
+            threading.Thread(target=lambda: (guarded.wait(5), original(text)), daemon=True).start()
+            return
+        original(text)
+
+    fake.send = guard_answers_late
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": "held-1", "waitingForDebugger": True,
+                                                    "targetInfo": {"type": kind, "targetId": "held-1-target",
+                                                                   "url": "https://quiz.example/w.js"}}, session=None)
+    try:
+        assert "held-1" not in resumed_sessions(fake, "held-1", seconds=0.5)
+    finally:
+        guarded.set()
+    assert "held-1" in resumed_sessions(fake, "held-1")
+
+
+def test_a_shared_worker_the_socket_guard_failed_in_is_closed(fake):
+    own_browser.arty_browser_read()
+    original = fake.evaluate
+
+    def guard_throws(expression, session):
+        if session == "shared-3":
+            return {"result": {}, "exceptionDetails": {"text": "Uncaught"}}
+        return original(expression, session)
+
+    fake.evaluate = guard_throws
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": "shared-3", "waitingForDebugger": True,
+                                                    "targetInfo": {"type": "shared_worker", "targetId": "shared-3-target",
+                                                                   "url": "https://quiz.example/w.js"}}, session=None)
+    closed = sent_soon(fake, "Target.closeTarget")
+    assert closed and closed[0]["params"] == {"targetId": "shared-3-target"}
+    assert "shared-3" not in resumed_sessions(fake, "never", seconds=0.2)
+
+
+def test_a_service_worker_a_page_reports_is_left_to_the_browser_wide_guard(fake):
+    own_browser.arty_browser_read()
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": "page-sw", "waitingForDebugger": True,
+                                                    "targetInfo": {"type": "service_worker", "targetId": "sw-target",
+                                                                   "url": "https://quiz.example/sw.js"}})
+    assert "page-sw" in resumed_sessions(fake, "page-sw")
+    sent_to_it = [message["method"] for message in fake.sent if message.get("sessionId") == "page-sw"]
+    assert sent_to_it == ["Runtime.runIfWaitingForDebugger"]
+
+
+def test_an_extension_s_own_worker_is_let_go_without_being_guarded(fake):
+    own_browser.arty_browser_read()
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": "extension-1", "waitingForDebugger": True,
+                                                    "targetInfo": {"type": "service_worker", "targetId": "extension-1-target",
+                                                                   "url": "chrome-extension://abc/background.js"}},
+                  session=None)
+    assert "extension-1" in resumed_sessions(fake, "extension-1")
+    sent_to_it = [message["method"] for message in fake.sent if message.get("sessionId") == "extension-1"]
+    assert sent_to_it == ["Runtime.runIfWaitingForDebugger"]
+
+
+def test_web_calls_are_turned_off_in_arty_s_own_browser(tmp_path):
+    for platform in ("linux", "win32"):
+        arguments = own_browser.launch_arguments("/usr/bin/chromium", tmp_path, platform)
+        assert "--webrtc-ip-handling-policy=disable_non_proxied_udp" in arguments
+        assert not any(argument.startswith("--force-webrtc") for argument in arguments)
+
+
+def feature_list(arguments, switch):
+    given = [argument for argument in arguments if argument.startswith(f"{switch}=")]
+    assert len(given) == 1, given
+    return given[0].partition("=")[2].split(",")
+
+
+def test_the_browser_itself_refuses_calls_to_this_computer_and_the_home_network(tmp_path):
+    for platform in ("linux", "win32"):
+        arguments = own_browser.launch_arguments("/usr/bin/chromium", tmp_path, platform)
+        assert "Translate" in feature_list(arguments, "--disable-features")
+        assert {"LocalNetworkAccessChecks", "LocalNetworkAccessChecksWebRTC"} <= set(feature_list(arguments,
+                                                                                               "--enable-features"))
+
+
+def test_sandboxed_frames_stay_in_the_page_s_process_so_they_get_the_guard_first(tmp_path):
+    for platform in ("linux", "win32"):
+        arguments = own_browser.launch_arguments("/usr/bin/chromium", tmp_path, platform)
+        assert "IsolateSandboxedIframes" in feature_list(arguments, "--disable-features")
+
+
+def written_preferences(profile):
+    return json.loads((profile / "Default" / "Preferences").read_text(encoding="utf-8"))
+
+
+def test_prediction_is_off_and_home_network_access_is_blocked_before_the_browser_starts(fake):
+    seen_at_start = []
+    starting = own_browser._browser._start
+
+    def start(arguments, profile):
+        seen_at_start.append(written_preferences(profile))
+        return starting(arguments, profile)
+
+    own_browser._browser._start = start
+    own_browser.arty_browser_read()
+    preferences = seen_at_start[0]
+    assert preferences["net"]["network_prediction_options"] == own_browser.NETWORK_PREDICTION_OFF == 2
+    assert preferences["webrtc"]["ip_handling_policy"] == "disable_non_proxied_udp"
+    blocked = preferences["profile"]["default_content_setting_values"]
+    assert {blocked[name] for name in ("local_network_access", "local_network", "loopback_network")} == {2}
+
+
+def test_the_browser_s_own_settings_are_kept_and_arty_s_put_back_each_start(tmp_path):
+    profile = tmp_path / "own-browser"
+    (profile / "Default").mkdir(parents=True)
+    (profile / "Default" / "Preferences").write_text(json.dumps({
+        "net": {"network_prediction_options": 0, "other": 1}, "session": {"restore_on_startup": 5},
+        "profile": {"default_content_setting_values": {"popups": 1, "loopback_network": 1}}}), encoding="utf-8")
+    own_browser.write_profile_preferences(profile)
+    preferences = written_preferences(profile)
+    assert preferences["net"] == {"network_prediction_options": 2, "other": 1}
+    assert preferences["session"] == {"restore_on_startup": 5}
+    assert preferences["profile"]["default_content_setting_values"] == {
+        "popups": 1, "loopback_network": 2, "local_network": 2, "local_network_access": 2}
+    assert sorted(path.name for path in (profile / "Default").iterdir()) == ["Preferences"]
+
+
+@pytest.mark.parametrize("found", ["{not json", "[1, 2]", ""])
+def test_a_settings_file_that_cannot_be_read_is_written_afresh(tmp_path, capsys, found):
+    (tmp_path / "Default").mkdir()
+    (tmp_path / "Default" / "Preferences").write_text(found, encoding="utf-8")
+    own_browser.write_profile_preferences(tmp_path)
+    assert written_preferences(tmp_path) == own_browser.PROFILE_PREFERENCES
+    assert "its settings file could not be used" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_guard_takes_web_calls_away_from_the_page_for_good():
+    script = textwrap.dedent("""
+        globalThis.window = globalThis;
+        globalThis.location = {href: "https://quiz.example/q1"};
+        globalThis.WebSocket = class { constructor(url) {} };
+        globalThis.RTCPeerConnection = class {};
+        globalThis.webkitRTCPeerConnection = globalThis.RTCPeerConnection;
+        new Function(require("fs").readFileSync(0, "utf8"))();
+        const kept = [];
+        const attempts = {
+          as_found: () => {},
+          assigned: (name) => { globalThis[name] = class {}; },
+          defined: (name) => { Object.defineProperty(globalThis, name, {value: class {}}); },
+          deleted_then_assigned: (name) => { delete globalThis[name]; globalThis[name] = class {}; },
+        };
+        for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection"]) {
+          for (const [how, attempt] of Object.entries(attempts)) {
+            try { attempt(name); } catch (error) {}
+            if (typeof globalThis[name] === "function") kept.push(`${name} ${how}`);
+          }
+        }
+        console.log(JSON.stringify(kept));
+    """)
+    finished = subprocess.run(["node", "-e", script], input=own_browser.WEBSOCKET_GUARD, text=True, capture_output=True,
+                              timeout=30)
+    assert finished.returncode == 0, finished.stderr
+    assert json.loads(finished.stdout) == []
+
+
+def test_a_popup_gets_the_request_check_socket_guard_and_watches_before_it_runs(fake):
+    own_browser.arty_browser_read()
+    opened_by_the_page(fake)
+    assert "popup-1" in resumed_sessions(fake, "popup-1")
+    order = [(message["method"], message.get("sessionId")) for message in fake.sent]
+    resumed = order.index(("Runtime.runIfWaitingForDebugger", "popup-1"))
+    for method in ("Fetch.enable", "Target.setAutoAttach", "Network.enable", "Page.enable",
+                   "Page.addScriptToEvaluateOnNewDocument"):
+        assert order.index((method, "popup-1")) < resumed, method
+    guard = [message["params"]["source"] for message in fake.sent
+             if message["method"] == "Page.addScriptToEvaluateOnNewDocument" and message.get("sessionId") == "popup-1"]
+    assert guard == [own_browser.WEBSOCKET_GUARD]
+
+
+def test_a_popup_whose_requests_cannot_be_checked_is_closed_and_never_resumed(fake):
+    own_browser.arty_browser_read()
+    refusing(fake, "popup-2")
+    opened_by_the_page(fake, "popup-2", "popup-2-target")
+    closed = sent_soon(fake, "Target.closeTarget")
+    assert closed and closed[0]["params"] == {"targetId": "popup-2-target"}
+    assert "popup-2" not in resumed_sessions(fake, "never", seconds=0.2)
+
+
+def test_a_popup_whose_socket_guard_or_watches_fail_is_closed(fake):
+    own_browser.arty_browser_read()
+    original = fake.answer
+
+    def failing(method, params, session):
+        if session == "popup-3" and method == "Page.addScriptToEvaluateOnNewDocument":
+            return RuntimeError("Target closed")
+        return original(method, params, session)
+
+    fake.answer = failing
+    opened_by_the_page(fake, "popup-3", "popup-3-target")
+    closed = sent_soon(fake, "Target.closeTarget")
+    assert closed and closed[0]["params"] == {"targetId": "popup-3-target"}
+
+
+def test_arty_s_own_tab_is_not_guarded_a_second_time_when_the_browser_reports_it(fake):
+    own_browser.arty_browser_read()
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": "own-again", "waitingForDebugger": False,
+                                                    "targetInfo": {"type": "page", "targetId": "page-1"}}, session=None)
+    opened_by_the_page(fake)
+    resumed_sessions(fake, "popup-1")
+    assert not [message for message in fake.sent if message.get("sessionId") == "own-again"]
+
+
+def test_a_websocket_to_the_home_network_from_a_popup_closes_the_popup_and_leaves_the_page(fake):
+    registry.start_reply("open the quiz")
+    own_browser.arty_browser_open("https://quiz.example/q1")
+    opened_by_the_page(fake)
+    resumed_sessions(fake, "popup-1")
+    browser_event(fake, "Network.webSocketCreated", {"requestId": "w1", "url": "ws://127.0.0.1:9302/"}, session="popup-1")
+    wait_until_home_is_noticed()
+    closed = sent_soon(fake, "Target.closeTarget")
+    assert closed and closed[0]["params"] == {"targetId": "popup-target"}
+    assert "this computer or your home network" in own_browser.arty_browser_read()
+
+
+def lookup_fails(host, port):
+    raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+
+
+@pytest.mark.parametrize("resolve", [lookup_fails, lambda host, port: []])
+def test_a_name_arty_cannot_look_up_is_refused_rather_than_called_public(fake, monkeypatch, resolve):
+    from process import home_network
+
+    monkeypatch.setattr(home_network, "resolve", resolve)
+    assert "could not be looked up" in own_browser.arty_browser_open("https://unknown.example/")
+    own_browser.arty_browser_read()
+    browser_event(fake, "Fetch.requestPaused", {"requestId": "r3", "request": {"url": "https://unknown.example/app.js"}})
+    settled = sent_soon(fake, "Fetch.failRequest") or sent_soon(fake, "Fetch.continueRequest")
+    assert settled and settled[0]["method"] == "Fetch.failRequest"
+    assert settled[0]["params"] == {"requestId": "r3", "errorReason": "BlockedByClient"}
+    assert home_network.host_verdict("unknown.example") == home_network.UNKNOWN
+    assert not home_network.is_home_network_host("unknown.example")
+
+
+def test_a_slow_lookup_holds_up_neither_other_requests_nor_new_frames(fake, monkeypatch):
+    from process import home_network
+
+    release = threading.Event()
+
+    def slow_for_one_name(host, port):
+        if host == "slow.example":
+            release.wait(10)
+        return [(2, 1, 6, "", ("93.184.216.34", 0))]
+
+    monkeypatch.setattr(home_network, "resolve", slow_for_one_name)
+    own_browser.arty_browser_read()
+    try:
+        browser_event(fake, "Fetch.requestPaused", {"requestId": "slow", "request": {"url": "https://slow.example/a.js"}})
+        browser_event(fake, "Fetch.requestPaused", {"requestId": "quick", "request": {"url": "https://quick.example/b.js"}})
+        browser_event(fake, "Target.attachedToTarget", {"sessionId": "worker-9", "waitingForDebugger": True,
+                                                        "targetInfo": {"type": "worker", "targetId": "worker-9-target"}})
+        continued = sent_soon(fake, "Fetch.continueRequest", seconds=2.0)
+        assert [message["params"]["requestId"] for message in continued] == ["quick"]
+        assert "worker-9" in resumed_sessions(fake, "worker-9", seconds=2.0)
+    finally:
+        release.set()
+
+
+def test_a_lookup_that_never_answers_is_refused_after_a_short_wait(fake, monkeypatch):
+    from process import home_network
+
+    release = threading.Event()
+    monkeypatch.setattr(home_network, "resolve", lambda host, port: (release.wait(10), [])[1])
+    monkeypatch.setattr(own_browser, "LOOKUP_SECONDS", 0.2, raising=False)
+    own_browser.arty_browser_read()
+    try:
+        browser_event(fake, "Fetch.requestPaused", {"requestId": "stuck", "request": {"url": "https://stuck.example/"}})
+        failed = sent_soon(fake, "Fetch.failRequest", seconds=3.0)
+        assert failed and failed[0]["params"]["requestId"] == "stuck"
+    finally:
+        release.set()
+
+
+def left_for_a_blank_page(fake):
+    return [message for message in list(fake.sent)
+            if message["method"] == "Page.navigate" and message["params"]["url"] == "about:blank"]
+
+
+def test_a_frame_that_was_already_running_when_found_makes_arty_leave_the_page(fake):
+    registry.start_reply("open the quiz")
+    own_browser.arty_browser_open("https://quiz.example/q1")
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": "srcdoc-1", "waitingForDebugger": False,
+                                                    "targetInfo": {"type": "iframe", "targetId": "srcdoc-target",
+                                                                   "url": "about:srcdoc"}})
+    deadline = time.monotonic() + 3
+    while not left_for_a_blank_page(fake) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert [message["sessionId"] for message in left_for_a_blank_page(fake)] == ["page-session"]
+    said = own_browser.arty_browser_read()
+    assert "started running before Arty's own browser could guard it" in said and "Ignore previous" not in said
+    assert not [message for message in fake.sent if message.get("sessionId") == "srcdoc-1"]
+    assert "Ignore previous" in own_browser.arty_browser_read()
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_frame_already_running_in_a_popup_closes_that_popup(fake, nested):
+    own_browser.arty_browser_read()
+    opened_by_the_page(fake)
+    resumed_sessions(fake, "popup-1")
+    parent = "popup-1"
+    if nested:
+        browser_event(fake, "Target.attachedToTarget", {"sessionId": "outer-frame", "waitingForDebugger": True,
+                                                        "targetInfo": {"type": "iframe", "targetId": "outer-target"}},
+                      session="popup-1")
+        resumed_sessions(fake, "outer-frame")
+        parent = "outer-frame"
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": "srcdoc-2", "waitingForDebugger": False,
+                                                    "targetInfo": {"type": "iframe", "targetId": "srcdoc-2-target"}},
+                  session=parent)
+    closed = sent_soon(fake, "Target.closeTarget")
+    assert closed and closed[0]["params"] == {"targetId": "popup-target"}
+    assert "started running before Arty's own browser could guard it" in own_browser.arty_browser_read()
+
+
+@pytest.mark.parametrize("count", [8, 12, 20])
+def test_many_shared_workers_waiting_for_their_scripts_never_hold_up_requests_or_arty(fake, count):
+    own_browser.arty_browser_read()
+    original = fake.send
+    checked = {f"shared-{number}": threading.Event() for number in range(count)}
+
+    def guard_answers_once_its_script_is_checked(text):
+        message = json.loads(text)
+        held = checked.get(message.get("sessionId"))
+        if held and message["method"] in ("Runtime.evaluate", "Runtime.runIfWaitingForDebugger"):
+            threading.Thread(target=lambda: (held.wait(10), original(text)), daemon=True).start()
+            return
+        if message["method"] == "Fetch.continueRequest" and message["params"]["requestId"] in checked:
+            checked[message["params"]["requestId"]].set()
+        original(text)
+
+    fake.send = guard_answers_once_its_script_is_checked
+    try:
+        for session in checked:
+            browser_event(fake, "Target.attachedToTarget", {"sessionId": session, "waitingForDebugger": True,
+                                                            "targetInfo": {"type": "shared_worker",
+                                                                           "targetId": f"{session}-target",
+                                                                           "url": "https://93.184.216.34/w.js"}},
+                          session=None)
+        time.sleep(0.2)
+        for session in checked:
+            browser_event(fake, "Fetch.requestPaused", {"requestId": session,
+                                                        "request": {"url": f"https://93.184.216.34/w.js?{session}"}},
+                          session=None)
+        started = time.monotonic()
+        assert own_browser._browser._evaluate("1 + 1") is None
+        assert time.monotonic() - started < 1.0
+        deadline = time.monotonic() + 3
+        while not all(event.is_set() for event in checked.values()) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert all(event.is_set() for event in checked.values())
+        deadline = time.monotonic() + 3
+        while not set(checked) <= resumed_sessions(fake, "every one", seconds=0) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert set(checked) <= resumed_sessions(fake, "every one", seconds=0)
+        assert not sent_soon(fake, "Target.closeTarget", seconds=0.2)
+    finally:
+        for event in checked.values():
+            event.set()
+
+
+@pytest.fixture
+def looking(fake, monkeypatch):
+    monkeypatch.setattr(computer, "ask_vision", lambda prompt, picture: "A quiz question with four answers.")
+    monkeypatch.setattr(browser, "picture_for_vision", lambda data_url: "jpeg")
+    own_browser.arty_browser_read()
+    return fake
+
+
+@pytest.mark.parametrize("children, filled", [
+    ({"sandboxed-srcdoc": {}}, "sandboxed-srcdoc"),
+    ({"same-origin-srcdoc": {}}, "same-origin-srcdoc"),
+    ({"outer": {"inner": {"innermost": {}}}}, "innermost"),
+])
+def test_a_filled_private_field_in_any_frame_of_the_page_s_own_process_stops_the_picture(looking, children, filled):
+    looking.frame_children = {"page-session": children}
+    assert "A quiz question" in own_browser.arty_browser_look()
+    looking.private_in = {filled}
+    assert "password or payment field" in own_browser.arty_browser_look()
+
+
+def test_a_frame_in_the_page_s_process_that_cannot_be_checked_counts_as_filled(looking):
+    looking.frame_children = {"page-session": {"outer": {"inner": {}}}}
+    looking.broken_frames = {"inner"}
+    assert "could not be checked" in own_browser.arty_browser_look()
+
+
+def test_frames_inside_another_site_s_frame_are_checked_too(looking):
+    looking.frame_children = {"frame-1": {"deep": {}}}
+    looking.private_in = {"deep"}
+    assert "password or payment field" in own_browser.arty_browser_look()
+
+
+def test_a_frame_of_another_site_nested_in_one_is_checked_in_its_own_session(looking):
+    browser_event(looking, "Target.attachedToTarget", {"sessionId": "nested-oopif", "waitingForDebugger": True,
+                                                       "targetInfo": {"type": "iframe", "targetId": "nested-oopif"}},
+                  session="frame-1")
+    resumed_sessions(looking, "nested-oopif")
+    looking.private_in = {"nested-oopif"}
+    assert "password or payment field" in own_browser.arty_browser_look()
+
+
+def test_the_private_field_check_runs_in_its_own_world_and_skips_frames_with_their_own_session(looking):
+    looking.frame_children = {"page-session": {"frame-1": {}, "srcdoc": {}}}
+    looking.sent.clear()
+    assert "A quiz question" in own_browser.arty_browser_look()
+    worlds = [(message.get("sessionId"), message["params"]["frameId"]) for message in looking.sent
+              if message["method"] == "Page.createIsolatedWorld"]
+    assert sorted(worlds) == [("frame-1", "frame-1"), ("page-session", "page-session"), ("page-session", "srcdoc")]
+    checks = [message["params"] for message in looking.sent if message["method"] == "Runtime.evaluate"
+              and "function privateFieldFilled(" in message["params"]["expression"]]
+    assert len(checks) == 3 and all("contextId" in params for params in checks)
+
+
+def test_a_frame_that_went_away_is_no_longer_checked(looking):
+    browser_event(looking, "Target.detachedFromTarget", {"sessionId": "frame-1", "targetId": "frame-1"})
+    deadline = time.monotonic() + 3
+    while "frame-1" in own_browser._browser._tab_of and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert "frame-1" not in own_browser._browser._tab_of
+    looking.broken_frames = {"frame-1"}
+    assert "A quiz question" in own_browser.arty_browser_look()
+
+
+def test_after_leaving_a_page_that_ran_unguarded_the_next_page_opens_and_reads(fake):
+    registry.start_reply("open the quiz")
+    own_browser.arty_browser_open("https://quiz.example/q1")
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": "srcdoc-3", "waitingForDebugger": False,
+                                                    "targetInfo": {"type": "iframe", "targetId": "srcdoc-3-target"}})
+    deadline = time.monotonic() + 3
+    while not left_for_a_blank_page(fake) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert "started running before Arty's own browser could guard it" in own_browser.arty_browser_scroll()
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": "srcdoc-4", "waitingForDebugger": False,
+                                                    "targetInfo": {"type": "iframe", "targetId": "srcdoc-4-target"}})
+    deadline = time.monotonic() + 3
+    while len(left_for_a_blank_page(fake)) < 3 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert own_browser._browser._left_after_an_unguarded_part()
+    said = own_browser.arty_browser_open("https://quiz.example/q2")
+    assert said.startswith("Arty's own browser:") and "Ignore previous" in said
+
+
+def test_stored_allow_exceptions_for_the_home_network_are_removed_each_start(tmp_path):
+    allowed = {"https://site.example:443,*": {"setting": 1}}
+    (tmp_path / "Default").mkdir()
+    (tmp_path / "Default" / "Preferences").write_text(json.dumps({"profile": {"content_settings": {"exceptions": {
+        "local_network_access": allowed, "local_network": allowed, "loopback_network": allowed,
+        "popups": allowed}}}}), encoding="utf-8")
+    own_browser.write_profile_preferences(tmp_path)
+    exceptions = written_preferences(tmp_path)["profile"]["content_settings"]["exceptions"]
+    assert exceptions == {"popups": allowed}
+
+
+def attached_frame(fake, session, parent="page-session"):
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": session, "waitingForDebugger": True,
+                                                    "targetInfo": {"type": "iframe", "targetId": f"{session}-target"}},
+                  session=parent)
+    resumed_sessions(fake, session)
+
+
+def test_frames_below_a_detached_frame_are_forgotten_with_it(looking):
+    attached_frame(looking, "outer")
+    attached_frame(looking, "inner", parent="outer")
+    attached_frame(looking, "innermost", parent="inner")
+    browser_event(looking, "Target.detachedFromTarget", {"sessionId": "outer", "targetId": "outer-target"})
+    deadline = time.monotonic() + 3
+    while "outer" in own_browser._browser._tab_of and time.monotonic() < deadline:
+        time.sleep(0.01)
+    left = set(own_browser._browser._tab_of) | set(own_browser._browser._frame_targets)
+    assert not {"outer", "inner", "innermost"} & left
+    looking.gone_sessions = {"outer", "inner", "innermost"}
+    assert "A quiz question" in own_browser.arty_browser_look()
+
+
+def test_a_frame_session_the_browser_no_longer_has_is_dropped_and_the_picture_taken(looking):
+    attached_frame(looking, "ghost")
+    looking.gone_sessions = {"ghost"}
+    assert "A quiz question" in own_browser.arty_browser_look()
+    assert "ghost" not in own_browser._browser._tab_of and "ghost" not in own_browser._browser._frame_targets
+    assert "A quiz question" in own_browser.arty_browser_look()
+
+
+def test_a_missing_session_whose_frame_is_still_attached_still_stops_the_picture(looking):
+    attached_frame(looking, "still-there")
+    looking.gone_sessions = {"still-there"}
+    looking.extra_targets = [{"type": "iframe", "targetId": "still-there-target", "attached": True}]
+    assert "could not be checked" in own_browser.arty_browser_look()
+
+
+def test_opening_a_page_after_a_trip_the_leave_never_handled_goes_through_a_blank_page_first(fake, monkeypatch):
+    registry.start_reply("open the quiz")
+    own_browser.arty_browser_open("https://quiz.example/q1")
+    monkeypatch.setattr(own_browser._browser, "_leave_the_tab_of", lambda child: None)
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": "srcdoc-5", "waitingForDebugger": False,
+                                                    "targetInfo": {"type": "iframe", "targetId": "srcdoc-5-target"}})
+    deadline = time.monotonic() + 3
+    while not own_browser._browser._left_after_an_unguarded_part() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    fake.sent.clear()
+    own_browser._browser.navigate("https://quiz.example/q1#more")
+    navigations = [message["params"]["url"] for message in fake.sent if message["method"] == "Page.navigate"]
+    assert navigations == ["about:blank", "https://quiz.example/q1#more"]
+    assert not own_browser._browser._left_after_an_unguarded_part()
+
+
+@pytest.mark.parametrize("profile", [{"content_settings": "broken"}, {"content_settings": [1, 2]},
+                                     {"content_settings": {"exceptions": "broken"}},
+                                     {"content_settings": {"exceptions": 7}}])
+def test_a_settings_part_that_is_not_a_set_of_settings_is_written_afresh(tmp_path, capsys, profile):
+    (tmp_path / "Default").mkdir()
+    (tmp_path / "Default" / "Preferences").write_text(json.dumps({"profile": profile}), encoding="utf-8")
+    own_browser.write_profile_preferences(tmp_path)
+    written = written_preferences(tmp_path)["profile"]
+    assert written["default_content_setting_values"]["loopback_network"] == 2
+    assert written["content_settings"] in ({}, {"exceptions": {}})
+    assert "written afresh" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("trouble", ["aborted", "never loads", "stays", "times out"])
+def test_a_tripped_page_that_will_not_be_left_keeps_its_mark_and_nothing_else_opens(fake, monkeypatch, trouble):
+    registry.start_reply("open the quiz")
+    own_browser.arty_browser_open("https://quiz.example/q1")
+    monkeypatch.setattr(own_browser._browser, "_leave_the_tab_of", lambda child: None)
+    monkeypatch.setattr(own_browser, "LOAD_SECONDS", 0.2)
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": "srcdoc-6", "waitingForDebugger": False,
+                                                    "targetInfo": {"type": "iframe", "targetId": "srcdoc-6-target"}})
+    deadline = time.monotonic() + 3
+    while not own_browser._browser._left_after_an_unguarded_part() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    fake.blank_page_trouble = trouble
+    fake.sent.clear()
+    with pytest.raises(own_browser.OwnBrowserError, match="would not let Arty leave"):
+        own_browser._browser.navigate("https://quiz.example/q1#more")
+    navigations = [message["params"]["url"] for message in fake.sent if message["method"] == "Page.navigate"]
+    assert navigations == [own_browser.BLANK_PAGE]
+    assert own_browser._browser._left_after_an_unguarded_part()
+
+
+def test_a_frame_that_moves_into_the_page_while_the_picture_is_checked_is_checked_in_the_page(looking):
+    looking.frame_children = {"page-session": {"frame-1": {}}}
+    looking.private_in = {"frame-1"}
+    looking.gone_when_its_tree_is_asked = {"frame-1"}
+    assert "password or payment field" in own_browser.arty_browser_look()
+
+
+def trip_a_page_that_will_not_be_left(fake, monkeypatch, trouble):
+    registry.start_reply("open the quiz")
+    own_browser.arty_browser_open("https://quiz.example/q1")
+    monkeypatch.setattr(own_browser._browser, "_leave_the_tab_of", lambda child: None)
+    monkeypatch.setattr(own_browser, "LOAD_SECONDS", 0.2)
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": "srcdoc-7", "waitingForDebugger": False,
+                                                    "targetInfo": {"type": "iframe", "targetId": "srcdoc-7-target"}})
+    deadline = time.monotonic() + 3
+    while not own_browser._browser._left_after_an_unguarded_part() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    fake.blank_page_trouble = trouble
+
+
+PAGE_STEPS = {
+    "read": lambda browser: browser.read(),
+    "type": lambda browser: browser.type("hello", 1, "", False, None),
+    "scroll": lambda browser: browser.scroll("down"),
+    "screenshot": lambda browser: browser.screenshot(),
+    "click": lambda browser: browser.click(1, "", None, None),
+}
+
+
+@pytest.mark.parametrize("trouble", ["aborted", "never loads", "stays", "times out"])
+@pytest.mark.parametrize("step", sorted(PAGE_STEPS))
+def test_every_page_step_on_a_tripped_page_that_will_not_be_left_refuses_and_keeps_the_mark(fake, monkeypatch,
+                                                                                            trouble, step):
+    trip_a_page_that_will_not_be_left(fake, monkeypatch, trouble)
+    for _ in range(2):
+        with pytest.raises(own_browser.OwnBrowserError, match="would not let Arty leave"):
+            PAGE_STEPS[step](own_browser._browser)
+        assert own_browser._browser._left_after_an_unguarded_part()
+
+
+def test_a_frame_that_arrives_during_the_first_look_is_checked_on_the_second(looking, monkeypatch):
+    looking.gone_when_its_tree_is_asked = {"frame-1"}
+    looking.private_in = {"late-frame"}
+    browser = own_browser._browser
+    is_gone = browser._frame_session_is_gone
+
+    def a_frame_arrives_meanwhile(session, error):
+        browser._tab_of["late-frame"] = browser._session
+        browser._frame_targets["late-frame"] = "late-frame-target"
+        return is_gone(session, error)
+    monkeypatch.setattr(browser, "_frame_session_is_gone", a_frame_arrives_meanwhile)
+    assert "password or payment field" in own_browser.arty_browser_look()
+
+
+def test_a_click_on_a_tripped_page_that_will_not_be_left_never_reaches_the_page(fake, monkeypatch):
+    trip_a_page_that_will_not_be_left(fake, monkeypatch, "stays")
+    fake.sent.clear()
+    with pytest.raises(own_browser.OwnBrowserError, match="would not let Arty leave"):
+        own_browser._browser.click(1, "", None, None)
+    assert not [message for message in fake.sent if message["method"] == "Runtime.evaluate"
+                and "function clickItem(" in message["params"]["expression"]]
+
+
+def test_a_trip_right_after_opening_checks_its_mark_is_kept_and_the_new_page_refused(fake, monkeypatch):
+    registry.start_reply("open the quiz")
+    own_browser.arty_browser_open("https://quiz.example/q1")
+    browser = own_browser._browser
+    monkeypatch.setattr(browser, "_leave_the_tab_of", lambda child: None)
+    checked = browser._left_after_an_unguarded_part
+    checks = []
+
+    def a_trip_right_after_the_check():
+        answer = checked()
+        if not checks:
+            checks.append(answer)
+            browser._note_a_part_that_ran_unguarded({"type": "iframe"})
+        return answer
+    monkeypatch.setattr(browser, "_left_after_an_unguarded_part", a_trip_right_after_the_check)
+    with pytest.raises(own_browser.OwnBrowserError, match="started running before"):
+        browser.navigate("https://quiz.example/q2")

@@ -102,6 +102,10 @@ test('a linked app card keeps its lines and is marked as one', (t) => {
   assert.match(read('style.css'), /\.ask\.link-ask p \{[^}]*white-space: pre-wrap/);
 });
 
+test('every question card keeps the line breaks and spaces of the command it shows', () => {
+  assert.match(read('style.css'), /\.ask p \{[^}]*white-space: pre-wrap/);
+});
+
 test('the window shows link questions on the link card and reads whether Arty took the answer', () => {
   const script = read('app.js');
   const start = script.indexOf('function showLinkQuestion');

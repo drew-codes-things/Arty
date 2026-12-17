@@ -1,4 +1,5 @@
 import os
+import sys
 
 from pydantic import BaseModel
 
@@ -54,4 +55,6 @@ def environment() -> dict:
 
 
 if __name__ == "__main__":
+    if os.environ.get("FAKE_STDERR"):
+        print(os.environ["FAKE_STDERR"], file=sys.stderr, flush=True)
     server.run()

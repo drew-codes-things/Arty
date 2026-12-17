@@ -202,8 +202,8 @@ class Connection:
             handler = self._handlers.get(event.get("method"))
             try:
                 handler(event.get("params") or {}, event.get("sessionId"))
-            except CdpError as error:
-                print(f"[own browser] handling {event.get('method')} failed: {error}", flush=True)
+            except Exception as error:
+                print(f"[own browser] handling {event.get('method')} failed: {type(error).__name__}: {error}", flush=True)
 
     def _read_all(self):
         try:
@@ -245,6 +245,9 @@ class Connection:
             return self._closed
 
     def call(self, method, params=None, session=None, timeout=CALL_SECONDS):
+        return self.answer(self.send(method, params, session), method, timeout)
+
+    def send(self, method, params=None, session=None):
         call_id = next(self._ids)
         message = {"id": call_id, "method": method, "params": params or {}}
         if session:
@@ -252,6 +255,9 @@ class Connection:
         if self.closed:
             raise CdpError("the browser is closed")
         self._transport.send(json.dumps(message))
+        return call_id
+
+    def answer(self, call_id, method, timeout=CALL_SECONDS):
         deadline = time.monotonic() + timeout
         with self._ready:
             while call_id not in self._answers:

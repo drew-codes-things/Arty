@@ -48,7 +48,8 @@
   live code like a password: don't leave it on screen or in a chat.
 - Each headset paired by name has its own key. On the voice server, `GET /pair/devices` with the owner key lists them
   and `POST /pair/forget` turns one off without touching the others (details in [voice/README.md](../voice/README.md)).
-  Once every headset has paired by name, set `HEADSET_LEGACY_PAIRING=0` so codes stop handing out the shared key.
+  Codes only pair named headsets, so a code never hands out the shared key. Only for an old headset app that sends
+  no name, set `HEADSET_LEGACY_PAIRING=1` on the voice server. Forgetting a headset also disconnects it at once.
 - A code only works on your **own** voice server. It can't be used anywhere else.
 
 ## The Long Key Instead

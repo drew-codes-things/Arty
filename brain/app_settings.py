@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import secret_scrub
+
 LOOPBACK_NAMES = ("localhost",)
 
 
@@ -18,6 +20,7 @@ def read_settings(path: Path) -> dict[str, str]:
         key, separator, value = line.partition("=")
         if separator and key.strip() and not key.lstrip().startswith("#"):
             values[key.strip()] = value.strip()
+    secret_scrub.remember_named(values)
     return values
 
 

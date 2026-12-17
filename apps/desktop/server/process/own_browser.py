@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -29,8 +30,22 @@ WINDOWS_BINARIES = (("PROGRAMFILES", r"Google\Chrome\Application\chrome.exe"),
                     ("PROGRAMFILES", r"Microsoft\Edge\Application\msedge.exe"),
                     ("PROGRAMFILES", r"BraveSoftware\Brave-Browser\Application\brave.exe"),
                     ("LOCALAPPDATA", r"Chromium\Application\chrome.exe"))
+DISABLED_FEATURES = ("Translate", "IsolateSandboxedIframes")
+ENABLED_FEATURES = ("LocalNetworkAccessChecks", "LocalNetworkAccessChecksWebRTC")
 COMMON_ARGUMENTS = ("--no-first-run", "--no-default-browser-check", "--disable-sync", "--password-store=basic",
-                    "--disable-features=Translate")
+                    f"--disable-features={','.join(DISABLED_FEATURES)}", f"--enable-features={','.join(ENABLED_FEATURES)}",
+                    "--webrtc-ip-handling-policy=disable_non_proxied_udp")
+PREFERENCES_FILE = Path("Default") / "Preferences"
+NETWORK_PREDICTION_OFF = 2
+CONTENT_SETTING_BLOCK = 2
+LOCAL_NETWORK_PERMISSIONS = ("local_network_access", "local_network", "loopback_network")
+PRIVATE_CHECK_WORLD = "arty-private-field-check"
+SESSION_NOT_FOUND = "Session with given id not found"
+PROFILE_PREFERENCES = {
+    "net": {"network_prediction_options": NETWORK_PREDICTION_OFF},
+    "webrtc": {"ip_handling_policy": "disable_non_proxied_udp"},
+    "profile": {"default_content_setting_values": {name: CONTENT_SETTING_BLOCK for name in LOCAL_NETWORK_PERMISSIONS}},
+}
 PIPE_ARGUMENT = "--remote-debugging-pipe"
 WINDOWS_PIPES_ARGUMENT = "--remote-debugging-io-pipes"
 CHILD_READ_FD, CHILD_WRITE_FD = 3, 4
@@ -57,6 +72,13 @@ UNCHECKED_FRAME_REFUSAL = ("part of this page could not be checked for password 
 WHERE = "in Arty's own browser"
 HOME_NETWORK_REFUSAL = ("that address is on this computer or your home network, and Arty's own browser only opens sites "
                         "on the internet")
+UNGUARDED_PART_REFUSAL = ("part of this page started running before Arty's own browser could guard it, so Arty left the "
+                          "page and does not read it")
+NOT_LEFT_REFUSAL = ("part of this page started running before Arty's own browser could guard it, and the page would "
+                    "not let Arty leave it, so Arty does not read it or open anything else in this tab for now")
+UNKNOWN_ADDRESS_REFUSAL = ("that site's address could not be looked up, so Arty's own browser can't tell whether it is "
+                           "on the internet and does not open it")
+REFUSAL_FOR_VERDICT = {home_network.HOME: HOME_NETWORK_REFUSAL, home_network.UNKNOWN: UNKNOWN_ADDRESS_REFUSAL}
 CHECKED_SCHEMES = ("http", "https")
 REQUEST_SCHEMES = ("http", "https", "ws", "wss")
 EVERY_REQUEST = [{"urlPattern": "*", "requestStage": "Request"}]
@@ -64,29 +86,115 @@ BLOCKED_REASON = "BlockedByClient"
 DOCUMENT = "Document"
 HOST_ANSWER_SECONDS = 60.0
 MAX_HOST_ANSWERS = 500
+LOOKUP_SECONDS = 5.0
+LOOKUP_WORKERS = 8
 FRAME_TARGET = "iframe"
 PAGE_TARGET = "page"
 SCRIPTED_TARGETS = (PAGE_TARGET, FRAME_TARGET)
 WORKER_TARGETS = ("worker", "shared_worker", "service_worker")
+CHILD_AUTO_ATTACH = {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True}
+SEPARATE_WORKER_TARGETS = ("shared_worker", "service_worker")
+NEW_PAGE_AUTO_ATTACH = {**CHILD_AUTO_ATTACH, "filter": [*({"type": kind, "exclude": False}
+                                                          for kind in (PAGE_TARGET, *SEPARATE_WORKER_TARGETS)),
+                                                        {"exclude": True}]}
+EXTENSION_SCHEME = "chrome-extension:"
+BACKGROUND_WORKERS = 8
+WATCH_WORKERS = 8
+NEW_PAGE_GUARD_SECONDS = 30.0
 WEBSOCKET_GUARD = r"""(() => {
-  const Original = globalThis.WebSocket;
+  const scope = globalThis;
+  const Original = scope.WebSocket;
   if (typeof Original !== "function") return;
-  const homeName = /(^|\.)(localhost|local|lan|home|internal|intranet|home\.arpa)$/i;
+  const apply = Reflect.apply;
+  const describe = Object.getOwnPropertyDescriptor;
+  const define = Object.defineProperty;
+  const prototypeOf = Object.getPrototypeOf;
+  const toText = String;
+  const NativeURL = scope.URL;
+  const Refusal = scope.DOMException;
+  const runPattern = RegExp.prototype.exec;
+  const urlPart = (name) => describe(NativeURL.prototype, name);
+  const hostnameOf = urlPart("hostname").get;
+  const hrefOf = urlPart("href").get;
+  const protocolOf = urlPart("protocol").get;
+  const setProtocol = urlPart("protocol").set;
+  const socketSchemes = {__proto__: null, "http:": "ws:", "https:": "wss:"};
+  const homeName = /(^|\.)(localhost|local|lan|home|internal|intranet|home\.arpa)\.?$/i;
   const homeIpv4 = /^(0|10|127)\.|^192\.168\.|^169\.254\.|^172\.(1[6-9]|2\d|3[01])\.|^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./;
-  const isHome = (host) => host.startsWith("[") || homeName.test(host) || homeIpv4.test(host);
-  const Guarded = function WebSocket(url, protocols) {
-    const host = new URL(String(url), location.href).hostname.replace(/\.$/, "");
-    if (isHome(host)) {
-      throw new DOMException("Arty's own browser does not connect to this computer or the home network", "SecurityError");
+  const bracketed = /^\[/;
+  const matches = (pattern, text) => apply(runPattern, pattern, [text]) !== null;
+  const isHome = (host) => matches(bracketed, host) || matches(homeName, host) || matches(homeIpv4, host);
+  const holderOf = (start, name) => {
+    for (let holder = start; holder; holder = prototypeOf(holder)) {
+      if (describe(holder, name)) return holder;
     }
-    return protocols === undefined ? new Original(url) : new Original(url, protocols);
+    return null;
+  };
+  const reader = (object, name) => {
+    const holder = holderOf(object, name);
+    const found = holder && describe(holder, name);
+    if (found && found.get) {
+      const get = found.get;
+      return () => apply(get, object, []);
+    }
+    return () => (object ? object[name] : undefined);
+  };
+  const workerAddress = () => {
+    const place = reader(scope, "location");
+    const hrefPart = scope.WorkerLocation && describe(scope.WorkerLocation.prototype, "href");
+    const href = hrefPart && hrefPart.get;
+    return () => (href ? apply(href, place(), []) : place().href);
+  };
+  const pageBase = scope.document ? reader(scope.document, "baseURI") : workerAddress();
+  const refuse = (message, name) => new Refusal(message, name);
+  const Guarded = function WebSocket(url, protocols) {
+    const address = new NativeURL(toText(url), pageBase());
+    if (isHome(apply(hostnameOf, address, []))) {
+      throw refuse("Arty's own browser does not connect to this computer or the home network", "SecurityError");
+    }
+    const socketScheme = socketSchemes[apply(protocolOf, address, [])];
+    if (socketScheme) apply(setProtocol, address, [socketScheme]);
+    const checked = apply(hrefOf, address, []);
+    return protocols === undefined ? new Original(checked) : new Original(checked, protocols);
   };
   Guarded.prototype = Original.prototype;
+  define(Original.prototype, "constructor", {value: Guarded, writable: true, configurable: true});
   for (const name of ["CONNECTING", "OPEN", "CLOSING", "CLOSED"]) {
-    Object.defineProperty(Guarded, name, {value: Original[name], enumerable: true});
+    define(Guarded, name, {value: Original[name], enumerable: true});
   }
-  Object.defineProperty(globalThis, "WebSocket", {value: Guarded, writable: false, configurable: false});
+  define(scope, "WebSocket", {value: Guarded, writable: false, configurable: false});
+  for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection"]) {
+    define(scope, name, {value: undefined, writable: false, configurable: false});
+  }
+  if (!scope.document || typeof scope.open !== "function") return;
+  const nativeOpen = scope.open;
+  const separateWindow = function open(url, target, features) {
+    const settings = features === undefined ? "noopener" : `${toText(features)},noopener`;
+    apply(nativeOpen, scope, [url === undefined ? "" : url, target === undefined ? "_blank" : target, settings]);
+    return null;
+  };
+  define(scope, "open", {value: separateWindow, writable: false, configurable: false});
+  const documentHolder = holderOf(scope.document, "open");
+  if (documentHolder) {
+    const nativeDocumentOpen = documentHolder.open;
+    define(documentHolder, "open", {value: function open(...parts) {
+      return parts.length > 2 ? apply(separateWindow, scope, parts) : apply(nativeDocumentOpen, this, parts);
+    }, writable: false, configurable: false});
+  }
+  const pictureWindows = scope.documentPictureInPicture;
+  const pictureHolder = pictureWindows && holderOf(pictureWindows, "requestWindow");
+  if (pictureHolder) {
+    define(pictureHolder, "requestWindow", {value: async function requestWindow() {
+      throw refuse("Arty's own browser does not open picture-in-picture windows", "NotAllowedError");
+    }, writable: false, configurable: false});
+  }
 })();"""
+NEW_PAGE_WATCHES = (("Network.enable", {}), ("Page.enable", {}),
+                    ("Page.addScriptToEvaluateOnNewDocument", {"source": WEBSOCKET_GUARD}),
+                    ("Runtime.runIfWaitingForDebugger", {}))
+SEPARATE_WORKER_WATCHES = (("Network.enable", {}), ("Fetch.enable", {"patterns": EVERY_REQUEST}),
+                           ("Runtime.evaluate", {"expression": WEBSOCKET_GUARD}),
+                           ("Target.setAutoAttach", CHILD_AUTO_ATTACH))
 BLANK_PAGE = "about:blank"
 PAGES_PER_REPLY = 10
 SITE_GAP_SECONDS = 2.0
@@ -179,6 +287,68 @@ def profile_folder(data_root=None):
     return (cfg.DATA_ROOT if data_root is None else data_root) / PROFILE_FOLDER
 
 
+def merged_preferences(kept, wanted):
+    merged = dict(kept)
+    for name, value in wanted.items():
+        inner = merged.get(name)
+        merged[name] = merged_preferences(inner, value) if isinstance(value, dict) and isinstance(inner, dict) else value
+    return merged
+
+
+def _preferences_written_afresh(reason):
+    print(f"[own browser] its settings file could not be used ({reason}), so it is written afresh", flush=True)
+    return {}
+
+
+def kept_preferences(path):
+    try:
+        kept = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as error:
+        return _preferences_written_afresh(type(error).__name__)
+    return kept if isinstance(kept, dict) else _preferences_written_afresh(f"it holds a {type(kept).__name__}")
+
+
+def settings_part(settings, name):
+    part = settings.get(name)
+    if isinstance(part, dict):
+        return part
+    if part is None:
+        return {}
+    print(f"[own browser] its settings file held {name} as a {type(part).__name__}, so that part is written afresh",
+          flush=True)
+    settings[name] = {}
+    return settings[name]
+
+
+def without_local_network_exceptions(preferences):
+    exceptions = settings_part(settings_part(settings_part(preferences, "profile"), "content_settings"), "exceptions")
+    for name in LOCAL_NETWORK_PERMISSIONS:
+        exceptions.pop(name, None)
+    return preferences
+
+
+def write_profile_preferences(profile):
+    path = Path(profile) / PREFERENCES_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    written = path.with_name(f"{path.name}.arty")
+    preferences = without_local_network_exceptions(merged_preferences(kept_preferences(path), PROFILE_PREFERENCES))
+    written.write_text(json.dumps(preferences), encoding="utf-8")
+    os.replace(written, path)
+
+
+def frame_ids(tree):
+    found, waiting = [], [tree]
+    while waiting:
+        node = waiting.pop()
+        frame = (node.get("frame") or {}).get("id")
+        if frame:
+            found.append(frame)
+        waiting.extend(node.get("childFrames") or [])
+    return found
+
+
 def launch_arguments(binary, profile, platform=None):
     platform = sys.platform if platform is None else platform
     return [binary, f"--user-data-dir={profile}", PIPE_ARGUMENT, *COMMON_ARGUMENTS, "about:blank"]
@@ -268,6 +438,13 @@ def start_process(arguments, profile, platform=None):
     return start_with_windows_pipe(arguments) if platform == "win32" else start_with_pipe(arguments)
 
 
+def _reporting_failures(work, *args):
+    try:
+        work(*args)
+    except Exception as error:
+        print(f"[own browser] {work.__name__} failed: {type(error).__name__}: {error}", flush=True)
+
+
 class OwnBrowser:
     def __init__(self, data_root=None, find_binary=chromium_binary, start=start_process, script=page_script):
         self._data_root = data_root
@@ -278,8 +455,14 @@ class OwnBrowser:
         self._process = None
         self._connection = None
         self._session = None
-        self._frames = set()
-        self._workers = {}
+        self._closable = {}
+        self._tab_of = {}
+        self._frame_targets = {}
+        self._parent_of = {}
+        self._page_target = None
+        self._background = ThreadPoolExecutor(max_workers=BACKGROUND_WORKERS, thread_name_prefix="own-browser")
+        self._lookups = ThreadPoolExecutor(max_workers=LOOKUP_WORKERS, thread_name_prefix="own-browser-lookup")
+        self._watchers = ThreadPoolExecutor(max_workers=WATCH_WORKERS, thread_name_prefix="own-browser-watch")
         self._functions = None
         self._hints = ""
         self.next_number = FIRST_ITEM_NUMBER
@@ -287,8 +470,10 @@ class OwnBrowser:
         self._last_visit = {}
         self._home_frames = {}
         self._home_answers = set()
+        self._ran_unguarded = False
         self._home_frames_lock = threading.Lock()
         self._host_answers = {}
+        self._host_answers_lock = threading.Lock()
 
     def is_running(self):
         return self._connection is not None and not self._connection.closed
@@ -301,47 +486,70 @@ class OwnBrowser:
         profile = profile_folder(self._data_root)
         profile.mkdir(parents=True, exist_ok=True)
         os.chmod(profile, PROFILE_MODE)
+        write_profile_preferences(profile)
         self._process, transport = self._start(launch_arguments(binary, profile), profile)
         self._connection = cdp.Connection(transport)
         self._connection.subscribe("Fetch.requestPaused", self._judge_request)
         self._connection.subscribe("Network.responseReceived", self._note_response)
         self._connection.subscribe("Network.webSocketCreated", self._judge_websocket)
-        self._connection.subscribe("Target.attachedToTarget", self._guard_new_target, keep=True)
+        self._connection.subscribe("Target.attachedToTarget", self._guard_new_target)
+        self._connection.subscribe("Target.detachedFromTarget", self._forget_detached)
         self._connection.call("Browser.setDownloadBehavior", {"behavior": "deny"})
         self._attach()
+        self._connection.call("Target.setAutoAttach", NEW_PAGE_AUTO_ATTACH)
+        self._connection.call("Fetch.enable", {"patterns": EVERY_REQUEST})
         print(f"[own browser] started {Path(binary).name} with its own profile", flush=True)
 
     def _attach(self):
         targets = self._connection.call("Target.getTargets").get("targetInfos") or []
         page = next((target for target in targets if target.get("type") == "page"), None)
         target_id = page["targetId"] if page else self._connection.call("Target.createTarget", {"url": "about:blank"})["targetId"]
+        self._page_target = target_id
         self._session = self._connection.call("Target.attachToTarget", {"targetId": target_id, "flatten": True})["sessionId"]
-        self._frames = set()
-        self._workers = {}
+        self._closable = {}
+        self._tab_of = {}
+        self._frame_targets = {}
+        self._parent_of = {}
         self._forget_home_frames()
         self._guard(self._session)
-        self._connection.call("Page.enable", session=self._session)
 
     def _guard(self, session, kind=PAGE_TARGET):
         self._connection.call("Network.enable", session=session)
         self._connection.call("Fetch.enable", {"patterns": EVERY_REQUEST}, session=session)
         if kind in SCRIPTED_TARGETS:
+            self._connection.call("Page.enable", session=session)
             self._connection.call("Page.addScriptToEvaluateOnNewDocument", {"source": WEBSOCKET_GUARD}, session=session)
         elif kind in WORKER_TARGETS:
             self._guard_worker(session)
-        self._connection.call("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True},
-                              session=session)
+        self._connection.call("Target.setAutoAttach", CHILD_AUTO_ATTACH, session=session)
 
     def _guard_worker(self, session):
         ran = self._connection.call("Runtime.evaluate", {"expression": WEBSOCKET_GUARD}, session=session)
         if ran.get("exceptionDetails"):
             raise cdp.CdpError("the socket guard did not run in it")
 
-    def _guard_new_target(self, params, _session):
+    def _guard_new_target(self, params, parent):
         child = params.get("sessionId")
         target = params.get("targetInfo") or {}
         kind = target.get("type")
         if not child:
+            return
+        if parent is None and kind == PAGE_TARGET:
+            self._guard_new_page(child, target)
+            return
+        if str(target.get("url") or "").startswith(EXTENSION_SCHEME) or (parent and kind in SEPARATE_WORKER_TARGETS):
+            self._in_background(self._let_go_of, child)
+            return
+        if parent is None:
+            self._guard_separate_worker(child, target)
+            return
+        self._tab_of[child] = self._tab_of.get(parent, parent)
+        self._parent_of[child] = parent
+        if kind == FRAME_TARGET:
+            self._frame_targets[child] = target.get("targetId")
+        if not params.get("waitingForDebugger"):
+            self._note_a_part_that_ran_unguarded(target)
+            self._in_background(self._leave_the_tab_of, child)
             return
         try:
             self._guard(child, kind)
@@ -349,8 +557,85 @@ class OwnBrowser:
             self._keep_unguarded_target_from_running(target, error)
             return
         if kind in WORKER_TARGETS and target.get("targetId"):
-            self._workers[child] = target["targetId"]
+            self._closable[child] = target["targetId"]
         self._connection.call("Runtime.runIfWaitingForDebugger", session=child)
+
+    def _forget_detached(self, params, parent):
+        for session in self._session_and_every_session_below(params.get("sessionId")):
+            self._tab_of.pop(session, None)
+            self._frame_targets.pop(session, None)
+            self._closable.pop(session, None)
+            self._parent_of.pop(session, None)
+
+    def _session_and_every_session_below(self, session):
+        children = {}
+        for child, parent in list(self._parent_of.items()):
+            children.setdefault(parent, []).append(child)
+        found, waiting = set(), [session]
+        while waiting:
+            current = waiting.pop()
+            if current not in found:
+                found.add(current)
+                waiting.extend(children.get(current, []))
+        return found
+
+    def _note_a_part_that_ran_unguarded(self, target):
+        print(f"[own browser] a {target.get('type') or 'new'} part of a page was already running when it was found, "
+              "so its tab is left", flush=True)
+        with self._home_frames_lock:
+            self._ran_unguarded = True
+
+    def _leave_the_tab_of(self, child):
+        tab = self._tab_of.get(child)
+        if tab != self._session:
+            self._close_target_of(tab)
+        if not self._session:
+            return
+        answer = self._connection.call("Page.navigate", {"url": BLANK_PAGE}, session=self._session)
+        if answer.get("errorText"):
+            print(f"[own browser] the page did not let Arty leave it ({answer['errorText']}), so it stays marked and "
+                  "is not read", flush=True)
+
+    def _let_go_of(self, child):
+        self._connection.call("Runtime.runIfWaitingForDebugger", session=child)
+
+    def _guard_new_page(self, child, target):
+        if target.get("targetId") == self._page_target:
+            return
+        try:
+            self._connection.call("Fetch.enable", {"patterns": EVERY_REQUEST}, session=child)
+            self._connection.call("Target.setAutoAttach", CHILD_AUTO_ATTACH, session=child)
+        except cdp.CdpError as error:
+            self._keep_unguarded_target_from_running(target, error)
+            return
+        if target.get("targetId"):
+            self._closable[child] = target["targetId"]
+        self._watch_while_it_starts(child, target, NEW_PAGE_WATCHES, resume_when_guarded=False)
+
+    def _guard_separate_worker(self, child, target):
+        if target.get("targetId"):
+            self._closable[child] = target["targetId"]
+        self._watch_while_it_starts(child, target, SEPARATE_WORKER_WATCHES, resume_when_guarded=True)
+
+    def _watch_while_it_starts(self, child, target, watches, resume_when_guarded):
+        waiting = [(self._connection.send(method, params, session=child), method) for method, params in watches]
+        self._watchers.submit(_reporting_failures, self._close_a_target_left_unguarded, child, target, waiting,
+                              resume_when_guarded)
+
+    def _close_a_target_left_unguarded(self, child, target, waiting, resume_when_guarded):
+        for call_id, method in waiting:
+            try:
+                answered = self._connection.answer(call_id, method, NEW_PAGE_GUARD_SECONDS)
+                if answered.get("exceptionDetails"):
+                    raise cdp.CdpError(f"{method} did not run the socket guard in it")
+            except cdp.CdpError as error:
+                self._keep_unguarded_target_from_running(target, error)
+                return
+        if resume_when_guarded:
+            self._connection.call("Runtime.runIfWaitingForDebugger", session=child)
+
+    def _in_background(self, work, *args):
+        self._background.submit(_reporting_failures, work, *args)
 
     def _keep_unguarded_target_from_running(self, target, error):
         kind = target.get("type")
@@ -364,16 +649,22 @@ class OwnBrowser:
         except cdp.CdpError as closing:
             print(f"[own browser] closing it failed, so it stays paused: {closing}", flush=True)
 
-    def _is_home_host(self, host):
-        now = time.monotonic()
-        known = self._host_answers.get(host)
-        if known and now - known[1] < HOST_ANSWER_SECONDS:
-            return known[0]
-        answer = home_network.is_home_network_host(host)
-        if len(self._host_answers) >= MAX_HOST_ANSWERS:
-            self._host_answers.clear()
-        self._host_answers[host] = (answer, now)
-        return answer
+    def _host_verdict(self, host):
+        with self._host_answers_lock:
+            known = self._host_answers.get(host)
+        if known and time.monotonic() - known < HOST_ANSWER_SECONDS:
+            return home_network.HOME
+        try:
+            verdict = self._lookups.submit(home_network.host_verdict, host).result(timeout=LOOKUP_SECONDS)
+        except TimeoutError:
+            print(f"[own browser] looking up {host[:80]} took over {LOOKUP_SECONDS:g} s, so it is refused", flush=True)
+            return home_network.UNKNOWN
+        if verdict == home_network.HOME:
+            with self._host_answers_lock:
+                if len(self._host_answers) >= MAX_HOST_ANSWERS:
+                    self._host_answers.clear()
+                self._host_answers[host] = time.monotonic()
+        return verdict
 
     def request_problem(self, url):
         if BACKSLASH in re.split(r"[?#]", str(url or ""), maxsplit=1)[0]:
@@ -387,9 +678,12 @@ class OwnBrowser:
             return None
         if not host:
             return NO_SITE_REFUSAL
-        return HOME_NETWORK_REFUSAL if self._is_home_host(host) else None
+        return REFUSAL_FOR_VERDICT.get(self._host_verdict(host))
 
     def _judge_request(self, params, session):
+        self._in_background(self._settle_request, params, session)
+
+    def _settle_request(self, params, session):
         request_id = params.get("requestId")
         url = (params.get("request") or {}).get("url", "")
         if self.request_problem(url):
@@ -405,10 +699,13 @@ class OwnBrowser:
         with self._home_frames_lock:
             if params.get("type") == DOCUMENT:
                 self._home_frames[frame] = from_home
-            elif from_home:
+            if from_home:
                 self._home_answers.add((session, frame))
 
     def _judge_websocket(self, params, session):
+        self._in_background(self._settle_websocket, params, session)
+
+    def _settle_websocket(self, params, session):
         url = str(params.get("url") or "")
         if not self.request_problem(url):
             return
@@ -416,27 +713,36 @@ class OwnBrowser:
               flush=True)
         with self._home_frames_lock:
             self._home_answers.add((session, "websocket"))
-        self._close_worker(session)
+        self._close_target_of(session)
         if self._session:
             self._connection.call("Page.navigate", {"url": BLANK_PAGE}, session=self._session)
 
-    def _close_worker(self, session):
-        worker = self._workers.pop(session, None)
-        if not worker:
+    def _close_target_of(self, session):
+        target = self._closable.pop(session, None)
+        if not target:
             return
         try:
-            self._connection.call("Target.closeTarget", {"targetId": worker})
+            self._connection.call("Target.closeTarget", {"targetId": target})
         except cdp.CdpError as error:
-            print(f"[own browser] closing the worker that opened it failed: {error}", flush=True)
+            print(f"[own browser] closing the worker or popup that opened it failed: {error}", flush=True)
 
     def _reached_the_home_network(self):
         with self._home_frames_lock:
             return bool(self._home_answers) or any(self._home_frames.values())
 
+    def _left_after_an_unguarded_part(self):
+        with self._home_frames_lock:
+            return self._ran_unguarded
+
+    def _forget_an_unguarded_part(self):
+        with self._home_frames_lock:
+            self._ran_unguarded = False
+
     def _forget_home_frames(self):
         with self._home_frames_lock:
             self._home_frames = {}
             self._home_answers = set()
+            self._ran_unguarded = False
 
     def started(self):
         with self._lock:
@@ -444,10 +750,11 @@ class OwnBrowser:
                 self._launch()
             return self
 
-    def _evaluate(self, expression, session=None, gesture=False):
-        answer = self._connection.call("Runtime.evaluate", {"expression": expression, "awaitPromise": True,
-                                                            "returnByValue": True, "userGesture": gesture},
-                                       session=session or self._session)
+    def _evaluate(self, expression, session=None, gesture=False, context=None):
+        params = {"expression": expression, "awaitPromise": True, "returnByValue": True, "userGesture": gesture}
+        if context is not None:
+            params["contextId"] = context
+        answer = self._connection.call("Runtime.evaluate", params, session=session or self._session)
         if answer.get("exceptionDetails"):
             details = answer["exceptionDetails"]
             text = (details.get("exception") or {}).get("description") or details.get("text") or "the page script failed"
@@ -463,10 +770,15 @@ class OwnBrowser:
         return {"title": str(found.get("title") or ""), "url": str(found.get("url") or "")}
 
     def _leave_a_home_network_page(self):
-        if self._reached_the_home_network() or home_network_problem(self.where()["url"]):
-            self._connection.call("Page.navigate", {"url": BLANK_PAGE}, session=self._session)
-            self._forget_home_frames()
-            raise OwnBrowserError(HOME_NETWORK_REFUSAL)
+        problem = (HOME_NETWORK_REFUSAL if self._reached_the_home_network() else
+                   UNGUARDED_PART_REFUSAL if self._left_after_an_unguarded_part() else
+                   home_network_problem(self.where()["url"]))
+        if not problem:
+            return
+        if not self._left_for_a_blank_page():
+            raise OwnBrowserError(NOT_LEFT_REFUSAL if self._left_after_an_unguarded_part() else problem)
+        self._forget_home_frames()
+        raise OwnBrowserError(problem)
 
     def _space_out_visits(self, url):
         site = browser.site_of(url)
@@ -479,13 +791,37 @@ class OwnBrowser:
         with self._lock:
             self.started()
             self._space_out_visits(url)
-            self._connection.forget_events("Page.loadEventFired", self._session)
-            answer = self._connection.call("Page.navigate", {"url": url}, session=self._session)
+            if self._left_after_an_unguarded_part():
+                self._leave_for_a_blank_page()
+                self._forget_an_unguarded_part()
+            answer, _ = self._open_and_wait(url)
             if answer.get("errorText"):
                 raise OwnBrowserError(f"the page didn't open ({answer['errorText']})")
-            self._connection.wait_for_event("Page.loadEventFired", self._session, LOAD_SECONDS)
             self._leave_a_home_network_page()
             return self.where()
+
+    def _open_and_wait(self, url):
+        self._connection.forget_events("Page.loadEventFired", self._session)
+        answer = self._connection.call("Page.navigate", {"url": url}, session=self._session)
+        if answer.get("errorText"):
+            return answer, False
+        return answer, self._connection.wait_for_event("Page.loadEventFired", self._session, LOAD_SECONDS) is not None
+
+    def _tab_address(self):
+        tree = self._connection.call("Page.getFrameTree", session=self._session).get("frameTree") or {}
+        return (tree.get("frame") or {}).get("url")
+
+    def _left_for_a_blank_page(self):
+        try:
+            answer, loaded = self._open_and_wait(BLANK_PAGE)
+            return not answer.get("errorText") and loaded and self._tab_address() == BLANK_PAGE
+        except cdp.CdpError as error:
+            print(f"[own browser] leaving for a blank page failed ({error}), so the page stays marked", flush=True)
+            return False
+
+    def _leave_for_a_blank_page(self):
+        if not self._left_for_a_blank_page():
+            raise OwnBrowserError(NOT_LEFT_REFUSAL)
 
     def read(self):
         with self._lock:
@@ -505,6 +841,7 @@ class OwnBrowser:
     def click(self, item, text, expected, acts):
         with self._lock:
             self.started()
+            self._leave_a_home_network_page()
             clicked = self.run_page_function("clickItem", item, text or "", expected, acts) or {}
             if clicked.get("error"):
                 raise OwnBrowserError(clicked["error"])
@@ -528,22 +865,67 @@ class OwnBrowser:
             view = self.run_page_function("scrollPage", direction, SCROLL_TEXT_CHARS) or {}
             return {**self.where(), **view}
 
-    def _note_frames(self):
-        while (attached := self._connection.wait_for_event("Target.attachedToTarget", self._session, 0)) is not None:
-            if (attached.get("targetInfo") or {}).get("type") == "iframe":
-                self._frames.add(attached.get("sessionId"))
-        while (detached := self._connection.wait_for_event("Target.detachedFromTarget", self._session, 0)) is not None:
-            self._frames.discard(detached.get("sessionId"))
+    def _frame_sessions_of_arty_s_tab(self):
+        return [child for child, tab in list(self._tab_of.items())
+                if tab == self._session and child in self._frame_targets]
+
+    def _private_field_in_frame(self, session, frame):
+        world = self._connection.call("Page.createIsolatedWorld", {"frameId": frame, "worldName": PRIVATE_CHECK_WORLD},
+                                      session=session)
+        context = world.get("executionContextId")
+        if context is None:
+            raise OwnBrowserError("the browser gave no separate world to check a frame in")
+        check = call_expression(self._functions["privateFieldFilled"], [HINTS], self._hints)
+        return self._evaluate(check, session=session, context=context)
+
+    def _refusal_for_frames_of(self, session, checked_on_their_own):
+        tree = self._connection.call("Page.getFrameTree", session=session).get("frameTree") or {}
+        frames = frame_ids(tree)
+        if not frames:
+            return UNCHECKED_FRAME_REFUSAL
+        root = frames[0]
+        for frame in frames:
+            if frame != root and frame in checked_on_their_own:
+                continue
+            if self._private_field_in_frame(session, frame):
+                return PRIVATE_FIELD_REFUSAL
+        return None
+
+    def _frame_session_is_gone(self, session, error):
+        if session == self._session or SESSION_NOT_FOUND not in str(error):
+            return False
+        try:
+            targets = self._connection.call("Target.getTargets").get("targetInfos") or []
+        except cdp.CdpError:
+            return False
+        return self._frame_targets.get(session) not in {target.get("targetId") for target in targets}
+
+    def _check_every_frame(self, frame_sessions):
+        checked_on_their_own = {self._frame_targets.get(session) for session in frame_sessions}
+        gone = []
+        for session in [self._session, *frame_sessions]:
+            try:
+                refusal = self._refusal_for_frames_of(session, checked_on_their_own)
+            except cdp.CdpError as error:
+                if not self._frame_session_is_gone(session, error):
+                    return UNCHECKED_FRAME_REFUSAL, gone
+                print("[own browser] a frame the browser no longer has is dropped from the picture check", flush=True)
+                self._forget_detached({"sessionId": session}, None)
+                gone.append(session)
+                continue
+            except OwnBrowserError:
+                return UNCHECKED_FRAME_REFUSAL, gone
+            if refusal:
+                return refusal, gone
+        return None, gone
 
     def _private_field_filled(self):
-        self._note_frames()
-        for session in [self._session, *sorted(self._frames)]:
-            try:
-                if self.run_page_function("privateFieldFilled", HINTS, session=session):
-                    return PRIVATE_FIELD_REFUSAL
-            except (cdp.CdpError, OwnBrowserError):
-                return UNCHECKED_FRAME_REFUSAL
-        return None
+        frame_sessions = self._frame_sessions_of_arty_s_tab()
+        refusal, gone = self._check_every_frame(frame_sessions)
+        if refusal or not gone:
+            return refusal
+        refusal, gone_on_the_second_look = self._check_every_frame(self._frame_sessions_of_arty_s_tab())
+        return refusal or (UNCHECKED_FRAME_REFUSAL if gone_on_the_second_look else None)
 
     def screenshot(self):
         with self._lock:
@@ -682,7 +1064,7 @@ def home_network_problem(url):
         return None
     if not host:
         return NO_SITE_REFUSAL
-    return HOME_NETWORK_REFUSAL if home_network.is_home_network_host(host) else None
+    return REFUSAL_FOR_VERDICT.get(home_network.host_verdict(host))
 
 
 def _reported(page):

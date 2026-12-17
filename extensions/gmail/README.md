@@ -39,7 +39,9 @@ It reads: it can open a search and read the results. It can't delete, archive or
 It sends one email only when the brain asks after you said yes to exactly that email in Arty's chat
 ([how that works](../../docs/acting-in-your-apps.md)). It opens a new email with the approved addresses, subject and
 text, reads every field back, and presses Send only if they all match (no other addresses, no Bcc, exactly one Send
-button). Then it waits for Gmail's "Message sent", or finds the email in Sent. It never sends twice: if it can't tell
+button). Then it waits for Gmail's "Message sent", or finds one more email with that subject in Sent than there was before. Each look in Sent waits at most 4 seconds
+for Gmail to show the result and is only counted if Gmail did (a Gmail in another language that has no earlier email
+with that subject shows an empty result Arty can't read, so it is not counted). It never sends twice: if it can't tell
 whether the email went, it says so and you look in Sent. Your Gmail signature, if you have one, is added by Gmail.
 
 The agent only answers requests that carry its key. On every start it copies the key into this folder as `agent-token.json` (readable only by its owner); the extension reads it from its own files, which web pages can't do, and sends it with each request.

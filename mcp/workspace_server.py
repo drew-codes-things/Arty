@@ -3,20 +3,28 @@
 Everything runs on the desktop VM over SSH (see remote.py).
 """
 import base64
+import fnmatch
+import functools
 import html
 import json
 import logging
 import os
+import posixpath
 import re
 import shlex
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass, field
 
+import anyio.to_thread
 from mcp.server.fastmcp import FastMCP
 
-from remote import (DEFAULT_TIMEOUT, GUI_ENV, PRIVATE_EXIT, PRIVATE_REFUSAL, clip, expand, private_path,
-                    quoted, refuse_private_target, resolve_outside_private_folders, ssh, touches_private_folders)
+from remote import (DEFAULT_TIMEOUT, EXPANDED, GUI_ENV, HOME_VARIABLE, PRIVATE_EXIT, PRIVATE_REFUSAL, SSH_GRACE_SECONDS, USER, clip,
+                    expand, private_path, quoted, refuse_private_target, resolve_outside_private_folders, ssh,
+                    touches_private_folders, ansi_c_readings, brace_readings,
+                    with_pattern_groups_as_braces)
 from remote import text as remote_text
 
 ARTY_ENGINE_URL = os.environ.get("ARTY_ENGINE_URL", "http://127.0.0.1:11438")
@@ -39,6 +47,9 @@ YOUTUBE_TIMEOUT_SECONDS = 20
 YOUTUBE_URL = re.compile(r"^https?://(?:www\.|m\.|music\.)?(?:youtube\.com/(?:watch\?|shorts/|live/)|youtu\.be/)\S+$")
 YT_DLP = "~/.local/bin/yt-dlp"
 YT_DLP_TIMEOUT_SECONDS = 90
+HUB_CALL_SECONDS = 900
+CALL_MARGIN_SECONDS = 5
+LONGEST_COMMAND_SECONDS = HUB_CALL_SECONDS - SSH_GRACE_SECONDS - CALL_MARGIN_SECONDS
 TRANSCRIPT_CHARS = 6000
 DESCRIPTION_CHARS = 600
 TRANSCRIPTS_FOLDER = "~/Documents/Arty"
@@ -66,29 +77,208 @@ HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*(['\"]?)([A-Za-z_][\w.-]*)\2")
 INIT_COMMANDS = {"init", "telinit"}
 INIT_POWER_LEVELS = {"0", "6"}
 COMMAND_PREFIXES = {"sudo", "doas", "env", "nohup", "nice", "ionice", "timeout", "exec", "command", "time", "setsid", "stdbuf",
-                    "xargs", "busybox"}
+                    "xargs", "busybox", "builtin"}
 PREFIX_OPTIONS_WITH_VALUES = {"-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-k"}
 OPTIONS_WITH_VALUES_BY_PREFIX = {"xargs": {"-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a"}}
 SHELLS = {"bash", "sh", "dash", "zsh", "ksh", "ash"}
 SHELL_SEPARATORS = ";&|()"
 VARIABLE_ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
 DURATION = re.compile(r"^[\d.]+[smhd]?$")
+HOME_FOLDER = re.compile(r"/home/[^/]+")
+WALK_ROOTS = ("/", "/home", "/root")
+WALKERS = frozenset({"tar", "bsdtar", "find", "rsync", "rgrep", "rg", "ag", "ack", "zip", "7z", "7za", "scp", "rclone", "?"})
+WALKERS_WHEN_RECURSIVE = {"cp": "rRa", "grep": "rR", "egrep": "rR", "fgrep": "rR", "ls": "R", "du": "a", "tree": "a"}
+RECURSIVE_LONG_OPTIONS = frozenset({"--recursive", "--archive", "--dereference-recursive"})
+RECURSIVE_LONG_OPTIONS_BY_PROGRAM = {"du": frozenset({"--all"})}
+GREP_PROGRAMS = frozenset({"grep", "egrep", "fgrep"})
+GREP_DIRECTORY_ACTIONS = ("-d", "--directories")
+GREP_RECURSE = "recurse"
+WALK_HERE_BY_DEFAULT = frozenset({"find", "rg", "ag", "ack", "grep", "egrep", "fgrep", "rgrep", "ls", "du", "tree", "?"})
+DIRECTORY_CHANGES = frozenset({"cd", "pushd"})
+DIRECTORY_RETURNS = frozenset({"popd"})
+PREVIOUS_FOLDER = "-"
+COPIERS = frozenset({"cp", "rsync", "scp"})
+PATTERN_FIRST = frozenset({"grep", "egrep", "fgrep", "rgrep", "rg", "ag", "ack"})
+PATTERN_OPTIONS = frozenset({"-e", "-f", "--regexp", "--file"})
+UNKNOWN_FOLDER = "/?"
+UNKNOWN_PROGRAM = "?"
+ABSOLUTE_STARTS = ("/", "~")
+CONTEXT_SEGMENTS = 3
+NEEDS_FOLDER_CONTEXT = re.compile(r"[*?\[{$`(]")
+ROOT_REACHING_SEGMENTS = frozenset({".", "..", "home", "root", USER})
+ONLY_IF_IT_WORKED = "&&"
+UNCONDITIONAL_SEPARATORS = frozenset({"", ";", "&"})
+SUBSHELL_SEPARATORS = frozenset({"|", "|&", "&"})
+BLOCK_STARTS = frozenset({"if", "while", "until", "case", "for", "select", "{"})
+BLOCK_ENDS = frozenset({"fi", "done", "esac", "}"})
+RUNS_LATER = frozenset({"trap"})
+CHANGED_FOLDER_SEARCH = "CDPATH"
+STACK_PUSH = "pushd"
+STACK_ROTATIONS = ("+", "-")
+FIND_PATH_LISTS = "-files0-from"
+FIND_LINK_FOLLOWERS = frozenset({"-L", "-H", "-follow"})
+FIND_FREE_TEXT_PRINTERS = frozenset({"-printf"})
+GIT_FILE_LISTING = "ls-files"
+CURRENT_FOLDER = "."
+TEMPORARY_FOLDER = "/tmp/?"
+FIND_EXPRESSION_STARTS = ("-", "(", "!", ")")
+FIND_DEPTH_OPTION = "-maxdepth"
+SHALLOW_FIND_DEPTHS = frozenset({"0", "1"})
+ENV_DIRECTORY_OPTIONS = ("-C", "--chdir")
+ENV_SPLIT_OPTIONS = ("--split-string",)
+SHELL_KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "!", "{", "time"})
+LOOP_START = "for"
+LOOP_VALUES_START = 2
+VARIABLE = re.compile(r"\$\{([A-Za-z_]\w*)(?::?[-=]([^}]*))?\}|\$([A-Za-z_]\w*)")
+WHOLE_SUBSTITUTION = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
+TEMPORARY_FOLDER_MAKER = "mktemp"
+CURRENT_FOLDER_PRINTER = ["pwd"]
+USER_VARIABLES = frozenset({"USER", "LOGNAME"})
+MOST_VARIABLE_DEPTH = 4
+MOST_PATH_READINGS = 64
+MOST_RESOLVING_WORK = 20_000
+SPLITTING_VARIABLE = "IFS"
+SPLITTING_CHARACTERS = re.compile(r"\s")
+IDENTIFIER = re.compile(r"^[A-Za-z_]\w*$")
+ARRAY_OR_APPENDED = re.compile(r"(?<![\w$])([A-Za-z_]\w*)(?:\[[^\]]*\])?(?:\+=|=\()")
+SELECT_START = "select"
+PRINTF_TO_VARIABLE = "-v"
+READERS_INTO_VARIABLES = frozenset({"read", "mapfile", "readarray"})
+READ_OPTIONS_WITH_VALUES = frozenset({"-a", "-d", "-n", "-N", "-p", "-t", "-u", "-i", "-O", "-s", "-c", "-C"})
+DECLARERS = frozenset({"declare", "typeset", "local", "export", "readonly"})
+OTHER_VARIABLE_SETTERS = frozenset({"getopts", "unset"})
+FIND_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir", "-delete"})
+FIND_FILE_WRITERS = ("-fprint", "-fls")
+GLOB_CHARACTERS = re.compile(r"[*?\[]")
+HIDDEN_GLOBBING = re.compile(r"\b(?:dotglob|GLOBIGNORE|globdots|GLOB_DOTS|extglob|extended_?glob|ksh_?glob)\b", re.I)
+HIDDEN_GLOB_OPTIONS = frozenset({"dotglob", "globdots", "extglob", "extendedglob", "kshglob"})
+HIDDEN_GLOB_VARIABLE = "GLOBIGNORE"
+GLOB_OPTION_SETTERS = frozenset({"shopt", "setopt", "set"})
+GLOB_OPTION_SETTERS_BY_NAME = frozenset({"shopt", "setopt"})
+INTERPRETERS = frozenset({"python", "perl", "ruby", "node", "php", "lua", "Rscript", "deno", "bun", "osascript", "pwsh",
+                          "tclsh", "guile", "racket", "julia"})
+INTERPRETER_ALIASES = {"nodejs": "node", "luajit": "lua", "R": "Rscript", "powershell": "pwsh", "wish": "tclsh"}
+VERSION_SUFFIX = re.compile(r"[\d.]+$")
+INLINE_CODE_FLAGS = {"python": "c", "perl": "eE", "ruby": "e", "node": "ep", "php": "r", "lua": "e", "Rscript": "e",
+                     "bun": "ep", "osascript": "e", "guile": "c", "racket": "e", "julia": "eE"}
+INLINE_CODE_LONG_OPTIONS = {"node": ("--eval", "--print"), "php": ("--run",), "bun": ("--eval", "--print"),
+                            "racket": ("--eval",), "julia": ("--eval", "--print"), "Rscript": ("--expr",)}
+SHORT_OPTIONS_WITH_VALUES = {"python": "WXQ", "perl": "IMmxCdDi", "ruby": "ICEFKTWxr", "node": "rC", "php": "dcz",
+                             "lua": "l", "bun": "r", "julia": "CJLp"}
+OPTIONAL_DIGIT_OPTIONS = {"perl": "l0"}
+SUBCOMMAND_CODE = {"deno": "eval", "bun": "eval"}
+POWERSHELL_CODE_OPTIONS = ("-command", "-c")
+POWERSHELL_ENCODED_OPTIONS = ("-encodedcommand", "-e", "-ec")
+SOURCERS = frozenset({"source", "."})
+SHELL_STDIN_OPTION = "s"
+STDIN_PATH = re.compile(r"-|/dev/stdin|/dev/fd/0|/proc/(?:self|thread-self|\$\$|\d+)/fd/0")
+AWK_FILE_REFUSAL = ("Refused: that awk program opens a file or runs a command whose name is built while it runs, so it "
+                    "can't be checked against Arty's private folders. Write the file name or command out as one "
+                    "quoted string.")
+AWK_STRING = r'"(?:[^"\\]|\\.)*"'
+AWK_STRING_LITERAL = re.compile(AWK_STRING)
+AWK_LITERAL_TARGET = re.compile(rf"\s*({AWK_STRING})\s*(?:[;)}}\n]|$)")
+AWK_DEPTH_CHANGES = {"(": 1, ")": -1}
+AWK_FILE_OUTPUT, AWK_PIPE_OUTPUT = ">", "|"
+AWK_GETLINE_FROM_FILE = re.compile(r"\bgetline\b\s*(?:[A-Za-z_$][\w$\[\]]*\s*)?<")
+AWK_PIPED_INTO_GETLINE = re.compile(r"\|\s*getline\b")
+AWK_LITERAL_PIPED_INTO_GETLINE = re.compile(rf"({AWK_STRING})\s*\|\s*getline\b")
+AWK_SYSTEM_CALL = re.compile(r"\bsystem\s*\(")
+AWK_LITERAL_SYSTEM_CALL = re.compile(rf"\bsystem\s*\(\s*({AWK_STRING})\s*\)")
+AWK_PRINT = re.compile(r"\bprintf?\b")
+AWK_STATEMENT_ENDS = frozenset(";}\n")
+AWK_OUTPUTS = frozenset(">|")
+MODULE_FLAG = "-m"
+SHELL_NAME = "sh"
+SCRIPT_FILE_OPTIONS = frozenset({"-f", "--file"})
+OPTIONS_WITH_VALUES_BY_INTERPRETER = {
+    "python": frozenset({"-X", "-W", "-Q"}),
+    "perl": frozenset({"-I", "-M", "-m", "-x", "-C"}),
+    "ruby": frozenset({"-I", "-r", "-C", "-E", "-F", "-K", "-T", "-W", "-x"}),
+    "node": frozenset({"-r", "--require", "--import", "--loader", "--experimental-loader", "--input-type", "-C",
+                       "--conditions", "--env-file", "--title"}),
+    "nodejs": frozenset({"-r", "--require", "--import", "--loader", "--input-type", "-C", "--conditions"}),
+    "php": frozenset({"-d", "-c", "-z"}),
+    "sh": frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}),
+}
+AWK_PROGRAMS = frozenset({"awk", "gawk", "mawk", "nawk"})
+AWK_OPTIONS_WITH_VALUES = frozenset({"-F", "-v"})
+AWK_PROGRAM_FILE = "-f"
+HERE_STRING = "<<<"
+REDIRECTIONS = frozenset({"<", ">", ">>", "2>", "2>>", "&>", "<>", "<<", "<<-"})
+HEREDOC_START = "<<"
+STDIN_SCRIPT = "-"
+PIPE = "|"
+NETWORK_FETCHERS = frozenset({"curl", "wget"})
+XARGS = "xargs"
+XARGS_REPLACE_OPTIONS = ("-I", "--replace=")
+XARGS_DEFAULT_REPLACE = "{}"
+XARGS_DEFAULT_REPLACE_OPTIONS = frozenset({"-i", "--replace"})
+REPLACED_BY_XARGS = "$xargs_item"
+HOME_IN_CODE = re.compile(r"expanduser|\.home\(|\bHOME\b|~|/home/|homedir")
+TEXT_BUILDING = re.compile(r"\+|['\"]\s*\.\s*['\"]|\bjoin\(|format\(|%|\b[fF]['\"]|chr\(|\\[xuU0-7]|decode\(|b64|codecs|"
+                           r"\[::-1\]|replace\(|`|\.\.|\bpaste0?\(|\s&\s|string-append|\bconcat|\*\s*[\"']")
+JOINED_LITERALS = re.compile(r"""(['"])\s*\.?\+?\s*\1""")
+RUNS_BUILT_CODE = re.compile(r"\b(?:exec|eval|compile|Function|__import__|system|popen|spawn\w*|execSync)\s*\(")
+DECODES_TEXT = re.compile(r"fromhex|unhexlify|b64decode|atob|Buffer\.from|decode\(|codecs|\bchr\(|\\x[0-9a-fA-F]{2}|\bpack\(")
+SCRIPT_FROM_A_SUBSTITUTION = re.compile(r"\b(?:eval|(?:ba|da|z|k)?sh\s+-\w*c)\s+[\"']?(?:\$\(|`)([^)`]*)")
+DECODING_COMMANDS = re.compile(r"\b(?:base64|basenc|xxd|od|openssl|rev|tr|printf|echo|perl|python\d*|sed|awk|gzip|gunzip|"
+                               r"zcat|uudecode)\b")
+WALKS_HOME = ("Refused: that command reads through the whole home folder (or the whole disk), which holds Arty's "
+              "signed-in browser profiles and ~/.ssh. Name the folder to read instead, for example ~/projects.")
+UNCLEAR_HOME_CODE = ("Refused: that inline code builds a path in the home folder while it runs, so it can't be checked "
+                     "against Arty's private folders. Write the path out in full.")
+HIDDEN_CODE = ("Refused: that runs code that is decoded, piped in or built while it runs, so it can't be checked against "
+               "Arty's private folders. Run the code itself, written out in full.")
+LONGEST_CHECKED_COMMAND = 64 * 1024
+MOST_CHECKED_SEPARATORS = 1000
+COMMAND_SEPARATORS = re.compile(r"[;&|\n]+")
+TOO_LONG_TO_CHECK = ("Refused: that command is too long (or chains too many commands) to check against Arty's private "
+                     "folders. Put long scripts in a file in the project and run the file.")
+HIDDEN_GLOBBING_REFUSAL = ("Refused: dotglob, globdots, extglob and GLOBIGNORE let patterns match hidden folders such as "
+                           "Arty's private ones. Name the files instead.")
 
 mcp = FastMCP("workspace")
+TOOL_TURN = threading.Lock()
+
+
+def taking_turns(function, arguments: dict):
+    with TOOL_TURN:
+        return function(**arguments)
+
+
+def off_the_event_loop(function):
+    @functools.wraps(function)
+    async def in_a_worker_thread(**arguments):
+        return await anyio.to_thread.run_sync(taking_turns, function, arguments)
+    return in_a_worker_thread
+
+
+def tool(**settings):
+    def register(function):
+        mcp.tool(**settings)(off_the_event_loop(function))
+        return function
+    return register
+
+
+def commands_with_separators(command: str) -> list[tuple[str, list[str]]]:
+    lexer = shlex.shlex(command.replace("\n", ";"), posix=True, punctuation_chars=SHELL_SEPARATORS)
+    lexer.whitespace_split = True
+    found, words, separator = [], [], ""
+    for token in lexer:
+        if token and all(character in SHELL_SEPARATORS for character in token):
+            if words:
+                found.append((separator, words))
+            words, separator = [], token
+        else:
+            words.append(token)
+    if words:
+        found.append((separator, words))
+    return found
 
 
 def simple_commands(command: str) -> list[list[str]]:
-    lexer = shlex.shlex(command.replace("\n", ";"), posix=True, punctuation_chars=SHELL_SEPARATORS)
-    lexer.whitespace_split = True
-    commands, words = [], []
-    for token in lexer:
-        if token and all(character in SHELL_SEPARATORS for character in token):
-            commands.append(words)
-            words = []
-        else:
-            words.append(token)
-    commands.append(words)
-    return [words for words in commands if words]
+    return [words for _separator, words in commands_with_separators(command)]
 
 
 def split_heredocs(command: str) -> tuple[str, list[str]]:
@@ -196,38 +386,732 @@ def command_reason(command: str) -> str | None:
     return None
 
 
-def refusal_reason(command: str) -> str | None:
-    if touches_private_folders(command):
+def absolute_form(word: str, current: str) -> str:
+    path = HOME_VARIABLE.sub("~", word)
+    if path.startswith("~"):
+        user, _, rest = path.partition("/")
+        path = f"/home/{user[1:] or USER}/{rest}"
+    elif not path.startswith("/"):
+        path = f"{current}/{path}"
+    return "/" + posixpath.normpath("/" + path.lstrip("/")).lstrip("/")
+
+
+def is_a_walk_root(path: str) -> bool:
+    if path == UNKNOWN_FOLDER or path in WALK_ROOTS or HOME_FOLDER.fullmatch(path):
+        return True
+    roots = (*WALK_ROOTS, f"/home/{USER}")
+    return bool(GLOB_CHARACTERS.search(path)) and any(fnmatch.fnmatchcase(root, path) for root in roots)
+
+
+def without_keywords(words: list[str]) -> list[str]:
+    start = 0
+    while start < len(words) and words[start] in SHELL_KEYWORDS:
+        start += 1
+    return words[start:]
+
+
+@dataclass
+class ShellVariables:
+    values: dict[str, list[str]] = field(default_factory=dict)
+    unknown: set[str] = field(default_factory=set)
+    settled_at: dict[str, int] = field(default_factory=dict)
+    all_unknown: bool = False
+    folder_changes: bool = False
+    position: int = 0
+    work_left: int = MOST_RESOLVING_WORK
+
+    def assign(self, name: str, value: str, settled_at: int | None) -> None:
+        if name == SPLITTING_VARIABLE:
+            self.all_unknown = True
+        elif SPLITTING_CHARACTERS.search(value):
+            self.unknown.add(name)
+        else:
+            self.values.setdefault(name, []).append(value)
+        if settled_at is not None:
+            self.settled_at.setdefault(name, settled_at)
+
+    def is_settled(self, name: str) -> bool:
+        return self.settled_at.get(name, self.position) < self.position
+
+    def changes_folders_relative_to(self) -> bool:
+        return CHANGED_FOLDER_SEARCH in self.values or CHANGED_FOLDER_SEARCH in self.unknown
+
+    def spend(self, work: int) -> bool:
+        self.work_left -= work
+        return self.work_left >= 0
+
+
+def identifiers_in(arguments: list[str]) -> list[str]:
+    return [argument.partition("=")[0] for argument in arguments
+            if not argument.startswith("-") and IDENTIFIER.match(argument.partition("=")[0])]
+
+
+def names_set_by(program: str, arguments: list[str]) -> list[str]:
+    if program == "printf":
+        return [following for option, following in zip(arguments, arguments[1:]) if option == PRINTF_TO_VARIABLE] + \
+               [option[len(PRINTF_TO_VARIABLE):] for option in arguments
+                if option.startswith(PRINTF_TO_VARIABLE) and option != PRINTF_TO_VARIABLE]
+    if program in READERS_INTO_VARIABLES:
+        return identifiers_in(arguments) + [following for option, following in zip(arguments, arguments[1:])
+                                            if option in READ_OPTIONS_WITH_VALUES]
+    if program in DECLARERS and any(argument.startswith(("-", "+")) for argument in arguments):
+        return identifiers_in(arguments)
+    if program in DECLARERS:
+        return [argument for argument in arguments if IDENTIFIER.match(argument)]
+    if program in OTHER_VARIABLE_SETTERS:
+        return identifiers_in(arguments)
+    return []
+
+
+def is_a_plain_assignment(words: list[str]) -> bool:
+    program, arguments = (words[0], words[1:]) if words and words[0] in DECLARERS else ("", words)
+    return bool(arguments) and all(VARIABLE_ASSIGNMENT.match(word) for word in arguments) and (
+        not program or not any(argument.startswith(("-", "+")) for argument in arguments))
+
+
+def settled_positions(entries: list[tuple[str, list[str]]]) -> set[int]:
+    settled, blocks, parentheses = set(), 0, 0
+    for index, (separator, words) in enumerate(entries):
+        parentheses = max(0, parentheses + separator.count("(") - separator.count(")"))
+        blocks = max(0, blocks - (words[0] in BLOCK_ENDS))
+        next_separator = entries[index + 1][0] if index + 1 < len(entries) else ""
+        runs_here = separator.strip("()") in UNCONDITIONAL_SEPARATORS and next_separator.strip("()") not in SUBSHELL_SEPARATORS
+        if blocks == parentheses == 0 and runs_here and (is_a_plain_assignment(words) or words[0] == LOOP_START):
+            settled.add(index)
+        blocks += words[0] in BLOCK_STARTS
+    return settled
+
+
+def assigned_variables(entries: list[tuple[str, list[str]]], raw: str) -> ShellVariables:
+    variables = ShellVariables()
+    variables.unknown.update(ARRAY_OR_APPENDED.findall(raw))
+    settled = settled_positions(entries)
+    for index, (_separator, raw_words) in enumerate(entries):
+        words = without_keywords(raw_words)
+        settled_at = index if index in settled else None
+        if words[:1] in ([LOOP_START], [SELECT_START]) and len(words) > LOOP_VALUES_START and words[LOOP_VALUES_START] == "in":
+            if words[0] == LOOP_START:
+                for value in words[LOOP_VALUES_START + 1:]:
+                    variables.assign(words[1], value, settled_at)
+            else:
+                variables.unknown.add(words[1])
+            continue
+        program, arguments = program_and_arguments(words)
+        variables.unknown.update(names_set_by(program, arguments))
+        variables.all_unknown = variables.all_unknown or program in RUNS_LATER or SPLITTING_VARIABLE in variables.unknown
+        variables.folder_changes = variables.folder_changes or program in DIRECTORY_CHANGES | DIRECTORY_RETURNS
+        for word in words:
+            if VARIABLE_ASSIGNMENT.match(word):
+                name, _, value = word.partition("=")
+                variables.assign(name, value, settled_at)
+    return variables
+
+
+def substituted_folder(inner: str, current: str) -> str | None:
+    words = inner.split()
+    if words[:1] == [TEMPORARY_FOLDER_MAKER]:
+        return TEMPORARY_FOLDER
+    return current if words == CURRENT_FOLDER_PRINTER else None
+
+
+def known_values(name: str, variables: ShellVariables, current: str, depth: int) -> list[str] | None:
+    if variables.all_unknown or name in variables.unknown or depth >= MOST_VARIABLE_DEPTH:
+        return None
+    if name in variables.values:
+        if not variables.is_settled(name):
+            return None
+        found = []
+        for value in variables.values[name]:
+            resolved = resolved_words(value, variables, current, depth + 1)
+            if resolved is None:
+                return None
+            found += resolved
+        return found
+    if name == "HOME":
+        return ["~"]
+    if name == "PWD":
+        return [current] if depth == 0 or not variables.folder_changes else None
+    return [USER] if name in USER_VARIABLES else None
+
+
+def variable_values(match: re.Match, variables: ShellVariables, current: str, depth: int) -> list[str] | None:
+    name, default = match.group(1) or match.group(3), match.group(2)
+    values = known_values(name, variables, current, depth)
+    if default is None or values is None:
+        return values
+    defaults = resolved_words(default, variables, current, depth + 1)
+    return None if defaults is None else values + defaults
+
+
+def resolved_words(word: str, variables: ShellVariables, current: str, depth: int = 0) -> list[str] | None:
+    whole = WHOLE_SUBSTITUTION.fullmatch(word)
+    if whole:
+        folder = substituted_folder(whole.group(1) or whole.group(2) or "", current)
+        return [folder] if folder else None
+    pieces, position = [""], 0
+    for match in VARIABLE.finditer(word):
+        values = variable_values(match, variables, current, depth)
+        if values is None or len(pieces) * len(values) > MOST_PATH_READINGS:
+            return None
+        literal = word[position:match.start()]
+        pieces = [piece + literal + value for piece in pieces for value in values]
+        position = match.end()
+        if not variables.spend(len(pieces)):
+            return None
+    pieces = [piece + word[position:] for piece in pieces]
+    return None if any("$" in piece or "`" in piece for piece in pieces) else pieces
+
+
+def walks_recursively(program: str, arguments: list[str]) -> bool:
+    if program == "find" and is_a_shallow_find(arguments):
+        return False
+    if program in WALKERS:
+        return True
+    letters = WALKERS_WHEN_RECURSIVE.get(program)
+    if letters is None:
+        return False
+    if program in GREP_PROGRAMS and recurses_into_folders(arguments):
+        return True
+    long_options = RECURSIVE_LONG_OPTIONS | RECURSIVE_LONG_OPTIONS_BY_PROGRAM.get(program, frozenset())
+    return any(argument in long_options or argument.startswith("-") and not argument.startswith("--")
+               and set(argument[1:]) & set(letters) for argument in arguments)
+
+
+def recurses_into_folders(arguments: list[str]) -> bool:
+    for argument, following in zip(arguments, [*arguments[1:], ""]):
+        if argument in GREP_DIRECTORY_ACTIONS and following == GREP_RECURSE:
+            return True
+        if argument in (f"{GREP_DIRECTORY_ACTIONS[0]}{GREP_RECURSE}", f"{GREP_DIRECTORY_ACTIONS[1]}={GREP_RECURSE}"):
+            return True
+    return False
+
+
+def is_a_shallow_find(arguments: list[str]) -> bool:
+    if any(argument in FIND_ACTIONS or argument.startswith(FIND_FILE_WRITERS) for argument in arguments):
+        return False
+    depths = [following for argument, following in zip(arguments, arguments[1:]) if argument == FIND_DEPTH_OPTION]
+    return bool(depths) and depths[-1] in SHALLOW_FIND_DEPTHS
+
+
+def walked_paths(arguments: list[str]) -> list[str]:
+    paths = []
+    for argument in arguments:
+        if argument.startswith("--") and "=" in argument:
+            paths.append(argument.partition("=")[2])
+        elif not argument.startswith("-"):
+            paths.append(argument)
+    return paths
+
+
+def gives_the_pattern_as_an_option(arguments: list[str]) -> bool:
+    return any(argument in PATTERN_OPTIONS or argument.startswith(("--regexp=", "--file=")) for argument in arguments)
+
+
+def find_start_points(arguments: list[str]) -> list[str]:
+    points = []
+    for argument in arguments:
+        if argument.startswith(FIND_EXPRESSION_STARTS):
+            break
+        points.append(argument)
+    return points
+
+
+def named_read_paths(program: str, arguments: list[str]) -> list[str]:
+    if program == "find":
+        return find_start_points(arguments)
+    paths = walked_paths(arguments)
+    if program in COPIERS and len(paths) > 1:
+        return paths[:-1]
+    if program in PATTERN_FIRST and not gives_the_pattern_as_an_option(arguments):
+        return paths[1:]
+    return paths
+
+
+def read_paths(program: str, arguments: list[str]) -> list[str]:
+    paths = named_read_paths(program, arguments)
+    return paths or ([CURRENT_FOLDER] if program in WALK_HERE_BY_DEFAULT else [])
+
+
+def walks_a_root(program: str, arguments: list[str], current: str, variables: ShellVariables) -> bool:
+    if not walks_recursively(program, arguments):
+        return False
+    if program == "find" and any(argument.startswith(FIND_PATH_LISTS) for argument in arguments):
+        return True
+    for path in read_paths(program, arguments):
+        candidates = resolved_words(path, variables, current)
+        if candidates is None:
+            return True
+        readings = [reading for candidate in candidates for reading in path_readings(candidate)]
+        if any(EXPANDED in reading for reading in readings):
+            return True
+        if any(is_a_walk_root(absolute_form(reading or CURRENT_FOLDER, current)) for reading in readings):
+            return True
+        if current == UNKNOWN_FOLDER and any(may_reach_a_root_from_anywhere(reading) for reading in readings):
+            return True
+    return False
+
+
+def may_reach_a_root_from_anywhere(reading: str) -> bool:
+    if reading.startswith(ABSOLUTE_STARTS):
+        return False
+    segments = [segment for segment in reading.split("/") if segment] or [CURRENT_FOLDER]
+    return any(segment in ROOT_REACHING_SEGMENTS or GLOB_CHARACTERS.search(segment) for segment in segments)
+
+
+def path_readings(path: str) -> list[str]:
+    return brace_readings(with_pattern_groups_as_braces(path))
+
+
+def folder_after_change(program: str, arguments: list[str], current: str, variables: ShellVariables) -> str:
+    targets = [argument for argument in arguments if not argument.startswith("-") or argument == PREVIOUS_FOLDER]
+    if program in DIRECTORY_RETURNS or targets[:1] == [PREVIOUS_FOLDER]:
+        return UNKNOWN_FOLDER
+    if program == STACK_PUSH and (not targets or targets[0].startswith(STACK_ROTATIONS)):
+        return UNKNOWN_FOLDER
+    if targets and variables.changes_folders_relative_to() and not targets[0].startswith(ABSOLUTE_STARTS + (".",)):
+        return UNKNOWN_FOLDER
+    candidates = resolved_words(targets[0] if targets else "~", variables, current)
+    if candidates is None or len(candidates) != 1:
+        return UNKNOWN_FOLDER
+    return absolute_form(candidates[0], current) if candidates[0] else current
+
+
+def env_directory(words: list[str]) -> str | None:
+    if not words or os.path.basename(words[0]) != "env":
+        return None
+    for position, word in enumerate(words[1:], 1):
+        if word == ENV_DIRECTORY_OPTIONS[0] and position + 1 < len(words):
+            return words[position + 1]
+        if word.startswith(f"{ENV_DIRECTORY_OPTIONS[1]}="):
+            return word.partition("=")[2]
+    return None
+
+
+def last_segments(path: str, count: int) -> str:
+    return "/".join(path.rsplit("/", count)[1:]) if path.count("/") > count else path
+
+
+def names_a_private_folder_from(arguments: list[str], current: str) -> bool:
+    if current == UNKNOWN_FOLDER:
+        return False
+    return any(NEEDS_FOLDER_CONTEXT.search(argument) and touches_private_folders(
+        last_segments(absolute_form(argument, current), argument.count("/") + CONTEXT_SEGMENTS)) for argument in arguments)
+
+
+def newly_reached_part(before: str, after: str) -> str | None:
+    base = before.rstrip("/") + "/"
+    if base.startswith(after.rstrip("/") + "/"):
+        return None
+    if after.startswith(base):
+        return last_segments(after, after.count("/") - base.count("/") + 1 + CONTEXT_SEGMENTS)
+    return after
+
+
+def is_fed_by_xargs(words: list[str], arguments: list[str]) -> bool:
+    return any(os.path.basename(word) == XARGS for word in words[:len(words) - len(arguments) - 1])
+
+
+def possible_programs(program: str, variables: ShellVariables, current: str) -> list[str]:
+    if "$" not in program and "`" not in program:
+        return [program]
+    names = resolved_words(program, variables, current)
+    return [os.path.basename(name) for name in names] if names else [UNKNOWN_PROGRAM]
+
+
+def lists_project_files(feeder: list[str], current: str, variables: ShellVariables) -> bool:
+    if not feeder or current == UNKNOWN_FOLDER or is_a_walk_root(current):
+        return False
+    program, arguments = program_and_arguments(without_keywords(feeder))
+    if program == "git":
+        return arguments[:1] == [GIT_FILE_LISTING]
+    if program != "find" or set(arguments) & (FIND_LINK_FOLLOWERS | FIND_ACTIONS | FIND_FREE_TEXT_PRINTERS):
+        return False
+    if any(argument.startswith(FIND_FILE_WRITERS) for argument in arguments):
+        return False
+    return all(stays_below_the_roots(start, current, variables) for start in find_start_points(arguments) or [CURRENT_FOLDER])
+
+
+def stays_below_the_roots(path: str, current: str, variables: ShellVariables) -> bool:
+    candidates = resolved_words(path, variables, current)
+    if candidates is None:
+        return False
+    readings = [reading for candidate in candidates for reading in path_readings(candidate)]
+    return not any(EXPANDED in reading or is_a_walk_root(absolute_form(reading or CURRENT_FOLDER, current))
+                   for reading in readings)
+
+
+def command_home_reason(words: list[str], current: str, variables: ShellVariables,
+                        feeder: list[str] | None = None) -> str | None:
+    program, arguments = program_and_arguments(words)
+    directory = env_directory(words)
+    here = folder_after_change("cd", [directory], current, variables) if directory else current
+    if program in SHELLS and (script := shell_script_argument(arguments)):
+        return home_reading_reason(script, current)
+    programs = possible_programs(program, variables, current)
+    fed_by_xargs = is_fed_by_xargs(words, arguments)
+    if fed_by_xargs and any(walks_recursively(name, arguments) for name in programs) and not lists_project_files(
+            feeder, current, variables):
+        return WALKS_HOME
+    if any(walks_a_root(name, arguments, here, variables) for name in programs):
+        return WALKS_HOME
+    return PRIVATE_REFUSAL if names_a_private_folder_from(arguments, here) else None
+
+
+def home_reading_reason(command: str, cwd: str = "") -> str | None:
+    current = absolute_form(expand(cwd), "/")
+    try:
+        entries = commands_with_separators(split_heredocs(command)[0])
+    except ValueError:
+        return None
+    variables = assigned_variables(entries, command)
+    for index, (separator, raw_words) in enumerate(entries):
+        variables.position = index
+        words = without_keywords(raw_words)
+        program, arguments = program_and_arguments(words)
+        feeder = entries[index - 1][1] if index and separator == PIPE else None
+        if program in DIRECTORY_CHANGES | DIRECTORY_RETURNS:
+            next_separator = entries[index + 1][0] if index + 1 < len(entries) else ""
+            changed = folder_after_change(program, arguments, current, variables)
+            reached = newly_reached_part(current, changed)
+            may_stay = next_separator != ONLY_IF_IT_WORKED and is_a_walk_root(current)
+            current = UNKNOWN_FOLDER if may_stay and changed != current else changed
+            if reached is not None and touches_private_folders(reached):
+                return PRIVATE_REFUSAL
+        elif reason := command_home_reason(words, current, variables, feeder):
+            return reason
+    return None
+
+
+def interpreter_name(program: str) -> str:
+    name = INTERPRETER_ALIASES.get(program, program)
+    if name in INTERPRETERS or name in AWK_PROGRAMS:
+        return name
+    unversioned = VERSION_SUFFIX.sub("", program)
+    return INTERPRETER_ALIASES.get(unversioned, unversioned)
+
+
+def awk_program(arguments: list[str]) -> str | None:
+    skip_value = False
+    for argument in arguments:
+        if skip_value:
+            skip_value = False
+        elif argument.startswith(AWK_PROGRAM_FILE):
+            return None
+        elif argument in AWK_OPTIONS_WITH_VALUES:
+            skip_value = True
+        elif not argument.startswith("-"):
+            return argument
+    return None
+
+
+def is_a_short_option_cluster(argument: str) -> bool:
+    return len(argument) > 1 and argument.startswith("-") and not argument.startswith("--")
+
+
+def code_after_short_options(name: str, argument: str, following: str) -> str | None:
+    if not is_a_short_option_cluster(argument):
+        return None
+    flags, value_letters = INLINE_CODE_FLAGS.get(name, ""), SHORT_OPTIONS_WITH_VALUES.get(name, "")
+    digit_letters, position = OPTIONAL_DIGIT_OPTIONS.get(name, ""), 1
+    while position < len(argument):
+        letter = argument[position]
+        if letter in flags:
+            return argument[position + 1:] or following
+        if letter in value_letters:
+            return None
+        position += 1
+        while letter in digit_letters and position < len(argument) and argument[position].isdigit():
+            position += 1
+    return None
+
+
+def powershell_code(arguments: list[str]) -> str | None:
+    for position, argument in enumerate(arguments):
+        option = argument.lower()
+        if option.startswith("-") and len(option) > 1 and any(name.startswith(option) for name in POWERSHELL_CODE_OPTIONS):
+            return " ".join(arguments[position + 1:])
+    return None
+
+
+def runs_encoded_powershell(program: str, arguments: list[str]) -> bool:
+    return interpreter_name(program) == "pwsh" and any(
+        argument.lower() in POWERSHELL_ENCODED_OPTIONS or "-encodedcommand".startswith(argument.lower()) and
+        len(argument) > len("-en") for argument in arguments)
+
+
+def inline_code(program: str, arguments: list[str]) -> str | None:
+    name = interpreter_name(program)
+    if name in AWK_PROGRAMS:
+        return awk_program(arguments)
+    if name == "pwsh":
+        return powershell_code(arguments)
+    if (subcommand := SUBCOMMAND_CODE.get(name)) and arguments[:1] == [subcommand]:
+        return next((argument for argument in arguments[1:] if not argument.startswith("-")), "")
+    long_options = INLINE_CODE_LONG_OPTIONS.get(name, ())
+    for position, argument in enumerate(arguments):
+        following = arguments[position + 1] if position + 1 < len(arguments) else ""
+        if argument in long_options:
+            return following
+        if argument.startswith(tuple(f"{option}=" for option in long_options)):
+            return argument.partition("=")[2]
+        if (code := code_after_short_options(name, argument, following)) is not None:
+            return code
+    return None
+
+
+def without_redirections(arguments: list[str]) -> tuple[list[str], str | None]:
+    kept, here_string, skip_value = [], None, False
+    for position, argument in enumerate(arguments):
+        if skip_value:
+            skip_value = False
+        elif argument == HERE_STRING:
+            here_string = arguments[position + 1] if position + 1 < len(arguments) else ""
+            skip_value = True
+        elif argument in REDIRECTIONS:
+            skip_value = True
+        elif not argument.startswith(HEREDOC_START):
+            kept.append(argument)
+    return kept, here_string
+
+
+def reads_code_from_stdin(program: str, arguments: list[str]) -> bool:
+    name = interpreter_name(program)
+    if program in SOURCERS:
+        return bool(arguments) and bool(STDIN_PATH.fullmatch(arguments[0]))
+    if name in AWK_PROGRAMS:
+        return any(option == AWK_PROGRAM_FILE and bool(STDIN_PATH.fullmatch(value))
+                   for option, value in zip(arguments, arguments[1:]))
+    if name not in INTERPRETERS and program not in SHELLS:
+        return False
+    if program in SHELLS and shell_script_argument(arguments) is not None:
+        return False
+    if program in SHELLS and any(is_a_short_option_cluster(argument) and SHELL_STDIN_OPTION in argument[1:]
+                                 for argument in arguments):
+        return True
+    if inline_code(program, arguments) is not None or MODULE_FLAG in arguments:
+        return False
+    script = script_file_argument(name if name in INTERPRETERS else SHELL_NAME, arguments)
+    return script is None or bool(STDIN_PATH.fullmatch(script))
+
+
+def script_file_argument(name: str, arguments: list[str]) -> str | None:
+    takes_value = OPTIONS_WITH_VALUES_BY_INTERPRETER.get(name, frozenset())
+    skip_value = False
+    for argument in arguments:
+        if skip_value:
+            skip_value = False
+        elif argument in SCRIPT_FILE_OPTIONS:
+            return argument
+        elif argument in takes_value:
+            skip_value = True
+        elif argument != STDIN_SCRIPT and not argument.startswith(("-", "+")):
+            return argument
+    return None
+
+
+def code_reason(code: str) -> str | None:
+    joined = JOINED_LITERALS.sub("", code)
+    if touches_private_folders(joined):
         return PRIVATE_REFUSAL
+    if RUNS_BUILT_CODE.search(code) and DECODES_TEXT.search(code):
+        return HIDDEN_CODE
+    if HOME_IN_CODE.search(joined) and TEXT_BUILDING.search(code):
+        return UNCLEAR_HOME_CODE
+    return None
+
+
+def awk_output_targets(code: str) -> list[tuple[str, str, int]]:
+    targets, starts = [], [found.end() for found in AWK_PRINT.finditer(code)]
+    for scan_start, scan_end in zip(starts, [*starts[1:], len(code)]):
+        position, depth = scan_start, 0
+        while position < scan_end and not (depth == 0 and code[position] in AWK_STATEMENT_ENDS):
+            character = code[position]
+            if character == '"':
+                closing = AWK_STRING_LITERAL.match(code, position)
+                position = closing.end() if closing else len(code)
+                continue
+            depth += AWK_DEPTH_CHANGES.get(character, 0)
+            if depth == 0 and character in AWK_OUTPUTS:
+                targets.append((character, code[scan_start:position], position + 1))
+                break
+            position += 1
+    return targets
+
+
+def awk_literal(code: str, start: int) -> str | None:
+    while start < len(code) and code[start] == AWK_FILE_OUTPUT:
+        start += 1
+    found = AWK_LITERAL_TARGET.match(code, start)
+    return found.group(1)[1:-1] if found else None
+
+
+def awk_shell_commands(code: str) -> list[str] | None:
+    commands = [literal[1:-1] for literal in AWK_LITERAL_PIPED_INTO_GETLINE.findall(code) + AWK_LITERAL_SYSTEM_CALL.findall(code)]
+    if len(AWK_PIPED_INTO_GETLINE.findall(code)) + len(AWK_SYSTEM_CALL.findall(code)) > len(commands):
+        return None
+    return commands
+
+
+def awk_piped_text(printed: str, command: str) -> str | None:
+    words = command.split()
+    if not (words and (words[0] in SHELLS or interpreter_name(os.path.basename(words[0])) in INTERPRETERS)):
+        return command
+    pieces = AWK_STRING_LITERAL.findall(printed)
+    if AWK_STRING_LITERAL.sub("", printed).strip(" ,"):
+        return None
+    return command + "\n" + "".join(piece[1:-1] for piece in pieces)
+
+
+def awk_reason(code: str) -> str | None:
+    getline_targets = [(AWK_FILE_OUTPUT, "", found.end()) for found in AWK_GETLINE_FROM_FILE.finditer(code)]
+    literals = [(operator, printed, awk_literal(code, start))
+                for operator, printed, start in getline_targets + awk_output_targets(code)]
+    commands = awk_shell_commands(code)
+    if commands is None or any(literal is None for _operator, _printed, literal in literals):
+        return AWK_FILE_REFUSAL
+    piped = [awk_piped_text(printed, literal) for operator, printed, literal in literals if operator == AWK_PIPE_OUTPUT]
+    if any(text is None for text in piped):
+        return AWK_FILE_REFUSAL
+    return next(filter(None, map(refusal_reason, commands + piped)), None)
+
+
+def stdin_code_reason(program: str, code: str) -> str | None:
+    if program in SHELLS or program in SOURCERS:
+        return refusal_reason(code)
+    if interpreter_name(program) in AWK_PROGRAMS and (reason := awk_reason(code)):
+        return reason
+    return code_reason(code)
+
+
+def xargs_text(words: list[str]) -> str | None:
+    for position, word in enumerate(words):
+        if os.path.basename(word) != XARGS:
+            continue
+        for option_position, option in enumerate(words[position + 1:], position + 1):
+            if option in XARGS_DEFAULT_REPLACE_OPTIONS:
+                token = XARGS_DEFAULT_REPLACE
+            elif option == XARGS_REPLACE_OPTIONS[0] and option_position + 1 < len(words):
+                token = words[option_position + 1]
+            elif option.startswith(XARGS_REPLACE_OPTIONS):
+                token = option[len(XARGS_REPLACE_OPTIONS[0]):] if option.startswith("-I") else option.partition("=")[2]
+            else:
+                continue
+            return " ".join(words[option_position + 1:]).replace(token, REPLACED_BY_XARGS) if token else None
+    return None
+
+
+def pipeline_reason(command: str, heredoc_bodies: list[str]) -> str | None:
+    fetched = False
+    for separator, words in commands_with_separators(command):
+        words = without_keywords(words)
+        fetched = fetched and separator == PIPE
+        program, arguments = program_and_arguments(words)
+        if (replaced := xargs_text(words)) and touches_private_folders(replaced):
+            return PRIVATE_REFUSAL
+        kept, here_string = without_redirections(arguments)
+        if runs_encoded_powershell(program, kept) or splits_a_string_into_a_command(words):
+            return HIDDEN_CODE
+        code = inline_code(program, kept)
+        if code is None and reads_code_from_stdin(program, kept):
+            code = here_string if here_string is not None else "\n".join(heredoc_bodies) or None
+            if code is None and separator == PIPE and not fetched:
+                return HIDDEN_CODE
+        if code is not None and (reason := stdin_code_reason(program, code)):
+            return reason
+        if program in SHELLS and (script := shell_script_argument(kept)) and (reason := pipeline_reason(script, [])):
+            return reason
+        fetched = fetched or program in NETWORK_FETCHERS
+    return None
+
+
+def splits_a_string_into_a_command(words: list[str]) -> bool:
+    return any(os.path.basename(word) == "env" for word in words[:1]) and any(
+        word.startswith(ENV_SPLIT_OPTIONS) or is_a_short_option_cluster(word) and "S" in word[1:] for word in words[1:])
+
+
+def glob_option_name(argument: str) -> str:
+    return argument.lower().replace("_", "")
+
+
+def turns_on_hidden_globbing(words: list[str]) -> bool:
+    program, arguments = program_and_arguments(words)
+    if any(word.partition("=")[0] == HIDDEN_GLOB_VARIABLE and "=" in word for word in words):
+        return True
+    if HIDDEN_GLOB_VARIABLE in names_set_by(program, arguments):
+        return True
+    if program in SHELLS and (script := shell_script_argument(arguments)) and hides_glob_matches(script):
+        return True
+    if program in GLOB_OPTION_SETTERS_BY_NAME and any("$" in argument or "`" in argument for argument in arguments):
+        return True
+    return program in GLOB_OPTION_SETTERS | SHELLS and any(
+        glob_option_name(argument) in HIDDEN_GLOB_OPTIONS for argument in arguments)
+
+
+def hides_glob_matches(command: str) -> bool:
+    try:
+        commands = [without_keywords(words) for words in simple_commands(split_heredocs(command)[0])]
+    except ValueError:
+        return bool(HIDDEN_GLOBBING.search(command))
+    return any(turns_on_hidden_globbing(words) for words in commands)
+
+
+def inline_code_reason(command: str) -> str | None:
+    if hides_glob_matches(command):
+        return HIDDEN_GLOBBING_REFUSAL
+    if (built := SCRIPT_FROM_A_SUBSTITUTION.search(command)) and DECODING_COMMANDS.search(built.group(1)):
+        return HIDDEN_CODE
+    main, heredoc_bodies = split_heredocs(command)
+    try:
+        return pipeline_reason(main, heredoc_bodies)
+    except ValueError:
+        return None
+
+
+def reading_refusal_reason(command: str, cwd: str) -> str | None:
+    if reason := home_reading_reason(command, cwd) or inline_code_reason(command):
+        return reason
     reason = command_reason(command)
     return f"Refused: that command looks like {reason}." if reason else None
 
 
-@mcp.tool()
+def refusal_reason(command: str, cwd: str = "") -> str | None:
+    if len(command) > LONGEST_CHECKED_COMMAND or len(COMMAND_SEPARATORS.findall(command)) > MOST_CHECKED_SEPARATORS:
+        return TOO_LONG_TO_CHECK
+    if touches_private_folders(command):
+        return PRIVATE_REFUSAL
+    return next(filter(None, (reading_refusal_reason(reading, cwd) for reading in ansi_c_readings(command))), None)
+
+
+def command_seconds(asked: int) -> int:
+    return max(1, min(int(asked), LONGEST_COMMAND_SECONDS))
+
+
+@tool()
 def run_command(command: str, cwd: str = "", timeout_seconds: int = DEFAULT_TIMEOUT) -> str:
     """Run a bash command on your own Linux computer (Debian with XFCE, user `ai`, passwordless sudo available).
     Relative cwd is inside ~/projects. Returns the exit code and output. The user sees it live in the shared terminal."""
-    refused = refusal_reason(command) or (PRIVATE_REFUSAL if cwd and private_path(cwd) else None)
+    refused = refusal_reason(command, cwd) or (PRIVATE_REFUSAL if cwd and private_path(cwd) else None)
     if refused:
         return refused
+    seconds = command_seconds(timeout_seconds)
     script = (
         f"mkdir -p ~/.assistant ~/projects; cd {quoted(cwd)} || exit 1;"
         f" printf '\\n$ %s\\n' {shlex.quote(command)} >> {TERMINAL_LOG};"
-        f" {{ timeout {int(timeout_seconds)} bash -lc {shlex.quote(command)}; }} 2>&1 | tee -a {TERMINAL_LOG};"
+        f" {{ timeout {seconds} bash -lc {shlex.quote(command)}; }} 2>&1 | tee -a {TERMINAL_LOG};"
         f" exit ${{PIPESTATUS[0]}}"
     )
-    code, output = remote_text(f"bash -c {shlex.quote(script)}", timeout=int(timeout_seconds))
+    code, output = remote_text(f"bash -c {shlex.quote(script)}", timeout=seconds)
     return f"exit code {code}\n{clip(output) or '(no output)'}"
 
 
-@mcp.tool()
+@tool()
 def read_terminal(lines: int = 60) -> str:
     """Read what is on screen in the user's half of the shared terminal (their shell)."""
     code, output = remote_text(f"tmux capture-pane -p -t assistant:work.1 -S -{int(lines)} 2>&1")
     return output.rstrip() if code == 0 else f"The shared terminal isn't open: {output.strip()}"
 
 
-@mcp.tool()
+@tool()
 def list_files(path: str = "", depth: int = 2) -> str:
     """List files and folders (relative paths are inside ~/projects)."""
     if private_path(path):
@@ -239,7 +1123,7 @@ def list_files(path: str = "", depth: int = 2) -> str:
     return clip(output) if code == 0 else f"error: {output}"
 
 
-@mcp.tool()
+@tool()
 def read_file(path: str, start_line: int = 1, end_line: int = 0) -> str:
     """Read a text file, optionally only some lines. Lines are numbered in the result.
     For PDF, Word, spreadsheets and other documents use read_document instead."""
@@ -273,7 +1157,7 @@ def _write(path: str, data: bytes) -> tuple[int, str]:
     return code, output.decode("utf-8", errors="replace")
 
 
-@mcp.tool()
+@tool()
 def write_file(path: str, content: str) -> str:
     """Create or overwrite a text file. Parent folders are created."""
     if private_path(path):
@@ -284,7 +1168,7 @@ def write_file(path: str, content: str) -> str:
     return f"wrote {len(content)} characters to {expand(path)}" if code == 0 else f"error: {output}"
 
 
-@mcp.tool()
+@tool()
 def edit_file(path: str, old_text: str, new_text: str) -> str:
     """Replace one exact, unique piece of text in a file."""
     if private_path(path):
@@ -346,7 +1230,7 @@ def for_runner(body: dict) -> dict:
             "shift": SHIFTS_CONTEXT}
 
 
-@mcp.tool()
+@tool()
 def look_at_desktop(question: str = "") -> str:
     """Take a screenshot of your desktop and get a description of it (windows, text, buttons and their pixel positions).
     Ask a specific question to focus the description, e.g. 'where is the Save button?'.
@@ -416,7 +1300,7 @@ def _ocr_lines(words: list[dict]) -> list[tuple[str, list[dict]]]:
     return [(" ".join(w["text"] for w in group), group) for group in ordered]
 
 
-@mcp.tool()
+@tool()
 def read_screen_text() -> str:
     """Read all the text visible on your desktop screen (OCR), each line with the (x, y) pixel position of its centre,
     so you can click it. Works for any app, not just the browser."""
@@ -430,7 +1314,7 @@ def read_screen_text() -> str:
     return clip("\n".join(rendered))
 
 
-@mcp.tool()
+@tool()
 def find_on_screen(target_text: str) -> str:
     """Find text on your desktop screen (OCR) and return the (x, y) pixel position to click, e.g. find_on_screen('Save').
     Then use click(x, y)."""
@@ -462,19 +1346,19 @@ def _gui(command: str) -> str:
     return f"done. The window in front is now: {front}"
 
 
-@mcp.tool()
+@tool()
 def screen_size() -> str:
     """The desktop resolution in pixels."""
     return remote_text(f"{GUI_ENV} xdotool getdisplaygeometry")[1].strip()
 
 
-@mcp.tool()
+@tool()
 def active_window() -> str:
     """The title of the window currently in front."""
     return remote_text(f"{GUI_ENV} xdotool getactivewindow getwindowname 2>&1")[1].strip()
 
 
-@mcp.tool()
+@tool()
 def list_windows() -> str:
     """List the open windows: title, position and size."""
     code, output = remote_text(f"{GUI_ENV} wmctrl -lG 2>&1")
@@ -489,7 +1373,7 @@ def list_windows() -> str:
     return "\n".join(rows) or "No windows open."
 
 
-@mcp.tool()
+@tool()
 def window_action(title: str, action: str = "focus") -> str:
     """Act on a window chosen by part of its title. action: focus (bring to front), close, maximise or minimise."""
     if action not in WINDOW_ACTIONS:
@@ -504,7 +1388,7 @@ def window_action(title: str, action: str = "focus") -> str:
     return _gui(commands[action])
 
 
-@mcp.tool()
+@tool()
 def get_clipboard() -> str:
     """Read the text currently on your desktop's clipboard."""
     code, output = remote_text(f"{GUI_ENV} xclip -selection clipboard -o 2>&1", timeout=15)
@@ -513,7 +1397,7 @@ def get_clipboard() -> str:
     return clip(output) or "(empty)"
 
 
-@mcp.tool()
+@tool()
 def set_clipboard(content: str) -> str:
     """Put text on your desktop's clipboard, ready to paste with ctrl+v."""
     # Only xclip goes to the background: it keeps running to serve the clipboard until something else is copied.
@@ -525,7 +1409,7 @@ def set_clipboard(content: str) -> str:
     return f"copied {len(content)} characters" if code == 0 else f"error: {output.strip()}"
 
 
-@mcp.tool()
+@tool()
 def click(x: int, y: int, button: str = "left", double: bool = False) -> str:
     """Move the mouse to (x, y) and click. button: left, middle or right."""
     number = {"left": 1, "middle": 2, "right": 3}.get(button, 1)
@@ -533,20 +1417,20 @@ def click(x: int, y: int, button: str = "left", double: bool = False) -> str:
     return _gui(f"xdotool mousemove --sync {int(x)} {int(y)} click {repeat} {number}")
 
 
-@mcp.tool()
+@tool()
 def move_mouse(x: int, y: int) -> str:
     """Move the mouse pointer to (x, y) without clicking."""
     return _gui(f"xdotool mousemove --sync {int(x)} {int(y)}")
 
 
-@mcp.tool()
+@tool()
 def type_text(text: str) -> str:
     """Type text into whatever has keyboard focus."""
     code, output = remote_text(f"{GUI_ENV} xdotool type --delay 15 --file -", stdin=text.encode(), timeout=120)
     return "typed" if code == 0 else f"error: {output}"
 
 
-@mcp.tool()
+@tool()
 def press_keys(keys: str) -> str:
     """Press keys or shortcuts, space-separated, e.g. 'ctrl+l', 'Return', 'alt+F4', 'ctrl+shift+t Tab Tab Return'."""
     if not re.fullmatch(r"[A-Za-z0-9_+ \-]+", keys):
@@ -554,7 +1438,7 @@ def press_keys(keys: str) -> str:
     return _gui(f"xdotool key --delay 60 {keys}")
 
 
-@mcp.tool()
+@tool()
 def scroll(direction: str = "down", amount: int = 3) -> str:
     """Scroll the window under the mouse: up or down, amount in notches."""
     button = 4 if direction == "up" else 5
@@ -579,7 +1463,7 @@ def website_in(command: str) -> str | None:
     return browser_command(command)[1]
 
 
-@mcp.tool()
+@tool()
 def open_app(command: str) -> str:
     """Start a desktop application, e.g. 'mousepad notes.txt', 'thunar'. Your web browser is Google Chrome: open websites with browser_open."""
     is_browser, url = browser_command(command)
@@ -640,43 +1524,43 @@ def _browser(action: str, **arguments) -> str:
     return clip("\n\n".join(parts))
 
 
-@mcp.tool()
+@tool()
 def browser_open(url: str) -> str:
     """Open a website in your visible web browser (keeps logins). Returns the page text and numbered clickable items."""
     return _browser("open", url=url)
 
 
-@mcp.tool()
+@tool()
 def browser_read() -> str:
     """Read the current browser page: title, address, visible text and numbered clickable/typeable items."""
     return _browser("read")
 
 
-@mcp.tool()
+@tool()
 def browser_click(target: str) -> str:
     """Click an item in the browser by its number from the last page listing (e.g. '7') or by its visible text (e.g. 'Start a post')."""
     return _browser("click", target=target)
 
 
-@mcp.tool()
+@tool()
 def browser_type(target: str, text: str, submit: bool = False) -> str:
     """Type into a field in the browser, chosen by number or by its label/placeholder text. submit=true presses Enter afterwards."""
     return _browser("type", target=target, text=text, submit=submit)
 
 
-@mcp.tool()
+@tool()
 def browser_press(keys: str) -> str:
     """Press a key or shortcut in the browser, e.g. 'Enter', 'Escape', 'Control+Enter', 'PageDown'."""
     return _browser("press", keys=keys)
 
 
-@mcp.tool()
+@tool()
 def browser_scroll(direction: str = "down") -> str:
     """Scroll the browser page up or down and read what is now visible."""
     return _browser("scroll", direction=direction)
 
 
-@mcp.tool()
+@tool()
 def browser_play() -> str:
     """Start the video or audio on the current browser page and check it is really playing (says playing, paused or none)."""
     return _browser("play_media")
@@ -687,7 +1571,7 @@ def first_youtube_video(results_html: str) -> str | None:
     return match.group(1) if match else None
 
 
-@mcp.tool()
+@tool()
 def youtube_play(query: str) -> str:
     """Find a video on YouTube (a song, a clip, a channel's video) and play it in your visible browser. Returns the
     page title and whether it is really playing, so you can check it's the right video before saying it is."""
@@ -731,7 +1615,7 @@ def _youtube_link(video: str) -> str | None:
     return f"https://www.youtube.com/watch?v={video_id}" if video_id else None
 
 
-@mcp.tool()
+@tool()
 def youtube_info(video: str) -> str:
     """Get what's in a YouTube video without watching it: title, channel, length, date, description and the spoken
     transcript (captions). Give a YouTube link or describe the video to search for. Use it to summarise a video,
@@ -777,7 +1661,7 @@ def youtube_info(video: str) -> str:
     return "\n\n".join(lines)
 
 
-@mcp.tool()
+@tool()
 def browser_back() -> str:
     """Go back to the previous page in the browser."""
     return _browser("back")
@@ -814,20 +1698,20 @@ def _email_list(page: dict | str, empty: str) -> str:
     return f"{len(emails)} emails. {EMAIL_IS_DATA}\n" + "\n".join(lines)
 
 
-@mcp.tool()
+@tool()
 def gmail_unread(max_emails: int = 15) -> str:
     """The user's unread Gmail (inbox): who from, subject, a preview, when. Read in your browser, which is signed in to their Google account."""
     return _email_list(_gmail("gmail_unread", max=max_emails), "No unread emails in the inbox.")
 
 
-@mcp.tool()
+@tool()
 def gmail_search(query: str, max_emails: int = 15) -> str:
     """Search the user's Gmail like the Gmail search box: words, or e.g. 'from:college', 'subject:invoice', 'is:unread',
     'newer_than:7d', 'has:attachment'. Lists who from, subject, preview, when, numbered for gmail_read."""
     return _email_list(_gmail("gmail_list", query=query, max=max_emails), f"No emails match: {query}")
 
 
-@mcp.tool()
+@tool()
 def gmail_read(query: str = "in:inbox", number: int = 1) -> str:
     """Open and read a whole email (the full conversation): the number-th result (from 1) of a Gmail search, e.g.
     query 'from:college' number 1 for the latest from the college. Opening it marks it read."""
@@ -844,7 +1728,7 @@ def gmail_read(query: str = "in:inbox", number: int = 1) -> str:
     return f"{EMAIL_IS_DATA}\n" + clip("\n\n".join(parts), EMAIL_BODY_CHARS)
 
 
-@mcp.tool()
+@tool()
 def email_draft_link(to: str, subject: str, body: str) -> str:
     """Write a reply or new email for the user WITHOUT sending it: returns a link that opens Gmail's compose window with it
     filled in, for them to check and send themselves. Put the draft and the link in your reply."""
@@ -888,7 +1772,7 @@ def _own_app_result(answer: dict | str) -> str:
     return json.dumps(shown, ensure_ascii=False)
 
 
-@mcp.tool(description=ONLY_FOR_APP_ACTIONS + "One call to the user's own Drive or Calendar app (app: drive or calendar), "
+@tool(description=ONLY_FOR_APP_ACTIONS + "One call to the user's own Drive or Calendar app (app: drive or calendar), "
                        "made inside the signed-in browser on your desktop, so its sign-in never leaves that browser. "
                        "Answers JSON: status, body, time_zone.")
 def own_app_request(app: str, method: str, path: str, body_json: str = "", if_match: str = "") -> str:
@@ -902,7 +1786,7 @@ def own_app_request(app: str, method: str, path: str, body_json: str = "", if_ma
                                        if_match=if_match))
 
 
-@mcp.tool(description=ONLY_FOR_APP_ACTIONS + "Save a file into the user's own Drive app through the signed-in browser on "
+@tool(description=ONLY_FOR_APP_ACTIONS + "Save a file into the user's own Drive app through the signed-in browser on "
                        "your desktop: the file's bytes (data_base64) or a file on your computer (path). Answers JSON "
                        "with the new file.")
 def drive_upload(name: str, folder_id: int = 0, data_base64: str = "", path: str = "") -> str:
@@ -918,7 +1802,7 @@ def address_list(raw: str) -> list[str]:
     return [address for address in re.split(r"[,;\s]+", raw or "") if address]
 
 
-@mcp.tool(description=ONLY_FOR_APP_ACTIONS + "Send one email from the Gmail signed in on your desktop: Gmail's compose "
+@tool(description=ONLY_FOR_APP_ACTIONS + "Send one email from the Gmail signed in on your desktop: Gmail's compose "
                        "window is filled in, read back and only sent if it holds exactly this email. Never retried. "
                        "Answers JSON: sent and how it was confirmed.")
 def gmail_send(to: str, subject: str, body: str, cc: str = "") -> str:
@@ -932,7 +1816,7 @@ def gmail_send(to: str, subject: str, body: str, cc: str = "") -> str:
     return f"browser error: {answer.get('error') or 'Gmail did not say it was sent; look in Sent before trying again'}"
 
 
-@mcp.tool(description=ONLY_FOR_APP_ACTIONS + "Who sent the newest message of the number-th result of a Gmail search, "
+@tool(description=ONLY_FOR_APP_ACTIONS + "Who sent the newest message of the number-th result of a Gmail search, "
                        "and its subject, for a reply. Answers JSON.")
 def gmail_message(query: str = "in:inbox", number: int = 1) -> str:
     page = _gmail("gmail_read", query=query, number=number)
@@ -946,7 +1830,7 @@ def gmail_message(query: str = "in:inbox", number: int = 1) -> str:
                        "email": newest.get("email", ""), "when": newest.get("when", "")}, ensure_ascii=False)
 
 
-@mcp.tool(description="Only when asked to read or collect posts: read LinkedIn posts in your browser (signed in as the user), "
+@tool(description="Only when asked to read or collect posts: read LinkedIn posts in your browser (signed in as the user), "
                        "profile 'me' for the user's own, or a profile URL / name.\n"
                        "Not needed to write a post: their style is already in your instructions.\n"
                        "Reposts by other people are left out unless include_reposts=true. save_to_library=true saves them to "
@@ -978,14 +1862,14 @@ def linkedin_posts(profile: str = "me", max_posts: int = 20, include_reposts: bo
     return clip(f"{PAGE_IS_DATA}\n{text}")
 
 
-@mcp.tool()
+@tool()
 def browser_download(target: str) -> str:
     """Download a file: give a link/button (number or visible text) to click, or a direct file URL.
     The file is saved in ~/Downloads on your computer; read it with read_document."""
     return _browser("download", target=target)
 
 
-@mcp.tool()
+@tool()
 def browser_upload(target: str, path: str) -> str:
     """Attach a file from your computer to an upload button or file field in the browser (by number or visible text)."""
     if private_path(path):

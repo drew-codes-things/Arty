@@ -345,7 +345,7 @@ h2 { letter-spacing: -.015em; font-weight: 600; }
   animation: rise-in var(--dur-rise) var(--ease);
   transition: opacity var(--dur) var(--ease);
 }
-.ask p { margin: 0 0 var(--s-3); font-weight: 600; overflow-wrap: anywhere; }
+.ask p { margin: 0 0 var(--s-3); font-weight: 600; overflow-wrap: anywhere; white-space: pre-wrap; }
 .ask.link-ask p { white-space: pre-wrap; }
 .ask .actions { display: flex; flex-wrap: wrap; gap: var(--s-2); }
 .ask button {

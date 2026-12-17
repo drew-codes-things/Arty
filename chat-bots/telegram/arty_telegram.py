@@ -399,6 +399,26 @@ def start_up() -> dict:
     return me
 
 
+def read_offset() -> int:
+    try:
+        saved = int(OFFSET_FILE.read_text().strip())
+    except FileNotFoundError:
+        return 0
+    except ValueError:
+        saved = -1
+    if saved >= 0:
+        return saved
+    log.warning("the saved update position %s is damaged; asking for every update Telegram still holds, so the last "
+                "ones handled before the stop may be handled again", OFFSET_FILE)
+    return 0
+
+
+def save_offset(offset: int):
+    pending = OFFSET_FILE.with_name(OFFSET_FILE.name + ".tmp")
+    pending.write_text(str(offset))
+    os.replace(pending, OFFSET_FILE)
+
+
 def main():
     if not TOKEN or not API_KEY:
         # Exit cleanly (code 0) so PufferPanel's crash recovery doesn't restart it in a loop.
@@ -406,7 +426,7 @@ def main():
         return
     me = until_it_works(start_up)
     log.info("running as @%s; owner %s", me["username"], owner_id() or "not paired yet (send /pair <code> in a private chat)")
-    offset = int(OFFSET_FILE.read_text()) if OFFSET_FILE.exists() else 0
+    offset = read_offset()
     threading.Thread(target=message_worker, name="messages", daemon=True).start()
     while True:
         try:
@@ -418,7 +438,7 @@ def main():
             continue
         for update in updates:
             offset = update["update_id"] + 1
-            OFFSET_FILE.write_text(str(offset))
+            save_offset(offset)
             try:
                 if "message" in update:
                     incoming.put((update["message"], me))

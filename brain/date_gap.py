@@ -53,6 +53,17 @@ DAY_WORDS = re.compile(
     r"(?<![\w-])(?:(?P<which>next|this|coming|on|last|every|each)\s+)?"
     r"(?P<day>today|tonight|tomorrow|tmrw|monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
     r"(?:\s+(?P<part>morning|lunchtime|afternoon|evening|night))?(?![\w-])", re.IGNORECASE)
+COUNTED_FROM_ANOTHER_DAY = re.compile(
+    r"\b(?:weeks?|fortnights?|months?|years?)\b|"
+    r"\b(?:days?|nights?|mornings?|afternoons?|evenings?)\s+(?:after|before|from|following|prior|later|earlier)\b|"
+    r"\b(?:after|before|from|following|until|till|since)\s+(?:today|tonight|tomorrow|tmrw)\b", re.IGNORECASE)
+RELATIVE_DAY = re.compile(r"\b(?:today|tonight|tomorrow|tmrw)\b", re.IGNORECASE)
+SAID_NOT = re.compile(r"\bnot\s+$", re.IGNORECASE)
+LISTED_TOGETHER = re.compile(
+    r"\s*(?:,\s*)?(?:(?:&|(?:and|or|also|again|then|plus|as\s+well\s+as)\b)\s*)+", re.IGNORECASE)
+LISTED_AFTER_A_COMMA = re.compile(r"\s*,\s*")
+SAYS_TOMORROW = re.compile(r"\b(?:tomorrow|tmrw)\b", re.IGNORECASE)
+SET_FOR_A_DAY = re.compile(r"(?:on|next|this|coming)\s", re.IGNORECASE)
 THIS_PART = re.compile(r"(?<![\w-])this\s+(?P<part>morning|afternoon|evening)(?![\w-])", re.IGNORECASE)
 CLOCK = re.compile(r"(?<![\w:.])(?:\d{1,2}(?::[0-5]\d)?\s*(?:am|pm)|\d{1,2}:[0-5]\d)(?![\w:])|"
                    rf"{timing.BARE_HOUR.pattern}|\b(?:noon|midday|midnight)\b", re.IGNORECASE)
@@ -580,8 +591,12 @@ def kind_at(scan: TextScan, start: int, words: DatedWords, from_arty: bool) -> s
     return ACT
 
 
+def clocks_in(scan: TextScan) -> list[re.Match]:
+    return [clock for clock in CLOCK.finditer(scan.text) if not is_a_reference(scan, clock)]
+
+
 def found_in(scan: TextScan, sent: datetime) -> list[tuple[int, DatedWords]]:
-    clocks, used = [clock for clock in CLOCK.finditer(scan.text) if not is_a_reference(scan, clock)], set()
+    clocks, used = clocks_in(scan), set()
     found = day_words_from(scan, sent, clocks, used)
     found += [(match.start(), amount_from(match, sent)) for match in IN_AMOUNT.finditer(scan.text)]
     found += [(clock.start(), words) for clock in clocks
@@ -673,6 +688,110 @@ def turn_note(zone) -> str:
     timed = turn_messages()
     note = dates_note(timed, now_in(zone)) if timed else ""
     return f"\n\n{note}" if note else ""
+
+
+def latest_request() -> TimedMessage | None:
+    requests = [message for message in turn_messages() if message.role == "user"]
+    return requests[-1] if requests else None
+
+
+def says_a_time(scan: TextScan, clocks: list[re.Match]) -> bool:
+    return bool(clocks) or IN_AMOUNT.search(scan.text) is not None
+
+
+def is_in_the_small_hours_now(sent: datetime) -> bool:
+    return (sent.hour, sent.minute) < SMALL_HOURS_END
+
+
+def says_the_small_hours(words: DatedWords) -> bool:
+    return words.clock is not None and words.clock < SMALL_HOURS_END
+
+
+def is_tonights_midnight(words: DatedWords) -> bool:
+    return words.clock == MIDNIGHT and words.meant == words.sent.date()
+
+
+def is_another_days_midnight(words: DatedWords) -> bool:
+    return words.clock == MIDNIGHT and words.meant != words.sent.date()
+
+
+def day_of(words: DatedWords) -> date:
+    return words.meant + timedelta(days=1) if is_tonights_midnight(words) else words.meant
+
+
+def is_the_reminders_day(scan: TextScan, start: int, words: DatedWords) -> bool:
+    is_acted = with_kind(scan, start, words, False).kind == ACT
+    return is_acted and SAID_NOT.search(scan.text, 0, start) is None
+
+
+def are_listed_under_one_clock(text: str, earlier: tuple[int, DatedWords], later: tuple[int, DatedWords]) -> bool:
+    (earlier_start, earlier_words), (later_start, later_words) = earlier, later
+    if earlier_words.clock is not None and later_words.clock is not None:
+        return False
+    gap = earlier_start + len(earlier_words.words), later_start
+    if LISTED_TOGETHER.fullmatch(text, *gap):
+        return True
+    return earlier_words.clock is None and LISTED_AFTER_A_COMMA.fullmatch(text, *gap) is not None
+
+
+def is_a_list_of_days(text: str, days: list[tuple[int, DatedWords]]) -> bool:
+    return any(are_listed_under_one_clock(text, earlier, later) for earlier, later in zip(days, days[1:]))
+
+
+def is_tomorrow_said_before_dawn(words: DatedWords) -> bool:
+    return is_in_the_small_hours_now(words.sent) and SAYS_TOMORROW.search(words.words) is not None
+
+
+def is_the_send_day_or_the_next(words: DatedWords, first: datetime) -> bool:
+    return first.date() - words.sent.date() in (timedelta(days=0), timedelta(days=1))
+
+
+def is_a_reading_of(clock: tuple[int, int], said: tuple[int, int] | None) -> bool:
+    if said is None:
+        return False
+    is_the_evening_hour = 1 <= said[0] < NOON_HOUR and clock == (said[0] + NOON_HOUR, said[1])
+    return clock == said or is_the_evening_hour
+
+
+def is_a_relative_day(words: DatedWords) -> bool:
+    return RELATIVE_DAY.search(words.words) is not None and not is_another_days_midnight(words)
+
+
+def is_set_for_another_day(words: DatedWords) -> bool:
+    is_set = words.clock is not None or SET_FOR_A_DAY.match(words.words) is not None
+    return is_set and RELATIVE_DAY.search(words.words) is None
+
+
+def day_asked_for(text: str, sent: datetime, first: datetime) -> date | None:
+    clock = first.hour, first.minute
+    if COUNTED_FROM_ANOTHER_DAY.search(text):
+        return None
+    scan = TextScan(text)
+    clocks = clocks_in(scan)
+    named = day_words_from(scan, sent, clocks, set())
+    if is_in_the_small_hours_now(sent) and any(says_the_small_hours(words) for _, words in named):
+        return None
+    days = sorted(((start, words) for start, words in named if is_the_reminders_day(scan, start, words)), key=lambda day: day[0])
+    if is_a_list_of_days(scan.text, days):
+        return None
+    acted = [words for _, words in days]
+    if any(is_set_for_another_day(words) for words in acted):
+        return None
+    if says_a_time(scan, clocks):
+        acted = [words for words in acted if is_a_reading_of(clock, words.clock) or is_a_reading_of(clock, words.other_clock)]
+    if len(acted) != 1 or not is_a_relative_day(acted[0]):
+        return None
+    if is_tomorrow_said_before_dawn(acted[0]) and is_the_send_day_or_the_next(acted[0], first):
+        return None
+    return day_of(acted[0])
+
+
+def requested_day(now: datetime, first: datetime) -> date | None:
+    request = latest_request()
+    if request is None:
+        return None
+    sent = now if request.sent is None else datetime.fromtimestamp(request.sent, now.tzinfo)
+    return day_asked_for(request.text[:MOST_WHOLE_CHARS], sent, first)
 
 
 def offered_part(text: str) -> str:

@@ -15,6 +15,7 @@ from concurrent.futures import TimeoutError as PageTimeout
 from datetime import datetime
 from urllib.parse import urlparse
 
+import outbound_watch
 import quick
 
 PAGES = 4
@@ -331,7 +332,7 @@ class PageReader:
 
     def open_ahead(self, index: int):
         if self.browser and index < len(self.urls) and index not in self.ahead:
-            self.ahead[index] = self.opener.submit(self.open_in_browser, self.urls[index])
+            self.ahead[index] = self.opener.submit(outbound_watch.keeping_the_tool(self.open_in_browser), self.urls[index])
 
     def text(self, index: int, look_ahead: bool) -> str:
         url = self.urls[index]

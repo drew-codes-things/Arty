@@ -850,6 +850,14 @@ STUDY_TOOLS = {"card_add", "quiz_next", "quiz_mark", "quiz_progress"}
 WRITING_TOOLS = {"make_document", "workspace__write_file"}
 LIVE_MODEL_BILLIONS = 14.8
 LIVE_TOOLS = json.loads((BRAIN_FOLDER / "tests" / "fixtures" / "live_offered_tools.json").read_text(encoding="utf-8"))
+PICKED_BY_A_KEYWORD_INSIDE_ANOTHER_WORD = {
+    "I need to hand in a marked lab report": {"read_attached_file", "research__git", "research__read_document",
+                                              "research__reindex_library", "research__search_library", "spreadsheet"},
+    "Rewrite this essay I found online": {"workspace__edit_file", "workspace__list_files", "workspace__read_file",
+                                          "workspace__read_terminal", "workspace__run_command", "workspace__write_file"},
+    "Write a 500 word essay on photosynthesis": {"send_file", "send_picture", "send_screen_recording", "send_screenshot",
+                                                 "start_screen_recording", "stop_screen_recording"},
+}
 COURSEWORK_WRITING_ASKS = (*COURSEWORK_REQUESTS, ESSAY_FOR_COURSEWORK)
 REVISION_ASKS = (
     "Make me flashcards on the causes of the First World War for my history exam",
@@ -884,6 +892,12 @@ def live_turn(request):
         return agent_loop.start_turn(config, state, brain.AgentRun())
 
 
+def live_offered_by_whole_word_keywords(request):
+    dropped = next((tools for start, tools in PICKED_BY_A_KEYWORD_INSIDE_ANOTHER_WORD.items() if request.startswith(start)),
+                   set())
+    return set(LIVE_TOOLS["offered"][request]) - dropped
+
+
 def offered_under_the_live_budget(request):
     return {tool["function"]["name"] for tool in agent_loop.offered_tools(live_turn(request), 0)}
 
@@ -910,7 +924,7 @@ class WritingCourseworkIsNotTurnedIntoFlashcards(unittest.TestCase):
     def test_coursework_asks_lose_only_the_card_and_quiz_tools(self):
         for request in COURSEWORK_WRITING_ASKS:
             with self.subTest(request=request[:50]):
-                before = set(LIVE_TOOLS["offered"][request])
+                before = live_offered_by_whole_word_keywords(request)
                 offered = offered_under_the_live_budget(request)
                 self.assertFalse(offered & STUDY_TOOLS, sorted(offered & STUDY_TOOLS))
                 self.assertEqual(offered, before - STUDY_TOOLS)

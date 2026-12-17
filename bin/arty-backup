@@ -1,0 +1,636 @@
+#!/usr/bin/env python3
+import argparse
+import fcntl
+import hashlib
+import hmac
+import json
+import os
+import re
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import urllib.request
+import zlib
+from pathlib import Path
+
+ARTY_ROOT = Path(os.environ.get("ARTY_ROOT", "/srv/ai"))
+BACKUP_DIR = Path(os.environ.get("ARTY_BACKUP_DIR", str(ARTY_ROOT / "backups")))
+KEY_FILE = Path(os.environ.get("ARTY_BACKUP_KEY", "/etc/arty-backup.key"))
+BRAIN_CODE_DIR = Path(os.environ.get("ARTY_BRAIN_DIR", str(ARTY_ROOT / "brain")))
+SCRATCH_PARENT = Path(os.environ.get("ARTY_BACKUP_SCRATCH", "/var/tmp"))
+DEFAULT_KEEP = "7"
+ALERT_URL = os.environ.get("ARTY_BACKUP_ALERT_URL", f"http://127.0.0.1:{os.environ.get('BRAIN_PORT', '8081')}")
+ALERT_TOKEN = os.environ.get("ALERT_TOKEN", "")
+ALERT_SECONDS = 15
+ALERT_TITLE = "Arty backup failed"
+ALERT_MESSAGE_CHARS = 600
+COVERED = (
+    "brain/state",
+    "brain/files",
+    "brain/brain.json",
+    "brain/own-apps.json",
+    "memory",
+    "secrets",
+    "mcp/workspace_key",
+    "mcp/workspace_known_hosts",
+)
+MANIFEST_NAME = "MANIFEST.json"
+PAYLOAD_DIR = "payload"
+BACKUP_PREFIX = "arty-backup-"
+BACKUP_SUFFIX = ".tar.gz.enc"
+BACKUP_NAME = re.compile(r"^arty-backup-\d{8}T\d{6}Z\.tar\.gz\.enc$")
+CIPHER_ARGS = ("-aes-256-cbc", "-md", "sha256", "-pbkdf2", "-iter", "600000", "-salt")
+MAC_DOMAIN = b"arty-backup-mac-v1\0"
+MAC_BYTES = 32
+PRIVATE_MODE = 0o700
+LOCK_NAME = ".arty-backup.lock"
+SCRATCH_PREFIXES = ("arty-backup-work-", "arty-restore-")
+LEGACY_SCRATCH_PREFIXES = (".work-", ".restore-")
+PARTIAL_GLOB = ".arty-backup-*.partial"
+UNFINISHED_PREFIXES = (".meta-", ".upload-")
+UNFINISHED_SUFFIXES = (".tmp",)
+CONVERSATION_FOLDER = "memory/conversations"
+MEMORY_FOLDER = "memory"
+SIGNALS_TO_CLEAN_UP_AFTER = (signal.SIGTERM, signal.SIGHUP)
+FORBIDDEN_MODE_BITS = 0o077
+SQLITE_SUFFIX = ".db"
+SQLITE_SIDE_SUFFIXES = (".db-wal", ".db-shm")
+JSON_LINES_SUFFIX = ".jsonl"
+JSON_SUFFIX = ".json"
+MEMORY_GRAPH = "memory/memory.json"
+STATE_DATABASE = "brain/state/arty.db"
+HASH_CHUNK = 1 << 20
+COMPLAINT_BYTES = 2000
+MIN_KEY_CHARACTERS = 32
+LOADER_SECONDS = 120
+LOADER_SCRIPT = """
+import json, sqlite3, sys
+sys.path.insert(0, sys.argv[1])
+import store
+counts = {}
+with store.connect() as connection:
+    names = [row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+    for name in ("tasks", "schedules", "later", "events", "approved_devices"):
+        if name in names:
+            counts[name] = connection.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0]
+print(json.dumps(counts))
+"""
+
+
+class BackupError(Exception):
+    pass
+
+
+def refuse_unsafe_key(key_file: Path) -> None:
+    if key_file.is_symlink():
+        raise BackupError(f"the backup key file {key_file} is a symbolic link; point the setting at the real file")
+    if not key_file.is_file():
+        raise BackupError(f"the backup key file {key_file} is missing; make it with: umask 077; openssl rand -base64 48 > {key_file}")
+    status = key_file.stat()
+    if status.st_mode & FORBIDDEN_MODE_BITS:
+        raise BackupError(f"the backup key file {key_file} can be read by others (mode {status.st_mode & 0o777:o}); run: chmod 600 {key_file}")
+    if status.st_uid != os.geteuid():
+        raise BackupError(f"the backup key file {key_file} belongs to another user")
+    if status.st_size == 0:
+        raise BackupError(f"the backup key file {key_file} is empty")
+    if len(key_file.read_bytes().rstrip(b"\r\n")) < MIN_KEY_CHARACTERS:
+        raise BackupError(f"the backup key file {key_file} is shorter than {MIN_KEY_CHARACTERS} characters; make a new one with: "
+                          f"umask 077; openssl rand -base64 48 > {key_file}")
+
+
+def refuse_key_inside_backup_set(key_file: Path, root: Path) -> None:
+    resolved = key_file.resolve()
+    for relative in COVERED:
+        covered = (root / relative).resolve()
+        if resolved == covered or covered in resolved.parents:
+            raise BackupError(f"the backup key file {key_file} sits inside the backup set ({covered}); keep it outside")
+
+
+def file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(HASH_CHUNK), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def validated_keep(text: str) -> int:
+    try:
+        keep = int(text)
+    except ValueError:
+        raise BackupError(f"ARTY_BACKUP_KEEP must be a whole number of backups to keep, not {text!r}") from None
+    if keep < 1:
+        raise BackupError(f"ARTY_BACKUP_KEEP must be at least 1, not {keep}")
+    return keep
+
+
+def mac_key(key_file: Path) -> bytes:
+    return hashlib.sha256(MAC_DOMAIN + key_file.read_bytes()).digest()
+
+
+def is_unfinished_file(path: Path) -> bool:
+    return path.name.startswith(UNFINISHED_PREFIXES) or path.name.endswith(UNFINISHED_SUFFIXES)
+
+
+def is_sqlite_side_file(path: Path) -> bool:
+    return path.name.endswith(SQLITE_SIDE_SUFFIXES)
+
+
+def should_skip(path: Path, root: Path) -> bool:
+    parts = path.relative_to(root).parts
+    return path.is_symlink() or is_sqlite_side_file(path) or any(is_unfinished_file(Path(part)) for part in parts)
+
+
+def make_private_folders(top: Path, folder: Path) -> None:
+    missing = []
+    current = folder
+    while current != top and not current.exists():
+        missing.append(current)
+        current = current.parent
+    for created in reversed(missing):
+        created.mkdir(mode=PRIVATE_MODE)
+        created.chmod(PRIVATE_MODE)
+
+
+def copy_database(source: Path, target: Path) -> None:
+    origin = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+    copy = sqlite3.connect(target)
+    try:
+        origin.backup(copy)
+    except sqlite3.Error as error:
+        raise BackupError(f"the database {source} could not be copied: {error}") from error
+    finally:
+        copy.close()
+        origin.close()
+
+
+def copy_file(source: Path, target: Path) -> None:
+    if source.suffix == SQLITE_SUFFIX:
+        copy_database(source, target)
+        return
+    shutil.copy2(source, target)
+
+
+def stage_one(source: Path, relative: str, staging: Path) -> bool:
+    target = staging / relative
+    make_private_folders(staging, target.parent)
+    try:
+        copy_file(source, target)
+    except FileNotFoundError:
+        target.unlink(missing_ok=True)
+        return False
+    return True
+
+
+def stage_covered(root: Path, staging: Path) -> list[str]:
+    staged = []
+    for relative in COVERED:
+        source = root / relative
+        if source.is_symlink():
+            continue
+        if source.is_dir():
+            for path in sorted(source.rglob("*")):
+                if path.is_file() and not should_skip(path, root):
+                    name = path.relative_to(root).as_posix()
+                    if stage_one(path, name, staging):
+                        staged.append(name)
+        elif source.is_file() and stage_one(source, relative, staging):
+            staged.append(relative)
+    return staged
+
+
+def build_manifest(staging: Path, files: list[str]) -> dict:
+    return {
+        "made": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "files": {name: {"sha256": file_digest(staging / name), "bytes": (staging / name).stat().st_size} for name in files},
+    }
+
+
+def openssl_command(mode: str, key_file: Path) -> list[str]:
+    return ["openssl", "enc", mode, *CIPHER_ARGS, "-pass", f"file:{key_file}"]
+
+
+def openssl_complaint(process: subprocess.Popen) -> str:
+    return process.stderr.read(COMPLAINT_BYTES).decode(errors="replace").strip()
+
+
+def seal_stream(destination: Path, key_file: Path, fill_tar) -> None:
+    with destination.open("wb") as target:
+        process = subprocess.Popen(openssl_command("-e", key_file), stdin=subprocess.PIPE, stdout=target, stderr=subprocess.PIPE)
+        try:
+            with tarfile.open(fileobj=process.stdin, mode="w|gz") as bundle:
+                fill_tar(bundle)
+            process.stdin.close()
+        except OSError as error:
+            process.kill()
+            process.wait()
+            raise BackupError(f"openssl enc failed: {openssl_complaint(process) or error}") from error
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
+        error_text = openssl_complaint(process)
+        if process.wait() != 0:
+            raise BackupError(f"openssl enc failed: {error_text}")
+    tag = mac_of_file(destination, mac_key(key_file), None)
+    with destination.open("ab") as target:
+        target.write(tag)
+
+
+def mac_of_file(path: Path, key: bytes, length: int | None) -> bytes:
+    digest = hmac.new(key, digestmod=hashlib.sha256)
+    remaining = path.stat().st_size if length is None else length
+    with path.open("rb") as handle:
+        while remaining > 0:
+            chunk = handle.read(min(HASH_CHUNK, remaining))
+            if not chunk:
+                break
+            digest.update(chunk)
+            remaining -= len(chunk)
+    return digest.digest()
+
+
+def refuse_tampered(archive: Path, key_file: Path) -> int:
+    size = archive.stat().st_size
+    if size <= MAC_BYTES:
+        raise BackupError(f"{archive.name} is too short to be a backup")
+    body = size - MAC_BYTES
+    with archive.open("rb") as handle:
+        handle.seek(body)
+        stored = handle.read(MAC_BYTES)
+    if not hmac.compare_digest(stored, mac_of_file(archive, mac_key(key_file), body)):
+        raise BackupError(f"{archive.name} failed its integrity check: it was changed or damaged, or the key is wrong")
+    return body
+
+
+def feed_ciphertext(archive: Path, length: int, sink) -> None:
+    try:
+        with archive.open("rb") as handle:
+            remaining = length
+            while remaining > 0:
+                chunk = handle.read(min(HASH_CHUNK, remaining))
+                if not chunk:
+                    break
+                sink.write(chunk)
+                remaining -= len(chunk)
+    except (BrokenPipeError, OSError):
+        pass
+    finally:
+        try:
+            sink.close()
+        except OSError:
+            pass
+
+
+def only_safe_members(member: tarfile.TarInfo, destination: str) -> tarfile.TarInfo:
+    name = Path(member.name)
+    if name.is_absolute():
+        raise tarfile.AbsolutePathError(member)
+    if ".." in name.parts:
+        raise tarfile.OutsideDestinationError(member, destination)
+    return tarfile.data_filter(member, destination)
+
+
+def open_stream(archive: Path, key_file: Path, destination: Path) -> None:
+    length = refuse_tampered(archive, key_file)
+    process = subprocess.Popen(openssl_command("-d", key_file), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    feeder = threading.Thread(target=feed_ciphertext, args=(archive, length, process.stdin), daemon=True)
+    feeder.start()
+    finished = False
+    try:
+        with tarfile.open(fileobj=process.stdout, mode="r|gz") as bundle:
+            bundle.extractall(destination, filter=only_safe_members)
+        process.stdout.read()
+        finished = True
+    except (tarfile.TarError, OSError, EOFError, zlib.error, TypeError, AttributeError, ValueError) as error:
+        raise BackupError(f"the backup could not be unpacked, so it is damaged or unsafe: {error}") from error
+    finally:
+        if not finished:
+            process.kill()
+        feeder.join()
+        process.stdout.close()
+        error_text = process.stderr.read().decode(errors="replace").strip()
+        process.stderr.close()
+        returncode = process.wait()
+    if returncode != 0:
+        raise BackupError(f"openssl enc -d failed: {error_text}")
+
+
+def check_files_against_manifest(tree: Path) -> dict:
+    manifest_path = tree / MANIFEST_NAME
+    if not manifest_path.is_file():
+        raise BackupError("the backup has no manifest")
+    try:
+        manifest = json.loads(manifest_path.read_text())
+        listed = manifest["files"]
+    except (ValueError, KeyError) as error:
+        raise BackupError(f"the backup manifest is unreadable: {error}") from error
+    payload = tree / PAYLOAD_DIR
+    present = {path.relative_to(payload).as_posix() for path in payload.rglob("*") if path.is_file()}
+    missing = sorted(set(listed) - present)
+    extra = sorted(present - set(listed))
+    if missing or extra:
+        raise BackupError(f"the restored files do not match the manifest: missing {missing[:5]}, unexpected {extra[:5]}")
+    changed = sorted(name for name, entry in listed.items() if file_digest(payload / name) != entry["sha256"])
+    if changed:
+        raise BackupError(f"the restored files differ from what was backed up: {changed[:5]}")
+    return manifest
+
+
+def read_text_of(path: Path, replace_bad_bytes: bool) -> str:
+    try:
+        return path.read_text(errors="replace" if replace_bad_bytes else "strict")
+    except (UnicodeDecodeError, OSError) as error:
+        raise BackupError(f"{path.name} could not be read as text: {error}") from error
+
+
+def read_json_lines(path: Path, skip_bad_lines: bool) -> int:
+    count = 0
+    for number, line in enumerate(read_text_of(path, skip_bad_lines).splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            json.loads(line)
+        except ValueError as error:
+            if skip_bad_lines:
+                continue
+            raise BackupError(f"{path.name} line {number} is not valid JSON: {error}") from error
+        count += 1
+    return count
+
+
+def read_json(path: Path) -> None:
+    try:
+        json.loads(read_text_of(path, False))
+    except ValueError as error:
+        raise BackupError(f"{path.name} is not valid JSON: {error}") from error
+
+
+def is_read_line_by_line_by_the_brain(relative: str) -> bool:
+    return relative.startswith(f"{MEMORY_FOLDER}/") and relative.endswith(JSON_LINES_SUFFIX)
+
+
+def open_brain_stores(payload: Path) -> dict:
+    counts = {}
+    for path in sorted(payload.rglob("*")):
+        relative = path.relative_to(payload).as_posix()
+        if path.suffix == JSON_LINES_SUFFIX:
+            counts[relative] = read_json_lines(path, is_read_line_by_line_by_the_brain(relative))
+        elif relative == MEMORY_GRAPH:
+            counts[relative] = read_json_lines(path, False)
+        elif path.suffix == JSON_SUFFIX:
+            read_json(path)
+    if (payload / STATE_DATABASE).is_file():
+        counts.update(read_state_database(payload / STATE_DATABASE))
+    return counts
+
+
+def read_state_database(database: Path) -> dict:
+    environment = {**os.environ, "BRAIN_DB": str(database)}
+    result = subprocess.run([sys.executable, "-I", "-c", LOADER_SCRIPT, str(BRAIN_CODE_DIR)], env=environment, capture_output=True,
+                            text=True, timeout=LOADER_SECONDS)
+    if result.returncode != 0:
+        raise BackupError(f"the brain's own store could not open the restored database: {result.stderr.strip()[-400:]}")
+    return {f"arty.db:{name}": count for name, count in json.loads(result.stdout).items()}
+
+
+def make_folders_private(top: Path) -> None:
+    for path in [top, *top.rglob("*")]:
+        if path.is_dir() and not path.is_symlink():
+            path.chmod(PRIVATE_MODE)
+
+
+def restore_and_check(archive: Path, key_file: Path, destination: Path) -> tuple[dict, dict]:
+    destination.mkdir(parents=True, exist_ok=True, mode=PRIVATE_MODE)
+    open_stream(archive, key_file, destination)
+    make_folders_private(destination)
+    manifest = check_files_against_manifest(destination)
+    return manifest, open_brain_stores(destination / PAYLOAD_DIR)
+
+
+def new_backup_name() -> str:
+    return f"{BACKUP_PREFIX}{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}{BACKUP_SUFFIX}"
+
+
+def existing_backups(folder: Path) -> list[Path]:
+    return sorted(path for path in folder.iterdir() if BACKUP_NAME.match(path.name) and path.is_file())
+
+
+def prune_old_backups(folder: Path, keep: int) -> list[Path]:
+    backups = existing_backups(folder)
+    removed = backups[:-keep] if keep > 0 else []
+    for old in removed:
+        old.unlink()
+    return removed
+
+
+def own_real_folders(parent: Path, prefixes: tuple[str, ...]) -> list[Path]:
+    if not parent.is_dir():
+        return []
+    found = []
+    for path in parent.iterdir():
+        if path.name.startswith(prefixes) and path.is_dir() and not path.is_symlink() and path.stat().st_uid == os.geteuid():
+            found.append(path)
+    return found
+
+
+def remove_stale_scratch(folder: Path, scratch_parent: Path) -> list[Path]:
+    stale = [*own_real_folders(scratch_parent, SCRATCH_PREFIXES),
+             *own_real_folders(folder, LEGACY_SCRATCH_PREFIXES)]
+    stale_files = [path for path in folder.glob(PARTIAL_GLOB) if path.is_file() and not path.is_symlink()]
+    for path in stale:
+        shutil.rmtree(path, ignore_errors=True)
+    for path in stale_files:
+        path.unlink(missing_ok=True)
+    return stale + stale_files
+
+
+def prepare_private_folder(folder: Path) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.chmod(PRIVATE_MODE)
+
+
+class RunLock:
+    def __init__(self, folder: Path):
+        self.path = folder / LOCK_NAME
+        self.handle = None
+
+    def __enter__(self):
+        self.handle = self.path.open("a")
+        try:
+            fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self.handle.close()
+            raise BackupError("another arty-backup run is in progress") from None
+        return self
+
+    def __exit__(self, *details):
+        fcntl.flock(self.handle, fcntl.LOCK_UN)
+        self.handle.close()
+
+
+def locked_run(folder: Path, scratch_parent: Path):
+    prepare_private_folder(folder)
+    lock = RunLock(folder)
+    lock.__enter__()
+    try:
+        remove_stale_scratch(folder, scratch_parent)
+    except BaseException:
+        lock.__exit__()
+        raise
+    return lock
+
+
+def new_scratch(scratch_parent: Path, prefix: str) -> Path:
+    scratch_parent.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(dir=scratch_parent, prefix=prefix))
+
+
+def fill_backup_tar(tree: Path):
+    def fill(bundle: tarfile.TarFile) -> None:
+        bundle.add(tree / MANIFEST_NAME, arcname=MANIFEST_NAME)
+        bundle.add(tree / PAYLOAD_DIR, arcname=PAYLOAD_DIR, recursive=True)
+    return fill
+
+
+def make_backup(root: Path, folder: Path, key_file: Path, keep: int, scratch_parent: Path | None = None) -> Path:
+    scratch_parent = scratch_parent or SCRATCH_PARENT
+    refuse_unsafe_key(key_file)
+    refuse_key_inside_backup_set(key_file, root)
+    if keep < 1:
+        raise BackupError(f"the number of backups to keep must be at least 1, not {keep}")
+    lock = locked_run(folder, scratch_parent)
+    try:
+        return backup_under_lock(root, folder, key_file, keep, scratch_parent)
+    finally:
+        lock.__exit__()
+
+
+def backup_under_lock(root: Path, folder: Path, key_file: Path, keep: int, scratch_parent: Path) -> Path:
+    target = folder / new_backup_name()
+    partial = folder / f".{target.name}.partial"
+    work = new_scratch(scratch_parent, SCRATCH_PREFIXES[0])
+    try:
+        tree = work / "tree"
+        payload = tree / PAYLOAD_DIR
+        payload.mkdir(parents=True, mode=PRIVATE_MODE)
+        files = stage_covered(root, payload)
+        if not files:
+            raise BackupError(f"nothing to back up under {root}")
+        manifest = build_manifest(payload, files)
+        (tree / MANIFEST_NAME).write_text(json.dumps(manifest, indent=1, sort_keys=True))
+        try:
+            seal_stream(partial, key_file, fill_backup_tar(tree))
+            partial.chmod(0o600)
+            restored_manifest, counts = restore_and_check(partial, key_file, work / "restored")
+            if restored_manifest["files"] != manifest["files"]:
+                raise BackupError("the restored manifest differs from the one written")
+        except BaseException:
+            partial.unlink(missing_ok=True)
+            raise
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    partial.rename(target)
+    prune_old_backups(folder, keep)
+    print(f"backup {target} ({len(files)} files)")
+    for name, count in sorted(counts.items()):
+        print(f"  {name}: {count}")
+    print("restore check passed: every file present, checksums equal, stores opened")
+    return target
+
+
+def verify_backup(archive: Path, key_file: Path, folder: Path | None = None, scratch_parent: Path | None = None) -> None:
+    scratch_parent = scratch_parent or SCRATCH_PARENT
+    refuse_unsafe_key(key_file)
+    lock = locked_run(folder or BACKUP_DIR, scratch_parent)
+    scratch = new_scratch(scratch_parent, SCRATCH_PREFIXES[1])
+    try:
+        manifest, counts = restore_and_check(archive, key_file, scratch / "restored")
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+        lock.__exit__()
+    print(f"{archive.name}: {len(manifest['files'])} files, checksums equal")
+    for name, count in sorted(counts.items()):
+        print(f"  {name}: {count}")
+
+
+def restore_backup(archive: Path, key_file: Path, destination: Path, folder: Path | None = None,
+                   scratch_parent: Path | None = None) -> None:
+    scratch_parent = scratch_parent or SCRATCH_PARENT
+    refuse_unsafe_key(key_file)
+    if destination.exists() and any(destination.iterdir()):
+        raise BackupError(f"{destination} is not empty; restore into a new or empty folder")
+    lock = locked_run(folder or BACKUP_DIR, scratch_parent)
+    scratch = new_scratch(scratch_parent, SCRATCH_PREFIXES[1])
+    try:
+        restore_and_check(archive, key_file, scratch / "restored")
+        destination.mkdir(parents=True, exist_ok=True)
+        destination.chmod(PRIVATE_MODE)
+        for item in (scratch / "restored" / PAYLOAD_DIR).iterdir():
+            shutil.move(str(item), destination / item.name)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+        lock.__exit__()
+    print(f"restored into {destination}")
+
+
+def alert_failure(message: str) -> None:
+    if not ALERT_TOKEN:
+        print("no ALERT_TOKEN in the environment, so nobody was alerted", file=sys.stderr)
+        return
+    body = json.dumps({"title": ALERT_TITLE, "message": message[:ALERT_MESSAGE_CHARS], "urgent": True}).encode()
+    request = urllib.request.Request(f"{ALERT_URL.rstrip('/')}/hooks/notify?token={ALERT_TOKEN}", data=body,
+                                     headers={"Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(request, timeout=ALERT_SECONDS).read()
+    except OSError as error:
+        print(f"could not alert the brain: {error}", file=sys.stderr)
+
+
+def exit_on_signal(number, frame) -> None:
+    raise SystemExit(128 + number)
+
+
+def parse_arguments(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="arty-backup")
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("backup")
+    verify = commands.add_parser("verify")
+    verify.add_argument("archive", type=Path)
+    restore = commands.add_parser("restore")
+    restore.add_argument("archive", type=Path)
+    restore.add_argument("destination", type=Path)
+    arguments = parser.parse_args(argv)
+    arguments.command = arguments.command or "backup"
+    return arguments
+
+
+def main(argv: list[str]) -> int:
+    for number in SIGNALS_TO_CLEAN_UP_AFTER:
+        signal.signal(number, exit_on_signal)
+    os.umask(0o077)
+    arguments = parse_arguments(argv)
+    try:
+        if arguments.command == "backup":
+            make_backup(ARTY_ROOT, BACKUP_DIR, KEY_FILE, validated_keep(os.environ.get("ARTY_BACKUP_KEEP", DEFAULT_KEEP)))
+        elif arguments.command == "verify":
+            verify_backup(arguments.archive, KEY_FILE)
+        else:
+            restore_backup(arguments.archive, KEY_FILE, arguments.destination)
+    except Exception as error:
+        description = str(error) if isinstance(error, BackupError) else f"{type(error).__name__}: {error}"
+        print(f"arty-backup FAILED: {description}", file=sys.stderr)
+        if arguments.command == "backup":
+            alert_failure(f"The nightly backup failed: {description}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

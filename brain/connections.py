@@ -7,9 +7,11 @@ from pathlib import Path
 
 import call_defaults
 import engine_guard
+import held_actions
 import main_calls
 import models
 import owner
+import secret_scrub
 import web_host
 
 from environment import HUB_KEY
@@ -21,6 +23,8 @@ log = logging.getLogger("brain")
 
 SERVERS = ["memory", "time", "fetch", "sequential-thinking", "workspace", "research", "homelab"]
 TOOL_RESULT_CHARS = 8000
+TOOL_ERROR_BODY_CHARS = 500
+TOOL_ERROR_READ_BYTES = 64 * 1024
 UNKNOWN_TOOL = "unknown tool "
 TOOL_ERROR = "tool error "
 TOOL_UNAVAILABLE = "tool unavailable: "
@@ -232,6 +236,9 @@ class ToolHub:
             log.info("loaded %d tools", len(tools))
 
     def call(self, name, arguments, limit=TOOL_RESULT_CHARS):
+        return held_actions.scrubbed_result(self.answer_to(name, arguments, limit))
+
+    def answer_to(self, name, arguments, limit):
         route = self.routes.get(name)
         if not route:
             return f"{UNKNOWN_TOOL}{name}"
@@ -242,10 +249,11 @@ class ToolHub:
         try:
             result = http_json(route, body=arguments or {}, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=900)
         except urllib.error.HTTPError as error:
-            return f"{TOOL_ERROR}{error.code}: {error.read().decode(errors='replace')[:500]}"
+            body = secret_scrub.scrubbed(error.read(TOOL_ERROR_READ_BYTES).decode(errors="replace"))
+            return f"{TOOL_ERROR}{error.code}: {body[:TOOL_ERROR_BODY_CHARS]}"
         except (urllib.error.URLError, TimeoutError) as error:
-            return f"{TOOL_UNAVAILABLE}{error}"
-        text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+            return f"{TOOL_UNAVAILABLE}{secret_scrub.error_text(error)}"
+        text = held_actions.scrubbed_result(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False))
         tell_call_listeners(name, arguments, text)
         return text[:limit]
 

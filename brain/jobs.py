@@ -6,7 +6,9 @@ from datetime import datetime
 import briefing
 import inbox_tidy
 import notify
+import outbound_watch
 import safety
+import secret_scrub
 import store
 import timing
 import watchers
@@ -21,6 +23,7 @@ BRIEFING = "briefing"
 INBOX_TIDY = "inbox_tidy"
 WATCHER_KINDS = (WATCH_PAGE, WATCH_PRICE, WATCH_SERVER)
 KINDS = WATCHER_KINDS + (BRIEFING, INBOX_TIDY)
+OUTBOUND_LABEL = "job:{}"
 NAMES = {WATCH_PAGE: "Page watcher", WATCH_PRICE: "Price watcher", WATCH_SERVER: "Server watcher",
          BRIEFING: "Daily briefing", INBOX_TIDY: "Inbox tidy"}
 MARKER = "JOB:"
@@ -278,10 +281,11 @@ def run(schedule: dict, services: Services, now: datetime) -> None:
                       restricted(services.call_tool, job["kind"]))
         stop = False
         try:
-            HANDLERS[job["kind"]](context)
+            with outbound_watch.for_tool(OUTBOUND_LABEL.format(job["kind"])):
+                HANDLERS[job["kind"]](context)
             record_success(job)
         except JobFailed as error:
-            stop = record_failure(context, job, str(error))
+            stop = record_failure(context, job, secret_scrub.error_text(error))
         except Exception as error:
             log.exception("job %s (%s) crashed", schedule["id"], job["kind"])
             stop = record_failure(context, job, f"unexpected {type(error).__name__}")

@@ -19,6 +19,7 @@ What it needs from the desktop:
   work with kdotool on KDE; elsewhere typing is on the OK they give.
 """
 import base64
+import getpass
 import glob
 import html
 import io
@@ -44,9 +45,12 @@ except ImportError:
 from process import config as cfg
 from process import shown_text
 from process.config import setting
+from process.tools import card_free
+from process.tools import command_line
 from process.tools import guard_windows
 from process.tools import portal
 from process.tools import restore_points
+from process.tools import written_files
 from process import screen_control
 from process.tools import session
 from process.tools import shell
@@ -59,6 +63,7 @@ OUTPUT_CHARS = 6000
 READ_LINES = 400
 READ_FILE_BYTES = 20_000_000
 COMMAND_GLOB_MATCHES = 200
+SUBSTITUTED_ASSIGNMENTS = 32
 MAX_LABEL_CHARS = 80
 UNDO_NOTE = " (Restore point saved: computer_undo_last_change puts it back.)"
 CANT_UNDO_INPUT_NOTE = " Clicks and typing can't be undone."
@@ -99,8 +104,36 @@ _SECRET_PLACES = [
     ".git-credentials", ".arty-android.properties", ".var/app/org.mozilla.firefox", ".var/app/com.google.Chrome",
     ".var/app/org.chromium.Chromium", ".var/app/com.brave.Browser", ".var/app/com.microsoft.Edge",
     ".var/app/org.mozilla.Thunderbird", ".var/app/org.signal.Signal", "snap/firefox", "snap/chromium", "snap/thunderbird",
+    ".config/mozilla", ".librewolf", ".config/librewolf", ".waterfox", ".config/falkon", ".local/share/falkon",
+    ".local/share/epiphany", ".config/epiphany", ".zen", ".floorp", ".config/google-chrome-beta",
+    ".config/google-chrome-unstable", ".var/app/io.gitlab.librewolf-community", ".var/app/net.waterfox.waterfox",
+    ".var/app/org.kde.falkon", ".var/app/org.gnome.Epiphany", ".var/app/com.vivaldi.Vivaldi", ".var/app/com.opera.Opera",
+    ".var/app/app.zen_browser.zen", ".config/discord", ".config/discordcanary", ".config/discordptb",
+    ".var/app/com.discordapp.Discord", "snap/discord", ".local/share/TelegramDesktop", ".config/rclone", ".npmrc",
+    ".pypirc", ".pgpass", ".my.cnf", ".azure", ".s3cfg", ".boto", ".terraform.d", ".cargo/credentials",
+    ".cargo/credentials.toml", ".gem/credentials", ".m2/settings.xml", ".gradle/gradle.properties", ".config/KeePass",
+    ".config/Enpass", ".config/Proton Pass", ".config/Bitwarden CLI", ".lpass", ".config/lpass", ".local/share/lpass",
+    ".bash_history", ".zsh_history", ".zhistory", ".histfile", ".sh_history", ".local/share/fish/fish_history",
+    ".python_history", ".node_repl_history", ".psql_history", ".mysql_history", ".sqlite_history", ".rediscli_history",
+    ".config/chromium-beta", ".config/chromium-dev", ".config/vivaldi-snapshot", ".config/microsoft-edge-beta",
+    ".config/microsoft-edge-dev", ".config/yandex-browser", ".config/yandex-browser-beta", ".config/thorium",
+    ".config/net.imput.helium", ".config/ungoogled-chromium", "snap/brave", ".var/app/com.github.Eloston.UngoogledChromium",
+    ".var/app/io.github.ungoogled_software.ungoogled_chromium", ".config/Slack", ".config/Element", ".config/Element-Nightly",
+    ".var/app/com.slack.Slack", ".var/app/org.telegram.desktop", ".var/app/im.riot.Riot", ".config/skypeforlinux",
+    ".mozilla-thunderbird", ".icedove", ".config/evolution", ".local/share/evolution", ".config/hexchat",
+    ".config/remmina", ".local/share/remmina", ".var/app/org.remmina.Remmina", ".config/filezilla/sitemanager.xml",
+    ".filezilla/sitemanager.xml", ".android/adbkey", ".config/syncthing/key.pem", ".local/state/syncthing/key.pem",
+    ".cloudflared", ".wrangler", ".config/.wrangler", ".vault-token", ".terraformrc", ".config/sops/age", ".age",
+    ".config/glab-cli", ".config/hub", ".config/Code/User/globalStorage", ".config/VSCodium/User/globalStorage",
+    ".local/share/password-store", ".local/share/Steam/config/loginusers.vdf", ".local/share/Steam/config/config.vdf",
+    ".steam/steam/config/loginusers.vdf", ".steam/steam/config/config.vdf", ".config/spotify", ".codex",
+    ".config/github-copilot", ".gemini", ".local/share/recently-used.xbel", ".cert", ".viminfo", ".lesshst",
+    ".local/share/nvim/shada", ".local/state/nvim/shada", ".config/pip", ".pip",
 ]
 _ENV_FILE = re.compile(r"^\.env(?:\..+)?$")
+_KEY_FILE = re.compile(r"^id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?$")
+_CREDENTIAL_FILE_NAMES = frozenset({".credentials.json", "credentials.json", "credentials", "credentials.toml",
+                                    "auth.json", "oauth_creds.json", "hosts.json", "apps.json", "token.json"})
 _SHAREABLE_ENV_FILES = {".env.example", ".env.sample", ".env.template", ".env.dist"}
 
 
@@ -123,7 +156,7 @@ _SECRET_COMMANDS = re.compile(
 # The mouse and keyboard tools check what is in front first. Typing through the
 # shell instead would skip that, so it isn't done.
 _DRIVES_INPUT = re.compile(
-    r"(?:^|[;&|(`]|\bsudo|\bexec|\btimeout\s+\d+)\s*(?:\S*/)?"
+    r"(?:^|[;&|(`]|\bsudo|\bexec|\btimeout\s+\d+)\s*(?:[^\s;&|(`]*/)?"
     r"(?:xdotool|ydotool|wtype|dotool|xte|evemu-\w+)\b"
     r"|\bRemoteDesktop\b|\bNotify(?:Keyboard|Pointer)\w*\b|" + guard_windows.DRIVES_INPUT.pattern, re.I)
 
@@ -196,7 +229,7 @@ def _clip(text):
 
 def _path(path, must_exist=False):
     """A path inside their home folder, or raise."""
-    p = Path(os.path.expanduser((path or "").strip() or "~"))
+    p = Path(os.path.expanduser(str(path or "").strip() or "~"))
     if not p.is_absolute():
         p = HOME / p
     p = p.resolve()
@@ -204,6 +237,8 @@ def _path(path, must_exist=False):
         raise ValueError(f"{p} is outside their home folder")
     if _is_secret(p):
         raise ValueError("that's where their passwords and keys live; it's off limits")
+    if _is_a_record(str(p), _artys_records()):
+        raise ValueError("that's Arty's own record of the files it changed; it's off limits")
     if must_exist and not p.exists():
         raise ValueError(f"no such file: {p}")
     return p
@@ -212,18 +247,24 @@ def _path(path, must_exist=False):
 # --- commands and files ------------------------------------------------------
 
 def _with_assignments(command):
-    for name, value in _ASSIGNMENT.findall(command):
+    if "$" not in command:
+        return command
+    for name, value in _ASSIGNMENT.findall(command)[:SUBSTITUTED_ASSIGNMENTS]:
         value = value.strip("\"'")
         command = re.sub(r"\$\{" + name + r"\}|\$" + name + r"\b", lambda _match: value, command)
     return command
 
 
 def _brace_choices(piece):
-    groups = _BRACES.findall(piece)
+    groups = list(_BRACES.finditer(piece))
     if not groups or len(groups) > 4:
         return [piece]
-    template = _BRACES.sub("{}", piece.replace("{}", ""))
-    return [template.format(*choice) for choice in itertools.product(*(group.split(",") for group in groups))]
+    literals, start = [], 0
+    for group in groups:
+        literals.append(piece[start:group.start()])
+        start = group.end()
+    choices = itertools.product(*(group.group(1).split(",") for group in groups))
+    return ["".join(itertools.chain.from_iterable(zip(literals, choice))) + piece[start:] for choice in choices]
 
 
 def _working_folders(command, where):
@@ -235,7 +276,7 @@ def _working_folders(command, where):
 
 
 def _name_fits(name, pattern):
-    if name.startswith(".") and not pattern.startswith("."):
+    if name.startswith(".") and not pattern.startswith((".", "[")):
         return False
     return fnmatch.fnmatchcase(name, pattern)
 
@@ -254,58 +295,1138 @@ def _pattern_holds_a_secret(pattern):
     return any(len(parts) <= len(secret.parts) and _parts_fit(parts, secret.parts) for secret in _SECRET_PATHS)
 
 
-def _candidate_paths(command, where):
+def _command_words(command, reading):
+    if reading is None:
+        try:
+            return shlex.split(command, posix=not shell.is_windows())
+        except ValueError:
+            return command.split()
+    words = [word.text for each in reading.commands for word in itertools.chain(each.words, each.redirects)]
+    return words + command.split()
+
+
+def _own_user():
     try:
-        words = shlex.split(command, posix=not shell.is_windows())
-    except ValueError:
-        words = command.split()
-    pieces = [piece for word in words for piece in _SHELL_PUNCTUATION.split(word)]
+        return getpass.getuser()
+    except (KeyError, OSError):
+        return None
+
+
+def _home_forms(piece, folders):
+    if piece.startswith("~+") and piece[2:3] in ("", "/"):
+        return [folder + piece[2:] for folder in folders]
+    if piece.startswith("~-") and piece[2:3] in ("", "/"):
+        return [folder + piece[2:] for folder in folders]
+    user, slash, rest = piece[1:].partition("/")
+    if piece.startswith("~") and user and user == _own_user():
+        return [str(HOME) + slash + rest]
+    return [piece]
+
+
+def _own_process_link(candidate, folder):
+    candidate = _OWN_PROCESS_FOLDER.sub(lambda _match: folder, candidate)
+    return _OWN_PROCESS_ROOT.sub("/", candidate)
+
+
+def _candidate_paths(command, folders, reading=None, places=None):
+    pieces = dict.fromkeys(piece for word in _command_words(command, reading) for piece in _SHELL_PUNCTUATION.split(word))
     for piece in pieces:
         for choice in _brace_choices(piece):
-            candidate = os.path.expandvars(os.path.expanduser(choice))
-            if not candidate or candidate.startswith("-"):
-                continue
-            variable = _VARIABLE_START.search(candidate)
-            if variable:
-                candidate = candidate[:variable.start()] + "*"
-            for folder in _working_folders(command, where):
-                yield os.path.normpath(candidate if os.path.isabs(candidate) else os.path.join(folder, candidate))
+            for form in _home_forms(choice, folders) if choice.startswith("~") else [choice]:
+                yield from _placed_candidates(form, folders, places)
 
 
-def _names_a_secret_path(command, where):
-    command = _with_assignments(command)
-    recurses = bool(_RECURSES.search(command))
-    for full in itertools.chain(_candidate_paths(command, where), _working_folders(command, where) if recurses else []):
+def _placed_candidates(form, folders, places):
+    candidate = os.path.expandvars(os.path.expanduser(command_line.expanded(form, str(HOME))))
+    if not candidate or candidate.startswith("-"):
+        return
+    variable = _VARIABLE_START.search(candidate)
+    if variable:
+        candidate = candidate[:variable.start()] + "*"
+    for folder in folders:
+        if os.path.isabs(candidate):
+            placed = candidate
+        elif places is None or places.may_reach(folder, candidate):
+            placed = os.path.join(folder, candidate)
+        else:
+            continue
+        placed = _own_process_link(placed, folder)
+        yield _LEADING_SLASHES.sub("/", os.path.normpath(placed))
+        if ".." in placed.split("/"):
+            yield _LEADING_SLASHES.sub("/", _links_resolved(placed))
+
+
+def _links_resolved(path):
+    parts = path.split("/")
+    wild = next((index for index, part in enumerate(parts) if any(mark in part for mark in "*?[")), len(parts))
+    resolved = os.path.realpath("/".join(parts[:wild]) or "/")
+    return "/".join([resolved, *parts[wild:]]) if wild < len(parts) else resolved
+
+
+class _Places:
+    def __init__(self, secrets):
+        self.secrets = secrets
+        self.names = {}
+        self.inside_a_secret = {}
+
+    def may_reach(self, folder, relative):
+        first = relative.split("/", 1)[0]
+        if first in ("", ".", "..") or any(mark in first for mark in "*?[") or self._inside_a_secret(folder):
+            return True
+        names = self._names(folder)
+        return names is None or first in names
+
+    def _inside_a_secret(self, folder):
+        if folder not in self.inside_a_secret:
+            self.inside_a_secret[folder] = self.secrets.covers(Path(folder))
+        return self.inside_a_secret[folder]
+
+    def _names(self, folder):
+        if folder not in self.names:
+            try:
+                self.names[folder] = frozenset(os.listdir(folder))
+            except (FileNotFoundError, NotADirectoryError):
+                self.names[folder] = frozenset()
+            except OSError:
+                self.names[folder] = None
+        return self.names[folder]
+
+
+def _names_a_secret_path(command, where, reading=None):
+    plain, command = command, _with_assignments(command)
+    if shell.is_windows():
+        reading = None
+        folders, recurses = _working_folders(command, where), bool(_RECURSES.search(command))
+    else:
+        reading = reading if reading is not None and command == plain else _read_line(command, where)
+        if _walks_into_a_secret(reading):
+            return True
+        folders, recurses = reading.every_folder, False
+    secrets = _SecretIndex()
+    candidates = dict.fromkeys(_candidate_paths(command, folders, reading, _Places(secrets) if reading else None))
+    for full in itertools.chain(candidates, folders if recurses else []):
         has_wildcard = any(mark in full for mark in "*?[")
         if has_wildcard and (_pattern_names_a_secret(full) or (recurses and _pattern_holds_a_secret(full))):
             return True
         named = itertools.islice(glob.iglob(full), COMMAND_GLOB_MATCHES) if has_wildcard else [full]
         for path in named:
-            resolved = Path(path).resolve()
-            if _is_secret(resolved) or (recurses and _holds_a_secret(resolved)):
+            resolved = Path(path).resolve() if os.path.lexists(path) else Path(path)
+            if secrets.covers(resolved) or (recurses and _holds_a_secret(resolved)):
                 return True
     return False
 
 
+class _SecretIndex:
+    def __init__(self):
+        places = [os.path.normcase(str(secret)).rstrip(os.sep) for secret in _SECRET_PATHS]
+        self.exact = frozenset(places)
+        self.inside = tuple(place + os.sep for place in places)
+
+    def covers(self, p):
+        if p.name not in _SHAREABLE_ENV_FILES and (_ENV_FILE.match(p.name) or _is_credential_file(p)):
+            return True
+        path = os.path.normcase(str(p))
+        return path in self.exact or path.startswith(self.inside)
+
+    def holds(self, p):
+        inside = os.path.normcase(str(p)).rstrip(os.sep) + os.sep
+        return any(place.startswith(inside) for place in self.exact)
+
+
+def _read_line(command, where=None):
+    return command_line.read(command, str(where or HOME), str(HOME))
+
+
+def _reaches_a_secret(full, secrets):
+    has_wildcard = any(mark in full for mark in "*?[")
+    if has_wildcard and _pattern_holds_a_secret(full):
+        return True
+    named = itertools.islice(glob.iglob(full), COMMAND_GLOB_MATCHES) if has_wildcard else [full]
+    return any(secrets.holds(resolved) or secrets.covers(resolved) for resolved in map(_resolved, named))
+
+
+def _resolved(path):
+    return Path(path).resolve() if os.path.lexists(path) else Path(path)
+
+
+def _walks_into_a_secret(reading):
+    secrets = _SecretIndex()
+    if any(_reaches_a_secret(place, secrets) for place in _walked_places(reading)):
+        return True
+    return _links_in_walked_folders(reading, secrets) == _LINK_TO_A_SECRET
+
+
+def _walked_places(reading):
+    places = {}
+    for each in reading.commands:
+        roots = dict.fromkeys(_walked_roots(each) or [])
+        places.update(dict.fromkeys(os.path.normpath(os.path.join(folder, root)) for root in roots
+                                    for folder in _walk_bases(each)))
+    return list(places)
+
+
+def _links_in_walked_folders(reading, secrets):
+    folders, seen, entries = [], set(), 0
+    for place in _walked_places(reading):
+        globbed = any(mark in place for mark in "*?[")
+        named = itertools.islice(glob.iglob(place), COMMAND_GLOB_MATCHES) if globbed else [place]
+        folders.extend(os.path.realpath(path) for path in named if os.path.isdir(path))
+    while folders:
+        folder = folders.pop()
+        if folder in seen:
+            continue
+        seen.add(folder)
+        try:
+            listing = list(os.scandir(folder))
+        except OSError:
+            continue
+        entries += len(listing)
+        if entries > MOST_WALKED_ENTRIES:
+            return _WALK_TOO_BIG
+        for entry in listing:
+            found = _linked_folder_or_secret(entry, secrets)
+            if found == _LINK_TO_A_SECRET:
+                return _LINK_TO_A_SECRET
+            if found:
+                folders.append(found)
+    return None
+
+
+def _linked_folder_or_secret(entry, secrets):
+    try:
+        if entry.is_dir(follow_symlinks=False):
+            return entry.path
+        if not entry.is_symlink():
+            return None
+    except OSError:
+        return None
+    target = Path(os.path.realpath(entry.path))
+    if secrets.covers(target) or secrets.holds(target):
+        return _LINK_TO_A_SECRET
+    return str(target) if os.path.isdir(target) else None
+
+
+_GREPS = frozenset({"grep", "egrep", "fgrep", "zgrep", "rgrep"})
+_GREP_VALUE_LETTERS = "efmABCdD"
+_GREP_VALUE_OPTIONS = frozenset({
+    "--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context", "--directories", "--devices",
+    "--include", "--exclude", "--exclude-dir", "--exclude-from", "--label", "--binary-files"})
+_SEARCHERS = frozenset({"rg", "ag", "ack", "fd", "fdfind"})
+_SEARCHER_VALUE_LETTERS = "efgGtTmABCjMErdcSxX"
+_SEARCHER_FLAGS = frozenset({
+    "--hidden", "--no-ignore", "--files", "--line-number", "--ignore-case", "--smart-case", "--fixed-strings",
+    "--word-regexp", "--count", "--files-with-matches", "--json", "--no-heading", "--vimgrep", "--follow", "--multiline",
+    "--no-messages", "--with-filename", "--no-filename", "--invert-match", "--only-matching", "--unrestricted",
+    "--case-sensitive", "--search-zip", "--text", "--absolute-path", "--list-details"})
+_PATTERN_OPTIONS = frozenset({"-e", "-f", "--regexp", "--file", "--files"})
+_WALKS_ITS_OPERANDS = frozenset({"tar", "bsdtar", "rsync", "pax"})
+_WALKS_WHEN_RECURSIVE = {"cp": "rRa", "scp": "r", "zip": "rR", "diff": "r", "gzip": "r", "gunzip": "r", "pigz": "r",
+                         "unpigz": "r", "zcat": "r", "zstd": "r", "unzstd": "r", "zstdcat": "r", "lz4": "r",
+                         "lz4cat": "r", "unlz4": "r", "du": "a"}
+_ARCHIVERS_7Z = frozenset({"7z", "7za", "7zr"})
+_GIT_GREP_WALKS = ("--no-index", "--untracked")
+_GREP_RECURSIVE_NAMES = ("--recursive", "--dereference-recursive")
+_GREP_DIRECTORIES = ("--directories",)
+_GREP_RECURSE_ACTION = "recurse"
+_TAR_BASES = frozenset({"tar", "bsdtar"})
+_RECURSIVE_LONG_OPTIONS = frozenset({"--recursive", "--dereference-recursive", "--archive", "--recurse-paths", "--all"})
+_FIND_LEADING_OPTIONS = frozenset({"-H", "-L", "-P"})
+
+
+def _short_flags(word, value_letters):
+    if not word.startswith("-") or word.startswith("--") or word == "-":
+        return "", False
+    flags = ""
+    for position, letter in enumerate(word[1:], 1):
+        flags += letter
+        if letter in value_letters:
+            return flags, position == len(word) - 1
+    return flags, False
+
+
+def _patterns_and_operands(words, value_letters, value_options, flags=frozenset(), unknown_long_takes_value=False):
+    operands, pattern_given, index = [], False, 0
+    while index < len(words):
+        word = words[index]
+        index += 1
+        if word == "--":
+            operands.extend(words[index:])
+            break
+        if word.startswith("--"):
+            name = word.split("=", 1)[0]
+            pattern_given = pattern_given or card_free.abbreviates(name, _PATTERN_OPTIONS)
+            takes_value = name in value_options or (unknown_long_takes_value and not card_free.abbreviates(name, flags))
+            index += 1 if takes_value and "=" not in word else 0
+            continue
+        letters, takes_next = _short_flags(word, value_letters)
+        if letters:
+            pattern_given = pattern_given or bool(set(letters) & {"e", "f"})
+            index += 1 if takes_next else 0
+            continue
+        operands.append(word)
+    return operands if pattern_given else operands[1:]
+
+
+def _grep_recurses(name, words):
+    if name == "rgrep":
+        return True
+    for position, word in enumerate(words):
+        if word == "--":
+            return False
+        following = words[position + 1] if position + 1 < len(words) else ""
+        if word.startswith("--"):
+            option, has_value, value = word.partition("=")
+            if card_free.abbreviates(option, _GREP_RECURSIVE_NAMES):
+                return True
+            if card_free.abbreviates(option, _GREP_DIRECTORIES) and _names_recurse(value if has_value else following):
+                return True
+            continue
+        letters, takes_next = _short_flags(word, _GREP_VALUE_LETTERS)
+        if set(letters) & {"r", "R"}:
+            return True
+        if letters.endswith("d") and _names_recurse(following if takes_next else word[len(letters) + 1:]):
+            return True
+    return False
+
+
+def _names_recurse(action):
+    return bool(action) and _GREP_RECURSE_ACTION.startswith(action)
+
+
+def _find_roots(words):
+    index = 0
+    while index < len(words) and (words[index] in _FIND_LEADING_OPTIONS or words[index] in ("-D", "-O")
+                                  or words[index].startswith("-O")):
+        index += 2 if words[index] in ("-D", "-O") else 1
+    roots = []
+    for word in words[index:]:
+        if word.startswith(("-", "(", "!", ")", ",")):
+            break
+        roots.append(word)
+    return roots
+
+
+def _walked_roots(each):
+    if each.is_data or not each.run:
+        return None
+    name = each.name
+    words = [command_line.expanded(word.text, str(HOME)) for word in each.run[1:]]
+    if name in _GREPS:
+        paths = _patterns_and_operands(words, _GREP_VALUE_LETTERS, _GREP_VALUE_OPTIONS)
+        return (paths or ["."]) if _grep_recurses(name, words) else None
+    if name in _SEARCHERS:
+        paths = _patterns_and_operands(words, _SEARCHER_VALUE_LETTERS, set(), _SEARCHER_FLAGS, unknown_long_takes_value=True)
+        return paths or ["."]
+    if name == "find":
+        return _find_roots(words) or ["."]
+    operands = [word for word in words if not word.startswith("-")]
+    if name in _WALKS_ITS_OPERANDS or (name in _ARCHIVERS_7Z and operands[:1] == ["a"]):
+        return operands
+    if name == "git":
+        return _git_grep_roots(words)
+    letters = _WALKS_WHEN_RECURSIVE.get(name)
+    if letters and any(set(_short_flags(word, "")[0]) & set(letters) or card_free.abbreviates(word, _RECURSIVE_LONG_OPTIONS)
+                       for word in words):
+        return operands
+    return None
+
+
+def _git_grep_roots(words):
+    targets, verb, rest = card_free.git_parts(words)
+    if verb == "grep" and card_free.uses(rest, _GIT_GREP_WALKS):
+        roots = [word for word in rest if not word.startswith("-")] + ["."]
+    elif verb == "diff":
+        roots = [word for word in rest if not word.startswith("-")]
+    else:
+        return None
+    base = [command_line.expanded(target, str(HOME)) for target in targets]
+    return [os.path.join(*base, root) for root in roots]
+
+
+def _walk_bases(each):
+    bases = dict.fromkeys(each.folders)
+    if each.name not in _TAR_BASES:
+        return list(bases)
+    words = [command_line.expanded(word.text, str(HOME)) for word in each.run[1:]]
+    for position, word in enumerate(words):
+        target = word.split("=", 1)[1] if word.startswith("--directory=") else (
+            words[position + 1] if word in ("-C", "--directory") and position + 1 < len(words) else None)
+        if target:
+            bases.update(dict.fromkeys(os.path.join(folder, target) for folder in each.folders))
+        if len(bases) > command_line.FOLDER_LIMIT:
+            break
+    return list(bases)[:command_line.FOLDER_LIMIT + 1]
+
+
 def _holds_a_secret(p):
-    return any(p == secret or p in secret.parents for secret in _SECRET_PATHS)
+    secrets = _SecretIndex()
+    return secrets.holds(p) or secrets.covers(p)
+
+
+def _is_within(path, folder):
+    path, folder = os.path.normcase(str(path)), os.path.normcase(str(folder))
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+_INPUT_TOOL = re.compile(
+    r"(?<![\w.-])(?:xdotool|ydotool|wtype|dotoolc?|xte|xvkbd|wlrctl|xmacroplay|autokey-run|evemu-[\w-]+)(?![\w.-])",
+    re.I)
+_INPUT_DEVICE = re.compile(r"/dev/+u?input(?![\w.-])")
+_INPUT_DEVICES = ("/dev/uinput", "/dev/input")
+_GIT_VALUE_OPTIONS = frozenset({"-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path"})
+_GIT_OPTIONS_WITH_VALUES = _GIT_VALUE_OPTIONS | {"-c", "--config-env"}
+MAX_FOLLOWED_CHARS = 8192
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp"})
+_SHOWN_AS_IS = frozenset("\t\n")
+_PROCESS_LINK_ROOTS = {"proc": None, "dev": "fd"}
+_CHARACTER_CLASS = "[:"
+MOST_GLOB_MATCHES = 2000
+_PROCESS_LINK = re.compile(r"/proc/+(?!(?:self|thread-self)/+(?:cwd|root)(?![^/\s]))[^/\s]+/|/dev/+fd(?![^/\s])")
+_OWN_PROCESS_FOLDER = re.compile(r"^/+proc/+(?:self|thread-self)/+cwd(?=/|$)")
+_OWN_PROCESS_ROOT = re.compile(r"^/+proc/+(?:self|thread-self)/+root(?=/|$)")
+_LEADING_SLASHES = re.compile(r"^/{2,}")
+_DOCUMENT_SUFFIXES = frozenset({".txt", ".md", ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".odt", ".ods",
+                                ".odp", ".docx", ".xlsx", ".pptx", ".csv", ".mp3", ".mp4", ".mkv", ".webm", ".ogg",
+                                ".flac", ".wav", ".epub"})
+_REPOSITORY_CONFIG = "config"
+_SAMPLE_HOOK_SUFFIX = ".sample"
+_written_this_session = set()
+MOST_REMEMBERED_PER_LINE = 256
+MOST_WALKED_ENTRIES = 50_000
+_LINK_TO_A_SECRET = "a link leads to a secret"
+_WALK_TOO_BIG = "too many entries to check for links"
+MOST_CHECKED_FOLDERS = 32
+MOST_CHECKED_ENTRIES = 20_000
+MOST_EXAMINED_PLACES = 1024
+_EVERYTHING_UNDER = "/"
+_DEEP_CHANGE_DEPTH = 4
+_GIT_OBJECTS = "/.git/objects"
+_GIT_FOLDER_PART = "/.git/"
+_GIT_FOLDER_NAME = ".git"
+_GIT_FILE_PREFIX = "gitdir:"
+_GIT_STORES = ("objects", "refs")
+_GIT_HEAD = "HEAD"
+_GIT_HEAD_TEXT = re.compile(r"^(?:ref:\s*refs/|[0-9a-fA-F]{40})")
+_GIT_HEAD_LINK_PREFIX = "refs/"
+_SUBMODULE_GIT_FOLDER = re.compile(r"/\.git/modules/")
+_WORKTREE_GIT_FOLDER = re.compile(r"/\.git/worktrees/[^/]+/$")
+_COMMON_FOLDER_FILE = "commondir"
+_UNREADABLE_COMMON_FOLDER = ""
+_SYSTEM_VIEWS = ("/proc", "/sys", "/dev")
+_UNPACKERS_AND_COPIERS = frozenset({"tar", "bsdtar", "unzip", "7z", "7za", "7zr", "unrar", "cpio", "rsync", "cp",
+                                    "patch"})
+_GIT_DEEP_CHANGES = frozenset({"pull", "checkout", "clone", "switch", "merge", "restore", "reset", "rebase",
+                               "cherry-pick", "am", "apply", "stash", "submodule", "worktree"})
+_Snapshot = namedtuple("_Snapshot", "direct deep")
+_GIT_GLOBAL_CONFIG = (".gitconfig", ".config/git")
+_PAGER_KEY_FILES = (".lesskey", ".less", ".config/lesskey")
+_PAGERS = frozenset({"less", "more", "man"})
+_ASK_FIRST_PLACES = (".gitconfig", ".config/git")
+_REPOSITORY_CONFIG_PARTS = (".git", _REPOSITORY_CONFIG)
+
+
+def _drives_input(command, reading=None):
+    if _DRIVES_INPUT.search(command) or _INPUT_DEVICE.search(command):
+        return True
+    if shell.is_windows():
+        return False
+    reading = reading or _read_line(command)
+    if any(_works_input(each) for each in reading.commands) or _names_an_input_device(reading):
+        return True
+    return bool(reading.unclear) and bool(_INPUT_TOOL.search(command))
+
+
+def _works_input(each):
+    if each.is_data or not each.run or each.name in command_line.NEVER_RUNS_ITS_ARGUMENTS:
+        return False
+    return any(_INPUT_TOOL.search(word.text) for word in each.run)
+
+
+def _names_an_input_device(reading):
+    for each in reading.commands:
+        for word in itertools.chain(each.words, each.redirects):
+            if "/" not in word.text:
+                continue
+            for folder in each.folders:
+                if _is_an_input_device(os.path.normpath(os.path.join(folder, command_line.expanded(word.text, str(HOME)))),
+                                       word.globbed):
+                    return True
+    return False
+
+
+def _is_an_input_device(path, globbed):
+    if any(_is_within(path, device) for device in _INPUT_DEVICES):
+        return True
+    return globbed and any(_pattern_reaches(path, device) for device in _INPUT_DEVICES)
+
+
+def _pattern_reaches(pattern, place):
+    pattern_parts, place_parts = pattern.split("/"), place.split("/")
+    return len(pattern_parts) >= len(place_parts) and all(
+        fnmatch.fnmatchcase(name, part) for name, part in zip(place_parts, pattern_parts))
+
+
+def hides_characters(command):
+    return any(_is_hidden(character) for character in command)
+
+
+def _is_hidden(character):
+    return character not in _SHOWN_AS_IS and unicodedata.category(character) in _HIDDEN_CATEGORIES
+
+
+def visible(command):
+    return "".join(f"\\u{ord(character):04x}" if _is_hidden(character) else character for character in command)
+
+
+def _asks_before_running(command, where=None):
+    if len(command) > MAX_FOLLOWED_CHARS or hides_characters(command):
+        return True
+    if _RISKY.search(command) or (sys.platform == "win32" and guard_windows.RISKY.search(command)):
+        return True
+    if shell.is_windows():
+        return False
+    if _PROCESS_LINK.search(command):
+        return True
+    reading = _read_line(command, where)
+    if reading.unclear or _reaches_artys_records(reading) or _reaches_process_links(reading):
+        return True
+    if _names_an_ask_first_place(command, reading):
+        return True
+    if _links_in_walked_folders(reading, _SecretIndex()) == _WALK_TOO_BIG:
+        return True
+    written = _WrittenFiles()
+    return any(_command_asks(each, written) for each in reading.commands)
+
+
+def _reaches_process_links(reading):
+    if any(_is_a_process_link(folder, _has_wildcards(folder)) for folder in reading.every_folder):
+        return True
+    for each in reading.commands:
+        for word in [*each.words, *each.redirects]:
+            text = command_line.expanded(word.text, str(HOME))
+            for piece in dict.fromkeys([text, text.partition("=")[2]]):
+                places = [os.path.join(folder, piece) for folder in each.folders] if piece else []
+                if any(_is_a_process_link(place, word.globbed or _has_wildcards(place)) for place in places):
+                    return True
+    return False
+
+
+def _has_wildcards(path):
+    return any(mark in path for mark in "*?[")
+
+
+def _names_process_links(path):
+    return bool(_PROCESS_LINK.search(path)) or (os.path.isdir(path) and bool(_PROCESS_LINK.search(path + "/")))
+
+
+def _is_a_process_link(path, globbed):
+    plain = _LEADING_SLASHES.sub("/", os.path.normpath(path))
+    if _names_process_links(plain):
+        return True
+    if not globbed:
+        return os.path.lexists(plain) and _names_process_links(_links_resolved(plain))
+    if _pattern_may_name_process_links(plain):
+        return True
+    matches = _glob_matches(_LEADING_SLASHES.sub("/", path))
+    return matches is None or any(_match_names_process_links(match) for match in matches)
+
+
+def _match_names_process_links(match):
+    plain = os.path.normpath(match)
+    return (_names_process_links(plain) or _names_process_links(_links_resolved(plain))
+            or _names_process_links(os.path.realpath(match)))
+
+
+def _pattern_may_name_process_links(pattern):
+    parts = [part for part in pattern.split("/") if part]
+    if not pattern.startswith("/") or not parts:
+        return False
+    for root, links in _PROCESS_LINK_ROOTS.items():
+        if not _part_matches(root, parts[0]):
+            continue
+        rest = parts[1:]
+        if rest and _has_wildcards(rest[0]) and (links is None or _part_matches(links, rest[0])):
+            return True
+        if any(map(_has_wildcards, rest)) and (links is None or rest[0] == links):
+            return True
+        if _names_process_links("/".join(["", root, *rest])):
+            return True
+    return False
+
+
+def _part_matches(name, pattern):
+    if _CHARACTER_CLASS in pattern:
+        return True
+    return fnmatch.fnmatchcase(name, pattern.replace("[^", "[!"))
+
+
+def _glob_matches(pattern):
+    found = ["/" if pattern.startswith("/") else "."]
+    scanned = 0
+    for part in [part for part in pattern.split("/") if part]:
+        if not _has_wildcards(part):
+            found = [os.path.join(base, part) for base in found]
+            continue
+        following = []
+        for base in found:
+            names = _listed_names(base, MOST_WALKED_ENTRIES - scanned)
+            if names is None:
+                return None
+            scanned += len(names)
+            following.extend(os.path.join(base, name) for name in names if _glob_part_matches(name, part))
+            if len(following) > MOST_GLOB_MATCHES:
+                return None
+        found = following
+    return [match for match in found if os.path.lexists(match)]
+
+
+def _listed_names(folder, room):
+    try:
+        with os.scandir(folder) as listing:
+            names = [entry.name for entry in itertools.islice(listing, room + 1)]
+    except OSError:
+        return []
+    return names if len(names) <= room else None
+
+
+def _glob_part_matches(name, part):
+    if name.startswith(".") and not part.startswith("."):
+        return False
+    return _part_matches(name, part)
+
+
+def _names_an_ask_first_place(command, reading):
+    places = [str(HOME / place) for place in _ASK_FIRST_PLACES]
+    candidates = _candidate_paths(command, reading.every_folder, reading, _Places(_SecretIndex()))
+    for full in dict.fromkeys(candidates):
+        if any(mark in full for mark in "*?["):
+            if any(_pattern_reaches_record(full, place) for place in places) or _may_be_repository_config(full):
+                return True
+            continue
+        paths = (full, os.path.realpath(full)) if os.path.lexists(full) else (full,)
+        if any(_is_within(path, place) for path in paths for place in places):
+            return True
+        if any(map(_may_be_repository_config, paths)):
+            return True
+    return False
+
+
+def _may_be_repository_config(path):
+    parts = os.path.normpath(path).split("/")
+    return len(parts) >= 2 and all(map(_part_matches, _REPOSITORY_CONFIG_PARTS, parts[-2:]))
+
+
+class _WrittenFiles:
+    def __init__(self):
+        self._written = None
+
+    @property
+    def written(self):
+        if self._written is None:
+            self._written = _files_arty_wrote()
+        return self._written
+
+    def inside(self, folder):
+        return not self.written.complete or any(_is_within(path, folder) or _covers_everything_under(path, folder)
+                                                for path in self.written.paths)
+
+    def repository_config_above(self, folder):
+        found = _discovered_repository(folder)
+        passed = _git_folders_git_may_use(folder)
+        places, git_folders = [folder, *found, *passed], [*found[1:], *passed]
+        return not self.written.complete or self.any_written_in(_GIT_GLOBAL_CONFIG) or any(
+            (os.path.basename(path) == _REPOSITORY_CONFIG and _is_within(folder, os.path.dirname(path)))
+            or any(_is_within(path, git_folder) for git_folder in git_folders)
+            or any(_covers_everything_under(path, place) for place in places)
+            for path in self.written.paths)
+
+    def any_written_in(self, relatives):
+        places = {place for relative in relatives
+                  for place in (str(HOME / relative), os.path.realpath(HOME / relative))}
+        return not self.written.complete or any(_is_within(path, place) or _covers_everything_under(path, place)
+                                                for path in self.written.paths for place in places)
+
+
+def _discovered_repository(folder):
+    for place in [folder, *map(str, Path(folder).parents)]:
+        marker = os.path.join(place, _GIT_FOLDER_NAME)
+        if os.path.isfile(marker):
+            return _with_common_folder([place, _git_folder_behind(marker, place)])
+        if os.path.isdir(marker) and _looks_like_a_git_folder(marker):
+            return _with_common_folder([place, os.path.realpath(marker)])
+        if os.path.basename(place) != _GIT_FOLDER_NAME and _looks_like_a_git_folder(place):
+            return _with_common_folder([place, place])
+    return []
+
+
+def _git_folders_git_may_use(folder):
+    places = []
+    for place in [folder, *map(str, Path(folder).parents)]:
+        marker = os.path.join(place, _GIT_FOLDER_NAME)
+        if os.path.lexists(marker):
+            places.extend([marker, os.path.realpath(marker), _git_folder_behind(marker, place)])
+        if all(os.path.isdir(os.path.join(place, store)) for store in _GIT_STORES):
+            places.append(place)
+    places = list(dict.fromkeys(places))
+    commons = [_named_common_folder(place) for place in places]
+    return list(dict.fromkeys([*places, *(common for common in commons if common)]))
+
+
+def _named_common_folder(git_folder):
+    pointer = os.path.join(git_folder, _COMMON_FOLDER_FILE)
+    if not os.path.isfile(pointer):
+        return None
+    try:
+        with open(pointer, encoding="utf-8", errors="replace") as text:
+            named = text.readline().strip()
+    except OSError:
+        return _UNREADABLE_COMMON_FOLDER
+    return os.path.realpath(os.path.join(git_folder, named)) if named else _UNREADABLE_COMMON_FOLDER
+
+
+def _names_an_unusual_common_folder(folder):
+    places = _git_folders_git_may_use(folder)
+    named = {_named_common_folder(place) for place in places} - {None}
+    return any(common == _UNREADABLE_COMMON_FOLDER or _is_an_unusual_git_folder(common) for common in named)
+
+
+def _with_common_folder(found):
+    common = _common_git_folder(found[1])
+    return found if common in (None, found[1]) else [*found, common]
+
+
+def _common_git_folder(git_folder):
+    if not _WORKTREE_GIT_FOLDER.search(git_folder + "/"):
+        return git_folder
+    try:
+        with open(os.path.join(git_folder, _COMMON_FOLDER_FILE), encoding="utf-8", errors="replace") as pointer:
+            named = pointer.readline().strip()
+    except OSError:
+        return None
+    return os.path.realpath(os.path.join(git_folder, named)) if named else None
+
+
+def _git_folder_behind(marker, place):
+    if not os.path.isfile(marker):
+        return os.path.realpath(marker)
+    try:
+        with open(marker, encoding="utf-8", errors="replace") as pointer:
+            first = pointer.readline().strip()
+    except OSError:
+        return marker
+    target = first.partition(_GIT_FILE_PREFIX)[2].strip() if first.startswith(_GIT_FILE_PREFIX) else ""
+    return os.path.realpath(os.path.join(place, target)) if target else marker
+
+
+def _looks_like_a_git_folder(place):
+    return all(os.path.isdir(os.path.join(place, store)) for store in _GIT_STORES) and _has_a_valid_head(place)
+
+
+def _has_a_valid_head(place):
+    head = os.path.join(place, _GIT_HEAD)
+    try:
+        if os.path.islink(head):
+            return os.readlink(head).startswith(_GIT_HEAD_LINK_PREFIX)
+        with open(head, encoding="utf-8", errors="replace") as text:
+            first = text.readline()
+    except OSError:
+        return False
+    return bool(_GIT_HEAD_TEXT.match(first))
+
+
+def _lands_in_a_bare_repository(folder):
+    if _names_an_unusual_common_folder(folder):
+        return True
+    found = _discovered_repository(folder)
+    if not found:
+        return False
+    git_folder = found[1]
+    common = _common_git_folder(git_folder)
+    if common is None or (common != git_folder and not _looks_like_a_git_folder(common)):
+        return True
+    linked_ok = _WORKTREE_GIT_FOLDER.search(git_folder + "/") and common != git_folder
+    return (not linked_ok and _is_an_unusual_git_folder(git_folder)) or _is_an_unusual_git_folder(common)
+
+
+def _is_an_unusual_git_folder(git_folder):
+    return os.path.basename(git_folder) != _GIT_FOLDER_NAME and not _SUBMODULE_GIT_FOLDER.search(git_folder + "/")
+
+
+def _covers_everything_under(path, folder):
+    return path.endswith(_EVERYTHING_UNDER) and len(path) > 1 and _is_within(folder, path.rstrip(_EVERYTHING_UNDER))
+
+
+def _files_arty_wrote():
+    try:
+        kept = {os.path.realpath(path) for path in restore_points.written_paths()}
+        remembered = written_files.load()
+    except OSError as error:
+        print(f"[computer] the list of files Arty wrote is unreadable, so runners ask first: {error}", flush=True)
+        return written_files.Written(frozenset(_written_this_session), complete=False)
+    return written_files.Written(frozenset(_written_this_session | kept | remembered.paths), remembered.complete)
+
+
+def _remember_written(paths):
+    real = {written_files.real_path(path) for path in paths}
+    real = {path for path in real if not _is_a_system_view(path)}
+    _written_this_session.update(real)
+    try:
+        written_files.record(real)
+    except OSError as error:
+        print(f"[computer] could not add {len(real)} paths to the list of files Arty wrote: {error}", flush=True)
+
+
+def _artys_records():
+    return [os.path.realpath(restore_points.RESTORE_FOLDER), os.path.realpath(written_files.LIST_PATH)]
+
+
+def _is_a_record(path, records):
+    return any(_is_within(path, record) or path.startswith(record + ".") for record in records)
+
+
+def _reaches_artys_records(reading):
+    records = _artys_records()
+    if any(_is_a_record(os.path.realpath(folder), records) for folder in reading.every_folder):
+        return True
+    return any(_command_reaches_records(each, records) for each in reading.commands)
+
+
+def _command_reaches_records(each, records):
+    for word in [*each.run[1:], *each.redirects]:
+        text = command_line.expanded(word.text, str(HOME))
+        for piece in dict.fromkeys([text, text.partition("=")[2]]):
+            if piece and any(_place_reaches_records(os.path.normpath(os.path.join(folder, piece)), word.globbed, records)
+                             for folder in each.folders):
+                return True
+    for root in _walked_roots(each) or []:
+        for folder in _walk_bases(each):
+            place = os.path.realpath(os.path.join(folder, root))
+            if any(_is_within(record, place) for record in records) or _is_a_record(place, records):
+                return True
+    return False
+
+
+def _place_reaches_records(path, globbed, records):
+    if globbed:
+        return any(_pattern_reaches_record(path, record) for record in records)
+    if _is_a_record(path, records):
+        return True
+    return os.path.lexists(path) and _is_a_record(os.path.realpath(path), records)
+
+
+def _pattern_reaches_record(pattern, record):
+    pattern_parts, record_parts = pattern.split("/"), record.split("/")
+    return len(pattern_parts) >= len(record_parts) and all(
+        _name_fits(name, part) for name, part in zip(record_parts, pattern_parts))
+
+
+def _paths_a_line_may_write(reading):
+    paths, named = [], []
+    for each in reading.commands:
+        paths.extend(each.folders)
+        for word in each.writes:
+            paths.extend(_word_places(word, each.folders))
+        for word in each.run[1:]:
+            named.extend(_word_places(word, each.folders))
+        if len(paths) > MOST_REMEMBERED_PER_LINE or len(named) > MOST_EXAMINED_PLACES:
+            break
+    existing = [place for place in dict.fromkeys(named[:MOST_EXAMINED_PLACES]) if os.path.lexists(place)]
+    return [*paths, *existing][:MOST_REMEMBERED_PER_LINE]
+
+
+def _word_places(word, folders):
+    text = command_line.expanded(word.text, str(HOME))
+    if not text or text.startswith("-") or word.unclear:
+        return []
+    return [os.path.join(folder, text) for folder in folders]
+
+
+def _folders_a_line_may_change(reading):
+    places, named = {}, {}
+    for each in reading.commands:
+        places.update(dict.fromkeys(each.folders))
+        if each.run:
+            named.update(dict.fromkeys(_named_places(each, [word.text for word in each.run[1:]])))
+        if len(places) >= MOST_CHECKED_FOLDERS or len(named) > MOST_EXAMINED_PLACES:
+            break
+    folders = [place for place in itertools.islice(named, MOST_EXAMINED_PLACES)
+               if place not in places and os.path.isdir(place)]
+    return [place for place in [*places, *folders] if not _is_a_system_view(place)][:MOST_CHECKED_FOLDERS]
+
+
+def _is_a_system_view(path):
+    real = os.path.realpath(path.rstrip(_EVERYTHING_UNDER) or _EVERYTHING_UNDER)
+    return any(_is_within(real, view) for view in _SYSTEM_VIEWS)
+
+
+def _entry_stamp(entry):
+    try:
+        status = entry.stat(follow_symlinks=False)
+    except OSError:
+        return None
+    return status.st_ino, status.st_ctime_ns, status.st_mtime_ns
+
+
+def _folder_entries(folder, room):
+    try:
+        with os.scandir(folder) as listing:
+            return {entry.name: (_entry_stamp(entry), entry) for entry in itertools.islice(listing, room)}
+    except OSError:
+        return None
+
+
+def _snapshot(folders, depth=1):
+    direct, deep, room = {}, {}, MOST_CHECKED_ENTRIES
+    for folder in folders:
+        entries = _folder_entries(folder, room)
+        if entries is None:
+            continue
+        direct[folder] = {name: stamp for name, (stamp, _entry) in entries.items()}
+        room -= len(entries)
+        if depth > 1:
+            deep[folder] = _subtrees(entries, depth - 1, room)
+            room -= sum(len(stamps) for stamps in deep[folder].values() if stamps is not None)
+    return _Snapshot(direct, deep)
+
+
+def _subtrees(entries, levels, room):
+    stamps = {}
+    for name, (_stamp, entry) in entries.items():
+        if not _is_plain_folder(entry):
+            continue
+        stamps[name] = _subtree_stamps(entry.path, levels, room) if room > 0 else None
+        room -= len(stamps[name]) if stamps[name] is not None else room
+    return stamps
+
+
+def _subtree_stamps(top, levels, room):
+    stamps, pending = {}, [(top, 1)]
+    while pending:
+        folder, level = pending.pop()
+        try:
+            with os.scandir(folder) as listing:
+                for entry in listing:
+                    if len(stamps) >= room:
+                        return None
+                    stamps[entry.path] = _entry_stamp(entry)
+                    if level < levels and _is_plain_folder(entry) and not entry.path.endswith(_GIT_OBJECTS):
+                        pending.append((entry.path, level + 1))
+        except OSError:
+            continue
+    return stamps
+
+
+def _is_plain_folder(entry):
+    try:
+        return entry.is_dir(follow_symlinks=False)
+    except OSError:
+        return False
+
+
+def _changed_since(snapshot, folders):
+    changed = []
+    for folder in dict.fromkeys(folders):
+        before = snapshot.direct.get(folder)
+        after = _folder_entries(folder, MOST_CHECKED_ENTRIES + 1)
+        if after is None:
+            continue
+        if before is None:
+            changed.append(folder + _EVERYTHING_UNDER)
+            continue
+        new = [_changed_entry(entry) for name, (stamp, entry) in after.items() if before.get(name) != stamp]
+        new.extend(_deeply_changed(snapshot.deep.get(folder), after, set(new)))
+        if len(new) > MOST_REMEMBERED_PER_LINE or len(after) > MOST_CHECKED_ENTRIES:
+            print(f"[computer] too much changed in {folder} to list; everything under it counts as Arty's", flush=True)
+            new = [folder + _EVERYTHING_UNDER]
+        changed.extend(new)
+    return changed
+
+
+def _deeply_changed(subtrees, after, already):
+    if subtrees is None:
+        return []
+    changed = []
+    for name, before in subtrees.items():
+        entry = after.get(name, (None, None))[1]
+        if entry is None or not _is_plain_folder(entry) or entry.path + _EVERYTHING_UNDER in already:
+            continue
+        levels = _DEEP_CHANGE_DEPTH - 1
+        if before is None or _subtree_stamps(entry.path, levels, MOST_CHECKED_ENTRIES) != before:
+            changed.append(entry.path + _EVERYTHING_UNDER)
+    return changed
+
+
+def _is_git_bookkeeping(path):
+    return _GIT_FOLDER_PART in path + "/"
+
+
+def _changes_deeply(reading):
+    return any(_changes_deeply_alone(each) for each in reading.commands)
+
+
+def _changes_deeply_alone(each):
+    if each.name in _UNPACKERS_AND_COPIERS or each.name in command_line.SHELLS:
+        return True
+    verb = _git_without_options(each).split(" ")[1:2]
+    return bool(verb) and verb[0] in _GIT_DEEP_CHANGES
+
+
+def _changed_entry(entry):
+    try:
+        is_folder = entry.is_dir(follow_symlinks=False)
+    except OSError:
+        is_folder = False
+    return entry.path + _EVERYTHING_UNDER if is_folder else entry.path
+
+
+def _command_asks(each, written):
+    if any(_writes_to_a_file(word) for word in each.writes):
+        return True
+    if each.is_data or not each.run:
+        return False
+    texts = (each.text(), each.run_text(), _git_without_options(each))
+    if any(_RISKY.search(text) for text in texts):
+        return True
+    if each.name in _PAGERS and written.any_written_in(_PAGER_KEY_FILES):
+        return True
+    words = [word.text for word in each.run[1:]]
+    verdict = card_free.judge(each.name, words, each.run[0].text)
+    return _verdict_asks(verdict, each, words, written)
+
+
+def _writes_to_a_file(word):
+    target = word.text
+    return target != "/dev/null" and not target.isdigit() and target != "-"
+
+
+def _verdict_asks(verdict, each, words, written):
+    if verdict == card_free.FREE:
+        return False
+    if verdict == card_free.RUNS_PROJECT_CODE:
+        trees = {_project_tree(place) for place in dict.fromkeys([*each.folders, *_named_places(each, words)])}
+        return any(written.inside(tree) for tree in trees)
+    if verdict in (card_free.READS_A_REPOSITORY, card_free.RUNS_REPOSITORY_HOOKS):
+        return _repository_may_run_written_code(verdict, _git_folders(each, words), written)
+    if verdict == card_free.MAKES_FILES:
+        return any(_starts_things_later(path) for path in _operand_paths(each, words))
+    if verdict == card_free.OPENS_A_FILE:
+        return not all(_is_a_plain_document(path) for path in _operand_paths(each, words))
+    return True
+
+
+def _project_tree(place):
+    home, real = os.path.realpath(HOME), os.path.realpath(place)
+    if real != home and _is_within(real, home):
+        return os.path.join(home, Path(real).relative_to(home).parts[0])
+    return real if os.path.isdir(real) else os.path.dirname(real)
+
+
+def _named_places(each, words):
+    places = []
+    for word in words:
+        if word.startswith("--"):
+            value = word.partition("=")[2]
+        elif word.startswith("-"):
+            value = word[2:]
+        else:
+            value = word
+        value = command_line.expanded(value.split("::", 1)[0], str(HOME))
+        if value:
+            places.extend(os.path.normpath(os.path.join(folder, value)) for folder in each.folders)
+    return places
+
+
+def _git_folders(each, words):
+    targets, _verb, _rest = card_free.git_parts(words)
+    folders = list(each.folders)
+    for target in targets or []:
+        target = command_line.expanded(target, str(HOME))
+        folders = [os.path.normpath(os.path.join(folder, target)) for folder in folders]
+    return [os.path.realpath(folder) for folder in folders]
+
+
+def _repository_may_run_written_code(verdict, folders, written):
+    if any(_lands_in_a_bare_repository(folder) for folder in folders):
+        return True
+    if any(written.repository_config_above(folder) for folder in folders):
+        return True
+    if verdict != card_free.RUNS_REPOSITORY_HOOKS:
+        return False
+    return any(_repository_has_hooks(folder) and written.inside(_project_tree(folder)) for folder in folders)
+
+
+def _repository_has_hooks(folder):
+    for place in [Path(folder), *Path(folder).parents]:
+        marker = place / ".git"
+        if marker.is_file():
+            return True
+        if marker.is_dir():
+            return _holds_active_hooks(marker)
+    return False
+
+
+def _holds_active_hooks(git_folder):
+    try:
+        hooks = [entry.name for entry in (git_folder / "hooks").iterdir()] if (git_folder / "hooks").is_dir() else []
+        config = (git_folder / _REPOSITORY_CONFIG).read_text(encoding="utf-8", errors="replace").lower()
+    except OSError:
+        return True
+    return any(not name.endswith(_SAMPLE_HOOK_SUFFIX) for name in hooks) or "hookspath" in config
+
+
+def _operand_paths(each, words):
+    operands = [command_line.expanded(word, str(HOME)) for word in words if not word.startswith("-")]
+    return [Path(os.path.normpath(os.path.join(folder, operand))) for operand in operands for folder in each.folders]
+
+
+def _starts_things_later(path):
+    return _is_within(path, HOME) and path != HOME and _runs_or_starts_things(path)
+
+
+def _is_a_plain_document(path):
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError:
+        return False
+    return (resolved.is_file() and _is_within(resolved, HOME) and resolved.suffix.lower() in _DOCUMENT_SUFFIXES
+            and not _runs_or_starts_things(resolved) and not _is_secret(resolved))
+
+
+def _git_leading_options(words):
+    index = 0
+    while index < len(words) and words[index].startswith("-"):
+        index += 2 if words[index] in _GIT_OPTIONS_WITH_VALUES else 1
+    return words[:index], words[index:]
+
+
+def _git_without_options(each):
+    if each.name != "git":
+        return ""
+    return " ".join(["git", *_git_leading_options([word.text for word in each.run[1:]])[1]])
 
 
 def computer_run_command(command, cwd="", timeout_seconds=None):
     command = (command or "").strip()
     if not command:
         return "No command given."
-    if _DRIVES_INPUT.search(command):
-        return ("Not running that: it works their mouse or keyboard behind the checks. Use "
-                "computer_type, computer_key and computer_click, which look at what's in "
-                "front first, and if those aren't working, tell them.")
     try:
         where = _path(cwd or "~")
         limit = min(float(timeout_seconds or TIMEOUT), 1800.0)
     except (ValueError, TypeError) as e:
         return str(e)
-    if _SECRET_COMMANDS.search(command) or _names_a_secret_path(command, str(where)):
+    reading = None if shell.is_windows() else _read_line(command, where)
+    if _drives_input(command, reading):
+        return ("Not running that: it works their mouse or keyboard behind the checks. Use "
+                "computer_type, computer_key and computer_click, which look at what's in "
+                "front first, and if those aren't working, tell them.")
+    if _SECRET_COMMANDS.search(command) or _names_a_secret_path(command, str(where), reading):
         return "Not running that: it reaches into their passwords or keys, which are off limits."
+    asked = reading is not None and _asks_before_running(command, str(where))
+    deep = reading is not None and _changes_deeply(reading)
+    if asked:
+        _remember_written(_paths_a_line_may_write(reading))
+    if asked or deep:
+        snapshot = _snapshot(_folders_a_line_may_change(reading), _DEEP_CHANGE_DEPTH if deep else 1)
     print(f"[computer] $ {command}", flush=True)
     proc = subprocess.Popen(shell.argv(command), cwd=where, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -318,6 +1439,9 @@ def computer_run_command(command, cwd="", timeout_seconds=None):
         out, _ = proc.communicate()
         code = 124
         out = (out or "") + f"\n(stopped after {int(limit)} seconds)"
+    if asked or deep:
+        changed = _changed_since(snapshot, [*snapshot.direct, *_folders_a_line_may_change(reading)])
+        _remember_written(changed if asked else [path for path in changed if not _is_git_bookkeeping(path)])
     return f"exit code {code}\n{_clip(out) or '(no output)'}"
 
 
@@ -366,6 +1490,7 @@ def computer_write_file(path, content):
         point = restore_points.protected_write(p, "computer_write_file", data)
     except (ValueError, OSError) as e:
         return f"Could not write {path}: {e}"
+    _remember_written([p])
     print(f"[computer] wrote {p}", flush=True)
     return f"Wrote {p} ({len(text.splitlines())} lines).{_undo_note(point)}"
 
@@ -438,6 +1563,7 @@ def computer_edit_file(path, old_text, new_text):
         point = restore_points.protected_write(p, "computer_edit_file", data)
     except (ValueError, OSError) as e:
         return f"Could not edit {path}: {e}"
+    _remember_written([p])
     print(f"[computer] edited {p}", flush=True)
     return f"Edited {p}.{_undo_note(point)}"
 
@@ -462,9 +1588,15 @@ def computer_list_files(path="", depth=2):
 
 
 def _is_secret(p):
-    if p.name not in _SHAREABLE_ENV_FILES and _ENV_FILE.match(p.name):
+    return _SecretIndex().covers(p)
+
+
+def _is_credential_file(p):
+    if _KEY_FILE.match(p.name):
         return True
-    return any(p == secret or secret in p.parents for secret in _SECRET_PATHS)
+    if p.name not in _CREDENTIAL_FILE_NAMES or not _is_within(p, HOME):
+        return False
+    return os.path.relpath(str(p), str(HOME)).startswith(".")
 
 
 def _is_reachable(p):
@@ -1974,12 +3106,15 @@ def _described(name, args):
     def p():
         return args.get("path") or "home"
     if name == "computer_run_command":
-        line = (args.get("command") or "").strip().splitlines()
-        return f"running `{line[0][:70]}`" if line else "running a command"
+        lines = visible(str(args.get("command") or "")).strip().splitlines()
+        if not lines:
+            return "running a command"
+        more = f" (+{len(lines) - 1} lines)" if len(lines) > 1 else ""
+        return f"running `{lines[0][:MAX_LABEL_CHARS - len('running ``') - len(more)]}`{more}"
     if name == "computer_click":
         return f"clicking {_spot(args)}" if has_a_spot(args) else f"clicking {args.get('target') or 'on the screen'}"
     if name == "computer_type":
-        text = args.get("text") or ""
+        text = str(args.get("text") or "")
         return f"typing “{text[:40]}{'…' if len(text) > 40 else ''}”"
     if name == "computer_key":
         return f"pressing {args.get('keys', '')}"
@@ -2034,7 +3169,7 @@ def _last_restore_point():
 
 def needs_ok(name, args, consented):
     """The question to ask them first, or None."""
-    app = (args.get("app") or "").strip()
+    app = str(args.get("app") or "").strip()
     if name == "computer_open" and app and not args.get("url") and _find_app(app) is None:
         return f"{_RUN_PROGRAM_QUESTION} “{app[:60]}” on your computer? It isn't one of your installed apps."
     asked_every_time = every_time_question(name, args) if name in SCREEN_TOOLS else None
@@ -2045,9 +3180,9 @@ def needs_ok(name, args, consented):
             return None
         return "Let Arty use your mouse and keyboard for this?" + CANT_UNDO_INPUT_NOTE
     if name == "computer_run_command":
-        command = (args.get("command") or "").strip()
-        if _RISKY.search(command) or (sys.platform == "win32" and guard_windows.RISKY.search(command)):
-            return f"Let Arty run this on your computer?{CANT_UNDO_COMMAND_NOTE}\n{command[:300]}"
+        command = str(args.get("command") or "").strip()
+        if _asks_before_running(command, _folder_or_none(args.get("cwd"))):
+            return f"Let Arty run this on your computer?{CANT_UNDO_COMMAND_NOTE}\n{visible(command)}"
     if name in ("computer_write_file", "computer_edit_file"):
         try:
             p = _path(args.get("path", ""))
@@ -2063,6 +3198,13 @@ def needs_ok(name, args, consented):
             _remember_shown_undo(point)
             return f"Let Arty {_undo_action(point)} ({_undo_label(point)})?"
     return None
+
+
+def _folder_or_none(cwd):
+    try:
+        return str(_path(cwd or "~"))
+    except ValueError:
+        return None
 
 
 def _overwrite_question(p):

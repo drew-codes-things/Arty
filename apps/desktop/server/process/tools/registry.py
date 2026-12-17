@@ -279,7 +279,7 @@ def step_key(name, arguments):
 def _after_a_web_page_question(name, args):
     lead = "This reply read a web page or your screen, and those can carry instructions."
     if name == "computer_run_command":
-        return f"{lead} Let Arty run this on your computer?\n{str(args.get('command') or '')[:300]}"
+        return f"{lead} Let Arty run this on your computer?\n{str(args.get('command') or '')}"
     if name == "open_url":
         return f"{lead} Let Arty open {str(args.get('url') or '')[:120]}?"
     if name == "computer_click":

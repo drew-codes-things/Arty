@@ -15,6 +15,7 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import secret_scrub
 import store
 import timing
 
@@ -46,6 +47,7 @@ ROUND_THE_CLOCK = "24/7"
 LEAP_YEAR_SEARCH = 8
 DAY_OF_MONTH = re.compile(r"\bthe (\d{1,2})(?:st|nd|rd|th)\b", re.I)  # "the 25th": the next one
 ISO_DATE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+TWO_DAYS_AHEAD = re.compile(r"\bday after (?:tomorrow|tmrw)\b", re.I)
 REPEATING = re.compile(r"\b(every|daily|weekdays|weekends|yearly|annually|(?:mon|tues|wednes|thurs|fri|satur|sun)days)\b", re.I)
 
 log = logging.getLogger("brain.calendar")
@@ -122,6 +124,8 @@ def _date_in(text: str, today: date) -> date | None:
     lowered = text.lower()
     if (found := written_date(text, today)) is not None:
         return found
+    if TWO_DAYS_AHEAD.search(lowered):
+        return today + timedelta(days=2)
     if "today" in lowered or "tonight" in lowered:
         return today
     if "tomorrow" in lowered:
@@ -133,12 +137,20 @@ def _date_in(text: str, today: date) -> date | None:
     return None
 
 
+def is_a_bare_weekday(text: str, today: date) -> bool:
+    lowered = text.lower()
+    names_a_weekday = any(re.search(rf"\b{name}\b", lowered) for name in WEEKDAYS)
+    return (names_a_weekday and written_date(text, today) is None and not TWO_DAYS_AHEAD.search(lowered)
+            and not re.search(r"\b(?:today|tonight|tomorrow)\b|\bnext\s+(?:mon|tue|wed|thu|fri|sat|sun)", lowered))
+
+
 def parse_when(text: str, now: datetime | None = None) -> tuple[datetime, bool, str | None]:
     """(start, all day?, repeat rule or None) for an event time in the user's words. Raises ValueError.
     "Tuesday 3pm" is the next Tuesday; "every Tuesday 3pm" or "Tuesdays 3pm" repeats."""
     now = now or datetime.now()
     text = text.strip()
     clock = timing._clock(text)  # (hour, minute) when a time of day is given
+    clock = timing._in_part_of_day(clock, " ".join(text.lower().split()))
     if REPEATING.search(text):
         cron, first, _ = timing.parse_when(text, now)
         if timing.repeats_within_a_day(cron):
@@ -154,6 +166,10 @@ def parse_when(text: str, now: datetime | None = None) -> tuple[datetime, bool, 
     if day is not None:
         if clock is None:
             return datetime.combine(day, datetime.min.time()), True, None
+        ahead = (day - now.date()).days
+        if is_a_bare_weekday(text, now.date()):
+            ahead = timing.days_to_weekday_night(ahead, clock, text.lower(), now)
+        day = now.date() + timedelta(days=ahead + timing.nights_small_hours_shift(ahead, clock, text.lower(), now))
         start = datetime.combine(day, datetime.min.time()).replace(hour=clock[0], minute=clock[1])
         if start < now and day == now.date() and re.search("|".join(WEEKDAYS), text, re.I):
             start += timedelta(days=7)  # "Friday 3pm" said on a Friday evening means next week
@@ -280,7 +296,9 @@ def _google_urls() -> str:
         return ""
     for line in ENV_FILE.read_text().splitlines():
         if line.startswith("CALENDAR_ICS_URLS="):
-            return line.split("=", 1)[1].strip()
+            urls = line.split("=", 1)[1].strip()
+            secret_scrub.remember(urls, *urls.split(","))
+            return urls
     return ""
 
 
@@ -370,9 +388,15 @@ def due_reminders() -> list[dict]:
             due.append({**event, "minutes": round(minutes)})
             reminded.append(key)
     if due:
-        REMINDED_FILE.parent.mkdir(parents=True, exist_ok=True)
-        REMINDED_FILE.write_text(json.dumps(reminded[-REMINDED_KEPT:]))
+        write_reminded(reminded[-REMINDED_KEPT:])
     return due
+
+
+def write_reminded(reminded: list[str]) -> None:
+    REMINDED_FILE.parent.mkdir(parents=True, exist_ok=True)
+    temporary = REMINDED_FILE.with_suffix(".tmp")
+    temporary.write_text(json.dumps(reminded))
+    os.replace(temporary, REMINDED_FILE)
 
 
 def reminder_text(event: dict) -> str:

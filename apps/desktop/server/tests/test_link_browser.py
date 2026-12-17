@@ -1,4 +1,5 @@
 import json
+import socket
 import sys
 import threading
 from pathlib import Path
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 
 import arty_server
 from conftest import pair_like_starfire
-from process import browser, link, link_browser, notifications
+from process import browser, home_network, link, link_browser, notifications
 from process.tools import computer
 
 WINDOW = {"X-Arty-Token": arty_server.TOKEN}
@@ -199,6 +200,24 @@ def test_the_card_says_when_the_page_is_on_this_computer_or_the_home_network(url
 
 def test_an_ordinary_site_has_no_home_network_line():
     assert link_browser.HOME_NETWORK_LINE not in link_browser.card("starfire Desktop", "Firefox", PAGE)
+
+
+def lookup_fails(host, port):
+    raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+
+
+@pytest.mark.parametrize("resolve", [lookup_fails, lambda host, port: []], ids=["lookup fails", "no addresses"])
+def test_the_card_warns_when_the_site_cannot_be_looked_up(monkeypatch, resolve):
+    monkeypatch.setattr(home_network, "resolve", resolve)
+    lines = link_browser.card("starfire Desktop", "Firefox", "https://unknown.example/").splitlines()
+    assert link_browser.UNKNOWN_ADDRESS_LINE in lines
+    assert link_browser.HOME_NETWORK_LINE not in lines
+
+
+def test_a_site_that_looks_up_to_the_internet_has_neither_line(monkeypatch):
+    monkeypatch.setattr(home_network, "resolve", lambda host, port: [(2, 1, 6, "", ("93.184.216.34", 0))])
+    lines = link_browser.card("starfire Desktop", "Firefox", "https://public.example/").splitlines()
+    assert link_browser.UNKNOWN_ADDRESS_LINE not in lines and link_browser.HOME_NETWORK_LINE not in lines
 
 
 @pytest.mark.parametrize("url, site", [("https://\u0430pple.com/login", "xn--pple-43d.com"),

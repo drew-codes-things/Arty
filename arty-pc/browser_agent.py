@@ -609,7 +609,7 @@ class Browser:
         self.blocked_route = None
 
     def page(self):
-        if self.browser is None or not self.browser.is_connected() or not self.browser.contexts:
+        if self.context is None or self.browser is None or not self.browser.is_connected() or not self.browser.contexts:
             self.attach()
         self.close_crashed_tabs()
         if not self.context.pages or self.context.pages[-1] in self.crashed_tabs:
@@ -659,6 +659,7 @@ class Browser:
             print(f"could not close the tab on {target['url']}: {first_line(error)}", flush=True)
 
     def attach(self):
+        self.let_go_of_the_old_connection()
         if not chrome_listening():
             start_chrome()
         self.browser = self.playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{DEBUG_PORT}")
@@ -670,6 +671,15 @@ class Browser:
             self.watch_for_crash(tab)
         self.context.on("page", self.watch_for_crash)
         self.block_own_apps()
+
+    def let_go_of_the_old_connection(self):
+        if self.browser is None:
+            return
+        try:
+            self.browser.close()
+        except PlaywrightError as error:
+            print(f"could not let go of the old browser connection: {first_line(error)}", flush=True)
+        self.browser = self.context = None
 
     def block_own_apps(self):
         pattern = own_app_requests(self.own_hosts)

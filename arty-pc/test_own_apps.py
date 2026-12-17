@@ -37,6 +37,8 @@ class FakeApp:
     def __init__(self):
         self.signed_in = True
         self.slow_seconds = 0
+        self.release = threading.Event()
+        self.answered_slowly = threading.Event()
         self.requests = []
         self.uploads = {}
         server = ThreadingHTTPServer(("127.0.0.1", 0), self.handler())
@@ -45,6 +47,7 @@ class FakeApp:
         threading.Thread(target=server.serve_forever, daemon=True).start()
 
     def stop(self):
+        self.release.set()
         self.server.shutdown()
         self.server.server_close()
 
@@ -89,7 +92,8 @@ class FakeApp:
 
     def route(self, handler, raw):
         path = urlsplit(handler.path).path
-        time.sleep(self.slow_seconds)
+        if self.slow_seconds and not self.release.wait(self.slow_seconds):
+            self.answered_slowly.set()
         if path == "/api/uploads" and handler.command == "POST":
             self.uploads["up1"] = {"meta": json.loads(raw), "data": b""}
             return handler.answer(201, {"id": "up1", "chunkBytes": 4})
@@ -263,13 +267,23 @@ class TestAppCalls:
         assert agent.checked_call("calendar", "GET", path) == ("GET", path)
 
     def test_an_app_that_never_answers_is_given_up_on_rather_than_holding_the_browser(self, app, browser, monkeypatch):
-        monkeypatch.setattr(agent, "IN_PAGE_FETCH_MS", 400, raising=False)
-        app.slow_seconds = 3
+        monkeypatch.setattr(agent, "IN_PAGE_FETCH_MS", 400)
+        handed_to_the_page = []
+        in_node = run_in_node
+
+        def noting_the_wait(origin, script, args):
+            handed_to_the_page.append(args[-1])
+            return in_node(origin, script, args)
+
+        monkeypatch.setitem(globals(), "run_in_node", noting_the_wait)
+        app.slow_seconds = 30
         driven, _ = browser
         started = time.monotonic()
         with pytest.raises(RuntimeError, match="didn't answer the browser"):
             driven.handle("app_call", {"app": "calendar", "method": "GET", "path": "/api/calendars/home/events/a.ics"})
-        assert time.monotonic() - started < 2.5
+        assert handed_to_the_page == [400]
+        assert time.monotonic() - started < app.slow_seconds / 2
+        assert not app.answered_slowly.is_set()
 
     def test_an_app_without_an_address_on_this_desktop_is_refused(self, tmp_path, monkeypatch, browser):
         monkeypatch.setattr(agent, "OWN_APPS_FILE", str(tmp_path / "missing.json"))

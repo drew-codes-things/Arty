@@ -64,6 +64,8 @@ class DeployBundle(unittest.TestCase):
         members = self.bundle_members()
         self.assertIn("hub/tool_hub.py", members)
         self.assertIn("hub/web_host.py", members)
+        self.assertIn("hub/secret_scrub.py", members)
+        self.assertIn("hub/public_proxy.py", members)
         self.assertIn("mcp/tool-hub.json", members)
         self.assertIn("services/tool-hub.service", members)
         self.assertFalse([name for name in members if name.startswith("hub/tests") or "mcpo" in name], members)

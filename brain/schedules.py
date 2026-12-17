@@ -4,6 +4,7 @@ from datetime import datetime
 
 import calendar_feed
 import connections
+import date_gap
 import follow_ups
 import notify
 import personal
@@ -35,15 +36,28 @@ def create_schedule(arguments, crisis_help: str | None = None) -> tuple[dict | N
     if declined := safety.check_each((str(arguments.get("title") or ""), reminder or "", instructions), crisis_help):
         log.info("declined a %s request in a schedule", declined[0])
         return None, declined[1]
+    now = datetime.now()
     try:
-        cron, first, description = timing.parse_when(str(arguments.get("when", "")))
+        cron, first, description = timing.parse_when(str(arguments.get("when", "")), now)
+        if cron is None and not timing.counts_from_now(str(arguments.get("when", ""))):
+            first, description = on_the_day_asked_for(first, description, now)
     except ValueError as error:
         return None, f"Couldn't schedule it: {error}"
     title = str(arguments.get("title") or (reminder or instructions)[:60])
     created = store.create_schedule(title, instructions, cron, description, first.timestamp(), reminder)
-    minutes = max(1, round((first - datetime.now()).total_seconds() / 60))
+    minutes = max(1, round((first - now).total_seconds() / 60))
     away = f"in {minutes} minutes" if minutes < 120 else f"in about {round(minutes / 60)} hours"
     return created, f"Scheduled #{created['id']} ({description}). First run {away}, at {first:%H:%M on %a %d %b}."
+
+
+def on_the_day_asked_for(first: datetime, description: str, now: datetime) -> tuple[datetime, str]:
+    day = date_gap.requested_day(now, first)
+    if day is None or day == first.date():
+        return first, description
+    moved = datetime.combine(day, first.time())
+    if moved <= now:
+        raise ValueError(f"{moved:%a %d %b %H:%M} has already passed.")
+    return moved, f"once at {moved:%a %d %b %H:%M}"
 
 
 def ensure_reminder(conversation: list[dict], tools_used: list[str], answer: str) -> str:

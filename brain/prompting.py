@@ -60,8 +60,8 @@ def with_persona_left_out(config: dict) -> dict:
     return {**config, "persona": STAND_IN_PERSONA.format(name=name)}
 
 
-def with_tool_guide(instructions: str, tools: list) -> str:
-    guide = tool_guide.guide(tool_guide.offered_names(tools))
+def with_tool_guide(instructions: str, tools: list, first: list[str] = ()) -> str:
+    guide = tool_guide.guide(tool_guide.offered_names(tools), first)
     return f"{instructions}\n\n{guide}" if guide else instructions
 
 

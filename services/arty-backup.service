@@ -1,0 +1,14 @@
+[Unit]
+Description=Back up Arty's memory, notes, tasks, settings and keys, encrypted, and prove the backup by restoring it
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/srv/ai/secrets/brain.env
+ExecStart=/usr/bin/python3 -I /usr/local/bin/arty-backup backup
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/ai/backups /srv/ai/brain/state
+UMask=0077
+Nice=10
+IOSchedulingClass=idle

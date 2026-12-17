@@ -1,16 +1,20 @@
 import array
+import ipaddress
 import json
 import math
 import os
 import re
 import shlex
+import socket
 import sqlite3
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 
 from mcp.server.fastmcp import FastMCP
 
@@ -77,6 +81,16 @@ GIT_END_OF_OPTIONS = "--"
 REPOS_DIR = "~/repos"
 UNSAFE_NAME_CHARACTERS = re.compile(r"[\x00-\x1f/\\]")
 DEFAULT_DOWNLOAD_NAME = "document"
+WEB_PORTS = {"http": 80, "https": 443}
+UNCLEAR_ADDRESS_CHARACTERS = re.compile(r"[\\\s\x00-\x1f\x7f]")
+DOT_LOOKALIKES = str.maketrans({"\u3002": ".", "\uff0e": ".", "\uff61": "."})
+SHARED_ADDRESS_SPACE = ipaddress.ip_network("100.64.0.0/10")
+TRANSLATED_IPV4 = ipaddress.ip_network("64:ff9b::/96")
+UNROUTED_IPV6 = (ipaddress.ip_network("::/96"), ipaddress.ip_network("::ffff:0:0:0/96"), ipaddress.ip_network("fec0::/10"))
+LAST_32_BITS = 0xFFFFFFFF
+UNCLEAR_ADDRESS = "the address can't be read plainly (a backslash, a space, a sign-in part or an odd host), so it isn't used"
+NOT_PUBLIC = ("{host} is on this computer or the home network (or can't be found), and documents are only read from public "
+              "websites")
 
 mcp = FastMCP("research")
 index_lock = threading.Lock()
@@ -130,18 +144,85 @@ REDIRECTED_NOTE = ("could not download {url}: it sends you on to {to}. Nothing w
                    "you want, call read_document with that address.")
 
 
+class NotPublic(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class PinnedAddress:
+    url: str
+    host: str
+    port: int
+    addresses: tuple[str, ...]
+
+    def curl_resolve(self) -> str:
+        written = ",".join(f"[{address}]" if ":" in address else address for address in self.addresses)
+        return f"{self.host}:{self.port}:{written}"
+
+
+def plain_host(host: str) -> str:
+    text = unicodedata.normalize("NFKC", host).translate(DOT_LOOKALIKES).strip().rstrip(".").lower()
+    try:
+        return text.encode("idna").decode("ascii")
+    except UnicodeError:
+        raise NotPublic(UNCLEAR_ADDRESS) from None
+
+
+def is_unrouted_ipv6(address) -> bool:
+    return address.version == 6 and any(address in network for network in UNROUTED_IPV6)
+
+
+def is_public_address(text: str) -> bool:
+    address = ipaddress.ip_address(text.split("%")[0])
+    if is_unrouted_ipv6(address):
+        return False
+    if address.version == 6 and address in TRANSLATED_IPV4:
+        address = ipaddress.ip_address(int(address) & LAST_32_BITS)
+    address = getattr(address, "ipv4_mapped", None) or getattr(address, "sixtofour", None) or address
+    return address.is_global and not address.is_multicast and address not in SHARED_ADDRESS_SPACE
+
+
+def public_addresses_of(host: str, port: int) -> tuple[str, ...]:
+    try:
+        found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        raise NotPublic(NOT_PUBLIC.format(host=host)) from None
+    addresses = list(dict.fromkeys(info[4][0] for info in found))
+    if not addresses or not all(is_public_address(address) for address in addresses):
+        raise NotPublic(NOT_PUBLIC.format(host=host))
+    return tuple(addresses)
+
+
+def pinned_address(url: str) -> PinnedAddress:
+    if UNCLEAR_ADDRESS_CHARACTERS.search(url):
+        raise NotPublic(UNCLEAR_ADDRESS)
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port or WEB_PORTS.get(parts.scheme.lower(), 0)
+    except ValueError:
+        raise NotPublic(UNCLEAR_ADDRESS) from None
+    if parts.scheme.lower() not in WEB_PORTS or not parts.hostname or "@" in parts.netloc:
+        raise NotPublic(UNCLEAR_ADDRESS)
+    host = plain_host(parts.hostname)
+    netloc = f"[{host}]" if ":" in host else host
+    netloc += f":{parts.port}" if parts.port else ""
+    plain_url = urllib.parse.urlunsplit((parts.scheme.lower(), netloc, parts.path, parts.query, ""))
+    return PinnedAddress(url=plain_url, host=host, port=port, addresses=public_addresses_of(host, port))
+
+
 def download_name(url: str) -> str:
     name = urllib.parse.unquote(os.path.basename(urllib.parse.urlparse(url).path))
     return UNSAFE_NAME_CHARACTERS.sub("_", name).lstrip("-.").strip() or DEFAULT_DOWNLOAD_NAME
 
 
-def download_script(url: str) -> str:
-    name = download_name(url)
+def download_script(pin: PinnedAddress) -> str:
+    name = download_name(pin.url)
     stem, extension = os.path.splitext(name)
     return (
         f"mkdir -p ~/Downloads && cd ~/Downloads && name={shlex.quote(name)} && n=1 &&"
         f" while [ -e \"$name\" ]; do name={shlex.quote(stem)}\" ($n)\"{shlex.quote(extension)}; n=$((n + 1)); done &&"
-        f" {{ got=$(curl -sSf -m 120 --max-redirs 0 -w '%{{http_code}} %{{redirect_url}}' -o \"$name\" {shlex.quote(url)})"
+        f" {{ got=$(curl -q -g -sSf -m 120 --max-redirs 0 --proto =http,https --noproxy '*'"
+        f" --resolve {shlex.quote(pin.curl_resolve())} -w '%{{http_code}} %{{redirect_url}}' -o \"$name\" {shlex.quote(pin.url)})"
         f" || {{ rm -f \"$name\"; exit 22; }}; }} &&"
         f" case \"$got\" in 3*) rm -f \"$name\"; printf '%s\\n' \"$got\"; exit {REDIRECTED_EXIT};; esac &&"
         f" printf '%s\\n' \"$name\""
@@ -154,8 +235,12 @@ def read_document(path_or_url: str, start: int = 0) -> str:
     images with text (OCR), or plain text. Give a path on your computer (relative paths are in ~/projects) or a URL.
     Long documents come back in parts: call again with the `start` value it gives you to continue."""
     target = path_or_url.strip()
-    if target.startswith(("http://", "https://")):
-        code, output = remote_text(download_script(target), timeout=150)
+    if target.lower().startswith(("http://", "https://")):
+        try:
+            pin = pinned_address(target)
+        except NotPublic as refused:
+            return f"could not download {target[:300]}: {refused}"
+        code, output = remote_text(download_script(pin), timeout=150)
         lines = output.strip().splitlines()
         if code == REDIRECTED_EXIT:
             return REDIRECTED_NOTE.format(url=target, to=(lines[-1].partition(" ")[2] if lines else "").strip()[:300])

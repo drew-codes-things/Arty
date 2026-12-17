@@ -46,7 +46,7 @@ def test_writes_and_runs_that_walked_round_the_asks_now_ask(command):
 
 
 @pytest.mark.parametrize("command", ["make 2>&1", "ls > /dev/null", "grep -r foo src 2>/dev/null", "git status",
-                                     "python3 tests.py", "echo 'a -> b'", "npm test", "curl -s https://example.com"])
+                                     "echo 'a -> b'", "npm test", "curl -s https://example.com"])
 def test_ordinary_commands_still_just_run(command):
     assert computer.needs_ok("computer_run_command", {"command": command}, set()) is None
 

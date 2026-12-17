@@ -8,6 +8,8 @@ from process import shown_text
 MAX_URL_CHARS = 2000
 OPENABLE_SCHEMES = ("http", "https")
 HOME_NETWORK_LINE = "This page is on this computer or your home network."
+UNKNOWN_ADDRESS_LINE = "This site's address could not be looked up, so it may be on this computer or your home network."
+WARNING_FOR_VERDICT = {home_network.HOME: HOME_NETWORK_LINE, home_network.UNKNOWN: UNKNOWN_ADDRESS_LINE}
 MAX_HOST_CHARS = 253
 
 
@@ -73,8 +75,9 @@ def chosen_browser(wanted, connected):
 def card(app_name, browser_name, url):
     lines = [f"{app_name} asks to open a web page in your browser.", f"browser: {browser_name}", f"address: {url}",
              browser.site_line(url)]
-    if home_network.is_home_network_host(_parsed(url)[1]):
-        lines.append(HOME_NETWORK_LINE)
+    warning = WARNING_FOR_VERDICT.get(home_network.host_verdict(_parsed(url)[1]))
+    if warning:
+        lines.append(warning)
     return "\n".join(lines + [link.ALLOW_LINE])
 
 

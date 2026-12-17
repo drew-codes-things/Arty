@@ -12,6 +12,7 @@ os.environ.setdefault("HUB_TOKEN", "hub-test")
 os.environ.setdefault("ARTY_API_KEY", "brain-test")
 sys.modules.setdefault("faster_whisper", types.SimpleNamespace(WhisperModel=object))
 
+import aiohttp
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -135,3 +136,87 @@ def test_a_short_headset_key_stops_the_server_from_starting(monkeypatch, caplog)
     with caplog.at_level(logging.ERROR, logger="arty-voice.headset"):
         asyncio.run(asyncio.wait_for(headset.serve(None, None), timeout=2))
     assert f"at least {headset.MIN_TOKEN_CHARS}" in caplog.text
+
+
+def test_a_code_redeemed_without_a_name_never_gets_the_owner_key_by_default(tmp_path, monkeypatch):
+    monkeypatch.setattr(headset, "HEADSET_TOKEN", OWNER_KEY)
+    monkeypatch.setattr(headset, "DEVICES_FILE", str(tmp_path / "headset-devices.json"))
+
+    async def steps(client):
+        code = (await (await client.get("/pair/new", headers=OWNER)).json())["code"]
+        reply = await client.post("/pair/redeem", json={"code": code})
+        return reply.status, await reply.text()
+
+    status, text = run_with_client(steps)
+    assert status == 400 and OWNER_KEY not in text
+
+
+class QuietSenses:
+    def new_collector(self):
+        from listening import UtteranceCollector
+        return UtteranceCollector()
+
+
+def test_forgetting_a_headset_disconnects_it_and_leaves_the_others_connected(devices_file, monkeypatch):
+    import headset_panels
+
+    async def no_panels(self):
+        return {"type": "panels"}
+
+    monkeypatch.setattr(headset_panels.Dashboard, "current", no_panels)
+
+    async def run():
+        client = TestClient(TestServer(headset.build_app(QuietSenses(), None)))
+        await client.start_server()
+        try:
+            first = await (await pair(client, "Quest A")).json()
+            second = await (await pair(client, "Quest B")).json()
+            forgotten = await client.ws_connect("/ws/headset", headers={"Authorization": f"Bearer {first['token']}"})
+            kept = await client.ws_connect("/ws/headset", headers={"Authorization": f"Bearer {second['token']}"})
+            await forgotten.receive_json(timeout=5)
+            await kept.receive_json(timeout=5)
+            gone = await client.post("/pair/forget", json={"device": first["device"]}, headers=OWNER)
+            seen = []
+            while True:
+                message = await forgotten.receive(timeout=5)
+                seen.append(message.type)
+                if message.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING):
+                    break
+            return gone.status, forgotten.closed, kept.closed
+        finally:
+            await client.close()
+
+    status, forgotten_closed, kept_closed = asyncio.run(run())
+    assert status == 200 and forgotten_closed is True and kept_closed is False
+
+
+def test_a_headset_forgotten_while_its_socket_is_opening_is_dropped_not_served(devices_file, monkeypatch):
+    import headset_panels
+
+    async def no_panels(self):
+        return {"type": "panels"}
+
+    monkeypatch.setattr(headset_panels.Dashboard, "current", no_panels)
+    opening = headset.web.WebSocketResponse.prepare
+
+    async def forgotten_while_opening(self, request):
+        device = request.app["devices"].device_for(request.headers["Authorization"].removeprefix("Bearer "))
+        request.app["devices"].forget(device)
+        await headset.close_sockets_of(request.app, device)
+        return await opening(self, request)
+
+    async def run():
+        client = TestClient(TestServer(headset.build_app(QuietSenses(), None)))
+        await client.start_server()
+        try:
+            paired = await (await pair(client, "Quest A")).json()
+            monkeypatch.setattr(headset.web.WebSocketResponse, "prepare", forgotten_while_opening)
+            socket = await client.ws_connect("/ws/headset", headers={"Authorization": f"Bearer {paired['token']}"})
+            first = await socket.receive(timeout=5)
+            return first.type, socket.close_code
+        finally:
+            await client.close()
+
+    first_type, close_code = asyncio.run(run())
+    assert first_type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED)
+    assert close_code == aiohttp.WSCloseCode.POLICY_VIOLATION

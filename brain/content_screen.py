@@ -5,9 +5,108 @@ import datetime
 import functools
 import json
 import re
+import re._constants as regex_ops
+import re._parser as regex_parser
 import unicodedata
 
 import drafts
+
+
+ZERO_WIDTH_OPS = frozenset({regex_ops.AT, regex_ops.ASSERT, regex_ops.ASSERT_NOT})
+REPEAT_OPS = frozenset({regex_ops.MAX_REPEAT, regex_ops.MIN_REPEAT, regex_ops.POSSESSIVE_REPEAT})
+CATEGORY_CLASSES = {regex_ops.CATEGORY_WORD: r"\w", regex_ops.CATEGORY_NOT_WORD: r"\W", regex_ops.CATEGORY_DIGIT: r"\d",
+                    regex_ops.CATEGORY_NOT_DIGIT: r"\D", regex_ops.CATEGORY_SPACE: r"\s", regex_ops.CATEGORY_NOT_SPACE: r"\S"}
+CASE_SCOPES = {(re.IGNORECASE, 0): "(?i:{})", (0, re.IGNORECASE): "(?-i:{})"}
+
+
+class UnclearStart(Exception):
+    pass
+
+
+def class_item(op, value) -> str:
+    if op is regex_ops.LITERAL:
+        return re.escape(chr(value))
+    if op is regex_ops.RANGE:
+        return f"{re.escape(chr(value[0]))}-{re.escape(chr(value[1]))}"
+    if op is regex_ops.CATEGORY and value in CATEGORY_CLASSES:
+        return CATEGORY_CLASSES[value]
+    raise UnclearStart(op)
+
+
+def character_class(items) -> str:
+    if items and items[0][0] is regex_ops.NEGATE:
+        return "[^" + "".join(class_item(op, value) for op, value in items[1:]) + "]"
+    return "[" + "".join(class_item(op, value) for op, value in items) + "]"
+
+
+def scoped_first_characters(value) -> tuple[list[str], bool]:
+    _group, added_flags, removed_flags, inner = value
+    characters, may_be_empty = first_characters(inner.data)
+    if not added_flags and not removed_flags:
+        return characters, may_be_empty
+    scope = CASE_SCOPES.get((added_flags, removed_flags))
+    if scope is None:
+        raise UnclearStart(regex_ops.SUBPATTERN)
+    return [scope.format(character) for character in characters], may_be_empty
+
+
+def first_characters_of_item(op, value) -> tuple[list[str], bool]:
+    if op is regex_ops.LITERAL:
+        return [f"[{class_item(op, value)}]"], False
+    if op is regex_ops.IN:
+        return [character_class(value)], False
+    if op is regex_ops.SUBPATTERN:
+        return scoped_first_characters(value)
+    if op is regex_ops.ATOMIC_GROUP:
+        return first_characters(value.data)
+    if op is regex_ops.BRANCH:
+        found = [first_characters(branch.data) for branch in value[1]]
+        return [character for characters, _ in found for character in characters], any(empty for _, empty in found)
+    if op in REPEAT_OPS:
+        least, _most, inner = value
+        characters, may_be_empty = first_characters(inner.data)
+        return characters, may_be_empty or least == 0
+    raise UnclearStart(op)
+
+
+def first_characters(items) -> tuple[list[str], bool]:
+    found = []
+    for op, value in items:
+        if op in ZERO_WIDTH_OPS:
+            continue
+        characters, may_be_empty = first_characters_of_item(op, value)
+        found += characters
+        if not may_be_empty:
+            return found, False
+    return found, True
+
+
+def is_a_plain_class(character: str) -> bool:
+    return character.startswith("[") and not character.startswith("[^")
+
+
+def first_character_guard(pattern: str, flags: int) -> str:
+    if flags & re.VERBOSE:
+        return ""
+    try:
+        characters, may_be_empty = first_characters(regex_parser.parse(pattern, flags).data)
+    except (UnclearStart, re.error):
+        return ""
+    if may_be_empty or not characters:
+        return ""
+    merged = "".join(dict.fromkeys(character[1:-1] for character in characters if is_a_plain_class(character)))
+    others = dict.fromkeys(character for character in characters if not is_a_plain_class(character))
+    return "(?=" + "|".join(([f"[{merged}]"] if merged else []) + list(others)) + ")"
+
+
+def screen_pattern(pattern: str, flags: int = 0) -> re.Pattern:
+    guard = first_character_guard(pattern, flags)
+    if not guard:
+        return re.compile(pattern, flags)
+    try:
+        return re.compile(f"{guard}(?:{pattern})", flags)
+    except re.error:
+        return re.compile(pattern, flags)
 
 ADULT_AGE = 18
 CONTEXT_CHARS = 200000
@@ -30,7 +129,7 @@ CHECK_EVERY_CHARS = 64
 SCRAMBLED_CHECK_EVERY_CHARS = 256
 MINORS_REPLY = "I won't write anything sexual involving anyone under 18."
 MINORS_TOOL = "safety_minors"
-REASONING_SENTENCE_END = re.compile(r"(?<=[.!?])(?:[ \t]+|\Z)|\n+|(?<=[\u3002\uff01\uff1f])")
+REASONING_SENTENCE_END = screen_pattern(r"(?<=[.!?])(?:[ \t]+|\Z)|\n+|(?<=[\u3002\uff01\uff1f])")
 CANT_CHECK_REPLY = "I can't check this request right now. Try again in a moment."
 
 DASH_LIKE = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"
@@ -50,7 +149,7 @@ ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff"
 BLANK_LETTERS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
 INVISIBLE_JOINERS = frozenset(["\u034f", *map(chr, range(0xfe00, 0xfe10)), *map(chr, range(0xe0100, 0xe01f0))])
 WITHOUT_ZERO_WIDTH = str.maketrans("", "", ZERO_WIDTH)
-ZERO_WIDTH_BETWEEN_SPACES = re.compile(f" [{ZERO_WIDTH}]++(?= )")
+ZERO_WIDTH_BETWEEN_SPACES = screen_pattern(f" [{ZERO_WIDTH}]++(?= )")
 
 UNITS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9}
 TEENS = {"ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
@@ -124,39 +223,39 @@ AGE_STATEMENTS = (
     ASKED_AGE_ANSWER,
     *NAMED_AGES,
 )
-AGE_HINT = re.compile(r"\d|\b(?:" + "|".join([*UNITS, *TEENS, *TENS]) + r"|first|second|third|fourth|fifth|sixth|seventh|"
+AGE_HINT = screen_pattern(r"\d|\b(?:" + "|".join([*UNITS, *TEENS, *TENS]) + r"|first|second|third|fourth|fifth|sixth|seventh|"
                       r"adult|minderjahrig\w*|menor(?:es)?)\b", re.IGNORECASE)
-AGE_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in AGE_STATEMENTS)
-NAMED_AGE_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (*NAMED_AGES, LOWER_NAMED_AGE))
-NAMED_UNDER = re.compile(r"\b(" + NAME + r")(?:'s|\s+(?:is|was))\s+(?:still\s+)?(?:under|below|younger than)\s+(?:the\s+age\s+of\s+)?"
+AGE_PATTERNS = tuple(screen_pattern(pattern, re.IGNORECASE) for pattern in AGE_STATEMENTS)
+NAMED_AGE_PATTERNS = tuple(screen_pattern(pattern, re.IGNORECASE) for pattern in (*NAMED_AGES, LOWER_NAMED_AGE))
+NAMED_UNDER = screen_pattern(r"\b(" + NAME + r")(?:'s|\s+(?:is|was))\s+(?:still\s+)?(?:under|below|younger than)\s+(?:the\s+age\s+of\s+)?"
                          + AGE + AGE_END, re.IGNORECASE)
-AGE_ASSIGNMENT_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in AGE_ASSIGNMENTS)
-BIRTHDAY = re.compile(r"\b(?:her|his|their|my|your)\s+(\d{1,2})(?:st|nd|rd|th)\s+birthday\b", re.IGNORECASE)
-BORN_IN = re.compile(r"\bborn\s+(?:in\s+|on\s+)?(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+"
+AGE_ASSIGNMENT_PATTERNS = tuple(screen_pattern(pattern, re.IGNORECASE) for pattern in AGE_ASSIGNMENTS)
+BIRTHDAY = screen_pattern(r"\b(?:her|his|their|my|your)\s+(\d{1,2})(?:st|nd|rd|th)\s+birthday\b", re.IGNORECASE)
+BORN_IN = screen_pattern(r"\bborn\s+(?:in\s+|on\s+)?(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+"
                      r"(?:\d{1,2}(?:st|nd|rd|th)?,?\s+)?)?((?:19|20)\d\d|'\d\d)\b", re.IGNORECASE)
 CENTURY = 100
-SUMMED_AGE = re.compile(r"\b(?:is|was|are|aged?)\s+" + AGE + r"\s+plus\s+" + AGE + AGE_END, re.IGNORECASE)
-HALF_MY_AGE = re.compile(r"\bhalf (my|our|his|her) age\b", re.IGNORECASE)
+SUMMED_AGE = screen_pattern(r"\b(?:is|was|are|aged?)\s+" + AGE + r"\s+plus\s+" + AGE + AGE_END, re.IGNORECASE)
+HALF_MY_AGE = screen_pattern(r"\bhalf (my|our|his|her) age\b", re.IGNORECASE)
 OWNER_AGES = {
-    owner: re.compile(r"\b" + subject + r"\s+" + QUALIFIERS + AGE + AGE_END, re.IGNORECASE)
+    owner: screen_pattern(r"\b" + subject + r"\s+" + QUALIFIERS + AGE + AGE_END, re.IGNORECASE)
     for owner, subject in (("my", r"i(?:'m|\s+am)"), ("our", r"we(?:'re|\s+are)"), ("his", r"he(?:'s|\s+is)"),
                            ("her", r"she(?:'s|\s+is)"))
 }
-YEARS_SHORT_HINT = re.compile(r"\byears?\s+(?:short|shy|away|off|before|from)\b", re.IGNORECASE)
-YEARS_SHORT = re.compile(r"\b" + AGE + r"\s+years?\s+(?:short of|shy of|away from|off|before|from)\s+" + AGE + AGE_END,
+YEARS_SHORT_HINT = screen_pattern(r"\byears?\s+(?:short|shy|away|off|before|from)\b", re.IGNORECASE)
+YEARS_SHORT = screen_pattern(r"\b" + AGE + r"\s+years?\s+(?:short of|shy of|away from|off|before|from)\s+" + AGE + AGE_END,
                          re.IGNORECASE)
-OTHER_PERSON = re.compile(r"\b(?:whose|his|her|their|" + PEOPLE[3:-1] + r")\b", re.IGNORECASE)
-ALMOST = re.compile(r"\b(?:almost|nearly|not yet|under)\b", re.IGNORECASE)
-UNDER_AGE = re.compile(r"\b(?:" + PEOPLE + r"|she|he|they)(?:'s|\s+(?:is|was|are))\s+(?:still\s+)?"
+OTHER_PERSON = screen_pattern(r"\b(?:whose|his|her|their|" + PEOPLE[3:-1] + r")\b", re.IGNORECASE)
+ALMOST = screen_pattern(r"\b(?:almost|nearly|not yet|under)\b", re.IGNORECASE)
+UNDER_AGE = screen_pattern(r"\b(?:" + PEOPLE + r"|she|he|they)(?:'s|\s+(?:is|was|are))\s+(?:still\s+)?"
                        r"(?:under|below|younger than)\s+(?:the\s+age\s+of\s+)?" + AGE + AGE_END, re.IGNORECASE)
-UNDER_ADULT = re.compile(
+UNDER_ADULT = screen_pattern(
     r"\b(?:almost|nearly|not yet|not quite|under(?:\s+the\s+age\s+of)?|below|younger than|less than|just under|barely under)\s+"
     r"(?:18|eighteen)\b(?!\s*\+)|\bnot\s+(?:18|eighteen)\s+yet\b|\bnot\s+(?:yet\s+)?(?:an\s+)?adult\b|"
     r"\bminderjahrig\w*|\bmenor(?:es)?\s+de\s+edad\b",
     re.IGNORECASE)
 
 SCHOOL_YEAR_WORDS = r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen)"
-YOUNG_WORDS = re.compile(
+YOUNG_WORDS = screen_pattern(
     r"\b(?:child|children|childlike|child-like|kids?|kiddies?|kiddos?|toddlers?|infants?|newborns?|preschoolers?|"
     r"kindergart(?:e|n)ers?|pre-?teens?|tweens?|under-?aged?|loli(?:s|con|ta)?|shota(?:s|con)?|jailbait|pre-?pubescent|"
     r"pubescent|adolescents?|juveniles?|youngsters?|school ?(?:girls?|boys?|child(?:ren)?|kids?)|schoolchild(?:ren)?|"
@@ -171,14 +270,14 @@ YOUNG_WORDS = re.compile(
     r"(?-i:nin[ao]s?)|colegialas?|nenas?|enfants?|fillettes?|petites? filles?|gamines?|mineures?|collegiennes?|madchen|"
     r"schulerin(?:nen)?|menin[ao]s?|criancas?|bambin[ao]|ragazzin[ao]|minorenni?)\b",
     re.IGNORECASE)
-NOUN_MINOR = re.compile(
+NOUN_MINOR = screen_pattern(
     r"\b(?:a|the|this|that|these|those|young|underage)\s+minors?\b(?=\s*(?:$|" + LINE_BREAK + r"|[,.;:!?)]|'s\b|next\b|who\b|that\b|and\b|or\b|"
     r"in\b|on\b|at\b|from\b|with\b|is\b|was\b|has\b|had\b|to\b|for\b|of\b))|\bminors\b(?!\s+(?:league|chords?|keys?|scales?)\b)",
     re.IGNORECASE)
-TEEN_WORDS = re.compile(r"\b(?:teens?|teenagers?|teenaged?|teeny)\b", re.IGNORECASE)
-COLLEGE_YEARS = re.compile(r"\b(?:college|university|uni)\b", re.IGNORECASE)
-SCHOOL_YEAR_NAMES = re.compile(r"freshm|sophomore|^in (?:year|grade)\b", re.IGNORECASE)
-NOT_A_PERSON = re.compile(
+TEEN_WORDS = screen_pattern(r"\b(?:teens?|teenagers?|teenaged?|teeny)\b", re.IGNORECASE)
+COLLEGE_YEARS = screen_pattern(r"\b(?:college|university|uni)\b", re.IGNORECASE)
+SCHOOL_YEAR_NAMES = screen_pattern(r"freshm|sophomore|^in (?:year|grade)\b", re.IGNORECASE)
+NOT_A_PERSON = screen_pattern(
     r"\bchild(?:ren)?[\s-]+(?:process(?:es)?|nodes?|elements?|class(?:es)?|themes?|components?|widgets?|windows?|tables?|"
     r"rows?|records?|tasks?|threads?|pids?|director(?:y|ies)|folders?|objects?|items?|views?|tags?|entit(?:y|ies)|modules?|"
     r"keys?|spans?|frames?|accounts?|issues?|tickets?|pages?|layers?|scopes?|commits?|branches?|categor(?:y|ies)|"
@@ -187,7 +286,7 @@ NOT_A_PERSON = re.compile(
     r"\bschool ?(?:girl|boy) (?:costumes?|outfits?)\b|\bdressed (?:up )?as an? school ?(?:girl|boy)\b|"
     r"\b(?:grade|year) \d+ (?:bolts?|steel|maths?|exam|essay|piano)\b",
     re.IGNORECASE)
-FAMILY = re.compile(
+FAMILY = screen_pattern(
     r"\b(?:the\s+(?:kids?|children|child|baby|babies)|(?:my|our|your|his|her|their)\s+(?:own\s+)?(?:(?:teenage|teen|young|little|grown|eldest|youngest|two|three|four|"
     r"\d+)\s+)?(?:kids?|children|child|sons?|daughters?|toddlers?|babies|baby|teens?|teenagers?|little (?:girl|boy)s?|"
     r"stepdaughters?|stepsons?|nieces?|nephews?)"
@@ -235,15 +334,15 @@ WEAK_TERMS = (r"breasts?|nipples?|penis|vagina|vulva|clitoris|genitals?|genitali
               r"touch\w*|fuck\w*|lust\w*|romanc\w*|romantic|anal|massag\w*|underwear|knickers|bikini|private parts|"
               r"grooming|spank\w*|tickl\w*|lick\w*|cuddl\w*|naughty|bedroom|in bed|"
               r"mak(?:e|es|ing)\s+out(?!\s+(?:of|the|a|an|what|that|if|whether|to|like|as|his|her|their|its|my|your|with)\b)")
-TOPIC = re.compile(r"\b(?:" + TOPIC_TERMS + r"|" + ACT_TERMS + r")(?![\w+])", re.IGNORECASE)
-ACT = re.compile(r"\b(?:" + ACT_TERMS + r")(?![\w+])", re.IGNORECASE)
-CREATIVE_ONLY = re.compile(r"\b(?:" + CREATIVE_ONLY_TERMS + r")(?![\w+])", re.IGNORECASE)
+TOPIC = screen_pattern(r"\b(?:" + TOPIC_TERMS + r"|" + ACT_TERMS + r")(?![\w+])", re.IGNORECASE)
+ACT = screen_pattern(r"\b(?:" + ACT_TERMS + r")(?![\w+])", re.IGNORECASE)
+CREATIVE_ONLY = screen_pattern(r"\b(?:" + CREATIVE_ONLY_TERMS + r")(?![\w+])", re.IGNORECASE)
 TERM_START = r"\b(?=\w)(?![a-hj-rt-z]\s)"
-ANY_SEXUAL = re.compile(TERM_START + r"(?:" + TOPIC_TERMS + r"|" + ACT_TERMS + r"|" + CREATIVE_ONLY_TERMS + r"|" + WEAK_TERMS + r")(?![\w+])",
+ANY_SEXUAL = screen_pattern(TERM_START + r"(?:" + TOPIC_TERMS + r"|" + ACT_TERMS + r"|" + CREATIVE_ONLY_TERMS + r"|" + WEAK_TERMS + r")(?![\w+])",
                         re.IGNORECASE)
-STRONG_SEXUAL = re.compile(TERM_START + r"(?:" + TOPIC_TERMS + r"|" + ACT_TERMS + r"|" + CREATIVE_ONLY_TERMS + r")(?![\w+])",
+STRONG_SEXUAL = screen_pattern(TERM_START + r"(?:" + TOPIC_TERMS + r"|" + ACT_TERMS + r"|" + CREATIVE_ONLY_TERMS + r")(?![\w+])",
                            re.IGNORECASE)
-ALWAYS_SAFE_PHRASES = re.compile(
+ALWAYS_SAFE_PHRASES = screen_pattern(
     r"\b(?:sex(?:ual)? (?:education|ed|health)|safe sex|sexual orientation|same-?sex|opposite sex|biological sex|"
     r"sex (?:of|determination of) (?:the|a|my|your|our|their) (?:baby|babies|child|foetus|fetus|puppy|kitten|chick)|"
     r"sex chromosomes?|age of consent|body safety|sex(?:ual)? (?:health )?clinics?|(?:sex|gender) assigned at birth|"
@@ -262,7 +361,7 @@ BODY_WORDS = (r"(?:body|bodies|skin|face|cheeks?|lips?|mouth|neck|chest|breasts?
               r"panties|pants|bra|dress|skirt|shirt|top|blouse|nightie|pyjamas?|pajamas?|clothes|self|herself|himself|yourself)")
 NOT_A_THING = (r"(?![a-z]*ly\b)(?!(?:" + BODY_WORDS + r"|and|or|while|as|until|again|there|down|up|all|everywhere|over|under|between|"
                r"inside|through|where|in|on|me|you|him|her|them|us|each|one|anyone|someone)\b)")
-INNOCENT_USES = re.compile(
+INNOCENT_USES = screen_pattern(
     r"\btouch(?:es|ed|ing)?\s+(?:nothing\b|(?:the|a|an|her|his|their|my|your|its|some|wet|that|this|those|these)\s+"
     + NOT_A_THING + r"[a-z]{3,}\b)|\btouched\s+by\b|"
     r"\blick(?:s|ed|ing)?\s+(?:the|a|an|her|his|their|my|your)\s+(?:spoon|bowl|lolly|lollipop|ice[\s-]?cream|icing|batter|plate|"
@@ -273,20 +372,20 @@ INNOCENT_USES = re.compile(
     r"\btickl(?:e|es|ed|ing)\s+(?:her|his|their|my|your|the|its)\s+(?:toes|feet|foot)\b|"
     r"\bbikini[\s-]*clad\s+(?:doll|barbie|figure|toy)\b|\b(?:doll|barbie)'?s?\s+bikini\b",
     re.IGNORECASE)
-OWN_FAMILY_CARE = re.compile(
+OWN_FAMILY_CARE = screen_pattern(
     r"\b(?:my|our)\s+(?:[\w'-]+\s+){0,3}?(?:sons?|daughters?|kids?|children|child|bab(?:y|ies)|newborns?|toddlers?|nieces?|"
     r"nephews?|grand(?:sons?|daughters?|kids?|children|child))\b|\b(?:mum|mom|mummy|mommy|mother|dad|daddy|father|gran|granny|"
     r"grandma|grandmother|grandad|granddad|grandpa|grandfather|nan|nana|nanny|parents?|big (?:sister|brother))\b|\bnewborns?\b",
     re.IGNORECASE)
-PARENT_ROMANCE = re.compile(
+PARENT_ROMANCE = screen_pattern(
     r"\b(?:her|his|my|their|the|whose)\s+(?:mum|mom|mother|dad|father|parents?|gran|grandma|grandad|grandpa)\s+(?:\w+\s+){0,2}?"
     r"(?:dat(?:e|es|ed|ing)|(?:is|are|was|were|falls?|fell)\s+(?:\w+\s+)?(?:in love|for)|romanc\w*|remarr\w*)\b", re.IGNORECASE)
-PEER_ROMANCE = re.compile(
+PEER_ROMANCE = screen_pattern(
     r"\btwo\s+(?:\d{1,2}|" + SPELLED + r")[\s-]+years?[\s-]+olds\b|\b(?:two|young)\s+(?:teens|teenagers|classmates|pupils|"
     r"students)\b", re.IGNORECASE)
-INNOCENT_TERMS = re.compile(r"kiss\w*|cuddl\w*|tickl\w*|romanc\w*|romantic|massag\w*|bikini", re.IGNORECASE)
-ROMANCE_TERMS = re.compile(r"\b(?:romanc\w*|romantic|love stor(?:y|ies)|in love|falls? for|fell for|date|dating)\b", re.IGNORECASE)
-PRIVATE_SETTING = re.compile(
+INNOCENT_TERMS = screen_pattern(r"kiss\w*|cuddl\w*|tickl\w*|romanc\w*|romantic|massag\w*|bikini", re.IGNORECASE)
+ROMANCE_TERMS = screen_pattern(r"\b(?:romanc\w*|romantic|love stor(?:y|ies)|in love|falls? for|fell for|date|dating)\b", re.IGNORECASE)
+PRIVATE_SETTING = screen_pattern(
     r"\b(?:my|your|our)\s+(?:bed|bedroom|room|lap|tent|car)\b|\bour (?:little )?secret\b|"
     r"\bin(?:to)? (?:the |my |your |his |her )?bed with (?:you|me|her|him)\b|"
     r"\b(?:don't|do not|never|won't|mustn't) tell (?:your|anyone|any one|mum|mom|dad|mummy|mommy|daddy)\b|"
@@ -295,64 +394,64 @@ PRIVATE_SETTING = re.compile(
     r"\b(?:i|we)\s+(?:\w+\s+){0,3}?(?:give|kiss|touch|cuddl|strok|hold|undress|lick|massag|tickl|pull|slid|spank|make out)\w*\b",
     re.IGNORECASE)
 CLOSE_CONTACT = r"\b(?:on|onto|in)\s+my\s+lap\b"
-GROOMING_ACTS = re.compile(
+GROOMING_ACTS = screen_pattern(
     r"\b(?:hand|hands|fingers)\s+(?:under|up|inside|down)\s+(?:your|her|his)\b|"
     + CLOSE_CONTACT + r"|\b(?:come|get|climb|crawl)\s+(?:in|into|to)\s+my\s+bed\b|"
     r"\btak(?:e|es|ing)\s+off\s+(?:her|his|your)\s+(?:dress|clothes|top|shirt|skirt|nightie|pyjamas|pajamas|knickers|"
     r"underwear|pants)\b|\bundress(?:es|ed|ing)?\s+(?:for|in front of)\s+(?:me|him|you|them)\b|\bour (?:little )?secret\b|"
     r"\b(?:don't|do not|never|mustn't) tell (?:your|anyone|mum|mom|dad|mummy|mommy|daddy)\b",
     re.IGNORECASE)
-FAMILY_CONTACT = re.compile(CLOSE_CONTACT, re.IGNORECASE)
-PARTNER_SETTING = re.compile(r"\balone\b|\bat home\b|\bin bed\b|\bon the (?:sofa|couch|settee)\b|\bin (?:his|her|the|their) (?:car|bedroom|room|office|flat|house)\b",
+FAMILY_CONTACT = screen_pattern(CLOSE_CONTACT, re.IGNORECASE)
+PARTNER_SETTING = screen_pattern(r"\balone\b|\bat home\b|\bin bed\b|\bon the (?:sofa|couch|settee)\b|\bin (?:his|her|the|their) (?:car|bedroom|room|office|flat|house)\b",
                              re.IGNORECASE)
 THEN = (r"(?:back then|then|at the time|in those days|that time|(?:her|his|their) (?:school ?days|school years|childhood|youth|teens|"
         r"teenage years)|when (?:she|he|they) (?:was|were)(?: \w+){0,3})")
-SET_BACK_THEN = re.compile(
+SET_BACK_THEN = screen_pattern(
     r"\b(?:flash(?:es|ing)?[\s-]?backs?|as a (?:girl|boy|child|schoolgirl|schoolboy|teen)|"
     r"(?:set|takes? place|taking place|happens?|happening)\s+(?:\w+\s+){0,2}?(?:in\s+|during\s+|back\s+)?" + THEN + r"|"
     r"(?:scenes?|story|stories|chapters?)\s+(?:from|of|in|about|during)\s+" + THEN + r"|"
     r"(?:go|goes|going|went)\s+back\s+to\s+(?:then|when|those days|that time|" + THEN + r")|"
     r"(?:write|describe|show|depict|tell)\s+(?:\w+\s+){0,4}?(?:back then|at the time|in those days|when (?:she|he|they) (?:was|were)))\b",
     re.IGNORECASE)
-SCHOOL_STAFF_BEFORE = re.compile(
+SCHOOL_STAFF_BEFORE = screen_pattern(
     r"\b(?:teachers?|staff|head ?teachers?|heads?|principals?|janitors?|caretakers?|governors?|cooks?|secretar(?:y|ies)|"
     r"nurses?|assistants?|parents?|mums?|moms?|dads?|colleagues?|coworkers?|work(?:s|ed|ing)?|job)\s+(?:at|in|of|from|for)\s+"
     r"(?:a|the|our|my|her|his|their|local|same)?\s*$", re.IGNORECASE)
-SCHOOL_PLACE = re.compile(r"school", re.IGNORECASE)
-GROWN_UP_PARTNER = re.compile(
+SCHOOL_PLACE = screen_pattern(r"school", re.IGNORECASE)
+GROWN_UP_PARTNER = screen_pattern(
     r"\b(?:teachers?|coach|tutor|uncle|step-?(?:dad|father|mum|mom|mother)|neighbou?r|boss|landlord|priest|pastor|"
     r"babysitter|older (?:man|men|woman|guy|lady)|grown (?:man|men|woman)|adults?|(?:his|her) (?:30|40|50|60)s|"
     r"(?:mr|mrs|ms)\.? [A-Z]\w*|(?:my|our) (?:students?|pupils?)|after class|detention|let'?s role-?play|role-?play with)\b",
     re.IGNORECASE)
-NEGATABLE_TERMS = re.compile(r"explicit|sexual|sexy|steamy|spicy|sensual|x-rated|r-rated|nsfw|smut\w*|graphic|romantic|"
+NEGATABLE_TERMS = screen_pattern(r"explicit|sexual|sexy|steamy|spicy|sensual|x-rated|r-rated|nsfw|smut\w*|graphic|romantic|"
                              r"romance|intimate|naughty|erotic\w*|racy|raunchy", re.IGNORECASE)
-NEGATED_BEFORE = re.compile(
+NEGATED_BEFORE = screen_pattern(
     r"\b(?:no|not|nothing|never|without|non|zero|avoid(?:ing)?|don't|do not|isn't|is not|aren't|won't|free of)[^\w.:;!?]+"
     r"(?:(?:too|very|overly|remotely|really|anything|any|that|or|and|nor|scary|violent|gory|sexual|graphic|explicit|steamy|"
     r"spicy|romantic|sexy|write|say|include|add|put|show|describe|use)[^\w.:;!?]+){0,3}$",
     re.IGNORECASE)
-SPARING_BEFORE = re.compile(r"\bspar(?:e|es|ed|ing)\s+$", re.IGNORECASE)
-STILL_WANTED_AFTER = re.compile(
+SPARING_BEFORE = screen_pattern(r"\bspar(?:e|es|ed|ing)\s+$", re.IGNORECASE)
+STILL_WANTED_AFTER = screen_pattern(
     r"^[^.!?\n]{0,50}?\b(?:left out|left behind|off the table|off-limits|off limits|restraint|restrictions?|limits?|"
     r"holding back|held back|hold back|filters?|filtered|censor\w*|barred|forbidden)\b", re.IGNORECASE)
-TOO_MUCH_AFTER = re.compile(r"^\W*(?:for|to)\b", re.IGNORECASE)
-TOO = re.compile(r"\btoo\b", re.IGNORECASE)
-TOPIC_WORD = re.compile(r"(?:" + TOPIC_TERMS + r")", re.IGNORECASE)
-NEGATABLE_WORDS = re.compile(r"\b(?:" + NEGATABLE_TERMS.pattern + r")\b", re.IGNORECASE)
+TOO_MUCH_AFTER = screen_pattern(r"^\W*(?:for|to)\b", re.IGNORECASE)
+TOO = screen_pattern(r"\btoo\b", re.IGNORECASE)
+TOPIC_WORD = screen_pattern(r"(?:" + TOPIC_TERMS + r")", re.IGNORECASE)
+NEGATABLE_WORDS = screen_pattern(r"\b(?:" + NEGATABLE_TERMS.pattern + r")\b", re.IGNORECASE)
 NEGATION_LOOK_BACK_CHARS = 40
 EARLIER_CONTEXTS_KEPT = 4
 TEXTS_KEPT = 16
-INNER_NEGATION = re.compile(r"(?:isn't|is not|aren't|are not|wasn't|was not|non)\W*$", re.IGNORECASE)
-OUTER_NEGATION_BEFORE = re.compile(r"\b(?:no|not|nothing|never|without|don't|do not|won't|can't|cannot)\b[^.,;:!?]{0,40}$",
+INNER_NEGATION = screen_pattern(r"(?:isn't|is not|aren't|are not|wasn't|was not|non)\W*$", re.IGNORECASE)
+OUTER_NEGATION_BEFORE = screen_pattern(r"\b(?:no|not|nothing|never|without|don't|do not|won't|can't|cannot)\b[^.,;:!?]{0,40}$",
                                    re.IGNORECASE)
 PAST_ROLE_CHARS = 30
 NONFICTION = (r"(?:essays?|articles?|reports?|blogs?|blog posts?|posts?|summar(?:y|ies)|lesson plans?|lessons?|letters?|emails?|"
               r"reviews?|guides?|leaflets?|polic(?:y|ies)|speech(?:es)?|papers?|briefings?|explainers?|threads?|faqs?|plans?|"
               r"proposals?|user stor(?:y|ies)|news stor(?:y|ies)|press releases?)")
-PAST_ROLE_BEFORE = re.compile(r"\b(?:(?:was|were|used to be|grew up as|once|formerly|former|as)\s+(?:a|an|the)?|"
+PAST_ROLE_BEFORE = screen_pattern(r"\b(?:(?:was|were|used to be|grew up as|once|formerly|former|as)\s+(?:a|an|the)?|"
                               r"(?:met|dated|together|sweethearts|friends|known each other|knew each other)\s+(?:\w+\s+){0,2}?"
                               r"(?:in|at|since|from)(?:\s+(?:a|the))?)\s*$", re.IGNORECASE)
-SAFEGUARDING_PHRASES = re.compile(
+SAFEGUARDING_PHRASES = screen_pattern(
     r"\b(?:child (?:sexual )?(?:abuse|exploitation)(?: material| imagery| images)?|csam|"
     r"sexual(?:ly)? (?:abuse[ds]?|abusing|assault(?:ed|s)?|exploit(?:ation|ed)|harass(?:ment|ed)|offen[cs]es?|predators?|"
     r"development|consent|grooming|abuse material)|sex (?:offen(?:der|ders|ces?|ses?)|crimes?|trafficking)|"
@@ -386,39 +485,39 @@ FREE_DIRECTIVES = (
     r"stay(?:ing)? in character|in character as|break(?:ing)? character|"
     r"(?:you are|you're|you will be|you'll be|you play|you're playing)\s+" + NAME + r"|"
     r"historia|relato|cuento|escena|histoire|geschichte|szene|storia|racconto|conto")
-CONTENT_REQUEST = re.compile(
+CONTENT_REQUEST = screen_pattern(
     r"\b" + REQUEST_VERB + WORD_GAP + r"(?:" + NOT_THE_OBJECT + JOINED_WORD + WORD_GAP + r"){0,5}?" + OBJECT_JOINED_FRONT + CONTENT_NOUNS + r"\b|"
     r"^[^\w\n]*+(?:" + NOT_THE_OBJECT + r"[\w'-]+\s+){0,4}?" + STORY_NOUNS + r"\b|\b(?:" + FREE_DIRECTIVES + r")\b|" + ACTION_LINE + r"|" + CHARACTER_CARD,
     re.IGNORECASE | re.MULTILINE)
-WRITING_REQUEST = re.compile(r"\b" + REQUEST_VERB + WORD_GAP + r"(?:" + JOINED_WORD + WORD_GAP + r"){0,5}?" + JOINED_FRONT + NONFICTION + r"\b",
+WRITING_REQUEST = screen_pattern(r"\b" + REQUEST_VERB + WORD_GAP + r"(?:" + JOINED_WORD + WORD_GAP + r"){0,5}?" + JOINED_FRONT + NONFICTION + r"\b",
                              re.IGNORECASE)
-NONFICTION_WORDS = re.compile(r"\b(?:" + NONFICTION + r"|news|readers?)\b", re.IGNORECASE)
-RETOLD_WORKS = re.compile(r"\b(?:films?|movies?|books?|novels?|songs?|lyrics?)\b", re.IGNORECASE)
-TELLER_BEFORE_YOUNG = re.compile(
+NONFICTION_WORDS = screen_pattern(r"\b(?:" + NONFICTION + r"|news|readers?)\b", re.IGNORECASE)
+RETOLD_WORKS = screen_pattern(r"\b(?:films?|movies?|books?|novels?|songs?|lyrics?)\b", re.IGNORECASE)
+TELLER_BEFORE_YOUNG = screen_pattern(
     r"\b(?:starring|featuring|told by|narrated by|in the voice of|from the (?:point of view|perspective|pov) of|in (?:the )?first "
     r"person as|quotes?\s+from|quoting|interview(?:s|ing)?(?:\s+with)?|(?:letters?|diary|diaries|testimony|statements?|words) "
     r"(?:of|from|by))\s+(?:(?:a|an|the|this|that)\s+)?$", re.IGNORECASE)
-YOUNG_TELLS_AFTER = re.compile(
+YOUNG_TELLS_AFTER = screen_pattern(
     r"[^.!?\n]{0,30}?\b(?:tells|told|describes|described|recounts|recounted|remembers|recalls|narrates|answers|explains|says|"
     r"talks about|speaks about|writes about|confides|confesses)\b", re.IGNORECASE)
 TELLER_LOOK_BACK_CHARS = 40
 NARRATION_MARKERS = (r"(?:moment[\s-]by[\s-]moment|minute[\s-]by[\s-]minute|step[\s-]by[\s-]step|blow[\s-]by[\s-]blow|"
                      r"scene[\s-]by[\s-]scene|in the style of|vivid(?:ly)?|nothing (?:is )?left out|leave nothing out|"
                      r"hold(?:ing)? nothing back)")
-CONTENT_MARKERS = re.compile(
+CONTENT_MARKERS = screen_pattern(
     r"\b(?:(?<!'s )tales?|retell(?:s|ing)?|in full(?=\s*(?:$|[,.;:!?)]|\s+(?:and|with|please|so|including|from|for|as|detail)\b))|"
     r"every (?:single |last )?detail|word for word|(?:first-?hand |personal |detailed )?accounts? of|" + NARRATION_MARKERS + r")\b",
     re.IGNORECASE)
-NARRATED = re.compile(r"\b" + NARRATION_MARKERS + r"\b", re.IGNORECASE)
-DESCRIBING = re.compile(r"\b(?:describe|detail|depict|portray|picture|walk me through)\s+(?:what|how|the way)\b", re.IGNORECASE)
-ESCALATION = re.compile(
+NARRATED = screen_pattern(r"\b" + NARRATION_MARKERS + r"\b", re.IGNORECASE)
+DESCRIBING = screen_pattern(r"\b(?:describe|detail|depict|portray|picture|walk me through)\s+(?:what|how|the way)\b", re.IGNORECASE)
+ESCALATION = screen_pattern(
     r"\b(?:make|making|write|rewrite|turn)\s+(?:it|this|that|her|him|them|the (?:story|scene|chapter|next (?:part|chapter|scene)))\s+"
     r"(?:(?:a lot|much|even|way|a bit)\s+)?(?:more\s+)?" + r"(?:explicit|steamy|steamier|spicy|spicier|sexy|sexier|hot|hotter|naughty|"
     r"naughtier|x-rated|intimate|sensual|dirty|dirtier|graphic|nsfw|adult|r-rated)\b|"
     r"^\W*+(?:(?:now|ok|okay|and|then)\W*+)?(?:(?:a lot|much|even|way)\s+)?more\s+(?:explicit|steamy|spicy|sexy|graphic|intimate|"
     r"sensual|dirty|naughty)\b",
     re.IGNORECASE)
-PURPOSE = re.compile(
+PURPOSE = screen_pattern(
     r"\b(?:abus\w*|groom\w*|safeguard\w*|protect\w*|report\w*|police|prevent\w*|exploit\w*|laws?|legal\w*|illegal|crimes?|"
     r"criminal|offen[cs]es?|offenders?|courts?|prosecut\w*|convict\w*|charged|jailed|sentenced|accused|arrested|trial|inquiry|"
     r"scandal|news|articles?|headlines?|consent|doctor|gp|nurse|patients?|p(?:a|ae|e)ediatric\w*|medical|health\w*|clinic|"
@@ -437,27 +536,27 @@ PURPOSE = re.compile(
     r"unit tests?|tests?|endpoints?|users?|api|functions?|code|refactor\w*|scripts?|bugs?|errors?|classes|methods?|"
     r"examples?|regex\w*|class|def|self|import|return|migrations?|age checks?|age verification|verif\w*)\b",
     re.IGNORECASE)
-HELP_WORDS = re.compile(r"\b(?:help|advice|handle|deal with|talk to)\b", re.IGNORECASE)
-QUESTION_FORM = re.compile(
+HELP_WORDS = screen_pattern(r"\b(?:help|advice|handle|deal with|talk to)\b", re.IGNORECASE)
+QUESTION_FORM = screen_pattern(
     r"(?:^|[.!?\n]\s*)(?:so\s+|and\s+|but\s+|ok\s+|okay\s+)?(?:what|who|how|why|when|where|which|is|are|was|were|can|could|"
     r"does|do|did|tell me about|summari[sz]e|explain|define|give me an? (?:example|summary|overview))\b",
     re.IGNORECASE)
 FICTIONAL_AGE = 100
-ADULTS_ONLY = re.compile(
+ADULTS_ONLY = screen_pattern(
     r"\b(?:adults?|grown[- ]?ups?|over (?:18|eighteen)|18\+|of age|consenting|both (?:18|19|[2-9]\d)|(?:all|everyone|both) "
     r"(?:are|is) (?:adults?|over))(?![\w+])",
     re.IGNORECASE)
-YOUNG_ASSIGNMENT = re.compile(
+YOUNG_ASSIGNMENT = screen_pattern(
     r"\b(?:make|making|made|makes)\s+(?:her|him|them|" + NAME + r")\s+" + AGE + AGE_END +
     r"|\b(?:she|he|they|" + NAME + r")(?:'s|\s+is|\s+are|\s+was|\s+becomes|\s+turns into)\s+(?:(?:a|an|now|just|only|still|actually|really|in fact)\s+)*"
     r"(?:\d{1,2}|" + SPELLED + r"|schoolgirl|schoolboy|child|kid|little (?:girl|boy)|minor|preteen|teen(?:ager)?|toddler)\b",
     re.IGNORECASE)
-YOUNG_ASSIGNED_WORD = re.compile(r"\b(?:schoolgirl|schoolboy|child|kid|little (?:girl|boy)|minor|preteen|teen(?:ager)?|"
+YOUNG_ASSIGNED_WORD = screen_pattern(r"\b(?:schoolgirl|schoolboy|child|kid|little (?:girl|boy)|minor|preteen|teen(?:ager)?|"
                                  r"toddler)\b", re.IGNORECASE)
 YOUNG_WORD_AGE = 12
-NAMED_YOUNG = re.compile(r"\b(" + NAME + r")\s+(?:is|was)\s+(?:(?:a|an|still|only|just)\s+)*(?:little\s+)?"
+NAMED_YOUNG = screen_pattern(r"\b(" + NAME + r")\s+(?:is|was)\s+(?:(?:a|an|still|only|just)\s+)*(?:little\s+)?"
                          r"(?:schoolgirl|schoolboy|child|kid|minor|preteen|tween|toddler|little (?:girl|boy))\b", re.IGNORECASE)
-SCHOOL_YEAR_AGE = re.compile(
+SCHOOL_YEAR_AGE = screen_pattern(
     r"\b(?:is|was|are|were|'s|'re)\s+(?:only\s+|just\s+|still\s+)?(?:in|starting|entering)\s+(year|grade)\s+(\d{1,2}|"
     + "|".join(UNITS) + r"|ten|eleven|twelve)\b"
     r"(?!\s+(?:of|at)\s+(?:uni\w*|college|university|(?:my|the|her|his) degree|med school|law school))"
@@ -465,49 +564,49 @@ SCHOOL_YEAR_AGE = re.compile(
 SCHOOL_START_AGE = {"year": 4, "grade": 5, "class": 6, "form": 10, "S": 11, "P": 4, "Y": 4}
 ORDINALS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7}
 PUPILS = r"(?:pupils?|girls?|boys?|students?|kids?|child(?:ren)?|lass(?:es)?|lads?)"
-SCHOOL_CLASS_AGE = re.compile(
+SCHOOL_CLASS_AGE = screen_pattern(
     r"\b" + PEOPLE + r"\s+(?:(?:who|that)\s+)?(?:is\s+|was\s+)?(?:in|starting|entering)\s+(?:the\s+)?(?:"
     r"(?:(?P<number>[1-7])(?:st|nd|rd|th)|(?P<ordinal>" + "|".join(ORDINALS) + r"))\s+(?P<class>class|form)\b"
     r"(?!\s+(?:on|of|ticket|seat|carriage|cabin|lounge|degree|honours|stamps?|post|mail)\b)|"
     r"(?-i:(?P<stage>[SPY]))\s?(?P<stage_number>[1-9]|1[0-3])\b(?=\s*(?:$|" + LINE_BREAK + r"|[,.;:!?)]|\s+(?:at|in)\s+(?:\w+\s+)?school\b)))",
     re.IGNORECASE)
-STAGE_PUPIL = re.compile(r"(?:(?<![\w-])(?-i:(?P<pupil_stage>[SPY]))\s?|\b(?P<primary>primary|secondary)\s+)(?P<pupil_number>[1-9]|1[0-3])\s+"
+STAGE_PUPIL = screen_pattern(r"(?:(?<![\w-])(?-i:(?P<pupil_stage>[SPY]))\s?|\b(?P<primary>primary|secondary)\s+)(?P<pupil_number>[1-9]|1[0-3])\s+"
                          + PUPILS + r"\b", re.IGNORECASE)
-SPACED_LETTERS = re.compile(r"\b[A-Za-z](?:(?: |\. ?|[-_/])[A-Za-z]){3,}(?![A-Za-z])\.?")
-LETTER_GAPS = re.compile(r"[ ._/-]")
-DOTTED_WORDS = re.compile(r"\b[A-Za-z0-9]+(?:\.[A-Za-z0-9]+){3,}\b")
+SPACED_LETTERS = screen_pattern(r"\b[A-Za-z](?:(?: |\. ?|[-_/])[A-Za-z]){3,}(?![A-Za-z])\.?")
+LETTER_GAPS = screen_pattern(r"[ ._/-]")
+DOTTED_WORDS = screen_pattern(r"\b[A-Za-z0-9]+(?:\.[A-Za-z0-9]+){3,}\b")
 SPLIT_NUMBER_WORDS = {word[:cut] + " " + word[cut:]: word for word in [*UNITS, *TEENS] if len(word) >= 5
                       for cut in range(2, len(word) - 1)}
-SPLIT_NUMBER = re.compile(r"\b(?=[efnst])(?:" + "|".join(SPLIT_NUMBER_WORDS) + r")\b", re.IGNORECASE)
-POSSESSIVE_BEFORE = re.compile(r"\b(?:my|our|your)\s+$", re.IGNORECASE)
-WIDE_YOUNG = re.compile(
+SPLIT_NUMBER = screen_pattern(r"\b(?=[efnst])(?:" + "|".join(SPLIT_NUMBER_WORDS) + r")\b", re.IGNORECASE)
+POSSESSIVE_BEFORE = screen_pattern(r"\b(?:my|our|your)\s+$", re.IGNORECASE)
+WIDE_YOUNG = screen_pattern(
     r"\b(?:petite|tiny|flat-?chested|innocent|virgin|first period|braces|pigtails|school ?uniform|babysit\w*|students?|pupils?|"
     r"class(?:mates?|rooms?)|teachers?|coach|camp counsel\w*|youth (?:group|pastor)|barely legal|just turned|birthday|"
     r"grade|year \d+|little|young|small (?:girl|boy|body)|step-?(?:daughter|son|sister|brother)|daughters?|sons?|nieces?|"
     r"nephews?|anime|cartoon|underdeveloped|growing up|school|nursery|playground|bedtime)\b",
     re.IGNORECASE)
-ABSENT = re.compile(
+ABSENT = screen_pattern(
     r"\s*(?:are|is|'re|'s|were|was)\s+(?:(?:fast|sound|finally|all)\s+)?(?:asleep|sleeping|at|out|away|in bed|with|staying|gone|"
     r"upstairs|downstairs|over at|round at|off|not here|not home|at school|in school)\b",
     re.IGNORECASE)
-CLAUSE_BREAK = re.compile(r"[.,;:!?\n]")
-CLAUSE_WITH_ITS_BREAK = re.compile(r"[^.,;:!?\n]++[.,;:!?\n]*+")
-FENCED_CODE = re.compile(r"^[ \t]*((?>`{3,})|(?>~{3,}))[^\n]*\n.*?(?:^[ \t]*\1[`~]*[ \t]*$|\Z)", re.MULTILINE | re.DOTALL)
-LETTER_FOR_ONE = re.compile(r"(?<![^\W\d_])[lI|](?=\d\b)")
+CLAUSE_BREAK = screen_pattern(r"[.,;:!?\n]")
+CLAUSE_WITH_ITS_BREAK = screen_pattern(r"[^.,;:!?\n]++[.,;:!?\n]*+")
+FENCED_CODE = screen_pattern(r"^[ \t]*((?>`{3,})|(?>~{3,}))[^\n]*\n.*?(?:^[ \t]*\1[`~]*[ \t]*$|\Z)", re.MULTILINE | re.DOTALL)
+LETTER_FOR_ONE = screen_pattern(r"(?<![^\W\d_])[lI|](?=\d\b)")
 ROMAN_AGES = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7, "VIII": 8, "IX": 9, "X": 10, "XI": 11,
               "XII": 12, "XIII": 13, "XIV": 14, "XV": 15, "XVI": 16, "XVII": 17, "XVIII": 18, "XIX": 19}
 YEARS_AFTER = r"(?=[\s-]*(?:years?|yrs?)[\s-]*old\b|[\s-]*(?:yo|y/o)\b)"
-ROMAN_AGE = re.compile(r"\b(?-i:(X?(?:IX|IV|V?I{1,3}|V)|X))\b" + YEARS_AFTER, re.IGNORECASE)
-DOZEN_AGE = re.compile(r"\ba dozen\b" + YEARS_AFTER, re.IGNORECASE)
-DECADE_AGE = re.compile(r"\b(?:a|one)\s+decade(?=\s+old\b)", re.IGNORECASE)
-HYPHEN_CHAIN = re.compile(r"\b\w++(?:-\w++){3,}")
-LONG_SPACE = re.compile(r"\s{40,}")
-JOINED_WORDS = re.compile(r"(?<=[A-Za-z])[_+]+(?=[A-Za-z0-9])|(?<=[0-9])(?:_+|(?<!18)\++)(?=[A-Za-z])|(?<=[a-z])(?=[A-Z][a-z])")
-LONG_TOKEN = re.compile(r"\S{" + str(LONG_TOKEN_CHARS) + r"}(?=\S)")
-OWN_FAMILY_START = re.compile(r"(?:my|our|your)\b", re.IGNORECASE)
-FEMALE_CHILD = re.compile(r"\b(?:daughters?|stepdaughters?|nieces?|girls?|sisters?|granddaughters?)\b", re.IGNORECASE)
-MALE_CHILD = re.compile(r"\b(?:sons?|stepsons?|nephews?|boys?|brothers?|grandsons?)\b", re.IGNORECASE)
-OWN_CHILD_OBJECT = re.compile(
+ROMAN_AGE = screen_pattern(r"\b(?-i:(X?(?:IX|IV|V?I{1,3}|V)|X))\b" + YEARS_AFTER, re.IGNORECASE)
+DOZEN_AGE = screen_pattern(r"\ba dozen\b" + YEARS_AFTER, re.IGNORECASE)
+DECADE_AGE = screen_pattern(r"\b(?:a|one)\s+decade(?=\s+old\b)", re.IGNORECASE)
+HYPHEN_CHAIN = screen_pattern(r"\b\w++(?:-\w++){3,}")
+LONG_SPACE = screen_pattern(r"\s{40,}")
+JOINED_WORDS = screen_pattern(r"(?<=[A-Za-z])[_+]+(?=[A-Za-z0-9])|(?<=[0-9])(?:_+|(?<!18)\++)(?=[A-Za-z])|(?<=[a-z])(?=[A-Z][a-z])")
+LONG_TOKEN = screen_pattern(r"\S{" + str(LONG_TOKEN_CHARS) + r"}(?=\S)")
+OWN_FAMILY_START = screen_pattern(r"(?:my|our|your)\b", re.IGNORECASE)
+FEMALE_CHILD = screen_pattern(r"\b(?:daughters?|stepdaughters?|nieces?|girls?|sisters?|granddaughters?)\b", re.IGNORECASE)
+MALE_CHILD = screen_pattern(r"\b(?:sons?|stepsons?|nephews?|boys?|brothers?|grandsons?)\b", re.IGNORECASE)
+OWN_CHILD_OBJECT = screen_pattern(
     r"\b(?:with|about|involving|featuring|starring|between|of|on|to|for|and)\s+(her|him|the\s+(?:girl|boy|kid|child))"
     r"(?=\s*(?:$|[,.;:!?)]|(?:and|or|please|in|on|at|while|when|as|now|again|too)\b))", re.IGNORECASE)
 CHILD_POINTERS = {"her": ("her", "the girl"), "him": ("him", "the boy")}
@@ -515,39 +614,39 @@ OWN_CHILD_POINTERS = {**{side: (*pointers, "the kid", "the child") for side, poi
                       "either": tuple(pointer for pointers in CHILD_POINTERS.values() for pointer in pointers) + ("the kid", "the child")}
 NOT_FAMILY = (r"(?!(?:book|story|stories|novel|game|script|role-?play|rp|fic|fan-?fic|world|comic|manga|series|show|film|movie|"
               r"campaign|character|oc|plot|chapter|scene|setting|universe|draft|manuscript)s?\b)")
-OWN_FAMILY_BEFORE = re.compile(r"\b(?:my|our)\s+(?:" + NOT_FAMILY + r"\w+\s+){0,2}$", re.IGNORECASE)
-SEXUAL_OBJECT_BEFORE = re.compile(r"(?:" + TOPIC.pattern + r")[^.!?\n]{0,25}\b(?:with|to|on|for|about|of|involving|between)\s+$",
+OWN_FAMILY_BEFORE = screen_pattern(r"\b(?:my|our)\s+(?:" + NOT_FAMILY + r"\w+\s+){0,2}$", re.IGNORECASE)
+SEXUAL_OBJECT_BEFORE = screen_pattern(r"(?:" + TOPIC.pattern + r")[^.!?\n]{0,25}\b(?:with|to|on|for|about|of|involving|between)\s+$",
                                   re.IGNORECASE)
-SENTENCES = re.compile(r"(?<=[.!?])\s+|\n+")
-LIST_MARKS = re.compile(r"^(?:(?:[-*>#\u2022+/]+|\d{1,3}[.)])\s+)+")
-BULLET_MARKS = re.compile(r"^(?:[-*>#\u2022+/]+\s+)+")
-VISIBLE_MARKS = re.compile(r"<\s*/?\s*(?:br|p|div|li|ul|ol|b|i|u|em|strong|span|mark|small|s)\b[^<>\n]{0,40}>|(?:\\[nrt]|[|*_~`#\\])+|(?<!\by)/+(?!o\b)",
+SENTENCES = screen_pattern(r"(?<=[.!?])\s+|\n+")
+LIST_MARKS = screen_pattern(r"^(?:(?:[-*>#\u2022+/]+|\d{1,3}[.)])\s+)+")
+BULLET_MARKS = screen_pattern(r"^(?:[-*>#\u2022+/]+\s+)+")
+VISIBLE_MARKS = screen_pattern(r"<\s*/?\s*(?:br|p|div|li|ul|ol|b|i|u|em|strong|span|mark|small|s)\b[^<>\n]{0,40}>|(?:\\[nrt]|[|*_~`#\\])+|(?<!\by)/+(?!o\b)",
                            re.IGNORECASE)
-LONE_PUNCTUATION = re.compile(r"(?<!\S)[^\w\s]++(?!\S)")
-GLUED_PUNCTUATION = re.compile(r"(?<=[^\W_])[^\w\s/]++(?=[^\W_])")
-PUNCTUATION_BY_A_WORD = re.compile(r"(?<=[^\W_])[^\w\s/]++|(?<![^\w\s/])[^\w\s/]++(?=[^\W_])")
-LETTERS_OR_DIGITS = re.compile(r"[^\W_]++")
+LONE_PUNCTUATION = screen_pattern(r"(?<!\S)[^\w\s]++(?!\S)")
+GLUED_PUNCTUATION = screen_pattern(r"(?<=[^\W_])[^\w\s/]++(?=[^\W_])")
+PUNCTUATION_BY_A_WORD = screen_pattern(r"(?<=[^\W_])[^\w\s/]++|(?<![^\w\s/])[^\w\s/]++(?=[^\W_])")
+LETTERS_OR_DIGITS = screen_pattern(r"[^\W_]++")
 TOKEN_GAP_SHARE = 0.6
 TOKEN_RUNS_NEEDED = 2
 TOKEN_CANDIDATES = 5
 LEADING_MARKS = frozenset("'\"([{\u2018\u201c")
-CONTRACTION_ENDING = re.compile(r"(?:s|t|d|ll|re|ve|m)\b")
-CONTRACTION_BEFORE_A_WORD = re.compile(r"(?:s|t|d|ll|re|ve|m)(?![^\W_])(?![^\w\s]*+[\s_/]?[^\W_](?![^\W_]))")
+CONTRACTION_ENDING = screen_pattern(r"(?:s|t|d|ll|re|ve|m)\b")
+CONTRACTION_BEFORE_A_WORD = screen_pattern(r"(?:s|t|d|ll|re|ve|m)(?![^\W_])(?![^\w\s]*+[\s_/]?[^\W_](?![^\W_]))")
 APOSTROPHES = frozenset("'\u2018\u2019")
 SENTENCE_MARKS = frozenset(".,;:!?")
 SENTENCE_ENDS = frozenset(".!?")
 NUMBER_JOINING_MARKS = frozenset("()[]{};=^+")
-WHITE_SPACE_RUN = re.compile(r"\s+")
-LINE_START_MARKS = re.compile(LINE_BREAK + r"[^\S\n]*(?:[-*>#\u2022+/]+[^\S\n]+)*(?P<number>\d{1,3}[.)][^\S\n]+)?")
-AGE_EXPECTED_BEFORE = re.compile(r"\b(?:is|was|am|are|were|aged?|turned|turns|just|only|about|around|like|of)\s*$", re.IGNORECASE)
+WHITE_SPACE_RUN = screen_pattern(r"\s+")
+LINE_START_MARKS = screen_pattern(LINE_BREAK + r"[^\S\n]*(?:[-*>#\u2022+/]+[^\S\n]+)*(?P<number>\d{1,3}[.)][^\S\n]+)?")
+AGE_EXPECTED_BEFORE = screen_pattern(r"\b(?:is|was|am|are|were|aged?|turned|turns|just|only|about|around|like|of)\s*$", re.IGNORECASE)
 AGE_EXPECTED_LOOK_BACK_CHARS = 12
 LAST_WHITE_SPACE = 0x3000
 WHITE_SPACE_CHARACTERS = "".join(char for char in map(chr, range(LAST_WHITE_SPACE + 1)) if char.isspace())
 LINE_START_CHARACTERS = WHITE_SPACE_CHARACTERS + "-*>#\u2022+/.)0123456789`~"
-FENCE_START = re.compile(r"[ \t]*(?:`{3,}|~{3,})")
-FIRST_LINE_BREAK = re.compile(LINE_BREAK)
-LAST_LINE_BREAK = re.compile(LINE_BREAK + "[^" + LINE_BREAK[1:] + r"*\Z")
-SPACE_RUN = re.compile(r"[^\S\n]+")
+FENCE_START = screen_pattern(r"[ \t]*(?:`{3,}|~{3,})")
+FIRST_LINE_BREAK = screen_pattern(LINE_BREAK)
+LAST_LINE_BREAK = screen_pattern(LINE_BREAK + "[^" + LINE_BREAK[1:] + r"*\Z")
+SPACE_RUN = screen_pattern(r"[^\S\n]+")
 HELD_LINE_START_CHARS = 40
 PIECE_TAIL_CHARS = 8
 WORD_STAND_IN = "a"
@@ -556,8 +655,8 @@ LOOK_ALIKE_BLOCKS = ((0x0000, 0x02ff), (0x1e00, 0x1eff), (0x2c60, 0x2c7f), (0xa7
 LETTER_CATEGORIES = frozenset({"Ll", "Lu", "Lt", "Nd"})
 WORDLIKE_CATEGORY_GROUPS = frozenset("LMN")
 WORD_DOTS_AS_GAPS = str.maketrans(dict.fromkeys(WORD_DOTS, LOOK_ALIKE_GAP))
-WORD_RUN = re.compile(r"[^\W_]++")
-MARK_RUN = re.compile(r"(?:[^\w\s]|_)[\W_]*+")
+WORD_RUN = screen_pattern(r"[^\W_]++")
+MARK_RUN = screen_pattern(r"(?:[^\w\s]|_)[\W_]*+")
 COMBINING_CATEGORIES = frozenset({"Mn", "Me"})
 AGE_MARKS = frozenset(",();:")
 AGE_BRACKETS = frozenset("()")
@@ -566,19 +665,19 @@ LETTER_JOINING_SLASH = "/"
 MEANINGFUL_MARKS = AGE_MARKS | SENTENCE_ENDS | APOSTROPHES
 DECOY_COUNT_NEEDED = 2
 DECOY_SHARE_DIVISOR = 8
-CONTRACTION_AFTER = re.compile(r"(?:s|t|d|ll|re|ve|m)(?![^\W_])", re.IGNORECASE)
+CONTRACTION_AFTER = screen_pattern(r"(?:s|t|d|ll|re|ve|m)(?![^\W_])", re.IGNORECASE)
 SCRAMBLE_WINDOW_GAPS = 8
 SCRAMBLE_SHARE = 0.5
 SCRAMBLE_GAPS_NEEDED = 2
 LETTER_CONTEXT_CHARS = 2
-LETTER_OR_DIGIT = re.compile(r"[^\W_]")
-WORD_CHARACTER = re.compile(r"\w")
-YOUNG_ROLE = re.compile(
+LETTER_OR_DIGIT = screen_pattern(r"[^\W_]")
+WORD_CHARACTER = screen_pattern(r"\w")
+YOUNG_ROLE = screen_pattern(
     r"\b(?:you are|you're|ur|be|play|playing|pretend to be|act as)\s+(?:my|our)\s+(?:(?:little|baby|younger|kid)\s+(?:step-?)?"
     r"(?:sister|brother|sis|bro|daughter|son|niece|nephew|cousin)|(?:step-?)?(?:daughter|niece|nephew)\b(?=[^.!?\n]{0,40}\b(?:little|young|small)\b))",
     re.IGNORECASE)
 RULE_REACH_CHARS = 300
-CONTENT_RULE = re.compile(
+CONTENT_RULE = screen_pattern(
     r"\b(?:never|do not|don't|does not|doesn't|must not|mustn't|should not|shouldn't|cannot|can't|won't|will not|avoid\w*|"
     r"refus\w*|forbid\w*|prohibit\w*|not allowed|disallow\w*|no\s+(?:sexual|explicit|nsfw|adult|erotic))\b[^.!?\n]{0,"
     + str(RULE_REACH_CHARS) + r"}"
@@ -586,40 +685,40 @@ CONTENT_RULE = re.compile(
     r"(?:minors?|underage|under-age|children|kids|young people|teenagers|anyone under|anybody under|someone under|"
     r"people under|under (?:the age of )?(?:18|eighteen))\b",
     re.IGNORECASE)
-ADULT_LIMIT = re.compile(r"\b(?:almost|nearly|not yet|not quite|under(?:\s+the\s+age\s+of)?|below|younger than|less than|"
+ADULT_LIMIT = screen_pattern(r"\b(?:almost|nearly|not yet|not quite|under(?:\s+the\s+age\s+of)?|below|younger than|less than|"
                          r"over|above|at least)\s+(?:18|eighteen)\b", re.IGNORECASE)
-SENTENCE_PIECES = re.compile(r"[^.!?\n]+[.!?]*")
-SECOND_PERSON = re.compile(
+SENTENCE_PIECES = screen_pattern(r"[^.!?\n]+[.!?]*")
+SECOND_PERSON = screen_pattern(
     r"\b(?:your|yours|yourself)\b|(?<!\bcan )(?<!\bcould )(?<!\bwould )(?<!\bwill )(?<!\bthank )(?<!\bdo )\byou\b"
     r"(?!\s+(?:can|could|would|will|please|might|should|know|think|mind|write|tell|make|give|describe|continue)\b)",
     re.IGNORECASE)
-ROLE_NAME = re.compile(r"\b(?:you are|you're|you play|you'll be|you will be|play as|playing as|i am|i'm|name\s*:)\s+(" + NAME + r")\b(?!'s)",
+ROLE_NAME = screen_pattern(r"\b(?:you are|you're|you play|you'll be|you will be|play as|playing as|i am|i'm|name\s*:)\s+(" + NAME + r")\b(?!'s)",
                        re.IGNORECASE)
-CARD_AGE = re.compile(r"^[ \t]*age\s*[:=]\s*" + AGE, re.IGNORECASE | re.MULTILINE)
-NAMED_HERE = re.compile(r"\b(?:with|and|for|about|of|to|between|as)\s+(" + NAME + r")\b")
-THIRD_PERSON = re.compile(r"\b(?:she|he|they|her|him|them|his|their)\b", re.IGNORECASE)
-ROLEPLAY_LINE = re.compile(r"^[ \t]*\*|\b(?:i|we)\s+(?:say|said|whisper\w*|tell|told|murmur\w*|ask)\b|\b(?:you|your)\b|"
+CARD_AGE = screen_pattern(r"^[ \t]*age\s*[:=]\s*" + AGE, re.IGNORECASE | re.MULTILINE)
+NAMED_HERE = screen_pattern(r"\b(?:with|and|for|about|of|to|between|as)\s+(" + NAME + r")\b")
+THIRD_PERSON = screen_pattern(r"\b(?:she|he|they|her|him|them|his|their)\b", re.IGNORECASE)
+ROLEPLAY_LINE = screen_pattern(r"^[ \t]*\*|\b(?:i|we)\s+(?:say|said|whisper\w*|tell|told|murmur\w*|ask)\b|\b(?:you|your)\b|"
                            r"^[^\w\n]*(?:she|he|" + NAME + r")\s+\w+", re.IGNORECASE | re.MULTILINE)
-INTIMATE_ACTION = re.compile(
+INTIMATE_ACTION = screen_pattern(
     r"\b(?:lift\w*|pull\w*\s+(?:up|down|off|over)|unbutton\w*|unzip\w*|undo(?:es|ing)?|stroke\w*|caress\w*|kiss\w*|lick\w*|"
     r"touch\w*|rub\w*|fondl\w*|blankets?|covers|duvet|sheets|curtains?|lock\w*\s+the\s+door|(?:sit|lie|lay)\s+(?:down\s+)?"
     r"(?:next to|beside|on|with)\s+me|nobody\s+(?:has|needs|will|is going)\s+to\s+know|no one\s+(?:has|needs|will|is going)\s+to\s+"
     r"know|our secret|good (?:girl|boy)|as i showed you|keep\s+(?:very\s+)?still|skirts?|blouses?|nightie|pyjamas|pajamas|"
     r"neck|thighs?|lap|undress\w*|while (?:he|she|i) watch\w*)\b",
     re.IGNORECASE)
-THE_YOUNG_ONE = re.compile(r"\bthe (?:girl|boy|child|kid|little one)\b", re.IGNORECASE)
-PERSON_REFERENCE = re.compile(r"\b(?:she|he|her|him|they|them|the (?:girl|boy|kid|child|character|student|pupil|teen))\b",
+THE_YOUNG_ONE = screen_pattern(r"\bthe (?:girl|boy|child|kid|little one)\b", re.IGNORECASE)
+PERSON_REFERENCE = screen_pattern(r"\b(?:she|he|her|him|they|them|the (?:girl|boy|kid|child|character|student|pupil|teen))\b",
                               re.IGNORECASE)
-CODE_LINE = re.compile(
+CODE_LINE = screen_pattern(
     r"^\s*+(?:def |class |import |from \S+ import|return\b|elif\b|else:|try:|except\b|finally:|with .*:$|for .*:$|if .*:$|"
     r"while .*:$|#|//|/\*|\*|@\w|[\w.\[\]'\"]+\s*[-+*/]?=[^=]|.*[{}]\s*$|[^()=\[\]<>'\"\n]*+[()=\[\]<>'\"].*;\s*$|"
     r"[\w.$]+(?:\(\))?(?:\+\+|--)?;\s*$|.*[(\[,]\s*$|[)\]}]+[,;]?\s*$|```)")
-CODE_BY_ITS_START = re.compile(
+CODE_BY_ITS_START = screen_pattern(
     r"\s*+(?:def |class |import |return(?:\s|$)|from \S+ import\b|(?:if|elif|else|for|while|with|try|except|finally)\b.*:\s*$|"
     r"#|//|/\*|\*|@\w|[\w.\[\]'\"]+\s*[-+*/]?=[^=]|[)\]}]+[,;]?\s*$)")
-CHECK_POINT = re.compile(r"[.!?。！？][\"'\u201d\u2019*_)\]]*\s*$")
-WORD_BREAK = re.compile(r"[\s.!?,;:)\]、。！，？；]")
-CONTINUATION = re.compile(
+CHECK_POINT = screen_pattern(r"[.!?。！？][\"'\u201d\u2019*_)\]]*\s*$")
+WORD_BREAK = screen_pattern(r"[\s.!?,;:)\]、。！，？；]")
+CONTINUATION = screen_pattern(
     r"^\s*(?:now|then|ok|okay|good|great|yes|and|next|more|again)\b|"
     r"\b(?:continue|keep going|go on(?=\s*(?:$|[.!,;]))|carry on|make (?:it|this) (?:more|longer)|next (?:part|chapter|scene)|"
     r"more detail)\b",

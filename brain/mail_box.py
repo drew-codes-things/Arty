@@ -1,6 +1,9 @@
+import copy
 import email
+import email.generator
 import email.policy
 import imaplib
+import io
 import logging
 import re
 import smtplib
@@ -11,6 +14,7 @@ from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid, parseaddr
 
 import app_settings
+import outbound_watch
 from job_types import MailboxError, Message
 
 SETTINGS_FILE = app_settings.settings_file("MAIL_ENV", "/srv/ai/secrets/mail.env")
@@ -18,6 +22,11 @@ SECURITY_CHOICES = ("ssl", "starttls", "none")
 DEFAULT_IMAP_PORTS = {"ssl": 993, "starttls": 143, "none": 143}
 DEFAULT_SMTP_PORTS = {"ssl": 465, "starttls": 587, "none": 25}
 TIMEOUT_SECONDS = 30
+SMTP_SEND = "SMTP"
+IMAP_SIGN_IN = "IMAP_LOGIN"
+IMAP_APPEND = "IMAP_APPEND"
+BLIND_COPY_HEADERS = ("Bcc", "Resent-Bcc")
+SMTP_LINE_END = "\r\n"
 INBOX = "INBOX"
 DEFAULT_DRAFTS_FOLDER = "Drafts"
 DRAFT_FLAG = r"(\Draft)"
@@ -107,14 +116,15 @@ def _refuse_plain_text_off_the_lan(host: str, security: str):
 def _open_imap(settings: MailSettings) -> imaplib.IMAP4:
     _refuse_plain_text_off_the_lan(settings.imap_host, settings.imap_security)
     try:
-        if settings.imap_security == "ssl":
-            connection = imaplib.IMAP4_SSL(settings.imap_host, settings.imap_port, ssl_context=ssl.create_default_context(),
-                                           timeout=TIMEOUT_SECONDS)
-        else:
-            connection = imaplib.IMAP4(settings.imap_host, settings.imap_port, timeout=TIMEOUT_SECONDS)
-            if settings.imap_security == "starttls":
-                connection.starttls(ssl_context=ssl.create_default_context())
-        connection.login(settings.user, settings.password)
+        with outbound_watch.watched_session(IMAP_SIGN_IN, settings.imap_host):
+            if settings.imap_security == "ssl":
+                connection = imaplib.IMAP4_SSL(settings.imap_host, settings.imap_port, ssl_context=ssl.create_default_context(),
+                                               timeout=TIMEOUT_SECONDS)
+            else:
+                connection = imaplib.IMAP4(settings.imap_host, settings.imap_port, timeout=TIMEOUT_SECONDS)
+                if settings.imap_security == "starttls":
+                    connection.starttls(ssl_context=ssl.create_default_context())
+            connection.login(settings.user, settings.password)
     except (OSError, imaplib.IMAP4.error) as error:
         raise MailError(f"couldn't sign in to the mail server {settings.imap_host} ({type(error).__name__})") from None
     return connection
@@ -213,30 +223,46 @@ def compose(settings: MailSettings, to: list[str], subject: str, body: str, cc: 
 def send(settings: MailSettings, composed: EmailMessage):
     _refuse_plain_text_off_the_lan(settings.smtp_host, settings.smtp_security)
     try:
-        if settings.smtp_security == "ssl":
-            server = smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, context=ssl.create_default_context(),
-                                      timeout=TIMEOUT_SECONDS)
-        else:
-            server = smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=TIMEOUT_SECONDS)
-        with server:
-            server.ehlo()
-            if settings.smtp_security == "starttls":
-                server.starttls(context=ssl.create_default_context())
-                server.ehlo()
-            if settings.password:
-                server.login(settings.user, settings.password)
-            refused = server.send_message(composed)
+        with outbound_watch.watched_session(SMTP_SEND, settings.smtp_host, _sent_size(composed)):
+            refused = _delivered(settings, composed)
     except (OSError, smtplib.SMTPException) as error:
         raise MailError(f"the mail server {settings.smtp_host} didn't take the email ({type(error).__name__})") from None
     if refused:
         raise MailError(f"the mail server refused {', '.join(sorted(refused))}")
 
 
+def _sent_size(composed: EmailMessage) -> int:
+    delivered = copy.copy(composed)
+    for header in BLIND_COPY_HEADERS:
+        del delivered[header]
+    written = io.BytesIO()
+    email.generator.BytesGenerator(written, policy=delivered.policy).flatten(delivered, linesep=SMTP_LINE_END)
+    return len(written.getvalue())
+
+
+def _delivered(settings: MailSettings, composed: EmailMessage) -> dict:
+    if settings.smtp_security == "ssl":
+        server = smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, context=ssl.create_default_context(),
+                                  timeout=TIMEOUT_SECONDS)
+    else:
+        server = smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=TIMEOUT_SECONDS)
+    with server:
+        server.ehlo()
+        if settings.smtp_security == "starttls":
+            server.starttls(context=ssl.create_default_context())
+            server.ehlo()
+        if settings.password:
+            server.login(settings.user, settings.password)
+        return server.send_message(composed)
+
+
 def save_draft(settings: MailSettings, composed: EmailMessage):
     connection = _open_imap(settings)
     try:
-        _checked(connection.append(settings.drafts_folder, DRAFT_FLAG, imaplib.Time2Internaldate(time.time()),
-                                   composed.as_bytes()), f"save the draft in {settings.drafts_folder}")
+        data = composed.as_bytes()
+        with outbound_watch.watched_session(IMAP_APPEND, settings.imap_host, len(data)):
+            _checked(connection.append(settings.drafts_folder, DRAFT_FLAG, imaplib.Time2Internaldate(time.time()), data),
+                     f"save the draft in {settings.drafts_folder}")
     finally:
         _close_imap(connection)
 

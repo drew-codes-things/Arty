@@ -269,6 +269,12 @@ def protected_write(path, tool, data):
     return point
 
 
+def written_paths():
+    with _lock:
+        points = _kept(_read_points(), time.time())
+    return {point["path"] for point in points}
+
+
 def last_point():
     with _lock:
         points = _kept(_read_points(), time.time())

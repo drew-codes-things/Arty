@@ -35,6 +35,8 @@ DOWNLOAD_PREFIX = "arty-files"
 # Download links go through Caddy's HTTPS front end: browsers block http downloads started from an https page.
 FILES_PUBLIC_URL = (os.environ.get("BRAIN_FILES_URL") or f"http://127.0.0.1:{os.environ.get('BRAIN_PORT', '8081')}").rstrip("/")
 FILE_TTL_SECONDS = 24 * 3600
+PRIVATE_FOLDER_MODE = 0o700
+PRIVATE_FILE_MODE = 0o600
 MAX_UPLOAD_BYTES = 95 * 1024 * 1024  # Cloudflare's free plan refuses request bodies over 100 MB
 ANALYSIS_CHARS = 12_000
 FRAME_WIDTH = 768
@@ -120,10 +122,22 @@ def get(file_id: str) -> dict | None:
     return {**meta, "path": str(folder / "data")}
 
 
+def _private_folder(folder: Path, exist_ok: bool = False) -> Path:
+    folder.mkdir(mode=PRIVATE_FOLDER_MODE, parents=True, exist_ok=exist_ok)
+    folder.chmod(PRIVATE_FOLDER_MODE)
+    return folder
+
+
 def _write_meta(folder: Path, meta: dict):
-    temporary = folder / f".meta-{secrets.token_hex(6)}.json"
-    temporary.write_text(json.dumps(meta))
-    os.replace(temporary, folder / "meta.json")
+    payload = json.dumps(meta)
+    handle, temporary = tempfile.mkstemp(dir=folder, prefix=".meta-", suffix=".json")
+    try:
+        with os.fdopen(handle, "w") as file:
+            file.write(payload)
+        os.replace(temporary, folder / "meta.json")
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
 
 
 def _update(file_id: str, **fields):
@@ -152,8 +166,7 @@ def save_bytes(data: bytes, name: str, mime: str, source: str) -> dict:
     existing = get(file_id)
     if existing:
         return _kept_longer(existing)
-    folder = FILES_DIR / file_id
-    folder.mkdir(parents=True, exist_ok=True)
+    folder = _private_folder(FILES_DIR / file_id, exist_ok=True)
     (folder / "data").write_bytes(data)
     return _finish(folder, name, guess_mime(name, mime), len(data), source)
 
@@ -166,8 +179,7 @@ def save_stream(stream, length: int, name: str, mime: str, source: str) -> dict:
     if length > MAX_UPLOAD_BYTES:
         raise MediaError(f"files can be at most {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
     cleanup()
-    staging = FILES_DIR / f".upload-{secrets.token_hex(8)}"
-    staging.mkdir(parents=True)
+    staging = _private_folder(FILES_DIR / f".upload-{secrets.token_hex(8)}")
     digest = hashlib.sha256()
     remaining = length
     try:
@@ -219,10 +231,27 @@ def touch(file_id: str) -> bool:
 def save_path(path: Path, name: str, source: str) -> dict:
     """Moves a file Arty made (e.g. a conversion) into the store."""
     cleanup()
-    folder = FILES_DIR / secrets.token_hex(12)
-    folder.mkdir(parents=True)
+    folder = _private_folder(FILES_DIR / secrets.token_hex(12))
     shutil.move(str(path), folder / "data")
     return _finish(folder, name, guess_mime(name), (folder / "data").stat().st_size, source)
+
+
+def init():
+    if not FILES_DIR.is_dir():
+        return
+    for folder in FILES_DIR.iterdir():
+        if folder.is_dir() and not folder.is_symlink():
+            _make_stored_file_private(folder)
+
+
+def _make_stored_file_private(folder: Path):
+    meta_file = folder / "meta.json"
+    try:
+        folder.chmod(PRIVATE_FOLDER_MODE)
+        if meta_file.is_file() and not meta_file.is_symlink():
+            meta_file.chmod(PRIVATE_FILE_MODE)
+    except OSError as error:
+        log.warning("couldn't make the stored file %s private: %s", folder.name, error)
 
 
 def cleanup():

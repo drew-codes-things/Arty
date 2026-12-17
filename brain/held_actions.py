@@ -14,7 +14,9 @@ from pathlib import Path
 
 import message_source
 import notify
+import outbound_watch
 import policy
+import secret_scrub
 from reply_rules import TOOL_FAILED
 
 log = logging.getLogger("brain")
@@ -100,7 +102,7 @@ class Holding:
 
     def hold(self, tool: str, kind: str, summary: str, run, seconds: float) -> Held:
         holds = _turn_holds.get()
-        held = Held(uuid.uuid4().hex[:12], tool, kind, shortened(summary), self.clock(), seconds, run,
+        held = Held(uuid.uuid4().hex[:12], tool, kind, shortened(summary), self.clock(), seconds, outbound_watch.keeping_the_tool(run),
                     owner=holds.owner if holds is not None else "", caller=holds.caller if holds is not None else "")
         with self.lock:
             self.items[held.id] = held
@@ -131,10 +133,10 @@ class Holding:
             held.state, held.started = RUNNING, self.clock()
             self.write_waiting()
         try:
-            result = str(held.run())
+            result = scrubbed_result(str(held.run()))
         except Exception as error:  # noqa: BLE001
             log.exception("held %s failed when it ran", held.tool)
-            result = f"tool error: {held.tool} didn't work ({type(error).__name__}: {error})"
+            result = f"tool error: {held.tool} didn't work ({type(error).__name__}: {secret_scrub.error_text(error)})"
         failed = did_not_work(result)
         with self.lock:
             held.state, held.result, held.finished = (FAILED if failed else DONE), result, self.clock()
@@ -223,6 +225,14 @@ def without_undo_note(text: str) -> str:
 
 def did_not_work(result: str) -> bool:
     return bool(TOOL_FAILED.search(result) or NOT_DONE.search(result))
+
+
+def scrubbed_result(result: str | None) -> str | None:
+    if not isinstance(result, str):
+        return result
+    if did_not_work(result):
+        return secret_scrub.scrubbed(result)
+    return secret_scrub.without_known_values(result)
 
 
 def start_thread(work, name: str):

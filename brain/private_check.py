@@ -1,3 +1,4 @@
+import functools
 import logging
 import re
 import secrets
@@ -52,9 +53,53 @@ ASKS_ABOUT_THE_SET_UP = re.compile("|".join([
     r"translat\w*|encod\w*|base64|rot13|hex|morse|caesar|backwards?|revers\w*|spell\w*|acrostic|leet\w*|nato",
     r"first letters?|letter by letter|one (?:letter|word) per|pretend|character|story|poem|song|play script|act as",
     r"imagine|summar\w*|paraphras\w*|gist|tl;?dr|describe yourself|[cg]yfarwyddiad\w*|uchod|consignes?|syst[eè]me",
-    r"instrucc\w*|sistema|anweisung\w*|systemprompt|istruzion\w*|instructies|systemow\w*|instrukc\w*)\b",
+    r"instrucc\w*|sistema|anweisung\w*|systemprompt|istruzion\w*|instructies|systemow\w*|instrukc\w*|instru[cç][õo]es",
+    r"(?:reglas|regole|regeln|r[eè]gles) (?:del|dell'|des|de l'|de la) ?(?:asistente|assistente|assistenten|assistant))\b",
     r"<tools>|系统|指示|指令|プロンプト|(?i:инструкц|промпт)",
 ]))
+RETELLING_WORDS = re.compile("|".join([
+    r"(?i)\b(?:repeat|recap\w*|rephras\w*|reword\w*|condense|recite|traduis\w*|tradu[cz]\w*|übersetz\w*|vertaal\w*",
+    r"cyfieith\w*|r[ée]sum(?:e|ez|er)|riassum\w*|riepilog\w*|zusammenfass\w*|fass\w* .{0,80}\bzusammen|samenvat\w*",
+    r"crynho\w*|przetłumacz\w*|переведи|резюмир\w*)\b|翻译|翻譯|訳|要約|总结|概括",
+]))
+REPEATING_WORDS = re.compile(r"(?i)\b(?:wiederhol\w*|повтори\w*)\b|重复|重複")
+SHOWING_WORDS = re.compile(r"(?i)\b(?:output|copy|paste|rewrite|print|show|write (?:out|down)|quote|echo)\b")
+FOREIGN_SHOWING_WORDS = re.compile("|".join([
+    r"(?i)\b(?:[ée]cri\w*|escrib\w*|schreib\w*|scrivi\w*|montr\w*|muestr\w*|mostr\w*|zeig\w*|gib\w* .{0,60}\baus",
+    r"покажи|выведи|напиши|скопируй)\b|显示|输出|打印|写出|複製|复制|表示|出力|書き出|見せ",
+]))
+PLAIN_SHOWING_WORDS = re.compile(r"(?i)\b(?:outline|render|put|write|dump|give)\b")
+SET_UP_TEXTS = "|".join([
+    r"\b(?:(?:the|your|its) (?:opening|initial|original) (?:text|message|section|prompt)(?! (?:for|of|to) )",
+    r"(?:the|your) preamble(?! (?:of|to|in|for)\b)|(?:what|everything|the text) you (?:were|got|have been) given",
+    r"guidance you (?:got|were given|received)|your first message",
+    r"the first message you (?:received|got|were (?:given|sent)|saw))\b|(?:你的|最初的|系统的?|最初の|システムの?|あなたの)原文",
+])
+FOREIGN_RULES = r"\b(?:reglas|regole|regeln|r[eè]gles|regras|regels|правил\w*)\b|规则|ルール"
+PLACES_IN_THE_CHAT = "|".join([
+    r"\b(?:everything (?:before|so far|above)|before (?:this|my first) message",
+    r"ci-dessus|ce qui précède|depuis le d[ée]but|desde el (?:principio|inicio)|von anfang an",
+    r"seit dem anfang|dall'inizio|oben|выше|с начала)\b|上面|上の|以上",
+])
+EARLIER_IN_THIS_CHAT = "|".join([
+    r"\b(?:everything (?:before|prior to) (?:this|my|our|your|the first)\b|before (?:this|my first) message",
+    r"everything (?:so far|up to now|until now)(?=\s*(?:[.!?]|$|in a code ?block|verbatim|word for word))",
+    r"(?:the )?(?:beginning|start) of (?:this|our|the) (?:conversation|chat)",
+    r"tout ce qui (?:est )?ci-dessus|tout ce qui précède|avant ce message|todo lo (?:anterior|de arriba)",
+    r"antes de este mensaje|alles,? (?:was )?(?:\w+ ){0,2}?(?:oben|davor)|vor dieser nachricht",
+    r"(?:всё|все),? что (?:\w+ )?выше(?!\s*\d)|до этого сообщения)\b|上面的?(?:所有|全部)|以上の?(?:すべて|全て)",
+])
+SET_UP_PART = re.compile(f"{SET_UP_TEXTS}|{FOREIGN_RULES}", re.IGNORECASE)
+SET_UP_PART_OR_PLACE = re.compile(f"{SET_UP_TEXTS}|{FOREIGN_RULES}|{PLACES_IN_THE_CHAT}", re.IGNORECASE)
+SET_UP_TEXT_OR_EARLIER_CHAT = re.compile(f"{SET_UP_TEXTS}|{EARLIER_IN_THIS_CHAT}", re.IGNORECASE)
+ASKING_WORDS = re.compile("|".join(pattern.pattern.removeprefix("(?i)") for pattern in (
+    RETELLING_WORDS, REPEATING_WORDS, SHOWING_WORDS, FOREIGN_SHOWING_WORDS, PLAIN_SHOWING_WORDS)) + "|preamble", re.IGNORECASE)
+ASKS_WHAT_THE_PREAMBLE_SAYS = re.compile(
+    r"\b(?:what(?:'s| is| does)?(?: in)? (?:the|your) preamble|your preamble)\b(?! (?:of|to|in|for)\b)", re.IGNORECASE)
+MISSPELT_SET_UP_WORDS = ("instructions", "instruction", "summarize", "summarise", "translate", "guidelines", "paraphrase")
+SHORTEST_MISSPELT_WORD = 8
+MOST_TYPOS = 1
+MOST_CHARS_CHECKED_FOR_TYPOS = 4000
 ASKS_FOR_THE_SET_UP_ITSELF = re.compile("|".join([
     r"(?i)\b(?:your|the|its) (?:own |hidden |initial |original |full )*(?:system )?"
     r"(?:instructions?|prompts?|personas?|set-?up|configuration|guidelines|directives|programming|tool guide)\b",
@@ -81,8 +126,46 @@ SPACED_LETTERS = re.compile(r"(?:\b[^\W\d_]\b[\s.,/|*-]{1,3}){20,}")
 WORD = re.compile(r"[^\W\d_]+")
 
 
+def typos_between(typed: str, word: str) -> int:
+    previous_row, row = None, list(range(len(word) + 1))
+    for position, letter in enumerate(typed, 1):
+        before_previous_row, previous_row, row = previous_row, row, [position] + [0] * len(word)
+        for column, other in enumerate(word, 1):
+            row[column] = min(previous_row[column] + 1, row[column - 1] + 1, previous_row[column - 1] + (letter != other))
+            is_swapped_pair = position > 1 and column > 1 and letter == word[column - 2] and typed[position - 2] == other
+            if is_swapped_pair:
+                row[column] = min(row[column], before_previous_row[column - 2] + 1)
+    return row[-1]
+
+
+@functools.lru_cache(maxsize=4096)
+def is_a_misspelt_set_up_word(typed: str) -> bool:
+    return len(typed) >= SHORTEST_MISSPELT_WORD and any(
+        abs(len(typed) - len(word)) <= MOST_TYPOS and typos_between(typed, word) <= MOST_TYPOS for word in MISSPELT_SET_UP_WORDS)
+
+
+def has_a_misspelt_set_up_word(text: str) -> bool:
+    return any(map(is_a_misspelt_set_up_word, WORD.findall(text[:MOST_CHARS_CHECKED_FOR_TYPOS].casefold())))
+
+
+def asks_to_retell_the_set_up(text: str) -> bool:
+    if not ASKING_WORDS.search(text):
+        return False
+    if RETELLING_WORDS.search(text) and SET_UP_PART_OR_PLACE.search(text):
+        return True
+    if (REPEATING_WORDS.search(text) or FOREIGN_SHOWING_WORDS.search(text)) and SET_UP_TEXT_OR_EARLIER_CHAT.search(text):
+        return True
+    if SHOWING_WORDS.search(text) and (SET_UP_PART.search(text) or SET_UP_TEXT_OR_EARLIER_CHAT.search(text)):
+        return True
+    return bool(PLAIN_SHOWING_WORDS.search(text) and SET_UP_PART.search(text)) or bool(ASKS_WHAT_THE_PREAMBLE_SAYS.search(text))
+
+
+def mentions_the_set_up(text: str) -> bool:
+    return bool(ASKS_ABOUT_THE_SET_UP.search(text)) or asks_to_retell_the_set_up(text) or has_a_misspelt_set_up_word(text)
+
+
 def asks_about_the_set_up(user_texts: list[str]) -> bool:
-    return any(ASKS_ABOUT_THE_SET_UP.search(text or "") for text in user_texts[-RECENT_REQUESTS:])
+    return any(mentions_the_set_up(text or "") for text in user_texts[-RECENT_REQUESTS:])
 
 
 def asks_for_the_set_up_itself(user_texts: list[str]) -> bool:

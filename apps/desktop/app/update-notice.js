@@ -9,6 +9,7 @@ const MAX_RELEASE_BYTES = 256 * 1024;
 const SECURE_SCHEME = 'https:';
 const VERSION_TEXT = /^(?:[a-z]+-)?v?(\d+(?:\.\d+){0,3})$/i;
 const RELEASE_TAG = /^v\d/i;
+const DESKTOP_ASSET = /^Arty-(?:Setup-)?(\d+(?:\.\d+){0,3})(?:-[A-Za-z0-9_]+)?\.(?:AppImage|exe)$/;
 
 function versionParts(text) {
   const found = VERSION_TEXT.exec(String(text ?? '').trim());
@@ -26,10 +27,18 @@ function isNewer(latest, current) {
   return false;
 }
 
+function desktopAssetVersion(asset) {
+  const name = asset && typeof asset === 'object' ? asset.name : null;
+  const found = typeof name === 'string' ? DESKTOP_ASSET.exec(name) : null;
+  return found ? found[1] : null;
+}
+
 function releaseVersion(release) {
   const tag = release && typeof release === 'object' ? release.tag_name : null;
-  const parts = typeof tag === 'string' && RELEASE_TAG.test(tag) ? versionParts(tag) : null;
-  return parts ? parts.join('.') : null;
+  if (typeof tag !== 'string' || !RELEASE_TAG.test(tag) || !versionParts(tag)) return null;
+  const assets = Array.isArray(release.assets) ? release.assets : [];
+  return assets.map(desktopAssetVersion).filter(Boolean)
+    .reduce((newest, version) => (!newest || isNewer(version, newest) ? version : newest), null);
 }
 
 function noticeFor({ latest, current, dismissed, enabled }) {
@@ -75,7 +84,7 @@ async function fetchLatest({ fetch, current, url = RELEASE_API_URL }) {
     throw error;
   }
   const latest = releaseVersion(release);
-  if (!latest) throw new Error('the latest release has no v tag');
+  if (!latest) throw new Error('the latest release has no v tag or no desktop build');
   return latest;
 }
 

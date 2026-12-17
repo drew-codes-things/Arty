@@ -9,6 +9,7 @@ import models
 import inbox_tidy
 import notify
 import policy
+import secret_scrub
 import store
 
 from native_tools import NATIVE_TOOLS
@@ -53,6 +54,10 @@ def fix_still_needed(waiting: dict) -> tuple[bool, str]:
 
 
 def run_approved_call(call: dict) -> str:
+    return held_actions.scrubbed_result(approved_call_result(call))
+
+
+def approved_call_result(call: dict) -> str:
     name, arguments = call["name"], call.get("arguments") or {}
     if name == inbox_tidy.APPLY_TOOL:
         return inbox_tidy.apply_approved(inbox_tidy.connected(), arguments)
@@ -84,7 +89,7 @@ def run_in_order(calls: list) -> str:
             outcome = run_approved_call(call)
         except Exception as error:  # noqa: BLE001
             log.exception("an approved %s failed after its undo window", call["name"])
-            outcome = f"failed, so it was not sent: {error}"
+            outcome = f"failed, so it was not sent: {secret_scrub.error_text(error)}"
         results.append(f"{call['name']}: {outcome}")
         if held_actions.did_not_work(outcome):
             results += [f"{left['name']}: {NOT_SENT_AFTER_A_FAILURE}" for left in calls[index + 1:]]
@@ -109,7 +114,7 @@ def run_approved_calls(state: dict, calls: list, note: str, keep_record) -> None
             outcome = run_approved_call(call)
         except Exception as error:
             log.exception("an approved %s failed", call["name"])
-            tool_result(state, call["name"], SEND_FAILED.format(error=error))
+            tool_result(state, call["name"], SEND_FAILED.format(error=secret_scrub.error_text(error)))
             for left in calls[index + 1:]:
                 tool_result(state, left["name"], NOT_SENT_AFTER_A_FAILURE)
             keep_record(state)
@@ -200,8 +205,8 @@ def process_task(task: dict):
 
 def fail_task(task: dict, error: Exception):
     try:
-        store.update_task(task["id"], status="failed", result=f"failed: {error}")
-        notify.send(f"Arty: task #{task['id']} failed", f"{task['title']}\n\n{error}", category=notify.TASKS)
+        store.update_task(task["id"], status="failed", result=f"failed: {secret_scrub.error_text(error)}")
+        notify.send(f"Arty: task #{task['id']} failed", f"{task['title']}\n\n{secret_scrub.error_text(error)}", category=notify.TASKS)
     except Exception:
         log.exception("couldn't record that task %s failed", task["id"])
 

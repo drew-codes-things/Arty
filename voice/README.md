@@ -212,7 +212,7 @@ own key and id (`{"token": ..., "device": ...}`); only a SHA-256 of the key is k
 (default `/var/lib/arty-voice/headset-devices.json`, so the unit needs `StateDirectory=arty-voice`). For such a
 headset, `/identity?nonce=...&device=<id>` uses the hex SHA-256 of its key as the HMAC key. `HEADSET_TOKEN` stays the
 owner key: only it makes codes, lists headsets (`GET /pair/devices`) and forgets one (`POST /pair/forget`,
-`{"device": "<id>"}`). A redeem without a name still gets the shared key until `HEADSET_LEGACY_PAIRING=0`.
+`{"device": "<id>"}`). A redeem without a name is refused, because the shared key cannot be revoked; an old headset app that sends no name can be allowed again with `HEADSET_LEGACY_PAIRING=1`. Forgetting a headset also closes its open connection.
 `HEADSET_HOST` picks the listen address (default 0.0.0.0).
 `headset_panels.py` sends each headset a `panels` message on connect and every minute: servers (the brain's
 `homelab__service_status` tool), weather (`weather` tool), the next 7 days of calendar events and the next reminders

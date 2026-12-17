@@ -4,6 +4,7 @@
 const AGENT = "http://127.0.0.1:9334";
 const RETRY_MS = 3000;
 const RESULTS_WAIT_MS = 20000;
+const SENT_SEARCH_WAIT_MS = 4000;
 const THREAD_WAIT_MS = 12000;
 const POLL_MS = 400;
 const SETTLE_MS = 1000;
@@ -189,7 +190,7 @@ async function waitForLoad(tabId) {
 const signedOut = (url) => !String(url || "").startsWith("https://mail.google.com/");
 
 // Opens a Gmail search and waits for its rows (or "No messages matched"). Returns {tab, blocked?}.
-async function search(query) {
+async function search(query, waitMs = RESULTS_WAIT_MS) {
   let tab = await gmailTab();
   tab = await waitForLoad(tab.id);
   if (!signedOut(tab.url)) {
@@ -203,24 +204,24 @@ async function search(query) {
   await chrome.tabs.update(tab.id, { url });
   if (repeat) {
     // Reloading before the address has changed would reload the email that was open, not the search.
-    const deadline = Date.now() + RESULTS_WAIT_MS;
+    const deadline = Date.now() + waitMs;
     while ((await chrome.tabs.get(tab.id)).url !== url && Date.now() < deadline) await sleep(POLL_MS / 4);
     await chrome.tabs.reload(tab.id);
   }
-  const deadline = Date.now() + RESULTS_WAIT_MS;
+  const deadline = Date.now() + waitMs;
   while (Date.now() < deadline) {
     await sleep(POLL_MS);
     tab = await chrome.tabs.get(tab.id);
     if (tab.status !== "complete") continue;
     // A fresh window passes through accounts.google.com on its way to the inbox, so only judge once loaded.
     if (signedOut(tab.url)) {
-      if (Date.now() > deadline - RESULTS_WAIT_MS / 2) break;
+      if (Date.now() > deadline - waitMs / 2) break;
       continue;
     }
     const state = await inPage(tab.id, pageState).catch(() => null);
     if (state && state.ready) {
       await sleep(SETTLE_MS);
-      return { tab };
+      return { tab, shown: true };
     }
   }
   tab = await chrome.tabs.get(tab.id);
@@ -271,17 +272,27 @@ async function openCompose(wanted) {
   return { tab, shown: null };
 }
 
-async function foundInSent(subject) {
-  const { tab, blocked } = await search(`in:sent newer_than:1d subject:"${subject.replace(/"/g, "")}"`);
-  if (blocked) return false;
+const NO_SUBJECT_SHOWN = "(no subject)";
+
+async function sentCount(subject) {
+  const quoted = subject ? ` subject:"${subject.replace(/"/g, "")}"` : "";
+  const { tab, blocked, shown } = await search(`in:sent newer_than:1d${quoted}`, SENT_SEARCH_WAIT_MS);
+  if (blocked || !shown) return null;
   const rows = (await inPage(tab.id, pageRows)) || [];
-  return rows.some((row) => row.subject === subject);
+  return rows.filter((row) => row.subject === (subject || NO_SUBJECT_SHOWN)).length;
+}
+
+async function appearedInSent(subject, countBefore) {
+  if (countBefore === null) return false;
+  const countAfter = await sentCount(subject);
+  return countAfter !== null && countAfter > countBefore;
 }
 
 async function send(args) {
   const wanted = { to: addressList(args.to), cc: addressList(args.cc), subject: String(args.subject || ""),
                    body: String(args.body || "") };
   if (!wanted.to.length) return { error: "there was no address to send it to, so nothing was sent" };
+  const sentBefore = await sentCount(wanted.subject);
   const { tab, shown } = await openCompose(wanted);
   if (signedOut((await chrome.tabs.get(tab.id)).url)) {
     return { blocked: "the Gmail window on my desktop isn't signed in to Google" };
@@ -300,7 +311,7 @@ async function send(args) {
     }
     if (!state.composeOpen) break;
   }
-  if (await foundInSent(wanted.subject)) return { sent: true, confirmed: "found in Sent" };
+  if (await appearedInSent(wanted.subject, sentBefore)) return { sent: true, confirmed: "found in Sent" };
   return { error: "Gmail didn't confirm the email was sent; look in Sent before trying again" };
 }
 

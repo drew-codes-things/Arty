@@ -1,6 +1,7 @@
 import io
 import os
 import shlex
+import socket
 import subprocess
 import sys
 import urllib.error
@@ -11,6 +12,19 @@ import pytest
 
 pytest.importorskip("mcp.server.fastmcp")
 import research_server as research
+
+
+PUBLIC_ADDRESS = "93.184.215.14"
+
+
+def pinned(url):
+    return research.PinnedAddress(url=url, host="example.com", port=443, addresses=(PUBLIC_ADDRESS,))
+
+
+@pytest.fixture
+def public_names(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, *rest, **named: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", (PUBLIC_ADDRESS, port))])
 
 
 @pytest.fixture
@@ -238,7 +252,7 @@ def test_downloaded_documents_never_overwrite_an_existing_file(tmp_path, monkeyp
     (home / "Downloads").mkdir(parents=True)
     (home / "Downloads" / "report.pdf").write_text("mine")
     (home / "Downloads" / "report (1).pdf").write_text("mine too")
-    script = research.download_script("https://example.com/files/report.pdf")
+    script = research.download_script(pinned("https://example.com/files/report.pdf"))
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     (fake_bin / "curl").write_text('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && { shift; printf downloaded > "$1"; }; shift; done\n')
@@ -261,7 +275,7 @@ def test_download_names_are_safe(url, expected):
     assert research.download_name(url) == expected
 
 
-def test_read_document_uses_the_name_the_download_got(monkeypatch):
+def test_read_document_uses_the_name_the_download_got(monkeypatch, public_names):
     commands = []
 
     def fake_remote(command, **kwargs):
@@ -278,7 +292,7 @@ def test_read_document_uses_the_name_the_download_got(monkeypatch):
 def test_a_download_never_follows_a_redirect_by_itself(tmp_path):
     home = tmp_path / "home"
     (home / "Downloads").mkdir(parents=True)
-    script = research.download_script("https://example.com/files/report.pdf")
+    script = research.download_script(pinned("https://example.com/files/report.pdf"))
     assert " -L" not in script and "--location" not in script
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
@@ -292,7 +306,7 @@ def test_a_download_never_follows_a_redirect_by_itself(tmp_path):
     assert list((home / "Downloads").iterdir()) == []
 
 
-def test_read_document_hands_a_redirect_back_instead_of_reading_it(monkeypatch):
+def test_read_document_hands_a_redirect_back_instead_of_reading_it(monkeypatch, public_names):
     commands = []
 
     def fake_remote(command, **kwargs):

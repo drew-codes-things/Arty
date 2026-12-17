@@ -1,19 +1,73 @@
+import asyncio
+import contextlib
 import http.client
+import io
 import json
 import os
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 HUB_FOLDER = Path(__file__).resolve().parents[1]
 REPO = HUB_FOLDER.parent
 FAKE_TOOLS = Path(__file__).resolve().parent / "fake_tools.py"
+BUSY_TOOLS = Path(__file__).resolve().parent / "busy_tools.py"
+BUSY_SECONDS = 3
+QUICK_PING_SECONDS = 0.5
 KEY = "hub-test-key-0123456789"
 START_SECONDS = 60
+STDERR_SECONDS = 10
+LEAKED_TOKEN = "madeUpStderrToken0123456789"
+REMEMBERED_KEY = "Zx9-madeupkey-ABCDEFG"
+KEY_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7madeup"
+CHILD_SECONDS = 20
+NOISY_CHILD = ("import sys\nfor i in range(20000):\n    sys.stderr.write('line %d padding padding padding\\n' % i)\n"
+               "    sys.stderr.flush()\nprint('child finished')")
+
+
+class BreaksAfterOneLine:
+    def __init__(self, error):
+        self.error, self.lines = error, 0
+
+    def write(self, text):
+        self.lines += 1
+        if self.lines > 1:
+            raise self.error
+
+    def flush(self):
+        pass
+
+
+def open_scrubber():
+    caught = io.StringIO()
+    reading_end, writing_end = os.pipe()
+    reader = threading.Thread(target=tool_hub.pass_scrubbed_lines, args=(reading_end, caught), daemon=True)
+    reader.start()
+    return caught, open(writing_end, "w"), reader
+
+
+def shown_once(caught: io.StringIO, wanted: str, seconds: float) -> str:
+    deadline = time.monotonic() + seconds
+    while wanted not in caught.getvalue() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return caught.getvalue()
+
+
+def through_the_scrubber(text: str) -> str:
+    caught = io.StringIO()
+    reading_end, writing_end = os.pipe()
+    reader = threading.Thread(target=tool_hub.pass_scrubbed_lines, args=(reading_end, caught))
+    reader.start()
+    with open(writing_end, "w") as writer:
+        writer.write(text)
+    reader.join(CHILD_SECONDS)
+    return caught.getvalue()
 RESTART_SECONDS = 30
 OWN_APPS = {"drive": "https://drive.example.org", "calendar": "https://calendar.example.org",
             "starfire": "https://starfire.example.org"}
@@ -238,6 +292,184 @@ class RunningHub(unittest.TestCase):
         self.assertEqual(set(stock["parameters"]["properties"]["item"]["properties"]), {"name", "count"})
         self.assertEqual(hub.call("fake__add", {"first": 1, "second": 1}), "2")
         self.assertIn("the fake tool broke", hub.call("fake__fail", {}))
+
+
+class ToolServerErrors(unittest.TestCase):
+    def setUp(self):
+        tool_hub.secret_scrub.remember(REMEMBERED_KEY)
+        self.addCleanup(tool_hub.secret_scrub.forget_all)
+
+    def test_a_broken_stderr_does_not_stop_the_tool_server(self):
+        for error in (OSError(32, "Broken pipe"), ValueError("I/O operation on closed file")):
+            with self.subTest(error=type(error).__name__), \
+                    tool_hub.scrubbed_errlog("broken", BreaksAfterOneLine(error)) as errlog:
+                child = subprocess.Popen([sys.executable, "-c", NOISY_CHILD], stderr=errlog, stdout=subprocess.PIPE)
+                try:
+                    out, _ = child.communicate(timeout=CHILD_SECONDS)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.communicate()
+                    self.fail("the tool server blocked on its stderr")
+                self.assertEqual((child.returncode, out.strip()), (0, b"child finished"))
+
+    def test_a_private_key_over_several_lines_is_masked(self):
+        pem = f"key follows -----BEGIN PRIVATE KEY-----\n{KEY_BODY}\n{KEY_BODY}\n-----END PRIVATE KEY----- done\nnext line\n"
+        shown = through_the_scrubber(pem)
+        self.assertNotIn(KEY_BODY, shown)
+        self.assertEqual(shown, "key follows [hidden] done\nnext line\n")
+
+    def test_a_private_key_cut_off_in_stderr_is_masked(self):
+        shown = through_the_scrubber(f"-----BEGIN RSA PRIVATE KEY-----\n{KEY_BODY}\n")
+        self.assertNotIn(KEY_BODY, shown)
+        self.assertIn("[hidden]", shown)
+
+    def test_a_line_that_only_mentions_a_key_does_not_hold_the_rest(self):
+        caught, writer, reader = open_scrubber()
+        with writer:
+            writer.write("ERROR: expected a -----BEGIN PRIVATE KEY----- header in id_file\n")
+            writer.write("".join(f"ordinary log line {index}\n" for index in range(3)))
+            writer.flush()
+            shown = shown_once(caught, "ordinary log line 2\n", 1.0)
+        reader.join(CHILD_SECONDS)
+        self.assertTrue(shown.startswith("ERROR: expected a [hidden]\nordinary log line 0\n"), shown)
+        for index in range(3):
+            self.assertIn(f"ordinary log line {index}\n", shown)
+
+    def test_a_key_followed_by_silence_is_masked_within_the_hold_limit(self):
+        limit = getattr(tool_hub, "KEY_HOLD_SECONDS", 3.0)
+        caught, writer, reader = open_scrubber()
+        with writer:
+            writer.write(f"starting\n-----BEGIN PRIVATE KEY-----\n{KEY_BODY}\n")
+            writer.flush()
+            shown = shown_once(caught, "[hidden]", limit + 2)
+        reader.join(CHILD_SECONDS)
+        self.assertIn("starting\n[hidden]", shown)
+        self.assertNotIn(KEY_BODY, caught.getvalue())
+
+    def test_a_key_interrupted_by_a_log_line_stays_hidden(self):
+        pem = (f"-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00FF\n\n{KEY_BODY}\n"
+               f"{KEY_BODY}\nworker 3 restarted\nnext line\n")
+        shown = through_the_scrubber(pem)
+        self.assertNotIn(KEY_BODY, shown)
+        self.assertTrue(shown.endswith("worker 3 restarted\nnext line\n"), shown)
+
+    def test_a_key_longer_than_the_block_hides_its_tail(self):
+        body = "".join(f"{KEY_BODY}{index:04d}\n" for index in range(tool_hub.KEY_BLOCK_LINES * 2))
+        shown = through_the_scrubber(f"-----BEGIN PRIVATE KEY-----\n{body}-----END PRIVATE KEY-----\nback to normal\n")
+        self.assertNotIn(KEY_BODY, shown)
+        self.assertTrue(shown.endswith("back to normal\n"), shown[-80:])
+
+    def test_a_long_line_is_scrubbed_whole(self):
+        shown = through_the_scrubber("x" * (64 * 1024 - 10) + f"{REMEMBERED_KEY} tail\nnext\n")
+        self.assertNotIn(REMEMBERED_KEY, shown)
+        self.assertNotIn("Zx9-madeup", shown)
+        self.assertNotIn("key-ABCDEFG", shown)
+        self.assertTrue(shown.endswith("[hidden] tail\nnext\n"))
+
+    def test_a_line_over_the_cap_is_cut_after_its_scrub(self):
+        cap = tool_hub.STDERR_LINE_CHARS
+        shown = through_the_scrubber("y" * (cap - 20) + " seen " + REMEMBERED_KEY + "z" * 50 + "\nnext\n")
+        self.assertNotIn("Zx9-madeup", shown)
+        self.assertNotIn("zzz", shown)
+        self.assertTrue(shown.startswith("yyyy"))
+        self.assertTrue(shown.endswith(" seen " + tool_hub.LINE_CUT + "\nnext\n"), shown[-60:])
+
+    def test_what_a_tool_server_writes_to_stderr_is_masked(self):
+        parameters = tool_hub.StdioServerParameters(
+            command=sys.executable, args=[str(FAKE_TOOLS)], env={"FAKE_STDERR": f"starting with Authorization: Bearer {LEAKED_TOKEN}"})
+        server = tool_hub.ToolServer("fake", parameters)
+        caught = io.StringIO()
+
+        async def run_until_it_has_spoken():
+            running = asyncio.create_task(server.run_once())
+            await asyncio.wait_for(server.settled.wait(), START_SECONDS)
+            deadline = time.monotonic() + STDERR_SECONDS
+            while "starting with" not in caught.getvalue() and time.monotonic() < deadline:
+                await asyncio.sleep(0.1)
+            running.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await running
+
+        with unittest.mock.patch.object(sys, "stderr", caught):
+            asyncio.run(run_until_it_has_spoken())
+        self.assertIn("starting with Authorization: [hidden]", caught.getvalue())
+        self.assertNotIn(LEAKED_TOKEN, caught.getvalue())
+
+    def test_a_lost_tool_server_is_logged_with_the_real_error_inside_the_group(self):
+        server = tool_hub.ToolServer("fake", tool_hub.StdioServerParameters(command=sys.executable, args=[]))
+        failure = ExceptionGroup("unhandled errors in a TaskGroup", [
+            ExceptionGroup("inner", [TimeoutError("ping gave no answer")]), ConnectionError("pipe closed")])
+
+        async def always_fails():
+            raise failure
+
+        async def stop_after_one_round(_seconds):
+            raise asyncio.CancelledError
+
+        server.run_once = always_fails
+        with unittest.mock.patch.object(tool_hub.asyncio, "sleep", stop_after_one_round):
+            with self.assertLogs("tool_hub", level="WARNING") as logged:
+                with self.assertRaises(asyncio.CancelledError):
+                    asyncio.run(server.keep_running())
+        line = logged.records[0].getMessage()
+        self.assertIn("TimeoutError: ping gave no answer", line)
+        self.assertIn("ConnectionError: pipe closed", line)
+
+
+async def started(server):
+    running = asyncio.create_task(server.run_once())
+    await asyncio.wait_for(server.settled.wait(), START_SECONDS)
+    return running
+
+
+async def stopped(running):
+    running.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await running
+
+
+@unittest.mock.patch.multiple(tool_hub, PING_EVERY_SECONDS=QUICK_PING_SECONDS, PING_TIMEOUT_SECONDS=QUICK_PING_SECONDS)
+class BusyToolServers(unittest.TestCase):
+    def server(self):
+        return tool_hub.ToolServer("busy", tool_hub.StdioServerParameters(command=sys.executable, args=[str(BUSY_TOOLS)]))
+
+    def test_a_call_longer_than_the_ping_timeout_finishes_and_keeps_the_server(self):
+        server = self.server()
+
+        async def call_while_pings_go_unanswered():
+            running = await started(server)
+            session = server.session
+            try:
+                result = await server.call("hold_the_loop", {"seconds": BUSY_SECONDS})
+                return result, server.session is session and not running.done()
+            finally:
+                await stopped(running)
+
+        result, kept = asyncio.run(call_while_pings_go_unanswered())
+        self.assertEqual(tool_hub.result_response(result), (200, f"held {BUSY_SECONDS}"))
+        self.assertTrue(kept)
+
+    def test_an_unanswered_ping_with_no_call_running_restarts_it_and_says_why(self):
+        server = self.server()
+
+        async def freeze_then_wait():
+            running = await started(server)
+            await server.call("freeze_later", {"seconds": BUSY_SECONDS})
+            done, _ = await asyncio.wait({running}, timeout=BUSY_SECONDS + START_SECONDS)
+            if not done:
+                await stopped(running)
+                return None
+            return running.exception()
+
+        error = asyncio.run(freeze_then_wait())
+        self.assertIsNotNone(error)
+        reason = tool_hub.what_went_wrong(error)
+        self.assertIn("ping got no answer", reason)
+        self.assertNotIn("sub-exception", reason)
+
+    def test_what_went_wrong_names_each_cause_in_a_group(self):
+        group = ExceptionGroup("unhandled errors in a TaskGroup", [TimeoutError(), ConnectionError("pipe closed")])
+        self.assertEqual(tool_hub.what_went_wrong(group), "TimeoutError; ConnectionError: pipe closed")
 
 
 class Settings(unittest.TestCase):

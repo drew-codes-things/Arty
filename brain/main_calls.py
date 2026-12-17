@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 import engine_guard
 import models
+import secret_scrub
 
 from settings import CONFIG_FILE
 
@@ -73,7 +74,8 @@ def label(main: MainModel, name: str) -> str:
 
 
 def plain_reason(text: str) -> str:
-    words = " ".join("".join(character if character.isprintable() else " " for character in text).split())
+    shown = secret_scrub.scrubbed(text)
+    words = " ".join("".join(character if character.isprintable() else " " for character in shown).split())
     return words[:REASON_CHARS].rstrip() or NO_DETAILS
 
 

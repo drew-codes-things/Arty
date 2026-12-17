@@ -71,7 +71,9 @@ def served(monkeypatch):
     return TestClient(TestServer(headset.build_app(None, None)))
 
 
-def test_only_the_key_holder_can_make_a_code_and_anyone_with_the_code_gets_the_key_once(monkeypatch):
+def test_only_the_key_holder_can_make_a_code_and_anyone_with_the_code_gets_their_own_key_once(monkeypatch, tmp_path):
+    monkeypatch.setattr(headset, "DEVICES_FILE", str(tmp_path / "headset-devices.json"))
+
     async def run():
         client = served(monkeypatch)
         await client.start_server()
@@ -81,7 +83,7 @@ def test_only_the_key_holder_can_make_a_code_and_anyone_with_the_code_gets_the_k
             made = await client.get("/pair/new", headers={"Authorization": "Bearer right-key"})
             code = (await made.json())["code"]
             plain = await client.get("/pair/new", params={"format": "text"}, headers={"Authorization": "Bearer right-key"})
-            used = await client.post("/pair/redeem", json={"code": code})
+            used = await client.post("/pair/redeem", json={"code": code, "device_name": "Quest 3S"})
             again = await client.post("/pair/redeem", json={"code": code})
             junk = await client.post("/pair/redeem", data="not json")
             return refused.status, wrong_key.status, made.status, len((await plain.text()).strip()), used.status, await used.json(), again.status, junk.status
@@ -91,7 +93,7 @@ def test_only_the_key_holder_can_make_a_code_and_anyone_with_the_code_gets_the_k
     refused, wrong_key, made, plain_length, used, body, again, junk = asyncio.run(run())
     assert (refused, wrong_key, made) == (401, 401, 200)
     assert plain_length == 9
-    assert used == 200 and body == {"token": "right-key"}
+    assert used == 200 and set(body) == {"token", "device"} and body["token"] != "right-key"
     assert again == 400 and junk == 400
 
 

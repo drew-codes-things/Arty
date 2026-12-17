@@ -9,6 +9,7 @@ import app_actions
 import calendar_feed
 import connections
 import docs_reading
+import held_actions
 import job_tools
 import media
 import media_tools
@@ -21,6 +22,7 @@ import research
 import revision_plan
 import safety
 import sharing
+import secret_scrub
 import shopping
 import store
 import wake_pc
@@ -199,6 +201,11 @@ def weather_for(arguments: dict, home: dict | None) -> str:
 
 
 def run_native(name, arguments, config, background, task):
+    result, waiting = native_tool_result(name, arguments, config, background, task)
+    return held_actions.scrubbed_result(result), waiting
+
+
+def native_tool_result(name, arguments, config, background, task):
     """Run one of the brain's own tools. Returns (result text, waiting dict or None)."""
     if name == "recall_conversations":
         return recall(config, arguments.get("query", ""), arguments.get("limit", 5)), None
@@ -300,7 +307,7 @@ def run_native_safely(name, arguments, config, background, task):
         return capped_tool_result(result), waiting
     except NATIVE_TOOL_ERRORS as error:
         log.warning("native tool %s failed: %r", name, error)
-        return f"tool error: {name} didn't work ({type(error).__name__}: {error}). Check what you gave it and try again.", None
+        return f"tool error: {name} didn't work ({type(error).__name__}: {secret_scrub.error_text(error)}). Check what you gave it and try again.", None
 
 
 def week_recap(config) -> str:

@@ -19,7 +19,8 @@ function answer(body, { status = 200, headers = {} } = {}) {
   };
 }
 
-const release = (tag) => ({ tag_name: tag, name: `Arty ${tag}`, assets: [] });
+const desktopAssets = (version) => [{ name: `Arty-${version}-x86_64.AppImage` }, { name: `Arty-Setup-${version}.exe` }, { name: `Arty-${version}.apk` }];
+const release = (tag, assets) => ({ tag_name: tag, name: `Arty ${tag}`, assets: assets ?? (typeof tag === 'string' && /^v\d/i.test(tag) ? desktopAssets(tag.slice(1)) : []) });
 
 test('versions compare as numbers and tolerate a v or a tag prefix', () => {
   assert.ok(notice.isNewer('1.10.0', '1.9.9'));
@@ -48,6 +49,14 @@ test('the latest GitHub release is read defensively and only a v tag counts', ()
   for (const bad of [null, 'text', [], {}, release('1.8.0'), release('desktop-v1.8.0'), release(18), release('v1.8.0<script>'), { tag_name: null }]) {
     assert.equal(notice.releaseVersion(bad), null);
   }
+});
+
+test('a release with no desktop build is not an update, whatever its tag says', () => {
+  assert.equal(notice.releaseVersion(release('v1.9.1', [{ name: 'Arty-1.9.1-server.tar.gz' }, { name: 'SHA256SUMS.txt' }])), null);
+  assert.equal(notice.releaseVersion(release('v1.9.1', [])), null);
+  assert.equal(notice.releaseVersion(release('v1.9.1', [{ name: 'Arty-1.9.0-x86_64.AppImage' }, { name: 'Arty-Setup-1.9.0.exe' }])), '1.9.0');
+  assert.equal(notice.releaseVersion(release('v2.0.0', [{ name: 'Arty-Setup-2.0.0.exe' }, null, { name: 7 }])), '2.0.0');
+  assert.equal(notice.releaseVersion({ tag_name: 'v2.0.0' }), null);
 });
 
 test('the app asks GitHub, never a private server', () => {
@@ -83,7 +92,7 @@ test('an answer over 256 KB, a failed status (such as the 403 of a rate limit) o
   await assert.rejects(notice.fetchLatest({ fetch: async () => answer('{}', { headers: { 'content-length': '999999' } }), current: '1.7.0' }), /over/);
   await assert.rejects(notice.fetchLatest({ fetch: async () => answer('', { status: 403 }), current: '1.7.0' }), /403/);
   await assert.rejects(notice.fetchLatest({ fetch: async () => answer('{"latest":'), current: '1.7.0' }), /not valid JSON/);
-  await assert.rejects(notice.fetchLatest({ fetch: async () => answer({ tag_name: 'nightly' }), current: '1.7.0' }), /no v tag/);
+  await assert.rejects(notice.fetchLatest({ fetch: async () => answer({ tag_name: 'nightly' }), current: '1.7.0' }), /no v tag or no desktop build/);
 });
 
 function fakeTimers() {

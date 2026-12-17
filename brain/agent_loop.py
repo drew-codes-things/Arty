@@ -27,6 +27,7 @@ import main_calls
 import memory_facts
 import message_source
 import models
+import outbound_watch
 import pc_lease
 import pc_turn
 import turn_records
@@ -36,6 +37,7 @@ import private_text
 import recall_left_out
 import revision_plan
 import run_requests
+import secret_scrub
 import sharing
 import shopping
 import store
@@ -113,9 +115,23 @@ def know_the_page(name: str, context: dict):
     policy.remember_tool_result(context, PAGE_READER, connections.hub.call(PAGE_READER, {}))
 
 
+WEB_ADDRESS_ARGUMENTS = {docs_reading.FETCH_TOOL: "url", "research__read_document": "path_or_url"}
+WEB_SCHEMES = ("http://", "https://")
+
+
+def web_address_to_check(name: str, arguments: dict) -> str | None:
+    argument = WEB_ADDRESS_ARGUMENTS.get(name)
+    if argument is None:
+        return None
+    value = str(arguments.get(argument) or "")
+    if name == docs_reading.FETCH_TOOL or value.strip().lower().startswith(WEB_SCHEMES):
+        return value
+    return None
+
+
 def home_network_fetch(name: str, arguments: dict) -> str | None:
-    url = str(arguments.get("url") or "")
-    if name != docs_reading.FETCH_TOOL or not (problem := web_pages.address_problem(url)):
+    url = web_address_to_check(name, arguments)
+    if url is None or not (problem := web_pages.address_problem(url)):
         return None
     return f"{REFUSED_RESULT} {url[:200]}: {problem}."
 
@@ -233,6 +249,10 @@ def message_too_long(config: dict, reason: str) -> MessageTooLong:
 
 
 def engine_error_text(error: Exception) -> str:
+    return secret_scrub.scrubbed(engine_error_detail(error))
+
+
+def engine_error_detail(error: Exception) -> str:
     if not isinstance(error, urllib.error.HTTPError):
         return str(error)
     try:
@@ -1133,7 +1153,8 @@ def request_body(turn: AgentTurn, tools: list) -> dict:
     config, agent = turn.config, turn.run.agent
     think = thinks_this_round(turn)
     if not (agent and turn.run.client_system):
-        turn.history[0] = {"role": "system", "content": with_tool_guide(turn.instructions, tools)}
+        turn.history[0] = {"role": "system",
+                           "content": with_tool_guide(turn.instructions, tools, policy.shared_tool_names(tools, config))}
     options = models.agent_options(config, config["model"], think) if agent else config.get("options", {})
     if turn.answer_from_lookups:
         options = {**options, "temperature": LOOKUP_TEMPERATURE}  # stick to the looked-up facts
@@ -1711,7 +1732,9 @@ def run_tool_call(turn: AgentTurn, call: dict, calls: list) -> dict | None:
     turn.tool_log.append(name)
     step = pc_turn.steps.started(turn.run.steps_key, turn.run.attempt, name, arguments)
     recorded = turn_records.records.step_started(turn.run.steps_key, name, arguments)
-    result, outcome = carried_out(turn, call, calls, name, arguments)
+    with outbound_watch.for_tool(name):
+        result, outcome = carried_out(turn, call, calls, name, arguments)
+    result = held_actions.scrubbed_result(result)
     confirmed = outcome is None and acted({"role": "tool", "tool_name": name, "content": result})
     pc_turn.steps.finished(step, result, confirmed)
     turn_records.records.step_finished(turn.run.steps_key, recorded, result, confirmed)

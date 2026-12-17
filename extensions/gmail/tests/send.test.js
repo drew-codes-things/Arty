@@ -11,17 +11,19 @@ const COMPOSED = {
   body: 'Running late.\n\nSorry!\n', sendButtons: 1,
 };
 
-function loadExtension({ shown = COMPOSED, states = [{ sent: true, asked: '', composeOpen: false }], url, rows = [] } = {}) {
-  const done = { clicks: 0, opened: [], scripts: [] };
+function loadExtension({ shown = COMPOSED, states = [{ sent: true, asked: '', composeOpen: false }], url, rows = [], rowsBefore = rows,
+                         searchShown = true } = {}) {
+  const done = { clicks: 0, opened: [], scripts: [], elapsed: () => clock };
   let clock = 0;
+  let rowReads = 0;
   const tab = { id: 3, status: 'complete', url: url || 'https://mail.google.com/mail/u/0/?view=cm' };
   const answers = {
     pageCompose: () => shown,
     pageClickSend: () => { done.clicks += 1; return true; },
     pageSendState: () => states.shift() || { sent: false, asked: '', composeOpen: true },
     pageMarkStale: () => undefined,
-    pageState: () => ({ ready: true }),
-    pageRows: () => rows,
+    pageState: () => ({ ready: searchShown }),
+    pageRows: () => (rowReads++ === 0 ? rowsBefore : rows),
   };
   const chrome = {
     alarms: { create: () => {}, onAlarm: { addListener: () => {} } },
@@ -53,7 +55,7 @@ test('a compose window holding exactly the approved email is sent once and confi
   const result = await context.run('gmail_send', APPROVED);
   assert.deepStrictEqual(JSON.parse(JSON.stringify(result)), { sent: true, confirmed: 'Gmail said the message was sent' });
   assert.strictEqual(done.clicks, 1);
-  const filled = new URL(done.opened[0]);
+  const filled = new URL(done.opened.find((address) => address.includes('view=cm')));
   assert.strictEqual(filled.searchParams.get('view'), 'cm');
   assert.strictEqual(filled.searchParams.get('to'), 'sam@example.org');
   assert.strictEqual(filled.searchParams.get('su'), 'Late');
@@ -92,14 +94,39 @@ test('a question from Gmail after Send is reported, not answered', async () => {
   assert.strictEqual(done.clicks, 1);
 });
 
-test('with no toast, the email is only called sent once it is found in Sent', async () => {
+test('with no toast, the email is only called sent once a new one is found in Sent', async () => {
   const states = [{ sent: false, asked: '', composeOpen: false }];
-  const found = loadExtension({ states: [...states], rows: [{ subject: 'Late' }] });
+  const found = loadExtension({ states: [...states], rowsBefore: [], rows: [{ subject: 'Late' }] });
   assert.deepStrictEqual(JSON.parse(JSON.stringify(await found.context.run('gmail_send', APPROVED))),
     { sent: true, confirmed: 'found in Sent' });
   const missing = loadExtension({ states: [...states], rows: [] });
   assert.match((await missing.context.run('gmail_send', APPROVED)).error, /look in Sent before trying again/);
   assert.strictEqual(missing.done.clicks, 1);
+});
+
+test('a Sent search Gmail never shows as done is given a few seconds and never counted', async () => {
+  const states = [{ sent: false, asked: '', composeOpen: false }];
+  const unreadable = loadExtension({ states, searchShown: false, rowsBefore: [], rows: [{ subject: 'Late' }] });
+  const result = await unreadable.context.run('gmail_send', APPROVED);
+  assert.match(result.error, /look in Sent before trying again/);
+  assert.strictEqual(unreadable.done.clicks, 1);
+  assert.ok(unreadable.done.elapsed() < 20000, `the two Sent searches took ${unreadable.done.elapsed()} ms`);
+});
+
+test('an earlier email with the same subject does not confirm this one', async () => {
+  const states = [{ sent: false, asked: '', composeOpen: false }];
+  const earlier = loadExtension({ states, rowsBefore: [{ subject: 'Late' }], rows: [{ subject: 'Late' }] });
+  assert.match((await earlier.context.run('gmail_send', APPROVED)).error, /look in Sent before trying again/);
+});
+
+test('an email with no subject is confirmed by a new no-subject row in Sent, not by an old one', async () => {
+  const states = () => [{ sent: false, asked: '', composeOpen: false }];
+  const blank = { ...APPROVED, subject: '' };
+  const shown = { ...COMPOSED, subject: '' };
+  const fresh = loadExtension({ shown, states: states(), rowsBefore: [{ subject: '(no subject)' }], rows: [{ subject: '(no subject)' }, { subject: '(no subject)' }] });
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(await fresh.context.run('gmail_send', blank))), { sent: true, confirmed: 'found in Sent' });
+  const old = loadExtension({ shown, states: states(), rowsBefore: [{ subject: '(no subject)' }], rows: [{ subject: '(no subject)' }] });
+  assert.match((await old.context.run('gmail_send', blank)).error, /look in Sent before trying again/);
 });
 
 test('no confirmation at all is never treated as sent', async () => {

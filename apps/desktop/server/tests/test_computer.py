@@ -25,8 +25,8 @@ def test_risky_commands_ask(command):
 
 
 @pytest.mark.parametrize("command", [
-    "ls ~/Documents", "git status", "python3 script.py", "apt list --installed", "cat README.md",
-    "npm test", "grep -r TODO src", "systemctl status sshd", "apt install -s foo",
+    "ls ~/Documents", "git status", "apt list --installed", "cat README.md",
+    "npm test", "grep -r TODO src", "systemctl status sshd",
     "python3 -m unittest", "python3 -m pytest", "pip list", "npm run build",
 ])
 def test_ordinary_commands_just_run(command):

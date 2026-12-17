@@ -163,7 +163,7 @@ def _embedded_ipv4(address):
 def is_home_address(url: str) -> bool:
     try:
         parts = urlsplit(str(url or "").strip())
-        host = unicodedata.normalize("NFKC", parts.hostname or "").rstrip(".")
+        host = unicodedata.normalize("NFKC", parts.hostname or "").translate(web_host.DOT_LOOKALIKES).rstrip(".")
     except ValueError:
         return False
     if parts.scheme.lower() not in WEB_SCHEMES or not host:

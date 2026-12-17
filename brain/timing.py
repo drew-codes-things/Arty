@@ -30,6 +30,22 @@ HOURS_IN_DAY = 24
 YEARLY = re.compile(r"\b(every|each|yearly|annually)\b")
 WEEKDAY_NAMED = re.compile(r"\b(mon|tue|wed|thu|fri|sat|sun)")
 PARTS_OF_DAY = [("morning", (9, 0)), ("afternoon", (14, 0)), ("evening", (18, 0)), ("tonight", (20, 0)), ("night", (20, 0))]
+DAY_AFTER_TOMORROW = "overmorrow"
+DAYS_AHEAD = {"today": 0, "tonight": 0, "tomorrow": 1, DAY_AFTER_TOMORROW: 2}
+DAY_WORD = re.compile(r"\b(?:today|tonight|tomorrow|overmorrow)(?: (?:morning|afternoon|evening|night))?\b")
+LEADING_DAY_WORD = re.compile(r"(today|tonight|tomorrow|overmorrow)\b")
+REPEATING = re.compile(r"\b(?:every|each|daily|weekdays|weekends)\b")
+AFTER_MIDDAY_PARTS = re.compile(r"\b(?:afternoon|evening|tonight|night|after work)\b")
+AFTER_WORK = re.compile(r"\s*\bafter work\b\s*")
+NIGHT_PARTS = re.compile(r"\b(?:tonight|night)\b")
+MORNING_PART = re.compile(r"\bmorning\b")
+SAYS_AM_OR_PM_OR_WORD = re.compile(r"\d\s*(?:am|pm)\b|\b(?:noon|midday|midnight)\b")
+SAYS_MINUTES = re.compile(r"\d:\d\d")
+NOON_HOUR = 12
+MIDNIGHT = (0, 0)
+SMALL_HOURS_END = (5, 0)
+DAYS_IN_WEEK = 7
+WEEKDAY_YESTERDAY_AHEAD = 6
 
 
 # "at 6" with no am/pm: how people usually mean it (1-6 afternoon/evening, 7-11 morning, 12 midday).
@@ -64,6 +80,54 @@ def _clock(text: str) -> tuple[int, int] | None:
     return hour, minute
 
 
+def _day_word_first(phrase: str) -> str:
+    found = DAY_WORD.search(phrase)
+    if found is None or found.start() == 0 or REPEATING.search(phrase):
+        return phrase
+    rest = " ".join((phrase[:found.start()] + phrase[found.end():]).split())
+    return f"{found.group(0)} {rest}"
+
+
+def _in_part_of_day(clock: tuple[int, int] | None, phrase: str) -> tuple[int, int] | None:
+    if clock is None or SAYS_AM_OR_PM_OR_WORD.search(phrase):
+        return clock
+    hour, minute = clock
+    is_a_bare_hour = SAYS_MINUTES.search(phrase) is None
+    if MORNING_PART.search(phrase) and hour > NOON_HOUR and is_a_bare_hour:
+        return hour - NOON_HOUR, minute
+    if NIGHT_PARTS.search(phrase):
+        if hour == NOON_HOUR and is_a_bare_hour:
+            return MIDNIGHT
+        if (hour - NOON_HOUR, minute) < SMALL_HOURS_END and hour > NOON_HOUR and is_a_bare_hour:
+            return hour - NOON_HOUR, minute
+        if (hour, minute) < SMALL_HOURS_END:
+            return clock
+    if AFTER_MIDDAY_PARTS.search(phrase) and 1 <= hour < NOON_HOUR:
+        return hour + NOON_HOUR, minute
+    return clock
+
+
+def nights_small_hours_shift(ahead: int, clock: tuple[int, int], phrase: str, now: datetime) -> int:
+    is_tonights_midnight = ahead == 0 and clock == MIDNIGHT
+    is_in_the_small_hours = NIGHT_PARTS.search(phrase) is not None and clock < SMALL_HOURS_END
+    if not is_in_the_small_hours and not is_tonights_midnight:
+        return 0
+    is_tonight = ahead == 0 and WEEKDAY_NAMED.search(phrase) is None
+    said_during_the_night = is_tonight and (now.hour, now.minute) < SMALL_HOURS_END
+    return 0 if said_during_the_night and clock > (now.hour, now.minute) else 1
+
+
+def days_to_weekday_night(ahead: int, clock: tuple[int, int], phrase: str, now: datetime) -> int:
+    is_the_night_going_on = (ahead == WEEKDAY_YESTERDAY_AHEAD and WEEKDAY_NAMED.search(phrase) is not None
+                             and NIGHT_PARTS.search(phrase) is not None and (now.hour, now.minute) < clock < SMALL_HOURS_END)
+    return ahead - DAYS_IN_WEEK if is_the_night_going_on else ahead
+
+
+def _days_ahead(day_word: str, clock: tuple[int, int], phrase: str, now: datetime) -> int:
+    ahead = DAYS_AHEAD[day_word]
+    return ahead + nights_small_hours_shift(ahead, clock, phrase, now)
+
+
 def _months_later(moment: datetime, months: int) -> datetime:
     month_index = moment.month - 1 + months
     year, month = moment.year + month_index // 12, month_index % 12 + 1
@@ -95,20 +159,35 @@ def _repeat_every(amount: int, unit: str) -> str:
     return f"0 */{amount} * * *" if HOURS_IN_DAY % amount == 0 else f"every {amount}h"
 
 
+def _spoken_plainly(when: str) -> str:
+    phrase = " ".join(when.lower().replace(",", " ").split())
+    for spoken, plain in SPOKEN_AMOUNTS:
+        phrase = re.sub(spoken, plain, phrase)
+    return phrase
+
+
+def counts_from_now(when: str) -> bool:
+    return RELATIVE.fullmatch(_spoken_plainly(when)) is not None
+
+
 def parse_when(when: str, now: datetime | None = None) -> tuple[str | None, datetime, str]:
     """Return (cron or None for one-off, first run time, human description). Raises ValueError."""
     exact_now = (now or datetime.now()).replace(microsecond=0)
     now = exact_now.replace(second=0)
-    phrase = " ".join(when.lower().replace(",", " ").split())
+    phrase = _spoken_plainly(when)
     if not phrase:
         raise ValueError(HELP)
-    for spoken, plain in SPOKEN_AMOUNTS:
-        phrase = re.sub(spoken, plain, phrase)
+    phrase = re.sub(r"\btmrw\b", "tomorrow", phrase)
+    after_work = AFTER_WORK.search(phrase) is not None
+    phrase = " ".join(AFTER_WORK.sub(" ", phrase).split())
+    phrase = re.sub(r"\b(?:the )?day after tomorrow\b", DAY_AFTER_TOMORROW, phrase)
+    phrase = re.sub(r"\bin the (morning|afternoon|evening)\b", r"\1", phrase)
+    phrase = _day_word_first(phrase)
     phrase = re.sub(r"^(on|at) (?=(mon|tue|wed|thu|fri|sat|sun|today|tonight|tomorrow))", "", phrase)
     phrase = re.sub(r"\bthis (morning|afternoon|evening)\b", r"today \1", phrase)
     said_next = bool(re.match(r"next (mon|tue|wed|thu|fri|sat|sun)", phrase))
     phrase = re.sub(r"^next (?=(mon|tue|wed|thu|fri|sat|sun))", "", phrase)
-    if re.fullmatch(r"\d{1,2}(:\d{2})?\s*(am|pm)?|noon|midday|midnight", phrase):
+    if re.fullmatch(r"\d{1,2}(:\d{2})?\s*(am|pm)?|noon|midday|midnight|morning|afternoon|evening", phrase):
         phrase = f"at {phrase}"  # just a time: the next time it comes round
 
     if re.fullmatch(r"[\d*/,\-]+( [\d*/,\-]+){4}", phrase):
@@ -127,7 +206,7 @@ def parse_when(when: str, now: datetime | None = None) -> tuple[str | None, date
     if phrase in ("hourly", "every hour"):
         return "0 * * * *", next_run("0 * * * *", now), "every hour"
 
-    clock = _clock(phrase)
+    clock = _in_part_of_day(_clock(phrase), f"{phrase} after work" if after_work else phrase)
     if clock is None:  # "tomorrow morning", "tonight": a sensible time for that part of the day
         clock = next((time for part, time in PARTS_OF_DAY if re.search(rf"\b{part}\b", phrase)), None)
     dated = re.search(r"\b(\d{4})-(\d{2})-(\d{2})\b", phrase)
@@ -151,14 +230,15 @@ def parse_when(when: str, now: datetime | None = None) -> tuple[str | None, date
             if at <= now:
                 raise ValueError("That time has already passed.")
             return None, at, f"once at {at:%a %d %b %Y %H:%M}"
-    if phrase.startswith(("today", "tonight", "tomorrow")) or phrase.startswith("at "):
+    day_word = LEADING_DAY_WORD.match(phrase)
+    if day_word or (phrase.startswith("at ") and not WEEKDAY_NAMED.search(phrase)):
         if not clock:
             raise ValueError("Say a time too, e.g. 'tomorrow 08:00'.")
         at = now.replace(hour=clock[0], minute=clock[1])
-        if phrase.startswith("tomorrow"):
-            at += timedelta(days=1)
-        elif at <= now and phrase.startswith(("today", "tonight")):
-            raise ValueError("That time has already passed today.")
+        if day_word:
+            at += timedelta(days=_days_ahead(day_word.group(1), clock, phrase, now))
+            if at <= now:
+                raise ValueError("That time has already passed today.")
         elif at <= now:
             at += timedelta(days=1)
         return None, at, f"once at {at:%a %d %b %H:%M}"
@@ -182,6 +262,8 @@ def parse_when(when: str, now: datetime | None = None) -> tuple[str | None, date
         if not repeats and len(named) == 1:
             # "Friday 3pm" means the coming Friday, once; "every Friday" or "Fridays" repeats.
             ahead = (named[0] - int(now.strftime("%w"))) % 7 or (7 if said_next else 0)
+            ahead = ahead if said_next else days_to_weekday_night(ahead, clock, phrase, now)
+            ahead += nights_small_hours_shift(ahead, clock, phrase, now)
             at = (now + timedelta(days=ahead)).replace(hour=hour, minute=minute)
             if at <= now:
                 at += timedelta(days=7)

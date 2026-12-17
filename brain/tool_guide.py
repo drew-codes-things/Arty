@@ -153,11 +153,29 @@ def offers_browser_actions(offered: list[str]) -> bool:
     return any(offered_name(name, offered) for name in BROWSER_ACTIONS)
 
 
-def guide(offered: list[str]) -> str:
-    offered = safe_names(offered)
+def guide_lines(offered: list[str]) -> list[str]:
     lines = [text for text in (line_text(rule, offered) for rule in GUIDE) if text]
-    if offers_browser_actions(offered):
-        lines += BROWSER_CONDUCT
+    return lines + list(BROWSER_CONDUCT) if offers_browser_actions(offered) else lines
+
+
+def added_line_text(rule, offered: list[str], shared: list[str]) -> str:
+    if not line_text(rule, shared):
+        return line_text(rule, offered)
+    if isinstance(rule, AnyOf):
+        return line_text(rule, [name for name in offered if name not in shared])
+    return ""
+
+
+def added_lines(offered: list[str], shared: list[str]) -> list[str]:
+    lines = [text for text in (added_line_text(rule, offered, shared) for rule in GUIDE) if text]
+    adds_browser_actions = offers_browser_actions(offered) and not offers_browser_actions(shared)
+    return lines + list(BROWSER_CONDUCT) if adds_browser_actions else lines
+
+
+def guide(offered: list[str], first: list[str] = ()) -> str:
+    offered = safe_names(offered)
+    shared = [name for name in safe_names(first) if name in offered]
+    lines = guide_lines(shared) + added_lines(offered, shared)
     return "\n".join([HEADING, *lines]) if lines else ""
 
 

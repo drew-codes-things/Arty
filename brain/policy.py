@@ -62,7 +62,11 @@ THINKING_SAFE_TOOLS = frozenset({
     "use_tools", "time__get_current_time", "time__convert_time", "calculate", "date_maths", "date_facts", "clock_maths",
     "place_time", "convert_units", "list_clear", "note_save", "note_delete", "deadline_add", "card_add", "quiz_mark"})
 UNTRUSTED_NOTE = "asked for after reading outside content (a web page, email or file)"
-WEB_READS = {"read_web_page": "url", "check_price": "url", "fetch__fetch": "url", "read_later_add": "url"}
+WEB_READS = {"read_web_page": "url", "check_price": "url", "fetch__fetch": "url", "read_later_add": "url",
+             "research__read_document": "path_or_url", "workspace__browser_open": "url", "workspace__youtube_info": "video",
+             "research__git": "repo"}
+ADDRESS_OR_SOMETHING_ELSE = frozenset({"research__read_document", "workspace__youtube_info", "research__git"})
+REMOTE_ADDRESS = re.compile(r"[a-z][a-z0-9+.-]*://|[^\s/@:]+@[^\s/:]+:", re.IGNORECASE)
 WEB_LINK = re.compile(r"https?://[^\s<>\"'`\])]+")
 LINK_END = ".,;:!?"
 NAMED_HOST = re.compile(r"[a-z0-9][a-z0-9.-]*")
@@ -268,9 +272,16 @@ def site_named_in(url: str, request_text: str) -> bool:
     return bool(host) and is_short_plain_address and host in named_hosts(request_text)
 
 
-def web_read_reason(name: str, arguments: dict, context: dict, request_text: str) -> str | None:
+def address_read(name: str, arguments: dict) -> str:
     field = WEB_READS.get(name)
-    url = str(arguments.get(field) or "").strip() if field else ""
+    value = str(arguments.get(field) or "").strip() if field else ""
+    if name in ADDRESS_OR_SOMETHING_ELSE and not REMOTE_ADDRESS.match(value):
+        return ""
+    return value
+
+
+def web_read_reason(name: str, arguments: dict, context: dict, request_text: str) -> str | None:
+    url = address_read(name, arguments)
     if not url or not context.get("untrusted"):
         return None
     known = set(context.get("seen_links", [])) | set(link_keys_in(request_text))
@@ -419,24 +430,93 @@ def matches(name: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
 
 
+USE_TOOLS = "use_tools"
+KEYWORD_STEM_LENGTH = 6
+KEYWORD_CACHE_SIZE = 4096
+CJK_LETTERS = re.compile(r"[\u1100-\u11ff\u3040-\u30ff\u3130-\u318f\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff66-\uff9f]+")
+NO_LETTER_BEFORE = r"(?<![^\W\d_])"
+NO_LETTER_AFTER = r"(?![^\W\d_])"
+SPACE_AFTER = r"(?=\s)"
+SHORT_KEYWORD_ENDINGS = r"(?:e?s|e?d|ing|e?rs?|e?st)?"
+DOUBLED_LETTER_ENDINGS = r"(?:ed|ing|ers?|est)"
+Y_TO_I_ENDINGS = r"i(?:es|ed|ers?|est)"
+VOWELS = "aeiou"
+NEVER_DOUBLED = "wxy"
+REQUESTED_GROUP_SCORE = 100
+
+
+def doubles_its_last_letter(word: str) -> bool:
+    if len(word) < 3 or not word[-3:].isalpha():
+        return False
+    before, vowel, last = word[-3:]
+    return before not in VOWELS and vowel in VOWELS and last not in VOWELS + NEVER_DOUBLED
+
+
+def short_word_forms(word: str) -> str:
+    forms = [re.escape(word) + SHORT_KEYWORD_ENDINGS]
+    if doubles_its_last_letter(word):
+        forms.append(re.escape(word + word[-1]) + DOUBLED_LETTER_ENDINGS)
+    if word.endswith("y"):
+        forms.append(re.escape(word[:-1]) + Y_TO_I_ENDINGS)
+    return "(?:" + "|".join(forms) + ")"
+
+
+def keyword_pattern(keyword: str) -> str:
+    word = keyword.strip()
+    start = NO_LETTER_BEFORE if word[:1].isalpha() else ""
+    if not word[-1:].isalpha():
+        return start + re.escape(word)
+    if keyword.endswith(" "):
+        return start + re.escape(word) + SPACE_AFTER
+    if len(word) < KEYWORD_STEM_LENGTH:
+        return start + short_word_forms(word) + NO_LETTER_AFTER
+    return start + re.escape(word)
+
+
+@functools.lru_cache(maxsize=KEYWORD_CACHE_SIZE)
+def compiled_keyword(keyword: str) -> re.Pattern:
+    return re.compile(keyword_pattern(keyword))
+
+
+def part_every_match_contains(keyword: str) -> str:
+    word = keyword.strip()
+    return word[:-1] if word.endswith("y") else word
+
+
+def with_cjk_as_spaces(lowered_text: str) -> str:
+    return CJK_LETTERS.sub(" ", lowered_text)
+
+
+def mentioned(keyword: str, spaced_text: str) -> bool:
+    return part_every_match_contains(keyword) in spaced_text and compiled_keyword(keyword).search(spaced_text) is not None
+
+
+def mentions(keyword: str, lowered_text: str) -> bool:
+    return mentioned(keyword, with_cjk_as_spaces(lowered_text))
+
+
+def shared_tool_names(tools: list[dict], config: dict) -> list[str]:
+    names = [tool["function"]["name"] for tool in tools]
+    return [name for name in names if name == USE_TOOLS or matches(name, config.get("always_tools", []))]
+
+
 def select_tools(all_tools: list[dict], config: dict, request_text: str, requested_groups: set[str]) -> list[dict]:
     budget = int(config.get("tool_budget", 0))
     if budget <= 0 or len(all_tools) <= budget:
         return all_tools
     groups = config.get("tool_groups", {})
-    lowered = request_text.lower()
+    spaced = with_cjk_as_spaces(request_text.lower())
     scored = []
     for group, spec in groups.items():
-        hits = sum(1 for keyword in spec.get("keywords", []) if keyword in lowered)
-        if group in requested_groups:
-            hits += 100
+        found = [keyword.strip() for keyword in spec.get("keywords", []) if mentioned(keyword, spaced)]
+        hits = len(found) + (REQUESTED_GROUP_SCORE if group in requested_groups else 0)
         if hits:
-            scored.append((hits, group))
+            scored.append((hits, max(map(len, found), default=0), group))
     always = [tool for tool in all_tools if matches(tool["function"]["name"], config.get("always_tools", []))]
     chosen_names = {tool["function"]["name"] for tool in always}
     order = list(groups)
     picked = {}
-    for _, group in sorted(scored, key=lambda item: (-item[0], order.index(item[1]))):
+    for _, _, group in sorted(scored, key=lambda item: (-item[0], -item[1], order.index(item[2]))):
         members = [tool for tool in all_tools if tool["function"]["name"] not in chosen_names and matches(tool["function"]["name"], groups[group].get("tools", []))]
         if group not in requested_groups and len(always) + sum(map(len, picked.values())) + len(members) > budget:
             continue
@@ -453,7 +533,7 @@ def use_tools_definition(config: dict) -> dict:
     return {
         "type": "function",
         "function": {
-            "name": "use_tools",
+            "name": USE_TOOLS,
             "description": f"ONLY if none of the tools you already have can do the job: unlock another group of tools. Groups: {listing}",
             "parameters": {
                 "type": "object",

@@ -17,6 +17,7 @@ import memory_tidy
 import notify
 import quick
 import schedules
+import secret_scrub
 import server_alerts
 import store
 import style
@@ -366,7 +367,7 @@ def answer_one(item: dict, run_turn) -> str:
             answer, tools_used, _, client_calls = engine_guard.run_background(run_turn, messages, client=LATER_CLIENT)
     except Exception as error:  # noqa: BLE001
         log.exception("couldn't answer queued message %s", item["id"])
-        finish(item["id"], FAILED, f"{type(error).__name__}: {error}")
+        finish(item["id"], FAILED, f"{type(error).__name__}: {secret_scrub.error_text(error)}")
         notify.send(FAILED_TITLE, f"You asked: {shortened(item['message'], 200)}\n\nIt went wrong while answering, so ask again.",
                     category=notify.ARTY)
         return FAILED

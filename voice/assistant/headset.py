@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import time
+from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
@@ -25,7 +26,7 @@ HEADSET_TOKEN = os.environ.get("HEADSET_TOKEN", "")
 HEADSET_PORT = int(os.environ.get("HEADSET_PORT", "8790"))
 HEADSET_HOST = os.environ.get("HEADSET_HOST", "0.0.0.0")
 DEVICES_FILE = os.environ.get("HEADSET_DEVICES_FILE", "/var/lib/arty-voice/headset-devices.json")
-LEGACY_PAIRING = os.environ.get("HEADSET_LEGACY_PAIRING", "1") != "0"
+LEGACY_PAIRING = os.environ.get("HEADSET_LEGACY_PAIRING", "0") == "1"
 MIN_TOKEN_CHARS = 32
 OWNER = "owner"
 IDENTITY_LIMIT = 30
@@ -37,6 +38,7 @@ SAMPLE_BYTES = 2
 IDENTITY_NONCE = re.compile(r"[0-9a-fA-F]{16,128}")
 IDENTITY_LABEL = "arty-identity:"
 MAX_MESSAGE_BYTES = 1024 * 1024
+FORGOTTEN_MESSAGE = b"this headset was forgotten"
 NO_REPLY = "The headset didn't answer, so I'm not sure that worked."
 
 log = logging.getLogger("arty-voice.headset")
@@ -283,15 +285,27 @@ async def forget_device(request: web.Request) -> web.Response:
         return web.json_response({"error": "send the device id as JSON"}, status=400)
     if not request.app["devices"].forget(device_id):
         return web.json_response({"error": "no headset is paired with that id"}, status=404)
+    await close_sockets_of(request.app, device_id)
     log.info("headset %s was forgotten", device_id)
     return web.json_response({"forgotten": device_id})
 
 
+async def close_sockets_of(app: web.Application, device_id: str) -> None:
+    for ws in list(app["open_sockets"].pop(device_id, ())):
+        await ws.close(code=aiohttp.WSCloseCode.POLICY_VIOLATION, message=FORGOTTEN_MESSAGE)
+
+
 async def headset_socket(request: web.Request) -> web.WebSocketResponse:
-    if caller(request) is None:
+    who = caller(request)
+    if who is None:
         raise web.HTTPUnauthorized(text="unknown headset key")
     ws = web.WebSocketResponse(heartbeat=20, max_msg_size=MAX_MESSAGE_BYTES)
     await ws.prepare(request)
+    request.app["open_sockets"][who].add(ws)
+    if caller(request) != who:
+        request.app["open_sockets"][who].discard(ws)
+        await ws.close(code=aiohttp.WSCloseCode.POLICY_VIOLATION, message=FORGOTTEN_MESSAGE)
+        return ws
     session = HeadsetSession(request.app["senses"], request.app["http"], ws)
     worker = asyncio.create_task(session.assistant.handle_utterances())
     panels = asyncio.create_task(keep_panels_fresh(request.app["dashboard"], session.output))
@@ -309,6 +323,7 @@ async def headset_socket(request: web.Request) -> web.WebSocketResponse:
             elif message.type == aiohttp.WSMsgType.ERROR:
                 break
     finally:
+        request.app["open_sockets"][who].discard(ws)
         worker.cancel()
         panels.cancel()
         log.info("headset disconnected")
@@ -323,6 +338,7 @@ def build_app(senses: Senses, http: aiohttp.ClientSession) -> web.Application:
     app["pairing"] = pairing.PairingCodes()
     app["devices"] = headset_devices.HeadsetDevices(Path(DEVICES_FILE))
     app["identity_limiter"] = IdentityLimiter()
+    app["open_sockets"] = defaultdict(set)
     app.router.add_get("/ws/headset", headset_socket)
     app.router.add_get("/pair/new", pair_new)
     app.router.add_post("/pair/redeem", pair_redeem)

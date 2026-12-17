@@ -11,6 +11,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 
+import outbound_watch
 import settings
 import shown_output
 import stated_input
@@ -327,7 +328,7 @@ def checked_units(units: list[Unit], seconds: float = CHECK_ROUND_SECONDS) -> li
         return []
     pool = ThreadPoolExecutor(max_workers=min(PARALLEL_CHECKS, len(units)), thread_name_prefix="code-sandbox")
     try:
-        futures = [pool.submit(checked_unit, unit, seconds) for unit in units]
+        futures = [pool.submit(outbound_watch.keeping_the_tool(checked_unit), unit, seconds) for unit in units]
         wait(futures, timeout=seconds)
         verdicts = []
         for unit, future in zip(units, futures):

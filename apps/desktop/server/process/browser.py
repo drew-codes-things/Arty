@@ -849,7 +849,7 @@ def describe(name, args):
 
 def _described(name, args):
     if name == "chrome_open":
-        return f"opening {args.get('url', '')[:60]} in your browser"
+        return f"opening {str(args.get('url', ''))[:60]} in your browser"
     if name == "chrome_click":
         return f"clicking {args.get('text') or ('item ' + str(args.get('item')))} in your browser"
     if name == "chrome_type":

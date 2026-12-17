@@ -125,6 +125,20 @@ def restore_points_stay_in_the_test_folder(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def the_list_of_files_arty_wrote_stays_in_the_test_folder(tmp_path, monkeypatch):
+    from process.tools import written_files
+
+    monkeypatch.setattr(written_files, "LIST_PATH", tmp_path / "written_by_arty.json")
+
+
+@pytest.fixture(autouse=True)
+def no_file_written_by_arty_before_the_test(monkeypatch):
+    from process.tools import computer
+
+    monkeypatch.setattr(computer, "_written_this_session", set())
+
+
+@pytest.fixture(autouse=True)
 def no_learning_page_seen_before_the_test():
     from process import learning_pages
 

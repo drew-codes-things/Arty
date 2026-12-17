@@ -17,6 +17,7 @@ import engine_guard
 import media
 import notify
 import personal
+import secret_scrub
 import store
 
 SCHEMA = """
@@ -229,7 +230,7 @@ def worker(complete, announce):
             outcome = {"status": "failed", "error": str(error)}
         except Exception as error:  # one bad lecture mustn't stop the worker
             log.exception("lecture %s failed", lecture["id"])
-            outcome = {"status": "failed", "error": f"something went wrong ({error})"}
+            outcome = {"status": "failed", "error": f"something went wrong ({secret_scrub.error_text(error)})"}
         try:
             _update(lecture["id"], **outcome)
         except Exception:

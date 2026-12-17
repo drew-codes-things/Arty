@@ -360,6 +360,20 @@ A controller's side:
 - `POST /v1/remote/sessions/{id}/interrupt` stops the current turn, like Esc on the computer.
 - An ended session answers 410 for a few minutes, then 404.
 
+## Outbound request watch
+
+Every HTTP request the brain sends (tools, scheduled jobs, model and tool-hub calls) and every mail sign-in, send and saved draft is written to `OUTBOUND_LOG` (default `/srv/ai/brain/state/outbound.log`, owner-only, rotated at 5 MB with 3 older files kept): time, tool (`brain` when no tool asked for it, `job:<kind>` for a scheduled job), method, host, the path with only the names of query values, bytes sent, the answer status and how long it took. Bodies, query values, headers and secrets are never written. A path part, query name or host label that holds one of the brain's secrets (in any letter case, also when percent-encoded) shows as `[hidden]`, as does a path part or query name that looks like a token (12 or more characters mixing letters and digits, or 24 or more of only letters or only digits), and control and line-break characters are dropped so no field can start a new line. Work a tool hands to another thread (pages opened ahead in research, code checks, sends held in the undo window) keeps that tool's name.
+
+A request to a host that isn't one of the brain's configured services is flagged at warning level when it carries something that looks like a secret (one of the brain's own keys or passwords in any letter case, or a common key, token or password shape, in the host name, the address before or after percent-decoding, a header or the first 256 KB of the body), when it sends more than 1 MB, or when it sends a body of unknown size (a stream, a file without a length, or chunked). Streamed bodies are not scanned for secrets, only flagged. The configured services are the brain's own addresses (tool hub, engine, starfire, code runner, docs library, search, files link), the built-in weather, currency and domain-lookup services, the own app and mail settings, the own apps list, the trainer, this machine, and any hosts listed in `OUTBOUND_KNOWN_HOSTS` (comma-separated; a listed host covers its subdomains). Flags are log only: nothing is blocked yet.
+
+Known limits: a key split across path segments, query names or host labels is not detected. Host labels are hidden only when they hold a known secret or a secret shape, so token-looking or cloud host names are shown in full. Because known secrets match in any letter case, a word-like secret can also hide matching words in paths to unlisted hosts (log only).
+
+| Call | Answer |
+|---|---|
+| `GET /v1/outbound` | `{"requests": <count since the brain started>, "flagged": {"secret": N, "big_upload": N, "unknown_size_upload": N}, "recent_flags": [{"time", "tool", "method", "host", "path", "sent_bytes", "status", "flags"}], "big_upload_bytes", "blocking": false}`, newest flag first, the last 50 kept until a restart. Needs the main key (a device key gets 403) |
+
+Requests made by other programs are not seen by the watch: the tool hub's servers (web search and page reading through the hub, the browser and YouTube tools on Arty's PC, homelab tools), commands run on Arty's PC or the code runner, the calendar feed reader (a separate process) and the certificate check's own TLS connection.
+
 ## Health
 
 `GET /health` (no key) returns `{"ok": true}`.

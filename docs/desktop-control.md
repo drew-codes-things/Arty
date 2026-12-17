@@ -13,13 +13,42 @@ It needs no extension and no pairing.
 
 - Arty talks to it over a pipe, on Linux and on Windows. Nothing is opened to the network.
 - It only opens sites on the internet. Addresses on this computer or your home network are refused before opening,
-  and inside the browser every request from the page, its frames and its workers is checked and blocked if it goes
-  there (also when a site name only turns into a home address in the browser). An address written with extra or
-  missing slashes is read the way a browser reads it, and a site name with a letter that browsers and Arty spell
-  differently (such as ß or ς) is refused. Downloads are refused.
+  and inside the browser every web request (pages, pictures, scripts, fetches) from the page, its frames and its
+  workers is held and blocked if it goes there (also when a site name only turns into a home address in the
+  browser). An address written with extra or missing slashes is read the way a browser reads it, and a site name with
+  a letter that browsers and Arty spell differently (such as ß or ς) is refused. Downloads are refused.
+- WebSocket connections are not held by that request check. Instead a socket guard runs in every page, frame and
+  shared or service worker before the page's own code, and refuses a socket to this computer or the home network
+  before it connects. A socket to a home address that still gets past it (for example a name that only turns into a
+  home address in the browser) is noticed once it has opened, so its first handshake has already reached that
+  address; Arty then closes the worker or popup that opened it and leaves the page.
+- Every frame gets the socket guard before its code runs. Sandboxed frames are kept in the page's own process for
+  this. That gives up a separate process for them, which is defence in depth against a flaw in the browser itself,
+  in exchange for the guard running in them first. If the browser ever reports a frame that is already running when
+  Arty first sees it, Arty leaves the page (or closes the popup it is in) and does not read it; anything that frame
+  did before then has already happened. Opening the next page works as usual.
+- Tabs and popups a page opens (also with Ctrl, Shift or middle click) are held before they load anything and get
+  the same checks as Arty's own tab: the browser itself checks every web request from every tab before it is sent. A
+  page is never handed a window it could script (`window.open` returns nothing, as with `noopener`).
+- Shared and service workers are held until they have the same socket guard and request checks. Dedicated workers a
+  page starts stay paused, so pages that need one do not work fully in Arty's own browser.
+- Web calls (WebRTC) are taken away from every page and frame by the socket guard. The browser itself also sends no
+  WebRTC UDP or STUN traffic, and refuses calls to a call server on this computer or the home network (its local
+  network check, set to block without asking, with any stored "allow" for a site removed at each start), so a page
+  cannot reach them through a call server even from a part the guard would miss. Checked in Chrome 159 with TURN
+  over TCP and UDP and with STUN.
+- Link prediction is off in its profile: no prefetching or prerendering from speculation rules, and no early
+  connections from `preconnect` hints, so none of them reach this computer or the home network without being checked.
+- A site name Arty cannot look up is refused rather than treated as public; inside the browser, so is one whose lookup
+  takes over 5 seconds.
+  One gap remains: Arty and the browser look a name up separately, so a name that answers with a public address to
+  Arty and a home address to the browser a moment later is let through at first. Every answer the page gets carries
+  the address it came from, and one from this computer or the home network makes Arty leave the page and refuse to
+  read it, so nothing from it reaches Arty.
 - Pages are read with the same code the extension uses, so the same rules apply: password, one-time code, card and
   bank fields are never typed into, and no picture is taken while one of them has something in it, in any frame of
-  the page (a frame that cannot be checked counts as filled).
+  the page, nested and sandboxed frames included (each frame is checked in a separate world the page's own scripts
+  cannot change, and a frame that cannot be checked counts as filled).
 - Clicking anything that sends, posts, buys, deletes or submits, or that has no label, and typing with Enter, asks
   first every time, naming the button or field, the site and the exact text. A yes covers that one step only.
 - Reading the web needs no question: Arty can open pages, read them and follow a few links on its own, then answers
