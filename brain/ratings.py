@@ -152,6 +152,12 @@ def delete(rating_id: int) -> bool:
         return connection.execute("DELETE FROM ratings WHERE id = ?", (rating_id,)).rowcount > 0
 
 
+def delete_turns(records: list[dict]) -> int:
+    keys = [turn_key(record) for record in records]
+    with store.write_lock, store.connect() as connection:
+        return sum(connection.execute("DELETE FROM ratings WHERE turn_key = ?", (key,)).rowcount for key in keys)
+
+
 def training_record(row) -> dict:
     record = {"time": row["turn_time"], "user": row["user"], "assistant": row["assistant"], "tools": json.loads(row["tools"] or "[]"),
               "model": row["model"], "source": EXPORT_SOURCE, "rating": UP}

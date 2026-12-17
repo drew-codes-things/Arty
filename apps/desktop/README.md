@@ -4,7 +4,7 @@
 
 # Arty Desktop
 
-**Arty on your Linux or Windows PC - talk to it or type, hear it answer, and let it use your computer for you, from a small always-on-top window.**
+**Arty on your Linux, Windows or Mac - talk to it or type, hear it answer, and let it use your computer for you, from a small always-on-top window.**
 
 [![Electron](https://img.shields.io/badge/electron-44-47848F?style=flat-square&logo=electron&logoColor=white)](https://www.electronjs.org/)
 [![Python](https://img.shields.io/badge/python-3.12+-blue?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
@@ -198,9 +198,26 @@ running as administrator, so Arty cannot click or type in those. Reading other a
 possible on Windows (it needs a packaged-app listener), so that one tool is Linux only; Arty's own notifications work.
 "Start with the PC" in the tray menu uses Windows' own login items.
 
+### macOS
+
+Open `Arty-1.9.0-x64.dmg` (Intel Macs) or `Arty-1.9.0-arm64.dmg` (Apple Silicon) and drag Arty to Applications. A
+`-mac.zip` of the same app is there too. The app is not notarised, because that needs a paid Apple developer account,
+so macOS blocks it the first time:
+
+1. Open Applications, right-click **Arty** and choose **Open**, then **Open** again in the dialog.
+2. If macOS 15 or later only offers **Done**, open **System Settings > Privacy & Security**, scroll to the message
+   about Arty and choose **Open Anyway**, then confirm with your password.
+3. Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/Arty.app`.
+
+Never turn Gatekeeper off for this. Arty asks for the microphone the first time you talk to it, the camera when it first uses it, and
+**System Settings > Privacy & Security** is where **Screen Recording** and **Accessibility** are allowed so it can
+look at the screen and click and type. The app carries an ad hoc signature that changes with every build, so macOS may
+ask for these again after an update. Arty does not update itself on a Mac: the new-version notice opens the release
+page, and a newly downloaded copy needs the steps above once more. The tray icon is in the menu bar.
+
 The first run opens a **Connect to Arty** screen: enter your brain's address (`http://<brain address>:8081/v1`) and
 the Arty API key, and, for use away from home, the Cloudflare address and Access token. Arty checks them against your
-brain before saving them to `~/.config/Arty/arty_config.yaml` on Linux or `%APPDATA%\Arty\arty_config.yaml` on Windows (readable by you only), then restarts its local service
+brain before saving them to `~/.config/Arty/arty_config.yaml` on Linux, `~/Library/Application Support/Arty/arty_config.yaml` on a Mac or `%APPDATA%\Arty\arty_config.yaml` on Windows (readable by you only), then restarts its local service
 to use them. **Connect to another Arty…** in the tray menu changes them later. **Link a phone…** in the tray menu
 shows a one-use QR code for the Android and iPhone apps to scan (two minutes, no keys in it) and lists the linked
 phones, each with **Remove** ([docs/connecting-a-phone.md](../../docs/connecting-a-phone.md)).
@@ -219,13 +236,22 @@ On Windows, from PowerShell:
 cd app; npm start       # starts the local service too
 ```
 
+On a Mac:
+
+```bash
+./setup-macos.sh        # Python venv, Kokoro voice model, Electron
+cd app && npm start     # starts the local service too
+```
+
 Settings are in `arty_config.yaml` (created from `arty_config.example.yaml` on first run, and not in git).
 `brain.api_key` is the Arty API key. If you move the folder, `./fix-venv.sh` repairs the venv's paths.
 
 Building the installer: `./build-app.sh` (needs rsync and network access; it downloads a standalone Python 3.12),
 then copy `app/dist/Arty-*.AppImage` to `release/`. On Windows, `.\build-installer.ps1` (needs Node.js and the
 Microsoft Visual C++ runtime on the build machine; it downloads Python 3.12 and the models) writes
-`app\dist\Arty-Setup-*.exe`.
+`app\dist\Arty-Setup-*.exe`. On a Mac, `PY_SHA256=<sha256 of the Python archive> ./build-app-mac.sh` builds the disk image and zip for the Mac it runs on
+(needs rsync, Node.js and network access; it downloads a standalone Python 3.12 for that processor) and writes
+`app/dist/Arty-*.dmg` and `app/dist/Arty-*-mac.zip`; run it on an Apple Silicon Mac for arm64 and on an Intel Mac for x64.
 
 ## New Versions
 

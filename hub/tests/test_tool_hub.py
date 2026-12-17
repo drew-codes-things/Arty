@@ -12,6 +12,7 @@ import threading
 import time
 import unittest
 import unittest.mock
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 HUB_FOLDER = Path(__file__).resolve().parents[1]
@@ -69,6 +70,10 @@ def through_the_scrubber(text: str) -> str:
     reader.join(CHILD_SECONDS)
     return caught.getvalue()
 RESTART_SECONDS = 30
+CLAIMED_ORIGINS = ({}, {"X-Forwarded-For": "127.0.0.1"}, {"X-Forwarded-For": "203.0.113.9"}, {"X-Real-Ip": "127.0.0.1"},
+                   {"Cf-Connecting-Ip": "::1"}, {"Forwarded": "for=127.0.0.1"}, {"Host": "localhost"},
+                   {"Host": "127.0.0.1", "X-Forwarded-For": "::1", "Via": "1.1 caddy"})
+ANY_TOOL = "any_tool"
 OWN_APPS = {"drive": "https://drive.example.org", "calendar": "https://calendar.example.org",
             "starfire": "https://starfire.example.org"}
 
@@ -83,9 +88,10 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
-def request(port, method, path, body=None, key=KEY, raw=None):
+def request(port, method, path, body=None, key=KEY, raw=None, extra_headers=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
     headers = {"Authorization": f"Bearer {key}"} if key else {}
+    headers.update(extra_headers or {})
     data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
     if data is not None:
         headers["Content-Type"] = "application/json"
@@ -470,6 +476,32 @@ class BusyToolServers(unittest.TestCase):
     def test_what_went_wrong_names_each_cause_in_a_group(self):
         group = ExceptionGroup("unhandled errors in a TaskGroup", [TimeoutError(), ConnectionError("pipe closed")])
         self.assertEqual(tool_hub.what_went_wrong(group), "TimeoutError; ConnectionError: pipe closed")
+
+
+class KeyOnlyFromThisMachine(unittest.TestCase):
+    def setUp(self):
+        served = tool_hub.load_servers(REPO / "mcp" / "tool-hub.json")
+        hub = unittest.mock.Mock(servers=dict.fromkeys(served))
+        hub.openapi.return_value = {"paths": {}}
+        hub.call.side_effect = tool_hub.UnknownTool()
+        self.routes = [route for name in served for route in (("GET", f"/{name}/openapi.json"), ("POST", f"/{name}/{ANY_TOOL}"))]
+        server = ThreadingHTTPServer(("127.0.0.1", 0), tool_hub.handler_for(hub, KEY))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port = server.server_address[1]
+
+    def call(self, method, path, key, headers=None):
+        return request(self.port, method, path, {} if method == "POST" else None, key=key, extra_headers=headers)[0]
+
+    def test_the_key_opens_every_served_route(self):
+        for method, path in self.routes:
+            self.assertEqual(self.call(method, path, KEY), 200 if method == "GET" else 404, (method, path))
+
+    def test_a_caller_on_this_machine_needs_the_key_whatever_address_it_claims(self):
+        for headers in CLAIMED_ORIGINS:
+            for method, path in self.routes:
+                self.assertEqual(self.call(method, path, "", headers), 401, (method, path, headers))
 
 
 class Settings(unittest.TestCase):

@@ -64,7 +64,8 @@ function screenshotPackage(kind, desktop) {
   return kind === 'wayland' ? 'grim' : 'scrot';
 }
 
-function missing(probe = systemProbe()) {
+function missing(probe = systemProbe(), platform = process.platform) {
+  if (platform === 'darwin') return [];
   const kind = sessionKind(probe.env);
   const desktop = desktopName(probe.env);
   const found = [];
@@ -90,8 +91,15 @@ function missing(probe = systemProbe()) {
   return found;
 }
 
-function packageManager(probe = systemProbe()) {
+function packageManager(probe = systemProbe(), platform = process.platform) {
+  if (platform === 'darwin') return null;
   return MANAGERS.find(probe.has) || null;
+}
+
+const MEDIA_ACCESS_UNDECIDED = 'not-determined';
+
+function mediaAccessUndecided(status) {
+  return status === MEDIA_ACCESS_UNDECIDED;
 }
 
 function packageNames(manager, items) {
@@ -130,5 +138,5 @@ function requirementsChanged(requirementsFile, stampFile) {
 }
 
 module.exports = {
-  missing, packageManager, installCommand, manualCommand, systemProbe, requirementsStamp, requirementsChanged, PACKAGES,
+  missing, packageManager, installCommand, manualCommand, systemProbe, requirementsStamp, requirementsChanged, mediaAccessUndecided, PACKAGES,
 };

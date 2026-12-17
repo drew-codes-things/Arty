@@ -67,13 +67,14 @@ def _real_date(text: str, year: int, month: int, day: int) -> date:
         raise ValueError(f"'{text}' isn't a real date") from None
 
 
-def _upcoming(text: str, month: int, day: int, today: date) -> date:
-    for year in range(today.year, today.year + LEAP_YEAR_SEARCH + 1):
+def _upcoming(text: str, month: int, day: int, today: date, grace_days: int = 0) -> date:
+    earliest = today - timedelta(days=grace_days)
+    for year in range(earliest.year, earliest.year + LEAP_YEAR_SEARCH + 1):
         try:
             found = date(year, month, day)
         except ValueError:
             continue
-        if found >= today:
+        if found >= earliest:
             return found
     raise ValueError(f"'{text}' isn't a real date")
 
@@ -92,25 +93,26 @@ def day_and_month(text: str) -> tuple[int, int] | None:
     return found
 
 
-def written_date(text: str, today: date) -> date | None:
+def written_date(text: str, today: date, grace_days: int = 0) -> date | None:
     """A date written out in the text (25 Oct, Oct 25, 25/10, 2026-10-25, the 25th); not today/tomorrow/Friday."""
     if match := ISO_DATE.search(text):
         return _real_date(text, int(match[1]), int(match[2]), int(match[3]))
     for pattern, day_group, month_group in ((DAY_MONTH, 1, 2), (MONTH_DAY, 2, 1)):
         if match := pattern.search(text):
             month, day = MONTHS[match[month_group].lower()], int(match[day_group])
-            return _real_date(text, int(match[3]), month, day) if match[3] else _upcoming(text, month, day, today)
+            return _real_date(text, int(match[3]), month, day) if match[3] else _upcoming(text, month, day, today, grace_days)
     if match := _slash_date(text):
         month, day = int(match[2]), int(match[1])
         if match[3]:
             return _real_date(text, int(match[3]) + (2000 if len(match[3]) == 2 else 0), month, day)
-        return _upcoming(text, month, day, today)
+        return _upcoming(text, month, day, today, grace_days)
     if match := DAY_OF_MONTH.search(text):
         day, month, year = int(match[1]), today.month, today.year
+        earliest = today - timedelta(days=grace_days)
         for _ in range(12):  # the next month that has that day, from this month on
             try:
                 found = date(year, month, day)
-                if found >= today:
+                if found >= earliest:
                     return found
             except ValueError:
                 pass
@@ -119,10 +121,10 @@ def written_date(text: str, today: date) -> date | None:
     return None
 
 
-def _date_in(text: str, today: date) -> date | None:
+def _date_in(text: str, today: date, grace_days: int = 0) -> date | None:
     """A calendar date in the text: written out (see written_date), or today, tomorrow, Friday."""
     lowered = text.lower()
-    if (found := written_date(text, today)) is not None:
+    if (found := written_date(text, today, grace_days)) is not None:
         return found
     if TWO_DAYS_AHEAD.search(lowered):
         return today + timedelta(days=2)
@@ -159,13 +161,16 @@ def parse_when(text: str, now: datetime | None = None) -> tuple[datetime, bool, 
             cron = "0 0 " + cron.split(" ", 2)[2]
             first = timing.next_run(cron, datetime.combine(now.date(), datetime.min.time()) - timedelta(minutes=1))
         return first, clock is None, cron
+    grace_days = timing.written_date_grace_days(clock, text.lower(), now)
     try:
-        day = _date_in(text, now.date())
+        day = _date_in(text, now.date(), grace_days)
     except ValueError:
         raise ValueError(f"'{text}' isn't a real date") from None
     if day is not None:
         if clock is None:
             return datetime.combine(day, datetime.min.time()), True, None
+        if written_date(text, now.date(), grace_days) is not None:
+            return timing.written_moment(day, clock, text.lower(), now), False, None
         ahead = (day - now.date()).days
         if is_a_bare_weekday(text, now.date()):
             ahead = timing.days_to_weekday_night(ahead, clock, text.lower(), now)

@@ -1,6 +1,6 @@
 import { ChatView } from "./chat.js";
 import { renderComputers } from "./computers.js";
-import { formatMoment, h, sectionHead, twoStepButton } from "./dom.js";
+import { formatMoment, h, sectionHead, showToast, twoStepButton, withBusy } from "./dom.js";
 import { renderCalendar, renderDevices, renderLectures, renderMemory, renderSchedules, renderTasks } from "./manage.js";
 import { renderLater } from "./laterpage.js";
 import { renderNotificationSwitches } from "./notifications.js";
@@ -8,6 +8,7 @@ import { renderSetup } from "./setup.js";
 import { approveElsewhereLink, readAuthoriseCode, renderApproveElsewhere, renderAuthorise, setupHint, withoutAuthoriseCode } from "./authorise.js";
 import { ArtyApi, approvePage } from "./api.js";
 import { forgetEverything, forgetSettings, loadPreferences, loadSettings, savePreferences } from "./settings.js";
+import { deletedFromArty, factsOfferLine, forgottenFactsLine } from "./live.js";
 import { UpdatesFeed } from "./updates.js";
 import { RELEASE_PAGE_PATH, createUpdateChecker } from "./appupdate.js";
 import { ARTYBOX_PATH } from "./artybox.js";
@@ -75,6 +76,26 @@ function openMorePage(container, key, label) {
   MORE_PAGES[key](page, state.api);
 }
 
+let offeredFacts = [];
+
+function forgetOffer() {
+  if (!offeredFacts.length) return null;
+  const facts = offeredFacts;
+  const finish = () => {
+    offeredFacts = [];
+    renderChatList();
+  };
+  const forget = h("button", { type: "button", class: "button primary" }, "Forget these");
+  forget.addEventListener("click", () => withBusy(forget, async () => {
+    showToast(forgottenFactsLine(await state.api.forgetLearnedFacts(facts)));
+    finish();
+  }));
+  return h("li", { class: "forget-confirm" },
+    h("p", { class: "notice" }, "Arty learned these from that chat. Forget them too?"),
+    h("ul", {}, ...factsOfferLine(facts).map((line) => h("li", {}, line))),
+    h("div", { class: "row" }, forget, h("button", { type: "button", class: "button", onclick: finish }, "Keep")));
+}
+
 function renderChatList() {
   const current = state.chat.current?.id;
   const items = state.chat.conversations().map((conversation) => h("li", { class: conversation.id === current ? "current" : "" },
@@ -84,10 +105,12 @@ function renderChatList() {
       showView("chat");
     } }, h("span", {}, conversation.title), h("small", {}, formatMoment(new Date(conversation.updated)))),
     twoStepButton("Delete", "Delete?", async () => {
-      state.chat.remove(conversation.id);
+      const { deleted, facts } = await deletedFromArty(state.api, conversation.id, showToast);
+      if (deleted) state.chat.remove(conversation.id);
+      offeredFacts = facts;
       renderChatList();
     }, "delete-chat")));
-  byId("chat-list").replaceChildren(...(items.length ? items : [h("li", {}, h("p", { class: "notice" }, "No chats yet."))]));
+  byId("chat-list").replaceChildren(...[forgetOffer()].filter(Boolean), ...(items.length ? items : [h("li", {}, h("p", { class: "notice" }, "No chats yet."))]));
 }
 
 function openDrawer() {

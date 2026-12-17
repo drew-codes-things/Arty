@@ -23,6 +23,7 @@ import store
 import style
 import weekly_recap
 from api_support import ApiError, list_limit
+import archive
 from archive import message_text
 from reply_rules import REMIND_REQUEST, VOICE_MODE, user_words
 
@@ -37,6 +38,7 @@ CREATE TABLE IF NOT EXISTS later (
 """
 SWITCH = "later_queue"
 ASKED_COLUMN = "asked"
+CHAT_COLUMN = "chat"
 DEFAULT_MOST = 10
 LARGEST_MOST = 50
 DEFAULT_EXPIRE_HOURS = 12
@@ -115,6 +117,8 @@ def init():
         connection.executescript(SCHEMA)
         if ASKED_COLUMN not in {row["name"] for row in connection.execute("PRAGMA table_info(later)")}:
             connection.execute(f"ALTER TABLE later ADD COLUMN {ASKED_COLUMN} REAL")
+        if CHAT_COLUMN not in {row["name"] for row in connection.execute("PRAGMA table_info(later)")}:
+            connection.execute(f"ALTER TABLE later ADD COLUMN {CHAT_COLUMN} TEXT NOT NULL DEFAULT ''")
 
 
 def setting(config: dict) -> dict:
@@ -220,11 +224,25 @@ def add(config: dict, message: str, context: list[dict], client: str, asked: flo
         waiting = connection.execute("SELECT COUNT(*) FROM later WHERE status IN (?, ?)", (WAITING, ANSWERING)).fetchone()[0]
         if waiting >= most_waiting(config):
             raise QueueFull(FULL.format(most=most_waiting(config)))
-        cursor = connection.execute("INSERT INTO later (message, context, client, status, created, asked) VALUES (?, ?, ?, ?, ?, ?)",
-                                    (message, json.dumps(context, ensure_ascii=False), client[:32], WAITING, time.time(), asked))
+        cursor = connection.execute("INSERT INTO later (message, context, client, status, created, asked, chat) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                    (message, json.dumps(context, ensure_ascii=False), client[:32], WAITING, time.time(), asked,
+                                     archive.current_chat.get()))
         row = connection.execute("SELECT * FROM later WHERE id = ?", (cursor.lastrowid,)).fetchone()
     log.info("queued a message to answer when the GPU is free (%s)", row["id"])
     return public(row), True
+
+
+def is_answering_for_chat(chat_key: str) -> bool:
+    with store.connect() as connection:
+        return connection.execute("SELECT 1 FROM later WHERE chat = ? AND status = ? LIMIT 1", (chat_key, ANSWERING)).fetchone() is not None
+
+
+def cancel_for_chat(chat_key: str) -> int:
+    if not chat_key:
+        return 0
+    with store.write_lock, store.connect() as connection:
+        return connection.execute("UPDATE later SET status = ?, finished = ? WHERE chat = ? AND status = ?",
+                                  (CANCELLED, time.time(), chat_key, WAITING)).rowcount
 
 
 def listed(query: dict) -> dict:
@@ -363,7 +381,7 @@ def answer_one(item: dict, run_turn) -> str:
     messages = [{"role": "system", "content": LATER_NOTE}, *json.loads(item["context"] or "[]"),
                 {"role": "user", "content": item["message"], date_gap.TIME_FIELD: item.get(ASKED_COLUMN) or item["created"]}]
     try:
-        with offers_off():
+        with offers_off(), archive.in_chat(item.get(CHAT_COLUMN) or ""):
             answer, tools_used, _, client_calls = engine_guard.run_background(run_turn, messages, client=LATER_CLIENT)
     except Exception as error:  # noqa: BLE001
         log.exception("couldn't answer queued message %s", item["id"])

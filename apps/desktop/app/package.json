@@ -8,7 +8,8 @@
     "test": "node --test tests/*.test.js",
     "dist": "electron-builder --linux dir",
     "appimage": "electron-builder --linux AppImage",
-    "installer": "electron-builder --win nsis --x64"
+    "installer": "electron-builder --win nsis --x64",
+    "dist-mac": "electron-builder --mac dmg zip"
   },
   "license": "Apache-2.0",
   "dependencies": {},
@@ -71,6 +72,25 @@
     "appImage": {
       "artifactName": "Arty-${version}-${arch}.AppImage"
     },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.png",
+      "identity": null,
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Arty listens through the microphone so you can talk to it.",
+        "NSCameraUsageDescription": "Arty uses the camera only when you ask it to look at something.",
+        "NSAppleEventsUsageDescription": "Arty controls other apps for you when you ask it to."
+      },
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "artifactName": "Arty-${version}-${arch}-mac.${ext}"
+    },
     "afterPack": "build/afterPack.js",
     "win": {
       "icon": "build/icon.png",
@@ -91,6 +111,10 @@
       "shortcutName": "Arty",
       "runAfterFinish": true,
       "include": "build/installer.nsh"
+    },
+    "afterSign": "build/afterSign.js",
+    "dmg": {
+      "artifactName": "Arty-${version}-${arch}.${ext}"
     }
   },
   "author": "drew-codes-things"

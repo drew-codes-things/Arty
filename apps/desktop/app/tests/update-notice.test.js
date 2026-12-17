@@ -19,7 +19,7 @@ function answer(body, { status = 200, headers = {} } = {}) {
   };
 }
 
-const desktopAssets = (version) => [{ name: `Arty-${version}-x86_64.AppImage` }, { name: `Arty-Setup-${version}.exe` }, { name: `Arty-${version}.apk` }];
+const desktopAssets = (version) => [{ name: `Arty-${version}-x86_64.AppImage` }, { name: `Arty-Setup-${version}.exe` }, { name: `Arty-${version}-x64.dmg` }, { name: `Arty-${version}-arm64.dmg` }, { name: `Arty-${version}.apk` }];
 const release = (tag, assets) => ({ tag_name: tag, name: `Arty ${tag}`, assets: assets ?? (typeof tag === 'string' && /^v\d/i.test(tag) ? desktopAssets(tag.slice(1)) : []) });
 
 test('versions compare as numbers and tolerate a v or a tag prefix', () => {
@@ -55,7 +55,7 @@ test('a release with no desktop build is not an update, whatever its tag says', 
   assert.equal(notice.releaseVersion(release('v1.9.1', [{ name: 'Arty-1.9.1-server.tar.gz' }, { name: 'SHA256SUMS.txt' }])), null);
   assert.equal(notice.releaseVersion(release('v1.9.1', [])), null);
   assert.equal(notice.releaseVersion(release('v1.9.1', [{ name: 'Arty-1.9.0-x86_64.AppImage' }, { name: 'Arty-Setup-1.9.0.exe' }])), '1.9.0');
-  assert.equal(notice.releaseVersion(release('v2.0.0', [{ name: 'Arty-Setup-2.0.0.exe' }, null, { name: 7 }])), '2.0.0');
+  assert.equal(notice.releaseVersion(release('v2.0.0', [{ name: 'Arty-Setup-2.0.0.exe' }, null, { name: 7 }]), 'win32'), '2.0.0');
   assert.equal(notice.releaseVersion({ tag_name: 'v2.0.0' }), null);
 });
 
@@ -166,4 +166,25 @@ test('this release is Arty Desktop 1.9.0', () => {
 
 test('the notice wording has no em dash', () => {
   assert.ok(!read('update-notice.js').includes(String.fromCharCode(0x2014)));
+});
+
+test('the Mac disk image and zip of this processor count as desktop builds on a Mac', () => {
+  for (const arch of ['x64', 'arm64']) {
+    for (const name of [`Arty-2.0.0-${arch}.dmg`, `Arty-2.0.0-${arch}-mac.zip`]) {
+      assert.equal(notice.releaseVersion(release('v2.0.0', [{ name }]), 'darwin', arch), '2.0.0', name);
+    }
+  }
+});
+
+test('a Mac ignores builds for the other processor and for other systems', () => {
+  const others = [{ name: 'Arty-2.0.0-arm64.dmg' }, { name: 'Arty-2.0.0-x86_64.AppImage' }, { name: 'Arty-Setup-2.0.0.exe' }, { name: 'Arty-2.0.0.apk' }];
+  assert.equal(notice.releaseVersion(release('v2.0.0', others), 'darwin', 'x64'), null);
+  assert.equal(notice.releaseVersion(release('v2.1.0', [{ name: 'Arty-2.1.0-mac.tar.gz' }]), 'darwin', 'x64'), null);
+});
+
+test('Linux and Windows ignore Mac files and each other', () => {
+  const files = [{ name: 'Arty-2.0.0-x64.dmg' }, { name: 'Arty-2.0.0-x64-mac.zip' }, { name: 'Arty-Setup-2.0.0.exe' }];
+  assert.equal(notice.releaseVersion(release('v2.0.0', files), 'linux', 'x64'), null);
+  assert.equal(notice.releaseVersion(release('v2.0.0', files), 'win32', 'x64'), '2.0.0');
+  assert.equal(notice.releaseVersion(release('v2.0.0', [{ name: 'Arty-2.0.0-x86_64.AppImage' }]), 'win32', 'x64'), null);
 });

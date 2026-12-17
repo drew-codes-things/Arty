@@ -16,7 +16,8 @@ for f in "$MODEL" voices-v1.0.bin; do
     echo "==> $f already present, skipping"
   else
     echo "==> Downloading $f"
-    curl -# -L -o "$DIR/$f" "$BASE/$f"
+    curl -# -fL -o "$DIR/$f.part" "$BASE/$f"
+    mv "$DIR/$f.part" "$DIR/$f"
   fi
 done
 

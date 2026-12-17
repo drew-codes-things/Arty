@@ -131,6 +131,13 @@ class TurnRecords:
             self.items[key] = fresh
             return fresh, False
 
+    def drop_conversation(self, conversation: str) -> int:
+        with self.lock:
+            keys = [key for key, record in self.items.items() if record.conversation == conversation and not record.is_running]
+            for key in keys:
+                del self.items[key]
+            return len(keys)
+
     def get(self, key: str) -> TurnRecord | None:
         with self.lock:
             self.forget_old()

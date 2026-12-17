@@ -25,3 +25,25 @@ test('only Linux starts with the PC through an autostart file', () => {
   assert.ok(platform.usesLoginItems('win32'));
   assert.ok(platform.usesLoginItems('darwin'));
 });
+
+test('the bundled Python and the virtual environment on a Mac use the Unix layout', () => {
+  assert.strictEqual(platform.pythonExecutable('/r', true, 'darwin'), path.join('/r', 'python', 'bin', 'python3'));
+  assert.strictEqual(platform.pythonExecutable('/r', false, 'darwin'), path.join('/r', '.venv', 'bin', 'python'));
+});
+
+test('a Mac has its own requirements file and setup command', () => {
+  assert.strictEqual(platform.requirementsName('darwin'), 'requirements-macos.txt');
+  assert.strictEqual(platform.setupCommand('darwin'), './setup-macos.sh');
+});
+
+test('a Mac uses a template tray icon and the other systems keep tray.png', () => {
+  assert.strictEqual(platform.trayIconName('darwin'), 'trayTemplate.png');
+  assert.strictEqual(platform.trayIconName('linux'), 'tray.png');
+  assert.strictEqual(platform.trayIconName('win32'), 'tray.png');
+});
+
+test('only a Mac asks for microphone access', () => {
+  assert.ok(platform.asksMediaAccess('darwin'));
+  assert.ok(!platform.asksMediaAccess('linux'));
+  assert.ok(!platform.asksMediaAccess('win32'));
+});

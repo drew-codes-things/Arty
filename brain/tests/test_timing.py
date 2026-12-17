@@ -334,7 +334,53 @@ class TheSpokenDaysAndNights(unittest.TestCase):
         for when in ("friday 30 oct night at 1am", "friday 30/10 at night 1am"):
             with self.subTest(when=when):
                 start, _, _ = calendar_feed.parse_when(when, just_after_midnight)
-                self.assertEqual(f"{start:%a %d %b %H:%M}", "Sat 31 Oct 01:00")
+                self.assertEqual(f"{start:%a %d %b %H:%M}", "Fri 30 Oct 01:00")
+
+    def test_reminders_and_events_agree_on_every_written_date_with_a_night(self):
+        for now in (datetime(2026, 10, 24, 0, 5), datetime(2026, 10, 21, 15, 0), datetime(2026, 10, 23, 23, 30)):
+            for when in ("friday 30 oct night at 1am", "friday 30/10 at night 1am", "friday the 30th night at 1am",
+                         "friday the 30th at 1am at night", "friday night at 1am 2026-10-30", "friday 23 oct night at 1am",
+                         "friday night at 1am 24/10"):
+                with self.subTest(when=when, now=now):
+                    start, _, _ = calendar_feed.parse_when(when, now)
+                    self.assertEqual(start, timing.parse_when(when, now)[1])
+
+    def test_the_same_evening_rule_and_the_past_agree_in_both_parsers(self):
+        friday_late = datetime(2026, 10, 23, 23, 30)
+        wednesday_afternoon = datetime(2026, 10, 21, 15, 0)
+        saturday_just_after_midnight = datetime(2026, 10, 24, 0, 5)
+        for when, now, expected in (
+                ("friday 23 oct night at 1am", friday_late, "Sat 24 Oct 01:00"),
+                ("friday 23 oct night at 1am", saturday_just_after_midnight, "Sat 24 Oct 01:00"),
+                ("21 oct night at 1am", wednesday_afternoon, "Thu 22 Oct 01:00"),
+                ("the 21st at midnight", wednesday_afternoon, "Thu 22 Oct 00:00"),
+                ("21 oct at midnight", wednesday_afternoon, "Thu 22 Oct 00:00"),
+                ("2026-10-21 at midnight", wednesday_afternoon, "Thu 22 Oct 00:00"),
+                ("friday 30 oct night at 1am", datetime(2026, 10, 30, 23, 30), "Sat 31 Oct 01:00")):
+            with self.subTest(when=when, now=now):
+                start, _, _ = calendar_feed.parse_when(when, now)
+                self.assertEqual(f"{start:%a %d %b %H:%M}", expected)
+                self.assertEqual(start, timing.parse_when(when, now)[1])
+
+    def test_a_written_time_that_has_passed_is_refused_by_both_parsers(self):
+        for when, now in (("24 oct at midnight", datetime(2026, 10, 24, 0, 5)),
+                          ("friday 23 oct night at 1am", datetime(2026, 10, 24, 3, 0)),
+                          ("21 oct at 3pm", datetime(2026, 10, 21, 16, 0)),
+                          ("21 oct at 1am", datetime(2026, 10, 21, 15, 0)),
+                          ("23 oct at 3pm", datetime(2026, 10, 23, 16, 0))):
+            with self.subTest(when=when, now=now):
+                with self.assertRaisesRegex(ValueError, "already passed"):
+                    calendar_feed.parse_when(when, now)
+                with self.assertRaisesRegex(ValueError, "already passed"):
+                    timing.parse_when(when, now)
+
+    def test_a_written_out_date_keeps_the_day_it_names(self):
+        now = datetime(2026, 10, 21, 15, 0)
+        for when, expected in (("friday 30 oct night at 1am", "Fri 30 Oct 01:00"), ("friday the 30th at 1am at night", "Fri 30 Oct 01:00"),
+                               ("friday night at 1am 2026-10-30", "Fri 30 Oct 01:00"), ("friday 23 oct night at 1am", "Fri 23 Oct 01:00")):
+            with self.subTest(when=when):
+                start, _, _ = calendar_feed.parse_when(when, now)
+                self.assertEqual(f"{start:%a %d %b %H:%M}", expected)
 
     def test_after_work_with_extra_spaces_is_still_the_evening(self):
         self.assertEqual(event("tomorrow after   work at 7"), ("Sat 24 Oct 19:00", False, None))

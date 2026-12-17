@@ -1,6 +1,12 @@
+import contextlib
+import contextvars
+import hashlib
 import json
 import os
 import re
+import stat
+import tempfile
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -16,6 +22,51 @@ RECALL_EXCERPT_CHARS = 400
 
 
 ARCHIVE_READ_BLOCK = 64 * 1024
+CHAT_KEY_CHARS = 16
+CHAT_ID_CHARS = 200
+archive_lock = threading.Lock()
+current_chat = contextvars.ContextVar("archive_current_chat", default="")
+replying_chats: dict[str, int] = {}
+
+
+class ChatIsReplying(Exception):
+    pass
+
+
+def chat_key(chat_id: str) -> str:
+    chat_id = str(chat_id or "")[:CHAT_ID_CHARS]
+    return hashlib.sha256(chat_id.encode()).hexdigest()[:CHAT_KEY_CHARS] if chat_id else ""
+
+
+def begin_chat(key: str) -> None:
+    if key:
+        with archive_lock:
+            replying_chats[key] = replying_chats.get(key, 0) + 1
+
+
+def end_chat(key: str) -> None:
+    if not key:
+        return
+    with archive_lock:
+        remaining = replying_chats.get(key, 0) - 1
+        if remaining > 0:
+            replying_chats[key] = remaining
+        else:
+            replying_chats.pop(key, None)
+
+
+@contextlib.contextmanager
+def in_chat(key: str):
+    if not key:
+        yield
+        return
+    begin_chat(key)
+    token = current_chat.set(key)
+    try:
+        yield
+    finally:
+        current_chat.reset(token)
+        end_chat(key)
 
 
 def is_overheard(answer: str) -> bool:
@@ -120,5 +171,61 @@ def archive_turn(config, user_text, answer, tools_used):
     now = datetime.now()
     record = {"time": now.isoformat(timespec="seconds"), "user": user_text, "assistant": answer, "tools": tools_used,
               "model": str(config.get("model") or "")}
-    with open(folder / f"{now:%Y-%m}.jsonl", "a") as handle:
+    if chat := current_chat.get():
+        record["chat"] = chat
+    with archive_lock, open(folder / f"{now:%Y-%m}.jsonl", "a") as handle:
         handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def is_in_chat(line: str, key: str) -> bool:
+    try:
+        record = json.loads(line)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(record, dict) and record.get("chat") == key
+
+
+def split_by_chat(path: Path, key: str) -> tuple[list[str], list[str]]:
+    removed, kept = [], []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True):
+        (removed if is_in_chat(line, key) else kept).append(line)
+    return removed, kept
+
+
+def write_replacing(path: Path, text: str) -> None:
+    mode = path.stat().st_mode
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        os.chmod(temporary, stat.S_IMODE(mode))
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
+def chat_files_with_records(folder: Path, key: str) -> list[tuple[Path, list[str], list[str]]]:
+    found = []
+    for path in sorted(folder.glob("*.jsonl")):
+        removed, kept = split_by_chat(path, key)
+        if removed:
+            found.append((path, removed, kept))
+    return found
+
+
+def remove_chat(config, key: str, before_removing=lambda records: None) -> list[dict]:
+    folder = Path(config["conversations_dir"])
+    if not key:
+        return []
+    with archive_lock:
+        if replying_chats.get(key):
+            raise ChatIsReplying(key)
+        found = chat_files_with_records(folder, key) if folder.exists() else []
+        records = [json.loads(line) for _, removed, _ in found for line in removed]
+        before_removing(records)
+        for path, _, kept in found:
+            write_replacing(path, "".join(kept))
+        return records

@@ -36,6 +36,7 @@ import browser_apps
 import calendar_feed
 import code_sandbox
 import connections
+import conversation_delete
 import content_rules
 import content_screen
 import date_gap
@@ -98,6 +99,7 @@ import weekly_recap
 from announcements import record_announcement, wait_for_announcements
 from api_support import (IDENTITY_NONCE, optional_int, ApiError, same_secret, identity_proofs, text_field, list_limit,
     valid_messages, client_name)
+import archive
 from archive import is_overheard, message_text, archive_records, recall_records, archive_turn
 from environment import BRAIN_KEY, APP_KEY, HUB_KEY
 from settings import LISTEN_HOST, LISTEN_PORT, HUB_URL, ARTY_ENGINE_URL, TRUSTED_PROXIES, STARFIRE_URL
@@ -166,7 +168,6 @@ OTHER_ACCOUNT_HEADER = "X-Arty-Other-Account"
 OTHER_ACCOUNT_MARK = "1"
 OTHER_ACCOUNT_REFUSED = "Arty only answers its owner: this request says it comes from another account."
 UNDO_HELD_TOOL = "undo_held"
-CHAT_ID_CHARS = 200
 TURN_ID_HEADER = "X-Arty-Turn-Id"
 RESUMABLE_HEADER = "X-Arty-Resumable"
 TURN_OWNER = "owner"
@@ -221,6 +222,13 @@ def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on
     early_text_replaced (the app shows the answer in their place) and a false claim among them was taken back.
     client names the calling app when it says ("phone": the Arty phone app, which can open calls and texts)."""
     caller = caller or NO_CALLER
+    with archive.in_chat(caller.chat):
+        return answered_turn(messages, requested_model, client_tools, skip_groups, on_text, client, any_installed, agent,
+                             on_thinking, on_model, early_text_replaced, names_a_model, caller, turn_key, thinking)
+
+
+def answered_turn(messages, requested_model, client_tools, skip_groups, on_text, client, any_installed, agent, on_thinking, on_model,
+                  early_text_replaced, names_a_model, caller, turn_key, thinking):
     messages, timed = date_gap.taken_times(messages)
     if (undone := undo_held_reply(messages, client, caller)) is not None:
         return undone, [UNDO_HELD_TOOL], {}, None
@@ -276,9 +284,8 @@ def turn_owner(authorization: str) -> str:
 
 
 def caller_identity(authorization: str, request: dict, chat_header: str = "") -> Caller:
-    chat_id = str(request.get("chat_id") or chat_header or "")[:CHAT_ID_CHARS]
-    return Caller(held_actions.key_caller(authorization), hashlib.sha256(chat_id.encode()).hexdigest()[:16] if chat_id else "",
-                  turn_owner(authorization))
+    chat_id = request.get("chat_id") or chat_header or ""
+    return Caller(held_actions.key_caller(authorization), archive.chat_key(chat_id), turn_owner(authorization))
 
 
 class BrainServer(ThreadingHTTPServer):
@@ -757,8 +764,14 @@ class ChatJobs:
             return job_id
         record.conversation = held_owner(messages, client, caller or NO_CALLER)
         record.completion_id, record.completed_at = f"chatcmpl-{uuid.uuid4().hex}", int(now)
-        threading.Thread(target=self._run, args=(job_id, messages, model, client, names_a_model, caller, record, thinking),
-                         daemon=True).start()
+        chat = (caller or NO_CALLER).chat
+        archive.begin_chat(chat)
+        try:
+            threading.Thread(target=self._run, args=(job_id, messages, model, client, names_a_model, caller, record, thinking),
+                             daemon=True).start()
+        except BaseException:
+            archive.end_chat(chat)
+            raise
         return job_id
 
     def live_job_for(self, turn_key: str) -> str | None:
@@ -768,6 +781,12 @@ class ChatJobs:
         return None
 
     def _run(self, job_id, messages, model, client, names_a_model=False, caller=None, record=None, thinking=None):
+        try:
+            self._answer_job(job_id, messages, model, client, names_a_model, caller, record, thinking)
+        finally:
+            archive.end_chat((caller or NO_CALLER).chat)
+
+    def _answer_job(self, job_id, messages, model, client, names_a_model, caller, record, thinking):
         chosen = {}
         record = record or turn_records.records.claim("")[0]
         with turn_records.records.running(record):
@@ -1226,6 +1245,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_answer(*answered)
         if self.answered_by_addon("DELETE", segments, None):
             return
+        if len(segments) == 3 and segments[:2] == ["v1", "conversations"]:
+            return self.delete_conversation(urllib.parse.unquote(segments[2]))
         if len(segments) == 3 and segments[:2] == ["v1", "devices"] and segments[2].isdigit():
             if not is_main_key(self.headers.get("Authorization", "")):
                 return self.send_json(403, {"error": {"message": "only Arty's own key can revoke devices"}})
@@ -1238,6 +1259,13 @@ class Handler(BaseHTTPRequestHandler):
             found = store.delete_event(int(segments[2]))
             return self.send_json(200 if found else 404, {"ok": found})
         self.send_json(404, {"error": {"message": "not found"}})
+
+    def delete_conversation(self, chat_id: str):
+        held = conversation_key([], "", Caller("", archive.chat_key(chat_id), TURN_OWNER))
+        try:
+            return self.send_json(200, conversation_delete.delete(connections.load_config(), chat_id, held))
+        except ApiError as error:
+            return self.send_json(error.status, {"error": {"message": str(error)}})
 
     def answered_by_addon(self, method, segments, request) -> bool:
         answer = getattr(local_addon, ADDON_ROUTE, None)
@@ -1614,7 +1642,7 @@ class Handler(BaseHTTPRequestHandler):
         record, resumed = self.claimed_turn(request, caller)
         if resumed:
             return self.replay_turn(record, bool(request.get("stream")))
-        with turn_records.records.running(record):
+        with archive.in_chat(caller.chat), turn_records.records.running(record):
             if not direct_chat_slots.acquire(blocking=False):
                 raise ApiError(503, "Arty is busy with other chats; try again in a moment")
             try:

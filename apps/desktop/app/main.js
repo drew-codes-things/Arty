@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, clipboard, globalShortcut, ipcMain, screen, dialog, shell, powerMonitor } = require('electron');
+const { app, BrowserWindow, Menu, Tray, clipboard, globalShortcut, ipcMain, screen, dialog, shell, powerMonitor, systemPreferences } = require('electron');
 const controlIndicator = require('./control-indicator');
 const fs = require('fs');
 const path = require('path');
@@ -213,6 +213,12 @@ function skipDependencies(items) {
   fs.writeFileSync(skippedFile(), JSON.stringify([...skipped]));
 }
 
+async function askMicrophoneAccess() {
+  if (!platform.asksMediaAccess()) return;
+  if (!dependencies.mediaAccessUndecided(systemPreferences.getMediaAccessStatus('microphone'))) return;
+  await systemPreferences.askForMediaAccess('microphone');
+}
+
 async function installMissingDependencies() {
   if (process.platform !== 'linux') return;
   const skipped = skippedDependencies();
@@ -374,11 +380,16 @@ function createWindow() {
   });
 }
 
-function showAndListen() {
+async function showAndListen() {
   if (!win) return;
   win.show();
   win.focus();
-  win.webContents.send('listen');
+  try {
+    await askMicrophoneAccess();
+  } catch (error) {
+    console.error(`Arty: asking for microphone access failed: ${error}`);
+  }
+  win?.webContents.send('listen');
 }
 
 function showAndLook() {
@@ -405,7 +416,7 @@ function toggleWindow() {
 }
 
 function buildTray() {
-  tray = new Tray(path.join(__dirname, 'assets', 'tray.png'));
+  tray = new Tray(path.join(__dirname, 'assets', platform.trayIconName()));
   tray.setToolTip('Arty');
   const menu = () => Menu.buildFromTemplate([
     { label: 'Show Arty', accelerator: 'CommandOrControl+Shift+A', click: () => { win.show(); win.focus(); } },
@@ -621,3 +632,4 @@ app.on('before-quit', () => {
   if (bridge) bridge.kill('SIGTERM');
 });
 app.on('window-all-closed', () => { /* lives in the tray */ });
+app.on('activate', () => { win?.show(); win?.focus(); });

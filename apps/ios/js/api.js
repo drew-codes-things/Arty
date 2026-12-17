@@ -352,6 +352,10 @@ export class ArtyApi {
     return this.request("POST", "/v1/memory/forget-recent", { minutes });
   }
 
+  async forgetLearnedFacts(facts) {
+    return this.request("POST", "/v1/memory/forget-learned", { facts });
+  }
+
   async rate(rating) {
     try {
       return await this.request("POST", "/v1/ratings", rating);
@@ -363,6 +367,16 @@ export class ArtyApi {
 
   async removeRating(id) {
     return this.request("DELETE", `/v1/ratings/${encodeURIComponent(id)}`);
+  }
+
+  async deleteConversation(chatId) {
+    try {
+      const answer = await this.request("DELETE", `/v1/conversations/${encodeURIComponent(chatId)}`);
+      return { deleted: true, facts: Array.isArray(answer.facts_learned) ? answer.facts_learned : [] };
+    } catch (error) {
+      if (error.status === 404) return { deleted: false, facts: [] };
+      throw error;
+    }
   }
 
   async lectures() {

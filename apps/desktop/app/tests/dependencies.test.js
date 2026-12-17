@@ -63,5 +63,18 @@ test('the real probe finds this machine\'s commands and libraries', () => {
   const real = dependencies.systemProbe();
   assert.ok(real.has('sh'));
   assert.ok(!real.has('definitely-not-a-command-arty'));
-  assert.ok(real.hasLibrary('libc.so'));
+  if (process.platform !== 'darwin') assert.ok(real.hasLibrary('libc.so'));
+});
+
+test('a Mac needs no Linux packages, whatever its environment looks like', () => {
+  const mac = probe({ DISPLAY: ':0', XDG_CURRENT_DESKTOP: 'KDE' });
+  assert.deepStrictEqual(dependencies.missing(mac, 'darwin'), []);
+  assert.strictEqual(dependencies.packageManager(probe({}, []), 'darwin'), null);
+});
+
+test('access is asked for only while macOS has not decided', () => {
+  assert.ok(dependencies.mediaAccessUndecided('not-determined'));
+  assert.ok(!dependencies.mediaAccessUndecided('granted'));
+  assert.ok(!dependencies.mediaAccessUndecided('denied'));
+  assert.ok(!dependencies.mediaAccessUndecided(undefined));
 });

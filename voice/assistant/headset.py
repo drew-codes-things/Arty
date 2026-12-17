@@ -14,6 +14,8 @@ from pathlib import Path
 import aiohttp
 from aiohttp import web
 
+import caller_bucket
+import caller_origin
 import headset_commands
 import headset_devices
 import pairing
@@ -27,6 +29,7 @@ HEADSET_PORT = int(os.environ.get("HEADSET_PORT", "8790"))
 HEADSET_HOST = os.environ.get("HEADSET_HOST", "0.0.0.0")
 DEVICES_FILE = os.environ.get("HEADSET_DEVICES_FILE", "/var/lib/arty-voice/headset-devices.json")
 LEGACY_PAIRING = os.environ.get("HEADSET_LEGACY_PAIRING", "0") == "1"
+TRUSTED_PROXIES = caller_bucket.trusted_proxies("HEADSET_TRUSTED_PROXIES")
 MIN_TOKEN_CHARS = 32
 OWNER = "owner"
 IDENTITY_LIMIT = 30
@@ -194,8 +197,16 @@ def identity_proof(nonce: str, key: bytes | None = None) -> str:
     return hmac.new(secret, (IDENTITY_LABEL + nonce).encode(), hashlib.sha256).hexdigest()
 
 
+def client_address(request: web.Request) -> str:
+    return caller_origin.caller_address(request.remote or "", request.headers, TRUSTED_PROXIES)
+
+
+def client_bucket(request: web.Request) -> str:
+    return caller_bucket.address_bucket(client_address(request))
+
+
 async def identity(request: web.Request) -> web.Response:
-    if not request.app["identity_limiter"].allow(request.remote or ""):
+    if not request.app["identity_limiter"].allow(client_bucket(request)):
         return web.json_response({"error": "too many questions, try again in a minute"}, status=429)
     nonce = request.query.get("nonce", "")
     if not IDENTITY_NONCE.fullmatch(nonce):
@@ -242,9 +253,10 @@ async def pair_redeem(request: web.Request) -> web.Response:
     code = body.get("code") if isinstance(body, dict) else None
     if not isinstance(code, str):
         return web.json_response({"error": "send the code as JSON"}, status=400)
-    outcome = request.app["pairing"].redeem(code, request.remote or "")
+    address = client_address(request)
+    outcome = request.app["pairing"].redeem(code, client_bucket(request))
     if outcome == pairing.LOCKED:
-        log.warning("setup code tries from %s were refused: too many wrong codes", request.remote)
+        log.warning("setup code tries from %s were refused: too many wrong codes", address)
         return web.json_response({"error": "too many wrong codes, try again in a few minutes"}, status=429)
     if outcome != pairing.OK:
         return web.json_response({"error": "that code isn't right or has run out"}, status=400)
@@ -253,7 +265,7 @@ async def pair_redeem(request: web.Request) -> web.Response:
         return pair_device(request, name)
     if not LEGACY_PAIRING:
         return web.json_response({"error": "this server only pairs named headsets; update the Arty Quest app"}, status=400)
-    log.warning("a headset setup code from %s was used without a device name, so it got the shared key", request.remote)
+    log.warning("a headset setup code from %s was used without a device name, so it got the shared key", address)
     return web.json_response({"token": HEADSET_TOKEN})
 
 
@@ -265,7 +277,7 @@ def pair_device(request: web.Request, name: str) -> web.Response:
     except (OSError, ValueError) as error:
         log.error("could not save a paired headset in %s: %s", DEVICES_FILE, error)
         return web.json_response({"error": "the server couldn't save this headset; make a new code and try again"}, status=500)
-    log.info("headset %s was paired from %s", device_id, request.remote)
+    log.info("headset %s was paired from %s", device_id, client_address(request))
     return web.json_response({"token": token, "device": device_id})
 
 
@@ -311,7 +323,7 @@ async def headset_socket(request: web.Request) -> web.WebSocketResponse:
     panels = asyncio.create_task(keep_panels_fresh(request.app["dashboard"], session.output))
     close_if_it_fails(worker, ws, "listener")
     close_if_it_fails(panels, ws, "panels")
-    log.info("headset connected from %s", request.remote)
+    log.info("headset connected from %s", client_address(request))
     await session.output.send({"type": "hello", "wake_enabled": session.assistant.wake_enabled})
     await session.assistant.show_resting_state()
     try:

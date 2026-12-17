@@ -453,6 +453,8 @@ input:disabled, textarea:disabled { opacity: .5; }
 .chat-list li { display: flex; align-items: center; border-radius: var(--r-md); transition: background-color var(--dur) var(--ease); }
 .chat-list li:active { background: var(--hover); }
 .chat-list li.current { background: var(--press); }
+.chat-list li.forget-confirm { display: block; padding: var(--s-2) var(--s-3); }
+.chat-list li.forget-confirm ul { list-style: none; margin: 0 0 var(--s-2); padding: 0; }
 .chat-list .open-chat { flex: 1; min-width: 0; padding: var(--s-2) var(--s-3); border: 0; border-radius: var(--r-md); background: none; text-align: left; }
 .chat-list .open-chat span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-md); }
 .chat-list li.current .open-chat span { font-weight: 500; }

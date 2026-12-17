@@ -8,15 +8,25 @@ function pythonExecutable(root, packaged, platform = process.platform) {
 }
 
 function requirementsName(platform = process.platform) {
-  return platform === 'win32' ? 'requirements-windows.txt' : 'requirements-linux.txt';
+  if (platform === 'win32') return 'requirements-windows.txt';
+  return platform === 'darwin' ? 'requirements-macos.txt' : 'requirements-linux.txt';
 }
 
 function setupCommand(platform = process.platform) {
-  return platform === 'win32' ? 'setup-windows.ps1' : './setup-linux.sh';
+  if (platform === 'win32') return 'setup-windows.ps1';
+  return platform === 'darwin' ? './setup-macos.sh' : './setup-linux.sh';
+}
+
+function trayIconName(platform = process.platform) {
+  return platform === 'darwin' ? 'trayTemplate.png' : 'tray.png';
+}
+
+function asksMediaAccess(platform = process.platform) {
+  return platform === 'darwin';
 }
 
 function usesLoginItems(platform = process.platform) {
   return platform !== 'linux';
 }
 
-module.exports = { pythonExecutable, requirementsName, setupCommand, usesLoginItems };
+module.exports = { pythonExecutable, requirementsName, setupCommand, usesLoginItems, trayIconName, asksMediaAccess };

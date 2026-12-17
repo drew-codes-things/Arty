@@ -438,6 +438,29 @@ def recent_learned(cutoff: float) -> list[dict]:
     return [entry for entry in map(learned_entry, lines) if entry is not None and entry["time"] >= cutoff]
 
 
+def learned_from_messages(marks: set[str]) -> list[dict]:
+    wanted = {mark for mark in marks if mark}
+    if not wanted:
+        return []
+    try:
+        entries = recent_learned(0)
+    except UnreadableLearnedLog as error:
+        log.warning("couldn't list the facts learned from a deleted chat: %s", error)
+        return []
+    return [entry for entry in entries if entry.get("said") in wanted and not is_written_by_hand(entry)]
+
+
+def is_written_by_hand(entry: dict) -> bool:
+    return entry.get("source") == APP_SOURCE
+
+
+def learned_among(pairs: list[tuple[str, str]]) -> list[dict]:
+    wanted = {learned_key(about, fact) for about, fact in pairs}
+    entries = [entry for entry in recent_learned(0) if learned_key(entry.get("about"), entry.get("fact")) in wanted]
+    by_hand = {learned_key(entry.get("about"), entry.get("fact")) for entry in entries if is_written_by_hand(entry)}
+    return [entry for entry in entries if learned_key(entry.get("about"), entry.get("fact")) not in by_hand]
+
+
 def learned_details() -> dict[tuple[str, str], dict]:
     try:
         entries = recent_learned(0)

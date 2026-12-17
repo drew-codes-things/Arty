@@ -21,7 +21,14 @@ The USB mic and the speakers are plugged into the Proxmox host. Only one contain
   Its website, http://192.0.2.15:8780, has its own account: the first visit asks for the one-time setup code in
   `/var/lib/my-voice/setup-code` on the server, then an email and password (`/var/lib/my-voice/accounts.json`,
   bcrypt), kept the same as your starfire.ai login. The login cookie is marked Secure when `HUB_PUBLIC_URL` is https,
-  and `HUB_HOST` picks the listen address (default 0.0.0.0). It gives each PC a
+  and `HUB_HOST` picks the listen address (default 0.0.0.0). Wrong logins are counted per caller address (an IPv6
+  caller by its /64); behind a tunnel or proxy, list that proxy's address in `HUB_TRUSTED_PROXIES` (comma separated,
+  single addresses only, empty by default) so the `Cf-Connecting-Ip` it sends is believed, the same rule as the
+  brain's `BRAIN_TRUSTED_PROXIES`.
+  Without it every caller through the proxy shares one count. Only list a proxy that overwrites `Cf-Connecting-Ip`
+  with the address it really saw, as a Cloudflare tunnel does; a Caddy or nginx that passes the caller's own headers
+  through would let each caller pick its own count. Whatever the addresses, 100 wrong logins from all callers
+  together within 15 minutes pause every login for 15 minutes. It gives each PC a
   one-file setup script with its own key. Keys are stored hashed and can be removed from
   the page.
 - **ai-arty (192.0.2.16)** runs `assistant/arty_voice.py`. It listens to the hub's mic stream, uses VAD to
@@ -214,6 +221,12 @@ headset, `/identity?nonce=...&device=<id>` uses the hex SHA-256 of its key as th
 owner key: only it makes codes, lists headsets (`GET /pair/devices`) and forgets one (`POST /pair/forget`,
 `{"device": "<id>"}`). A redeem without a name is refused, because the shared key cannot be revoked; an old headset app that sends no name can be allowed again with `HEADSET_LEGACY_PAIRING=1`. Forgetting a headset also closes its open connection.
 `HEADSET_HOST` picks the listen address (default 0.0.0.0).
+"One address" for wrong codes and identity questions is the connection's own address, or the `Cf-Connecting-Ip` header
+when the connection comes from an address listed in `HEADSET_TRUSTED_PROXIES` (comma separated, single addresses only,
+empty by default, the same rule as the brain's `BRAIN_TRUSTED_PROXIES`); an IPv6 address counts by its /64. Set it when
+headsets reach the server through a tunnel or proxy, otherwise they all count as one address there. Only list a proxy
+that overwrites `Cf-Connecting-Ip` with the address it really saw, as a Cloudflare tunnel does; a Caddy or nginx that
+passes the caller's own headers through would let each caller pick its own count.
 `headset_panels.py` sends each headset a `panels` message on connect and every minute: servers (the brain's
 `homelab__service_status` tool), weather (`weather` tool), the next 7 days of calendar events and the next reminders
 (`/v1/calendar`, `/v1/schedules`), cached for a minute and shared between headsets.

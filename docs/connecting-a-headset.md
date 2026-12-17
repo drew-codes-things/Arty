@@ -43,7 +43,9 @@
 - Up to five codes can be waiting at a time. Making a sixth cancels the oldest.
 - Ten wrong codes from one device within 5 minutes make the server refuse codes from that device for **5 minutes**, and
   100 wrong codes from all devices together pause every code for 5 minutes, so a stranger can't guess their way
-  in. Wrong guesses never reveal anything.
+  in. Wrong guesses never reveal anything. If headsets reach the server through a tunnel, set
+  `HEADSET_TRUSTED_PROXIES` to the tunnel's address so each device is counted on its own
+  ([voice/README.md](../voice/README.md)).
 - The code is only a short-lived way to hand over a headset key. Whoever redeems it gets a working key, so treat a
   live code like a password: don't leave it on screen or in a chat.
 - Each headset paired by name has its own key. On the voice server, `GET /pair/devices` with the owner key lists them

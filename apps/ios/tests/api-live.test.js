@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ArtyApi } from "../js/api.js";
+import { deletedFromArty, factsOfferLine, forgottenFactsLine } from "../js/live.js";
 
 function reply(status, body) {
   const text = JSON.stringify(body);
@@ -81,6 +82,47 @@ test("a rating is sent and removed, and the brain's refusal says so instead of t
   assert.deepEqual(await api.rate({ reply: "x", rating: "up" }), { refused: true, status: 403 });
   assert.deepEqual(await api.rate({ reply: "x", rating: "up" }), { refused: true, status: 404 });
   await assert.rejects(api.rate({ reply: "x", rating: "up" }), /boom/);
+});
+
+test("a chat is deleted from Arty's history by its id, a chat Arty never saved counts as gone, and other errors are thrown", async () => {
+  const { api, calls } = apiAnswering(reply(200, { ok: true }), reply(404, { error: { message: "no such conversation" } }),
+    reply(409, { error: { message: "Arty is still replying in that chat." } }));
+  assert.deepEqual(await api.deleteConversation("chat/1"), { deleted: true, facts: [] });
+  assert.equal(calls[0].url, "https://arty.example/v1/conversations/chat%2F1");
+  assert.equal(calls[0].method, "DELETE");
+  assert.deepEqual(await api.deleteConversation("chat-2"), { deleted: false, facts: [] });
+  await assert.rejects(api.deleteConversation("chat-3"), /still replying/);
+});
+
+test("the chat list deletes locally after Arty's 200 or 404 and keeps the chat with the message after a 409 or a lost connection", async () => {
+  const shown = [];
+  const lostConnection = () => { throw new TypeError("offline"); };
+  const withReplies = (...replies) => apiAnswering(...replies).api;
+  assert.deepEqual(await deletedFromArty(withReplies(reply(200, { ok: true })), "chat-1", (text) => shown.push(text)), { deleted: true, facts: [] });
+  assert.deepEqual(await deletedFromArty(withReplies(reply(404, { error: { message: "no such conversation" } })), "chat-1", (text) => shown.push(text)),
+    { deleted: true, facts: [] });
+  assert.deepEqual(shown, []);
+  assert.deepEqual(await deletedFromArty(withReplies(reply(409, { error: { message: "Arty is still replying in that chat." } })), "chat-1", (text) => shown.push(text)),
+    { deleted: false, facts: [] });
+  assert.deepEqual(shown, ["Arty is still replying in that chat."]);
+  const offline = new ArtyApi({ apiKey: "app-key", accessId: "", accessSecret: "" }, { fetchImpl: lostConnection, base: "https://arty.example" });
+  assert.deepEqual(await deletedFromArty(offline, "chat-1", (text) => shown.push(text)), { deleted: false, facts: [] });
+  assert.match(shown[1], /Can't reach Arty/);
+  assert.deepEqual(await deletedFromArty(offline, "not a plain id!", (text) => shown.push(text)), { deleted: true, facts: [] });
+  assert.equal(shown.length, 2);
+});
+
+test("the facts Arty learned from a deleted chat are offered, and Forget these sends only them", async () => {
+  const facts = [{ entity: "Robin", fact: "Has a bike" }];
+  const { api, calls } = apiAnswering(reply(200, { ok: true, facts_learned: facts }), reply(200, { removed: 1 }), reply(200, { removed: 2 }));
+  assert.deepEqual(await deletedFromArty(api, "chat-1", () => {}), { deleted: true, facts });
+  assert.deepEqual(factsOfferLine(facts), ["Robin: Has a bike"]);
+  assert.deepEqual(await api.forgetLearnedFacts(facts), { removed: 1 });
+  assert.equal(calls[1].url, "https://arty.example/v1/memory/forget-learned");
+  assert.equal(calls[1].method, "POST");
+  assert.deepEqual(JSON.parse(calls[1].body), { facts });
+  assert.equal(forgottenFactsLine({ removed: 1 }), "Forgot 1 fact.");
+  assert.equal(forgottenFactsLine({ removed: 2 }), "Forgot 2 facts.");
 });
 
 test("a lapsed Cloudflare sign-in is an error, not a refusal", async () => {

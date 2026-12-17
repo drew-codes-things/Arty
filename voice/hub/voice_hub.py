@@ -14,6 +14,8 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
+import caller_bucket
+import caller_origin
 from accounts import MAX_FIELD_CHARS, AccountError, AccountStore
 from devices import DeviceStore, write_private_json
 from installers import build_installer
@@ -29,6 +31,7 @@ MIC_DEVICE = os.environ.get("HUB_MIC_DEVICE", "plughw:CARD=Mic,DEV=0")
 SPEAKER_DEVICE = os.environ.get("HUB_SPEAKER_DEVICE", "plughw:CARD=PCH,DEV=0")
 MIXER_CARD = os.environ.get("HUB_MIXER_CARD", "PCH")
 MIXER_CONTROL = os.environ.get("HUB_MIXER_CONTROL", "Master")
+TRUSTED_PROXIES = caller_bucket.trusted_proxies("HUB_TRUSTED_PROXIES")
 VOLUME_STEP = 10
 VOLUME_CHANGES = ("up", "down", "mute", "unmute")
 MIXER_LEVEL = re.compile(r"\[(\d+)%\](?:.*?\[(on|off)\])?")
@@ -40,6 +43,7 @@ SESSION_COOKIE = "my_voice_session"
 SESSION_SECONDS = 30 * 24 * 3600
 MAX_FAILED_LOGINS = 5
 MAX_FAILED_LOGINS_PER_ADDRESS = 20
+MAX_FAILED_LOGINS_EVERYWHERE = 100
 MAX_TRACKED_LOGIN_KEYS = 1000
 LOCKOUT_SECONDS = 15 * 60
 MIC_RETRY_SECONDS = 3
@@ -106,6 +110,8 @@ class FailedLogins:
 
     def __init__(self):
         self.times: dict[str, list[float]] = {}
+        self.everywhere: list[float] = []
+        self.everywhere_locked_until = 0.0
 
     def keys(self, address: str, email: str) -> tuple[str, str]:
         return f"{address}|{email}", f"{address}|*"
@@ -116,7 +122,8 @@ class FailedLogins:
     def locked(self, address: str, email: str) -> bool:
         now = time.time()
         account_key, address_key = self.keys(address, email)
-        return (len(self.recent(account_key, now)) >= MAX_FAILED_LOGINS
+        return (now < self.everywhere_locked_until
+                or len(self.recent(account_key, now)) >= MAX_FAILED_LOGINS
                 or len(self.recent(address_key, now)) >= MAX_FAILED_LOGINS_PER_ADDRESS)
 
     def record(self, address: str, email: str) -> None:
@@ -125,7 +132,17 @@ class FailedLogins:
             recent = self.recent(key, now)
             self.times.pop(key, None)
             self.times[key] = recent + [now]
+        self.count_everywhere(now)
         self.forget_old(now)
+
+    def count_everywhere(self, now: float) -> None:
+        self.everywhere = [when for when in self.everywhere if now - when < LOCKOUT_SECONDS] + [now]
+        if len(self.everywhere) < MAX_FAILED_LOGINS_EVERYWHERE:
+            return
+        log.warning("%d wrong logins from all callers within %d minutes: every login is paused for %d minutes",
+                    len(self.everywhere), LOCKOUT_SECONDS // 60, LOCKOUT_SECONDS // 60)
+        self.everywhere_locked_until = now + LOCKOUT_SECONDS
+        self.everywhere.clear()
 
     def clear(self, address: str, email: str) -> None:
         self.times.pop(self.keys(address, email)[0], None)
@@ -289,7 +306,11 @@ def bearer_token(request: web.Request) -> str:
 
 
 def client_address(request: web.Request) -> str:
-    return request.remote or "unknown"
+    return caller_origin.caller_address(request.remote or "", request.headers, TRUSTED_PROXIES) or "unknown"
+
+
+def client_bucket(request: web.Request) -> str:
+    return caller_bucket.address_bucket(client_address(request))
 
 
 @web.middleware
@@ -373,15 +394,15 @@ async def login(request: web.Request):
     form = await request.post()
     email = form_text(form, "email").strip().lower()
     failures: FailedLogins = request.app["failures"]
-    address = client_address(request)
-    if failures.locked(address, email):
+    address, bucket = client_address(request), client_bucket(request)
+    if failures.locked(bucket, email):
         log.warning("login locked for %s from %s", email, address)
         raise web.HTTPSeeOther("/login?error=locked")
     if not request.app["accounts"].verify(email, form_text(form, "password")):
-        failures.record(address, email)
+        failures.record(bucket, email)
         log.warning("failed login for %s from %s", email, address)
         raise web.HTTPSeeOther("/login?error=wrong")
-    failures.clear(address, email)
+    failures.clear(bucket, email)
     log.info("%s logged in from %s", email, client_address(request))
     raise logged_in_response(request, email)
 

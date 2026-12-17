@@ -14,6 +14,7 @@ DEFAULT_TYPE = "topic"
 HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Cs"})
 NO_SECRETS = "Arty doesn't keep passwords, keys, codes or card details in its memory."
 DEFAULT_PAGE_SIZE = 50
+MOST_FORGOTTEN_AT_ONCE = 100
 LEARNED_LOG_TROUBLE = "Arty couldn't read its list of recently learned facts, so nothing was forgotten; try again in a minute."
 
 
@@ -149,6 +150,31 @@ def forget_recent(call, request: dict) -> dict:
                                       "facts": [{"entity": name, "fact": fact} for name, fact in removed]}, outcomes)
 
 
+def fact_pairs(value) -> list[tuple[str, str]]:
+    if not isinstance(value, list) or not value or len(value) > MOST_FORGOTTEN_AT_ONCE:
+        raise ApiError(400, f"facts must be a list of 1 to {MOST_FORGOTTEN_AT_ONCE} {{entity, fact}} items")
+    pairs = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise ApiError(400, "each fact must be an {entity, fact} object")
+        pairs.append((looked_up(item.get("entity"), "entity"), looked_up(item.get("fact"), "fact")))
+    return pairs
+
+
+def forget_learned(call, request: dict) -> dict:
+    pairs = fact_pairs(request.get("facts"))
+    outcomes: list = []
+    try:
+        with edits_lock, memory_facts.extraction_paused():
+            entries = memory_facts.learned_among(pairs)
+            removed, emptied = memory_facts.forget_learned(call, entries, outcomes)
+    except memory_facts.UnreadableLearnedLog as error:
+        log.warning("memory: %s, so nothing was forgotten", error)
+        raise ApiError(503, LEARNED_LOG_TROUBLE) from error
+    return memory_facts.with_outcome({"asked": len(pairs), "removed": len(removed), "entities_removed": emptied,
+                                      "facts": [{"entity": name, "fact": fact} for name, fact in removed]}, outcomes)
+
+
 def query_number(query: dict, name: str, default: int) -> int:
     text = (query.get(name) or [str(default)])[0]
     if not text.isdigit():
@@ -181,5 +207,5 @@ def page(call, query: dict) -> dict:
             "next_offset": end if end < len(listed) else None}
 
 
-EDITS = {"add": add, "edit": edit, "delete": delete, "forget-recent": forget_recent}
+EDITS = {"add": add, "edit": edit, "delete": delete, "forget-recent": forget_recent, "forget-learned": forget_learned}
 READS = {"facts": page}

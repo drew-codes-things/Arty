@@ -1,0 +1,37 @@
+import archive
+import later_queue
+import memory_facts
+import ratings
+import recall_left_out
+import turn_records
+from api_support import ApiError
+
+NO_SUCH_CONVERSATION = "no such conversation (only chats Arty saved with a chat id can be deleted here)"
+STILL_REPLYING = "Arty is still replying in that chat. Stop the reply or wait for it to finish, then delete it."
+
+
+def delete(config: dict, chat_id: str, held_conversation: str) -> dict:
+    key = archive.chat_key(chat_id)
+    if not key:
+        raise ApiError(404, NO_SUCH_CONVERSATION)
+    ratings_removed, marks, cancelled = [], set(), []
+
+    def before_removing(records: list[dict]) -> None:
+        if later_queue.is_answering_for_chat(key):
+            raise archive.ChatIsReplying(key)
+        cancelled.append(later_queue.cancel_for_chat(key))
+        ratings_removed.append(ratings.delete_turns(records))
+        marks.update(recall_left_out.message_mark(record["user"]) for record in records)
+
+    try:
+        removed = archive.remove_chat(config, key, before_removing)
+    except archive.ChatIsReplying:
+        raise ApiError(409, STILL_REPLYING) from None
+    replays = turn_records.records.drop_conversation(held_conversation)
+    queued = sum(cancelled)
+    if not removed and not replays and not queued:
+        raise ApiError(404, NO_SUCH_CONVERSATION)
+    with memory_facts.extraction_paused():
+        facts = memory_facts.learned_from_messages(marks)
+    return {"ok": True, "exchanges_removed": len(removed), "ratings_removed": sum(ratings_removed), "queued_answers_cancelled": queued,
+            "facts_learned": [{"entity": str(fact.get("about")), "fact": str(fact.get("fact"))} for fact in facts]}

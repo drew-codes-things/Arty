@@ -6,7 +6,7 @@ no cron and run once. All times are the server's local time (Europe/London).
 """
 import calendar
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
 CRON_RANGES = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 6)]
@@ -46,6 +46,8 @@ MIDNIGHT = (0, 0)
 SMALL_HOURS_END = (5, 0)
 DAYS_IN_WEEK = 7
 WEEKDAY_YESTERDAY_AHEAD = 6
+TIME_PASSED = "That time has already passed."
+LAST_NIGHT_GRACE_DAYS = 1
 
 
 # "at 6" with no am/pm: how people usually mean it (1-6 afternoon/evening, 7-11 morning, 12 midday).
@@ -115,6 +117,27 @@ def nights_small_hours_shift(ahead: int, clock: tuple[int, int], phrase: str, no
     is_tonight = ahead == 0 and WEEKDAY_NAMED.search(phrase) is None
     said_during_the_night = is_tonight and (now.hour, now.minute) < SMALL_HOURS_END
     return 0 if said_during_the_night and clock > (now.hour, now.minute) else 1
+
+
+def is_a_night_time(clock: tuple[int, int], phrase: str) -> bool:
+    return clock < SMALL_HOURS_END and (NIGHT_PARTS.search(phrase) is not None or clock == MIDNIGHT)
+
+
+def written_date_grace_days(clock: tuple[int, int] | None, phrase: str, now: datetime) -> int:
+    is_still_last_night = (now.hour, now.minute) < SMALL_HOURS_END
+    return LAST_NIGHT_GRACE_DAYS if clock and is_still_last_night and is_a_night_time(clock, phrase) else 0
+
+
+def written_moment(day: date, clock: tuple[int, int], phrase: str, now: datetime) -> datetime:
+    at = datetime.combine(day, datetime.min.time()).replace(hour=clock[0], minute=clock[1])
+    if at > now:
+        return at
+    if is_a_night_time(clock, phrase):
+        night_start = now - timedelta(hours=SMALL_HOURS_END[0], minutes=SMALL_HOURS_END[1])
+        same_night = at + timedelta(days=1)
+        if same_night > now and same_night.date() == night_start.date() + timedelta(days=1):
+            return same_night
+    raise ValueError(TIME_PASSED)
 
 
 def days_to_weekday_night(ahead: int, clock: tuple[int, int], phrase: str, now: datetime) -> int:
@@ -211,10 +234,7 @@ def parse_when(when: str, now: datetime | None = None) -> tuple[str | None, date
         clock = next((time for part, time in PARTS_OF_DAY if re.search(rf"\b{part}\b", phrase)), None)
     dated = re.search(r"\b(\d{4})-(\d{2})-(\d{2})\b", phrase)
     if dated:
-        hour, minute = clock or (9, 0)
-        at = datetime(int(dated.group(1)), int(dated.group(2)), int(dated.group(3)), hour, minute)
-        if at <= now:
-            raise ValueError("That time has already passed.")
+        at = written_moment(date(int(dated.group(1)), int(dated.group(2)), int(dated.group(3))), clock or (9, 0), phrase, now)
         return None, at, f"once at {at:%a %d %b %Y %H:%M}"
     import calendar_feed  # imported here because calendar_feed imports this module
     if YEARLY.search(phrase) and not WEEKDAY_NAMED.search(phrase) and (day_month := calendar_feed.day_and_month(phrase)):
@@ -223,12 +243,9 @@ def parse_when(when: str, now: datetime | None = None) -> tuple[str | None, date
         first = next_run(cron, now)
         return cron, first, f"every year on {first:%d %b} at {hour:02d}:{minute:02d}"
     if not re.search(r"\b(every|each|daily|weekdays|weekends)\b", phrase):
-        day = calendar_feed.written_date(phrase, now.date())  # "25 December", "24/12", "the 25th"
+        day = calendar_feed.written_date(phrase, now.date(), written_date_grace_days(clock, phrase, now))
         if day is not None:
-            hour, minute = clock or (9, 0)
-            at = datetime.combine(day, datetime.min.time()).replace(hour=hour, minute=minute)
-            if at <= now:
-                raise ValueError("That time has already passed.")
+            at = written_moment(day, clock or (9, 0), phrase, now)
             return None, at, f"once at {at:%a %d %b %Y %H:%M}"
     day_word = LEADING_DAY_WORD.match(phrase)
     if day_word or (phrase.startswith("at ") and not WEEKDAY_NAMED.search(phrase)):

@@ -127,6 +127,27 @@ export function chatIdFor(conversationId) {
   return id.length <= MAX_CHAT_ID_CHARS && PLAIN_CHAT_ID.test(id) ? id : "";
 }
 
+export async function deletedFromArty(api, conversationId, showError) {
+  const chatId = chatIdFor(conversationId);
+  if (!chatId) return { deleted: true, facts: [] };
+  try {
+    const { facts } = await api.deleteConversation(chatId);
+    return { deleted: true, facts };
+  } catch (error) {
+    showError(error.message);
+    return { deleted: false, facts: [] };
+  }
+}
+
+export function factsOfferLine(facts) {
+  return facts.map((item) => `${item.entity}: ${item.fact}`);
+}
+
+export function forgottenFactsLine(answer) {
+  const count = answer.removed ?? 0;
+  return count === 1 ? "Forgot 1 fact." : `Forgot ${count} facts.`;
+}
+
 export function usesArtyBrain(modelId) {
   if (!modelId) return false;
   if (NOT_ARTY_PREFIXES.some((prefix) => modelId.startsWith(prefix))) return false;
