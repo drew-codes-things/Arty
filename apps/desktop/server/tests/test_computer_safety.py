@@ -80,8 +80,10 @@ def test_more_commands_that_change_things_ask(command):
 @pytest.mark.parametrize("command", [
     "make 2>&1", "ls > /dev/null", "grep -r foo . 2>/dev/null", "git status", "echo 'a -> b'",
 ])
-def test_redirects_to_nowhere_and_ordinary_commands_still_just_run(command):
-    assert computer.needs_ok("computer_run_command", {"command": command}, set()) is None
+def test_redirects_to_nowhere_and_ordinary_commands_still_just_run(home, command):
+    project = home / "project"
+    project.mkdir()
+    assert computer.needs_ok("computer_run_command", {"command": command, "cwd": str(project)}, set()) is None
 
 
 @pytest.mark.parametrize("relative", [
