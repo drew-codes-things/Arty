@@ -17,3 +17,9 @@ models/kokoro/
 own-browser/
 native-host/
 .arty_link_offer
+.venv.previous/
+.venv.previous.building/
+.venv.failed/
+.venv.update-state
+.venv.update-state.tmp
+.arty-requirements-failed

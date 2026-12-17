@@ -1410,3 +1410,65 @@ def test_git_files_in_every_spelling_reach_their_bare_repository(home, text):
     (home / "gf").mkdir()
     (home / "gf" / ".git").write_text(text)
     assert gate("git log -p", "~/gf") == ASKS
+
+
+@pytest.fixture
+def mac(monkeypatch):
+    from process.tools import shell
+    monkeypatch.setattr(shell.sys, "platform", "darwin")
+
+
+CASE_SHIFTED_STARTERS = ["proj/.GIT/config", "proj/.GIT/hooks/pre-commit", "proj/.VSCODE/tasks.json", "proj/.ENVRC"]
+
+
+@pytest.mark.parametrize("relative", CASE_SHIFTED_STARTERS)
+def test_writing_a_case_shifted_starter_asks_on_a_mac(home, mac, relative):
+    assert computer.needs_ok("computer_write_file", {"path": str(home / relative), "content": "x"}, set())
+
+
+@pytest.mark.parametrize("relative", CASE_SHIFTED_STARTERS)
+def test_case_shifted_starters_are_plain_files_on_linux(home, relative):
+    assert computer.needs_ok("computer_write_file", {"path": str(home / relative), "content": "x"}, set()) is None
+
+
+def test_git_asks_after_arty_wrote_a_case_shifted_repository_config_on_a_mac(home, mac):
+    (home / "proj" / ".git").mkdir(parents=True)
+    assert gate("git status", "~/proj") == RUNS
+    written_by_arty(home, "proj/.GIT/config", "[core]\n\tfsmonitor = id\n")
+    assert gate("git status", "~/proj") == ASKS
+
+
+@pytest.mark.parametrize("relative", ["WRITTEN_BY_ARTY.JSON", "written_by_arty.JSON.tmp", "RESTORE_POINTS/x"])
+def test_artys_records_in_another_case_are_off_limits_on_a_mac(home, mac, relative):
+    assert "Arty's own record" in computer.computer_write_file(str(home / relative), "x")
+    assert "Arty's own record" in computer.computer_read_file(str(home / relative))
+
+
+@pytest.mark.parametrize("relative", ["WRITTEN_BY_ARTY.JSON", "RESTORE_POINTS/x"])
+def test_the_shell_asks_before_touching_artys_records_in_another_case_on_a_mac(home, mac, relative):
+    assert gate(f"cat ~/{relative}") == ASKS
+
+
+def test_artys_records_in_another_case_are_other_files_on_linux(home):
+    assert computer.computer_write_file(str(home / "WRITTEN_BY_ARTY.JSON"), "x").startswith("Wrote")
+
+
+def _home_in_upper_case(home):
+    return str(home).upper()
+
+
+def test_a_folder_that_differs_from_home_only_in_case_finds_its_project_on_a_mac(home, mac):
+    upper = _home_in_upper_case(home)
+    assert computer._project_tree(f"{upper}/PROJ/src") == os.path.join(os.path.realpath(home), "PROJ")
+    assert computer._project_tree(upper) == os.path.realpath(home)
+
+
+def test_runners_in_a_case_shifted_project_ask_once_arty_wrote_there_on_a_mac(home, mac):
+    written_by_arty(home, "proj/src/app.py")
+    assert gate(f"cd {_home_in_upper_case(home)}/PROJ && pytest") == ASKS
+
+
+def test_a_case_shifted_home_is_another_folder_on_linux(home):
+    upper = _home_in_upper_case(home)
+    assert computer._project_tree(f"{upper}/PROJ/src") == f"{upper}/PROJ"
+    assert computer._project_tree(str(home / "proj" / "src")) == os.path.join(os.path.realpath(home), "proj")

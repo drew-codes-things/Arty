@@ -33,6 +33,7 @@
       "platform.js",
       "service-proof.js",
       "service-start.js",
+      "safe-update.js",
       "update-notice.js",
       "preload.js",
       "control-indicator.js",

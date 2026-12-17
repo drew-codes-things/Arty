@@ -1,6 +1,8 @@
 import re
 from dataclasses import dataclass
 
+from process.tools import shell
+
 CARD = "card"
 FREE = "free"
 RUNS_PROJECT_CODE = "runs project code"
@@ -999,7 +1001,91 @@ _RULES = {
 }
 
 
+_MAC_READERS = frozenset({"sw_vers", "vm_stat", "md5", "shasum", "mdfind", "ioreg", "system_profiler"})
+_MAC_SETTING_QUESTIONS = frozenset({"read", "read-type"})
+_MAC_SETTING_LISTINGS = frozenset({"domains", "help"})
+_MAC_MOST_SETTING_OPERANDS = 2
+_MAC_SCUTIL_QUESTIONS = (["--dns"], ["--proxy"], ["--nwi"])
+_MAC_NETWORK_QUESTIONS = ("-get", "-list")
+_MAC_POWER_QUESTIONS = frozenset({
+    "live", "custom", "cap", "sched", "ups", "ps", "batt", "accps", "therm", "assertions", "sysload", "ac", "adapter",
+    "log", "stats", "systemstate", "everything", "powerstate", "useractivity", "uuid", "rawbatt"})
+_MDLS_WRITES_A_FILE = "-plist"
+_END_OF_OPTIONS = "--"
+_MDLS_OPTIONS = Options(long_flags=_long("-raw"), long_valued=_long("-name -nullMarker"))
+_BSD_SED_LINE_BUFFERED = ("-l",)
+
+
+def _defaults(words):
+    if not words or any(_PRIVATE_SETTING.search(word) for word in words):
+        return CARD
+    verb, *rest = words
+    if verb in _MAC_SETTING_LISTINGS:
+        return _free_if(not rest)
+    return _free_if(verb in _MAC_SETTING_QUESTIONS and 1 <= len(rest) <= _MAC_MOST_SETTING_OPERANDS
+                    and not any(word.startswith("-") for word in rest))
+
+
+def _sysctl(words):
+    return _free_if(not uses(words, ("-w", "-f")) and not any("=" in word for word in words))
+
+
+def _no_options_after_the_first(words):
+    return not any(word.startswith("-") for word in words[1:])
+
+
+def _pmset(words):
+    return _free_if(words == ["-g"] or (len(words) == 2 and words[0] == "-g" and words[1] in _MAC_POWER_QUESTIONS))
+
+
+def _mdls(words):
+    if any(word == _END_OF_OPTIONS or word.casefold().startswith(_MDLS_WRITES_A_FILE) for word in words):
+        return CARD
+    return _options_only(_MDLS_OPTIONS)(words)
+
+
+def _scutil(words):
+    return _free_if(words in _MAC_SCUTIL_QUESTIONS or (len(words) == 2 and words[0] == "--get"))
+
+
+def _networksetup(words):
+    return _free_if(bool(words) and words[0].startswith(_MAC_NETWORK_QUESTIONS) and _no_options_after_the_first(words))
+
+
+def _plutil(words):
+    return _free_if(words[:1] in (["-p"], ["-lint"]) and _no_options_after_the_first(words))
+
+
+def _spctl(words):
+    return _free_if(words == ["--status"])
+
+
+def _bsd_sed(words):
+    return CARD if uses(words, _BSD_SED_LINE_BUFFERED) else _sed(words)
+
+
+_MAC_RULES = {
+    "base64": _all_but("-o", "--output"), "sed": _bsd_sed, "defaults": _defaults, "sysctl": _sysctl, "pmset": _pmset,
+    "scutil": _scutil, "networksetup": _networksetup, "plutil": _plutil,
+    "diskutil": _any_options_then_verb(frozenset({"list", "info"}), no_verb=CARD),
+    "launchctl": _any_options_then_verb(frozenset({"list"}), no_verb=CARD),
+    "xattr": _options_only(Options(flags="lprsvx")),
+    "mdls": _mdls,
+    "spctl": _spctl,
+}
+
+
+def _judge_on_macos(name, words):
+    if name in _MAC_RULES:
+        return _MAC_RULES[name](words)
+    return FREE if name in _MAC_READERS else None
+
+
 def judge(name, words, program=""):
+    if shell.is_macos():
+        verdict = _judge_on_macos(name, words)
+        if verdict is not None:
+            return verdict
     if name in _READERS:
         return FREE
     if name in _RULES:

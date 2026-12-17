@@ -60,10 +60,10 @@ class ChatCase(WithAQueue):
         super().setUp()
         offline_turns(self)
 
-    def turn(self, conversation, *replies):
+    def turn(self, conversation, *replies, **options):
         engine = TimedEngine(*replies)
         with unittest.mock.patch.object(connections, "http_json", side_effect=engine):
-            reply = brain.run_turn(list(conversation))
+            reply = brain.run_turn(list(conversation), **options)
         return reply[0], reply[1], engine
 
     def offered(self, question=QUESTION):
@@ -89,6 +89,14 @@ class InAChat(ChatCase):
         reply, tools, engine = self.turn(conversation + [{"role": "user", "content": "yes please"}])
         self.assertEqual((reply, tools, engine.bodies), (later_queue.QUEUED, [later_queue.QUEUED_TOOL], []))
         self.assertEqual([item["message"] for item in self.items(later_queue.WAITING)], [QUESTION])
+
+    def test_a_queued_question_keeps_the_chat_s_confidence_setting(self):
+        conversation, *_ = self.offered()
+        self.turn(conversation + [{"role": "user", "content": "yes please"}], confidence=85)
+        self.turn([{"role": "user", "content": "no rush, what caused the fall of Rome"}], confidence=60)
+        with store.connect() as connection:
+            stored = [row[0] for row in connection.execute(f"SELECT {later_queue.CONFIDENCE_COLUMN} FROM later ORDER BY id")]
+        self.assertEqual(stored, [85, 60])
 
     def test_now_answers_the_first_question_without_offering_again(self):
         conversation, *_ = self.offered()
@@ -270,7 +278,7 @@ class AnsweredLaterReadOnly(ChatCase):
 
 
 class TheWorker(WithAQueue):
-    def run_turn(self, messages, client=""):
+    def run_turn(self, messages, client="", confidence=None):
         self.asked.append((messages, client, later_queue._offers_off.get()))
         return "Alliances, empire and nationalism.", ["web_search"], {}, None
 

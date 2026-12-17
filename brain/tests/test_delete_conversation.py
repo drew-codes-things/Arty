@@ -53,6 +53,8 @@ class DeleteConversation(unittest.TestCase):
         personal.init()
         ratings.init()
         later_queue.init()
+        with store.write_lock, store.connect() as connection:
+            connection.execute("DELETE FROM later")
         turn_records.records.clear()
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

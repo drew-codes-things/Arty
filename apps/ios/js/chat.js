@@ -1,3 +1,4 @@
+import { confidenceFor, shownTools } from "./confidence.js";
 import { ConversationStore, historyToSend, newChatModel, randomId, titleFor } from "./conversations.js";
 import { h, showToast } from "./dom.js";
 import { HeldWatcher } from "./heldwatch.js";
@@ -270,8 +271,9 @@ export class ChatView {
   async startTurn(conversation) {
     this.beginTurn(conversation.id);
     try {
-      const thinking = thinksFor(loadPreferences(this.storage).replyMode);
-      const jobId = await this.api.startChat(historyToSend(conversation.messages), conversation.model, chatIdFor(conversation.id), thinking);
+      const preferences = loadPreferences(this.storage);
+      const jobId = await this.api.startChat(historyToSend(conversation.messages), conversation.model, chatIdFor(conversation.id),
+        thinksFor(preferences.replyMode), confidenceFor(preferences));
       const stored = this.store.get(conversation.id);
       if (stored) this.store.save({ ...stored, pendingJobId: jobId });
       await this.awaitReply(conversation.id, jobId);
@@ -474,7 +476,7 @@ export class ChatView {
       bubble,
       message.phone ? this.phoneActionElement(message.phone) : null,
       message.tools?.includes("later_queued") ? h("p", { class: "notice" }, "Saved to answer later. Find it under More > Answer later.") : null,
-      message.tools?.length ? h("div", { class: "message-tools" }, message.tools.map((tool) => h("span", { class: "chip" }, tool))) : null,
+      shownTools(message.tools).length ? h("div", { class: "message-tools" }, shownTools(message.tools).map((tool) => h("span", { class: "chip" }, tool))) : null,
       h("div", { class: "message-actions" }, actions, h("span", { class: "message-time" }, stampLabel(message.sent))));
   }
 

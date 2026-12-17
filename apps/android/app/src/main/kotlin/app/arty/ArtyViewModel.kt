@@ -28,6 +28,7 @@ import app.arty.core.ArtyTask
 import app.arty.core.Cancellable
 import app.arty.core.CalendarEvent
 import app.arty.core.ChatIds
+import app.arty.core.ConfidenceSetting
 import app.arty.core.ForgetWindow
 import app.arty.core.HeldItem
 import app.arty.core.HeldSnapshot
@@ -103,6 +104,8 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         const val PREFS = "arty"
         const val PREF_AUTO_SPEAK = "autoSpeak"
         const val PREF_REPLY_MODE = "replyMode"
+        const val PREF_CONFIDENCE_ON = "confidenceOn"
+        const val PREF_CONFIDENCE_PERCENT = "confidencePercent"
         const val PREF_LAST_CHAT = "lastChat"
         const val PREF_MODEL_CHOICE = "modelChoice"
         const val PREF_UPDATE_CHECK = "updateCheck"
@@ -144,6 +147,9 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     private var spokenEarly = ""
     var autoSpeak by mutableStateOf(prefs.getBoolean(PREF_AUTO_SPEAK, false)); private set
     var replyMode by mutableStateOf(ReplyMode.stored(prefs.getString(PREF_REPLY_MODE, null))); private set
+    var confidenceOn by mutableStateOf(prefs.getBoolean(PREF_CONFIDENCE_ON, false)); private set
+    var confidencePercent by mutableStateOf(
+        ConfidenceSetting.storedPercent(prefs.getInt(PREF_CONFIDENCE_PERCENT, ConfidenceSetting.DEFAULT_PERCENT))); private set
     var held by mutableStateOf(HeldSnapshot(emptyList(), 0L)); private set
     var modelsKnown by mutableStateOf(false); private set
     var foreground by mutableStateOf(true); private set
@@ -456,7 +462,8 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         noteWaitWhileSending()
         waitJob = viewModelScope.launch {
             try {
-                val jobId = withContext(Dispatchers.IO) { client.startChat(history, current.model, ChatIds.plain(current.id), ReplyMode.forTurn(replyMode, inCall)) }
+                val jobId = withContext(Dispatchers.IO) { client.startChat(history, current.model, ChatIds.plain(current.id), ReplyMode.forTurn(replyMode, inCall),
+                    ConfidenceSetting.forTurn(confidenceOn, confidencePercent)) }
                 update(current.copy(pendingJobId = jobId))
                 awaitReply(current.id, jobId)
             } catch (error: ArtyException) {
@@ -761,6 +768,16 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     fun chooseReplyMode(mode: ReplyMode) {
         replyMode = mode
         prefs.edit().putString(PREF_REPLY_MODE, mode.stored).apply()
+    }
+
+    fun toggleConfidence() {
+        confidenceOn = !confidenceOn
+        prefs.edit().putBoolean(PREF_CONFIDENCE_ON, confidenceOn).apply()
+    }
+
+    fun nextConfidencePercent() {
+        confidencePercent = ConfidenceSetting.nextPercent(confidencePercent)
+        prefs.edit().putInt(PREF_CONFIDENCE_PERCENT, confidencePercent).apply()
     }
 
     // ---- tasks, schedules, memory ----

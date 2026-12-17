@@ -8,6 +8,7 @@ import threading
 import time
 
 import chat_switch
+import confidence_check
 import date_gap
 import desktop_look
 import engine_guard
@@ -39,6 +40,8 @@ CREATE TABLE IF NOT EXISTS later (
 SWITCH = "later_queue"
 ASKED_COLUMN = "asked"
 CHAT_COLUMN = "chat"
+CONFIDENCE_COLUMN = "confidence"
+ADDED_COLUMNS = {ASKED_COLUMN: "REAL", CONFIDENCE_COLUMN: "INTEGER", CHAT_COLUMN: "TEXT NOT NULL DEFAULT ''"}
 DEFAULT_MOST = 10
 LARGEST_MOST = 50
 DEFAULT_EXPIRE_HOURS = 12
@@ -115,10 +118,10 @@ class QueueFull(Exception):
 def init():
     with store.write_lock, store.connect() as connection:
         connection.executescript(SCHEMA)
-        if ASKED_COLUMN not in {row["name"] for row in connection.execute("PRAGMA table_info(later)")}:
-            connection.execute(f"ALTER TABLE later ADD COLUMN {ASKED_COLUMN} REAL")
-        if CHAT_COLUMN not in {row["name"] for row in connection.execute("PRAGMA table_info(later)")}:
-            connection.execute(f"ALTER TABLE later ADD COLUMN {CHAT_COLUMN} TEXT NOT NULL DEFAULT ''")
+        present = {row["name"] for row in connection.execute("PRAGMA table_info(later)")}
+        for column, kind in ADDED_COLUMNS.items():
+            if column not in present:
+                connection.execute(f"ALTER TABLE later ADD COLUMN {column} {kind}")
 
 
 def setting(config: dict) -> dict:
@@ -214,19 +217,34 @@ def is_full(config: dict) -> bool:
         return True
 
 
-def add(config: dict, message: str, context: list[dict], client: str, asked: float | None = None) -> tuple[dict, bool]:
+def stricter_confidence(kept: int | None, asked: int | None) -> int | None:
+    return max((value for value in (kept, asked) if value is not None), default=None)
+
+
+def with_stricter_confidence(connection, row, asked: int | None):
+    wanted = stricter_confidence(row[CONFIDENCE_COLUMN], asked)
+    if wanted == row[CONFIDENCE_COLUMN]:
+        return row
+    connection.execute(f"UPDATE later SET {CONFIDENCE_COLUMN} = ? WHERE id = ?", (wanted, row["id"]))
+    return connection.execute("SELECT * FROM later WHERE id = ?", (row["id"],)).fetchone()
+
+
+def add(config: dict, message: str, context: list[dict], client: str, asked: float | None = None,
+        confidence: int | None = None) -> tuple[dict, bool]:
     with store.write_lock, store.connect() as connection:
         same = connection.execute("SELECT * FROM later WHERE message = ? AND status IN (?, ?) ORDER BY id LIMIT 1",
                                   (message, WAITING, ANSWERING)).fetchone()
         if same is not None:
             log.info("that message is already waiting to be answered later (%s)", same["id"])
-            return public(same), False
+            return public(with_stricter_confidence(connection, same, confidence)), False
         waiting = connection.execute("SELECT COUNT(*) FROM later WHERE status IN (?, ?)", (WAITING, ANSWERING)).fetchone()[0]
         if waiting >= most_waiting(config):
             raise QueueFull(FULL.format(most=most_waiting(config)))
-        cursor = connection.execute("INSERT INTO later (message, context, client, status, created, asked, chat) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                                    (message, json.dumps(context, ensure_ascii=False), client[:32], WAITING, time.time(), asked,
-                                     archive.current_chat.get()))
+        cursor = connection.execute(
+            f"INSERT INTO later (message, context, client, status, created, {ASKED_COLUMN}, {CONFIDENCE_COLUMN}, {CHAT_COLUMN}) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (message, json.dumps(context, ensure_ascii=False), client[:32], WAITING, time.time(), asked, confidence,
+             archive.current_chat.get()))
         row = connection.execute("SELECT * FROM later WHERE id = ?", (cursor.lastrowid,)).fetchone()
     log.info("queued a message to answer when the GPU is free (%s)", row["id"])
     return public(row), True
@@ -284,7 +302,8 @@ def queued_from_app(config: dict, body: dict) -> tuple[int, dict]:
         raise ApiError(400, f"can't answer this later: {reason}")
     client = body.get("client", "")
     try:
-        item, is_new = add(config, message.strip(), conversation_context(context), client if isinstance(client, str) else "")
+        item, is_new = add(config, message.strip(), conversation_context(context), client if isinstance(client, str) else "",
+                           confidence=confidence_check.requested(body))
     except QueueFull as full:
         raise ApiError(409, str(full)) from full
     return (201 if is_new else 200), item
@@ -328,7 +347,7 @@ def offer_reply(config: dict, said: str, messages: list, client: str, client_sys
     if not background_ask:
         return OFFER.format(why=why, wait=wait_words(config))
     try:
-        add(config, said, conversation_context(messages[:-1]), client)
+        add(config, said, conversation_context(messages[:-1]), client, confidence=confidence_check.threshold())
     except QueueFull:
         log.info("the answer-later queue filled up just now, so this message is answered straight away")
         return None
@@ -339,7 +358,8 @@ def follows_an_offer(messages: list) -> bool:
     return len(messages) >= 3 and messages[-1].get("role") == "user" and is_offer(messages[-2]) and messages[-3].get("role") == "user"
 
 
-def after_offer(config: dict, messages: list, client: str, said: str, asked: float | None = None) -> tuple[str, object] | None:
+def after_offer(config: dict, messages: list, client: str, said: str, asked: float | None = None,
+                confidence: int | None = None) -> tuple[str, object] | None:
     if not follows_an_offer(messages) or not is_switched_on(config):
         return None
     if NOW.match(said):
@@ -347,7 +367,8 @@ def after_offer(config: dict, messages: list, client: str, said: str, asked: flo
     if not YES.match(said):
         return None
     try:
-        add(config, user_words(message_text(messages[-3]), client), conversation_context(messages[:-3]), client, asked)
+        add(config, user_words(message_text(messages[-3]), client), conversation_context(messages[:-3]), client, asked,
+            confidence)
     except QueueFull:
         log.info("the answer-later queue filled up after the offer, so the question is answered now")
         return ANSWER_NOW, messages[:-2]
@@ -382,7 +403,8 @@ def answer_one(item: dict, run_turn) -> str:
                 {"role": "user", "content": item["message"], date_gap.TIME_FIELD: item.get(ASKED_COLUMN) or item["created"]}]
     try:
         with offers_off(), archive.in_chat(item.get(CHAT_COLUMN) or ""):
-            answer, tools_used, _, client_calls = engine_guard.run_background(run_turn, messages, client=LATER_CLIENT)
+            answer, tools_used, _, client_calls = engine_guard.run_background(run_turn, messages, client=LATER_CLIENT,
+                                                                              confidence=item.get(CONFIDENCE_COLUMN))
     except Exception as error:  # noqa: BLE001
         log.exception("couldn't answer queued message %s", item["id"])
         finish(item["id"], FAILED, f"{type(error).__name__}: {secret_scrub.error_text(error)}")

@@ -169,6 +169,8 @@ Release builds are signed with `~/.arty-release.jks` (password in `~/.arty-relea
 
 The app checks for a newer version shortly after it starts and then once a day. The shareable build asks GitHub for the latest Arty release and compares its tag; the personal build reads the list of builds at `/download/manifest.json` on the Arty site it was built for (`arty.baseUrl` in `~/.arty-android.properties`). When a newer version is out, a notice above the tabs says so with a button that opens the release or download page in your browser; nothing is downloaded for you. Dismiss it and it stays away until the next version. Turn it off with **Tell me about new versions** in the chat screen's speaker menu.
 
+**Only answer when sure**, in the same menu, is off by default. Switch it on and tap the line under it to pick how sure Arty must be, from 50% to 95% in steps of 5 (80% to start with). Each message then carries that percentage, and when Arty is less sure of a factual answer it says so and offers to look it up instead. Answers from a search or another tool carry their source and are never held back. The choice is kept on the phone.
+
 ## Tested On
 
 - Realme RMX5085 on Android 16 - the personal release build, through the Cloudflare tunnel.

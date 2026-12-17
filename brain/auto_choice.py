@@ -3,6 +3,7 @@ import re
 import urllib.error
 
 import coding
+import confidence_check
 import media
 import model_choice
 import models
@@ -21,6 +22,7 @@ SEEN_KINDS = frozenset({"image", "video"})
 HEARD_KINDS = frozenset({"audio"})
 NANOSECONDS = 1_000_000_000
 SPEED_DECIMALS = 1
+NOT_STEPS = frozenset({confidence_check.HELD_TOOL})
 
 ASKS_ARTY_TO_ACT = re.compile(
     r"\b(?:remind(?:er|ers)? me|reminders?|set (?:an? |my )?(?:alarm|timer|reminder)|alarms?|timers?|"
@@ -116,7 +118,7 @@ def usage_numbers(raw: dict | None) -> dict:
 
 
 def turn_report(chosen: dict | None, raw: dict | None, tools_used: list | None) -> dict:
-    report = {**(chosen or {}), "steps": len(tools_used or [])}
+    report = {**(chosen or {}), "steps": len([name for name in tools_used or [] if name not in NOT_STEPS])}
     if any(policy.matches(name, policy.UNTRUSTED_READS) for name in tools_used or []):
         report["read_outside"] = True
     if pc_lease.INCOMPLETE_TOOL in (tools_used or []):

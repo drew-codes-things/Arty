@@ -30,7 +30,6 @@ import os
 import re
 import shlex
 import subprocess
-import sys
 import tempfile
 import time
 import unicodedata
@@ -47,7 +46,10 @@ from process import shown_text
 from process.config import setting
 from process.tools import card_free
 from process.tools import command_line
+from process.tools import guard_macos
 from process.tools import guard_windows
+from process.tools import mac_apps
+from process.tools import mac_desktop
 from process.tools import portal
 from process.tools import restore_points
 from process.tools import written_files
@@ -78,6 +80,8 @@ _RECURSES = re.compile(
 _BROWSER_WINDOWS = re.compile(r"chrom|firefox|brave|vivaldi|opera|edge|epiphany|falkon|librewolf|waterfox|mozilla")
 _STARTUP_FOLDERS = [("AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup"),
                     ("Documents", "WindowsPowerShell"), ("Documents", "PowerShell")]
+_MAC_STARTUP_FOLDERS = frozenset({"library", "applications"})
+_MAC_SYSTEM_STARTUP_FOLDERS = ("/library", "/applications")
 _RUN_ON_OPEN_FILES = {".envrc"}
 _EDITOR_TASK_FILES = {("vscode", "tasks.json"), ("vscode", "launch.json"), ("vscode", "settings.json")}
 _EMPTY, _ANY_START = "", object()
@@ -140,25 +144,38 @@ _SHAREABLE_ENV_FILES = {".env.example", ".env.sample", ".env.template", ".env.di
 def secret_paths(home):
     own = [cfg.CONFIG_PATH, cfg.DATA_ROOT / ".arty_token", cfg.DATA_ROOT / "portal_token", cfg.DATA_ROOT / "own-browser",
            cfg.DATA_ROOT / ".arty_browser_pairing", cfg.DATA_ROOT / ".arty_link", cfg.DATA_ROOT / "native-host"]
-    return [home / place for place in _SECRET_PLACES] + own + guard_windows.secret_paths(home)
+    return ([home / place for place in _SECRET_PLACES] + own + guard_windows.secret_paths(home)
+            + guard_macos.secret_paths(home))
 
 
 _SECRET_PATHS = secret_paths(HOME)
-_SECRET_APPS = re.compile(
+
+
+class _WiderOnMacos:
+    def __init__(self, everywhere, on_macos):
+        self.everywhere, self.on_macos = everywhere, on_macos
+
+    def search(self, text):
+        return self.everywhere.search(text) or (self.on_macos.search(text) if shell.is_macos() else None)
+
+
+_SECRET_APPS = _WiderOnMacos(re.compile(
     r"keychain|keyring|kwallet|seahorse|1password|bitwarden|lastpass|dashlane|keepass"
     r"|enpass|\bpasswords\b|keeper"
-    r"|polkit|pinentry|authentication required|gcr-prompter|" + guard_windows.SECRET_APPS.pattern, re.I)
-_SECRET_COMMANDS = re.compile(
+    r"|polkit|pinentry|authentication required|gcr-prompter|" + guard_windows.SECRET_APPS.pattern, re.I),
+    guard_macos.SECRET_APPS)
+_SECRET_COMMANDS = _WiderOnMacos(re.compile(
     r"\bsecret-tool\b|\bgpg2?\b[^|;&]*--(?:export|decrypt)|\.ssh\b|\.gnupg\b|\.password-store"
     r"|\bkeyrings?\b|kwallet|keepassxc|1password|bitwarden|\bbw\s+(?:get|list|unlock)\b"
-    r"|\bop\s+(?:item|read)\b|" + guard_windows.SECRET_COMMANDS.pattern, re.I)
+    r"|\bop\s+(?:item|read)\b|" + guard_windows.SECRET_COMMANDS.pattern, re.I), guard_macos.SECRET_COMMANDS)
 
 # The mouse and keyboard tools check what is in front first. Typing through the
 # shell instead would skip that, so it isn't done.
-_DRIVES_INPUT = re.compile(
+_DRIVES_INPUT = _WiderOnMacos(re.compile(
     r"(?:^|[;&|(`]|\bsudo|\bexec|\btimeout\s+\d+)\s*(?:[^\s;&|(`]*/)?"
     r"(?:xdotool|ydotool|wtype|dotool|xte|evemu-\w+)\b"
-    r"|\bRemoteDesktop\b|\bNotify(?:Keyboard|Pointer)\w*\b|" + guard_windows.DRIVES_INPUT.pattern, re.I)
+    r"|\bRemoteDesktop\b|\bNotify(?:Keyboard|Pointer)\w*\b|" + guard_windows.DRIVES_INPUT.pattern, re.I),
+    guard_macos.DRIVES_INPUT)
 
 # Asked about every time.
 _RISKY = re.compile(
@@ -275,10 +292,18 @@ def _working_folders(command, where):
     return folders
 
 
+def _folded_on_macos(text):
+    return text.casefold() if shell.is_macos() else text
+
+
+def _path_key(path):
+    return _folded_on_macos(os.path.normcase(str(path)))
+
+
 def _name_fits(name, pattern):
     if name.startswith(".") and not pattern.startswith((".", "[")):
         return False
-    return fnmatch.fnmatchcase(name, pattern)
+    return fnmatch.fnmatchcase(_folded_on_macos(name), _folded_on_macos(pattern))
 
 
 def _parts_fit(pattern_parts, path_parts):
@@ -329,7 +354,8 @@ def _own_process_link(candidate, folder):
 
 
 def _candidate_paths(command, folders, reading=None, places=None):
-    pieces = dict.fromkeys(piece for word in _command_words(command, reading) for piece in _SHELL_PUNCTUATION.split(word))
+    pieces = dict.fromkeys(piece for word in _command_words(command, reading)
+                           for piece in [word, *_SHELL_PUNCTUATION.split(word)])
     for piece in pieces:
         for choice in _brace_choices(piece):
             for form in _home_forms(choice, folders) if choice.startswith("~") else [choice]:
@@ -418,18 +444,19 @@ def _names_a_secret_path(command, where, reading=None):
 
 class _SecretIndex:
     def __init__(self):
-        places = [os.path.normcase(str(secret)).rstrip(os.sep) for secret in _SECRET_PATHS]
+        places = [_path_key(secret).rstrip(os.sep) for secret in _SECRET_PATHS]
         self.exact = frozenset(places)
         self.inside = tuple(place + os.sep for place in places)
 
     def covers(self, p):
-        if p.name not in _SHAREABLE_ENV_FILES and (_ENV_FILE.match(p.name) or _is_credential_file(p)):
+        name = _folded_on_macos(p.name)
+        if name not in _SHAREABLE_ENV_FILES and (_ENV_FILE.match(name) or _is_credential_file(p)):
             return True
-        path = os.path.normcase(str(p))
+        path = _path_key(p)
         return path in self.exact or path.startswith(self.inside)
 
     def holds(self, p):
-        inside = os.path.normcase(str(p)).rstrip(os.sep) + os.sep
+        inside = _path_key(p).rstrip(os.sep) + os.sep
         return any(place.startswith(inside) for place in self.exact)
 
 
@@ -664,7 +691,7 @@ def _holds_a_secret(p):
 
 
 def _is_within(path, folder):
-    path, folder = os.path.normcase(str(path)), os.path.normcase(str(folder))
+    path, folder = _path_key(path), _path_key(folder)
     return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
 
 
@@ -778,10 +805,18 @@ def visible(command):
     return "".join(f"\\u{ord(character):04x}" if _is_hidden(character) else character for character in command)
 
 
+def _platform_finds_it_risky(command):
+    if shell.is_windows():
+        return bool(guard_windows.RISKY.search(command))
+    if shell.is_macos():
+        return bool(guard_macos.RISKY.search(command))
+    return False
+
+
 def _asks_before_running(command, where=None):
     if len(command) > MAX_FOLLOWED_CHARS or hides_characters(command):
         return True
-    if _RISKY.search(command) or (sys.platform == "win32" and guard_windows.RISKY.search(command)):
+    if _RISKY.search(command) or _platform_finds_it_risky(command):
         return True
     if shell.is_windows():
         return False
@@ -1081,7 +1116,8 @@ def _artys_records():
 
 
 def _is_a_record(path, records):
-    return any(_is_within(path, record) or path.startswith(record + ".") for record in records)
+    key = _path_key(path)
+    return any(_is_within(path, record) or key.startswith(_path_key(record) + ".") for record in records)
 
 
 def _reaches_artys_records(reading):
@@ -1316,8 +1352,10 @@ def _verdict_asks(verdict, each, words, written):
 
 def _project_tree(place):
     home, real = os.path.realpath(HOME), os.path.realpath(place)
-    if real != home and _is_within(real, home):
-        return os.path.join(home, Path(real).relative_to(home).parts[0])
+    if _path_key(real) == _path_key(home):
+        return home
+    if _is_within(real, home):
+        return os.path.join(home, Path(real).parts[len(Path(home).parts)])
     return real if os.path.isdir(real) else os.path.dirname(real)
 
 
@@ -1380,6 +1418,12 @@ def _operand_paths(each, words):
 
 
 def _starts_things_later(path):
+    return any(_starts_things_at(place) for place in dict.fromkeys([path, Path(os.path.realpath(path))]))
+
+
+def _starts_things_at(path):
+    if shell.is_macos() and any(_is_within(str(path).casefold(), folder) for folder in _MAC_SYSTEM_STARTUP_FOLDERS):
+        return True
     return _is_within(path, HOME) and path != HOME and _runs_or_starts_things(path)
 
 
@@ -1592,11 +1636,13 @@ def _is_secret(p):
 
 
 def _is_credential_file(p):
-    if _KEY_FILE.match(p.name):
+    name = _folded_on_macos(p.name)
+    if _KEY_FILE.match(name):
         return True
-    if p.name not in _CREDENTIAL_FILE_NAMES or not _is_within(p, HOME):
+    path, home = _path_key(p), _path_key(HOME)
+    if name not in _CREDENTIAL_FILE_NAMES or not _is_within(path, home):
         return False
-    return os.path.relpath(str(p), str(HOME)).startswith(".")
+    return os.path.relpath(path, home).startswith(".")
 
 
 def _is_reachable(p):
@@ -1765,6 +1811,8 @@ def _has_pillow():
 
 
 def can_see():
+    if shell.is_macos():
+        return _has_pillow() and mac_desktop.screen_problem() is None
     return _has_pillow() and (shell.is_windows() or bool(_shot_commands("-")))
 
 
@@ -1781,6 +1829,8 @@ def _input_tool():
     needs no root, where ydotool needs a daemon and access to /dev/uinput."""
     if shell.is_windows():
         return "windows"
+    if shell.is_macos():
+        return "macos" if mac_desktop.input_problem() is None else None
     if session.kind() == "x11" and session.have("xdotool"):
         return "xdotool"
     if portal.available():
@@ -1799,11 +1849,15 @@ def why_no_screen():
         return "there is no desktop session here"
     if not _has_pillow():
         return "Pillow isn't installed (pip install pillow)"
+    if shell.is_macos():
+        return mac_desktop.screen_problem() or mac_desktop.SCREEN_RECORDING_OFF
     return ("no screenshot tool is installed: spectacle (KDE), gnome-screenshot (GNOME), "
             "grim (Sway, Hyprland) or scrot (X11)")
 
 
 def _why_no_control():
+    if shell.is_macos():
+        return mac_desktop.input_problem() or mac_desktop.ACCESSIBILITY_OFF
     desktop = session.kind()
     if not desktop:
         return "there is no desktop session here"
@@ -1860,6 +1914,9 @@ def _capture(out):
     _refuse_if_locked()
     if shell.is_windows():
         win_desktop.capture(out)
+        return
+    if shell.is_macos():
+        mac_desktop.capture(out)
         return
     commands = _shot_commands(out)
     if not commands:
@@ -1995,6 +2052,9 @@ def _windows_of(app):
 def _no_window(app, is_every_window):
     if is_every_window:
         return f"There is no window for {app} open, so nothing was captured."
+    if shell.is_macos():
+        return (f"No window for {app} was found, but Arty can't read window titles on this Mac, so it may be open. "
+                f"Nothing was captured. Reading titles needs Screen Recording: {mac_desktop.SCREEN_RECORDING_PANE}.")
     return (f"No window for {app} was found, but this desktop cannot list every window, "
             "so it may be open. Nothing was captured. Listing windows needs KDE Plasma with qdbus6, or kdotool.")
 
@@ -2273,6 +2333,9 @@ def _guard_front():
         raise PermissionError(FRONT_UNKNOWN_REFUSAL.format(why=unknown))
     if front and _SECRET_APPS.search(" ".join(front)):
         raise PermissionError(f"{front[0]} is in front, and that's where their passwords live")
+    mac_refusal = guard_macos.front_refusal(front) if shell.is_macos() else None
+    if mac_refusal:
+        raise PermissionError(mac_refusal)
     if is_artys_own_window(front):
         raise PermissionError("Didn't: Arty's own window is in front, and Arty never clicks, types or presses keys there. "
                               "Bring the app to work in to the front first.")
@@ -2287,6 +2350,8 @@ def computer_click(target="", x=None, y=None, button="left", double=False):
 def _click_at(px, py, right, double):
     if _input_tool() == "windows":
         win_desktop.click(px, py, right=right, double=double)
+    elif _input_tool() == "macos":
+        mac_desktop.click(px, py, screen_size=_screen_pixels(), right=right, double=double)
     elif _input_tool() == "xdotool":
         _send(["xdotool", "mousemove", str(int(px)), str(int(py)), "click"]
               + (["--repeat", "2", "--delay", "50"] if double else [])
@@ -2317,6 +2382,8 @@ def _click(target, x, y, button, double):
     if moved:
         return moved
     try:
+        if shell.is_macos():
+            _screen_pixels()
         _guard_front()
         if x is not None and y is not None:
             px, py = float(x), float(y)
@@ -2444,6 +2511,8 @@ def _type_route(text):
     unsure = []
     if _input_tool() == "windows":
         unsure = win_desktop.type_text(text)
+    elif _input_tool() == "macos":
+        unsure = mac_desktop.type_text(text)
     elif _input_tool() == "xdotool":
         delay = XDOTOOL_DELAY_MS if text.isascii() else XDOTOOL_DELAY_MS_WITH_REMAPPED_KEYS
         _send(["xdotool", "type", "--delay", delay, "--clearmodifiers", "--", text])
@@ -2517,7 +2586,7 @@ def computer_key(keys):
         return f"Didn't press {keys}: that types a character. Type text with computer_type, which shows it to them first."
     parsed = _parsed_keys(keys)
     if parsed is None:
-        return (f"Don't know {keys!r}. Use modifiers {', '.join(sorted(set(_MODIFIERS)))} "
+        return (f"Don't know {keys!r}. Use modifiers {', '.join(sorted(set(_modifier_names())))} "
                 "with a letter, digit, or return, tab, space, escape, delete, arrows, f1-f12.")
     return screen_control.control.run(lambda: _press(keys, *parsed))
 
@@ -2532,10 +2601,21 @@ def _parsed_keys(keys):
         return None
     *mods, key = parts
     named = _key_name_and_code(key)
-    known = win_desktop.virtual_key(key) is not None if shell.is_windows() else named is not None
-    if not known or any(m not in _MODIFIERS for m in mods):
+    if not _is_known_key(key, named) or any(m not in _modifier_names() for m in mods):
         return None
     return mods, key, named
+
+
+def _is_known_key(key, named):
+    if shell.is_windows():
+        return win_desktop.virtual_key(key) is not None
+    if shell.is_macos():
+        return mac_desktop.virtual_key(key) is not None
+    return named is not None
+
+
+def _modifier_names():
+    return mac_desktop.MODIFIERS if shell.is_macos() else _MODIFIERS
 
 
 def presses_enter(keys):
@@ -2548,12 +2628,26 @@ def only_moves_around(keys):
     return len(parts) == 1 and parts[0] in MOVING_KEYS
 
 
+TYPING_MODIFIERS = frozenset({"shift"})
+MAC_TYPING_MODIFIERS = frozenset({"shift", "alt", "option", "opt"})
+MAC_OPTION_MODIFIERS = MAC_TYPING_MODIFIERS - TYPING_MODIFIERS
+MAC_KEYS_OPTION_TYPES = frozenset({"space"})
+
+
 def types_a_character(keys):
     parts = _key_parts(keys)
     if not parts:
         return False
     *mods, key = parts
-    return len(key) == 1 and all(mod == "shift" for mod in mods)
+    if shell.is_macos():
+        return _types_on_a_mac(mods, key)
+    return len(key) == 1 and all(mod in TYPING_MODIFIERS for mod in mods)
+
+
+def _types_on_a_mac(mods, key):
+    if not all(mod in MAC_TYPING_MODIFIERS for mod in mods):
+        return False
+    return len(key) == 1 or (key in MAC_KEYS_OPTION_TYPES and any(mod in MAC_OPTION_MODIFIERS for mod in mods))
 
 
 def _press_in_session(keys):
@@ -2564,6 +2658,8 @@ def _press_in_session(keys):
 def _press_route(mods, key, named):
     if _input_tool() == "windows":
         win_desktop.press_keys(mods, key)
+    elif _input_tool() == "macos":
+        mac_desktop.press_keys(mods, key)
     elif _input_tool() == "xdotool":
         _send(["xdotool", "key", "+".join([_MODIFIERS[m][0] for m in mods] + [named[0]])])
     elif _input_tool() == "portal":
@@ -2605,6 +2701,9 @@ def _scroll_route(direction, amount):
     if _input_tool() == "windows":
         win_desktop.scroll(direction, amount)
         return f"Scrolled {direction}."
+    if _input_tool() == "macos":
+        mac_desktop.scroll(direction, amount)
+        return f"Scrolled {direction}."
     if _input_tool() == "xdotool":
         button = {"up": "4", "down": "5", "left": "6", "right": "7"}[direction]
         _send(["xdotool", "click", "--repeat", str(amount), "--delay", "20", button])
@@ -2640,6 +2739,7 @@ CONVERSATION_QUESTION = ("This is a chat app. What is the name of the person, gr
 SWITCHER_QUESTION = ("This is a chat app. Is its quick switcher (a box to find or start a conversation, opened with "
                      'Ctrl+K) open in front now? Reply with only JSON {"switcher": true} or {"switcher": false}.')
 SCREEN_TOOLS = GUI_TOOLS | {"computer_send_message"}
+MESSAGES_NOT_ON_MACOS = "Sending messages on the screen isn't available on macOS yet. Nothing was sent."
 
 
 def message_app(app):
@@ -2648,6 +2748,8 @@ def message_app(app):
 
 
 def message_problem(app, to, text):
+    if shell.is_macos():
+        return MESSAGES_NOT_ON_MACOS
     if not message_app(app):
         return f"Arty can send messages on the screen only in {' and '.join(sorted(MESSAGE_SWITCHERS)).title()}."
     if not str(to or "").strip() or not str(text or "").strip():
@@ -2987,7 +3089,7 @@ def _read_entry(path):
 def _find_app(name):
     """The installed app a name means ("Firefox", "dolphin", "kate"), or None."""
     want = name.strip().casefold().removesuffix(".desktop")
-    entries = win_apps.installed_apps() if shell.is_windows() else _desktop_entries()
+    entries = _installed_apps()
     for entry in entries.values():
         ident = entry["id"].casefold()
         if want in (entry["name"].casefold(), ident, ident.rsplit(".", 1)[-1]):
@@ -2995,6 +3097,20 @@ def _find_app(name):
     partial = [e for e in entries.values()
                if want in e["name"].casefold() or want in e["id"].casefold()]
     return min(partial, key=lambda e: len(e["name"])) if partial else None
+
+
+def _is_secret_entry(entry):
+    if _SECRET_APPS.search(entry["name"]):
+        return True
+    return shell.is_macos() and guard_macos.is_secret_bundle(entry["id"])
+
+
+def _installed_apps():
+    if shell.is_windows():
+        return win_apps.installed_apps()
+    if shell.is_macos():
+        return mac_apps.installed_apps()
+    return _desktop_entries()
 
 
 def _desktop_entries():
@@ -3015,6 +3131,8 @@ def _launch(entry, url=""):
     """Start an app, with a web page for it to open if one is given."""
     if shell.is_windows():
         return win_apps.launch(entry, url)
+    if shell.is_macos():
+        return mac_apps.launch(entry, url)
     uris = [url] if url else []
     for command in (["gio", "launch", str(entry["path"]), *uris], ["gtk-launch", entry["id"], *uris]):
         if session.have(command[0]) and session.spawn(command):
@@ -3030,13 +3148,15 @@ def open_default(url):
         except OSError:
             return False
         return True
+    if shell.is_macos():
+        return session.spawn(mac_apps.open_command(url))
     return session.spawn(["xdg-open", url])
 
 
 def _open_link(url, app=""):
     """Open a web page in the named browser, or the default one."""
     entry = _find_app(app) if app else None
-    if entry and _SECRET_APPS.search(entry["name"]):
+    if entry and _is_secret_entry(entry):
         return f"{entry['name']} holds their passwords, so it's off limits."
     if entry and _launch(entry, url):
         print(f"[computer] opened {url} in {entry['name']}", flush=True)
@@ -3045,6 +3165,10 @@ def _open_link(url, app=""):
         return f"Couldn't open {url}: no program here opens links."
     note = f" ({app} isn't installed, so this is their default browser)" if app else ""
     return f"Opened {url}{note}."
+
+
+NEW_DOCUMENT_KEYS = "ctrl+n"
+NEW_DOCUMENT_KEYS_ON_MACOS = "cmd+n"
 
 
 def computer_open(app="", url="", new_document=False):
@@ -3060,7 +3184,7 @@ def computer_open(app="", url="", new_document=False):
     if _SECRET_APPS.search(app):
         return f"{app} holds their passwords, so it's off limits."
     entry = _find_app(app)
-    if entry and _SECRET_APPS.search(entry["name"]):
+    if entry and _is_secret_entry(entry):
         return f"{entry['name']} holds their passwords, so it's off limits."
     if entry:
         launched = _launch(entry)
@@ -3078,7 +3202,7 @@ def computer_open(app="", url="", new_document=False):
         if not can_control():
             return f"{app} is open, but " + _no_control()
         time.sleep(0.6)  # let its first window or file picker appear
-        computer_key("ctrl+n")
+        computer_key(NEW_DOCUMENT_KEYS_ON_MACOS if shell.is_macos() else NEW_DOCUMENT_KEYS)
         time.sleep(0.8)
         return (f"{app} is open with a new document{note}. Type with "
                 f"computer_type(text, app=\"{app}\").")
@@ -3151,13 +3275,17 @@ def _runs_or_starts_things(p):
     parts = p.relative_to(HOME).parts if p != HOME else ()
     if not parts:
         return False
-    if parts[0].startswith(".") or parts[0] == "bin" or ".git" in parts:
-        return True
     if any(parts[:len(folder)] == folder for folder in _STARTUP_FOLDERS):
         return True
-    if p.name in _RUN_ON_OPEN_FILES or p.suffix == ".desktop":
+    parts = tuple(_folded_on_macos(part) for part in parts)
+    name = parts[-1]
+    if parts[0].startswith(".") or parts[0] == "bin" or ".git" in parts:
         return True
-    return len(parts) >= 2 and (parts[-2].lstrip("."), p.name) in _EDITOR_TASK_FILES and parts[-2].startswith(".")
+    if shell.is_macos() and parts[0] in _MAC_STARTUP_FOLDERS:
+        return True
+    if name in _RUN_ON_OPEN_FILES or Path(name).suffix == ".desktop":
+        return True
+    return len(parts) >= 2 and (parts[-2].lstrip("."), name) in _EDITOR_TASK_FILES and parts[-2].startswith(".")
 
 
 def _last_restore_point():

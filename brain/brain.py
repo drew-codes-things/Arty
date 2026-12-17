@@ -35,6 +35,7 @@ import named_model
 import browser_apps
 import calendar_feed
 import code_sandbox
+import confidence_check
 import connections
 import conversation_delete
 import content_rules
@@ -215,7 +216,7 @@ NO_CALLER = Caller("", "")
 
 def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on_text=None, client="", any_installed=False,
              agent=False, on_thinking=None, on_model=None, early_text_replaced=False, names_a_model=False, caller=None,
-             turn_key="", thinking=None):
+             turn_key="", thinking=None, confidence=None):
     """One chat turn. Returns (answer, tools_used, raw, client_calls); client_calls is set when the
     model wants the calling app to run one of its own tools, and answer is then whatever text came with it.
     on_text gets the answer's first sentences early (see drafts.py); the answer starts with them unless
@@ -224,22 +225,23 @@ def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on
     caller = caller or NO_CALLER
     with archive.in_chat(caller.chat):
         return answered_turn(messages, requested_model, client_tools, skip_groups, on_text, client, any_installed, agent,
-                             on_thinking, on_model, early_text_replaced, names_a_model, caller, turn_key, thinking)
+                             on_thinking, on_model, early_text_replaced, names_a_model, caller, turn_key, thinking,
+                             confidence)
 
 
 def answered_turn(messages, requested_model, client_tools, skip_groups, on_text, client, any_installed, agent, on_thinking, on_model,
-                  early_text_replaced, names_a_model, caller, turn_key, thinking):
+                  early_text_replaced, names_a_model, caller, turn_key, thinking, confidence):
     messages, timed = date_gap.taken_times(messages)
     if (undone := undo_held_reply(messages, client, caller)) is not None:
         return undone, [UNDO_HELD_TOOL], {}, None
-    later, messages, answering_now = answer_later_or_now(messages, client, date_gap.question_sent(timed))
+    later, messages, answering_now = answer_later_or_now(messages, client, date_gap.question_sent(timed), confidence)
     if later is not None:
         return later, [later_queue.QUEUED_TOOL], {}, None
     started, alone = time.monotonic(), not owner_activity.is_chatting()
     with owner_activity.chatting(), attachments.describing_for_the_turn(), \
             held_actions.turn(conversation_key(messages, client, caller), caller.key) as held, \
             later_queue.offers_off(answering_now), pc_turn.turn(turn_key), date_gap.for_turn(timed), \
-            thinking_choice.for_turn(thinking):
+            thinking_choice.for_turn(thinking), confidence_check.for_turn(confidence):
         try:
             answer, tools_used, raw, client_calls = turn_answer(messages, requested_model, client_tools, skip_groups, on_text,
                                                                 client, any_installed, agent, on_thinking, on_model,
@@ -383,7 +385,7 @@ def turn_answer(messages, requested_model, client_tools, skip_groups, on_text, c
         if on_model:
             on_model(named_pick(asked))
     if solo := models.solo_choice(requested_model):
-        return solo_turn(solo["name"], messages, client)
+        return held_when_unsure(solo_turn(solo["name"], messages, client), messages, client, solo["name"])
     guarded = content_screen.GuardedText(content_screen.after_the_held_reasoning(on_text, on_thinking), earlier_words(messages),
                                          last_user_text(messages)) if on_text else None
     screen_stopped = content_screen.stop_check(guarded)
@@ -413,6 +415,19 @@ def refused_when_stopped(handled: tuple, screen_stopped):
     if screen_stopped and screen_stopped():
         return stopped_answer(handled[1], handled[2])
     return handled
+
+
+def held_when_unsure(reply: tuple, messages: list, client: str, model: str) -> tuple:
+    answer, tools_used, raw, client_calls = reply
+    if client_calls or not confidence_check.is_on():
+        return reply
+    checked = confidence_check.checked_answer(answer, user_words(last_user_text(messages), client),
+                                              confidence_check.turn_evidence(messages), model,
+                                              connections.load_config().get("keep_alive", "10m"),
+                                              earlier=confidence_check.earlier_exchange(messages))
+    if checked == answer:
+        return reply
+    return checked, [*tools_used, confidence_check.HELD_TOOL], raw, client_calls
 
 
 def last_user_text(messages: list) -> str:
@@ -591,8 +606,9 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
              "typed": typed}
     # A "remind me" answer may be replaced whole by ensure_reminder, so it isn't sent early.
     users = [m for m in conversation if m.get("role") == "user"]
+    sends_early = on_text and not confidence_check.is_on()
     draft = drafts.Draft(on_text, tidy_answer, OFFER_SENTENCE.search) \
-        if on_text and not (users and REMIND_REQUEST.search(message_text(users[-1]))) else None
+        if sends_early and not (users and REMIND_REQUEST.search(message_text(users[-1]))) else None
     connections.hub.refresh()
     # Only for a new message: not when an app sends its tools' results back to finish the same turn.
     new_message = bool(conversation) and conversation[-1].get("role") == "user"
@@ -650,6 +666,13 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
         honest = be_honest(answer, client_used + outcome["tools_used"], client_failed + state.get("context", {}).get("failed", []),
                            draft.everything() if draft and not early_text_replaced else "", said if last_user is not None else "",
                            config["model"], config.get("keep_alive"), state.get("prefix"), outcome.get("sandbox_line", ""))
+        evidence = confidence_check.turn_evidence(state["messages"], looked_up.notes) if confidence_check.is_on() else ""
+        checked = confidence_check.checked_answer(honest, said if last_user is not None else "", evidence, config["model"],
+                                                  config.get("keep_alive"), state.get("prefix"),
+                                                  confidence_check.earlier_exchange(messages))
+        if checked != honest:
+            outcome["tools_used"].append(confidence_check.HELD_TOOL)
+        honest = checked
     took_back_early_text = early_text_replaced and honest != answer
     answer = finished_answer(draft, honest) if draft and not took_back_early_text else honest
     # Small models sometimes describe the conversion but drop the link; never lose a file the user asked for.
@@ -744,7 +767,8 @@ class ChatJobs:
     def running(self) -> int:
         return sum(1 for job in self.jobs.values() if job["status"] == "running")
 
-    def start(self, messages, model, client="", names_a_model=False, caller=None, turn_key="", fingerprint="", thinking=None) -> str:
+    def start(self, messages, model, client="", names_a_model=False, caller=None, turn_key="", fingerprint="", thinking=None,
+              confidence=None) -> str:
         job_id = uuid.uuid4().hex
         with self.lock:
             now = time.time()
@@ -767,7 +791,8 @@ class ChatJobs:
         chat = (caller or NO_CALLER).chat
         archive.begin_chat(chat)
         try:
-            threading.Thread(target=self._run, args=(job_id, messages, model, client, names_a_model, caller, record, thinking),
+            threading.Thread(target=self._run, args=(job_id, messages, model, client, names_a_model, caller, record, thinking,
+                                                      confidence),
                              daemon=True).start()
         except BaseException:
             archive.end_chat(chat)
@@ -780,13 +805,14 @@ class ChatJobs:
             return job_id
         return None
 
-    def _run(self, job_id, messages, model, client, names_a_model=False, caller=None, record=None, thinking=None):
+    def _run(self, job_id, messages, model, client, names_a_model=False, caller=None, record=None, thinking=None,
+             confidence=None):
         try:
-            self._answer_job(job_id, messages, model, client, names_a_model, caller, record, thinking)
+            self._answer_job(job_id, messages, model, client, names_a_model, caller, record, thinking, confidence)
         finally:
             archive.end_chat((caller or NO_CALLER).chat)
 
-    def _answer_job(self, job_id, messages, model, client, names_a_model, caller, record, thinking):
+    def _answer_job(self, job_id, messages, model, client, names_a_model, caller, record, thinking, confidence):
         chosen = {}
         record = record or turn_records.records.claim("")[0]
         with turn_records.records.running(record):
@@ -795,7 +821,7 @@ class ChatJobs:
                     answer, tools_used, raw, _ = run_turn(messages, model, on_text=lambda text: self._add_partial(job_id, record, text),
                                                           client=client, on_model=lambda pick: self._set_model(job_id, chosen, pick),
                                                           early_text_replaced=True, names_a_model=names_a_model, caller=caller,
-                                                          turn_key=record.key, thinking=thinking)
+                                                          turn_key=record.key, thinking=thinking, confidence=confidence)
                 report = auto_choice.turn_report(chosen, raw, tools_used)
                 outcome = {"status": "done", "answer": answer, "tools_used": tools_used, "arty": report}
                 turn_records.records.finish(record, answer, tools_used, [], "stop", {}, report, record.completion_id,
@@ -1427,7 +1453,8 @@ class Handler(BaseHTTPRequestHandler):
                                          names_a_model=request.get("arty_named_model") is True, caller=caller,
                                          turn_key=self.turn_key(request, caller),
                                          fingerprint=turn_records.fingerprint(request.get("messages")),
-                                         thinking=thinking_choice.requested(request))
+                                         thinking=thinking_choice.requested(request),
+                                         confidence=confidence_check.requested(request))
             except ChatJobs.Busy:
                 raise ApiError(503, "Arty is busy with other answers; try again in a moment") from None
             except turn_records.TurnIdReused:
@@ -1716,6 +1743,7 @@ class Handler(BaseHTTPRequestHandler):
         asked_for_reasoning = self.headers.get("X-Arty-Reasoning", "") == "1" or request.get("arty_reasoning") is True
         requested_model = str(request.get("model") or "")
         thinking = thinking_choice.requested(request)
+        confidence = confidence_check.requested(request)
         if any_installed:
             chosen_model("", requested_model, any_installed)
         completion_id = f"chatcmpl-{uuid.uuid4().hex}"
@@ -1728,7 +1756,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 answer, tools_used, raw, client_calls = run_turn(*turn, client=client, any_installed=any_installed, agent=agent,
                                                                  on_model=chosen.update, names_a_model=names_a_model, caller=caller,
-                                                                 turn_key=turn_key, thinking=thinking)
+                                                                 turn_key=turn_key, thinking=thinking, confidence=confidence)
             except WindowOverflow as overflow:
                 return self.send_json(overflow.status, {"error": overflow.details()})
         else:
@@ -1756,7 +1784,7 @@ class Handler(BaseHTTPRequestHandler):
                         *turn, on_text=send_early, client=client, any_installed=any_installed, agent=agent,
                         on_thinking=content_screen.SentenceGuardedText(send_reasoning, earlier_words(messages), last_user_text(messages))
                         if agent and asked_for_reasoning else None, on_model=chosen.update, names_a_model=names_a_model,
-                        caller=caller, turn_key=turn_key, thinking=thinking)
+                        caller=caller, turn_key=turn_key, thinking=thinking, confidence=confidence)
             except WindowOverflow as overflow:
                 if stream.open:
                     after_early_text = "\n\n" if sent else ""
@@ -1864,12 +1892,13 @@ def load_local_addon():
 local_addon = load_local_addon()
 
 
-def answer_later_or_now(messages: list, client: str, asked: float | None = None) -> tuple[str | None, list, bool]:
+def answer_later_or_now(messages: list, client: str, asked: float | None = None,
+                        confidence: int | None = None) -> tuple[str | None, list, bool]:
     if not later_queue.follows_an_offer(messages):
         return None, messages, False
     config = connections.load_config()
     said = user_words(message_text(messages[-1]), client)
-    decided = later_queue.after_offer(config, messages, client, said, asked)
+    decided = later_queue.after_offer(config, messages, client, said, asked, confidence)
     if decided is None:
         return None, messages, False
     kind, value = decided

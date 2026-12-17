@@ -29,3 +29,8 @@ Know these before relying on it:
   voice and the chat bots need the LAN, and nothing works while the brain's container is off. There's no cloud
   fallback.
 - **One person** - it's built for a single owner; the bots and apps don't do multiple users.
+- **Keys on a Mac follow the US layout** - when Arty presses a key by name on macOS (cmd+n, option+left), letters
+  and symbols map to the keys of a US keyboard, so on another layout a shortcut may land on a different key. Typing
+  text is not affected: it is sent as text, whatever the layout. Option with a single letter or symbol counts as
+  typing a character, so Arty types it as text (shown to you first) rather than pressing it, because on a Mac it
+  types an accented letter or symbol.

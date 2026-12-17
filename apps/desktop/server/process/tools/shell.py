@@ -13,6 +13,10 @@ def is_windows():
     return sys.platform == "win32"
 
 
+def is_macos():
+    return sys.platform == "darwin"
+
+
 def _powershell():
     root = os.environ.get("SystemRoot", "C:\\Windows")
     return os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")

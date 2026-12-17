@@ -541,6 +541,15 @@ class ArtyClientTest {
     }
 
     @Test
+    fun `a chat job carries the confidence percentage only when there is one`() {
+        routes["POST /v1/chat/jobs"] = 202 to """{"id":"job8","status":"running"}"""
+        client.startChat(listOf(ChatMessage("user", "hello")), "Arty", confidence = 85)
+        client.startChat(listOf(ChatMessage("user", "hello")), "Arty")
+        assertEquals(85, JSONObject(seen[0].body).getInt("arty_confidence"))
+        assertFalse(JSONObject(seen[1].body).has("arty_confidence"))
+    }
+
+    @Test
     fun `a chat job without a reply mode leaves thinking to the brain`() {
         routes["POST /v1/chat/jobs"] = 202 to """{"id":"job6","status":"running"}"""
         client.startChat(listOf(ChatMessage("user", "hello")), "Arty")

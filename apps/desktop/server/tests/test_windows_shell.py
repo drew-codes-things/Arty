@@ -122,13 +122,13 @@ def test_everyday_windows_commands_do_not_ask(command):
 
 @pytest.mark.parametrize("command", ASKS_FIRST[:12])
 def test_the_consent_question_covers_windows_commands_on_windows(monkeypatch, command):
-    monkeypatch.setattr(computer.sys, "platform", "win32")
+    monkeypatch.setattr(shell.sys, "platform", "win32")
     assert computer.needs_ok("computer_run_command", {"command": command}, set())
 
 
 @pytest.mark.parametrize("command", EVERYDAY[:10])
 def test_the_consent_question_stays_quiet_for_everyday_windows_commands(monkeypatch, command):
-    monkeypatch.setattr(computer.sys, "platform", "win32")
+    monkeypatch.setattr(shell.sys, "platform", "win32")
     assert computer.needs_ok("computer_run_command", {"command": command}, set()) is None
 
 

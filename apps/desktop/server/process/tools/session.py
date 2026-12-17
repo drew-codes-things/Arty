@@ -14,7 +14,7 @@ import threading
 import time
 from collections import namedtuple
 
-from process.tools import shell, win_desktop
+from process.tools import mac_desktop, shell, win_desktop
 
 
 def kind():
@@ -22,6 +22,8 @@ def kind():
     server running only Telegram, for one)."""
     if sys.platform == "win32":
         return "windows"
+    if sys.platform == "darwin":
+        return "macos"
     declared = os.environ.get("XDG_SESSION_TYPE", "").strip().lower()
     if declared in ("x11", "wayland"):
         return declared
@@ -34,7 +36,16 @@ def have(command):
     return shutil.which(command) is not None
 
 
+def _asked_of_the_mac(question, fallback):
+    try:
+        return question()
+    except RuntimeError:
+        return fallback
+
+
 def screen_locked():
+    if kind() == "macos":
+        return _asked_of_the_mac(mac_desktop.screen_locked, False)
     session_id = os.environ.get("XDG_SESSION_ID", "").strip()
     if not kind() or not session_id or not have("loginctl"):
         return False
@@ -195,9 +206,18 @@ def _kdotool_front():
     return FrontAnswer((app, title or ""), None)
 
 
+def _mac_front():
+    try:
+        return FrontAnswer(mac_desktop.front_window(), None)
+    except RuntimeError as problem:
+        return FrontAnswer(None, str(problem))
+
+
 def checked_front_window():
     if kind() == "windows":
         return FrontAnswer(win_desktop.front_window(), None)
+    if kind() == "macos":
+        return _mac_front()
     if kind() == "x11":
         return _x11_front()
     if kind() == "wayland" and have("kdotool"):
@@ -235,6 +255,8 @@ def front_window():
 def front_window_id():
     if kind() == "windows":
         return win_desktop.front_window_id()
+    if kind() == "macos":
+        return _asked_of_the_mac(mac_desktop.front_window_id, None)
     if kind() == "x11":
         found = _WINDOW_ID.search(run(["xprop", "-root", "_NET_ACTIVE_WINDOW"]) or "")
         return found.group().lower() if found and int(found.group(), 16) else None
@@ -247,6 +269,8 @@ def front_window_id():
 def activate_window(window_id):
     if kind() == "windows":
         return win_desktop.activate_window(window_id)
+    if kind() == "macos":
+        return mac_desktop.activate_window(window_id)
     if kind() == "x11" and have("xdotool"):
         return run(["xdotool", "windowactivate", "--sync", window_id], timeout=ACTIVATE_SECONDS) is not None
     if kind() == "x11" and have("wmctrl"):
@@ -274,6 +298,8 @@ def window_titles():
     """Titles of the open windows by app, {} where the desktop won't say."""
     if kind() == "windows":
         return win_desktop.window_titles()
+    if kind() == "macos":
+        return _asked_of_the_mac(mac_desktop.window_titles, {})
     if kind() == "wayland":
         return _kwin_titles(_kwin_windows() or [])
     if kind() != "x11":
@@ -294,6 +320,8 @@ def _x11_client_titles():
 def open_windows_with_ids():
     if kind() == "windows":
         return win_desktop.open_windows_with_ids()
+    if kind() == "macos":
+        return _asked_of_the_mac(mac_desktop.open_windows_with_ids, [])
     if kind() == "wayland":
         return [(record["id"], record["app"], record["title"]) for record in _kwin_windows() or []]
     if kind() != "x11":
@@ -310,6 +338,8 @@ def open_windows_with_ids():
 def window_listing():
     if kind() == "windows":
         return win_desktop.window_titles(), True
+    if kind() == "macos":
+        return _asked_of_the_mac(mac_desktop.window_titles, {}), mac_desktop.screen_problem() is None
     if kind() == "x11":
         return _x11_client_titles(), True
     if kind() == "wayland":

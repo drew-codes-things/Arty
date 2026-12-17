@@ -91,6 +91,10 @@ open to anyone while every API call still needs both keys (see [docs/cloudflare.
 
 When the app is opened over https, it checks the download page's list of builds on the same site shortly after it starts and then once a day. When a newer version is out, a notice says so with a link to the download page; dismiss it and it stays away until the next version. Turn it off with **Tell me about new versions** in More.
 
+## Only Answer When Sure
+
+**Only answer when sure** in More is off by default. Switch it on and pick how sure Arty must be, from 50% to 95% (80% to start with): each message then carries that percentage, and when Arty is less sure of a factual answer it says so and offers to look it up instead. Answers from a search or another tool carry their source and are never held back. The choice is kept on this iPhone.
+
 ## Tests
 
 ```

@@ -21,6 +21,7 @@ from process import quiz
 from process import screen_control
 from process import notifications
 from process.tools import desktop
+from process.tools import mac_apps
 from process.tools import session
 from process.tools import shell
 from process.tools import win_desktop
@@ -28,6 +29,9 @@ from process.tools import win_desktop
 _config = load_config()
 _cfg = _config.get("tools") or {}
 
+
+
+MAC_CLIPBOARD_READER = "pbpaste"
 
 
 def _allowed(key):
@@ -39,6 +43,8 @@ def _clipboard_command():
     readers = [(["wl-paste", "--no-newline"], "wl-paste"),
                (["xclip", "-selection", "clipboard", "-o"], "xclip"),
                (["xsel", "--clipboard", "--output"], "xsel")]
+    if shell.is_macos():
+        return [MAC_CLIPBOARD_READER] if session.have(MAC_CLIPBOARD_READER) else None
     if not session.kind():
         return None
     if session.kind() == "x11":  # X11 tools first; wl-paste can't see an X11 clipboard
@@ -51,6 +57,8 @@ def _clipboard_available():
 
 
 def _open_url_available():
+    if shell.is_macos():
+        return _allowed("open_url") and session.have(mac_apps.OPEN)
     return _allowed("open_url") and (shell.is_windows() or (bool(session.kind()) and session.have("xdg-open")))
 
 

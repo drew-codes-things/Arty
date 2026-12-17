@@ -112,6 +112,7 @@ import app.arty.core.MainModel
 import app.arty.core.MessageStamp
 import app.arty.core.ModelOption
 import app.arty.core.ReplyMode
+import app.arty.core.ConfidenceSetting
 import app.arty.data.Conversation
 import app.arty.data.StoredMessage
 import kotlinx.coroutines.delay
@@ -303,6 +304,16 @@ private fun ChatTopBar(vm: ArtyViewModel, onMenu: () -> Unit) {
                     text = { Text("Tell me about new versions", style = MaterialTheme.typography.bodyMedium) },
                     trailingIcon = { Switch(checked = vm.updateCheck, onCheckedChange = { vm.toggleUpdateCheck() }) },
                     onClick = { vm.toggleUpdateCheck() },
+                )
+                DropdownMenuItem(
+                    text = { Text(ConfidenceSetting.TITLE, style = MaterialTheme.typography.bodyMedium) },
+                    trailingIcon = { Switch(checked = vm.confidenceOn, onCheckedChange = { vm.toggleConfidence() }) },
+                    onClick = { vm.toggleConfidence() },
+                )
+                DropdownMenuItem(
+                    text = { Text(ConfidenceSetting.percentLabel(vm.confidencePercent), style = MaterialTheme.typography.bodyMedium) },
+                    enabled = vm.confidenceOn,
+                    onClick = { vm.nextConfidencePercent() },
                 )
                 DropdownMenuItem(
                     text = { Text("Brain connection", style = MaterialTheme.typography.bodyMedium) },

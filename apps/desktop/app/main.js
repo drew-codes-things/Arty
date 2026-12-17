@@ -7,6 +7,7 @@ const dependencies = require('./dependencies');
 const platform = require('./platform');
 const serviceProof = require('./service-proof');
 const serviceStart = require('./service-start');
+const safeUpdate = require('./safe-update');
 const artyboxWindow = require('./artybox-window');
 const updateNotice = require('./update-notice');
 
@@ -40,6 +41,8 @@ const INSTALL_OUTPUT_CHARS = 1500;
 const PKEXEC_CANCELLED = new Set([126, 127]);
 const PROOF_RETRY_MS = 500;
 const PROOF_ATTEMPTS = 120;
+const SERVICE_STOP_WAIT_MS = 5000;
+const FAILED_REQUIREMENTS_STAMP = '.arty-requirements-failed';
 
 let win = null;
 let tray = null;
@@ -47,6 +50,7 @@ let bridge = null;
 let quitting = false;
 let restartCount = 0;
 let restartTimer = null;
+let holdRestarts = false;
 let lastHealthy = Date.now();
 let bridgeStartedAt = 0;
 let solidity = DEFAULT_SOLIDITY;
@@ -183,19 +187,102 @@ function run(command, args, options = {}) {
   });
 }
 
-async function updatePythonPackages() {
-  if (app.isPackaged) return;
-  const { root, python } = backend();
-  const requirements = path.join(root, 'server', platform.requirementsName());
-  const stamp = path.join(root, '.venv', '.arty-requirements');
-  if (!fs.existsSync(python) || !fs.existsSync(requirements) || !dependencies.requirementsChanged(requirements, stamp)) return;
-  console.log('Arty: installing the local service\'s Python packages (requirements changed)');
-  const result = await run(python, ['-m', 'pip', 'install', '--quiet', '-r', requirements], { cwd: root });
-  if (result.code !== 0) {
-    dialog.showErrorBox('Arty couldn’t update its Python packages', `pip said:\n${result.output.slice(-INSTALL_OUTPUT_CHARS)}`);
+const updateLog = (line) => console.log(`Arty: ${line}`);
+
+function waitForExit(child, waitMs) {
+  return new Promise((resolve) => {
+    const giveUp = setTimeout(() => resolve(false), waitMs);
+    child.once('exit', () => { clearTimeout(giveUp); resolve(true); });
+  });
+}
+
+async function stopBridge() {
+  const child = bridge;
+  if (!child) return;
+  const politely = waitForExit(child, SERVICE_STOP_WAIT_MS);
+  child.kill('SIGTERM');
+  if (await politely) return;
+  const forcefully = waitForExit(child, SERVICE_STOP_WAIT_MS);
+  child.kill('SIGKILL');
+  if (!(await forcefully)) throw new Error('the local service did not stop');
+}
+
+function installRequirements(python, requirements, root) {
+  return async () => {
+    const result = await run(python, ['-m', 'pip', 'install', '--quiet', '-r', requirements], { cwd: root });
+    if (result.code !== 0) throw new Error(`pip said: ${result.output.slice(-INSTALL_OUTPUT_CHARS)}`);
+  };
+}
+
+function readFailedUpdate(failedFile) {
+  try {
+    return JSON.parse(fs.readFileSync(failedFile, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function recordPackageUpdate(result, files, requirements) {
+  if (result.status === safeUpdate.KEPT) {
+    fs.writeFileSync(files.stamp, dependencies.requirementsStamp(requirements));
+    fs.rmSync(files.failed, { force: true });
     return;
   }
-  fs.writeFileSync(stamp, dependencies.requirementsStamp(requirements));
+  const record = { stamp: dependencies.requirementsStamp(requirements), failedAt: result.failedAt, at: Date.now() };
+  if (result.failedAt) fs.writeFileSync(files.failed, JSON.stringify(record));
+  dialog.showErrorBox('Arty couldn’t update its Python packages', result.message);
+}
+
+async function installInPlace(python, requirements, root, files, message) {
+  updateLog(message);
+  try {
+    await installRequirements(python, requirements, root)();
+  } catch (error) {
+    dialog.showErrorBox('Arty couldn’t update its Python packages', error.message);
+    return;
+  }
+  fs.writeFileSync(files.stamp, dependencies.requirementsStamp(requirements));
+}
+
+async function anotherServiceHoldsThePlace() {
+  if (await bridgeAlive()) return 'a local service is already running';
+  if (await portTakenBySomethingElse()) return 'another program is using the local service\'s port';
+  return '';
+}
+
+async function updatePythonPackages() {
+  if (app.isPackaged) return;
+  const { root, data, python } = backend();
+  const requirements = path.join(root, 'server', platform.requirementsName());
+  const venv = path.join(root, '.venv');
+  const files = { stamp: path.join(venv, '.arty-requirements'), failed: path.join(data, FAILED_REQUIREMENTS_STAMP) };
+  const recovery = safeUpdate.recoverInterruptedUpdate({ live: venv, log: updateLog });
+  if (recovery.message) dialog.showErrorBox('Arty went back to its earlier packages', recovery.message);
+  if (!fs.existsSync(python) || !fs.existsSync(requirements) || !dependencies.requirementsChanged(requirements, files.stamp)) return;
+  const stamp = dependencies.requirementsStamp(requirements);
+  if (!safeUpdate.shouldRetry({ record: readFailedUpdate(files.failed), stamp, now: Date.now() })) return;
+  const holder = await anotherServiceHoldsThePlace();
+  if (holder) {
+    updateLog(`the package update waits for the next start: ${holder}, so the new packages cannot be checked`);
+    return;
+  }
+  updateLog('installing the local service\'s Python packages (requirements changed)');
+  holdRestarts = true;
+  try {
+    const result = await safeUpdate.updateWithRollback({
+      live: venv,
+      install: installRequirements(python, requirements, root),
+      start: startBridge,
+      stop: stopBridge,
+      healthy: bridgeAlive,
+      healthTimeoutMs: STARTUP_GRACE_MS,
+      log: updateLog,
+    });
+    if (result.status === safeUpdate.UNPROTECTED) await installInPlace(python, requirements, root, files, result.message);
+    else recordPackageUpdate(result, files, requirements);
+  } finally {
+    holdRestarts = false;
+  }
 }
 
 const skippedFile = () => path.join(app.getPath('userData'), 'skipped-dependencies.json');
@@ -254,7 +341,7 @@ async function installMissingDependencies() {
 }
 
 function scheduleRestart(code) {
-  if (restartTimer) return;
+  if (restartTimer || holdRestarts) return;
   if (Date.now() - lastHealthy > 60000) restartCount = 0;
   if (restartCount >= RESTART_DELAYS_MS.length) {
     console.error(`Arty's local service keeps stopping (last exit ${code}). See ${path.join(app.getPath('userData'), 'service.log')}`);

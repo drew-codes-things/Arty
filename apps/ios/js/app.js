@@ -4,6 +4,7 @@ import { formatMoment, h, sectionHead, showToast, twoStepButton, withBusy } from
 import { renderCalendar, renderDevices, renderLectures, renderMemory, renderSchedules, renderTasks } from "./manage.js";
 import { renderLater } from "./laterpage.js";
 import { renderNotificationSwitches } from "./notifications.js";
+import { renderConfidenceSetting } from "./confidencesetting.js";
 import { renderSetup } from "./setup.js";
 import { approveElsewhereLink, readAuthoriseCode, renderApproveElsewhere, renderAuthorise, setupHint, withoutAuthoriseCode } from "./authorise.js";
 import { ArtyApi, approvePage } from "./api.js";
@@ -55,6 +56,7 @@ function renderMore(container) {
     h("h3", { class: "kicker" }, "This iPhone"),
     h("label", { class: "toggle" }, h("span", {}, "Read Arty's replies aloud"), readAloud),
     h("label", { class: "toggle" }, h("span", {}, "Tell me about new versions"), updateCheck),
+    ...renderConfidenceSetting(storage),
     ...renderNotificationSwitches(storage),
     h("p", { class: "notice" }, settings?.accessId ? "Connected with the app key and the Cloudflare access token." : "Connected with the app key only (home network)."),
     twoStepButton("Forget the keys on this iPhone", "Tap again to forget them", async () => {
