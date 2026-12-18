@@ -40,6 +40,8 @@ NONE_IN_TIME = "None of the {vehicle}s in the tables gets to {destination} {by} 
 NEAREST = "The nearest is the {departs}{origin} ({table}), arriving at {arrives}, {gap} after {deadline}."
 NO_SUCH_PLACE = "The tables have no {vehicle}s to {destination}. They go to {destinations}."
 UPDATED = "Using your updated table ({newer}) over the earlier one."
+UNMATCHED = ("{newer} also lists the {departs} {vehicle}, which matches no earlier departure, so I kept the earlier "
+             "{vehicle}s too. Tell me which {vehicle} it changes if it replaces one.")
 CHANGED = "{newer} changes this {vehicle}'s {what} from {old} to {new} ({older} had {old}), so I used the newer time."
 DRAFT_INTRO = "Here's a draft {kind}. It's here in the chat to copy and change:"
 NEAREST_DRAFT_INTRO = "If you take that one, here's a draft {kind}. It's here in the chat to copy and change:"
@@ -181,8 +183,8 @@ def resolved(task: Task, rows: list[Row], choices: Choices) -> Choices | Questio
 def chosen_time(answer: str, question: Question) -> Deadline | None:
     if not one_question.is_a_clear_pick(answer):
         return None
-    said = {value for quoted in time_check.quoted_times(answer) for value in quoted.readings}
-    matching = [reading for reading in question.values if reading.minutes in said]
+    said = {value % timetables.MINUTES_IN_DAY for quoted in time_check.quoted_times(answer) for value in quoted.readings}
+    matching = [reading for reading in question.values if reading.minutes % timetables.MINUTES_IN_DAY in said]
     if len(matching) == 1:
         return matching[0]
     by_clock = sorted(question.values, key=lambda reading: reading.minutes)
@@ -240,6 +242,11 @@ def choice_text(task: Task, choice: Choice, destination: str, deadline: Deadline
     return f"{none} {nearest}"
 
 
+def unmatched_texts(task: Task, row: Row, unmatched: list[Row]) -> list[str]:
+    return [UNMATCHED.format(newer=new.table, departs=clock(new.departs), vehicle=task.vehicle)
+            for new in unmatched if timetables.same_route(new, row) and not timetables.same_row(new, row)]
+
+
 def update_texts(row: Row, changes: list[Change]) -> list[str]:
     updated = any(change.newer.index == row.table_index and change.old.table_index != row.table_index
                   and timetables.same_route(change.old, row) for change in changes)
@@ -249,10 +256,10 @@ def update_texts(row: Row, changes: list[Change]) -> list[str]:
 def change_texts(task: Task, row: Row, changes: list[Change]) -> list[str]:
     texts = []
     for change in changes:
-        if change.new is None or change.new != row:
+        if change.new is None or not timetables.same_row(change.new, row):
             continue
         for what, old, new in (("departure", change.old.departs, row.departs), ("arrival", change.old.arrives, row.arrives)):
-            if old != new:
+            if old % timetables.MINUTES_IN_DAY != new % timetables.MINUTES_IN_DAY:
                 texts.append(CHANGED.format(newer=row.table, older=change.old.table, vehicle=task.vehicle, what=what,
                                             old=clock(old), new=clock(new)))
     return texts
@@ -269,13 +276,13 @@ def draft_text(task: Task, choice: Choice, destination: str) -> str:
 
 
 def finished(task: Task, rows: list[Row], changes: list[Change], destination: str, deadline: Deadline,
-             day: str | None = None) -> str:
-    choice = best_choice(going_to(on_day(rows, day), destination), deadline)
+             day: str | None = None, unmatched: tuple = ()) -> str:
+    choice = best_choice(deadlines.on_the_night(going_to(on_day(rows, day), destination), deadline), deadline)
     if choice is None:
         return NO_SUCH_PLACE.format(vehicle=task.vehicle, destination=destination,
                                     destinations=one_question.listed(destinations_of(rows)))
     parts = [" ".join([choice_text(task, choice, destination, deadline), *update_texts(choice.row, changes),
-                       *change_texts(task, choice.row, changes)])]
+                       *change_texts(task, choice.row, changes), *unmatched_texts(task, choice.row, list(unmatched))])]
     if task.draft_kind:
         parts.append(draft_text(task, choice, destination))
     return "\n\n".join(parts)
@@ -287,7 +294,8 @@ def said_by_the_user(messages: list[dict]) -> list[str]:
 
 def checked_finish(task: Task, rows: list[Row], changes: list[Change], choices: Choices, tables: list[Table],
                    said: list[str]) -> str:
-    reply = finished(task, rows, changes, choices.destination, choices.deadline, choices.day)
+    unmatched = tuple(timetables.unmatched_updates(tables, changes))
+    reply = finished(task, rows, changes, choices.destination, choices.deadline, choices.day, unmatched)
     return time_check.checked_reply(reply, tables, time_check.times_said(said, rows))
 
 

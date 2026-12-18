@@ -2,7 +2,7 @@ import csv
 import functools
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import calendar_feed
 import media
@@ -54,6 +54,9 @@ DAY_WORDS = (
     (SATURDAY, re.compile(r"\bsat(?:urday)?s?\b", re.I)),
     (SUNDAY, re.compile(r"\bsun(?:day)?s?\b", re.I)),
 )
+CHANGE_WORDS = re.compile(r"\b(?:changes?|changed|delays?|delayed|cancel\w*|alterations?|amended|disruptions?|extra|"
+                          r"added|additional|today only)\b", re.I)
+LATE_WORD = re.compile(r"\blate\b", re.I)
 TITLE_CLOCK = re.compile(r"(?<![\d:])([01]?\d|2[0-3]):([0-5]\d)(?![\d:])")
 
 
@@ -90,6 +93,7 @@ class Table:
     written: tuple | None
     rows: tuple
     day: str = ""
+    worded_as_change: bool = False
 
 
 @dataclass(frozen=True)
@@ -287,7 +291,17 @@ def scanned(text: str, source_name: str = "", first_index: int = 0, message_inde
             tables.append(Table(title=title, index=number, message_index=message_index,
                                 written=written_of(f"{title} {source_name}"), rows=rows, day=day))
             used |= set(range(start, index)) | ({title_line} if title_line is not None else set())
-    return tables, used
+    return worded(tables, text, used), used
+
+
+def is_a_change_title(title: str) -> bool:
+    return bool(CHANGE_WORDS.search(title) or LATE_WORD.search(title))
+
+
+def worded(tables: list[Table], text: str, used: set[int]) -> list[Table]:
+    words_around = "\n".join(line for index, line in enumerate(text.splitlines()) if index not in used)
+    around_says_change = bool(CHANGE_WORDS.search(words_around))
+    return [replace(table, worded_as_change=around_says_change or is_a_change_title(table.title)) for table in tables]
 
 
 def tables_in(text: str, source_name: str = "", first_index: int = 0, message_index: int = 0) -> list[Table]:
@@ -380,6 +394,7 @@ def same_route(first: Row, second: Row) -> bool:
 class RowIndex:
     numbered: dict
     unnumbered: dict
+    by_departure: dict
 
     def covers_the_route_of(self, row: Row) -> bool:
         origins = self.unnumbered.get(place_key(row.destination))
@@ -390,14 +405,16 @@ class RowIndex:
 
 def row_index(table: Table) -> RowIndex:
     numbered: dict[tuple, list[Row]] = {}
-    for row in table.rows:
-        if row.service:
-            numbered.setdefault((row.service.casefold(), place_key(row.destination)), []).append(row)
     unnumbered: dict[str, set[str]] = {}
+    by_departure: dict[tuple, Row] = {}
     for row in table.rows:
-        if not row.service:
-            unnumbered.setdefault(place_key(row.destination), set()).add(place_key(row.origin))
-    return RowIndex(numbered, unnumbered)
+        destination = place_key(row.destination)
+        if row.service:
+            numbered.setdefault((row.service.casefold(), destination), []).append(row)
+            continue
+        unnumbered.setdefault(destination, set()).add(place_key(row.origin))
+        by_departure.setdefault((destination, row.departs), row)
+    return RowIndex(numbered, unnumbered, by_departure)
 
 
 def numbered_match(row: Row, index: RowIndex) -> Row | None:
@@ -407,13 +424,24 @@ def numbered_match(row: Row, index: RowIndex) -> Row | None:
     return next((other for other in candidates if same_route(other, row)), None)
 
 
-def change_from(row: Row, older: Table, newer: Table, index: RowIndex) -> Change | None:
+def same_row(one: Row, other: Row) -> bool:
+    return one.table_index == other.table_index and one.service == other.service and same_route(one, other) and \
+        one.departs % MINUTES_IN_DAY == other.departs % MINUTES_IN_DAY and \
+        one.arrives % MINUTES_IN_DAY == other.arrives % MINUTES_IN_DAY
+
+
+def change_from(row: Row, older: Table, newer: Table, indexes: dict) -> Change | None:
     if older.index == newer.index or older.day != newer.day or not newer_than(newer, older):
         return None
+    index = indexes[newer.index]
     if (match := numbered_match(row, index)) is not None:
         return Change(old=row, new=match, newer=newer)
-    replaces_the_route = bool(explicitly_newer(newer, older)) and index.covers_the_route_of(row)
-    return Change(old=row, new=None, newer=newer) if replaces_the_route else None
+    if not explicitly_newer(newer, older) or not index.covers_the_route_of(row):
+        return None
+    if not newer.worded_as_change:
+        return Change(old=row, new=None, newer=newer)
+    match = index.by_departure.get((place_key(row.destination), row.departs))
+    return Change(old=row, new=match, newer=newer) if match is not None and same_route(match, row) else None
 
 
 def current_rows(tables: list[Table]) -> tuple[list[Row], list[Change]]:
@@ -422,8 +450,26 @@ def current_rows(tables: list[Table]) -> tuple[list[Row], list[Change]]:
     for older in tables:
         for row in older.rows:
             for newer in tables:
-                change = change_from(row, older, newer, indexes[newer.index])
+                change = change_from(row, older, newer, indexes)
                 if change is not None and (row not in changes or newer_than(newer, changes[row].newer)):
                     changes[row] = change
     kept = [row for table in tables for row in table.rows if row not in changes]
     return kept, list(changes.values())
+
+
+def is_partial_update(newer: Table, older: Table) -> bool:
+    return newer.worded_as_change and older.index != newer.index and older.day == newer.day and \
+        bool(explicitly_newer(newer, older))
+
+
+def unmatched_updates(tables: list[Table], changes: list[Change]) -> list[Row]:
+    matched = {change.new for change in changes if change.new is not None}
+    found = []
+    for newer in tables:
+        partly_updated = [older for older in tables if is_partial_update(newer, older)]
+        for new in newer.rows:
+            if new.service or new in matched:
+                continue
+            if any(same_route(new, row) for older in partly_updated for row in older.rows):
+                found.append(new)
+    return found
