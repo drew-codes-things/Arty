@@ -38,7 +38,9 @@ tools all stay at home. It's calm, practical and a bit dry, and it actually does
 you could: it checks your servers, reads your email, keeps reminders and deadlines, sends a morning and evening
 briefing, searches the web privately, and has its own virtual machine to browse and work on.
 
-The brain runs one main model (the `model` setting in `brain.json`) on ArtyEngine, Arty's own model server, on a 12 GB GPU, and everything else - the desktop app, the phone apps, the
+The brain runs one main model (the `model` setting in `brain.json`) on ArtyEngine, Arty's own model server. Any model
+that supports tool calling works, so you pick one that fits your GPU: it was built and tested on a 12 GB card, and
+[Requirements](docs/setup.md#requirements) covers smaller and bigger ones. Everything else - the desktop app, the phone apps, the
 voice assistant, the chat bots - talks to it through one API. Every app asks for your own server's address on first
 start, so nothing is tied to anyone else's homelab.
 
