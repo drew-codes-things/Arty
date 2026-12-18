@@ -7,6 +7,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 import urllib.error
@@ -43,12 +44,26 @@ UNLISTED = "unlisted.example"
 LISTED = "listed.example"
 HOST_KEY = "Kx7pQ2mZ9vL4nR8t"
 WORDY_KEY = "correcthorsebattery"
+UPLOAD_PAUSE_SECONDS = 0.3
 
 
 class Answering(BaseHTTPRequestHandler):
+    def chunk_size(self) -> int:
+        return int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+
+    def read_chunked_body(self):
+        while size := self.chunk_size():
+            self.rfile.read(size + len(b"\r\n"))
+        self.rfile.readline()
+
+    def read_body(self):
+        if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+            self.read_chunked_body()
+            return
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+
     def answer(self):
-        length = int(self.headers.get("Content-Length") or 0)
-        self.rfile.read(length)
+        self.read_body()
         self.send_response(200)
         self.send_header("Content-Length", "2")
         self.end_headers()
@@ -444,13 +459,19 @@ class RobustnessTests(WatchCase):
         self.assertEqual(outbound_hosts.trainer_address({"jobs": ["trainer_url"]}), "")
 
 
+def pieces_with_a_pause():
+    yield b"abc"
+    time.sleep(UPLOAD_PAUSE_SECONDS)
+    yield b"def"
+
+
 class BodyTests(WatchCase):
     def test_an_upload_of_unknown_size_to_an_unknown_host_is_flagged(self):
         self.treat_this_machine_as(UNLISTED)
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         self.addCleanup(connection.close)
         with self.assertLogs("brain", logging.WARNING):
-            connection.request("POST", "/u", body=iter([b"abc"]), encode_chunked=True,
+            connection.request("POST", "/u", body=pieces_with_a_pause(), encode_chunked=True,
                                headers={"Transfer-Encoding": "chunked"})
             connection.getresponse().read()
         self.assertIn("sent_bytes=unknown", self.logged())
