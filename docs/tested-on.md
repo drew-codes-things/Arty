@@ -6,7 +6,7 @@
 
 | Part | Ran and tested on |
 |---|---|
-| Brain | Proxmox VE 9.2.21 (kernel 7.0.14-25-pve), LXC container on Debian 13 (trixie), Python 3.13.5, ArtyEngine with `qwen3:14b` on an NVIDIA RTX 3060 (12 GB, CUDA), the tool hub on mcp 2.3.0 with tool servers on mcp 1.30.0, SearXNG |
+| Brain | Proxmox VE 9.2.21 (kernel 7.0.14-25-pve), LXC container on Debian 13 (trixie), Python 3.13.5, ArtyEngine with Bonsai 2.5 27B PTQ1 (earlier `qwen3:14b`, then Qwen3.6 35B; the speed tables below are from `qwen3:14b` days) on an NVIDIA RTX 3060 (12 GB, CUDA), the tool hub on mcp 2.3.0 with tool servers on mcp 1.30.0, SearXNG |
 | Everything else | See each part's own README |
 
 ## Test Results

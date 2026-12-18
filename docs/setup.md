@@ -13,13 +13,14 @@ Everything to install the brain and connect your devices, in order. The short ve
 
 - **A Proxmox VE 9 host.** `provision.sh` and `deploy.sh` drive it over SSH with `pct` and `qm`.
 - **A Debian 13 LXC container for the brain** with nesting on (SearXNG runs in Docker inside it), about 6 GB of RAM
-  and a GPU passed through. Built and tested on an NVIDIA RTX 3060 (12 GB); `qwen3:14b` fills it. An AMD card is
+  and a GPU passed through. Built and tested on an NVIDIA RTX 3060 (12 GB), which now runs Bonsai 2.5 27B PTQ1
+  (`bonsai2.5-27b-ptq1:latest`, on the engine's `ptq` runtime) as the main model. An AMD card is
   handed over too, but that path is untested (see [Provision](#4-provision)). A smaller card runs a
   smaller model with fewer tools per request, but stay at about 7B or above: smaller models are easier to trick
   into the wrong action (see [Limitations](limitations.md)). A bigger card can run a bigger model: any model that supports tool
   calling works as the main model, and models over 16B are shown every tool at once (`tool_budget_by_size` in
-  `brain/brain.json`). A 27B to 32B model at 4-bit, such as `qwen3:32b`, needs roughly 20 GB of VRAM, so a 24 GB card;
-  only `qwen3:14b` has been tested. Set `vram_budget_mb` in `brain/brain.json` to a little under your card's memory
+  `brain/brain.json`). A 27B to 32B model at 4-bit, such as `qwen3:32b`, needs roughly 20 GB of VRAM, so a 24 GB card.
+  Tested as the main model on the 12 GB card: `qwen3:14b` first, then Qwen3.6 35B, now Bonsai 2.5 27B PTQ1. Set `vram_budget_mb` in `brain/brain.json` to a little under your card's memory
   (11500, the default, suits 12 GB; about 23000 suits 24 GB): before a picture or a handed-off job loads a second
   model, Arty unloads the others if together they would go over it.
 - **A Debian 13 VM with XFCE for Arty's own PC** - its browser, Gmail window, terminal and document library.

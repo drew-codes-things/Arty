@@ -7,13 +7,14 @@ Know these before relying on it:
 - **Small models are riskier** - models under about 7B follow instructions and Arty's rules less reliably and are
   easier to steer with text hidden in a web page, an email, a file or the screen (prompt injection). The approval
   checks in code still apply whatever the model, but with tools that act on your PC, browser and accounts a small
-  model makes a wrong or manipulated action more likely, so don't use one as the main model. Arty runs on the
-  Qwen3.6 35B (main, code and pictures), with `qwen3:14b` to pick by hand and `qwen2.5vl:7b` for its pictures; it was
-  first built and tested on `qwen3:14b` (main) and `mimo-v2.6:9b` (code and pictures). All are in the recommended
+  model makes a wrong or manipulated action more likely, so don't use one as the main model. Arty runs on
+  Bonsai 2.5 27B PTQ1 (main, code and pictures), with Qwen3.8 27B Q2 and Qwen3.6 35B to pick by hand; it was
+  first built and tested on `qwen3:14b` (main) and `mimo-v2.6:9b` (code and pictures), then on Qwen3.6 35B. All are in the recommended
   range; a bigger model is safer but not immune, so the approvals stay on either way.
 - **It can still be wrong** - outside the things handled in code, it can misunderstand a request, pick the wrong
   tool or state something false with confidence. Check anything important, and read commands before running them.
-- **Speed** - `qwen3:14b` writes about 33 tokens a second on an RTX 3060. Replies usually start within a few
+- **Speed** - Bonsai 2.5 27B PTQ1 writes about 76 to 85 tokens a second on an RTX 3060 at a 32K window
+  (`qwen3:14b` wrote about 33). Replies usually start within a few
   seconds, but the first message after the model has unloaded, or one that needs a new group of tools, can take
   20-50 seconds.
 - **Short memory within a chat** - 24,576 tokens of context, so long chats are trimmed. Older chats and saved facts
