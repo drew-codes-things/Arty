@@ -237,8 +237,9 @@ class DeleteConversation(unittest.TestCase):
     def test_a_reply_running_in_another_chat_does_not_block_the_delete(self):
         self.say(FIRST, "something", "reply")
         self.blocked_turn()
-        self.start_job(SECOND)
+        job_id = self.start_job(SECOND)
         self.assertEqual(self.request(f"/v1/conversations/{FIRST}")[0], 200)
+        self.finish_job(job_id)
 
     def test_new_exchanges_in_another_chat_during_a_blocked_delete_attempt_are_never_lost(self):
         self.say(FIRST, "old", "reply")
