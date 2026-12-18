@@ -9,6 +9,8 @@ import time
 import urllib.parse
 from dataclasses import dataclass, field
 
+import turn_trace
+
 from settings import ARTY_ENGINE_URL
 
 GENERATION_PATHS = ("/api/chat", "/api/generate")
@@ -259,7 +261,7 @@ class EngineCall:
         self.sock = None
         self.stopped = False
 
-    def ask(self, body: dict, on_text, on_thinking, on_line=None):
+    def ask(self, body: dict, on_text, on_thinking, on_line=None, headers: dict | None = None):
         self.connection.connect()
         self.connection.auto_open = 0
         with self.lock:
@@ -267,7 +269,7 @@ class EngineCall:
             if self.stopped:
                 raise TurnStopped("the room call was stopped before it was sent")
             self.connection.request("POST", self.path, body=json.dumps(body).encode(),
-                                    headers={"Content-Type": "application/json"})
+                                    headers={**(headers or {}), "Content-Type": "application/json"})
         response = self.connection.getresponse()
         if response.status >= 400:
             raise RuntimeError(f"model error: the engine answered {response.status} {response.read()[:200]!r}")
@@ -307,16 +309,19 @@ def counted_as_outside_work(guard: Guard):
 def guarded_call(url: str, body: dict, guard: Guard, timeout: float = 600, on_text=None, on_thinking=None):
     guard.check()
     with counted_as_outside_work(guard), watched_call(guard.watch, str(body.get("model") or "")) as on_line:
-        return watched_guarded_call(url, body, guard, timeout, on_text, on_thinking, on_line)
+        reply = watched_guarded_call(url, body, guard, timeout, on_text, on_thinking, on_line)
+    turn_trace.engine_answered(reply)
+    return reply
 
 
 def watched_guarded_call(url: str, body: dict, guard: Guard, timeout: float, on_text, on_thinking, on_line):
     call = EngineCall(url, max(0.1, min(timeout, guard.seconds_left())))
     outcome: dict = {}
+    headers = turn_trace.engine_headers()
 
     def run():
         try:
-            outcome["reply"] = call.ask(streamed_body(body), on_text, on_thinking, on_line)
+            outcome["reply"] = call.ask(streamed_body(body), on_text, on_thinking, on_line, headers)
         except Exception as error:  # noqa: BLE001
             outcome["error"] = error
 

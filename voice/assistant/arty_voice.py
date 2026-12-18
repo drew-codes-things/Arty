@@ -46,6 +46,8 @@ HISTORY_MESSAGES = 8
 SLOW_ANSWER_SECONDS = 6
 BRAIN_SILENCE_SECONDS = 120
 CLIENT_NAME = "voice"
+REQUEST_ID_HEADER = "X-Arty-Request-Id"
+FIRST_AUDIO = "first_audio"
 NO_SPEECH_LIMIT = 0.6
 RETRY_SECONDS = (1, 2, 5, 10, 30)
 HEALTHY_RUN_SECONDS = 300
@@ -149,6 +151,14 @@ def is_live(utterance: bytes) -> bool:
     return isinstance(utterance, Utterance) and utterance.live is not None
 
 
+class Filler(str):
+    pass
+
+
+ONE_MOMENT = Filler("One moment.")
+BRAIN_UNREACHABLE = Filler("Sorry, I can't reach my brain right now.")
+
+
 def release(utterance: bytes) -> None:
     if is_live(utterance):
         utterance.live.cancel()
@@ -165,6 +175,9 @@ class Assistant:
         self.turn_task: asyncio.Task | None = None
         self.turn: SpokenTurn | None = None
         self.turn_id = ""
+        self.request_id = ""
+        self.first_sound_pending = False
+        self.reports: set[asyncio.Task] = set()
         self.interrupted = False
         self.prepared: deque[tuple[str, asyncio.Task]] = deque()
         self.wake_spotter = wake_spotter
@@ -248,6 +261,25 @@ class Assistant:
                     log.warning("the brain couldn't stop the turn: %s", response.status)
         except (aiohttp.ClientError, asyncio.TimeoutError) as error:
             log.warning("couldn't tell the brain the turn was interrupted: %r", error)
+
+    def report_first_sound(self) -> None:
+        if not self.first_sound_pending or not self.turn_id or self.http is None:
+            return
+        self.first_sound_pending = False
+        log.info("first sound of request %s", self.request_id)
+        report = asyncio.create_task(self.mark_brain_turn(self.turn_id, self.request_id, self.conversation.chat_id))
+        self.reports.add(report)
+        report.add_done_callback(self.reports.discard)
+
+    async def mark_brain_turn(self, turn_id: str, request_id: str, chat_id: str) -> None:
+        try:
+            async with self.http.post(f"{BRAIN_URL}/chat/turns/{turn_id}/trace", json={"mark": FIRST_AUDIO, "chat_id": chat_id},
+                                      headers={"Authorization": f"Bearer {BRAIN_KEY}", REQUEST_ID_HEADER: request_id},
+                                      timeout=aiohttp.ClientTimeout(total=STOP_TIMEOUT_SECONDS)) as response:
+                if response.status not in (200, 404):
+                    log.warning("the brain didn't take the first sound time: %s", response.status)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+            log.warning("couldn't tell the brain when the first sound played: %r", error)
 
     async def finish_interrupted(self) -> None:
         self.listening_until = time.time() + LISTEN_AFTER_BARGE_SECONDS
@@ -371,6 +403,8 @@ class Assistant:
         spoken: asyncio.Queue[str | None] = asyncio.Queue()
         self.turn = SpokenTurn()
         self.turn_id = uuid.uuid4().hex
+        self.request_id = uuid.uuid4().hex
+        self.first_sound_pending = True
         speaker = asyncio.create_task(self.speak_queue(spoken))
         answer, ignored = "", False
         self.speaking = True
@@ -379,7 +413,7 @@ class Assistant:
                 answer, ignored = await self.stream_reply(question, spoken)
             except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as error:
                 log.error("brain request failed: %s", error)
-                spoken.put_nowait("Sorry, I can't reach my brain right now.")
+                spoken.put_nowait(BRAIN_UNREACHABLE)
             spoken.put_nowait(None)
             await speaker
             if answer and not ignored:
@@ -391,6 +425,7 @@ class Assistant:
                 self.keep_what_was_heard(question)
             raise
         finally:
+            self.first_sound_pending = False
             if not self.interrupted:
                 await self.finish_speaking(follow_up=not ignored)
 
@@ -451,14 +486,14 @@ class Assistant:
     async def slow_answer_reminder(self, spoken: asyncio.Queue, answer_so_far) -> None:
         await asyncio.sleep(SLOW_ANSWER_SECONDS)
         if not answer_so_far():
-            spoken.put_nowait("One moment.")
+            spoken.put_nowait(ONE_MOMENT)
 
     async def ask_brain(self, question: str):
         history = self.conversation.history()
         body = {"model": "Arty", "stream": True, "client": CLIENT_NAME, "turn_id": self.turn_id,
                 "chat_id": self.conversation.chat_id,
                 "messages": [{"role": "system", "content": SPOKEN_STYLE}, *history, self.conversation.ask(question)]}
-        headers = {"Authorization": f"Bearer {BRAIN_KEY}"}
+        headers = {"Authorization": f"Bearer {BRAIN_KEY}", REQUEST_ID_HEADER: self.request_id}
         timeout = aiohttp.ClientTimeout(total=None, sock_read=BRAIN_SILENCE_SECONDS)
         async with self.http.post(f"{BRAIN_URL}/chat/completions", json=body, headers=headers,
                                   timeout=timeout) as response:
@@ -530,6 +565,8 @@ class Assistant:
             self.turn.begin(words, wav_seconds(wav, words), time.monotonic())
         if self.barge:
             self.barge.play(wav)
+        if not isinstance(text, Filler):
+            self.report_first_sound()
         await self.output.play(wav)
         if self.turn:
             self.turn.end()

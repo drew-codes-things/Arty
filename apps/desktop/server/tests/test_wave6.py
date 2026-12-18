@@ -334,3 +334,38 @@ def test_a_reply_cut_off_after_its_last_round_saves_no_rate_text(monkeypatch):
     events = [json.loads(line) for line in arty_server._stream_reply("weather?", speak=False)]
     assert events[-1]["type"] == "interrupted"
     assert "rate_text" not in saved[0]
+
+
+def test_share_links_use_the_brains_routes(brain_calls):
+    made = {"id": 9, "path": "/shared/abc"}
+    brain_calls["answers"] += [Answer(201, made), Answer(200, {"shares": [made]}), Answer(200, {"ok": True})]
+    assert brain.create_share({"kind": "later", "id": 4, "hours": 24}) == (201, made)
+    assert brain.shares() == (200, {"shares": [made]})
+    assert brain.revoke_share(9) == (200, {"ok": True})
+    assert [(method, url, body) for method, url, body, _params in brain_calls["sent"]] == [
+        ("POST", f"{BRAIN}/shares", {"kind": "later", "id": 4, "hours": 24}), ("GET", f"{BRAIN}/shares", None),
+        ("DELETE", f"{BRAIN}/shares/9", None)]
+
+
+def test_the_window_shares_through_the_local_service(monkeypatch):
+    asked = []
+    monkeypatch.setattr(arty_server.brain, "create_share", lambda body: asked.append(body) or (409, {"error": {"message": "not done"}}))
+    monkeypatch.setattr(arty_server.brain, "shares", lambda: (200, {"shares": []}))
+    monkeypatch.setattr(arty_server.brain, "revoke_share", lambda share_id: (404, {"ok": False}) if share_id == 5 else (200, {"ok": True}))
+    assert client.post("/shares", json={"kind": "later", "id": 4, "hours": 24}, headers=HEADERS).status_code == 409
+    assert client.post("/shares", json={"kind": "later", "id": 4}, headers=HEADERS).status_code == 409
+    assert asked == [{"kind": "later", "id": 4, "hours": 24}, {"kind": "later", "id": 4}]
+    assert client.get("/shares", headers=HEADERS).json() == {"shares": []}
+    assert client.delete("/shares/5", headers=HEADERS).status_code == 404
+    assert client.delete("/shares/6", headers=HEADERS).status_code == 200
+    assert client.get("/shares").status_code == 403
+    assert client.post("/shares", json={"kind": "later", "id": 4}).status_code == 403
+
+
+@pytest.mark.parametrize("body", [{"kind": "chat", "id": 4}, {"kind": "later"}, {"kind": "later", "id": 4, "hours": 0},
+                                  {"kind": "later", "id": 4, "hours": 721}, {"kind": "later", "id": 4, "files": ["x"]}])
+def test_the_local_service_refuses_a_bad_share_without_asking_the_brain(monkeypatch, body):
+    asked = []
+    monkeypatch.setattr(arty_server.brain, "create_share", lambda sent: asked.append(sent) or (201, {}))
+    assert client.post("/shares", json=body, headers=HEADERS).status_code == 422
+    assert asked == []

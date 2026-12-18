@@ -33,6 +33,7 @@ import outbound_watch
 import pc_lease
 import pc_turn
 import turn_records
+import turn_trace
 import policy
 import private_check
 import private_text
@@ -42,6 +43,7 @@ import run_requests
 import secret_scrub
 import sharing
 import shopping
+import source_check
 import store
 import style
 import tool_guide
@@ -294,8 +296,7 @@ def end_if_the_screen_stopped(stopped) -> None:
         raise ScreenStopped("the content screen stopped the reply")
 
 
-class UserStopped(Exception):
-    pass
+UserStopped = turn_trace.StoppedByTheUser
 
 
 def end_if_the_user_stopped(run) -> None:
@@ -1229,7 +1230,8 @@ def start_draft_round(turn: AgentTurn, tools: list):
         and "research__web_search" in connections.hub.routes
     draft.start_round(allowed=not turn.asked_about_set_up and not (may_nudge and asks_for_action(turn))
                       and not (may_search and asks_for_a_search(turn))
-                      and not page_to_check_code_against(turn) and not sandbox_may_check(turn),
+                      and not page_to_check_code_against(turn) and not sandbox_may_check(turn)
+                      and not sources_may_rewrite(turn),
                       holds_line=code_sandbox.may_become_a_summary_line)
     watch, talk = private_text.Watch(turn.private), private_check.TalkWatch()
 
@@ -1317,9 +1319,29 @@ def answer_without_calls(turn: AgentTurn, tools: list, message: dict) -> dict | 
         answer += cut_short_note(turn.config, turn.raw, turn.run.agent)
     turn.keep_groups()
     answer = reads_fresh(turn, code_sandbox.without_lookalike_summaries(with_real_output(turn, answer)))
-    answer = held_if_unknowable(turn, answer)
+    answer = held_if_unknowable(turn, with_checked_sources(turn, answer))
     sandbox_line = sandbox_summary(turn)
     return turn.outcome("done", answer=f"{answer.rstrip()}\n\n{sandbox_line}" if sandbox_line else answer, sandbox_line=sandbox_line)
+
+
+def looked_up_notes(turn: AgentTurn) -> str:
+    return turn.run.looked_up[1] if turn.run.looked_up else ""
+
+
+def checks_sources(turn: AgentTurn) -> bool:
+    return turn.is_chat and not turn.run.room
+
+
+def sources_may_rewrite(turn: AgentTurn) -> bool:
+    return checks_sources(turn) and source_check.may_rewrite(turn.last_request, turn.tool_log, looked_up_notes(turn))
+
+
+def with_checked_sources(turn: AgentTurn, answer: str) -> str:
+    if not checks_sources(turn):
+        return answer
+    own_reads = source_check.from_messages(turn.messages)
+    sources = source_check.from_looked_up(looked_up_notes(turn)) + own_reads
+    return source_check.checked_reply(turn.last_request, answer, sources, only_if_flagged=not own_reads)
 
 
 def page_to_check_code_against(turn: AgentTurn) -> str:
@@ -1986,6 +2008,11 @@ def call_hub_tool(name: str, arguments: dict, changes: memory_facts.ModelChanges
 def paired(turn: AgentTurn) -> memory_facts.ModelChanges:
     changes = turn.memory_changes
     changes.pairing_seconds = max(memory_facts.SHORTEST_PAIRING_SECONDS, held_actions.window_seconds(turn.config))
+    messages, state = getattr(turn, "messages", None), getattr(turn, "state", None)
+    has_messages = isinstance(messages, list)
+    earlier = reply_before_the_request(messages) if has_messages else ""
+    owner_typed = typed_request(state, messages) if has_messages and isinstance(state, dict) else getattr(turn, "last_request", "")
+    changes.forget_ask = memory_facts.forget_ask(owner_typed, earlier)
     return changes
 
 

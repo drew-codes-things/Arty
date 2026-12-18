@@ -325,8 +325,10 @@ def _stream(messages, offer_tools, lead="", thinking=None):
     except route.UnprovenBrain as error:
         raise BrainError(str(error)) from None
     except requests.ConnectionError:
+        route.recheck()
         raise BrainError(f"Can't reach Arty's brain at {route.describe()}. Is Arty's server on, and is this PC online?") from None
     except requests.Timeout:
+        route.recheck()
         raise BrainError("Arty's brain took too long to answer.") from None
     with response:
         if response.status_code == 401:
@@ -382,6 +384,7 @@ def watch_announcements(on_announcement):
                         on_announcement(item)
                 last = feed["last"]
             except (requests.RequestException, ValueError, KeyError) as error:
+                route.recheck()
                 print(f"[brain] announcements unavailable ({error}); retrying", flush=True)
                 time.sleep(ANNOUNCEMENT_RETRY_SECONDS)
     threading.Thread(target=follow, name="announcements", daemon=True).start()
@@ -589,9 +592,41 @@ def cancel_later(item_id):
     return _brain_call("DELETE", f"/later/{int(item_id)}", "cancel that question")
 
 
+def shares():
+    return _brain_call("GET", "/shares", "read the share links")
+
+
+def create_share(body):
+    return _brain_call("POST", "/shares", "make the share link", body=body)
+
+
+def revoke_share(share_id):
+    return _brain_call("DELETE", f"/shares/{int(share_id)}", "revoke the share link")
+
+
 def memory_facts(limit, offset, query):
     return _brain_call("GET", "/memory/facts", "read what Arty learned recently",
                        params={"limit": limit, "offset": offset, **({"q": query} if query else {})})
+
+
+def memory_text():
+    return _brain_call("GET", "/memory/text", "read Arty's memory as text")
+
+
+def save_memory_text(body):
+    return _brain_call("PUT", "/memory/text", "save Arty's memory text", body=body)
+
+
+def memory_versions():
+    return _brain_call("GET", "/memory/versions", "read Arty's memory history")
+
+
+def memory_version(version_id):
+    return _brain_call("GET", f"/memory/versions/{int(version_id)}", "read that memory version")
+
+
+def rollback_memory(version_id, body):
+    return _brain_call("POST", f"/memory/versions/{int(version_id)}/rollback", "roll Arty's memory back", body=body)
 
 
 def wake_words(since):
@@ -601,6 +636,30 @@ def wake_words(since):
 def save_wake_words(words, version):
     body = {"words": words, **({} if version is None else {"version": version})}
     return _brain_call("PUT", "/wake-words", "save the wake words", body=body)
+
+
+def quiet_hours():
+    return _brain_call("GET", "/quiet-hours", "read the quiet hours")
+
+
+def save_quiet_hours(settings):
+    return _brain_call("PUT", "/quiet-hours", "save the quiet hours", body=settings)
+
+
+def watchers():
+    return _brain_call("GET", "/watchers", "read the watchers")
+
+
+def add_watcher(watcher):
+    return _brain_call("POST", "/watchers", "add that watcher", body=watcher)
+
+
+def change_watcher(watcher_id, changes):
+    return _brain_call("PUT", f"/watchers/{int(watcher_id)}", "change that watcher", body=changes)
+
+
+def delete_watcher(watcher_id):
+    return _brain_call("DELETE", f"/watchers/{int(watcher_id)}", "delete that watcher")
 
 
 def rate_reply(rating):

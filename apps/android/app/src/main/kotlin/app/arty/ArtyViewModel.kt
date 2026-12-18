@@ -48,6 +48,8 @@ import app.arty.core.WaitCheck
 import app.arty.core.Problem
 import app.arty.core.HeldWatcher
 import app.arty.core.LaterItem
+import app.arty.core.ShareLink
+import app.arty.core.ShareView
 import app.arty.core.LearnedFact
 import app.arty.core.Ratings
 import app.arty.core.ReplyMode
@@ -59,6 +61,10 @@ import app.arty.lectures.LectureRecorder
 import app.arty.core.ChatMessage
 import app.arty.core.ChatWait
 import app.arty.core.MemoryEntity
+import app.arty.core.MemoryText
+import app.arty.core.MemoryTextDoc
+import app.arty.core.MemoryTextSave
+import app.arty.core.MemoryVersion
 import app.arty.core.MemoryWarning
 import app.arty.core.ModelOption
 import app.arty.core.Schedule
@@ -263,6 +269,8 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     private val waitCheck = WaitCheck()
     private var waitCheckJob: Job? = null
     var later by mutableStateOf<List<LaterItem>>(emptyList()); private set
+    var shares by mutableStateOf<List<ShareLink>>(emptyList()); private set
+    var madeShares by mutableStateOf<Map<String, ShareLink>>(emptyMap()); private set
     var calendar by mutableStateOf<List<CalendarEvent>>(emptyList()); private set
     var lectures by mutableStateOf<List<Lecture>>(emptyList()); private set
     /** The lecture being read (with its notes and transcript), or null for the list. */
@@ -1185,6 +1193,50 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshShares() {
+        load { reloadShares() }
+    }
+
+    private suspend fun reloadShares() {
+        try {
+            shares = withContext(Dispatchers.IO) { client.shares() }
+        } catch (error: ArtyException) {
+            showQuietly(error, "load the share links")
+        }
+    }
+
+    fun share(kind: String, sourceId: String, hours: Int) {
+        val key = ShareView.key(kind, sourceId)
+        if (!inFlight.tryStart("share:$key")) return
+        load {
+            try {
+                val made = withContext(Dispatchers.IO) { client.createShare(kind, sourceId, hours) }
+                madeShares = madeShares + (key to made)
+            } catch (error: ArtyException) {
+                notice = ShareView.failureWords(error.status) ?: Problem.text(error, "make the share link")
+            } finally {
+                inFlight.finish("share:$key")
+            }
+            reloadShares()
+        }
+    }
+
+    fun revokeShare(id: String) {
+        if (!inFlight.tryStart("revoke-share:$id")) return
+        load {
+            try {
+                withContext(Dispatchers.IO) { client.revokeShare(id) }
+                madeShares = madeShares.filterValues { it.id != id }
+                notice = "Link revoked."
+            } catch (error: ArtyException) {
+                notice = if (error.status == NOT_FOUND) "That link is already gone." else Problem.text(error, "revoke the link")
+            } finally {
+                inFlight.finish("revoke-share:$id")
+            }
+            reloadShares()
+        }
+    }
+
     fun addMemory(entity: String, fact: String) = changeMemory("Remembered.") {
         client.addMemory(entity.trim(), fact.trim())
         null
@@ -1195,6 +1247,80 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteMemory(entity: MemoryEntity, fact: String? = null) =
         changeMemory(if (fact == null) "Forgot everything about ${entity.name}." else "Forgotten.") { client.deleteMemory(entity.name, fact) }
+
+    var memoryText by mutableStateOf<MemoryTextDoc?>(null); private set
+    var memoryTextUnsaved by mutableStateOf<String?>(null); private set
+    var memoryTextStatus by mutableStateOf<String?>(null); private set
+    var memoryVersions by mutableStateOf<List<MemoryVersion>>(emptyList()); private set
+    var shownMemoryVersion by mutableStateOf<Pair<MemoryVersion, String>?>(null); private set
+    var memoryTextConfirm by mutableStateOf<MemoryTextSave.ConfirmLargeDelete?>(null); private set
+    private var memoryTextCounted = ""
+
+    fun openMemoryText() = load {
+        closeMemoryText()
+        memoryText = withContext(Dispatchers.IO) { client.memoryText() }
+    }
+
+    fun closeMemoryText() {
+        memoryText = null
+        memoryTextUnsaved = null
+        memoryTextStatus = null
+        memoryVersions = emptyList()
+        shownMemoryVersion = null
+        memoryTextConfirm = null
+    }
+
+    fun saveMemoryText(text: String, confirmed: Boolean = false) = load {
+        val version = memoryText?.version ?: return@load
+        memoryTextConfirm = null
+        showMemoryTextSave(withContext(Dispatchers.IO) { client.saveMemoryText(text, version, confirmed) }, text)
+    }
+
+    fun removeMemoryFacts(current: String) {
+        val next = MemoryText.confirmedSave(memoryTextCounted, current)
+        saveMemoryText(next.text, next.confirmed)
+    }
+
+    fun keepMemoryText() {
+        memoryTextConfirm = null
+        memoryTextStatus = "Nothing was saved."
+    }
+
+    fun loadMemoryVersions() = load { memoryVersions = withContext(Dispatchers.IO) { client.memoryVersions() } }
+
+    fun showMemoryVersion(version: MemoryVersion) = load {
+        shownMemoryVersion = version to withContext(Dispatchers.IO) { client.memoryVersionText(version.id) }
+    }
+
+    fun rollbackMemory(version: MemoryVersion, edited: String) = load {
+        val result = withContext(Dispatchers.IO) { client.rollbackMemory(version.id, memoryText?.version) }
+        showMemoryTextSave(result, edited)
+        if (result is MemoryTextSave.Saved) {
+            memoryVersions = emptyList()
+            shownMemoryVersion = null
+        }
+    }
+
+    private suspend fun showMemoryTextSave(result: MemoryTextSave, edited: String) {
+        memoryTextStatus = MemoryText.outcome(result)
+        when (result) {
+            is MemoryTextSave.Saved -> {
+                memoryText = result.doc
+                memoryTextUnsaved = null
+                reloadMemory()
+                reloadLearned()
+            }
+            is MemoryTextSave.Stale -> {
+                memoryTextUnsaved = edited
+                memoryText = result.latest
+            }
+            is MemoryTextSave.Refused -> Unit
+            is MemoryTextSave.ConfirmLargeDelete -> {
+                memoryTextCounted = edited
+                memoryTextConfirm = result
+            }
+        }
+    }
 
     var updateCheck by mutableStateOf(prefs.getBoolean(PREF_UPDATE_CHECK, true)); private set
     var appUpdate by mutableStateOf<AppUpdateNotice?>(null); private set

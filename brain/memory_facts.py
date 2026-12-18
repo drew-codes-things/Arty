@@ -16,6 +16,7 @@ import connections
 import engine_guard
 import memory_recall
 import memory_tidy
+import memory_versions
 import models
 import notify
 import owner
@@ -34,13 +35,25 @@ LEARNED_KEPT_SECONDS = 8 * 24 * 3600
 LEARNED_MOST_LINES = 5000
 FORGOTTEN_KEPT_SECONDS = 24 * 3600
 _learned_lock = threading.Lock()
-edits_lock = threading.Lock()
+edits_lock = connections.MEMORY_WRITES_LOCK
 _forgotten_lock = threading.Lock()
 forgotten_windows: list[tuple[float, float]] = []
 CHAT_SOURCE = "chat"
 TOOL_SOURCE = "tool"
 APP_SOURCE = "app"
 MEMORY_WRITE_TOOLS = frozenset({"memory__create_entities", "memory__add_observations"})
+MEMORY_CHANGE_TOOLS = MEMORY_WRITE_TOOLS | {"memory__delete_entities", "memory__delete_observations"}
+FORGET_VERB = re.compile(r"\b(?:forget|erase|wipe|delete)\b", re.IGNORECASE)
+CLAUSE_BREAK = re.compile(r"[.!?;:,\n]")
+QUOTED_TEXT = re.compile(r'"[^"\n]*"|\u201c[^\u201d]*\u201d|^[ \t]*>.*$', re.MULTILINE)
+NEGATED_BEFORE = re.compile(r"\b(?:don'?t|do not|never|not|won'?t|wouldn'?t|shouldn'?t|mustn'?t|didn'?t|doesn'?t|no need to)"
+                            r"(?:\s+\w+){0,2}\s*$", re.IGNORECASE)
+NOT_A_FORGET_OBJECT = re.compile(r"^(?:to\b|it\W*$)", re.IGNORECASE)
+REFERS_BACK = re.compile(r"^(?:that|this|it|those|them|what (?:you|i) (?:just )?(?:said|told you|wrote))\b", re.IGNORECASE)
+FORGET_OBJECT_FILLER = frozenset(memory_recall.stem(word) for word in (
+    "said", "told", "wrote", "mentioned", "remember", "remembered", "saved", "memory", "everything", "anything", "fact", "facts",
+    "thing", "things", "know", "knew", "note", "notes", "stuff", "bit", "part", "just", "please", "again"))
+SHORTEST_SHARED_STEM = 3
 FAILED_TOOL_RESULT = re.compile(r"^(?:tool error|tool unavailable|unknown tool)\b")
 EXTRACTION_WAIT_SECONDS = 30
 DRAFT_FACTS = 6
@@ -132,6 +145,7 @@ def is_for_this_chat(text: str) -> bool:
 def save_facts(facts, said_mark: str = ""):
     graph = connections.http_json(f"{HUB_URL}/memory/read_graph", body={}, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=20) or {}
     entities = {e.get("name", "").lower(): e for e in graph.get("entities") or []}
+    saved_any = False
     for item in facts:
         about = str(item.get("about") or USER_NAME).strip()[:60] or USER_NAME
         fact = str(item.get("fact") or "").strip()[:300]
@@ -149,6 +163,18 @@ def save_facts(facts, said_mark: str = ""):
         connections.http_json(f"{HUB_URL}/memory/{route}", body=body, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=20)
         log.info("remembered: %s: %s", about, fact)
         note_learned(existing["name"] if existing else about, fact, made_entity=not existing, said_mark=said_mark)
+        saved_any = True
+    if saved_any:
+        keep_version(memory_versions.CHAT_SOURCE)
+
+
+def keep_version(source: str, call=None) -> None:
+    memory_versions.record(source, call or memory_hub)
+
+
+def version_tool_change(name: str, arguments, result) -> None:
+    if name in MEMORY_CHANGE_TOOLS and not FAILED_TOOL_RESULT.match(str(result or "")):
+        keep_version(memory_versions.TOOL_SOURCE)
 
 
 def learned_lines() -> list[str]:
@@ -235,6 +261,63 @@ def drop_forgotten(forgotten: list[tuple[str, str]], corrected: bool = False) ->
     return replace(outcome, applied=False) if dropped is None else outcome
 
 
+@dataclass(frozen=True)
+class ForgetAsk:
+    named: tuple[frozenset, ...]
+    earlier: str | None
+
+    def covers(self, about: str, fact: str) -> bool:
+        saved = memory_recall.stems(f"{about} {fact}")
+        if any(all(shares_stem(word, saved) for word in words) for words in self.named):
+            return True
+        return self.earlier is not None and is_stated_in(fact, self.earlier)
+
+
+def shares_stem(word: str, stems: set[str]) -> bool:
+    return any(word == stem or (min(len(word), len(stem)) >= SHORTEST_SHARED_STEM and (word.startswith(stem) or stem.startswith(word)))
+               for stem in stems)
+
+
+def is_stated_in(fact: str, earlier: str) -> bool:
+    words, stated = memory_recall.stems(fact) - FORGET_OBJECT_FILLER, memory_recall.stems(earlier)
+    shared = [word for word in words if shares_stem(word, stated)]
+    return bool(words) and len(shared) >= math.ceil(len(words) * NEW_VERSION_SHARE)
+
+
+def forget_objects(said: str) -> list[str]:
+    text = QUOTED_TEXT.sub(".", said.replace("\u2019", "'"))
+    objects = []
+    for verb in FORGET_VERB.finditer(text):
+        clause_start = max((found.end() for found in CLAUSE_BREAK.finditer(text, 0, verb.start())), default=0)
+        if NEGATED_BEFORE.search(text[clause_start:verb.start()]):
+            continue
+        rest = text[verb.end():]
+        object_text = rest[:next((found.start() for found in CLAUSE_BREAK.finditer(rest)), len(rest))].strip()
+        if object_text and not NOT_A_FORGET_OBJECT.match(object_text):
+            objects.append(object_text)
+    return objects
+
+
+def forget_ask(said: str, earlier: str) -> ForgetAsk | None:
+    named, refers_back = [], False
+    for object_text in forget_objects(str(said or "")):
+        words = frozenset(memory_recall.stems(object_text) - FORGET_OBJECT_FILLER)
+        if words:
+            named.append(words)
+        elif REFERS_BACK.match(object_text):
+            refers_back = True
+    if not named and not refers_back:
+        return None
+    return ForgetAsk(tuple(named), str(earlier or "") if refers_back else None)
+
+
+def forget_in_history(forgotten: list[tuple[str, str]]) -> None:
+    try:
+        memory_versions.forget(forgotten)
+    except OSError as error:
+        log.error("memory: couldn't take %d forgotten fact(s) out of the memory history: %s", len(forgotten), error)
+
+
 def outcome_notes(outcome: recall_left_out.Outcome) -> list[str]:
     notes = [] if outcome.applied else [PARTLY_FORGOTTEN]
     return notes + ([OLDER_UNCHECKED] if outcome.older_unchecked else [])
@@ -285,6 +368,7 @@ class ModelChanges:
     warnings: list[str] = field(default_factory=list)
     pairing_seconds: float = SHORTEST_PAIRING_SECONDS
     in_reply: bool = True
+    forget_ask: ForgetAsk | None = None
 
 
 _model_changes: contextvars.ContextVar = contextvars.ContextVar("memory_model_changes", default=None)
@@ -366,6 +450,8 @@ def drop_deleted_by_the_model(deleted: list[tuple[str, str]], changes: ModelChan
     corrected = [pair for pair in deleted if any(is_new_version(pair, new) for new in replacements)]
     forgotten = [pair for pair in deleted if pair not in corrected]
     corrected_outcome, forgotten_outcome = drop_forgotten(corrected, corrected=True), drop_forgotten(forgotten)
+    if changes.forget_ask is not None:
+        forget_in_history([pair for pair in forgotten if changes.forget_ask.covers(*pair)])
     moment = time.monotonic()
     ids = forgotten_outcome.signature_ids or ("",) * len(forgotten)
     changes.forgotten.extend(ModelForget(moment, about, fact, signature_id) for (about, fact), signature_id in zip(forgotten, ids))
@@ -543,8 +629,11 @@ def forget_learned(call, entries: list[dict], outcomes: list | None = None) -> t
     if emptied:
         call("delete_entities", {"entityNames": emptied})
     outcome = drop_forgotten(removed)
+    forget_in_history(removed)
     if outcomes is not None:
         outcomes.append(outcome)
+    if removed or emptied:
+        keep_version(memory_versions.FORGET_SOURCE, call)
     log.info("forgot %d recently learned fact(s) and %d new name(s)", len(removed), len(emptied))
     return removed, emptied
 
@@ -663,7 +752,9 @@ def forget_reply(said: str) -> str | None:
     connections.http_json(f"{HUB_URL}/memory/delete_observations", headers=headers, timeout=20,
               body={"deletions": [{"entityName": name, "observations": items} for name, items in deletions.items()]})
     log.info("forgot %d fact(s) on request", len(matches))
+    keep_version(memory_versions.FORGET_SOURCE)
     outcome = drop_forgotten(matches)
+    forget_in_history(matches)
     forgotten = "\n".join(f"- {observation}" for _, observation in matches)
     return forgotten_reply("Done, I've forgotten:", forgotten, outcome)
 

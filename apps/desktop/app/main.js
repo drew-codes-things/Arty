@@ -529,6 +529,7 @@ function buildTray() {
     { label: 'ArtyBox', click: openArtybox },
     { label: 'Link starfire…', click: () => { win.show(); win.focus(); win.webContents.send('starfire-link'); } },
     { label: 'Wake words…', click: () => { win.show(); win.focus(); win.webContents.send('wake-words'); } },
+    { label: 'Quiet hours and watchers…', click: () => { win.show(); win.focus(); win.webContents.send('watch-settings'); } },
     { label: 'Let Arty control the screen', type: 'checkbox', checked: screenControlOn, click: (item) => setScreenControl(item.checked) },
     { label: 'Tell me about new versions', type: 'checkbox', checked: updatePreferences.enabled, click: (item) => setUpdateCheck(item.checked) },
     { type: 'separator' },

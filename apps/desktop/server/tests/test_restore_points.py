@@ -79,9 +79,10 @@ def test_nothing_to_undo_says_so():
     assert asked_then_undone() == restore_points.NOTHING_TO_UNDO
 
 
-def test_a_write_that_fails_after_truncating_puts_the_original_back(restore_folder_and_home, monkeypatch):
+def test_a_write_in_place_that_fails_after_truncating_puts_the_original_back(restore_folder_and_home, monkeypatch):
     target = restore_folder_and_home / "n.txt"
     target.write_text("the original text")
+    os.link(target, restore_folder_and_home / "twin.txt")
 
     def fails_part_way(self, data):
         with open(self, "wb") as handle:
@@ -357,13 +358,13 @@ def test_the_write_happens_while_the_file_is_held(restore_folder_and_home, monke
     target = restore_folder_and_home / "n.txt"
     target.write_text("v1")
     held = []
-    real_write = Path.write_bytes
+    real_write = restore_points._write_atomically
 
-    def note_the_lock(self, data):
-        held.append(restore_points.change_lock(self).locked())
-        return real_write(self, data)
+    def note_the_lock(path, data):
+        held.append(restore_points.change_lock(path).locked())
+        return real_write(path, data)
 
-    monkeypatch.setattr(Path, "write_bytes", note_the_lock)
+    monkeypatch.setattr(restore_points, "_write_atomically", note_the_lock)
     computer.computer_write_file(str(target), "v2")
     assert held == [True]
 

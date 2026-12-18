@@ -97,3 +97,13 @@ def test_the_reply_says_why_nothing_was_sent(home_only, monkeypatch):
         list(brain._stream([{"role": "user", "content": "hi"}], None))
     assert "prove" in str(raised.value)
     assert "192.0.2.13" in brain.describe_endpoint()
+
+
+def test_a_failed_request_to_the_brain_makes_the_next_one_choose_the_route_again(home_only, monkeypatch):
+    rechecked = []
+    monkeypatch.setattr(route, "_home_brain_proves_itself", lambda: True)
+    monkeypatch.setattr(route, "recheck", lambda: rechecked.append(True))
+    monkeypatch.setattr(brain.requests, "post", lambda *a, **k: (_ for _ in ()).throw(requests.ConnectionError("gone")))
+    with pytest.raises(brain.BrainError, match="Can't reach"):
+        list(brain._stream([{"role": "user", "content": "hi"}], None))
+    assert rechecked == [True]

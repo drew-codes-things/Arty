@@ -204,6 +204,12 @@ def public(row) -> dict:
             "finished": row["finished"]}
 
 
+def get(item_id: int) -> dict | None:
+    with store.connect() as connection:
+        row = connection.execute("SELECT * FROM later WHERE id = ?", (item_id,)).fetchone()
+    return public(row) if row is not None else None
+
+
 def waiting_count() -> int:
     with store.connect() as connection:
         return connection.execute("SELECT COUNT(*) FROM later WHERE status IN (?, ?)", (WAITING, ANSWERING)).fetchone()[0]

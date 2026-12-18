@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('arty', {
   onChromeSites: (callback) => ipcRenderer.on('chrome-sites', () => callback()),
   onStarfireLink: (callback) => ipcRenderer.on('starfire-link', () => callback()),
   onWakeWords: (callback) => ipcRenderer.on('wake-words', () => callback()),
+  onWatchSettings: (callback) => ipcRenderer.on('watch-settings', () => callback()),
   onUpdateNotice: (callback) => ipcRenderer.on('update-notice', (_event, notice) => callback(notice)),
   openReleasePage: () => ipcRenderer.send('update-open'),
   dismissUpdate: (version) => ipcRenderer.send('update-dismiss', version),

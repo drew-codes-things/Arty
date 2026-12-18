@@ -219,6 +219,32 @@ class ArtyClient(
         return MemoryWarning.from(request("POST", "/v1/memory/delete", body))
     }
 
+    fun memoryText(): MemoryTextDoc = MemoryText.doc(request("GET", "/v1/memory/text"))
+
+    fun saveMemoryText(text: String, version: String, confirmLargeDelete: Boolean = false): MemoryTextSave {
+        val body = JSONObject().put("text", text).put("version", version)
+        if (confirmLargeDelete) body.put("confirm_large_delete", true)
+        return memoryTextChange("PUT", "/v1/memory/text", body)
+    }
+
+    fun memoryVersions(): List<MemoryVersion> =
+        request("GET", "/v1/memory/versions").optJSONArray("versions")?.objectsOnly().orEmpty().map { MemoryText.version(it) }
+
+    fun memoryVersionText(id: Int): String = request("GET", "/v1/memory/versions/$id").optString("text")
+
+    fun rollbackMemory(id: Int, version: String?): MemoryTextSave {
+        val body = JSONObject()
+        version?.let { body.put("version", it) }
+        return memoryTextChange("POST", "/v1/memory/versions/$id/rollback", body)
+    }
+
+    private fun memoryTextChange(method: String, path: String, body: JSONObject): MemoryTextSave =
+        try {
+            MemoryText.saved(request(method, path, body))
+        } catch (error: ArtyException) {
+            MemoryText.refusal(error) ?: throw error
+        }
+
     fun held(): List<HeldItem> =
         exchangeJson("GET", "/v1/held", quickTimeoutMs).optJSONArray("held")?.objectsOnly().orEmpty().mapNotNull {
             if (it.optString("id").isBlank()) return@mapNotNull null
@@ -277,6 +303,28 @@ class ArtyClient(
             false
         }
     }
+
+    fun shares(): List<ShareLink> =
+        request("GET", "/v1/shares").optJSONArray("shares")?.objectsOnly().orEmpty().map { it.toShareLink() }
+
+    fun createShare(kind: String, sourceId: String, hours: Int): ShareLink {
+        if (!SHARE_ID.matches(sourceId)) throw ArtyException(-1, "That isn't something Arty can share.")
+        val body = JSONObject().put("kind", kind).put("id", sourceId.toLong()).put("hours", hours)
+        return request("POST", "/v1/shares", body).toShareLink()
+    }
+
+    fun revokeShare(id: String) {
+        if (!SHARE_ID.matches(id)) throw ArtyException(-1, "That isn't one of Arty's share links.")
+        request("DELETE", "/v1/shares/${encode(id)}")
+    }
+
+    private fun JSONObject.toShareLink() = ShareLink(
+        id = opt("id")?.toString().orEmpty(),
+        title = optString("title"),
+        expires = optDouble("expires", 0.0),
+        url = optStringOrNull("url").orEmpty(),
+        reach = optStringOrNull("reach").orEmpty(),
+    )
 
     fun learnedFacts(offset: Int, limit: Int = Learned.PAGE_SIZE): LearnedPage {
         val json = request("GET", "/v1/memory/facts?offset=$offset&limit=$limit")
@@ -476,7 +524,7 @@ class ArtyClient(
             if (status >= 400) {
                 val text = connection.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
                 val message = errorMessage(status, text)
-                throw ArtyException(status, if (status == 404 && into != null) "That file has expired: Arty keeps files for 24 hours." else message.text, fromBrain = message.fromBrain)
+                throw ArtyException(status, if (status == 404 && into != null) "That file has expired: Arty keeps files for 24 hours." else message.text, fromBrain = message.fromBrain, body = text)
             }
             if (into != null) {
                 connection.inputStream.use { it.copyTo(into) }
@@ -561,6 +609,7 @@ class ArtyClient(
         private const val HTTP_NOT_FOUND = 404
         private const val RATING_CLIENT = "android"
         private val HELD_ID = Regex("""[A-Za-z0-9_-]{1,100}""")
+        private val SHARE_ID = Regex("""[0-9]{1,12}""")
         private const val IDENTITY_PATH = "/v1/identity"
         internal const val IDENTITY_PROOF_LIFETIME_MS = 5 * 60 * 1000L
         private const val NANOS_PER_MILLI = 1_000_000L

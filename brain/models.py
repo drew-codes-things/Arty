@@ -768,6 +768,10 @@ def vram_budget(config: dict) -> int:
     return int(budget_mb * 1024 * 1024)
 
 
+def vram_in_use() -> int:
+    return sum(int(model.get("size_vram", 0)) for model in _engine("/api/ps").get("models", []))
+
+
 def _size_on_card(name: str, budget_bytes: int) -> int:
     found = next((m for m in installed() if m["name"] == name), None)
     return int(found["bytes"] * LOAD_OVERHEAD) if found and found.get("bytes") else budget_bytes

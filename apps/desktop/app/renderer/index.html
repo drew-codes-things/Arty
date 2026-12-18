@@ -96,6 +96,7 @@
     <section id="later" class="log later" hidden>
       <div id="later-status" class="event-status" hidden></div>
       <div id="later-list"></div>
+      <div id="later-shares"></div>
     </section>
     <section id="memory" class="log memory" hidden>
       <form id="memory-form" class="event-form">
@@ -104,6 +105,23 @@
         <button type="submit" class="add">Remember</button>
       </form>
       <input id="memory-search" class="memory-search" type="search" placeholder="Search memory" aria-label="Search memory">
+      <button id="memory-text-open" type="button" class="text-button">Edit as text</button>
+      <div id="memory-text" class="memory-text" hidden>
+        <p class="memory-text-help">One <code>## Name</code> line for each name, then one <code>- fact</code> line for each fact about it. Save keeps the old version in History.</p>
+        <textarea id="memory-text-box" spellcheck="false" aria-label="Everything Arty remembers about you, as text"></textarea>
+        <div class="memory-text-actions">
+          <button id="memory-text-save" type="button" class="add">Save</button>
+          <button id="memory-text-history" type="button" class="text-button">History</button>
+          <button id="memory-text-close" type="button" class="text-button">Close</button>
+        </div>
+        <div id="memory-text-status" class="event-status memory-text-status" hidden></div>
+        <div id="memory-text-confirm" class="memory-text-actions" hidden></div>
+        <details id="memory-text-unsaved" class="memory-text-unsaved" hidden open>
+          <summary>Your unsaved text (copy what you need)</summary>
+          <textarea id="memory-text-unsaved-box" readonly aria-label="Your unsaved text"></textarea>
+        </details>
+        <ul id="memory-text-versions" class="memory-versions"></ul>
+      </div>
       <div id="memory-status" class="event-status" hidden></div>
       <div id="memory-recent" class="memory-recent" hidden></div>
       <div id="memory-list"></div>
@@ -204,6 +222,39 @@
       </form>
     </section>
 
+    <section id="watch-settings" class="watch-settings" hidden>
+      <form id="quiet-form" class="connect-form" autocomplete="off">
+        <h2>Quiet hours</h2>
+        <p class="connect-help">During quiet hours Arty holds its notifications and sends one summary when they end. These alerts still come through straight away:</p>
+        <ul id="quiet-urgent"></ul>
+        <p id="quiet-held" class="connect-help"></p>
+        <label><input id="quiet-enabled" type="checkbox"> Use quiet hours</label>
+        <label>Time zone <input id="quiet-zone" spellcheck="false"></label>
+        <label>From <input id="quiet-start" type="time" value="22:00"></label>
+        <label>Until <input id="quiet-end" type="time" value="07:00"></label>
+        <div id="quiet-days"></div>
+        <div class="connect-actions">
+          <button type="submit" class="add">Save quiet hours</button>
+        </div>
+      </form>
+      <h2>Watchers</h2>
+      <p class="connect-help">Arty keeps an eye on these by itself with read-only checks and tells you only when something changes. Quiet hours hold the notices unless a watcher is marked urgent.</p>
+      <ul id="watch-list"></ul>
+      <form id="watch-form" class="connect-form" autocomplete="off">
+        <label>What to watch <select id="watch-kind"></select></label>
+        <label>Name <input id="watch-name" maxlength="60"></label>
+        <label>Address (model server) or owner/name (CI run) <input id="watch-target" spellcheck="false"></label>
+        <label>Check every (minutes) <input id="watch-interval" type="number"></label>
+        <label>Limit (speed, memory, queue and disk) <input id="watch-threshold" type="number"></label>
+        <label><input id="watch-urgent" type="checkbox"> Urgent: also tell me during quiet hours</label>
+        <div id="watch-status" class="connect-status" role="status"></div>
+        <div class="connect-actions">
+          <button id="watch-close" type="button" class="cancel">Done</button>
+          <button type="submit" class="add">Add watcher</button>
+        </div>
+      </form>
+    </section>
+
     <div id="hold-bar" class="hold-bar" role="status" hidden></div>
 
     <form id="composer" class="composer">
@@ -238,11 +289,13 @@
   <script src="waitnote.js"></script>
   <script src="later.js"></script>
   <script src="recentmemory.js"></script>
+  <script src="memorytext.js"></script>
   <script src="ratings.js"></script>
   <script src="messagestamp.js"></script>
   <script src="presenting.js"></script>
   <script src="replymode.js"></script>
   <script src="wakewords.js"></script>
+  <script src="watchsettings.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -5,6 +5,7 @@ from datetime import datetime
 
 import memory_facts
 import memory_recall
+import memory_versions
 import recall_left_out
 from archive import archive_records, message_text
 from connections import USER_NAME
@@ -182,6 +183,8 @@ def forget_that_reply(said: str, messages: list) -> str | None:
             return None
         pairs = stored_pairs(graph, facts)
         outcome = delete_facts(pairs)
+        memory_facts.forget_in_history(pairs)
+        memory_facts.keep_version(memory_versions.FORGET_SOURCE)
     log.info("forgot %d fact(s) after explaining where they came from", len(pairs))
     listed = "\n".join(f"- {entity}: {fact}" for entity, fact in pairs)
     return memory_facts.forgotten_reply("Done, I won't use these any more, in this chat or any other:", listed, outcome)
@@ -213,6 +216,7 @@ def change_that_reply(said: str, messages: list) -> str | None:
         memory_facts.memory_hub("add_observations", {"observations": [{"entityName": entity, "contents": [new]}]})
         outcome = delete_facts([(entity, old)], corrected=True)
         memory_facts.note_learned(entity, new, said_mark=recall_left_out.message_mark(said))
+        memory_facts.keep_version(memory_versions.CHAT_SOURCE)
     log.info("changed a fact on request after explaining where it came from")
     partly = "" if outcome.applied else f"\n\n{memory_facts.PARTLY_FORGOTTEN}"
     return (f"Done. From now on, in every chat and on every device, I'll go by: {new}\nI've stopped using: {old}{partly}"

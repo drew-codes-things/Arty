@@ -2,6 +2,7 @@ import logging
 import unicodedata
 
 import memory_facts
+import memory_versions
 from api_support import ApiError, list_limit
 from memory_facts import SECRET_PATTERN, APP_SOURCE, DEFAULT_FORGET_MINUTES, MOST_FORGET_MINUTES, edits_lock, note_learned
 
@@ -119,13 +120,15 @@ def delete(call, request: dict) -> dict:
         entity = existing_entity(call, name)
         if not fact:
             call("delete_entities", {"entityNames": [entity["name"]]})
-            outcome = memory_facts.drop_forgotten([(entity["name"], saved) for saved in entity.get("observations") or []
-                                                   if isinstance(saved, str)])
+            forgotten = [(entity["name"], saved) for saved in entity.get("observations") or [] if isinstance(saved, str)]
+            outcome = memory_facts.drop_forgotten(forgotten)
+            memory_facts.forget_in_history(forgotten)
             log.info("memory: removed %s and its facts from an app", entity["name"])
             return memory_facts.with_outcome({"entity": entity["name"], "removed": "entity"}, [outcome])
         saved = existing_fact(entity, fact)
         call("delete_observations", {"deletions": [{"entityName": entity["name"], "observations": [saved]}]})
         outcome = memory_facts.drop_forgotten([(entity["name"], saved)])
+        memory_facts.forget_in_history([(entity["name"], saved)])
     log.info("memory: removed a fact from %s from an app", entity["name"])
     return memory_facts.with_outcome({"entity": entity["name"], "removed": "fact"}, [outcome])
 
@@ -207,5 +210,14 @@ def page(call, query: dict) -> dict:
             "next_offset": end if end < len(listed) else None}
 
 
-EDITS = {"add": add, "edit": edit, "delete": delete, "forget-recent": forget_recent, "forget-learned": forget_learned}
+def versioned(change):
+    def changed(call, request: dict) -> dict:
+        done = change(call, request)
+        memory_versions.record(memory_versions.APP_SOURCE, call)
+        return done
+    return changed
+
+
+EDITS = {"add": versioned(add), "edit": versioned(edit), "delete": versioned(delete), "forget-recent": forget_recent,
+         "forget-learned": forget_learned}
 READS = {"facts": page}

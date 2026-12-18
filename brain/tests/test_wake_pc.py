@@ -184,6 +184,9 @@ class DesktopUndoTests(unittest.TestCase):
     def test_the_desktop_undo_is_withheld_with_the_other_file_changing_tools(self):
         self.assertIn("computer_undo_last_change", steering.DESKTOP_RUN_TOOLS)
 
+    def test_the_task_undo_and_retry_are_withheld_with_the_other_file_changing_tools(self):
+        self.assertLessEqual({"computer_undo_task", "computer_retry_failed_step"}, steering.DESKTOP_RUN_TOOLS)
+
 
 if __name__ == "__main__":
     unittest.main()

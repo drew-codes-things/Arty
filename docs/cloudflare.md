@@ -100,6 +100,33 @@ Check it: `/artybox/` loads without the token; `/v1/artybox/character` and `/v1/
 Cloudflare's 401/403; `/v1/artybox/character` with the token and the API key is the character. Without this
 application the iPhone link to ArtyBox only works at home.
 
+### Share links
+
+Share links (see [API.md](API.md#share-links)) need a way in for people with no token at all, so they only work away
+from home after this step. Skip it and they open on the home network only:
+
+10. **Public path for share links.** Zero Trust > Access controls > Applications, edit "Arty API", go to
+    **Destinations** > **Public path overrides** > **Manage public paths**, add the pattern `/shared/*` for
+    `arty.<your domain>`, select **Apply**, then **Save** the application. This is better than a separate application
+    with a Bypass policy: the pattern is exact, so `/shared` itself and `/sharedx` stay behind Access. Only
+    `GET /shared/{token}` and its files live there: a read-only copy of one result, a random token per link that
+    the brain keeps only as a hash, an expiry, revoke and a view limit per address. Everything else stays behind
+    "Arty API".
+11. Add `BRAIN_SHARE_URL=https://arty.<your domain>` to `/srv/ai/secrets/brain.env` and restart the brain, so the
+    apps show links that work outside.
+
+Check it: `/shared/anything` gets the brain's own "Not found" page (not Cloudflare's 403), and `/v1/models` still
+gets Cloudflare's 401/403 without the token. Both of these must be refused too (Cloudflare's 401/403, or the brain's
+400, 401 or 404, never a model list or a page):
+
+```sh
+curl -i --path-as-is https://arty.<your domain>/shared/../v1/models
+curl -i https://arty.<your domain>/sharedx
+```
+
+Set `BRAIN_TRUSTED_PROXIES` to the tunnel's address so the view limit counts each visitor's own address rather than
+the tunnel's.
+
 ## Things to Know
 
 - Cloudflare ends any request that waits more than 100 seconds, so the app starts chat turns as jobs and polls them

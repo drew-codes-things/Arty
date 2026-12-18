@@ -23,6 +23,45 @@ JavaScript to show anything, and you are talking through Arty Desktop, Arty open
   name you typed, like `bbc.co.uk` (just "BBC" is not enough, and `you.github.io` only counts for that one site).
   Anything else asks first, because a made-up address can carry what was read to another site.
 
+## Where a researched answer is uncertain
+
+When a reply read pages, the brain (not the model) adds what it knows about them, from `brain/source_check.py`:
+
+- **Sources:** each page read that the reply doesn't already link, with the version and date found at its top.
+- **Couldn't check:** each page that failed to load, and why (a dead link, an error, a bot check).
+- When the question names a version, the answer has to be backed by a page for that version. A number counts as a
+  version only next to a version word (version, v, release, build, update, firmware), a known platform (iOS, Android,
+  Python and the like) or a product name the pages also give a version ("in Tidewell 3.2"). Amounts with units
+  (12.5 degrees, 1.5 litres, 2.5%), times (12.30) and section or chapter numbers never count. A bare "in 3.12" counts
+  when the pages read give a product that version.
+  - each option the answer names is checked against every page for that version. The newest page that backs it gives
+    the exact passage it rests on (**Supporting passage**), and when an older page for another version disagrees, the
+    reply says the newer page won (**Newer source used**);
+  - the model's answer is never rewritten for a version doubt. When the newest page for that version removes or
+    replaces what it says (the option is the thing removed, not its replacement), a **Possibly out of date** note
+    goes right under the answer, quoting that page and the older page that still has it. A removing heading or
+    lead-in ("Removed modules:", "PEP 632: Remove the distutils package.") covers the list or line under it. A
+    removal tied to another version than the one asked, or re-added by the asked version, does not count. A "yes" to
+    "is X still in 3.12?" is checked the same way;
+  - deprecated is not removed: a deprecated option that still works gets no warning, or at most a **Marked
+    deprecated** note when the answer didn't say so;
+  - when a page for the version mentions the option but doesn't say it works there, only another version's page
+    has it, no page read mentions it at all, or no page read covers the version, a **Couldn't confirm for version
+    ...** note goes under the answer with the nearest passage. An answer that already says it couldn't confirm it
+    gets no note.
+- The source check never replaces or deletes the model's answer; only a sentence that cites a dead link is taken
+  out.
+- Several reads of one long page count as one page.
+- Passages are quoted as plain text (links and images become their words), capped in length, so a page's words never
+  read as Arty's own.
+- A sentence that draws on a page that failed to load (the same address, not a longer one) is taken out; if nothing
+  else was said, a short note says why.
+- For a question that names a version, the reply is held back from going out early once a page has been read, so a
+  noted answer is never half sent without its note.
+
+A docs page the brain reads before the reply (for a coding question) only changes the reply when the answer has to
+gets a note; otherwise that reply stays as it was. Normal chat that read no pages is untouched.
+
 ## Checking prices
 
 Ask "how much is an Acme kettle on Amazon?" or "what's the cheapest Acme kettle?" and Arty uses `check_price`.

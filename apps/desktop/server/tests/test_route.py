@@ -49,6 +49,13 @@ def test_without_a_remote_it_stays_at_home(monkeypatch):
     assert route.access_headers() == {}
 
 
+@pytest.fixture
+def home_only(monkeypatch):
+    monkeypatch.setattr(route, "LOCAL_URL", "http://192.0.2.13:8081/v1")
+    monkeypatch.setattr(route, "REMOTE_URL", "")
+    monkeypatch.setattr(route, "_route", {"checked": float("-inf"), "base": route.LOCAL_URL, "reachable": True})
+
+
 class Answer:
     def __init__(self, status, body):
         self.status_code, self.body = status, body
@@ -105,3 +112,64 @@ def test_with_no_key_set_no_proof_is_ever_accepted(remote, monkeypatch):
 def test_anything_else_answering_at_the_home_address_gets_the_remote_route(remote, monkeypatch, make_answer):
     answering(monkeypatch, make_answer)
     assert route.base() == route.REMOTE_URL
+
+
+def test_a_slow_first_answer_from_the_home_brain_is_tried_again(home_only, monkeypatch):
+    calls = []
+
+    def get(url, params=None, timeout=None, headers=None, **kwargs):
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise requests.ReadTimeout("slow route")
+        return Answer(200, {"proofs": [proof("the-key", params["nonce"])]})
+    monkeypatch.setattr(route.requests, "get", get)
+    monkeypatch.setattr(route, "API_KEY", "the-key")
+    assert route.base() == route.LOCAL_URL
+    assert len(calls) == 2
+
+
+def test_a_blackholed_home_address_gives_up_quickly_and_is_not_retried(home_only, monkeypatch):
+    timeouts = []
+
+    def get(url, params=None, timeout=None, **kwargs):
+        timeouts.append(timeout)
+        raise requests.ConnectTimeout("blackhole")
+    monkeypatch.setattr(route.requests, "get", get)
+    with pytest.raises(route.UnprovenBrain, match="Can't reach"):
+        route.base()
+    assert timeouts == [(route.LOCAL_CONNECT_SECONDS, route.LOCAL_CHECK_SECONDS)]
+    assert route.LOCAL_CONNECT_SECONDS <= 2
+
+
+def test_two_probes_at_once_each_report_their_own_result(home_only, monkeypatch):
+    import threading
+    both_asked = threading.Barrier(2)
+    seen = {}
+
+    def get(url, params=None, timeout=None, **kwargs):
+        both_asked.wait(timeout=5)
+        if threading.current_thread().name == "silent":
+            raise requests.ConnectionError("down")
+        return Answer(200, {"proofs": ["wrong"]})
+    monkeypatch.setattr(route.requests, "get", get)
+
+    def probe(name):
+        seen[name] = (route._home_brain_proves_itself(), route._probe.reachable)
+    threads = [threading.Thread(target=probe, args=(name,), name=name) for name in ("silent", "wrong")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert seen == {"silent": (False, False), "wrong": (False, True)}
+
+
+def test_an_unreachable_home_brain_is_reported_as_unreachable_not_unproven(home_only, monkeypatch):
+    monkeypatch.setattr(route.requests, "get", lambda *a, **k: (_ for _ in ()).throw(requests.ConnectionError("no route")))
+    with pytest.raises(route.UnprovenBrain, match="Can't reach Arty's brain at http://192.0.2.13:8081/v1"):
+        route.base()
+
+
+def test_a_home_brain_that_answers_wrongly_is_still_reported_as_unproven(home_only, monkeypatch):
+    monkeypatch.setattr(route.requests, "get", lambda *a, **k: Answer(200, {"proofs": ["nope"]}))
+    with pytest.raises(route.UnprovenBrain, match="didn't prove"):
+        route.base()

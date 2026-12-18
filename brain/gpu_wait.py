@@ -108,7 +108,10 @@ def lock_is_known_held(path: Path) -> bool:
     except OSError as error:
         tell_unreadable_lock(path, type(error).__name__)
         return False
-    return True
+    try:
+        return not job_gate.clear_stale_own_ai_lock(path)
+    except (OSError, UnicodeDecodeError):
+        return True
 
 
 def checked_busy(config: dict, now: float) -> Busy | None:

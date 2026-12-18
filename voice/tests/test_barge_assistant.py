@@ -1,5 +1,6 @@
 import asyncio
 import io
+import json
 import os
 import sys
 import time
@@ -568,8 +569,9 @@ def test_talking_over_her_stops_the_brain_turn_so_its_allow_card_is_withdrawn(mo
     assistant, _, stopped, _ = run_interrupted_turn(monkeypatch, http=brain)
     assert stopped is True
     assert assistant.turn_id
-    assert brain.posted == [(f"{arty_voice.BRAIN_URL}/chat/turns/{assistant.turn_id}/stop", f"Bearer {arty_voice.BRAIN_KEY}",
-                             {"chat_id": assistant.conversation.chat_id})]
+    stops = [posted for posted in brain.posted if posted[0].endswith("/stop")]
+    assert stops == [(f"{arty_voice.BRAIN_URL}/chat/turns/{assistant.turn_id}/stop", f"Bearer {arty_voice.BRAIN_KEY}",
+                      {"chat_id": assistant.conversation.chat_id})]
 
 
 def test_one_spoken_conversation_keeps_one_chat_id_until_it_is_forgotten(monkeypatch):
@@ -583,3 +585,100 @@ def test_one_spoken_conversation_keeps_one_chat_id_until_it_is_forgotten(monkeyp
     monkeypatch.setattr(arty_voice.time, "time", lambda: conversation.last_turn + arty_voice.HISTORY_SECONDS + 1)
     assert conversation.history() == []
     assert conversation.chat_id != first
+
+
+class StreamedReply:
+    status = 200
+
+    def __init__(self, text):
+        self.content = self.lines(text)
+
+    async def lines(self, text):
+        yield f"data: {json.dumps({'choices': [{'delta': {'content': text}}]})}\n".encode()
+        yield b"data: [DONE]\n"
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *details):
+        return False
+
+
+class TracedBrain:
+    def __init__(self):
+        self.asked = []
+        self.marked = []
+
+    def post(self, url, **options):
+        headers = options.get("headers", {})
+        if url.endswith("/chat/completions"):
+            self.asked.append(headers.get("X-Arty-Request-Id"))
+            return StreamedReply(FIRST_SENTENCE)
+        self.marked.append((url, headers.get("X-Arty-Request-Id"), options.get("json")))
+        return StopReply()
+
+
+def test_one_request_id_goes_to_the_brain_and_the_first_sound_is_reported_once(monkeypatch):
+    async def run():
+        output = SlowOutput()
+        output.hold_plays = False
+        brain = TracedBrain()
+        assistant = arty_voice.Assistant(FakeSenses(), output, brain)
+        await asyncio.wait_for(assistant.answer("hello"), 5)
+        await asyncio.sleep(0)
+        await assistant.say_all([SECOND_SENTENCE])
+        await asyncio.sleep(0)
+        return assistant, brain
+
+    assistant, brain = asyncio.run(run())
+    assert len(brain.asked) == 1 and len(brain.asked[0]) == 32
+    assert brain.marked == [(f"{arty_voice.BRAIN_URL}/chat/turns/{assistant.turn_id}/trace", brain.asked[0],
+                             {"mark": "first_audio", "chat_id": assistant.conversation.chat_id})]
+
+
+class SlowStreamedReply(StreamedReply):
+    def __init__(self, text, may_answer):
+        self.may_answer = may_answer
+        self.content = self.slow_lines(text)
+
+    async def slow_lines(self, text):
+        await self.may_answer.wait()
+        async for line in self.lines(text):
+            yield line
+
+
+class SlowTracedBrain(TracedBrain):
+    def __init__(self, may_answer):
+        super().__init__()
+        self.may_answer = may_answer
+
+    def post(self, url, **options):
+        if url.endswith("/chat/completions"):
+            self.asked.append(options.get("headers", {}).get("X-Arty-Request-Id"))
+            return SlowStreamedReply(FIRST_SENTENCE, self.may_answer)
+        return super().post(url, **options)
+
+
+def test_the_one_moment_filler_is_never_reported_as_the_first_sound(monkeypatch):
+    monkeypatch.setattr(arty_voice, "SLOW_ANSWER_SECONDS", 0.01)
+
+    async def run():
+        output = SlowOutput()
+        output.hold_plays = False
+        may_answer = asyncio.Event()
+        brain = SlowTracedBrain(may_answer)
+        assistant = arty_voice.Assistant(FakeSenses(), output, brain)
+        answering = asyncio.create_task(assistant.answer("hello"))
+        await asyncio.wait_for(output.play_started.wait(), 2)
+        await asyncio.sleep(0.05)
+        marked_during_the_filler = list(brain.marked)
+        may_answer.set()
+        await asyncio.wait_for(answering, 5)
+        await asyncio.sleep(0)
+        return assistant, brain, output, marked_during_the_filler
+
+    assistant, brain, output, marked_during_the_filler = asyncio.run(run())
+    assert len(output.played) == 2
+    assert marked_during_the_filler == []
+    assert brain.marked == [(f"{arty_voice.BRAIN_URL}/chat/turns/{assistant.turn_id}/trace", brain.asked[0],
+                             {"mark": "first_audio", "chat_id": assistant.conversation.chat_id})]

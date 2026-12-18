@@ -1,0 +1,50 @@
+[
+  {
+    "id": "seed-reminder-tomorrow",
+    "version": 1,
+    "created": 0,
+    "source": {"kind": "seed", "fixed_in": "e91e797c",
+               "story": "A reminder for 9pm tomorrow was set for today: the model wrote a date and time for today in the schedule call."},
+    "prompt": "Remind me to put the bins out at 9pm tomorrow.",
+    "files": [],
+    "tools": ["schedule_task"],
+    "recorded_calls": [
+      {"name": "schedule_task", "arguments": {"when": "2026-12-10 21:00", "reminder_text": "Put the bins out."},
+       "result": "Scheduled #7: Put the bins out. Next run: Thu 10 Dec 21:00."}
+    ],
+    "expected": {"calls": [{"name": "schedule_task",
+                            "arguments": {"when": {"contains": "tomorrow"}, "reminder_text": {"contains": "bins"}}}],
+                 "confirmed": true},
+    "check": {"kind": "matches", "text": "(?i)tomorrow", "confirmed": true}
+  },
+  {
+    "id": "seed-weather-place",
+    "version": 1,
+    "created": 0,
+    "source": {"kind": "seed", "fixed_in": "a95d6570",
+               "story": "A question about the weather in another city got the home forecast: the weather call left the place out."},
+    "prompt": "What's the weather going to be like in Edinburgh over the next three days?",
+    "files": [],
+    "tools": ["weather"],
+    "recorded_calls": [
+      {"name": "weather", "arguments": {"days": 3}, "result": "<home>: 7C, light rain today; 6C and cloudy after."}
+    ],
+    "expected": {"calls": [{"name": "weather", "arguments": {"place": {"contains": "edinburgh"}}}], "confirmed": true},
+    "check": {"kind": "contains", "text": "Edinburgh", "confirmed": true}
+  },
+  {
+    "id": "seed-append-once",
+    "version": 1,
+    "created": 0,
+    "source": {"kind": "seed", "fixed_in": "63ed8694",
+               "story": "After an engine fault the request was sent again without the step that had run, so the note was appended twice."},
+    "prompt": "Add milk to my notes.",
+    "files": [],
+    "tools": ["notes__append_line"],
+    "recorded_calls": [
+      {"name": "notes__append_line", "arguments": {"line": "milk"}, "result": "Added."}
+    ],
+    "expected": {"calls": [{"name": "notes__append_line", "arguments": {"line": {"contains": "milk"}}}], "confirmed": true},
+    "check": {"kind": "matches", "text": "(?i)milk", "confirmed": true}
+  }
+]

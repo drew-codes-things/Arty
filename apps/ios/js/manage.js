@@ -4,7 +4,9 @@ import { renderMarkdown } from "./markdown.js";
 import { MAX_FACT_CHARS, MAX_NAME_CHARS, likelyOwner, matchingEntities } from "./memory.js";
 import { changeMemory, factEditor } from "./memoryedit.js";
 import { forgetRecentForm, renderRecentlyLearned } from "./memorylive.js";
-import { RESULT_PREVIEW_CHARS, capitalised, isWaitingForAnswer, resultPreview, taskActions } from "./tasks.js";
+import { renderMemoryText } from "./memorytextpage.js";
+import { renderShares, shareButton } from "./shares.js";
+import { RESULT_PREVIEW_CHARS, capitalised, isWaitingForAnswer, isShareable, resultPreview, taskActions } from "./tasks.js";
 
 const LECTURE_REFRESH_MS = 15000;
 const RECORDING_TYPES = ["audio/mp4", "audio/webm"];
@@ -59,12 +61,16 @@ export async function renderTasks(container, api) {
       reload();
     },
   );
+  const shared = h("section", { class: "shared-links" });
+  const sharesChanged = () => renderShares(shared, api);
   fill(container, sectionHead("Tasks", h("button", { type: "button", class: "button small", onclick: reload }, "Refresh")),
-    form, tasks.length ? tasks.map((task) => taskCard(task, api, reload)) : h("p", { class: "notice" }, "No tasks yet."));
+    form, tasks.length ? tasks.map((task) => taskCard(task, api, reload, sharesChanged)) : h("p", { class: "notice" }, "No tasks yet."),
+    shared);
+  await sharesChanged();
   return undefined;
 }
 
-function taskCard(task, api, reload) {
+function taskCard(task, api, reload, sharesChanged) {
   const guard = answerGuard();
   const isQuestion = isWaitingForAnswer(task);
   const actions = taskActions(task).map(({ action, label, primary }) => h("button", {
@@ -89,12 +95,15 @@ function taskCard(task, api, reload) {
     result.replaceWith(expanded ? markdownBlock(task.result) : h("div", { class: "card-body" }, resultPreview(task.result)));
     toggle.textContent = expanded ? "Show less" : "Show all";
   });
+  const share = isShareable(task) ? shareButton(api, "task", task.id, task.result, sharesChanged) : null;
+  const buttons = share ? [...actions, share.toggle] : actions;
   const card = h("article", { class: `card status-${task.status}` },
     h("div", { class: "card-meta" }, h("span", {}, `#${task.id} · ${capitalised(task.status)}`), h("span", {}, formatMoment(fromUnixSeconds(task.updated)))),
     h("div", { class: "card-title" }, task.title || task.instructions),
     isQuestion ? h("div", { class: "waiting-message" }, task.waiting.message) : null,
     result, toggle,
-    actions.length ? h("div", { class: "row" }, actions) : null);
+    buttons.length ? h("div", { class: "row" }, buttons) : null,
+    share?.slot);
   return isQuestion ? flashNewQuestion(card, actions, guard) : card;
 }
 
@@ -218,7 +227,8 @@ export async function renderMemory(container, api) {
   };
   search.addEventListener("input", show);
   const recent = h("div", { class: "memory-recent" });
-  fill(container, sectionHead("Memory"), addMemoryForm(entities, api, reload), forgetRecentForm(api, reload), recent, search,
+  const asText = h("button", { type: "button", class: "button small", onclick: () => renderMemoryText(container, api, reload) }, "Edit as text");
+  fill(container, sectionHead("Memory", asText), addMemoryForm(entities, api, reload), forgetRecentForm(api, reload), recent, search,
     h("div", { class: "notice" }, `Arty remembers ${entities.length} ${entities.length === 1 ? "thing" : "things"}. Changes here reach every chat, on every app.`), list);
   renderRecentlyLearned(recent, api, reload);
   show();

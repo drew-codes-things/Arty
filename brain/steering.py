@@ -36,7 +36,8 @@ RUN_TOOLS = {"workspace__run_command", "workspace__open_app", "workspace__read_t
              "workspace__write_file", "workspace__edit_file"}
 STUDY_TOOLS = frozenset({"card_add", "quiz_next", "quiz_mark", "quiz_progress"})
 DESKTOP_RUN_TOOLS = {"computer_run_command", "computer_read_file", "computer_write_file", "computer_edit_file",
-                     "computer_list_files", "computer_search", "computer_find_files", "computer_undo_last_change"}
+                     "computer_list_files", "computer_search", "computer_find_files", "computer_undo_last_change",
+                     "computer_undo_task", "computer_retry_failed_step"}
 WRITE_ONLY_NOTE = "\n\n(Reply with the code itself. Don't run anything or look around your computer for this.)"
 WRITE_AND_RUN_NOTE = "\n\n(Write it, then run it on your computer with run_command and show what it printed.)"
 RUN_THE_CODE_NOTE = ("\n\n(If this asks for the code from your last answer to be run, run its latest version on your computer "

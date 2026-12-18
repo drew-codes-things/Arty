@@ -33,6 +33,8 @@ morning (today) or the evening (tomorrow). The news search can be changed ("use 
 - A briefing or tidy whose time passed by more than 90 minutes (for example the brain was off) is skipped, not sent
   late.
 
+Watchers you set up in the apps (model servers, CI runs, bottleneck checks) and quiet hours with days, times and a time zone are described in [Watchers and quiet hours](watchers-and-quiet-hours.md); quiet hours there hold every notification, including these.
+
 You can change the limits in the `jobs` section of `brain.json`: `max_jobs`, `max_watchers`, `quiet_hours` (two
 hours, such as `[22, 8]`).
 

@@ -320,6 +320,8 @@ is not set (Proxmox, Uptime Kuma, Nextcloud, PufferPanel, Arty's PC) simply says
 |---|---|---|
 | `BRAIN_PUBLIC_URL` | `/srv/ai/secrets/brain.env` | The brain's own address in links it hands out |
 | `BRAIN_FILES_URL` | `/srv/ai/secrets/brain.env` | The HTTPS address that serves files Arty makes for you |
+| `BRAIN_SHARE_URL` | `/srv/ai/secrets/brain.env` | Optional: the public address share links start with; without it they use `BRAIN_PUBLIC_URL` and only open at home |
+| `BRAIN_SHARES` | `/srv/ai/secrets/brain.env` | Optional: where copies of shared files are kept (default `/srv/ai/brain/shares`) |
 | `WORKSPACE_HOST` | `/srv/ai/secrets/workspace.env` (its own file: tool servers start with a minimal environment) | Arty's PC |
 | `PVE_URL` | `/srv/ai/secrets/homelab.env` | The Proxmox API |
 | `UPTIME_KUMA_URL`, `UPTIME_KUMA_API_KEY` | `/srv/ai/secrets/homelab.env` | Server status |

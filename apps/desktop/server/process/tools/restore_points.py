@@ -23,6 +23,12 @@ PRIVATE_FILE_MODE = 0o600
 HIGHEST_FILE_MODE = 0o7777
 COPY_SUFFIX = ".copy"
 PUTTING_BACK_INFIX = "-putting-back-"
+WRITING_INFIX = ".arty-write-"
+NEW_FILE_MODE = 0o666
+STALE_WRITE_SECONDS = 10 * 60
+LEFT_OVER_WRITE = re.compile(r"\..+" + re.escape(WRITING_INFIX) + r"[0-9a-f]{32}")
+READ_ONLY = "Permission denied: the file is read-only, so Arty didn't change it"
+NOT_THEIRS = "Permission denied: the file belongs to another user, so Arty didn't change it"
 SET_ASIDE_PREFIX = f"{MANIFEST_NAME}.unreadable-"
 UNTRACKED_COPY_GRACE_SECONDS = 24 * 3600
 UNDOABLE_TOOLS = ("computer_write_file", "computer_edit_file")
@@ -36,11 +42,24 @@ NOT_WHAT_WAS_ASKED = ("Didn't undo: something else changed since you were asked,
                       "the last one. Nothing was changed. Ask again to see what would be undone now.")
 TOO_BIG_NOTE = " No restore point was kept for this file because it is over 50 MB, so this change can't be undone."
 _lock = threading.RLock()
+
+
+def _process_umask():
+    current = os.umask(0o022)
+    os.umask(current)
+    return current
+
+
+UMASK = _process_umask()
 _change_locks_guard = threading.Lock()
 _change_locks = {}
 
 
 class RestoreError(OSError):
+    pass
+
+
+class ChangedMeanwhile(RestoreError):
     pass
 
 
@@ -255,18 +274,111 @@ def _finish_or_log(point):
               "with Arty's text and the saved copy instead", flush=True)
 
 
-def protected_write(path, tool, data):
+def _write_in_place(path, data):
+    path.write_bytes(data)
+
+
+def _swap_in(temporary, path, data):
+    try:
+        os.replace(temporary, path)
+    except PermissionError:
+        _write_in_place(path, data)
+
+
+def _took_the_group_of(path, temporary):
+    if not path.exists():
+        return True
+    wanted = path.stat().st_gid
+    if os.stat(temporary).st_gid == wanted:
+        return True
+    try:
+        os.chown(temporary, -1, wanted)
+    except PermissionError:
+        return False
+    return True
+
+
+def _write_beside_then_swap(path, data, descriptor, temporary):
+    with os.fdopen(descriptor, "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    if not path.is_file():
+        os.chmod(temporary, NEW_FILE_MODE & ~UMASK)
+        return _swap_in(temporary, path, data)
+    if not _took_the_group_of(path, temporary):
+        return _write_in_place(path, data)
+    shutil.copymode(path, temporary)
+    _swap_in(temporary, path, data)
+
+
+def _is_stale_write(entry, now):
+    if not LEFT_OVER_WRITE.fullmatch(entry.name) or not entry.is_file(follow_symlinks=False):
+        return False
+    return now - entry.stat(follow_symlinks=False).st_mtime > STALE_WRITE_SECONDS
+
+
+def _sweep_stale_writes(folder):
+    now = time.time()
+    try:
+        with os.scandir(folder) as entries:
+            stale = [entry.path for entry in entries if _is_stale_write(entry, now)]
+    except OSError as error:
+        print(f"[restore] couldn't look for left over temporary files in {folder} ({error})", flush=True)
+        return
+    for leftover in stale:
+        try:
+            os.unlink(leftover)
+        except OSError as error:
+            print(f"[restore] couldn't remove the left over temporary file {leftover} ({error})", flush=True)
+
+
+def _refuse_unwritable(path):
+    if not path.exists():
+        return
+    if not os.access(path, os.W_OK):
+        raise PermissionError(errno.EACCES, READ_ONLY, str(path))
+    if hasattr(os, "getuid") and path.stat().st_uid != os.getuid():
+        raise PermissionError(errno.EACCES, NOT_THEIRS, str(path))
+
+
+def _write_atomically(path, data):
+    if _has_other_links(path):
+        _write_in_place(path, data)
+        return
+    _sweep_stale_writes(path.parent)
+    temporary = path.with_name(f".{path.name}{WRITING_INFIX}{uuid.uuid4().hex}")
+    try:
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE_MODE)
+    except PermissionError:
+        _write_in_place(path, data)
+        return
+    try:
+        _write_beside_then_swap(path, data, descriptor, temporary)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def write_while_held(path, tool, data, holds=None):
+    path = Path(path)
+    if holds is not None and not holds():
+        raise ChangedMeanwhile(f"{path} changed after Arty checked it, so it was not written")
+    _refuse_unwritable(path)
+    point = begin(path, tool, intended=data)
+    try:
+        _write_atomically(path, data)
+    except BaseException:
+        if point is not None:
+            _recover(point)
+        raise
+    _finish_or_log(point)
+    return point
+
+
+def protected_write(path, tool, data, holds=None):
     path = Path(path)
     with change_lock(path):
-        point = begin(path, tool, intended=data)
-        try:
-            path.write_bytes(data)
-        except BaseException:
-            if point is not None:
-                _recover(point)
-            raise
-        _finish_or_log(point)
-    return point
+        return write_while_held(path, tool, data, holds)
 
 
 def written_paths():
@@ -370,7 +482,7 @@ def _put_back(point, recheck=True):
         return _put_back_in_place(point, recheck)
     temporary = path.with_name(f".{path.name}.arty-undo-{uuid.uuid4().hex}")
     try:
-        if not _written_beside(point, temporary):
+        if not _written_beside(point, temporary) or not _took_the_group_of(path, temporary):
             return _put_back_in_place(point, recheck)
         if recheck and _changed_since(point):
             return False

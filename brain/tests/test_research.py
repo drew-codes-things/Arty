@@ -98,7 +98,9 @@ class Research(unittest.TestCase):
         self.assertTrue(answer.startswith("Chocolate cake is the crowd favourite"))  # the instruction heading is gone
         self.assertEqual(answer.count("Source"), 1)  # only the real source list
         self.assertIn("1. https://www.bbcgoodfood.com/recipes/chocolate-cake", answer)
-        self.assertNotIn("blocked.example", answer.split("**Sources**")[1])  # ...but the bot check was skipped
+        source_list, unchecked = answer.split("**Sources**")[1].split("**Couldn't check:**")
+        self.assertNotIn("blocked.example", source_list)
+        self.assertIn("https://blocked.example/cake", unchecked)
         self.assertEqual(sum(p.startswith("Question:") and "Page text:" in p for p in prompts), 2)
         self.assertIn("workspace__browser_open", used)
 

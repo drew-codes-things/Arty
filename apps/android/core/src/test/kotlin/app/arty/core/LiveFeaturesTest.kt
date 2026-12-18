@@ -328,4 +328,36 @@ class LiveFeaturesTest {
         assertEquals("Forgotten.", MemoryWarning.shown("Forgotten.", null))
         assertEquals("Forgotten.", MemoryWarning.shown("Forgotten.", "  "))
     }
+
+    @Test
+    fun `only an answered item with an answer can be shared`() {
+        assertTrue(ShareView.canShare(LaterItem("4", "q", "done", "A redwood.", 1.0)))
+        assertFalse(ShareView.canShare(LaterItem("4", "q", "done", null, 1.0)))
+        assertFalse(ShareView.canShare(LaterItem("5", "q", "waiting", null, 1.0)))
+        assertEquals("later:4", ShareView.key(ShareView.LATER, "4"))
+        assertEquals("task:4", ShareView.key(ShareView.TASK, "4"))
+    }
+
+    @Test
+    fun `share lengths run from a day to thirty days with a week first`() {
+        assertEquals(listOf(168, 24, 720), ShareView.LENGTHS.map { it.hours })
+        assertEquals("1 week", ShareView.LENGTHS.first().label)
+    }
+
+    @Test
+    fun `the reach line says in one plain line where a link opens`() {
+        assertEquals("Works anywhere", ShareView.reachWords("anywhere"))
+        assertEquals("Only opens on your home network", ShareView.reachWords("home"))
+        assertEquals("Only opens on your home network", ShareView.reachWords(""))
+        assertEquals("Only opens on your home network", ShareView.reachWords("public"))
+    }
+
+    @Test
+    fun `each share refusal has its own plain line`() {
+        assertEquals("Only a finished answer can be shared.", ShareView.failureWords(409))
+        assertEquals("Too many share links are live. Revoke some first.", ShareView.failureWords(429))
+        assertEquals("That answer is too long to share.", ShareView.failureWords(413))
+        assertEquals("That answer is gone.", ShareView.failureWords(404))
+        assertNull(ShareView.failureWords(500))
+    }
 }

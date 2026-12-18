@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass, field
 
 import pc_turn
+import turn_trace
 
 KEEP_SECONDS = 3600
 MAX_RECORDS = 500
@@ -59,6 +60,7 @@ class TurnRecord:
     replayable: bool = True
     texts_before_stop: int = 0
     past_last_stop: bool = False
+    trace: turn_trace.TurnTrace = field(default_factory=turn_trace.TurnTrace)
     changed: threading.Condition = field(default_factory=threading.Condition, repr=False)
 
     @property
@@ -117,8 +119,9 @@ class TurnRecords:
         for key in finished[:max(0, len(self.items) - MAX_RECORDS)]:
             del self.items[key]
 
-    def claim(self, key: str, resumable: bool = False, fingerprint: str = "") -> tuple[TurnRecord, bool]:
-        fresh = TurnRecord(key, self.clock(), resumable=resumable, last_seen=self.clock(), fingerprint=fingerprint)
+    def claim(self, key: str, resumable: bool = False, fingerprint: str = "", request_id: str = "") -> tuple[TurnRecord, bool]:
+        fresh = TurnRecord(key, self.clock(), resumable=resumable, last_seen=self.clock(), fingerprint=fingerprint,
+                           trace=turn_trace.TurnTrace(request_id))
         if not key:
             return fresh, False
         with self.lock:
@@ -172,6 +175,7 @@ class TurnRecords:
             record.finish_reason, record.usage, record.report = finish_reason, usage, report
             record.completion_id, record.completed_at = completion_id, completed_at
             record.state = DONE
+            record.trace.mark(turn_trace.FINISHED)
             record.changed.notify_all()
         if replayable:
             pc_turn.steps.forget(record.key)
@@ -180,6 +184,7 @@ class TurnRecords:
         with record.changed:
             if record.is_running:
                 record.state = FAILED
+                record.trace.mark(turn_trace.FINISHED)
                 record.changed.notify_all()
 
     @contextlib.contextmanager
@@ -197,6 +202,7 @@ class TurnRecords:
             if record.is_running and not record.stopped and not record.past_last_stop:
                 record.stopped = True
                 record.texts_before_stop = len(record.partial)
+                record.trace.cancel()
                 record.changed.notify_all()
         return record
 

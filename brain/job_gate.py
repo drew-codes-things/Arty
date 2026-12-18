@@ -1,9 +1,16 @@
+import contextlib
+import fcntl
+import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+log = logging.getLogger("brain")
+
 DEFAULT_LOCK_FILE = "/root/gpu-lock"
+OWN_AI_OWNER = "own-ai-synth"
+GUARD_SUFFIX = ".guard"
 DEFAULT_GPU_HOURS = (9, 17)
 DEFAULT_QUIET_HOURS = (22, 8)
 HOURS_IN_DAY = 24
@@ -22,14 +29,56 @@ def within_hours(hours: tuple[int, int], now: datetime) -> bool:
     return now.hour >= start or now.hour < end
 
 
-def lock_is_held(path: Path) -> bool:
+def process_exists(pid: int) -> bool:
+    return Path(f"/proc/{pid}").exists()
+
+
+def dead_own_ai_holder(text: str, pid_alive=process_exists) -> bool:
+    parts = text.split()
+    if not parts or parts[0] != OWN_AI_OWNER:
+        return False
+    pids = [int(part[4:]) for part in parts if part.startswith("pid=") and part[4:].isdigit()]
+    return bool(pids) and not pid_alive(pids[0])
+
+
+@contextlib.contextmanager
+def lock_guard(path: Path):
+    with open(path.with_name(path.name + GUARD_SUFFIX), "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def read_dead_own_ai_holder(path: Path, pid_alive) -> str | None:
+    try:
+        seen = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    return seen if dead_own_ai_holder(seen, pid_alive) else None
+
+
+def clear_stale_own_ai_lock(path: Path, pid_alive=process_exists) -> bool:
+    if read_dead_own_ai_holder(path, pid_alive) is None:
+        return False
+    with lock_guard(path):
+        seen = read_dead_own_ai_holder(path, pid_alive)
+        if seen is None:
+            return False
+        path.unlink()
+    log.info("cleared the stale GPU lock %s: %s", path, seen.strip())
+    return True
+
+
+def lock_is_held(path: Path, pid_alive=process_exists) -> bool:
     try:
         os.stat(path)
     except FileNotFoundError:
         return False
     except OSError:
         return True
-    return True
+    try:
+        return not clear_stale_own_ai_lock(path, pid_alive)
+    except (OSError, UnicodeDecodeError):
+        return True
 
 
 @dataclass(frozen=True)

@@ -118,8 +118,10 @@ function hideWhatTheAudienceMustNotSee() {
   $('memory-recent').replaceChildren();
   $('update-list').replaceChildren();
   $('later-list').replaceChildren();
+  $('later-shares').replaceChildren();
   $('memory-search').value = '';
   memoryEntities = [];
+  closeMemoryText();
   markPastMessages();
 }
 
@@ -1121,6 +1123,161 @@ $('memory-form').addEventListener('submit', async (event) => {
   if (await changeMemory('add', { entity: $('memory-about').value.trim(), fact })) $('memory-fact').value = '';
 });
 
+let memoryTextVersion = '';
+
+function memoryTextStatus(text, isError = false) {
+  $('memory-text-status').textContent = text;
+  $('memory-text-status').hidden = !text;
+  $('memory-text-status').classList.toggle('error', isError);
+}
+
+function closeMemoryText() {
+  $('memory-text').hidden = true;
+  $('memory-text-box').value = '';
+  $('memory-text-unsaved-box').value = '';
+  $('memory-text-unsaved').hidden = true;
+  $('memory-text-versions').replaceChildren();
+  clearLargeMemoryDelete();
+  memoryTextStatus('');
+  memoryTextVersion = '';
+}
+
+function showLatestMemoryText(outcome) {
+  $('memory-text-box').value = outcome.text ?? '';
+  memoryTextVersion = outcome.version ?? '';
+}
+
+async function memoryTextAnswer(response) {
+  return memoryTextOutcome(response.status, await response.json().catch(() => ({})));
+}
+
+function askLargeMemoryDelete(question, sent) {
+  $('memory-text-confirm').replaceChildren(textButton('Remove them', () => {
+    clearLargeMemoryDelete();
+    const next = memoryConfirmedSave(sent, $('memory-text-box').value);
+    saveMemoryText(next.confirm, next.text);
+  }));
+  $('memory-text-confirm').hidden = false;
+  memoryTextStatus(question, true);
+}
+
+function clearLargeMemoryDelete() {
+  $('memory-text-confirm').replaceChildren();
+  $('memory-text-confirm').hidden = true;
+}
+
+function showMemoryTextOutcome(outcome, sent) {
+  clearLargeMemoryDelete();
+  if (outcome.kind === 'confirm') {
+    askLargeMemoryDelete(outcome.message, sent);
+    return;
+  }
+  if (outcome.kind === 'stale') {
+    $('memory-text-unsaved-box').value = $('memory-text-box').value;
+    $('memory-text-unsaved').hidden = false;
+    showLatestMemoryText(outcome);
+  }
+  if (outcome.kind === 'saved') {
+    $('memory-text-unsaved').hidden = true;
+    showLatestMemoryText(outcome);
+  }
+  memoryTextStatus(outcome.message, outcome.kind !== 'saved');
+}
+
+async function openMemoryText() {
+  closeMemoryText();
+  $('memory-text').hidden = false;
+  try {
+    const response = await api('/memory/text');
+    const answer = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      memoryTextStatus(answer.error?.message || 'Couldn’t read Arty’s memory.', true);
+      return;
+    }
+    showLatestMemoryText(answer);
+  } catch {
+    memoryTextStatus('Couldn’t reach the local Arty service.', true);
+  }
+}
+
+async function sendMemoryText(path, method, body) {
+  try {
+    const response = await api(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    showMemoryTextOutcome(await memoryTextAnswer(response), body.text);
+  } catch {
+    memoryTextStatus('Couldn’t reach the local Arty service.', true);
+  }
+}
+
+async function saveMemoryText(confirmed = false, text = $('memory-text-box').value) {
+  $('memory-text-save').disabled = true;
+  try {
+    const body = { text, version: memoryTextVersion };
+    await sendMemoryText('/memory/text', 'PUT', confirmed === true ? { ...body, confirm_large_delete: true } : body);
+  } finally {
+    $('memory-text-save').disabled = false;
+  }
+}
+
+async function rollBackMemory(version) {
+  const body = memoryTextVersion ? { version: memoryTextVersion } : {};
+  await sendMemoryText(`/memory/versions/${Number(version.id)}/rollback`, 'POST', body);
+  if (!$('memory-text-unsaved').hidden) return;
+  $('memory-text-versions').replaceChildren();
+}
+
+async function viewMemoryVersion(version, row) {
+  try {
+    const response = await api(`/memory/versions/${Number(version.id)}`);
+    const answer = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      memoryTextStatus(answer.error?.message || 'Couldn’t read that version.', true);
+      return;
+    }
+    const shown = document.createElement('pre');
+    shown.className = 'memory-version-text';
+    shown.textContent = answer.text || '(empty)';
+    row.querySelector('.memory-version-shown').replaceChildren(shown, confirmingButton('Roll back', 'Roll back to this?', () => rollBackMemory(version)));
+  } catch {
+    memoryTextStatus('Couldn’t reach the local Arty service.', true);
+  }
+}
+
+function memoryVersionRow(version) {
+  const row = document.createElement('li');
+  row.className = 'memory-fact';
+  const text = document.createElement('span');
+  text.textContent = memoryVersionSummary(version);
+  const when = document.createElement('span');
+  when.className = 'recent-when';
+  when.textContent = new Date(version.time * MS_PER_SECOND).toLocaleString();
+  const shown = document.createElement('div');
+  shown.className = 'memory-version-shown';
+  row.append(text, when, textButton('View', () => viewMemoryVersion(version, row)), shown);
+  return row;
+}
+
+async function showMemoryHistory() {
+  try {
+    const response = await api('/memory/versions');
+    const answer = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      memoryTextStatus(answer.error?.message || 'Couldn’t read Arty’s memory history.', true);
+      return;
+    }
+    const versions = answer.versions ?? [];
+    $('memory-text-versions').replaceChildren(...versions.map(memoryVersionRow));
+    if (!versions.length) memoryTextStatus('No versions yet.');
+  } catch {
+    memoryTextStatus('Couldn’t reach the local Arty service.', true);
+  }
+}
+
+$('memory-text-open').addEventListener('click', openMemoryText);
+$('memory-text-save').addEventListener('click', saveMemoryText);
+$('memory-text-history').addEventListener('click', showMemoryHistory);
+$('memory-text-close').addEventListener('click', closeMemoryText);
+
 function laterStatus(text) {
   $('later-status').textContent = text;
   $('later-status').hidden = !text;
@@ -1153,7 +1310,108 @@ function laterCard(item) {
     card.append(answer);
   }
   if (canCancelLater(item)) card.append(textButton('Cancel', () => cancelLater(item)));
+  if (canShareLater(item)) card.append(textButton('Share', () => openShare(card, item)));
   return card;
+}
+
+function shareLengthPicker() {
+  const picker = document.createElement('select');
+  picker.setAttribute('aria-label', 'How long the link works');
+  for (const { label, hours } of SHARE_LENGTHS) {
+    const option = document.createElement('option');
+    option.value = String(hours);
+    option.textContent = label;
+    picker.append(option);
+  }
+  picker.value = String(DEFAULT_SHARE_HOURS);
+  return picker;
+}
+
+function shareNote(text) {
+  const note = document.createElement('div');
+  note.className = 'later-state';
+  note.textContent = text;
+  return note;
+}
+
+function openShare(card, item) {
+  if (card.querySelector('.later-share')) return;
+  const panel = document.createElement('div');
+  panel.className = 'later-share';
+  const picker = shareLengthPicker();
+  panel.append(shareNote('Only this answer is shared: no chat, memory or files.'), picker,
+    textButton('Make link', () => makeShare(panel, item, Number(picker.value))));
+  card.append(panel);
+}
+
+async function makeShare(panel, item, hours) {
+  try {
+    const response = await api('/shares', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(shareRequest(item, hours)) });
+    const made = await response.json().catch(() => ({}));
+    if (!response.ok) { laterStatus(shareFailureText(response.status)); return; }
+    laterStatus('');
+    showMadeShare(panel, made);
+  } catch {
+    laterStatus('Couldn’t reach the local Arty service.');
+  }
+  await showShares();
+}
+
+async function copyShareLink(url) {
+  try {
+    await globalThis.navigator?.clipboard?.writeText(url);
+    laterStatus('Link copied.');
+  } catch {
+    laterStatus('Couldn’t copy the link; select it and copy it instead.');
+  }
+}
+
+function showMadeShare(panel, made) {
+  const link = document.createElement('input');
+  link.className = 'share-url';
+  link.readOnly = true;
+  link.value = made.url;
+  link.setAttribute('aria-label', 'Share link');
+  panel.replaceChildren(link, textButton('Copy', () => copyShareLink(made.url)),
+    confirmingButton('Revoke', 'Click again to revoke', () => revokeShare(made, () => panel.replaceChildren(shareNote('Link revoked.')))),
+    shareNote(shareUntilText(made.expires)), shareNote(shareReachText(made.reach)),
+    shareNote('Copy it now: Arty keeps only a fingerprint of the link, so it can’t show it again.'));
+}
+
+async function revokeShare(share, afterRevoke) {
+  try {
+    const response = await api(`/shares/${encodeURIComponent(share.id)}`, { method: 'DELETE' });
+    if (response.ok) afterRevoke();
+    laterStatus(response.ok ? '' : laterFailureText(response.status));
+  } catch {
+    laterStatus('Couldn’t reach the local Arty service.');
+  }
+  await showShares();
+}
+
+function sharedCard(share) {
+  const card = document.createElement('div');
+  card.className = 'later-card';
+  const title = document.createElement('div');
+  title.className = 'later-question';
+  title.textContent = share.title;
+  card.append(title, shareNote(shareUntilText(share.expires)),
+    confirmingButton('Revoke', 'Click again to revoke', () => revokeShare(share, () => {})));
+  return card;
+}
+
+async function showShares() {
+  try {
+    const response = await api('/shares');
+    const answer = await response.json().catch(() => ({}));
+    const shares = response.ok ? answer.shares ?? [] : [];
+    const parts = [laterHeading('Shared links')];
+    if (shares.length) parts.push(...shares.map(sharedCard));
+    else parts.push(shareNote('No live share links.'));
+    $('later-shares').replaceChildren(...parts);
+  } catch {
+    $('later-shares').replaceChildren();
+  }
 }
 
 function laterHeading(text) {
@@ -1186,6 +1444,7 @@ async function showLater() {
   } catch {
     laterStatus('Couldn’t reach the local Arty service.');
   }
+  await showShares();
 }
 
 const HOLD_NOTE_MS = 4000;
@@ -1751,6 +2010,7 @@ async function makePhoneCode() {
 }
 
 async function showPhoneCode() {
+  hideWatchSettings();
   hidePhoneCode();
   hideChromeSites();
   hideStarfireLink();
@@ -1824,6 +2084,7 @@ async function switchAutomaticBrowsers() {
 }
 
 async function showChromeSites() {
+  hideWatchSettings();
   hidePhoneCode();
   hideStarfireLink();
   hideWakeWords();
@@ -1877,6 +2138,7 @@ async function loadWakeWords() {
 }
 
 async function showWakeWords() {
+  hideWatchSettings();
   hidePhoneCode();
   hideChromeSites();
   hideStarfireLink();
@@ -1923,6 +2185,154 @@ async function saveWakeWords(event) {
 $('wake-words-form').addEventListener('submit', saveWakeWords);
 $('wake-words-close').addEventListener('click', hideWakeWords);
 window.arty?.onWakeWords(whenNotPresenting(showWakeWords));
+
+const WATCH_DAYS = [['mon', 'Mon'], ['tue', 'Tue'], ['wed', 'Wed'], ['thu', 'Thu'], ['fri', 'Fri'], ['sat', 'Sat'], ['sun', 'Sun']];
+const DELETE_CONFIRM_MS = 4000;
+
+function watchStatus(text, problem = false) {
+  const status = $('watch-status');
+  status.textContent = text;
+  status.classList.toggle('problem', problem);
+}
+
+function hideWatchSettings() {
+  $('panel').classList.remove('showing-watch');
+  $('watch-settings').hidden = true;
+}
+
+async function watchJson(route, method = 'GET', body = undefined) {
+  const options = body === undefined ? { method } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  const response = await api(route, options);
+  const answer = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(watchSettingsProblem(response.status, answer));
+  return answer;
+}
+
+function dayBoxes(chosen) {
+  $('quiet-days').replaceChildren(...WATCH_DAYS.map(([key, label]) => {
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.value = key;
+    box.checked = chosen.includes(key);
+    const holder = document.createElement('label');
+    holder.append(box, ` ${label} `);
+    return holder;
+  }));
+}
+
+function fillQuietHours(state) {
+  const window = state.windows?.[0] || { days: WATCH_DAYS.map(([key]) => key), start: '22:00', end: '07:00' };
+  $('quiet-enabled').checked = Boolean(state.enabled);
+  $('quiet-zone').value = state.enabled ? state.timezone : Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  $('quiet-start').value = window.start;
+  $('quiet-end').value = window.end;
+  dayBoxes(window.days);
+  $('quiet-urgent').replaceChildren(...state.urgent.map((item) => {
+    const line = document.createElement('li');
+    line.textContent = item.label;
+    return line;
+  }));
+  $('quiet-held').textContent = state.held ? `${state.held} held right now. They arrive as one summary when quiet hours end.` : 'Nothing is being held right now.';
+}
+
+function watcherButton(label, onClick) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'cancel';
+  button.textContent = label;
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+function deleteButton(watcher) {
+  const label = 'Delete';
+  const button = watcherButton(label, async () => {
+    if (button.dataset.armed !== 'yes') {
+      button.dataset.armed = 'yes';
+      button.textContent = 'Tap again to delete';
+      setTimeout(() => { button.dataset.armed = 'no'; button.textContent = label; }, DELETE_CONFIRM_MS);
+      return;
+    }
+    await changeWatchers(() => watchJson(`/watchers/${watcher.id}`, 'DELETE'));
+  });
+  return button;
+}
+
+function fillWatchers(listing) {
+  $('watch-list').replaceChildren(...listing.watchers.map((watcher) => {
+    const row = document.createElement('li');
+    const name = document.createElement('strong');
+    name.textContent = watcher.name;
+    const state = document.createElement('span');
+    state.textContent = ` ${watcherStateLine(watcher)} `;
+    const toggle = watcherButton(watcher.enabled ? 'Pause' : 'Resume',
+      () => changeWatchers(() => watchJson(`/watchers/${watcher.id}`, 'PUT', { enabled: !watcher.enabled })));
+    row.append(name, state, toggle, deleteButton(watcher));
+    return row;
+  }));
+  const kinds = $('watch-kind');
+  if (!kinds.children.length) {
+    kinds.replaceChildren(...Object.entries(listing.kinds).map(([key, kind]) => {
+      const option = document.createElement('option');
+      option.value = key;
+      option.textContent = kind.label;
+      return option;
+    }));
+  }
+}
+
+async function changeWatchers(work) {
+  try {
+    await work();
+    fillWatchers(await watchJson('/watchers'));
+    watchStatus('Saved.');
+  } catch (error) {
+    watchStatus(error.message, true);
+  }
+}
+
+async function showWatchSettings() {
+  hidePhoneCode();
+  hideChromeSites();
+  hideStarfireLink();
+  hideWakeWords();
+  $('panel').classList.add('showing-watch');
+  $('watch-settings').hidden = false;
+  watchStatus('Loading…');
+  try {
+    fillQuietHours(await watchJson('/quiet-hours'));
+    fillWatchers(await watchJson('/watchers'));
+    watchStatus('');
+  } catch (error) {
+    watchStatus(`Couldn't reach Arty's local service: ${error.message}`, true);
+  }
+}
+
+async function saveQuietHours(event) {
+  event.preventDefault();
+  const days = [...$('quiet-days').querySelectorAll('input')].filter((box) => box.checked).map((box) => box.value);
+  const body = quietHoursBody({ enabled: $('quiet-enabled').checked, timezone: $('quiet-zone').value, days,
+    start: $('quiet-start').value, end: $('quiet-end').value });
+  try {
+    await watchJson('/quiet-hours', 'PUT', body);
+    fillQuietHours(await watchJson('/quiet-hours'));
+    watchStatus('Saved. Quiet hours apply to every app.');
+  } catch (error) {
+    watchStatus(error.message, true);
+  }
+}
+
+async function addWatcher(event) {
+  event.preventDefault();
+  const body = newWatcherBody({ kind: $('watch-kind').value, name: $('watch-name').value, target: $('watch-target').value,
+    interval: $('watch-interval').value, threshold: $('watch-threshold').value, urgent: $('watch-urgent').checked });
+  await changeWatchers(() => watchJson('/watchers', 'POST', body));
+}
+
+$('quiet-form').addEventListener('submit', saveQuietHours);
+$('watch-form').addEventListener('submit', addWatcher);
+$('watch-close').addEventListener('click', hideWatchSettings);
+window.arty?.onWatchSettings(whenNotPresenting(showWatchSettings));
 
 async function start() {
   presentation.start();
@@ -1993,6 +2403,7 @@ async function switchAutomaticLink() {
 }
 
 async function showStarfireLink() {
+  hideWatchSettings();
   hidePhoneCode();
   hideChromeSites();
   hideWakeWords();

@@ -53,6 +53,7 @@ import app.arty.core.CalendarEvent
 import app.arty.core.ForgetWindow
 import app.arty.core.Learned
 import app.arty.core.MemoryKeys
+import app.arty.core.ShareView
 import app.arty.core.LearnedFact
 import app.arty.core.Lecture
 import app.arty.core.MemoryEntity
@@ -153,6 +154,7 @@ private fun time(seconds: Double): String =
 @Composable
 fun TasksScreen(vm: ArtyViewModel) {
     var adding by remember { mutableStateOf(false) }
+    LaunchedEffect(vm) { vm.refreshShares() }
     LaunchedEffect(Unit) {
         while (true) {
             vm.refreshTasks()
@@ -166,6 +168,7 @@ fun TasksScreen(vm: ArtyViewModel) {
             val arrivals = rememberArrivals()
             LazyColumn(contentPadding = PaddingValues(12.dp, 12.dp, 12.dp, 88.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(vm.tasks, key = { it.id }) { task -> TaskCard(task, vm, Modifier.arrival(this, arrivals, task.id)) }
+                item(key = "shared-links") { SharedLinks(vm) }
             }
         }
         FloatingActionButton(
@@ -236,6 +239,7 @@ private fun TaskCardBody(task: ArtyTask, vm: ArtyViewModel, modifier: Modifier, 
         if (task.status in setOf("queued", "running")) {
             ArtyTextButton("Cancel", onClick = { vm.decide(task, "cancel") }, colour = ArtyColors.TextDim)
         }
+        if (ShareView.canShare(task)) ShareControls(ShareView.TASK, task.id.toString(), vm)
     }
 }
 
@@ -380,6 +384,7 @@ fun MemoryScreen(vm: ArtyViewModel) {
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             ScreenHeader("What Arty knows", vm.loading, vm::refreshMemory)
+            ArtyTextButton("Edit as text", onClick = vm::openMemoryText, modifier = Modifier.padding(start = 4.dp))
             OutlinedTextField(
                 value = filter, onValueChange = { filter = it },
                 placeholder = { Text("Search memory") },
@@ -404,6 +409,7 @@ fun MemoryScreen(vm: ArtyViewModel) {
         ) { Icon(Icons.Filled.Add, "Add to memory") }
     }
     MemoryDialog(vm, change, onDone = { change = null }, onForget = { change = MemoryChange.ConfirmForgetting(it) })
+    vm.memoryText?.let { MemoryTextScreen(vm, it) }
 }
 
 private fun androidx.compose.foundation.lazy.LazyListScope.recentlyLearned(vm: ArtyViewModel, onChange: (MemoryChange) -> Unit) {

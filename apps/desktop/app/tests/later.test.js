@@ -53,3 +53,34 @@ test('L6: each failing status has its own plain line and none shows service text
   assert.equal(context.laterFailureText(502), 'Couldn’t reach Arty.');
   assert.equal(context.laterFailureText(500), 'Couldn’t reach Arty.');
 });
+
+test('only an answered item with an answer can be shared', () => {
+  assert.equal(context.canShareLater({ status: 'done', answer: 'A coast redwood.' }), true);
+  assert.equal(context.canShareLater({ status: 'done', answer: null }), false);
+  assert.equal(context.canShareLater({ status: 'waiting', answer: null }), false);
+  assert.equal(context.canShareLater({ status: 'answering', answer: 'part' }), false);
+});
+
+test('a share asks for that item only, with the chosen length when it is a whole number', () => {
+  assert.deepEqual(json(context.shareRequest({ id: 4 }, 24)), { kind: 'later', id: 4, hours: 24 });
+  assert.deepEqual(json(context.shareRequest({ id: 4 }, Number.NaN)), { kind: 'later', id: 4 });
+});
+
+test('the reach line says in one plain line where a link opens', () => {
+  assert.equal(context.shareReachText('anywhere'), 'Works anywhere');
+  assert.equal(context.shareReachText('home'), 'Only opens on your home network');
+  assert.equal(context.shareReachText(undefined), 'Only opens on your home network');
+  assert.equal(context.shareReachText('public'), 'Only opens on your home network');
+});
+
+test('each share refusal has its own plain line', () => {
+  assert.equal(context.shareFailureText(409), 'Only a finished answer can be shared.');
+  assert.equal(context.shareFailureText(429), 'Too many share links are live. Revoke some first.');
+  assert.equal(context.shareFailureText(413), 'That answer is too long to share.');
+  assert.equal(context.shareFailureText(404), 'That answer is gone.');
+  assert.equal(context.shareFailureText(502), 'Couldn’t reach Arty.');
+});
+
+test('the end of a link reads as a date', () => {
+  assert.match(context.shareUntilText(1_800_000_000), /^Works until .*2027/);
+});

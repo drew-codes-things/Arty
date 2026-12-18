@@ -16,6 +16,10 @@ export function taskActions(task) {
   return [];
 }
 
+export function isShareable(task) {
+  return task.status === "done" && Boolean(task.result);
+}
+
 export function resultPreview(result) {
   if (!result) return "";
   return result.length > RESULT_PREVIEW_CHARS ? `${result.slice(0, RESULT_PREVIEW_CHARS)}…` : result;

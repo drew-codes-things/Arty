@@ -1,3 +1,4 @@
+import ipaddress
 import logging
 import os
 import re
@@ -17,7 +18,7 @@ NAME_PREFIX = r"(?:[A-Za-z0-9]+[_-])*"
 FIELD_NAMES = (r"(?:api[_-]?key|apikey|access[_-]?key|secret[_-]?key|private[_-]?key|token|access[_-]?token|"
                r"refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?token|secret|client[_-]?secret|password|"
                r"passwd|pwd|signature|session[_-]?id|sessionid|credentials?)")
-ASSIGNED_NAMES = rf"(?:{FIELD_NAMES}|key|pass|sig|sid|authorization|auth)"
+ASSIGNED_NAMES = rf"(?:{FIELD_NAMES}|account[_-]?key|key|pass|sig|sid|authorization|auth)"
 HEADER_NAMES = (r"(?:proxy-authorization|authorization|set-cookie|cookie|x-api-key|api-key|x-auth-token|x-access-token|"
                 r"private-token|x-drive-proxy-secret)")
 TOKEN_END = r"\s\"'<>,;)"
@@ -41,6 +42,12 @@ KNOWN_SHAPES = re.compile("|".join((
     r"\bAKIA[0-9A-Z]{16}\b",
     r"\bAIza[0-9A-Za-z_-]{35}",
     r"\barty_dev_[A-Za-z0-9_-]{16,}",
+    r"\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}",
+    r"\bnpm_[A-Za-z0-9]{36}\b",
+    r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}",
+    r"\bya29\.[A-Za-z0-9_-]{20,}",
+    r"(?<![A-Za-z0-9_:-])[0-9]{6,12}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])",
+    r"(?<![A-Za-z0-9_.-])[MNO][A-Za-z0-9_-]{23,27}\.[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27,40}(?![A-Za-z0-9_-])",
     r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
 )), re.DOTALL)
 AUTH_SCHEME = re.compile(r"\b(bearer|basic)(:?\s+)(?:(?=[^\s\"',;]*\d)[A-Za-z0-9._~+/=-]{8,}|"
@@ -55,6 +62,11 @@ COOKIE_PAIR = re.compile(r"(?<![A-Za-z0-9_-])((?:set-)?cookie\s+[A-Za-z0-9_.-]{1
 ASSIGNED_FIELD = re.compile(rf"(?<![A-Za-z0-9_-])({NAME_PREFIX}{ASSIGNED_NAMES})(=[\"']?)([^\s&\"'<>,;)]+)",
                             re.IGNORECASE)
 URL_PASSWORD = re.compile(r"(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,31}://)([^/\s:@]*):([^/\s@]+)@", re.IGNORECASE)
+PROSE_SECRET = re.compile(r"\b(pass(?:word|code|phrase))(\s+is\s+|\s*:\s*)([^\s]+?)(?=[.,;:!?)\]\"']*(?:\s|$))",
+                          re.IGNORECASE)
+EMAIL_ADDRESS = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+IPV4_ADDRESS = re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?!\.?[0-9])")
+IPV6_ADDRESS = re.compile(r"(?<![0-9A-Za-z:])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![0-9A-Za-z:])")
 URL_TOKEN_USER = re.compile(r"(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,31}://)([A-Za-z0-9._~-]{20,})@", re.IGNORECASE)
 
 _known: set[str] = set()
@@ -171,6 +183,28 @@ def scrubbed(text) -> str:
     text = ASSIGNED_FIELD.sub(lambda match: f"{match.group(1)}{match.group(2)}{MASK}", text)
     text = URL_PASSWORD.sub(lambda match: f"{match.group(1)}{match.group(2)}:{MASK}@", text)
     return URL_TOKEN_USER.sub(lambda match: f"{match.group(1)}{MASK}@", text)
+
+
+def masked_home_address(match: re.Match) -> str:
+    try:
+        address = ipaddress.ip_address(match.group(0))
+    except ValueError:
+        return match.group(0)
+    return match.group(0) if address.is_global else MASK
+
+
+def masked_prose_secret(match: re.Match) -> str:
+    if match.string.startswith(MASK, match.start(3)):
+        return match.group(0)
+    return f"{match.group(1)}{match.group(2)}{MASK}"
+
+
+def scrubbed_for_sharing(text) -> str:
+    text = scrubbed(text)
+    text = PROSE_SECRET.sub(masked_prose_secret, text)
+    text = EMAIL_ADDRESS.sub(MASK, text)
+    text = IPV4_ADDRESS.sub(masked_home_address, text)
+    return IPV6_ADDRESS.sub(masked_home_address, text)
 
 
 def scrubbed_value(value):

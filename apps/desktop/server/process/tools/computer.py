@@ -46,6 +46,7 @@ from process import shown_text
 from process.config import setting
 from process.tools import card_free
 from process.tools import command_line
+from process.tools import edit_journal
 from process.tools import guard_macos
 from process.tools import guard_windows
 from process.tools import mac_apps
@@ -1112,7 +1113,8 @@ def _remember_written(paths):
 
 
 def _artys_records():
-    return [os.path.realpath(restore_points.RESTORE_FOLDER), os.path.realpath(written_files.LIST_PATH)]
+    return [os.path.realpath(restore_points.RESTORE_FOLDER), os.path.realpath(written_files.LIST_PATH),
+            os.path.realpath(edit_journal.JOURNAL_FOLDER)]
 
 
 def _is_a_record(path, records):
@@ -1531,9 +1533,9 @@ def computer_write_file(path, content):
             text = _with_line_ending(text, _line_ending_of(_read_text_exactly(p, errors="replace")))
         data = text.encode("utf-8")
         p.parent.mkdir(parents=True, exist_ok=True)
-        point = restore_points.protected_write(p, "computer_write_file", data)
+        point = edit_journal.journaled_write(p, "computer_write_file", data, {})
     except (ValueError, OSError) as e:
-        return f"Could not write {path}: {e}"
+        return f"Could not write {path}: {e}{_failed_step_note()}"
     _remember_written([p])
     print(f"[computer] wrote {p}", flush=True)
     return f"Wrote {p} ({len(text.splitlines())} lines).{_undo_note(point)}"
@@ -1584,6 +1586,202 @@ def computer_undo_last_change():
     return undo_for_card(None)
 
 
+UNDO_TASK_TOOL = "computer_undo_task"
+RETRY_TOOL = "computer_retry_failed_step"
+CARD_TOOLS = (UNDO_TOOL, UNDO_TASK_TOOL, RETRY_TOOL)
+EDIT_TASK_LABEL = re.compile(r"\(edit task ([0-9a-f]{%d})\)" % RESTORE_LABEL_CHARS)
+RETRY_LABEL = re.compile(r"\(retry in edit task ([0-9a-f]{%d})\)" % RESTORE_LABEL_CHARS)
+MOST_SUMMARY_CHARS = 700
+NO_TASK_TO_UNDO = "There is no task of Arty's with file changes left to undo (task journals are kept for a week)."
+NO_FAILED_STEP = "There is no failed file step in Arty's recent tasks to retry."
+NO_TASK_CARD = ("Didn't do it: there was no Allow card for this, so nothing was changed. Ask again and allow the card "
+                "that lists the files.")
+CHANGED_SINCE_CARD = ("Didn't do it: the files changed after the card was shown, so what you allowed is no longer what "
+                      "would happen. Nothing was changed. Ask again to see the new preview.")
+_shown_task_cards = {}
+
+
+def _failed_step_note():
+    try:
+        task = edit_journal.current_task()
+    except OSError:
+        return ""
+    if task is None or not edit_journal.failed_steps(task):
+        return ""
+    return ("\nThis task's file changes so far (Arty owns these):\n" + edit_journal.owned_changes_text(task)
+            + f"\n{RETRY_TOOL} retries only the failed step, on the file as it is now; {UNDO_TASK_TOOL} takes this "
+            "task's changes back without touching edits they made since.")
+
+
+def _remember_task_card(kind, task, fingerprint, summary):
+    label = task["id"][:RESTORE_LABEL_CHARS]
+    _shown_task_cards[(kind, label)] = (task["id"], fingerprint, summary)
+    while len(_shown_task_cards) > MAX_REMEMBERED_UNDO_CARDS:
+        _shown_task_cards.pop(next(iter(_shown_task_cards)))
+    return label
+
+
+def _clipped_summary(text):
+    text = " ".join(text.split())
+    return text if len(text) <= MOST_SUMMARY_CHARS else text[:MOST_SUMMARY_CHARS - 3] + "..."
+
+
+def _conflict_choice(args):
+    return str(args.get("conflicts") or edit_journal.KEEP_MINE)
+
+
+def _undo_task_question(args):
+    task = edit_journal.latest_with_changes()
+    choice = _conflict_choice(args)
+    if task is None or choice not in edit_journal.CONFLICT_CHOICES:
+        return None
+    plans = edit_journal.undo_plan(task, _may_restore, choice)
+    summary = _clipped_summary(edit_journal.plan_summary(task, plans))
+    label = _remember_task_card(UNDO_TASK_TOOL, task, edit_journal.plan_fingerprint(task, plans, choice), summary)
+    return (f"Let Arty undo the file changes from one of its tasks (edit task {label})?\n"
+            + edit_journal.plan_text(task, plans))
+
+
+def _failed_steps_fingerprint(task):
+    shape = [(step["index"], step["path"], edit_journal.file_fingerprint(step["path"]))
+             for step in edit_journal.failed_steps(task)]
+    return edit_journal.fingerprint(json.dumps([task["id"], shape]).encode("utf-8"))
+
+
+def _retry_line(step):
+    return f"- {step['path']}: {STEP_TITLES.get(step['tool'], step['tool'])} again, on the file as it is now"
+
+
+def _retry_question():
+    task = edit_journal.latest_with_failures()
+    if task is None:
+        return None
+    steps = edit_journal.failed_steps(task)
+    summary = _clipped_summary("; ".join(f"{Path(step['path']).name}: {STEP_TITLES.get(step['tool'], step['tool'])}"
+                                         for step in steps))
+    label = _remember_task_card(RETRY_TOOL, task, _failed_steps_fingerprint(task), summary)
+    return (f"Let Arty retry only the step that failed in one of its tasks (retry in edit task {label})?\n"
+            f"Arty's changes in this task:\n{edit_journal.owned_changes_text(task)}\nIt would retry:\n"
+            + "\n".join(_retry_line(step) for step in steps))
+
+
+def _task_question(name, args):
+    try:
+        return _undo_task_question(args) if name == UNDO_TASK_TOOL else _retry_question()
+    except OSError as e:
+        print(f"[computer] couldn't read Arty's task journals: {e}", flush=True)
+        return None
+
+
+LOCAL_CARD_START = "Let Arty "
+LINKED_CARD_CHANGE = "change: "
+
+
+def _task_card_line(card):
+    lines = (card or "").splitlines()
+    linked = next((line for line in lines if line.startswith(LINKED_CARD_CHANGE)), None)
+    if linked is not None:
+        return linked
+    return lines[0] if lines and lines[0].startswith(LOCAL_CARD_START) else ""
+
+
+def _shown_task(kind, card):
+    pattern = EDIT_TASK_LABEL if kind == UNDO_TASK_TOOL else RETRY_LABEL
+    found = pattern.search(_task_card_line(card))
+    return _shown_task_cards.get((kind, found.group(1))) if found else None
+
+
+def _undo_task_with_card(card, args):
+    choice = _conflict_choice(args)
+    if choice not in edit_journal.CONFLICT_CHOICES:
+        return f"conflicts must be one of {', '.join(edit_journal.CONFLICT_CHOICES)}."
+    if edit_journal.latest_with_changes() is None:
+        return NO_TASK_TO_UNDO
+    shown = _shown_task(UNDO_TASK_TOOL, card)
+    task = edit_journal.load(shown[0]) if shown else None
+    if task is None:
+        return NO_TASK_CARD
+    plans = edit_journal.undo_plan(task, _may_restore, choice)
+    if edit_journal.plan_fingerprint(task, plans, choice) != shown[1]:
+        return CHANGED_SINCE_CARD
+    lines = edit_journal.apply_plan(task, plans)
+    return f"Undo of edit task {task['id'][:RESTORE_LABEL_CHARS]}:\n" + "\n".join(lines)
+
+
+def _rebuilt_step(step, path, current_hash, after):
+    if step["tool"] == "computer_edit_file":
+        return _rebuilt_edit(step, path, current_hash)
+    if after is None:
+        raise ValueError("Arty's text for it was too big to keep, so it can't be written again from here")
+    if current_hash != step["before"]:
+        raise ValueError("the file changed since the try that failed, so writing it now could overwrite their work")
+    return after
+
+
+def _rebuilt_edit(step, path, current_hash):
+    if current_hash is None:
+        raise ValueError("the file is gone")
+    try:
+        current = _read_text_exactly(path)
+    except UnicodeDecodeError:
+        raise ValueError("it isn't UTF-8 text any more") from None
+    request = step["request"]
+    try:
+        return _edited(current, request.get("old_text"), request.get("new_text")).encode("utf-8")
+    except ValueError as e:
+        raise ValueError(f"the text it changes isn't there exactly once any more ({e})") from None
+
+
+def _retry_with_card(card):
+    if edit_journal.latest_with_failures() is None:
+        return NO_FAILED_STEP
+    shown = _shown_task(RETRY_TOOL, card)
+    task = edit_journal.load(shown[0]) if shown else None
+    if task is None:
+        return NO_TASK_CARD
+    if _failed_steps_fingerprint(task) != shown[1]:
+        return CHANGED_SINCE_CARD
+    outcome = edit_journal.retry_failed(task, _rebuilt_step, _may_restore)
+    _remember_written([Path(path) for path in outcome.retried])
+    lines = [f"- {path}: done" for path in outcome.retried] + outcome.skipped
+    after = edit_journal.load(task["id"])
+    return (f"Retried the failed step of edit task {task['id'][:RESTORE_LABEL_CHARS]}:\n" + "\n".join(lines)
+            + f"\nArty's changes in this task now:\n{edit_journal.owned_changes_text(after)}")
+
+
+def run_with_card(name, args, card):
+    try:
+        if name == UNDO_TOOL:
+            return undo_for_card(card)
+        if name == UNDO_TASK_TOOL:
+            return _undo_task_with_card(card, args)
+        return _retry_with_card(card)
+    except OSError as e:
+        return f"Could not do that: {e}"
+
+
+def computer_undo_task(conflicts=edit_journal.KEEP_MINE):
+    return run_with_card(UNDO_TASK_TOOL, {"conflicts": conflicts}, None)
+
+
+def computer_retry_failed_step():
+    return run_with_card(RETRY_TOOL, {}, None)
+
+
+def _edited(current, old_text, new_text):
+    ending = _line_ending_of(current)
+    old = _with_line_ending(old_text or "", ending)
+    new = _with_line_ending(new_text or "", ending)
+    if old_text and ending != "\n" and current.count(old) == 0:
+        old, new = old_text, new_text or ""
+    count = current.count(old)
+    if not old_text or count == 0:
+        raise ValueError("old_text was not found in the file. Read it again and copy the text exactly.")
+    if count > 1:
+        raise ValueError(f"old_text appears {count} times. Include more surrounding lines so it is unique.")
+    return current.replace(old, new, 1)
+
+
 def computer_edit_file(path, old_text, new_text):
     try:
         p = _path(path, must_exist=True)
@@ -1592,21 +1790,15 @@ def computer_edit_file(path, old_text, new_text):
         return f"{path} isn't UTF-8 text, so it can't be edited safely here."
     except (ValueError, OSError) as e:
         return str(e)
-    ending = _line_ending_of(current)
-    old = _with_line_ending(old_text or "", ending)
-    new = _with_line_ending(new_text or "", ending)
-    if old_text and ending != "\n" and current.count(old) == 0:
-        old, new = old_text, new_text or ""
-    count = current.count(old)
-    if not old_text or count == 0:
-        return "old_text was not found in the file. Read it again and copy the text exactly."
-    if count > 1:
-        return f"old_text appears {count} times. Include more surrounding lines so it is unique."
     try:
-        data = current.replace(old, new, 1).encode("utf-8")
-        point = restore_points.protected_write(p, "computer_edit_file", data)
+        text = _edited(current, old_text, new_text)
+    except ValueError as e:
+        return str(e)
+    request = {"old_text": str(old_text), "new_text": str(new_text or "")}
+    try:
+        point = edit_journal.journaled_write(p, "computer_edit_file", text.encode("utf-8"), request)
     except (ValueError, OSError) as e:
-        return f"Could not edit {path}: {e}"
+        return f"Could not edit {path}: {e}{_failed_step_note()}"
     _remember_written([p])
     print(f"[computer] edited {p}", flush=True)
     return f"Edited {p}.{_undo_note(point)}"
@@ -2444,6 +2636,7 @@ def remember_typed(text):
 
 def new_reply():
     forget_asked_fronts()
+    edit_journal.start_task()
     _typed_this_reply["text"] = ""
 
 
@@ -3218,6 +3411,7 @@ STEP_TITLES = {
     "computer_run_command": "run a command", "computer_read_file": "read a file", "computer_write_file": "write a file",
     "computer_edit_file": "change part of a file", "computer_list_files": "list files", "computer_search": "search inside files",
     "computer_find_files": "find files", "computer_undo_last_change": "undo the last file change", "computer_camera": "take a photo with the webcam",
+    "computer_undo_task": "undo a task's file changes", "computer_retry_failed_step": "retry a failed file step",
 }
 
 
@@ -3252,6 +3446,7 @@ def _described(name, args):
         "computer_search": f"searching {p()} for “{str(args.get('pattern', ''))[:40]}”",
         "computer_find_files": f"finding {args.get('pattern', 'files')} in {p()}",
         "computer_undo_last_change": "putting back the last file change",
+        "computer_undo_task": "taking back a task's file changes", "computer_retry_failed_step": "retrying the failed file step",
         "computer_look": "looking at your screen", "computer_apps": "checking what's open",
         "computer_scroll": f"scrolling {args.get('direction', 'down')}",
     }.get(name, name)
@@ -3320,6 +3515,8 @@ def needs_ok(name, args, consented):
             return f"Let Arty change {p}? Files like this can run programs or change how your computer starts."
         if name == "computer_write_file" and p.exists():
             return _overwrite_question(p)
+    if name in (UNDO_TASK_TOOL, RETRY_TOOL):
+        return _task_question(name, args)
     if name == UNDO_TOOL:
         point = _last_restore_point()
         if point is not None:
@@ -3352,9 +3549,19 @@ def _undo_action(point):
 
 
 def asked_change(name, question):
+    if name in (UNDO_TASK_TOOL, RETRY_TOOL):
+        return _asked_task_change(name, question)
     if name != UNDO_TOOL or not _label_on(question):
         return {}
     return {"change": question.removeprefix("Let Arty ").removesuffix("?")}
+
+
+def _asked_task_change(name, question):
+    shown = _shown_task(name, question)
+    if shown is None:
+        return {}
+    first_line = (question or "").splitlines()[0].removeprefix("Let Arty ").removesuffix("?")
+    return {"change": f"{first_line}: {shown[2]}"}
 
 
 SPECS = [
@@ -3439,6 +3646,19 @@ SPECS = [
         "description": "Undo the last file change you made with computer_write_file or computer_edit_file, by putting the "
                        "saved copy back. Not for commands, clicks or typing, which can't be undone. Asks them first.",
         "parameters": {"type": "object", "properties": {}}}),
+    ("computer_undo_task", computer_undo_task, {
+        "description": "Take back the file changes from your last task that changed files (several files written or "
+                       "edited in one go), for example after a step failed half way. Files they edited since keep their "
+                       "edits; where their edit overlaps yours their version is kept unless conflicts is take_before, "
+                       "which they must ask for. The card lists each file with done, failed or edited since, and a "
+                       "preview. Asks them first.",
+        "parameters": {"type": "object", "properties": {
+            "conflicts": {"type": "string", "enum": ["keep_mine", "take_before"],
+                          "description": "keep_mine (default) keeps their version where it overlaps your change"}}}}),
+    ("computer_retry_failed_step", computer_retry_failed_step, {
+        "description": "Retry only the file step that failed in your last task, on the file as it is now, after "
+                       "checking the text it changes is still there. Steps that worked are not run again. Asks them first.",
+        "parameters": {"type": "object", "properties": {}}}),
     ("computer_list_files", computer_list_files, {
         "description": "List files under a folder on their computer.",
         "parameters": {"type": "object", "properties": {
@@ -3464,7 +3684,10 @@ computer_look to see the screen, computer_apps to see what's open,
 computer_open, computer_click, computer_type, computer_key and
 computer_scroll to use it, and computer_run_command and the computer_*_file
 tools for commands and files, and computer_undo_last_change to put back the
-last file you wrote or edited (not commands, clicks or typing). Their home folder is """ + str(HOME) + """, so a
+last file you wrote or edited (not commands, clicks or typing). If a job
+that changed several files went wrong half way, computer_retry_failed_step
+retries only the step that failed and computer_undo_task takes the whole
+job's file changes back, keeping edits they made since. Their home folder is """ + str(HOME) + """, so a
 path they write with ~ starts there; pass it as they wrote it, and never
 swap in paths from your own machine. Their computer is theirs, not yours: be
 careful with it, do what they asked and nothing more. Whenever they ask

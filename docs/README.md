@@ -14,6 +14,7 @@ Guides and reference for Arty. Each app and part also has its own README in its 
 | [Reading files, spreadsheets and the camera](reading-files-and-the-camera.md) | PDFs, Word files, exact spreadsheet sums, photos, and the webcam and phone camera |
 | [Features](features.md) | The full list of what Arty does |
 | [Background jobs](background-jobs.md) | Watchers, the daily briefing and inbox tidy: what to ask, the limits and what they may never do |
+| [Watchers and quiet hours](watchers-and-quiet-hours.md) | Arty watching model servers, CI runs, jobs and bottlenecks for you, and staying silent at the hours you choose |
 | [Limitations](limitations.md) | What to know before relying on it |
 | [What is in the repository](repository-layout.md) | Every folder and what it is for |
 | [Tested on](tested-on.md) | The hardware and software Arty was run on, test results and how to run the tests |

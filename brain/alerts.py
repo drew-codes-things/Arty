@@ -106,6 +106,8 @@ def record_alert(body: dict) -> str:
         server_alerts.hold(title, detail, urgent=is_down)
         return title
     server_alerts.hold(title, detail, urgent=is_down, shown=True)
+    if notify.is_held(title, detail, is_down, notify.SERVER, None):
+        return title
     store.add_announcement(kind, title, str(heartbeat.get("msg") or body.get("msg") or "")[:500], category=notify.SERVER)
     with announced:
         announced.notify_all()

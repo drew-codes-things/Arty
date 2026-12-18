@@ -16,8 +16,11 @@ import inbox_tidy
 import jobs
 import memory_tidy
 import notify
+import owner_watchers
+import quiet_hours
 import reply_wait
 import secret_scrub
+import share_links
 import shopping
 import store
 import style
@@ -212,6 +215,12 @@ def start_expiry_check():
     threading.Thread(target=check_expiry, name="expiry", daemon=True).start()
 
 
+def start_owner_watchers():
+    config = connections.load_config()
+    if owner_watchers.due(config):
+        start_background(owner_watchers.run_due, "owner-watchers", config)
+
+
 def tidy_completion(prompt: str) -> str:
     return complete_text(prompt, json_mode=True, think=False)
 
@@ -231,6 +240,9 @@ def scheduler_tick(now: datetime):
     guarded("desktop look", start_desktop_look)
     guarded("expiry watch", start_expiry_check)
     guarded("memory tidy", start_memory_tidy)
+    guarded("quiet hours summary", quiet_hours.deliver_summary)
+    guarded("watchers", start_owner_watchers)
+    guarded("share links", share_links.sweep)
 
 
 def scheduler_loop():

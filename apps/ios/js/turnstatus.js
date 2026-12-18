@@ -165,3 +165,25 @@ export function statusLine(stats) {
   const cache = stats.cacheHit !== undefined && stats.cacheHit !== null ? `Cache hit ${stats.cacheHit}%` : null;
   return [[counts, speed].filter(Boolean).join(" · "), [tokens, cache].filter(Boolean).join(" · ")].filter(Boolean);
 }
+
+const TRACE_STAGES = [["queue", "Queue"], ["gpu_wait", "GPU wait"], ["model_load", "Model load"], ["prompt_eval", "Reading the prompt"],
+  ["writing", "Writing"], ["to_first_audio", "First sound"], ["stopping", "Stopping"]];
+const MS_PER_SECOND = 1000;
+const NOT_MEASURED = "unavailable";
+
+function shownMs(value) {
+  if (!Number.isInteger(value)) return NOT_MEASURED;
+  return value < MS_PER_SECOND ? `${value} ms` : `${(value / MS_PER_SECOND).toFixed(1)} s`;
+}
+
+export function timingLine(trace) {
+  const stages = trace?.stages_ms ?? {};
+  const slowest = TRACE_STAGES.find(([key]) => key === trace?.slowest && Number.isInteger(stages[key]));
+  const lead = slowest ? `Most time went on ${slowest[1].toLowerCase()} (${shownMs(stages[slowest[0]])}).` : "Not enough was measured to say where the time went.";
+  return `${lead} ${TRACE_STAGES.map(([key, label]) => `${label} ${shownMs(stages[key])}`).join(", ")}.`;
+}
+
+export function timingTurnId(messages, index) {
+  const asked = index > 0 ? messages[index - 1] : null;
+  return asked?.role === "user" && typeof asked.turnId === "string" ? asked.turnId : "";
+}

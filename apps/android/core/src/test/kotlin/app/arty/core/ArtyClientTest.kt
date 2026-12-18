@@ -151,6 +151,56 @@ class ArtyClientTest {
     }
 
     @Test
+    fun `the memory text is opened, saved, listed, shown and rolled back through the brain`() {
+        routes["GET /v1/memory/text"] = 200 to """{"text":"## Rowan\n- Likes tea\n","version":"v1"}"""
+        routes["PUT /v1/memory/text"] = 200 to """{"text":"## Rowan\n- Likes coffee\n","version":"v2","changed":true,"added":1,"removed":1,"saved_version":2}"""
+        routes["GET /v1/memory/versions"] = 200 to """{"versions":[{"id":2,"time":1700000000.5,"source":"text","added":1,"removed":1,"facts":1},{"id":1,"time":1699999999,"source":"rollback","rolled_back_to":3,"facts":1}],"kept":100}"""
+        routes["GET /v1/memory/versions/1"] = 200 to """{"version":{"id":1},"text":"## Rowan\n- Likes tea\n"}"""
+        routes["POST /v1/memory/versions/1/rollback"] = 200 to """{"text":"## Rowan\n- Likes tea\n","version":"v3","changed":true,"added":1,"removed":1,"saved_version":3,"warning":"Not fully forgotten."}"""
+        assertEquals(MemoryTextDoc("## Rowan\n- Likes tea\n", "v1"), client.memoryText())
+        assertEquals(
+            MemoryTextSave.Saved(MemoryTextDoc("## Rowan\n- Likes coffee\n", "v2"), true, 1, 1, 2, null),
+            client.saveMemoryText("## Rowan\n- Likes coffee\n", "v1"),
+        )
+        assertEquals(
+            listOf(MemoryVersion(2, 1700000000.5, "text", 1, 1, 1, null), MemoryVersion(1, 1699999999.0, "rollback", 0, 0, 1, 3)),
+            client.memoryVersions(),
+        )
+        assertEquals("## Rowan\n- Likes tea\n", client.memoryVersionText(1))
+        assertEquals("Not fully forgotten.", (client.rollbackMemory(1, "v2") as MemoryTextSave.Saved).warning)
+        val sent = seen.filter { it.path.startsWith("/v1/memory") }
+            .map { "${it.method} ${it.path}" to if (it.body.isEmpty()) emptyMap<String, Any?>() else JSONObject(it.body).toMap() }
+        assertEquals(
+            listOf(
+                "GET /v1/memory/text" to emptyMap<String, Any?>(),
+                "PUT /v1/memory/text" to mapOf("text" to "## Rowan\n- Likes coffee\n", "version" to "v1"),
+                "GET /v1/memory/versions" to emptyMap<String, Any?>(),
+                "GET /v1/memory/versions/1" to emptyMap<String, Any?>(),
+                "POST /v1/memory/versions/1/rollback" to mapOf("version" to "v2"),
+            ),
+            sent,
+        )
+    }
+
+    @Test
+    fun `a stale memory text comes back with the latest text and unreadable lines with their numbers`() {
+        routes["PUT /v1/memory/text"] = 409 to """{"error":{"message":"Arty's memory changed."},"text":"## Rowan\n","version":"v9"}"""
+        assertEquals(MemoryTextSave.Stale("Arty's memory changed.", MemoryTextDoc("## Rowan\n", "v9")), client.saveMemoryText("## Rowan\n- x\n", "v1"))
+        routes["PUT /v1/memory/text"] = 400 to """{"error":{"message":"Line 2: can't be read. Nothing was saved.","lines":[{"line":2,"problem":"can't be read"}]}}"""
+        assertEquals(
+            MemoryTextSave.Refused("Line 2: can't be read. Nothing was saved.", listOf(MemoryLineProblem(2, "can't be read"))),
+            client.saveMemoryText("## Rowan\nnope\n", "v1"),
+        )
+        routes["PUT /v1/memory/text"] = 409 to """{"error":{"message":"This removes 3 of the 4 facts."},"confirm_large_delete":3,"facts":4}"""
+        assertEquals(MemoryTextSave.ConfirmLargeDelete(3), client.saveMemoryText("", "v1"))
+        client.saveMemoryText("", "v1", confirmLargeDelete = true)
+        assertEquals(mapOf("text" to "", "version" to "v1", "confirm_large_delete" to true), JSONObject(seen.last().body).toMap())
+        routes["PUT /v1/memory/text"] = 503 to """{"error":{"message":"Arty's memory store isn't answering."}}"""
+        val error = assertFailsWith<ArtyException> { client.saveMemoryText("## Rowan\n", "v1") }
+        assertEquals("Arty's memory store isn't answering.", error.message)
+    }
+
+    @Test
     fun `a refused memory change comes back as the brain's message`() {
         routes["POST /v1/memory/add"] = 400 to """{"error":{"message":"Arty doesn't keep passwords, keys, codes or card details in its memory."}}"""
         val error = assertFailsWith<ArtyException> { client.addMemory("Rowan", "my pin is 1234") }
@@ -654,6 +704,32 @@ class ArtyClientTest {
         assertNull(items[0].answer)
         assertEquals("Hello", items[1].answer)
         assertTrue(client.cancelLater("5"))
+    }
+
+    @Test
+    fun `makes lists and revokes share links on the brain's routes`() {
+        val made = """{"id":9,"kind":"later","source_id":4,"title":"hi there you","created":90.0,"expires":604890.0,"files":[],"path":"/shared/abc","url":"http://arty.home:8081/shared/abc","reach":"home"}"""
+        routes["POST /v1/shares"] = 201 to made
+        routes["GET /v1/shares"] = 200 to """{"shares":[{"id":9,"kind":"later","source_id":4,"title":"hi there you","created":90.0,"expires":604890.0,"files":[],"reach":"anywhere"}]}"""
+        routes["DELETE /v1/shares/9"] = 200 to """{"ok":true}"""
+        val link = client.createShare("later", "4", 24)
+        assertEquals(ShareLink("9", "hi there you", 604890.0, "http://arty.home:8081/shared/abc", "home"), link)
+        val sent = JSONObject(seen.single { it.method == "POST" }.body)
+        assertEquals("later", sent.getString("kind"))
+        assertEquals(4, sent.getInt("id"))
+        assertEquals(24, sent.getInt("hours"))
+        assertEquals(listOf("9"), client.shares().map { it.id })
+        assertEquals("", client.shares().single().url)
+        assertEquals("anywhere", client.shares().single().reach)
+        client.revokeShare("9")
+        assertEquals("DELETE /v1/shares/9", seen.last().let { "${it.method} ${it.path}" })
+    }
+
+    @Test
+    fun `a share id that isn't a number is refused before anything is sent`() {
+        assertFailsWith<ArtyException> { client.revokeShare("../tasks") }
+        assertFailsWith<ArtyException> { client.createShare("later", "4/../1", 24) }
+        assertTrue(seen.isEmpty())
     }
 
     @Test

@@ -502,9 +502,9 @@ class MemoryRequests(unittest.TestCase):
         self.assertIsNone(brain.remember_reply("remember to buy milk"))
 
     def test_forget_deletes_only_the_matching_fact(self):
-        with unittest.mock.patch.object(connections, "http_json", side_effect=[self.GRAPH, None]) as call:
+        with unittest.mock.patch.object(connections, "http_json", side_effect=[self.GRAPH, None, self.GRAPH]) as call:
             reply = brain.forget_reply("Forget the favourite snack fact")
-        self.assertEqual(call.call_args.kwargs["body"],
+        self.assertEqual(call.call_args_list[1].kwargs["body"],
                          {"deletions": [{"entityName": "Alex", "observations": ["Alex's favourite snack is popcorn"]}]})
         self.assertIn("popcorn", reply)
 

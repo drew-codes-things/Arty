@@ -147,6 +147,12 @@ def listed(query: dict) -> dict:
     return {"ratings": [public(row) for row in rows], "total": total}
 
 
+def stored(rating_id: int) -> dict | None:
+    with store.connect() as connection:
+        row = connection.execute("SELECT * FROM ratings WHERE id = ?", (rating_id,)).fetchone()
+    return dict(row) if row else None
+
+
 def delete(rating_id: int) -> bool:
     with store.write_lock, store.connect() as connection:
         return connection.execute("DELETE FROM ratings WHERE id = ?", (rating_id,)).rowcount > 0

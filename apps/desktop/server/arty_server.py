@@ -644,6 +644,36 @@ def save_wake_words(body: WakeWordsIn):
         return JSONResponse({"error": {"message": str(error)}}, status_code=502)
 
 
+@app.get("/quiet-hours")
+def quiet_hours():
+    return _brain_answer(brain.quiet_hours)
+
+
+@app.put("/quiet-hours")
+def save_quiet_hours(body: dict):
+    return _brain_answer(brain.save_quiet_hours, body)
+
+
+@app.get("/watchers")
+def watchers():
+    return _brain_answer(brain.watchers)
+
+
+@app.post("/watchers")
+def add_watcher(body: dict):
+    return _brain_answer(brain.add_watcher, body)
+
+
+@app.put("/watchers/{watcher_id}")
+def change_watcher(watcher_id: int, body: dict):
+    return _brain_answer(brain.change_watcher, watcher_id, body)
+
+
+@app.delete("/watchers/{watcher_id}")
+def delete_watcher(watcher_id: int):
+    return _brain_answer(brain.delete_watcher, watcher_id)
+
+
 @app.get("/wake/listen")
 def wake_listen(timeout: float = 120.0):
     """Long poll for "Arty, ...". Said alone, it waits `wake.listen_seconds` for the rest."""
@@ -979,6 +1009,8 @@ def _brain_answer(call, *args, **kwargs):
 
 
 MEMORY_FACTS_PAGE_MOST = 200
+MEMORY_TEXT_MOST = 200_000
+MEMORY_VERSION_MOST = 64
 RATING_TEXT_MOST = 20000
 
 
@@ -992,6 +1024,41 @@ class RatingIn(BaseModel):
 @app.get("/memory/facts")
 def memory_facts(limit: int = Query(8, ge=1, le=MEMORY_FACTS_PAGE_MOST), offset: int = Query(0, ge=0), q: str = ""):
     return _brain_answer(brain.memory_facts, limit=limit, offset=offset, query=q)
+
+
+class MemoryTextIn(BaseModel):
+    text: str = Field(max_length=MEMORY_TEXT_MOST)
+    version: str = Field(min_length=1, max_length=MEMORY_VERSION_MOST)
+    confirm_large_delete: bool = False
+
+
+class RollbackIn(BaseModel):
+    version: str | None = Field(default=None, max_length=MEMORY_VERSION_MOST)
+
+
+@app.get("/memory/text")
+def memory_text():
+    return _brain_answer(brain.memory_text)
+
+
+@app.put("/memory/text")
+def memory_text_save(body: MemoryTextIn):
+    return _brain_answer(brain.save_memory_text, body.model_dump())
+
+
+@app.get("/memory/versions")
+def memory_versions():
+    return _brain_answer(brain.memory_versions)
+
+
+@app.get("/memory/versions/{version_id}")
+def memory_version(version_id: int):
+    return _brain_answer(brain.memory_version, version_id)
+
+
+@app.post("/memory/versions/{version_id}/rollback")
+def memory_rollback(version_id: int, body: RollbackIn):
+    return _brain_answer(brain.rollback_memory, version_id, body.model_dump(exclude_none=True))
 
 
 @app.get("/held")
@@ -1019,6 +1086,32 @@ def later_items():
 @app.delete("/later/{item_id}")
 def cancel_later(item_id: int):
     return _brain_answer(brain.cancel_later, item_id)
+
+
+SHARE_HOURS_LEAST = 1
+SHARE_HOURS_MOST = 720
+
+
+class ShareIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["later"]
+    id: StrictInt = Field(ge=1)
+    hours: StrictInt | None = Field(default=None, ge=SHARE_HOURS_LEAST, le=SHARE_HOURS_MOST)
+
+
+@app.get("/shares")
+def share_links():
+    return _brain_answer(brain.shares)
+
+
+@app.post("/shares")
+def make_share_link(body: ShareIn):
+    return _brain_answer(brain.create_share, body.model_dump(exclude_none=True))
+
+
+@app.delete("/shares/{share_id}")
+def revoke_share_link(share_id: int):
+    return _brain_answer(brain.revoke_share, share_id)
 
 
 @app.delete("/rating/{rating_id}")

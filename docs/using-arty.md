@@ -136,6 +136,20 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   "This week I started ..." and other things that happened still are; "remember that ..."
   is always saved unless it says "just for this chat". The memory page in starfire and the apps can also edit or
   remove any fact.
+- **Memory as text**: on the memory page of the iPhone, desktop and Android apps, "Edit as text" opens everything
+  Arty remembers about you as one plain text: a `## Name` line for each name, then one `- fact` line for each fact
+  about it. Change, add or delete lines and press Save. A line Arty can't read is pointed out by its number and
+  nothing is saved until it is fixed, and if Arty learned something while you were editing, Save says so and shows the
+  latest text instead of overwriting it. Every change to the memory, whoever makes it (a chat, Arty's memory tool, a
+  memory page, a text edit, a forget or the nightly tidy-up), is kept as a version with what made it and when. History
+  lists them; open one to read the memory as it was and Roll back to put it back. A rollback is a new version too, so
+  it can be undone the same way. Deleting lines is an ordinary change you can roll back, and a Save that would remove
+  more than half of what Arty remembers asks you first. A fact you ask Arty to forget (Forget on the memory page, or
+  "forget that ..." in a chat) is taken out of every kept version as well, so the history never shows it and a
+  rollback never brings it back, also under any name you renamed it from or to in the text. Arty keeps the last 100
+  versions, in
+  `/srv/ai/brain/state/memory-versions.jsonl`, readable by Arty only.
+  What you write is saved as facts like any other, so it reaches Arty as facts about you, never as its instructions.
 - **What stays in chat history**: forgetting or changing a fact takes it out of Arty's memory, not out of your past
   chats: they still hold what you said, word for word. As background for new chats, in Arty's search of past chats,
   in "what did we talk about?" and in the weekly recap's list of what you asked, Arty leaves out the message the fact
@@ -172,6 +186,14 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   moved there itself.
 - **Other accounts**: Arty only answers its owner. starfire offers Arty models to its admin accounts only, and the
   brain refuses any request starfire marks as from another of its accounts.
+- **Sharing a result**: **Share** on a finished background task (iPhone web app) or an answered answer-later item
+  (iPhone web app, Android and Arty Desktop's Later list) makes a read-only link to a copy of that one result, with
+  no chat, memory or other files. Pick how long it lasts (a week unless you choose, at most 30 days); the link shows
+  once with its end date, so copy it then, and **Revoke** stops it at once. In the iPhone web app, files the result
+  links to are only included when you tick them. Live links are listed under **Shared links**, each with **Revoke**.
+  Unless share links are set up for the internet ([cloudflare.md](cloudflare.md), "Share links"), a link only opens
+  on your home network. Under a new link the app says "Works anywhere" or "Only opens on your home network". Likely
+  secrets, passwords, email addresses and home network addresses are masked, but check before sharing.
 - **Where things live**: memory in `/srv/ai/memory/memory.json`, past chats in `/srv/ai/memory/conversations/`,
   tasks and schedules in `/srv/ai/brain/state/arty.db`, what is left out of recall in
   `/srv/ai/brain/state/left-out-of-recall.json` with its key in `/srv/ai/secrets/recall-left-out.key` (back them up

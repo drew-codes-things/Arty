@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 
 import outbound_watch
 import quick
+import source_check
 
 PAGES = 4
 PAGE_CHARS = 5000         # enough for the substance of a page; more only slows the model
@@ -354,17 +355,19 @@ class PageReader:
         self.opener.shutdown(wait=False, cancel_futures=True)
 
 
-def gather(query: str, call_tool, complete, pages: int, browser: bool, quick_complete=None) -> tuple[str, list[str], list[str], str]:
+def gather(query: str, call_tool, complete, pages: int, browser: bool,
+           quick_complete=None) -> tuple[str, list[str], list[str], str, list[source_check.Source]]:
     quick_complete = quick_complete or complete
     search = relevant_results(call_tool("research__web_search", {"query": query, "results": SEARCH_RESULTS}), query)
-    sources, notes, verdict = [], [], ""
-    reader = PageReader(result_urls(search), call_tool, browser)
+    sources, notes, verdict, pages_tried, problems = [], [], "", [], {}
+    reader = PageReader(result_urls(search), noting_problems(call_tool, problems), browser)
     stops_early = browser and asks_a_plain_fact(query)
     try:
         for index, url in enumerate(reader.urls):
             if len(sources) >= pages:
                 break
             text = reader.text(index, look_ahead=len(sources) + 1 < pages)
+            pages_tried.append(page_tried(url, text, problems.get(url, "")))
             if not text:
                 continue
             if not browser:  # quick: the excerpt itself is the note, so there's one model call in all
@@ -386,7 +389,29 @@ def gather(query: str, call_tool, complete, pages: int, browser: bool, quick_com
         reader.close()
     if notes and not browser:  # the result snippets often hold the newest facts (a headline, a date)
         notes.append(f"(search result snippets)\n{search[:SNIPPET_CHARS]}")
-    return search, sources, notes, verdict
+    return search, sources, notes, verdict, pages_tried
+
+
+def noting_problems(call_tool, problems: dict):
+    def call(name: str, arguments: dict, *rest, **named) -> str:
+        result = call_tool(name, arguments, *rest, **named)
+        if unread := source_check.UNREAD_PAGE.match(str(result)):
+            problems[str(arguments.get("url") or "")] = unread.group(2)
+        return result
+    return call
+
+
+def page_tried(url: str, text: str, problem: str) -> source_check.Source:
+    return source_check.read_source(url, text) if text else source_check.unread_source(url, problem or source_check.NO_PAGE_REASON)
+
+
+def with_sources_checked(question: str, answer: str, sources: list[str], pages_tried: list[source_check.Source]) -> str:
+    checked = source_check.review(question, answer, pages_tried)
+    answer = f"{checked.answer}\n\n{checked.note}" if checked.note else checked.answer
+    if sources:
+        answer += "\n\n**Sources**\n" + "\n".join(f"{number}. {url}" for number, url in enumerate(sources, 1))
+    lines = source_check.footer(checked, list_sources=False, with_note=False)
+    return f"{answer}\n\n{lines}" if lines else answer
 
 
 def run(question: str, call_tool, complete, pages: int = PAGES, browser: bool = True, classify=None) -> tuple[str, list[str]]:
@@ -397,7 +422,7 @@ def run(question: str, call_tool, complete, pages: int = PAGES, browser: bool = 
     classify = classify or complete
     query = query_from(question)
     used = ["research__web_search"]
-    search, sources, notes, verdict = gather(query, call_tool, complete, pages, browser, classify)
+    search, sources, notes, verdict, pages_tried = gather(query, call_tool, complete, pages, browser, classify)
     if not notes:  # nothing readable: answer from the search results themselves
         if found_nothing(search):
             return f"I couldn't research that: {search}", used
@@ -405,7 +430,8 @@ def run(question: str, call_tool, complete, pages: int = PAGES, browser: bool = 
     verdict, correction = (verdict, "") if verdict else check_premise(query, "\n\n".join(notes), classify)
     if verdict == "missing" and (subject := subject_of(query, complete)):
         log.info("nothing answered %r; searching for its subject: %s", query[:80], subject)
-        _, more_sources, more_notes, _ = gather(subject, call_tool, complete, pages, browser, classify)
+        _, more_sources, more_notes, _, more_tried = gather(subject, call_tool, complete, pages, browser, classify)
+        pages_tried += more_tried
         if more_notes:
             sources, notes = more_sources, more_notes
             verdict, correction = check_premise(query, "\n\n".join(notes), complete)
@@ -417,6 +443,4 @@ def run(question: str, call_tool, complete, pages: int = PAGES, browser: bool = 
                                            correction=CORRECTION_NOTE.format(correction=correction) if correction else "")).strip()
     answer = LEADING_TITLE.sub("", OWN_SOURCES.sub("", INSTRUCTION_HEADING.sub("", answer)).strip()).strip()
     answer = keep_real_citations(answer, len(sources))
-    if sources:
-        answer += "\n\n**Sources**\n" + "\n".join(f"{number}. {url}" for number, url in enumerate(sources, 1))
-    return answer, used
+    return with_sources_checked(question, answer, sources, pages_tried), used

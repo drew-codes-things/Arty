@@ -8,6 +8,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import isolated_state  # noqa: E402
+
+isolated_state.isolate()
+
 from test_caller_origin import LOOPBACK_PROXY_HEADERS  # noqa: E402
 from test_review_brain import Server  # noqa: E402
 
@@ -16,6 +20,7 @@ import artybox_app  # noqa: E402
 import brain  # noqa: E402
 import devices  # noqa: E402
 import media  # noqa: E402
+import share_links  # noqa: E402
 import web_app  # noqa: E402
 
 SEGMENTS = "segments"
@@ -23,6 +28,7 @@ WHOLE, PREFIX, SUFFIX = "whole", "prefix", "suffix"
 PLACEHOLDER = "1"
 METHODS = ("GET", "POST", "PUT", "DELETE")
 NO_CREDENTIAL = 401
+tearDownModule = isolated_state.clear
 REMOTE_CLAIMS = (
     {},
     {"X-Forwarded-For": "203.0.113.9"},
@@ -47,11 +53,14 @@ OPEN_FIRST_SEGMENTS = frozenset({
     ("GET", media.DOWNLOAD_PREFIX),
     ("GET", web_app.PREFIX),
     ("GET", artybox_app.PREFIX),
+    ("GET", share_links.PREFIX),
 })
 OWNER_ROUTES_THE_WALK_MUST_FIND = ("/v1/chat/completions", "/v1/devices", "/v1/memory", "/v1/tasks", "/v1/held",
                                    "/v1/ratings/export", "/v1/device/approve", "/v1/remote/1", "/v1/devices/1",
-                                   "/v1/artybox/character", "/v1/devices/1/remote-control", "/v1/chat/turns/1/stop",
-                                   "/v1/wake-words")
+                                   "/v1/artybox/character", "/v1/devices/1/remote-control", "/v1/chat/turns/1/stop", "/v1/chat/turns/1/trace",
+                                   "/v1/wake-words", "/v1/memory/text", "/v1/memory/versions",
+                                   "/v1/memory/versions/1/rollback", "/v1/watchers", "/v1/watchers/1", "/v1/quiet-hours", "/v1/shares", "/v1/shares/1",
+                                   "/v1/fail-cases", "/v1/fail-cases/1")
 REFUSED_BODY = {"name": 5, "device_code": 5, "offer": 5, "session": 5, "proof": 5}
 FORBIDDEN = 403
 HANDLER = "Handler"
@@ -61,7 +70,8 @@ OPEN_BEFORE_THE_KEY_CHECK = {
     "do_GET": ("segments, query = self.route()", "self.refused_another_account()", "segments[:1] == ['hooks']",
                "segments == ['health']", "segments == ['v1', 'device', 'approver']", "segments == ['v1', 'identity']",
                "segments[:1] == [media.DOWNLOAD_PREFIX]", "segments[:1] == [web_app.PREFIX]",
-               "segments[:1] == [artybox_app.PREFIX]", "is_room_key(self.headers.get('Authorization', ''))"),
+               "segments[:1] == [artybox_app.PREFIX]", "segments[:1] == [share_links.PREFIX]",
+               "is_room_key(self.headers.get('Authorization', ''))"),
     "do_POST": ("segments, query = self.route()", "self.refused_another_account()", "segments == ['hooks', 'alert']",
                 "segments == ['hooks', 'notify']", "segments[:1] == ['hooks']",
                 "segments[:2] == ['v1', 'device'] and segments[2:] in (['start'], ['token'])",
@@ -73,7 +83,8 @@ OPEN_BEFORE_THE_KEY_CHECK = {
 }
 MAIN_KEY_ONLY_ROUTES = (("GET", "/v1/ratings/export"), ("GET", "/v1/phone-link/offers/1"), ("POST", "/v1/rules"),
                         ("POST", "/v1/phone-link/offers"), ("POST", "/v1/devices"), ("POST", "/v1/device/approve"),
-                        ("POST", "/v1/devices/1/remote-control"), ("DELETE", "/v1/devices/1"), ("GET", "/v1/outbound"))
+                        ("POST", "/v1/devices/1/remote-control"), ("DELETE", "/v1/devices/1"), ("GET", "/v1/outbound"),
+                        ("GET", "/v1/fail-cases"), ("POST", "/v1/fail-cases"), ("DELETE", "/v1/fail-cases/1"))
 MAIN_KEY_CHECK = "require_main_key"
 
 

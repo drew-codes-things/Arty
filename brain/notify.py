@@ -13,8 +13,10 @@ ARTY = "arty"
 OTHER = "other"
 CATEGORIES = (EMAIL, SERVER, TASKS, APPROVALS, REMINDERS, CALENDAR, LECTURES, ARTY, OTHER)
 NOT_DELIVERED = "notification failed: the apps' feed isn't set up"
+HELD_FOR_QUIET_HOURS = "held until your quiet hours end"
 
 listeners = []
+gate = None
 
 
 def known_category(value) -> str:
@@ -22,11 +24,24 @@ def known_category(value) -> str:
     return named if named in CATEGORIES else OTHER
 
 
-def send(title: str, message: str, actions: list[dict] | None = None, urgent: bool = False, category: str = OTHER) -> str:
+def is_held(title: str, message: str, urgent: bool, category: str, alert_kind: str | None, actions: list | None = None) -> bool:
+    if gate is None:
+        return False
+    try:
+        return bool(gate(title, message, urgent, category, alert_kind, actions))
+    except Exception:
+        log.exception("the quiet hours gate failed, sending the notification")
+        return False
+
+
+def send(title: str, message: str, actions: list[dict] | None = None, urgent: bool = False, category: str = OTHER,
+         alert_kind: str | None = None) -> str:
     """Send to Updates in the phone and desktop apps. actions: [{"label", "url", "callback"}]. Failures are logged,
     never raised, so a notification problem can't break the task that triggered it. `urgent` shows it as an alert."""
     actions = actions or []
     category = known_category(category)
+    if is_held(title, message, urgent, category, alert_kind, actions):
+        return HELD_FOR_QUIET_HOURS
     delivered = False
     for listener in listeners:
         try:

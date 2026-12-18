@@ -125,6 +125,14 @@ def restore_points_stay_in_the_test_folder(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def edit_journals_stay_in_the_test_folder(tmp_path, monkeypatch):
+    from process.tools import edit_journal
+
+    monkeypatch.setattr(edit_journal, "JOURNAL_FOLDER", tmp_path / "edit_journals")
+    monkeypatch.setattr(edit_journal, "_current", {"task": None, "last": 0.0, "fresh": True})
+
+
+@pytest.fixture(autouse=True)
 def the_list_of_files_arty_wrote_stays_in_the_test_folder(tmp_path, monkeypatch):
     from process.tools import written_files
 

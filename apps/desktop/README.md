@@ -55,6 +55,10 @@ itself and [Arty for your browser](../../extensions/browser/README.md).
   uses the built-in names (Arty, Artie, Arti, Ardy, Hearty, Harty). On the first start with no saved list, a `wake.words`
   entry in an older `arty_config.yaml` is copied to the shared list once, but only while the brain still has the
   built-in list (the log says which happened); after that it is no longer read.
+- **Quiet hours and watchers** - **Quiet hours and watchers...** in the tray menu edits the brain's quiet hours (days, times,
+  time zone; held notifications arrive as one summary, with the always-allowed alerts listed) and its watchers (model
+  servers, CI runs, jobs, speed, graphics memory, queue and disk), through the local service's `/quiet-hours` and
+  `/watchers` routes, which pass on to `/v1/quiet-hours` and `/v1/watchers`.
 - **Presentation mode** - for showing Arty to other people. The screen chip beside the orb, or **Ctrl+Shift+P** while
   the window is in front, hides the Memory, Updates and Later views, the chat history on screen, the read-aloud chip, desktop
   notifications and spoken updates, models from the private add-on, addresses in error messages and tooltips, and the

@@ -1,5 +1,9 @@
+import contextlib
+import http.client
 import json
 import logging
+import socket
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -12,6 +16,7 @@ import main_calls
 import models
 import owner
 import secret_scrub
+import turn_trace
 import web_host
 
 from environment import HUB_KEY
@@ -31,6 +36,9 @@ TOOL_UNAVAILABLE = "tool unavailable: "
 TOOL_FAILURE_STARTS = (UNKNOWN_TOOL, TOOL_ERROR, TOOL_UNAVAILABLE)
 SPEC_REFRESH_SECONDS = 300
 call_listeners: list = []
+MEMORY_STORE_WRITES = frozenset({"memory__create_entities", "memory__create_relations", "memory__add_observations",
+                                 "memory__delete_entities", "memory__delete_observations", "memory__delete_relations"})
+MEMORY_WRITES_LOCK = threading.RLock()
 USER_NAME = owner.configured_name(CONFIG_FILE)
 
 
@@ -55,11 +63,15 @@ def plain_json(url, body=None, headers=None, timeout=600):
     data = json.dumps(body).encode() if body is not None else None
     request = urllib.request.Request(url, data=data, method="POST" if data is not None else "GET")
     request.add_header("Content-Type", "application/json")
-    for key, value in (headers or {}).items():
+    is_a_model_call = data is not None and engine_guard.is_generation(url)
+    for key, value in {**(headers or {}), **(turn_trace.engine_headers() if is_a_model_call else {})}.items():
         request.add_header(key, value)
     with urllib.request.urlopen(request, timeout=timeout) as response:
         raw = response.read()
-        return json.loads(raw) if raw else None
+    answer = json.loads(raw) if raw else None
+    if is_a_model_call:
+        turn_trace.engine_answered(answer)
+    return answer
 
 
 def stream_chat(body, on_text, timeout=600, on_thinking=None):
@@ -74,18 +86,80 @@ def stream_chat(body, on_text, timeout=600, on_thinking=None):
 def engine_stream(body, on_text, timeout=600, on_thinking=None):
     engine_guard.wait_for_manual_rpc(str(body.get("model") or ""))
     url = f"{ARTY_ENGINE_URL}/api/chat"
+    on_text, on_thinking = turn_trace.timing_tokens(on_text), turn_trace.timing_tokens(on_thinking)
     if (guard := engine_guard.current()) is not None:
         return engine_guard.guarded_call(url, body, guard, timeout, on_text, on_thinking)
     with engine_guard.outside_use(url):
         return plain_stream_chat(body, on_text, timeout, on_thinking)
 
 
+class StoppableConnection(http.client.HTTPConnection):
+    def __init__(self, *args, trace: turn_trace.TurnTrace, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.trace = trace
+        self.stream_socket = None
+
+    def connect(self):
+        super().connect()
+        self.stream_socket = self.sock
+        self.trace.hang_up_on_cancel(self.hang_up)
+
+    def hang_up(self):
+        if self.stream_socket is not None:
+            with contextlib.suppress(OSError):
+                self.stream_socket.shutdown(socket.SHUT_RDWR)
+
+
+class StoppableHandler(urllib.request.HTTPHandler):
+    def __init__(self, trace: turn_trace.TurnTrace):
+        super().__init__()
+        self.trace = trace
+        self.made: list[StoppableConnection] = []
+
+    def http_open(self, request):
+        return self.do_open(self.connection, request)
+
+    def connection(self, *args, **kwargs) -> StoppableConnection:
+        made = StoppableConnection(*args, trace=self.trace, **kwargs)
+        self.made.append(made)
+        return made
+
+    def forget(self) -> None:
+        for made in self.made:
+            self.trace.forget_hang_up(made.hang_up)
+
+
+def opened_stream(request, timeout, handler: StoppableHandler | None):
+    if handler is None:
+        return urllib.request.urlopen(request, timeout=timeout)
+    return urllib.request.build_opener(handler).open(request, timeout=timeout)
+
+
 def plain_stream_chat(body, on_text, timeout=600, on_thinking=None):
     request = urllib.request.Request(f"{ARTY_ENGINE_URL}/api/chat", data=json.dumps({**body, "stream": True}).encode(), method="POST")
     request.add_header("Content-Type", "application/json")
+    for key, value in turn_trace.engine_headers().items():
+        request.add_header(key, value)
+    trace = turn_trace.current()
+    handler = StoppableHandler(trace) if trace is not None else None
+    try:
+        last, content, calls = read_engine_stream(opened_stream(request, timeout, handler), trace, on_text, on_thinking)
+    except (OSError, http.client.HTTPException, ValueError):
+        turn_trace.end_if_stopped(trace)
+        raise
+    finally:
+        if handler is not None:
+            handler.forget()
+    turn_trace.end_if_stopped(trace)
+    turn_trace.engine_answered(last)
+    return {**last, "message": {"role": "assistant", "content": "".join(content), "tool_calls": calls}}
+
+
+def read_engine_stream(opened, trace, on_text, on_thinking) -> tuple[dict, list, list]:
     content, calls, last = [], [], {}
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with opened as response:
         for line in response:
+            turn_trace.end_if_stopped(trace)
             if not line.strip():
                 continue
             last = json.loads(line)
@@ -98,7 +172,7 @@ def plain_stream_chat(body, on_text, timeout=600, on_thinking=None):
             if piece.get("content"):
                 content.append(piece["content"])
                 on_text(piece["content"])
-    return {**last, "message": {"role": "assistant", "content": "".join(content), "tool_calls": calls}}
+    return last, content, calls
 
 
 SAFETY_PROMPT_NAME = "safety-prompt.md"
@@ -236,7 +310,8 @@ class ToolHub:
             log.info("loaded %d tools", len(tools))
 
     def call(self, name, arguments, limit=TOOL_RESULT_CHARS):
-        return held_actions.scrubbed_result(self.answer_to(name, arguments, limit))
+        with MEMORY_WRITES_LOCK if name in MEMORY_STORE_WRITES else contextlib.nullcontext():
+            return held_actions.scrubbed_result(self.answer_to(name, arguments, limit))
 
     def answer_to(self, name, arguments, limit):
         route = self.routes.get(name)

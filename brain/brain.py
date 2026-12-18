@@ -66,11 +66,13 @@ import media
 import memory_control
 import memory_edits
 import memory_facts
+import memory_text
 import model_choice
 import models
 import notify
 import outbound_hosts
 import outbound_watch
+import owner_watchers
 import pc_lease
 import pc_turn
 import personal
@@ -80,8 +82,10 @@ import policy
 import private_text
 import quick
 import ratings
+import fail_cases
 import recall_left_out
 import remote_sessions
+import quiet_hours
 import reply_wait
 import research
 import room
@@ -90,13 +94,16 @@ import said_to_them
 import screen_review
 import server_alerts
 import secret_scrub
+import share_links
 import sharing
 import starfire_rules
 import store
 import style
 import thinking_choice
+import timetable_task
 import tool_sandbox
 import turn_records
+import turn_trace
 import unknowable
 import wake_words
 import web_app
@@ -124,7 +131,7 @@ from native_calls import NATIVE_TOOL_ERRORS, NO_LOOKUP, LookedUp, look_up_first,
 from prompting import local_zone
 from attachments import vision_model, expand_attachments, has_new_picture, to_engine_messages, typed_texts
 from agent_loop import (know_the_page, private_upload, turn_rounds, WindowOverflow, MessageTooLong, AgentRun, run_agent,
-                        ROUNDS_KEY, SCREEN_STOPPED, STOPPED_BY_THE_USER, finished_answer)
+                        ROUNDS_KEY, SCREEN_STOPPED, STOPPED_BY_THE_USER, USER_STOPPED_ANSWER, finished_answer)
 from honesty import client_tool_runs, empty_reply, be_honest
 from shortcuts import (addressed_to_arty, TALKED_ABOUT, recap_conversations, phone_action, camera_action, asks_for_something_else,
     quick_action, judge_answer, researched_answer, solo_turn, said_aloud, needs_owner_data, LOCAL_MODEL_NEEDED)
@@ -143,6 +150,7 @@ __all__ = ["APP_NOTES", "AgentRun", "NOT_A_FACT", "OFFER_SENTENCE", "ARTY_ENGINE
 
 ALERT_TOKEN = os.environ.get("ALERT_TOKEN", "")  # Uptime Kuma's webhook puts this in its URL
 MAX_BODY_BYTES = 64 * 1024 * 1024  # chat requests can carry full-size photos as base64
+MEMORY_TEXT_ROUTE = ["v1", "memory", "text"]
 UNKEYED_BODY_BYTES = 4096
 TASK_ACTIONS = ("done", "approve", "deny", "cancel")
 CARD_ANSWERS = {"allow": "approve", "deny": "deny"}
@@ -152,6 +160,7 @@ MAX_RUNNING_CHAT_JOBS = 4
 PRUNED_JOBS_KEPT = 1000
 SECRET_QUERY_VALUE = re.compile(r"((?:token|key)=)[^&\s\"]*", re.IGNORECASE)
 DOWNLOAD_TOKEN = re.compile(r"(/arty-files/[^/\s\"?]+/)[^/\s\"?]+(?=/)")
+SHARE_TOKEN = re.compile(rf"(/{share_links.PREFIX}/)[^/\s\"?]+")
 MAX_DIRECT_CHATS = 6
 TASK_LINK_TROUBLE = "Arty couldn't open that task just now: try again in a minute."
 ERROR_STATUS = 400
@@ -257,6 +266,8 @@ def answered_turn(messages, requested_model, client_tools, skip_groups, on_text,
             raw = thinking_choice.reported_in(raw)
         except (main_calls.MainModelDown, model_choice.PickedModelGone) as down:
             return held.with_undo_note(str(down)), [], {}, None
+        except turn_trace.StoppedByTheUser:
+            return held.with_undo_note(USER_STOPPED_ANSWER), [], {}, None
     if gpu_wait.is_timed(raw, alone, agent):
         gpu_wait.reply_times.record(time.monotonic() - started, gpu_wait.busy_check.known(), raw)
     raise_chat_card(answer, conversation_key(messages, client, caller), turn_key)
@@ -544,6 +555,10 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
             log.info("a question about the day an earlier message meant was answered from when it was sent")
             archive_turn(config, said, meant, [day_meant.TOOL])
             return meant, [day_meant.TOOL], {}, None
+        if messages[-1].get("role") == "user" and (picked := timetable_task.turn_reply(messages, said)) is not None:
+            log.info("a timetable task was answered from the tables the user gave")
+            archive_turn(config, said, picked, [timetable_task.TOOL])
+            return picked, [timetable_task.TOOL], {}, None
     if last_user is not None and not remote_turn and client != later_queue.LATER_CLIENT:
         if quizzing := personal.quiz_turn(said, lambda q, e, g: judge_answer(config, q, e, g), client,
                                           asks_for_something_else(said)):
@@ -640,6 +655,7 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
     if last_user is not None and not remote_turn and (offered := later_offer(config, said, messages, client)):
         return offered
     typed = typed_texts(messages)
+    chat_tables = timetable_task.chat_tables(said, messages)
     messages, attached = expand_attachments(messages, look_keep_alive(config, on_routed_model))
     conversation = to_engine_messages([m for m in messages if m.get("role") != "system"])
     client_system = system_text_of(messages)
@@ -648,7 +664,7 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
              "typed": typed}
     # A "remind me" answer may be replaced whole by ensure_reminder, so it isn't sent early.
     users = [m for m in conversation if m.get("role") == "user"]
-    sends_early = on_text and not confidence_check.is_on()
+    sends_early = on_text and not confidence_check.is_on() and not chat_tables
     draft = drafts.Draft(on_text, tidy_answer, OFFER_SENTENCE.search) \
         if sends_early and not (users and REMIND_REQUEST.search(message_text(users[-1]))) else None
     connections.hub.refresh()
@@ -702,6 +718,7 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
         outcome["tools_used"].append("schedule_task")  # set here from the user's words
     answer = reminded
     answer = HASHTAG_LINE.sub("", answer)  # hashtags belong in drafted posts, not in answers
+    answer = timetable_task.checked_model_reply(answer, messages, chat_tables)
     client_used, client_failed = client_tool_runs(conversation)
     honest = answer
     if answer != fallback:
@@ -810,18 +827,18 @@ class ChatJobs:
         return sum(1 for job in self.jobs.values() if job["status"] == "running")
 
     def start(self, messages, model, client="", names_a_model=False, caller=None, turn_key="", fingerprint="", thinking=None,
-              confidence=None) -> str:
+              confidence=None, request_id="") -> str:
         job_id = uuid.uuid4().hex
         with self.lock:
             now = time.time()
             self.prune(now)
-            record, resumed = turn_records.records.claim(turn_key, fingerprint=fingerprint)
+            record, resumed = turn_records.records.claim(turn_key, fingerprint=fingerprint, request_id=request_id)
             if resumed and (earlier := self.live_job_for(turn_key)):
                 return earlier
             if not resumed and self.running() >= MAX_RUNNING_CHAT_JOBS:
                 turn_records.records.fail(record)
                 raise ChatJobs.Busy()
-            self.jobs[job_id] = {"status": "running", "created": now}
+            self.jobs[job_id] = {"status": "running", "created": now, "request_id": record.trace.request_id}
             self.polled[job_id] = now
             if turn_key:
                 self.by_turn[turn_key] = job_id
@@ -841,6 +858,10 @@ class ChatJobs:
             raise
         return job_id
 
+    def request_id_of(self, job_id: str) -> str:
+        with self.lock:
+            return str((self.jobs.get(job_id) or {}).get("request_id") or "")
+
     def live_job_for(self, turn_key: str) -> str | None:
         job_id = self.by_turn.get(turn_key)
         if job_id in self.jobs and self.jobs[job_id]["status"] != "failed":
@@ -855,8 +876,14 @@ class ChatJobs:
             archive.end_chat((caller or NO_CALLER).chat)
 
     def _answer_job(self, job_id, messages, model, client, names_a_model, caller, record, thinking, confidence):
-        chosen = {}
         record = record or turn_records.records.claim("")[0]
+        with turn_trace.tracing(record.trace):
+            record.trace.mark(turn_trace.STARTED)
+            self._answer_traced_job(job_id, messages, model, client, names_a_model, caller, record, thinking, confidence)
+        record.trace.mark(turn_trace.SLOT_RELEASED)
+
+    def _answer_traced_job(self, job_id, messages, model, client, names_a_model, caller, record, thinking, confidence):
+        chosen = {}
         with turn_records.records.running(record):
             try:
                 with main_calls.answering_while(lambda: self.is_watched(job_id) and not record.stopped):
@@ -934,7 +961,7 @@ room_gate = room.Gate(owner=owner_activity)
 
 
 def logged_request_line(line: str) -> str:
-    return DOWNLOAD_TOKEN.sub(r"\1...", SECRET_QUERY_VALUE.sub(r"\1...", line))
+    return SHARE_TOKEN.sub(r"\1...", DOWNLOAD_TOKEN.sub(r"\1...", SECRET_QUERY_VALUE.sub(r"\1...", line)))
 
 
 def device_started(request: devices.Request) -> dict:
@@ -945,6 +972,16 @@ def device_started(request: devices.Request) -> dict:
 
 class Handler(BaseHTTPRequestHandler):
     timeout = REQUEST_IDLE_SECONDS
+    answered_request_id = ""
+
+    def handle_one_request(self):
+        self.answered_request_id = ""
+        super().handle_one_request()
+
+    def end_headers(self):
+        if self.answered_request_id:
+            self.send_header(turn_trace.REQUEST_ID_HEADER, self.answered_request_id)
+        super().end_headers()
 
     def parse_request(self):
         if not super().parse_request():
@@ -1072,6 +1109,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.web_app_file(segments)
         if segments[:1] == [artybox_app.PREFIX]:
             return self.web_app_file(segments, artybox_app)
+        if segments[:1] == [share_links.PREFIX]:
+            return self.send_served(share_links.view(segments, self.caller_address()))
         if is_room_key(self.headers.get("Authorization", "")):
             return self.room_request("GET", segments)
         if not self.authorised():
@@ -1142,6 +1181,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.relay("GET", segments, query, {})
         if segments == ["v1", "ratings", "export"]:
             self.require_main_key(ratings.EXPORT_NEEDS_MAIN_KEY)
+        if segments[:2] == ["v1", "fail-cases"]:
+            self.require_main_key(fail_cases.NEEDS_MAIN_KEY)
+            return self.send_json(*fail_cases.answer("GET", segments[2:], None))
         if segments == ["v1", "outbound"]:
             self.require_main_key(OUTBOUND_NEEDS_MAIN_KEY)
             return self.send_json(200, outbound_watch.summary())
@@ -1194,6 +1236,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"tools": listed})
         if len(segments) == 4 and segments[:3] == ["v1", "chat", "turns"]:
             return self.send_json(200, self.turn_state(segments[3]))
+        if len(segments) == 5 and segments[:3] == ["v1", "chat", "turns"] and segments[4] == "trace":
+            return self.send_json(200, self.turn_trace_view(segments[3]))
         if len(segments) == 4 and segments[:3] == ["v1", "chat", "jobs"]:
             job = chat_jobs.get(segments[3])
             if job is None and chat_jobs.expired(segments[3]):
@@ -1214,6 +1258,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"schedules": store.list_schedules(include_disabled="all" in query)})
         if segments == ["v1", "wake-words"]:
             return self.send_json(*wake_words.answer_get(query))
+        if segments == ["v1", "watchers"]:
+            return self.send_json(200, owner_watchers.listing(connections.load_config()))
+        if segments == ["v1", "quiet-hours"]:
+            return self.send_json(200, quiet_hours.public())
         if segments == ["v1", "hearing-words"]:
             device_names = [device["name"] for device in store.list_devices()]
             return self.send_json(200, {"words": hearing_words.hearing_words(memory_graph(), device_names, phone.COMMON_APPS)})
@@ -1221,6 +1269,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, connections.http_json(f"{HUB_URL}/memory/read_graph", body={}, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=20) or {})
         if segments == ["v1", "memory", "facts"]:
             return self.edit_memory("facts", query)
+        if segments[:2] == ["v1", "memory"] and segments[2:3] in (["text"], ["versions"]):
+            return self.send_answer(*memory_text.answer("GET", segments[2:], None, memory_hub))
         if len(segments) == 3 and segments[:2] == ["v1", "files"]:
             meta = media.get(segments[2])
             if meta is None:
@@ -1305,7 +1355,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorised():
             return
         try:
-            self.dispatch_put(segments, self.body())
+            self.dispatch_put(segments, self.body(memory_text.MAX_BODY_BYTES if segments == MEMORY_TEXT_ROUTE else MAX_BODY_BYTES))
         except ApiError as error:
             self.send_json(error.status, {"error": {"message": str(error)}})
         except CLIENT_DROPPED_ERRORS:
@@ -1317,6 +1367,16 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch_put(self, segments, request):
         if segments == ["v1", "wake-words"]:
             return self.send_json(*wake_words.answer_put(request))
+        if segments == MEMORY_TEXT_ROUTE:
+            return self.send_answer(*memory_text.answer("PUT", segments[2:], request, memory_hub))
+        if segments == ["v1", "quiet-hours"]:
+            try:
+                return self.send_json(200, quiet_hours.replace(request))
+            except quiet_hours.QuietHoursError as error:
+                raise ApiError(400, str(error)) from None
+        if len(segments) == 3 and segments[:2] == ["v1", "watchers"] and segments[2].isdigit():
+            return self.send_json(200, self.changed_watcher(owner_watchers.update, int(segments[2]), request,
+                                                            connections.load_config()))
         self.send_json(404, {"error": {"message": "not found"}})
 
     def do_DELETE(self):
@@ -1336,6 +1396,10 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch_delete(self, segments):
         if segments[:2] == ["v1", "remote"]:
             return self.relay("DELETE", segments, {}, {})
+        if segments[:2] == ["v1", "fail-cases"]:
+            if not is_main_key(self.headers.get("Authorization", "")):
+                return self.send_json(403, {"error": {"message": fail_cases.NEEDS_MAIN_KEY}})
+            return self.fail_case_delete(segments[2:])
         if (answered := app_api.answer("DELETE", segments, {}, None)) is not None:
             return self.send_answer(*answered)
         if self.answered_by_addon("DELETE", segments, None):
@@ -1346,6 +1410,11 @@ class Handler(BaseHTTPRequestHandler):
             if not is_main_key(self.headers.get("Authorization", "")):
                 return self.send_json(403, {"error": {"message": "only Arty's own key can revoke devices"}})
             found = store.revoke_device(int(segments[2]))
+            if found:
+                share_links.forget_device(int(segments[2]))
+            return self.send_json(200 if found else 404, {"ok": found})
+        if len(segments) == 3 and segments[:2] == ["v1", "watchers"] and segments[2].isdigit():
+            found = owner_watchers.delete(int(segments[2]))
             return self.send_json(200 if found else 404, {"ok": found})
         if len(segments) == 3 and segments[:2] == ["v1", "schedules"] and segments[2].isdigit():
             found = store.update_schedule(int(segments[2]), enabled=0, next_run=None)
@@ -1354,6 +1423,17 @@ class Handler(BaseHTTPRequestHandler):
             found = store.delete_event(int(segments[2]))
             return self.send_json(200 if found else 404, {"ok": found})
         self.send_json(404, {"error": {"message": "not found"}})
+
+    def fail_case_turn_key(self, request) -> str:
+        if not isinstance(request, dict):
+            return ""
+        return self.turn_key(request, self.caller(request))
+
+    def fail_case_delete(self, rest: list[str]):
+        try:
+            return self.send_json(*fail_cases.answer("DELETE", rest, None))
+        except ApiError as error:
+            return self.send_json(error.status, {"error": {"message": str(error)}})
 
     def delete_conversation(self, chat_id: str):
         held = conversation_key([], "", Caller("", archive.chat_key(chat_id), TURN_OWNER))
@@ -1436,10 +1516,33 @@ class Handler(BaseHTTPRequestHandler):
                 and item.created >= record.created_wall]
         return {**turn_records.view(record, held), "turn_id": turn_id}
 
+    def known_turn(self, turn_id: str, request: dict | None = None) -> turn_records.TurnRecord:
+        record = turn_records.records.get(self.turn_key({"turn_id": turn_id}, self.caller(request or {})))
+        if record is None:
+            raise ApiError(404, NO_SUCH_TURN)
+        return record
+
+    def turn_trace_view(self, turn_id: str) -> dict:
+        record = self.known_turn(turn_id)
+        return {"turn_id": turn_id, "state": record.state, "stopped": record.stopped, **record.trace.view()}
+
+    def mark_turn_trace(self, turn_id: str, request: dict):
+        mark = request.get("mark")
+        if not isinstance(mark, str) or mark not in turn_trace.CLIENT_MARKS:
+            raise ApiError(400, turn_trace.UNKNOWN_MARK)
+        refusal = self.known_turn(turn_id, request).trace.client_mark(mark)
+        if refusal is not None:
+            raise ApiError(409 if refusal == turn_trace.ALREADY_MARKED else 400, refusal)
+        return self.send_json(200, {"marked": mark})
+
+    def answer_with_request_id(self) -> str:
+        self.answered_request_id = turn_trace.accepted_request_id(self.headers.get(turn_trace.REQUEST_ID_HEADER))
+        return self.answered_request_id
+
     def claimed_turn(self, request: dict, caller: Caller) -> tuple[turn_records.TurnRecord, bool]:
         try:
             return turn_records.records.claim(self.turn_key(request, caller), self.asks_to_resume(request),
-                                              turn_records.fingerprint(request.get("messages")))
+                                              turn_records.fingerprint(request.get("messages")), self.answer_with_request_id())
         except turn_records.TurnIdReused:
             raise ApiError(409, TURN_ID_REUSED) from None
 
@@ -1451,6 +1554,19 @@ class Handler(BaseHTTPRequestHandler):
         if is_main_key(authorization) or (app_api.undoes_one_held(method, segments) and is_device_key(authorization)):
             return held_actions.ANY_CALLER
         return held_actions.key_caller(authorization)
+
+    def changed_watcher(self, change, *arguments) -> dict:
+        try:
+            return change(*arguments)
+        except owner_watchers.WatcherError as error:
+            raise ApiError(400, str(error)) from None
+        except owner_watchers.NoSuchWatcher:
+            raise ApiError(404, "no such watcher") from None
+
+    def share_creator(self, segments: list[str]) -> str:
+        if segments != ["v1", "shares"]:
+            return share_links.MAIN_CREATOR
+        return remote_caller(self.headers.get("Authorization", "")).key_id
 
     def require_main_key(self, refusal: str) -> None:
         if not is_main_key(self.headers.get("Authorization", "")):
@@ -1473,8 +1589,14 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch_post(self, segments, request):
         if segments[:2] == ["v1", "remote"]:
             return self.relay("POST", segments, {}, request)
-        if (answered := app_api.answer("POST", segments, {}, request, self.held_viewer("POST", segments))) is not None:
+        if (answered := app_api.answer("POST", segments, {}, request, self.held_viewer("POST", segments),
+                                       self.share_creator(segments))) is not None:
             return self.send_answer(*answered)
+        if segments[:2] == ["v1", "fail-cases"]:
+            self.require_main_key(fail_cases.NEEDS_MAIN_KEY)
+            return self.send_json(*fail_cases.answer("POST", segments[2:], request, self.fail_case_turn_key(request)))
+        if segments == ["v1", "watchers"]:
+            return self.send_json(201, self.changed_watcher(owner_watchers.create, request, connections.load_config()))
         if segments == ["v1", "rules"]:
             self.require_main_key("only Arty's own key can read Arty's rules")
             return self.send_json(200, starfire_rules.rules_for(connections.load_config(), request))
@@ -1502,6 +1624,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.limited_chat(request)
         if len(segments) == 3 and segments[:2] == ["v1", "memory"] and segments[2] in memory_edits.EDITS:
             return self.edit_memory(segments[2], request)
+        if len(segments) == 5 and segments[:3] == ["v1", "memory", "versions"] and segments[4] == "rollback":
+            return self.send_answer(*memory_text.answer("POST", segments[2:], request, memory_hub))
         if self.answered_by_addon("POST", segments, request):
             return
         if segments == ["v1", "warm"]:
@@ -1535,7 +1659,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(404, NO_SUCH_TURN)
             withdrawn_cards = {"withdrawn": withdrawn} if withdrawn else {}
             return self.send_json(200, {"stopped": bool(stopped and stopped.stopped), **withdrawn_cards})
+        if len(segments) == 5 and segments[:3] == ["v1", "chat", "turns"] and segments[4] == "trace":
+            return self.mark_turn_trace(segments[3], request)
         if segments == ["v1", "chat", "jobs"]:
+            request_id = self.answer_with_request_id()
             messages = valid_messages(request.get("messages"))
             try:
                 # "client": "phone" from the Arty phone app, which can open calls and texts (phone.py).
@@ -1545,12 +1672,13 @@ class Handler(BaseHTTPRequestHandler):
                                          turn_key=self.turn_key(request, caller),
                                          fingerprint=turn_records.fingerprint(request.get("messages")),
                                          thinking=thinking_choice.requested(request),
-                                         confidence=confidence_check.requested(request))
+                                         confidence=confidence_check.requested(request), request_id=request_id)
             except ChatJobs.Busy:
                 raise ApiError(503, "Arty is busy with other answers; try again in a moment") from None
             except turn_records.TurnIdReused:
                 raise ApiError(409, TURN_ID_REUSED) from None
-            return self.send_json(202, {"id": job_id, "status": "running"})
+            self.answered_request_id = chat_jobs.request_id_of(job_id)
+            return self.send_json(202, {"id": job_id, "status": "running", "request_id": self.answered_request_id})
         if segments == ["v1", "lectures"]:
             try:
                 return self.send_json(202, lectures.add(request.get("file_id"), request.get("title")))
@@ -1684,6 +1812,14 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             log.exception("%s stopped part way, so the connection was closed", what)
 
+    def send_served(self, served: share_links.Served):
+        self.send_response(served.status)
+        for name, value in served.headers:
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(served.data)))
+        self.end_headers()
+        self.wfile.write(served.data)
+
     def web_app_file(self, segments, served=web_app):
         if urllib.parse.urlsplit(self.path).path == f"/{served.PREFIX}":
             self.send_response(301)
@@ -1760,15 +1896,21 @@ class Handler(BaseHTTPRequestHandler):
     def limited_chat(self, request):
         client, caller = calling_client(request), self.caller(request)
         record, resumed = self.claimed_turn(request, caller)
+        self.answered_request_id = record.trace.request_id
         if resumed:
             return self.replay_turn(record, bool(request.get("stream")))
-        with archive.in_chat(caller.chat), turn_records.records.running(record):
+        return self.chat_in_a_slot(request, record, client, caller)
+
+    def chat_in_a_slot(self, request, record, client, caller):
+        with archive.in_chat(caller.chat), turn_records.records.running(record), turn_trace.tracing(record.trace):
             if not direct_chat_slots.acquire(blocking=False):
                 raise ApiError(503, "Arty is busy with other chats; try again in a moment")
+            record.trace.mark(turn_trace.STARTED)
             try:
                 return self.answer_chat(request, record, client, caller)
             finally:
                 direct_chat_slots.release()
+                record.trace.mark(turn_trace.SLOT_RELEASED)
 
     def waited_for(self, record) -> bool | None:
         deadline = time.monotonic() + turn_records.REPLAY_WAIT_SECONDS
@@ -1960,6 +2102,8 @@ def init_storage(config):
     lectures.init()
     ratings.init()
     later_queue.init()
+    share_links.init()
+    share_links.sweep()
     media.init()
     wake_words.init()
 
@@ -2039,8 +2183,11 @@ if __name__ == "__main__":
     init_storage(connections.load_config())
     code_sandbox.warn_about_a_missing_token()
     notify.listeners.append(record_announcement)
+    notify.gate = quiet_hours.gate
     reply_wait.busy_checks.append(owner_activity.is_chatting)
     connections.call_listeners.append(memory_facts.note_tool_writes)
+    connections.call_listeners.append(memory_facts.version_tool_change)
+    threading.Thread(target=memory_text.finish_pending_at_start, args=(memory_hub,), name="memory-pending", daemon=True).start()
     held_actions.holding.report_dropped_after_restart()
     gpu_wait.queue_counters.append(chats_in_progress)
     threading.Thread(target=gpu_wait.refresh_loop, args=(connections.load_config,), name="gpu-busy", daemon=True).start()

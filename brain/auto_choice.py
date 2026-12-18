@@ -9,6 +9,7 @@ import model_choice
 import models
 import pc_lease
 import policy
+import speed_log
 import thinking_choice
 
 from attachments import is_picture_part
@@ -126,6 +127,8 @@ def turn_report(chosen: dict | None, raw: dict | None, tools_used: list | None) 
         report["incomplete"] = True
     if usage := usage_numbers(raw):
         report["usage"] = usage
+        if usage.get("tokens_per_second"):
+            speed_log.record(usage["tokens_per_second"])
     if (raw or {}).get(thinking_choice.THINKING_USED_KEY) is not None:
         report[thinking_choice.THINKING_USED_KEY] = bool(raw[thinking_choice.THINKING_USED_KEY])
     return report

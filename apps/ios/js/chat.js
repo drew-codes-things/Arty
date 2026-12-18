@@ -1,3 +1,4 @@
+import { timingFailure } from "./api.js";
 import { confidenceFor, shownTools } from "./confidence.js";
 import { ConversationStore, historyToSend, newChatModel, randomId, titleFor } from "./conversations.js";
 import { h, showToast } from "./dom.js";
@@ -11,7 +12,7 @@ import { allowCard, isCameraAction, phoneLink, photoQuestion, splitPhoneAction }
 import { CANT_THINK_NOTE, REPLY_MODES, THINKING_NOT_USED_NOTE, nextReplyMode, shownReplyMode, thinkingAvailable, thinkingNotUsed, thinksFor } from "./replymode.js";
 import { loadPreferences, savePreferences } from "./settings.js";
 import { SNOOZE_CHOICES, clearIfPast, isSnoozed, snoozeLabel, snoozeUntil } from "./snooze.js";
-import { REMOTE_SECTION, chatStats, defaultModel, drawnTabs, modelLabel, persistedPick, pickerTab, pickerTabs, replyModelLabel, statusLine } from "./turnstatus.js";
+import { REMOTE_SECTION, chatStats, defaultModel, drawnTabs, modelLabel, persistedPick, pickerTab, pickerTabs, replyModelLabel, statusLine, timingLine, timingTurnId } from "./turnstatus.js";
 
 const THINKING_TICK_MS = 1000;
 const HELD_TICK_MS = 1000;
@@ -631,6 +632,8 @@ export class ChatView {
       h("button", { type: "button", class: "link-button", onclick: () => this.copy(message.content) }, "Copy"),
     ];
     if (canRateReply(message, this.current.model, this.models, this.modelsLoaded)) actions.push(...this.ratingButtons(message, index));
+    const turnId = message.failed ? "" : timingTurnId(this.current.messages, index);
+    if (turnId) actions.push(h("button", { type: "button", class: "link-button", onclick: () => this.showTiming(index, turnId) }, "Timing"));
     if (message.failed && isLast && !this.turn) actions.push(h("button", { type: "button", class: "link-button accent", onclick: () => this.retry() }, "Retry"));
     const modelLabel = replyModelLabel(message.arty, this.models);
     return h("div", { class: `message assistant${message.failed ? " failed" : ""}` },
@@ -640,6 +643,7 @@ export class ChatView {
       message.phone ? this.phoneActionElement(message.phone) : null,
       message.tools?.includes("later_queued") ? h("p", { class: "notice" }, "Saved to answer later. Find it under More > Answer later.") : null,
       shownTools(message.tools).length ? h("div", { class: "message-tools" }, shownTools(message.tools).map((tool) => h("span", { class: "chip" }, tool))) : null,
+      message.timing ? h("p", { class: "notice" }, message.timing) : null,
       h("div", { class: "message-actions" }, actions, h("span", { class: "message-time" }, stampLabel(message.sent))));
   }
 
@@ -718,6 +722,16 @@ export class ChatView {
     if (this.current.id === conversationId) {
       this.current = saved;
       this.render();
+    }
+  }
+
+  async showTiming(index, turnId) {
+    const conversationId = this.current.id;
+    try {
+      const trace = await this.api.turnTrace(turnId, chatIdFor(conversationId));
+      this.patchMessage(conversationId, index, { timing: timingLine(trace) });
+    } catch (error) {
+      showToast(timingFailure(error));
     }
   }
 

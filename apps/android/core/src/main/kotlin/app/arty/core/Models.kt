@@ -15,6 +15,7 @@ class ArtyException(
     val fromBrain: Boolean = false,
     val accessLapsed: Boolean = false,
     val neverSent: Boolean = false,
+    val body: String = "",
 ) : Exception(message)
 
 /** A file uploaded to Arty (kept there for 24 hours). [kind] is "image", "audio", "video" or "other". */

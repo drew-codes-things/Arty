@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 import engine_guard
 import models
 import secret_scrub
+import turn_trace
 
 from settings import CONFIG_FILE
 
@@ -309,7 +310,9 @@ def sent_when_the_card_is_free(body: dict, send, may_send_again: Callable[[], bo
             if out_of_time or client_has_gone() or not is_busy(error, said) or not may_send_again():
                 raise readable_copy(error) from None
             log.info("the engine is busy with another model (%s); asking %s again", said[:200], body.get("model"))
+        paused_at = clock()
         pause(BUSY_PAUSE_SECONDS)
+        turn_trace.waited_for_the_card(clock() - paused_at)
 
 
 def is_a_server_fault(error: BaseException) -> bool:

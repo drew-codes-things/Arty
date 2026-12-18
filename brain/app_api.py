@@ -7,6 +7,7 @@ import later_queue
 import models
 import pc_lease
 import ratings
+import share_links
 
 JSON_LINES = "application/x-ndjson"
 
@@ -109,15 +110,18 @@ def session_changed(seconds: float | None) -> tuple[int, object]:
     return 200, {"leased": seconds > 0, "seconds": seconds}
 
 
-ROUTES = {"ratings": ratings_answer, "wait": wait_answer, "later": later_answer}
+ROUTES = {"ratings": ratings_answer, "wait": wait_answer, "later": later_answer, "shares": share_links.answer}
 
 
 def answer(method: str, segments: list[str], query: dict, body,
-           viewer: str | None = held_actions.ANY_CALLER) -> tuple[int, object] | None:
+           viewer: str | None = held_actions.ANY_CALLER,
+           creator: str = share_links.MAIN_CREATOR) -> tuple[int, object] | None:
     if segments[:2] == ["v1", "held"]:
         return held_answer(method, segments[2:], viewer)
     if segments[:2] == ["v1", "pc-session"]:
         return pc_session_answer(method, segments[2:], body, viewer)
     if len(segments) < 2 or segments[0] != "v1" or segments[1] not in ROUTES:
         return None
+    if segments[1] == "shares":
+        return share_links.answer(method, segments[2:], query, body, creator)
     return ROUTES[segments[1]](method, segments[2:], query, body)

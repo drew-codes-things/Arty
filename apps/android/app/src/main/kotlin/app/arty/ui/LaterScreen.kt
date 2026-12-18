@@ -20,13 +20,17 @@ import androidx.compose.ui.unit.dp
 import app.arty.ArtyViewModel
 import app.arty.core.LaterItem
 import app.arty.core.LaterView
+import app.arty.core.ShareView
 import kotlinx.coroutines.delay
 
 private const val LATER_REFRESH_MS = 15_000L
 
 @Composable
 fun LaterScreen(vm: ArtyViewModel) {
-    LaunchedEffect(Unit) { vm.refreshLater() }
+    LaunchedEffect(Unit) {
+        vm.refreshLater()
+        vm.refreshShares()
+    }
     val keepRefreshing = LaterView.anyInProgress(vm.later) && vm.foreground
     LaunchedEffect(keepRefreshing) {
         while (keepRefreshing) {
@@ -48,13 +52,14 @@ private fun LaterColumn(vm: ArtyViewModel) {
         )
         if (vm.later.isEmpty() && !vm.loading) EmptyState("Nothing is waiting and nothing has been answered later yet.")
         LazyColumn(contentPadding = PaddingValues(12.dp, 0.dp, 12.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(vm.later, key = { it.id }) { item -> LaterCard(item, onCancel = { vm.cancelLater(item) }) }
+            items(vm.later, key = { it.id }) { item -> LaterCard(item, vm, onCancel = { vm.cancelLater(item) }) }
+            item(key = "shared-links") { SharedLinks(vm) }
         }
     }
 }
 
 @Composable
-private fun LaterCard(item: LaterItem, onCancel: () -> Unit) {
+private fun LaterCard(item: LaterItem, vm: ArtyViewModel, onCancel: () -> Unit) {
     Card(ArtyColors.Signal) {
         Text(LaterView.statusWords(item.status), style = KickerStyle, color = ArtyColors.TextDim)
         Text(item.message, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 4.dp))
@@ -64,5 +69,6 @@ private fun LaterCard(item: LaterItem, onCancel: () -> Unit) {
                 ArtyTextButton("Cancel", onClick = onCancel, colour = ArtyColors.TextDim)
             }
         }
+        if (ShareView.canShare(item)) ShareControls(ShareView.LATER, item.id, vm)
     }
 }

@@ -27,6 +27,7 @@ one off at once; the shared keys keep working.
 | `POST /hooks/alert`, `/hooks/notify` | the homelab's own watchers alerting you | `ALERT_TOKEN`; refused if it isn't set |
 | `/arty-files/{id}/{token}/{name}` | a converted file Arty made | the token in the link; files go after 24 hours |
 | `/ios/...` | the iPhone web app's files | static files only; the app asks for a key before it talks to Arty |
+| `GET /shared/{token}`, `/shared/{token}/files/{n}` | one finished result the owner chose to share, read only | a random 256-bit token per link (only its hash is kept), an expiry of at most 30 days, revoke; same 404 for unknown, run-out and revoked links; 60 views a minute per address |
 
 Everything else answers 401 without a key.
 

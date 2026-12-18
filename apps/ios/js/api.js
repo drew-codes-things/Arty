@@ -15,6 +15,9 @@ const SESSION_ID = /^[0-9a-f]{16}$/;
 const BYTES_PER_MEGABYTE = 1024 * 1024;
 const MS_PER_SECOND = 1000;
 const NOT_FOUND = 404;
+const BAD_REQUEST = 400;
+const CONFLICT = 409;
+const MEMORY_VERSION_ID = /^\d{1,9}$/;
 const FORBIDDEN = 403;
 const GONE = 410;
 const NETWORK_FAILURE = 0;
@@ -25,6 +28,8 @@ const TUNNEL_BLIPS = new Set([NETWORK_FAILURE, TOO_MANY_REQUESTS, SERVER_ERROR, 
 const REFUSED_BY_CLOUDFLARE = 403;
 
 export const RESTARTED_MESSAGE = "Arty restarted before answering. Tap retry to ask again.";
+export const TRACE_GONE_MESSAGE = "Arty no longer has the timing for this reply: it keeps it for an hour.";
+const CHAT_ID_HEADER = "X-Arty-Chat-Id";
 export const EXPIRED_MESSAGE = "That answer took too long and Arty cleared it. Tap retry to ask again.";
 export const GAVE_UP_MESSAGE = "No answer after 20 minutes. Tap retry to ask again.";
 
@@ -34,6 +39,12 @@ export class ArtyError extends Error {
     this.name = "ArtyError";
     this.status = status;
   }
+}
+
+function memoryVersionId(id) {
+  const text = String(id ?? "");
+  if (!MEMORY_VERSION_ID.test(text)) throw new ArtyError(-1, "That isn't a memory version.");
+  return text;
 }
 
 export function artyFilePath(link) {
@@ -66,6 +77,14 @@ export function errorMessage(status, text) {
   if (status === 401 || status === 403) return "Access refused. The app's keys may have been changed.";
   if (status >= 502 && status <= 530) return "Arty's server isn't answering. The machine running its brain may be off.";
   return `Request failed (HTTP ${status}).`;
+}
+
+function parsedAnswer(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 function brainErrorText(text) {
@@ -137,7 +156,7 @@ export class ArtyApi {
     }
     if (response.status >= 400) {
       const text = await response.text().catch(() => "");
-      throw new ArtyError(response.status, errorMessage(response.status, text));
+      throw Object.assign(new ArtyError(response.status, errorMessage(response.status, text)), { answer: parsedAnswer(text) });
     }
     return response;
   }
@@ -188,6 +207,30 @@ export class ArtyApi {
     return this.request("PUT", "/v1/wake-words", { words, version });
   }
 
+  async quietHours() {
+    return this.request("GET", "/v1/quiet-hours");
+  }
+
+  async saveQuietHours(settings) {
+    return this.request("PUT", "/v1/quiet-hours", settings);
+  }
+
+  async watchers() {
+    return this.request("GET", "/v1/watchers");
+  }
+
+  async addWatcher(watcher) {
+    return this.request("POST", "/v1/watchers", watcher);
+  }
+
+  async changeWatcher(id, changes) {
+    return this.request("PUT", `/v1/watchers/${encodeURIComponent(id)}`, changes);
+  }
+
+  async deleteWatcher(id) {
+    return this.request("DELETE", `/v1/watchers/${encodeURIComponent(id)}`);
+  }
+
   async setRemoteControl(id, allow) {
     return this.request("POST", `/v1/devices/${encodeURIComponent(id)}/remote-control`, { allow: Boolean(allow) });
   }
@@ -226,6 +269,12 @@ export class ArtyApi {
       ...(Number.isInteger(confidence) ? { arty_confidence: confidence } : {}), ...(turnId ? { turn_id: turnId } : {}) };
     const reply = await this.request("POST", "/v1/chat/jobs", body);
     return reply.id;
+  }
+
+  async turnTrace(turnId, chatId = "") {
+    const response = await this.exchange("GET", `/v1/chat/turns/${encodeURIComponent(turnId)}/trace`,
+      { headers: chatId ? { [CHAT_ID_HEADER]: chatId } : {} });
+    return response.json();
   }
 
   async chatJob(id) {
@@ -363,6 +412,56 @@ export class ArtyApi {
     return this.request("DELETE", `/v1/later/${encodeURIComponent(id)}`);
   }
 
+  async memoryText() {
+    return this.request("GET", "/v1/memory/text");
+  }
+
+  async saveMemoryText(text, version, confirmLargeDelete = false) {
+    return this.memoryTextChange("PUT", "/v1/memory/text", { text, version, ...(confirmLargeDelete ? { confirm_large_delete: true } : {}) });
+  }
+
+  async memoryVersions() {
+    return (await this.request("GET", "/v1/memory/versions")).versions ?? [];
+  }
+
+  async memoryVersion(id) {
+    return this.request("GET", `/v1/memory/versions/${memoryVersionId(id)}`);
+  }
+
+  async rollbackMemory(id, version) {
+    return this.memoryTextChange("POST", `/v1/memory/versions/${memoryVersionId(id)}/rollback`, { version });
+  }
+
+  async memoryTextChange(method, path, body) {
+    try {
+      return { saved: true, ...(await this.request(method, path, body)) };
+    } catch (error) {
+      const answer = error.answer;
+      if (error.status === CONFLICT && Number.isInteger(answer?.confirm_large_delete)) {
+        return { confirmLargeDelete: answer.confirm_large_delete, message: error.message };
+      }
+      if (error.status === CONFLICT && typeof answer?.text === "string") {
+        return { stale: true, message: error.message, text: answer.text, version: answer.version };
+      }
+      if (error.status === BAD_REQUEST && Array.isArray(answer?.error?.lines)) {
+        return { refused: true, message: error.message, lines: answer.error.lines };
+      }
+      throw error;
+    }
+  }
+
+  async shares() {
+    return (await this.request("GET", "/v1/shares")).shares ?? [];
+  }
+
+  async createShare(kind, id, { hours, files = [] } = {}) {
+    return this.request("POST", "/v1/shares", { kind, id, ...(Number.isInteger(hours) ? { hours } : {}), files });
+  }
+
+  async revokeShare(id) {
+    return this.request("DELETE", `/v1/shares/${encodeURIComponent(id)}`);
+  }
+
   async memoryFacts({ offset = 0, limit = 20 } = {}) {
     return this.request("GET", `/v1/memory/facts?offset=${offset}&limit=${limit}`);
   }
@@ -409,4 +508,8 @@ export class ArtyApi {
   async startLecture(fileId, title) {
     return this.request("POST", "/v1/lectures", { file_id: fileId, title });
   }
+}
+
+export function timingFailure(error) {
+  return error?.status === NOT_FOUND ? TRACE_GONE_MESSAGE : error?.message ?? String(error);
 }
