@@ -26,6 +26,8 @@ CHAT_CARD_SECONDS = 24 * 3600
 STOPPED_TURNS_KEPT = 500
 SURFACES = {"telegram": "Telegram", "discord": "Discord", "iphone": "the iPhone app", "android": "the Android app",
             "desktop": "Arty Desktop", "voice": "voice", "web": "the web page"}
+NOT_AN_ANSWER_SOURCE = ("Only a tap in one of Arty's apps or bots, or a spoken or typed yes, answers an Allow card. A "
+                        "camera, a gesture or an unnamed source never does, so nothing was done.")
 MAIN_KEY_LABEL = "Arty's own key"
 NOTIFICATION_LINK_LABEL = "a notification link"
 CHAT_YES_LABEL = "a yes in the chat"
@@ -210,6 +212,10 @@ def use_chat_yes(owner: str, reason: str, answer_key: str) -> str | None:
     if card["state"] in (EXPIRED, PENDING):
         return EXPIRED_REPLY
     return ANSWERED_REPLY.format(line=closed_line(card))
+
+
+def is_answer_source(via) -> bool:
+    return isinstance(via, str) and via in SURFACES
 
 
 def answer_label(caller: remote_sessions.Caller, via) -> str:

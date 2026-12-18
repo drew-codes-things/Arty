@@ -287,7 +287,7 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
         print(f"[look] {len(seen)} chars" if not seen.startswith("Looking failed") else f"[look] {seen[:200]}", flush=True)
         note = LOOK_NOTE.format(seen=brain._with_typed_tags_escaped(seen)) + note
     generator = brain.llm_stream(user_text, note=call.note_for(note), arty_started=arty_started,
-                                 **brain.thinking_option(INSTANT if look else thinking))
+                                 **brain.thinking_option(INSTANT if look else thinking), **brain.spoken_option(speak))
 
     def emit(segment):
         nonlocal index
@@ -309,6 +309,9 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
                     break
                 if isinstance(delta, brain.LastRound):
                     last_round = delta.text
+                    continue
+                if isinstance(delta, brain.ResultCard):
+                    yield _ndjson({"type": "result_card", "card": delta.card})
                     continue
                 if isinstance(delta, brain.TurnNumbers):
                     numbers = delta.report

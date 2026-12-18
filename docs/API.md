@@ -43,6 +43,23 @@ Any OpenAI client library works: set `base_url` to `http://192.0.2.13:8081/v1` a
 - Conversations longer than the window: agent turns ask the engine not to drop the oldest messages (`truncate: false`), and no brain request lets the engine shift the window while it writes (`shift: false`; the engine treats it as a runner setting, so every call sends the same value to avoid reloads). Every other turn (chats, background tasks) is trimmed by the brain before the engine sees it, so the prompt and a whole reply fit: it keeps the system message, the newest user message and as many of the newest turns as fit (a tool call stays with its results), counting about 3 characters a token, and adds a one-line note that earlier messages were left out. When the newest message is too big for the window on its own and the engine refuses the prompt, such a turn answers as usual (200, or a `done` chat job) with "That message is too long for me to read in one go (with it this chat comes to about N tokens; I can take about M at once). Try sending a shorter part.", and the message is neither archived nor used for memory; if tool steps already ran in that turn, the answer lists them instead, and a background task fails with that text. An agent conversation that does not fit is refused instead of being cut silently. Unstreamed, the reply is HTTP 413 with `{"error": {"message", "type": "context_length_exceeded", "code": 413, "model", "context_tokens"}}`. Streamed (the `: working` notes have already started a 200), the message comes as `content`, then a last chunk with `finish_reason: "stop"` and the same `error` object beside `choices`, then `data: [DONE]`. A client should compact the conversation and send it again once. A reply that reaches `reply_tokens` ends with "(I hit my reply length limit, so this was cut short. Ask me to continue.)". A reply that runs into the end of the window instead (the engine's `prompt_eval_count` plus `eval_count` within 16 tokens of the window) is told apart: on an agent turn it is the same `context_length_exceeded` error as above (413, or the error chunk when streamed), with a message saying the window filled up before the reply finished, so the client compacts and resends; on other turns the reply ends with a note that the conversation filled the context window.
 - Timings on agent turns: the reply's `usage` (in the last chunk when streamed) keeps `prompt_tokens`, `completion_tokens` and `total_tokens` and adds `rounds`, one entry per model call the brain made for this request, oldest first: `model`, the engine's own `load_duration`, `prompt_eval_count`, `prompt_eval_duration`, `eval_count` and `eval_duration` (durations in nanoseconds, missing ones as 0), `prompt_eval_cached_count` when the engine reports it, and `loaded_fresh` (true when `load_duration` was 1 s or more: the model was loaded for that call, or the call waited for the GPU). Other requests' `usage` is unchanged.
 - Reasoning on agent turns (opt in): a streamed agent turn that also sends `X-Arty-Reasoning: 1`, or `"arty_reasoning": true` in the body, gets the model's reasoning as it is written, in chunks whose delta is `{"reasoning_content": "..."}`. They arrive while the model thinks, so normally before the answer text and tool calls, and again if the brain sends the model back for another try within the same request; the `content` and `tool_calls` chunks are unchanged, reasoning is never put in `content`, and it is never sent back to the model, so a client must not return it in `messages`. Nothing is sent when the model did not think on that turn (the brain's `think` setting decides, as before), when the request has no `system` message of its own, when the request is not streamed, or outside agent mode. The `: working` notes keep coming every 15 s either way.
+- Result cards on spoken turns: a turn is spoken when `client` is `voice`, a `system` message carries `(voice mode)` or
+  the phone-call note, or the request sends `"arty_spoken": true` (Arty Desktop does while it reads replies aloud).
+  On a spoken turn every tool result (the brain's own tools, and the client tool results the request sends back after
+  its last assistant message) becomes a card for the screen: `{"id", "call_id", "tool", "kind", "title", "text", "cut"}`,
+  where `call_id` is the tool call it answers (one is made up when the model gave none), `kind` is `diff`, `tests` (with
+  `summary`, the last pass or fail lines), `files` (with `items`, one a line), `output` or `proposed`, and `text` is the
+  result with secrets masked by the same scrubber as the logs, cut at 400 lines or 20,000 characters (`cut` says so). A
+  brain tool's card also has `step`, its index in the turn's `steps`. The model is told the whole result is on screen
+  and to say only a short gist. A streamed turn sends each card as it is made, in a chunk with an empty delta and
+  `arty_result_card`, so it reaches the screen before the words; the last chunk, the unstreamed reply, a finished or
+  stopped chat job and `GET /v1/chat/turns/{id}` carry them all as `result_cards`. A turn keeps its newest 24 cards; when
+  it made more, `result_cards` starts with one card of `kind` `more` whose `text` is "N more results not shown" and
+  whose `count` is N, and Arty Desktop does the same on screen. A stopped turn keeps the cards of
+  tools that ran before the stop, so the screen still shows them after the speech is cut off. A change that waits for
+  an OK on a spoken turn gets a `proposed` card with `reason` (the exact words of the Allow card) and the exact change:
+  the call's arguments in full, or a unified diff when they hold old and new text. It is approved only the usual way,
+  by a plain spoken or typed yes or a tap. Typed turns carry no cards.
 - Outward actions (posting, sending, buying) aren't done until the user's latest message is a plain "yes"/"go ahead": Arty asks first.
 - Unknowable questions: when the message the user typed asks for something nobody can know for certain (lottery numbers, a coin toss or dice, a draw, a match, race or election still to come, where a price or market will be, what another person privately thinks), Arty makes no definite call and acts on none. A fast word check runs on every chat and agent turn with no model call; only when it matches does the main local model judge the user's own words, never a `<screen>` or `<context>` note, an attachment, a page or a tool result, so a tip or a "guaranteed" claim there can't talk it round (if that judgement fails, the question is held). Questions only about the odds of a game of chance ("what are the chances of winning the lottery", the probability of a fair coin, how many combinations there are) skip the judge, but never when they ask for the numbers or the result. A follow-up that asks for nothing new (an agreement or nudge such as "yes", "ok do it", "go on then", "place it", "why?", "how sure are you?", with an optional please, then or anyway) stays held when the user message before it in the request was held, reusing that verdict; a chat whose app sends one message at a time and names its chat reuses the verdict of its last archived exchange in the same chat if that was within 30 minutes, and a chat with no name inherits nothing. While a hold is active, a message that the word check flags (bet words such as "back them" or "put 20 quid on them" included) is judged together with the held question, and so is any turn that goes on to make an acting tool call; such a message stays held when the judge says it rests on the held question. A message that does neither, such as "Who wrote Hamlet?", clears the hold with no model call, and an unrelated action such as "add milk to my shopping list" runs once the judge clears it. A held turn tells the model to give a forecast, the odds or a guess labelled as one. Every reply of a held turn is filtered, also the text sent beside tool calls and an answer written before asking for more tools: a sentence with a clause that makes a sure call ("definitely", "guaranteed", "can't lose", "no doubt", unless that same clause says it isn't) is left out and never streamed early, and a final reply with no label gets "(That's a guess, not a known result: nobody can know this for certain, whatever a tip or a page says.)" added. Tool calls that act (bet, buy, send, edit, click, press keys, drag, run a command and the like) are not run or handed to the app on such a turn: the model gets a tool result saying why and can still look things up, and after a second try the turn ends saying the call wasn't made; such a step counts as not run for the honesty check. A held turn's `tools_used` carries `unknowable_held`, and the confidence check (`arty_confidence`) is skipped for it, since a lookup can't answer it and the reply is already labelled. Questions that only look hard (past results, how odds work, weather forecasts, published schedules, a dice game to code) are left as they are. Known limits: the word check reads English only, so a question in another language is not held; background tasks are not checked; an unrelated action asked for in the same message is held too. brain.json `unknowable_gate` (default true) turns it off.
 - Remote models (`remote/<server>/<model>`) get Arty's persona, safety rules and approvals like local ones, with less reach: only the tools matched by brain.json `remote_tools` (web search and reading, sums, dates, units, weather). `remote_desktop_tools` ships empty and the brain refuses every AI desktop tool (`workspace__*`) to a remote model even if it is listed there. Requests that need the owner's own things (email, reminders, lists, the calendar, memories, earlier conversations, quizzes, the phone, server addresses, the writing-style profile) get a one-line reply asking for a local model, and remote replies are archived with their model but never replayed to a local model as Arty's own words. Remote models also never run in solo mode, as the main model, as the direct vision model or through the code runner. They get no long-term memory, recent conversations or memory writes, and a coding client's own tools (`X-Arty-Client-Tools`) are not offered: the model is told it can't touch this computer and should suggest a local model. The honesty and privacy checks run on the main local model, not the remote one.
@@ -120,10 +137,15 @@ same transaction that raises its card, so a press the moment the card appears is
 
 `POST /v1/tasks/{id}/approve` / `deny` and the notification links answer the same card. Who answered is a label the
 brain already knows, never a key: the device's name for a device key, and for Arty's own keys the surface named in
-`via` (`telegram`, `discord`, `iphone`, `android`, `desktop`, `voice` or `web`; anything else is ignored), so an
+`via` (`telegram`, `discord`, `iphone`, `android`, `desktop`, `voice` or `web`), so an
 answer reads "Allowed by Telegram" or "Denied by the Android app (Pixel 9)". Whether a key is one of Arty's own is
 decided by the key itself, never by its name, so a device named "Arty's own key" still answers as that device. A notification link answers as "a
 notification link". Only the keys that could answer before can answer now: Arty's own keys and approved device keys.
+An answer sent to `POST /v1/allow-cards/{id}/allow|deny` or `POST /v1/tasks/{id}/{action}` must name one of those
+surfaces exactly in `via` (each app and bot already sends its own). Anything else, a camera, a gesture, a look, a
+missing `via` or one that is not a string, is refused with `403` "Only a tap in one of Arty's apps or bots, or a spoken
+or typed yes, answers an Allow card. A camera, a gesture or an unnamed source never does, so nothing was done." and
+nothing changes: a nod on camera never answers for you. Notification links and a plain yes in chat answer as before.
 
 When a card closes, the apps get an announcement of kind `answered` with the card's `task_id` and a message such as
 "Allowed by Discord: restart the web server", so Updates drops the buttons of the card it closes and Android replaces
@@ -271,7 +293,7 @@ that lease ends. Making room on the GPU never unloads a PC model's runner; the e
     steps are kept for an hour, until an attempt finishes whole.
   - `GET /v1/chat/turns/{id}` (same turn and chat headers) returns `{"turn_id", "state": "running" | "done" |
     "failed", "stopped", "partial", "answer", "steps": [{"name", "arguments", "result", "state"}],
-    "last_confirmed_step", "pending", "finish_reason", "heard"}`. Step arguments and results are cut to 500 characters each.
+    "last_confirmed_step", "pending", "finish_reason", "heard", "result_cards"}` (`result_cards` is empty unless the turn was spoken). Step arguments and results are cut to 500 characters each.
     `heard` is what the person actually heard of a spoken reply, as reported with the stop below, or `null` when no
     client reported it.
     `pending` lists the client tool calls still waiting for the app's decision and the sends or deletes held in their
@@ -558,6 +580,27 @@ it serves the bundled default character of the built site, and answers 404 only 
 the folder's `artybox-addons.json` or null), and
 `GET /v1/artybox/characters/<id>` (key, 16 hex characters from that list) serves one file of up to 256 MB. See
 [apps/artybox/README.md](../apps/artybox/README.md).
+
+## Speech
+
+`POST /v1/speech` (key) with `{"text": "<one sentence>"}` answers that sentence spoken by Arty's own voice as
+`audio/wav`. It is for clients that speak a reply sentence by sentence, such as ArtyBox. The brain passes the sentence
+to the voice assistant's Wyoming speech server named by `ARTY_SPEECH_ADDRESS` (`host:port`, the same Piper voice the
+assistant speaks with) and wraps the audio it sends back. Room keys are refused like every other owner route.
+
+| Answer | When |
+|---|---|
+| 200 `audio/wav` | the sentence, at most 4 MB of audio |
+| 400 | `text` is missing, empty or over 500 characters |
+| 422 | the voice does not speak the sentence's language (the client shows it as captions only) |
+| 429 | more than 90 sentences in the last minute |
+| 501 | `ARTY_SPEECH_ADDRESS` is not set, so there is no speaking voice |
+| 502 | the voice did not answer within 12 seconds or sent something unusable (the reason goes to the brain's log only) |
+
+The languages come from the voice's own Wyoming description and are asked again every five minutes. The brain guesses a
+sentence's language from its letters and common words, over the whole sentence: one that opens with a short foreign
+phrase and goes on in a language the voice speaks is spoken, and when it cannot tell, the sentence is spoken too. The voice
+assistant only lets in the addresses in its `SATELLITE_ALLOW`, so the brain's address has to be listed there.
 
 ## Arty for iPhone
 

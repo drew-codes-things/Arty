@@ -38,6 +38,7 @@ import policy
 import private_check
 import private_text
 import recall_left_out
+import result_cards
 import revision_plan
 import run_requests
 import secret_scrub
@@ -1830,7 +1831,8 @@ def run_tool_call(turn: AgentTurn, call: dict, calls: list) -> dict | None:
     if outcome is not None:
         return outcome
     note_a_desktop_sign_in(turn, name, result)
-    record_tool_result(turn, name, arguments, result)
+    shown = result_cards.show_result(result_cards.call_id_of(call), name, result, recorded)
+    record_tool_result(turn, name, arguments, result, result_cards.ON_SCREEN_NOTE if shown else "")
     return None
 
 
@@ -1905,6 +1907,9 @@ def holds_for_approval(turn: AgentTurn, reason: str, background_holds: bool = Tr
 
 
 def wait_for_approval(turn: AgentTurn, reason: str, call: dict, calls: list) -> dict:
+    if turn.is_chat and not policy.pretends_to_ask(reason):
+        name, arguments = call_parts(call)
+        result_cards.show_proposed(result_cards.call_id_of(call), name, arguments, reason)
     return hold_for_approval(reason, call, calls, turn.run.background, turn.state, turn.requested, turn.add, turn.tool_log,
                              turn.raw)
 
@@ -2043,12 +2048,12 @@ def snapshot_before_desktop_work(turn: AgentTurn, name: str):
         store.update_task(task["id"], snapshot_taken=1)
 
 
-def record_tool_result(turn: AgentTurn, name: str, arguments: dict, result: str):
+def record_tool_result(turn: AgentTurn, name: str, arguments: dict, result: str, shown_note: str = ""):
     log.info("tool %s(%s) -> %d chars", name, json.dumps(arguments)[:200], len(result))
     if name != "use_tools" and TOOL_FAILED.search(result):
         turn.context["failed"].append((name, result.strip().splitlines()[0][:200] if result.strip() else "no result"))
         result += FAILED_NOTE
-    turn.add({"role": "tool", "content": result, "tool_name": name})
+    turn.add({"role": "tool", "content": result + shown_note, "tool_name": name})
     if own_results_read_outside_content([name], turn.rules):
         turn.read_outside_content = True
     if turn.run.background and turn.run.task:

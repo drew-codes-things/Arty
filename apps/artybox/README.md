@@ -63,6 +63,13 @@ it copies the plain `.vrm` files directly in it (names of letters, digits, space
 `artybox-addons.json` if there is one (a plain file of at most 1 MB) to `/srv/ai/artybox/characters` (root only) and adds the drop-in `artybox-characters.conf`; a file over 256 MB is named
 and left out, and a link stops the deploy. Left empty, the characters on the server are not changed.
 
+## Speaking
+
+ArtyBox speaks Arty's replies with Arty's own voice, one sentence at a time, through `POST /v1/speech` (see
+[docs/API.md](../../docs/API.md#speech)). The brain needs `ARTY_SPEECH_ADDRESS` pointing at the voice assistant's
+Wyoming port, and the voice assistant needs the brain's address in `SATELLITE_ALLOW`. Without them the route answers
+501 and ArtyBox shows replies as captions only, as before.
+
 ## How each app opens it
 
 | App | What it does |

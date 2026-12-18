@@ -336,6 +336,39 @@ h2 { letter-spacing: -.015em; font-weight: 600; }
 .act b { color: var(--text); font-weight: 500; }
 .act span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+.result-card {
+  align-self: stretch;
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  animation: rise-in var(--dur-rise) var(--ease);
+}
+.result-card.proposed { border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: var(--accent-tint); }
+.result-head { display: flex; gap: var(--s-2); align-items: baseline; margin-bottom: var(--s-2); }
+.result-head b { color: var(--text); font-weight: 600; }
+.result-tool { color: var(--faint); font-size: var(--fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.result-text {
+  margin: 0;
+  max-height: 360px;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  white-space: pre;
+  user-select: text;
+}
+.result-text .diff-added { color: var(--ok); }
+.result-text .diff-removed { color: var(--danger); }
+.result-text .diff-hunk { color: var(--faint); }
+.result-text .diff-file { color: var(--text); font-weight: 600; }
+.result-summary { margin: 0 0 var(--s-2); font-weight: 600; }
+.result-summary.passed { color: var(--ok); }
+.result-summary.failed { color: var(--danger); }
+.result-files { margin: 0; padding-left: var(--s-4); font-family: var(--mono); font-size: var(--fs-xs); line-height: 1.6; }
+.result-note { margin: var(--s-2) 0 0; color: var(--muted); font-size: var(--fs-xs); }
+.result-more { align-self: stretch; margin: 0; color: var(--muted); font-size: var(--fs-xs); }
+
 .ask {
   align-self: stretch;
   padding: var(--s-4);

@@ -20,6 +20,11 @@ ARGUMENT_NAME_CHARS = 100
 HEARD_CHARS = 8000
 ANY_CLIENT = ""
 PHONE_BATTERY_NOTE = re.compile(r"\n\n<context>the phone is at \d{1,3}% battery(?: and charging|, not charging)</context>\Z")
+MAX_RESULT_CARDS = 24
+MORE_KIND = "more"
+MORE_TITLE = "More results"
+MORE_TEXT = {1: "1 more result not shown"}
+MORE_TEXT_MANY = "{count} more results not shown"
 RUNNING, DONE, FAILED = "running", "done", "failed"
 STEP_STARTED, STEP_CONFIRMED, STEP_FAILED = "started", "confirmed", "failed"
 
@@ -61,6 +66,8 @@ class TurnRecord:
     replayable: bool = True
     texts_before_stop: int = 0
     past_last_stop: bool = False
+    result_cards: list[dict] = field(default_factory=list)
+    result_cards_left_out: int = 0
     heard: str | None = None
     trace: turn_trace.TurnTrace = field(default_factory=turn_trace.TurnTrace)
     changed: threading.Condition = field(default_factory=threading.Condition, repr=False)
@@ -88,6 +95,19 @@ class TurnRecord:
         with self.changed:
             self.partial.append(text)
             self.changed.notify_all()
+
+    def add_result_card(self, card: dict) -> None:
+        with self.changed:
+            self.result_cards.append(card)
+            if len(self.result_cards) > MAX_RESULT_CARDS:
+                del self.result_cards[0]
+                self.result_cards_left_out += 1
+            self.changed.notify_all()
+
+    def shown_result_cards(self) -> list[dict]:
+        with self.changed:
+            more = [more_card(self.key, self.result_cards_left_out)] if self.result_cards_left_out else []
+            return [*more, *self.result_cards]
 
     def wait_for_news(self, texts_seen: int, seconds: float) -> tuple[list[str], bool]:
         with self.changed:
@@ -245,6 +265,12 @@ class TurnRecords:
         record.last_seen = self.clock()
 
 
+def more_card(key: str, count: int) -> dict:
+    return {"id": f"more-{hashlib.sha256(key.encode()).hexdigest()[:10]}", "call_id": "", "tool": "", "kind": MORE_KIND,
+            "title": MORE_TITLE, "text": MORE_TEXT.get(count, MORE_TEXT_MANY.format(count=count)), "cut": False,
+            "count": count}
+
+
 def without_notes(message):
     if not isinstance(message, dict) or message.get("role") != "user":
         return message
@@ -305,7 +331,8 @@ def view(record: TurnRecord, held: list[dict]) -> dict:
     return {"turn_id": record.key, "state": record.state, "stopped": record.stopped, "partial": record.shown_text(),
             "answer": shown_answer(record), "steps": [step_view(step) for step in record.steps],
             "last_confirmed_step": confirmed_step(record), "pending": [*pending_tool_calls(record), *held],
-            "finish_reason": record.finish_reason if record.state == DONE else "", "heard": record.heard}
+            "finish_reason": record.finish_reason if record.state == DONE else "", "heard": record.heard,
+            "result_cards": record.shown_result_cards()}
 
 
 records = TurnRecords()

@@ -312,6 +312,9 @@ voice (Piper) on one port, and Arty's brain for the words in between. It is off 
 Wyoming has no keys, so only the addresses listed there may connect (comma separated, in
 `/etc/arty-voice/secrets.env`). `SATELLITE_PORT` defaults to 10300 and `SATELLITE_HOST` to 0.0.0.0.
 
+The brain uses the same port for `POST /v1/speech` (ArtyBox's spoken replies): set `ARTY_SPEECH_ADDRESS` to
+`<ai-arty address>:10300` for the brain and add the brain's address to `SATELLITE_ALLOW`.
+
 On the satellite: speech to text and text to speech are both `<ai-arty address>:10300` (leave the voice empty); the
 chat model endpoint is the brain's `http://<brain address>:8081/v1` with model `Arty` and the brain's API key.
 

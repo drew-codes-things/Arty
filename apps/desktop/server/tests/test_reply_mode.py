@@ -45,7 +45,7 @@ def sent_to_the_brain(monkeypatch, thinking):
 def recorded_replies(monkeypatch):
     seen = []
 
-    def reply(user_text, note="", arty_started=False, thinking=None):
+    def reply(user_text, note="", arty_started=False, thinking=None, spoken=False):
         seen.append((user_text, thinking))
         yield "Done."
 

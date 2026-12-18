@@ -85,6 +85,7 @@ import ratings
 import fail_cases
 import recall_left_out
 import remote_sessions
+import result_cards
 import quiet_hours
 import reply_wait
 import research
@@ -96,6 +97,7 @@ import server_alerts
 import secret_scrub
 import share_links
 import sharing
+import speaking_voice
 import starfire_rules
 import store
 import style
@@ -151,6 +153,7 @@ __all__ = ["APP_NOTES", "AgentRun", "NOT_A_FACT", "OFFER_SENTENCE", "ARTY_ENGINE
 ALERT_TOKEN = os.environ.get("ALERT_TOKEN", "")  # Uptime Kuma's webhook puts this in its URL
 MAX_BODY_BYTES = 64 * 1024 * 1024  # chat requests can carry full-size photos as base64
 MEMORY_TEXT_ROUTE = ["v1", "memory", "text"]
+SPEECH_ROUTE = speaking_voice.SEGMENTS
 UNKEYED_BODY_BYTES = 4096
 TASK_ACTIONS = ("done", "approve", "deny", "cancel")
 CARD_ANSWERS = {"allow": "approve", "deny": "deny"}
@@ -828,7 +831,7 @@ class ChatJobs:
         return sum(1 for job in self.jobs.values() if job["status"] == "running")
 
     def start(self, messages, model, client="", names_a_model=False, caller=None, turn_key="", fingerprint="", thinking=None,
-              confidence=None, request_id="") -> str:
+              confidence=None, request_id="", spoken=False) -> str:
         job_id = uuid.uuid4().hex
         with self.lock:
             now = time.time()
@@ -852,7 +855,7 @@ class ChatJobs:
         archive.begin_chat(chat)
         try:
             threading.Thread(target=self._run, args=(job_id, messages, model, client, names_a_model, caller, record, thinking,
-                                                      confidence),
+                                                      confidence, spoken),
                              daemon=True).start()
         except BaseException:
             archive.end_chat(chat)
@@ -870,30 +873,35 @@ class ChatJobs:
         return None
 
     def _run(self, job_id, messages, model, client, names_a_model=False, caller=None, record=None, thinking=None,
-             confidence=None):
+             confidence=None, spoken=False):
         try:
-            self._answer_job(job_id, messages, model, client, names_a_model, caller, record, thinking, confidence)
+            self._answer_job(job_id, messages, model, client, names_a_model, caller, record, thinking, confidence, spoken)
         finally:
             archive.end_chat((caller or NO_CALLER).chat)
 
-    def _answer_job(self, job_id, messages, model, client, names_a_model, caller, record, thinking, confidence):
+    def _answer_job(self, job_id, messages, model, client, names_a_model, caller, record, thinking, confidence, spoken=False):
         record = record or turn_records.records.claim("")[0]
         with turn_trace.tracing(record.trace):
             record.trace.mark(turn_trace.STARTED)
-            self._answer_traced_job(job_id, messages, model, client, names_a_model, caller, record, thinking, confidence)
+            self._answer_traced_job(job_id, messages, model, client, names_a_model, caller, record, thinking, confidence,
+                                    spoken)
         record.trace.mark(turn_trace.SLOT_RELEASED)
 
-    def _answer_traced_job(self, job_id, messages, model, client, names_a_model, caller, record, thinking, confidence):
+    def _answer_traced_job(self, job_id, messages, model, client, names_a_model, caller, record, thinking, confidence,
+                           spoken=False):
         chosen = {}
         with turn_records.records.running(record):
             try:
-                with main_calls.answering_while(lambda: self.is_watched(job_id) and not record.stopped):
+                with main_calls.answering_while(lambda: self.is_watched(job_id) and not record.stopped), \
+                        result_cards.collecting(self.card_adder(job_id, record) if spoken else None):
+                    messages = result_cards.with_client_results_shown(messages)
                     answer, tools_used, raw, _ = run_turn(messages, model, on_text=lambda text: self._add_partial(job_id, record, text),
                                                           client=client, on_model=lambda pick: self._set_model(job_id, chosen, pick),
                                                           early_text_replaced=True, names_a_model=names_a_model, caller=caller,
                                                           turn_key=record.key, thinking=thinking, confidence=confidence)
                 report = auto_choice.turn_report(chosen, raw, tools_used)
-                outcome = {"status": "done", "answer": answer, "tools_used": tools_used, "arty": report}
+                outcome = {"status": "done", "answer": answer, "tools_used": tools_used, "arty": report,
+                           **result_card_fields(record)}
                 turn_records.records.finish(record, answer, tools_used, [], "stop", {}, report, record.completion_id,
                                             record.completed_at, replayable=pc_lease.INCOMPLETE_TOOL not in (tools_used or []))
             except Exception:
@@ -906,7 +914,8 @@ class ChatJobs:
         if record.stopped:
             outcome = stopped_job_outcome(record)
         elif finished and record.state == turn_records.DONE:
-            outcome = {"status": "done", "answer": record.answer, "tools_used": record.tools_used, "arty": record.report}
+            outcome = {"status": "done", "answer": record.answer, "tools_used": record.tools_used, "arty": record.report,
+                       **result_card_fields(record)}
         else:
             outcome = {"status": "failed", "error": GENERIC_ERROR}
         self._settle(job_id, outcome)
@@ -921,6 +930,14 @@ class ChatJobs:
         with self.lock:
             if job_id in self.jobs:
                 self.jobs[job_id]["arty"] = dict(pick)
+
+    def card_adder(self, job_id, record):
+        def add_card(card):
+            record.add_result_card(card)
+            with self.lock:
+                if job_id in self.jobs:
+                    self.jobs[job_id]["result_cards"] = record.shown_result_cards()
+        return add_card
 
     def _add_partial(self, job_id, record, text):
         record.add_text(text)
@@ -949,7 +966,12 @@ class ChatJobs:
 
 def stopped_job_outcome(record) -> dict:
     return {"status": "done", "answer": record.stopped_text(), "tools_used": record.tools_used,
-            "arty": {**record.report, "stopped": True}}
+            "arty": {**record.report, "stopped": True}, **result_card_fields(record)}
+
+
+def result_card_fields(record) -> dict:
+    cards = record.shown_result_cards()
+    return {"result_cards": cards} if cards else {}
 
 
 chat_jobs = ChatJobs()
@@ -1488,6 +1510,8 @@ class Handler(BaseHTTPRequestHandler):
         return caller_identity(self.headers.get("Authorization", ""), request, self.headers.get("X-Arty-Chat-Id", ""))
 
     def answer_label(self, request: dict) -> str:
+        if not allow_cards.is_answer_source(request.get("via")):
+            raise ApiError(403, allow_cards.NOT_AN_ANSWER_SOURCE)
         return allow_cards.answer_label(remote_caller(self.headers.get("Authorization", "")), request.get("via"))
 
     def send_allow_cards(self, query: dict):
@@ -1596,6 +1620,8 @@ class Handler(BaseHTTPRequestHandler):
         if segments[:2] == ["v1", "fail-cases"]:
             self.require_main_key(fail_cases.NEEDS_MAIN_KEY)
             return self.send_json(*fail_cases.answer("POST", segments[2:], request, self.fail_case_turn_key(request)))
+        if segments == SPEECH_ROUTE:
+            return self.send_speech(request)
         if segments == ["v1", "watchers"]:
             return self.send_json(201, self.changed_watcher(owner_watchers.create, request, connections.load_config()))
         if segments == ["v1", "rules"]:
@@ -1678,7 +1704,8 @@ class Handler(BaseHTTPRequestHandler):
                                          turn_key=self.turn_key(request, caller),
                                          fingerprint=turn_records.fingerprint(request.get("messages")),
                                          thinking=thinking_choice.requested(request),
-                                         confidence=confidence_check.requested(request), request_id=request_id)
+                                         confidence=confidence_check.requested(request), request_id=request_id,
+                                         spoken=result_cards.is_spoken_turn(client, system_text_of(messages), request))
             except ChatJobs.Busy:
                 raise ApiError(503, "Arty is busy with other answers; try again in a moment") from None
             except turn_records.TurnIdReused:
@@ -1761,6 +1788,21 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         while chunk := handle.read(1 << 20):
             self.wfile.write(chunk)
+
+    def send_speech(self, request):
+        try:
+            audio = speaking_voice.speak(request)
+        except ApiError as error:
+            if error.__cause__ is not None:
+                log.warning("the speaking voice failed: %s", error.__cause__)
+            raise
+        self.send_response(200)
+        self.send_header("Content-Type", speaking_voice.CONTENT_TYPE)
+        self.send_header("Content-Length", str(len(audio)))
+        for name, value in speaking_voice.AUDIO_HEADERS.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(audio)
 
     def artybox_character(self):
         found = artybox_app.avatar_file()
@@ -1993,11 +2035,15 @@ class Handler(BaseHTTPRequestHandler):
         turn = (messages, requested_model, client_tools, skip_groups)
         turn_key = record.key
         chosen = {}
+        spoken = result_cards.is_spoken_turn(client, system_text_of(messages), request)
         if not request.get("stream"):
             try:
-                answer, tools_used, raw, client_calls = run_turn(*turn, client=client, any_installed=any_installed, agent=agent,
-                                                                 on_model=chosen.update, names_a_model=names_a_model, caller=caller,
-                                                                 turn_key=turn_key, thinking=thinking, confidence=confidence)
+                with result_cards.collecting(record.add_result_card if spoken else None):
+                    answer, tools_used, raw, client_calls = run_turn(*with_results_shown(turn), client=client,
+                                                                     any_installed=any_installed, agent=agent,
+                                                                     on_model=chosen.update, names_a_model=names_a_model,
+                                                                     caller=caller, turn_key=turn_key, thinking=thinking,
+                                                                     confidence=confidence)
             except WindowOverflow as overflow:
                 return self.send_json(overflow.status, {"error": overflow.details()})
         else:
@@ -2019,10 +2065,16 @@ class Handler(BaseHTTPRequestHandler):
 
             def send_reasoning(text):
                 send_chunk({"reasoning_content": text})
+
+            def send_card(card):
+                record.add_result_card(card)
+                if stream.open:
+                    send_chunk({}, arty_result_card=card)
             try:
-                with stream, main_calls.answering_while(lambda: turn_records.records.keeps_going(record, stream.open)):
+                with stream, main_calls.answering_while(lambda: turn_records.records.keeps_going(record, stream.open)), \
+                        result_cards.collecting(send_card if spoken else None):
                     answer, tools_used, raw, client_calls = run_turn(
-                        *turn, on_text=send_early, client=client, any_installed=any_installed, agent=agent,
+                        *with_results_shown(turn), on_text=send_early, client=client, any_installed=any_installed, agent=agent,
                         on_thinking=content_screen.SentenceGuardedText(send_reasoning, earlier_words(messages), last_user_text(messages))
                         if agent and asked_for_reasoning else None, on_model=chosen.update, names_a_model=names_a_model,
                         caller=caller, turn_key=turn_key, thinking=thinking, confidence=confidence)
@@ -2059,6 +2111,10 @@ class Handler(BaseHTTPRequestHandler):
             finish_stream(send_chunk, stream, sent, record)
 
 
+def with_results_shown(turn: tuple) -> tuple:
+    return (result_cards.with_client_results_shown(turn[0]), *turn[1:])
+
+
 def chunk_sender(stream, completion_id, created):
     def send_chunk(delta, finish=None, **extra):
         chunk = {"id": completion_id, "object": "chat.completion.chunk", "created": created, "model": MODEL_ID,
@@ -2078,13 +2134,13 @@ def finish_stream(send_chunk, stream, sent, record):
         send_chunk({"content": rest} if sent else {"role": "assistant", "content": rest})
     if record.calls:
         send_chunk({"tool_calls": [{"index": i, **call} for i, call in enumerate(record.calls)]})
-    send_chunk({}, finish=record.finish_reason, usage=record.usage, arty=record.report)
+    send_chunk({}, finish=record.finish_reason, usage=record.usage, arty=record.report, **result_card_fields(record))
     stream.write(b"data: [DONE]\n\n")
 
 
 def finish_stopped_stream(send_chunk, stream, sent, record):
     send_chunk({} if sent else {"role": "assistant", "content": ""}, finish="stop", usage=record.usage,
-               arty={**record.report, "stopped": True})
+               arty={**record.report, "stopped": True}, **result_card_fields(record))
     stream.write(b"data: [DONE]\n\n")
 
 
@@ -2092,14 +2148,15 @@ def stopped_body(record):
     message = {"role": "assistant", "content": record.stopped_text()}
     return {"id": record.completion_id, "object": "chat.completion", "created": record.completed_at, "model": MODEL_ID,
             "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
-            "usage": record.usage, "tools_used": record.tools_used, "arty": {**record.report, "stopped": True}}
+            "usage": record.usage, "tools_used": record.tools_used, "arty": {**record.report, "stopped": True},
+            **result_card_fields(record)}
 
 
 def completion_body(record):
     message = {"role": "assistant", "content": record.answer, **({"tool_calls": record.calls} if record.calls else {})}
     return {"id": record.completion_id, "object": "chat.completion", "created": record.completed_at, "model": MODEL_ID,
             "choices": [{"index": 0, "message": message, "finish_reason": record.finish_reason}],
-            "usage": record.usage, "tools_used": record.tools_used, "arty": record.report}
+            "usage": record.usage, "tools_used": record.tools_used, "arty": record.report, **result_card_fields(record)}
 
 
 def init_storage(config):

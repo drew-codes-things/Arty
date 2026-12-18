@@ -247,6 +247,14 @@ const ACTION_TAGS = [
   [/writ|sav|edit/i, 'Write'], [/list|files|folder/i, 'Files'], [/clipboard/i, 'Clipboard'],
 ];
 
+const resultCards = createResultCards({
+  append(element) {
+    log.querySelector('.empty')?.remove();
+    log.append(element);
+    scrollDown();
+  },
+});
+
 function addActivity(text, fixedTag) {
   const tag = fixedTag || (ACTION_TAGS.find(([pattern]) => pattern.test(text)) || [null, 'Doing'])[1];
   const row = document.createElement('div');
@@ -367,6 +375,7 @@ function handle(event, stream) {
       waitingForReply = true;
       waitWatch.start();
       holdWatch.beginTurn();
+      resultCards.beginTurn();
       break;
     case 'activity':
       addActivity(event.text);
@@ -374,6 +383,9 @@ function handle(event, stream) {
       break;
     case 'confirm':
       addQuestion(event.id, event.text);
+      break;
+    case 'result_card':
+      resultCards.show(event.card);
       break;
     case 'chunk':
       stopWaiting();
