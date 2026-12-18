@@ -104,6 +104,8 @@ import style
 import thinking_choice
 import timetable_task
 import tool_sandbox
+import turn_compare
+import turn_fixes
 import turn_records
 import turn_trace
 import unknowable
@@ -250,24 +252,27 @@ def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on
 
 def answered_turn(messages, requested_model, client_tools, skip_groups, on_text, client, any_installed, agent, on_thinking, on_model,
                   early_text_replaced, names_a_model, caller, turn_key, thinking, confidence):
+    messages, fix = turn_fixes.taken_fix(messages, lambda turn_id: kept_steps(caller, turn_id))
+    fix = stopped_held_actions(fix, caller)
     messages, timed = date_gap.taken_times(messages)
     if (undone := undo_held_reply(messages, client, caller)) is not None:
         return undone, [UNDO_HELD_TOOL], {}, None
-    if (closed := closed_card_reply(messages, client, caller)) is not None:
+    if fix is None and (closed := closed_card_reply(messages, client, caller)) is not None:
         return closed, [allow_cards.WITHDRAWN_TOOL], {}, None
-    later, messages, answering_now = answer_later_or_now(messages, client, date_gap.question_sent(timed), confidence)
+    later, messages, answering_now = (None, messages, False) if fix is not None else \
+        answer_later_or_now(messages, client, date_gap.question_sent(timed), confidence)
     if later is not None:
         return later, [later_queue.QUEUED_TOOL], {}, None
     started, alone = time.monotonic(), not owner_activity.is_chatting()
     with owner_activity.chatting(), attachments.describing_for_the_turn(), \
-            held_actions.turn(conversation_key(messages, client, caller), caller.key) as held, \
+            held_actions.turn(conversation_key(messages, client, caller), caller.key, turn_key) as held, \
             later_queue.offers_off(answering_now), pc_turn.turn(turn_key), date_gap.for_turn(timed), \
-            thinking_choice.for_turn(thinking), confidence_check.for_turn(confidence):
+            thinking_choice.for_turn(thinking), confidence_check.for_turn(confidence), turn_fixes.for_turn(fix):
         try:
             answer, tools_used, raw, client_calls = turn_answer(messages, requested_model, client_tools, skip_groups, on_text,
                                                                 client, any_installed, agent, on_thinking, on_model,
                                                                 early_text_replaced, names_a_model)
-            raw = thinking_choice.reported_in(raw)
+            raw = turn_fixes.reported_in(thinking_choice.reported_in(raw))
         except (main_calls.MainModelDown, model_choice.PickedModelGone) as down:
             return held.with_undo_note(str(down)), [], {}, None
         except turn_trace.StoppedByTheUser:
@@ -275,7 +280,36 @@ def answered_turn(messages, requested_model, client_tools, skip_groups, on_text,
     if gpu_wait.is_timed(raw, alone, agent):
         gpu_wait.reply_times.record(time.monotonic() - started, gpu_wait.busy_check.known(), raw)
     raise_chat_card(answer, conversation_key(messages, client, caller), turn_key)
-    return held.with_undo_note(phone.only_from_code(answer, tools_used)), tools_used, raw, client_calls
+    answer = turn_fixes.with_stopped_note(fix, phone.only_from_code(answer, tools_used))
+    return held.with_undo_note(answer), tools_used, raw, client_calls
+
+
+def stopped_held_actions(fix: turn_fixes.Fix | None, caller: Caller) -> turn_fixes.Fix | None:
+    if fix is None or not fix.turn_ids:
+        return fix
+    turn_keys = frozenset(turn_key_for(caller, {"turn_id": turn_id}) for turn_id in fix.turn_ids)
+    undone, _ = held_actions.holding.undo(viewer=caller.key, turns=turn_keys)
+    stopped = [held for held in held_actions.holding.seen_by(caller.key)
+               if held.turn in turn_keys and held.state == held_actions.CANCELLED]
+    if undone:
+        log.info("a corrected message stopped %d held send(s) or delete(s) from the original branch", len(undone))
+    return turn_fixes.with_cancelled(fix, [(held.id, held.summary) for held in stopped], [held.summary for held in undone])
+
+
+def with_a_valid_fix(messages: list) -> list:
+    try:
+        turn_fixes.check_messages(messages)
+    except turn_fixes.FixError as error:
+        raise ApiError(400, str(error)) from None
+    return messages
+
+
+def kept_steps(caller: Caller, turn_id: str) -> list:
+    record = turn_records.records.get(turn_key_for(caller, {"turn_id": turn_id}))
+    if record is None:
+        return []
+    with record.changed:
+        return list(record.steps)
 
 
 def closed_card_reply(messages: list, client: str, caller: Caller) -> str | None:
@@ -563,7 +597,7 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
             log.info("a timetable task was answered from the tables the user gave")
             archive_turn(config, said, picked, [timetable_task.TOOL])
             return picked, [timetable_task.TOOL], {}, None
-    if last_user is not None and not remote_turn and client != later_queue.LATER_CLIENT:
+    if last_user is not None and not remote_turn and client != later_queue.LATER_CLIENT and not turn_fixes.is_fixed_turn():
         if quizzing := personal.quiz_turn(said, lambda q, e, g: judge_answer(config, q, e, g), client,
                                           asks_for_something_else(said)):
             archive_turn(config, said, quizzing, ["quiz"])
@@ -656,7 +690,8 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
             answer = tidy_answer(answer)
             archive_turn(config, said, answer, used)
             return answer, used, {}, None
-    if last_user is not None and not remote_turn and (offered := later_offer(config, said, messages, client)):
+    if last_user is not None and not remote_turn and not turn_fixes.is_fixed_turn() \
+            and (offered := later_offer(config, said, messages, client)):
         return offered
     typed = typed_texts(messages)
     chat_tables = timetable_task.chat_tables(said, messages)
@@ -693,7 +728,8 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
         notes = (looked_up.notes or "\n\nAlready done for this message:") + f"\n\n[convert_file]\n{converted}"
         looked_up = looked_up._replace(used=[*looked_up.used, *done], notes=notes, blocked=None)
     config = thinking_choice.with_user_choice(config)
-    outcome = run_agent(config, state, run=AgentRun(chat_approved=policy.approved_reason(conversation, message_text),
+    chat_approved = None if turn_fixes.is_fixed_turn() else policy.approved_reason(conversation, message_text)
+    outcome = run_agent(config, state, run=AgentRun(chat_approved=chat_approved,
                                                     client=client, client_system=client_system, client_tools=client_tools,
                                                     skip_groups=skip_groups, draft=draft, looked_up=looked_up,
                                                     client_texts=hidden_notes.known_to_the_client(messages, client_tools),
@@ -717,7 +753,7 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
     if not answer:
         log.warning("reply was empty after tidying; the model wrote: %r", (outcome["answer"] or "")[:300])
         answer = fallback = empty_reply(conversation)
-    reminded = ensure_reminder(conversation, outcome["tools_used"], answer)
+    reminded = ensure_reminder(conversation, outcome["tools_used"], answer, may_set=not turn_fixes.is_fixed_turn())
     if reminded != answer and reminded.startswith("Reminder set"):
         outcome["tools_used"].append("schedule_task")  # set here from the user's words
     answer = reminded
@@ -756,12 +792,17 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
         return NOT_FOR_ME, outcome["tools_used"], outcome["raw"], None
     if user_text:
         archive_turn(config, user_text, answer, outcome["tools_used"])
-        note_follow_ups(config, said)
-        note_revision_offer(said, answer)
-        if config.get("auto_memory", True) and not memory_control.is_for_now_only(user_text):
-            threading.Thread(target=extract_memories, args=(config, user_text, answer), kwargs={"prefix": state.get("prefix")},
-                             daemon=True).start()
+        if not turn_fixes.is_fixed_turn():
+            keep_what_the_turn_taught(config, state, said, user_text, answer)
     return answer, outcome["tools_used"], outcome["raw"], None
+
+
+def keep_what_the_turn_taught(config: dict, state: dict, said: str, user_text: str, answer: str):
+    note_follow_ups(config, said)
+    note_revision_offer(said, answer)
+    if config.get("auto_memory", True) and not memory_control.is_for_now_only(user_text):
+        threading.Thread(target=extract_memories, args=(config, user_text, answer), kwargs={"prefix": state.get("prefix")},
+                         daemon=True).start()
 
 
 def note_revision_offer(user_text: str, answer: str = ""):
@@ -1207,6 +1248,8 @@ class Handler(BaseHTTPRequestHandler):
         if segments[:2] == ["v1", "fail-cases"]:
             self.require_main_key(fail_cases.NEEDS_MAIN_KEY)
             return self.send_json(*fail_cases.answer("GET", segments[2:], None))
+        if segments[:3] == ["v1", "chat", "compare"]:
+            return self.send_json(*turn_compare.answer("GET", segments[3:], None, viewer=self.caller({}).key))
         if segments == ["v1", "outbound"]:
             self.require_main_key(OUTBOUND_NEEDS_MAIN_KEY)
             return self.send_json(200, outbound_watch.summary())
@@ -1620,6 +1663,10 @@ class Handler(BaseHTTPRequestHandler):
         if segments[:2] == ["v1", "fail-cases"]:
             self.require_main_key(fail_cases.NEEDS_MAIN_KEY)
             return self.send_json(*fail_cases.answer("POST", segments[2:], request, self.fail_case_turn_key(request)))
+        if segments[:3] == ["v1", "chat", "compare"]:
+            caller = self.caller(request)
+            return self.send_json(*turn_compare.answer("POST", segments[3:], request, lambda turn_id: kept_steps(caller, turn_id),
+                                                       caller.key))
         if segments == SPEECH_ROUTE:
             return self.send_speech(request)
         if segments == ["v1", "watchers"]:
@@ -1695,7 +1742,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.mark_turn_trace(segments[3], request)
         if segments == ["v1", "chat", "jobs"]:
             request_id = self.answer_with_request_id()
-            messages = valid_messages(request.get("messages"))
+            messages = with_a_valid_fix(valid_messages(request.get("messages")))
             try:
                 # "client": "phone" from the Arty phone app, which can open calls and texts (phone.py).
                 client, caller = calling_client(request), self.caller(request)
@@ -2009,7 +2056,7 @@ class Handler(BaseHTTPRequestHandler):
             finish_stream(send_chunk, stream, sent, record)
 
     def answer_chat(self, request, record, client, caller):
-        messages = valid_messages(request.get("messages"))
+        messages = with_a_valid_fix(valid_messages(request.get("messages")))
         record.conversation = held_owner(messages, client, caller)
         # Apps asking a precise question about a picture (e.g. a desktop screenshot) can skip Arty and ask the
         # vision model directly. Everything else, attachments included, goes through Arty with its tools.

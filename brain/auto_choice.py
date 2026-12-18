@@ -11,6 +11,7 @@ import pc_lease
 import policy
 import speed_log
 import thinking_choice
+import turn_fixes
 
 from attachments import is_picture_part
 
@@ -131,6 +132,8 @@ def turn_report(chosen: dict | None, raw: dict | None, tools_used: list | None) 
             speed_log.record(usage["tokens_per_second"])
     if (raw or {}).get(thinking_choice.THINKING_USED_KEY) is not None:
         report[thinking_choice.THINKING_USED_KEY] = bool(raw[thinking_choice.THINKING_USED_KEY])
+    if isinstance((raw or {}).get(turn_fixes.REPORT_KEY), dict):
+        report[turn_fixes.REPORT_KEY] = raw[turn_fixes.REPORT_KEY]
     return report
 
 

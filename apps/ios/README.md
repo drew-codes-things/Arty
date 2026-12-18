@@ -67,6 +67,14 @@ open to anyone while every API call still needs both keys (see [docs/cloudflare.
   it did arrive, Arty may answer twice" and warns again when the message is over an hour old. A gateway error that can come after the brain took the
   message (502, 504, 520, 527) is retried by itself for 50 minutes at most, then the message shows **May not have sent**. Retry on a failed reply
   uses a new turn id. Held messages are kept on the phone and survive closing the app.
+- **Fix and retry:** under an answered message of yours, **Fix and retry** opens its words to correct. Sending the fix
+  starts a new branch of the chat from just before that message; the original branch is kept on the phone and the
+  **Branches** row above the chat switches between them (up to 10 per chat, not while Arty is answering). The fixed
+  message shows the words first sent under it, and the brain is told it is a correction: what the original branch already
+  did is shown under the new reply as receipts and is never run again, a send or delete still in its undo window is
+  stopped, and anything that writes or changes something asks for a fresh OK first. **Compare from here** on a fixed message runs it on two models of your choice with exactly the
+  same context and shows each answer with the model's exact name and quantisation, anything it would have done (held,
+  never run) and the shared context with personal details hidden. It isn't offered when Arty runs on one model.
 - **Snooze:** each chat can be snoozed for 1 hour, until tomorrow 8:00, 1 week or a time you pick; it shows under the
   model picker and is cleared when you open the chat after it has passed. It is kept on the phone. This web app sends
   no chat notifications, so for now it is only a mark on the chat.
@@ -86,6 +94,7 @@ open to anyone while every API call still needs both keys (see [docs/cloudflare.
 | `index.html`, `app.css` | The page and its look (Arty's colours, IBM Plex fonts from the Android app) |
 | `js/api.js` | The brain API: keys on every request, chat jobs with polling, uploads, downloads, announcements |
 | `js/chat.js`, `js/conversations.js` | Chat screen and the chats saved on the phone (same history window as Android) |
+| `js/branches.js` | Fix and retry branches, the receipts kept from the original branch and the model comparison wording |
 | `js/turnstatus.js` | The model list (Arty Auto first, then each model once), the model and role under each reply, and the status line under the chat box |
 | `js/manage.js`, `js/updates.js`, `js/tasks.js` | Tasks, calendar, schedules, lectures, memory, approved devices and Updates |
 | `js/memory.js`, `js/memoryedit.js`, `js/memorylive.js` | Search and the default "About" for the Memory page, where facts Arty remembers can be added, edited and deleted; the shared edit box; Recently learned and Forget the last N minutes |

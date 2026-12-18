@@ -55,6 +55,7 @@ UNDO_NOTE_AT_END = re.compile(r"\s*(?:Sending|Deleting) in \d+(?:\.\d+)? s, say 
 NOT_DONE = re.compile(r"^\W*not (?:done|sent)\b", re.IGNORECASE)
 
 _turn_holds: contextvars.ContextVar = contextvars.ContextVar("held_actions_turn", default=None)
+_step_holds: contextvars.ContextVar = contextvars.ContextVar("held_actions_step", default=None)
 ANY_CALLER = None
 
 
@@ -78,6 +79,7 @@ class Held:
     owner: str = ""
     caller: str = ""
     started: float | None = None
+    turn: str = ""
     cancel: threading.Event = field(default_factory=threading.Event, repr=False)
 
     def is_seen_by(self, viewer: str | None) -> bool:
@@ -103,10 +105,13 @@ class Holding:
     def hold(self, tool: str, kind: str, summary: str, run, seconds: float) -> Held:
         holds = _turn_holds.get()
         held = Held(uuid.uuid4().hex[:12], tool, kind, shortened(summary), self.clock(), seconds, outbound_watch.keeping_the_tool(run),
-                    owner=holds.owner if holds is not None else "", caller=holds.caller if holds is not None else "")
+                    owner=holds.owner if holds is not None else "", caller=holds.caller if holds is not None else "",
+                    turn=holds.turn if holds is not None else "")
         with self.lock:
             self.items[held.id] = held
             self.write_waiting()
+        if (noted := _step_holds.get()) is not None:
+            noted.append(held.id)
         if holds is None:
             self.arm(held)
         else:
@@ -146,10 +151,11 @@ class Holding:
             notify.send(FAILED_TITLE, f"{held.summary}: {result[:SUMMARY_CHARS]}", category=notify.ARTY)
 
     def undo(self, held_id: str | None = None, owner: str | None = None,
-             viewer: str | None = ANY_CALLER) -> tuple[list[Held], list[Held]]:
+             viewer: str | None = ANY_CALLER, turns: frozenset | None = None) -> tuple[list[Held], list[Held]]:
         with self.lock:
             chosen = list(self.items.values()) if held_id is None else [self.items[held_id]] if held_id in self.items else []
-            chosen = [held for held in chosen if (owner is None or held.owner == owner) and held.is_seen_by(viewer)]
+            chosen = [held for held in chosen if (owner is None or held.owner == owner) and held.is_seen_by(viewer)
+                      and (turns is None or held.turn in turns)]
             undone = [held for held in chosen if held.state in CANCELLABLE]
             for held in undone:
                 held.state, held.finished = CANCELLED, self.clock()
@@ -285,17 +291,27 @@ def undo_note(holds: list[Held], answer: str) -> str:
 
 
 class TurnHolds(list):
-    def __init__(self, owner: str = "", caller: str = ""):
+    def __init__(self, owner: str = "", caller: str = "", turn_key: str = ""):
         super().__init__()
-        self.owner, self.caller = owner, caller
+        self.owner, self.caller, self.turn = owner, caller, turn_key
 
     def with_undo_note(self, answer: str) -> str:
         return undo_note(self, answer)
 
 
 @contextlib.contextmanager
-def turn(owner: str = "", caller: str = ""):
-    holds = TurnHolds(owner, caller)
+def noting_holds():
+    made: list[str] = []
+    token = _step_holds.set(made)
+    try:
+        yield made
+    finally:
+        _step_holds.reset(token)
+
+
+@contextlib.contextmanager
+def turn(owner: str = "", caller: str = "", turn_key: str = ""):
+    holds = TurnHolds(owner, caller, turn_key)
     token = _turn_holds.set(holds)
     failed = False
     try:

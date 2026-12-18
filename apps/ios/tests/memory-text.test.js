@@ -111,7 +111,7 @@ test("the memory page opens the text editor with save, history and roll back", (
   assert.match(read("manage.js"), /"Edit as text"/);
   const page = read("memorytextpage.js");
   for (const label of ["Save", "History", "Roll back", "Your unsaved text"]) assert.ok(page.includes(`"${label}`), label);
-  assert.match(readFileSync(new URL("../sw.js", import.meta.url), "utf8"), /arty-ios-v34/);
+  assert.match(readFileSync(new URL("../sw.js", import.meta.url), "utf8"), /arty-ios-v35/);
 });
 
 test("removing many facts sends the text that was counted, or asks again when it changed", () => {

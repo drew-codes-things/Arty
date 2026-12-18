@@ -334,6 +334,11 @@ def trained_context(model_info: dict) -> int:
     return max(sizes, default=0)
 
 
+def reported_quantization(details: dict) -> str:
+    level = details.get("quantization_level") if isinstance(details, dict) else None
+    return level.strip() if isinstance(level, str) else ""
+
+
 def _refresh_installed() -> list[dict]:
     models = []
     for entry in _engine("/api/tags").get("models", []):
@@ -342,10 +347,12 @@ def _refresh_installed() -> list[dict]:
         except (urllib.error.URLError, TimeoutError):
             continue
         capabilities = shown.get("capabilities") or []
+        details = shown.get("details") or entry.get("details") or {}
         models.append({
             "name": entry["name"],
             "bytes": entry.get("size", 0),
-            "billions": _parameter_billions(shown.get("details") or entry.get("details") or {}),
+            "billions": _parameter_billions(details),
+            "quantization": reported_quantization(details),
             "tools": "tools" in capabilities,
             "vision": "vision" in capabilities,
             "audio": "audio" in capabilities,

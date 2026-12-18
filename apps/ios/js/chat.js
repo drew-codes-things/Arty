@@ -1,4 +1,8 @@
-import { timingFailure } from "./api.js";
+import { POLL_MS, timingFailure } from "./api.js";
+import {
+  COMPARE_STATES_RUNNING, branchChoices, branchCount, canFixTurn, compareMessages, contextLines, contextSummary, defaultPair, fixNote, fixedBranch, heardLine,
+  heldLines, modelLine, receiptLines, sameContext, switchedBranch,
+} from "./branches.js";
 import { confidenceFor, shownTools } from "./confidence.js";
 import { ConversationStore, historyToSend, newChatModel, randomId, titleFor } from "./conversations.js";
 import { h, showToast } from "./dom.js";
@@ -24,6 +28,10 @@ const MAX_COMPOSER_HEIGHT = 160;
 const RING_WARN_PERCENT = 75;
 const RING_FULL_PERCENT = 90;
 const OTHER_CHAT_NOTE = "Arty is busy with a message from another chat.";
+const COMPARE_UNAVAILABLE = "Comparing models isn't available right now.";
+const SAME_CONTEXT_NOTE = "Both models got exactly the same context.";
+const COMPARE_GIVE_UP_MS = 60 * 60 * 1000;
+const COMPARE_GAVE_UP = "No comparison result after an hour.";
 
 const isOnline = () => globalThis.navigator?.onLine !== false;
 
@@ -48,6 +56,9 @@ export class ChatView {
     this.held = new HeldWatcher({ api, onChange: (items) => this.renderHeld(items) });
     this.outboxTimer = null;
     this.snoozePanelOpen = false;
+    this.fixing = null;
+    this.compareListing = null;
+    this.comparisons = new Map();
     this.buildLayout(container);
     globalThis.addEventListener?.("online", () => this.flushOutbox(true));
   }
@@ -82,8 +93,9 @@ export class ChatView {
     this.heldList = h("div", { class: "held-list" });
     this.heldBar = h("div", { class: "held-bar", hidden: true }, this.heldSummary, this.heldList);
     this.snoozeRow = h("div", { class: "snooze-row" });
+    this.branchRow = h("div", { class: "branch-row", hidden: true });
     this.deliveryStatus = h("p", { class: "visually-hidden", role: "status", "aria-live": "polite" });
-    container.replaceChildren(h("div", { class: "model-row" }, h("label", { for: "model" }, "Model"), this.modelButton, this.modelPanel), this.snoozeRow, this.deliveryStatus, this.messageList,
+    container.replaceChildren(h("div", { class: "model-row" }, h("label", { for: "model" }, "Model"), this.modelButton, this.modelPanel), this.snoozeRow, this.branchRow, this.deliveryStatus, this.messageList,
       this.waitNote, this.heldBar, composer, this.statusBar);
   }
 
@@ -161,7 +173,16 @@ export class ChatView {
     } catch (error) {
       showToast(`Couldn't load the models: ${error.message}`);
     }
+    this.loadCompareListing();
     this.render();
+  }
+
+  async loadCompareListing() {
+    try {
+      this.compareListing = await this.api.compareModels();
+    } catch (error) {
+      this.compareListing = { available: false, reason: error.message, models: [] };
+    }
   }
 
   renderModels() {
@@ -325,7 +346,7 @@ export class ChatView {
       const thinks = thinksFor(shownReplyMode(preferences.replyMode, thinkingAvailable(this.models, conversation.model)));
       if (this.turn) this.turn.askedThinking = thinks;
       jobId = await this.api.startChat(historyToSend(conversation.messages), conversation.model, chatIdFor(conversation.id),
-        thinks, confidenceFor(preferences), asked?.turnId);
+        thinks, confidenceFor(preferences), asked?.turnId, asked?.fix ?? null);
     } catch (error) {
       this.failStart(conversation.id, error);
       return;
@@ -569,6 +590,7 @@ export class ChatView {
     this.titleElement.textContent = this.current.messages.length ? this.current.title : "Arty";
     this.renderModels();
     this.renderSnooze();
+    this.renderBranches();
     this.renderDeliveryStatus();
     const showingTurn = this.turn?.conversationId === this.current.id;
     const items = this.current.messages.map((message, index) => this.messageElement(message, index === this.current.messages.length - 1, index));
@@ -618,12 +640,7 @@ export class ChatView {
   }
 
   messageElement(message, isLast, index) {
-    if (message.role === "user") {
-      return h("div", { class: "message user" },
-        message.content ? h("div", { class: "bubble" }, message.content) : null,
-        message.attachments?.length ? h("div", { class: "attachment-list" }, message.attachments.map((file) => h("span", { class: "chip" }, file.name))) : null,
-        this.deliveryElement(message));
-    }
+    if (message.role === "user") return this.userMessageElement(message, index);
     const bubble = h("div", { class: "bubble" });
     bubble.innerHTML = renderMarkdown(message.content);
     this.hydrateFiles(bubble);
@@ -640,11 +657,163 @@ export class ChatView {
       modelLabel ? h("div", { class: "message-model" }, modelLabel) : null,
       bubble,
       message.thinkingNotUsed ? h("p", { class: "notice" }, THINKING_NOT_USED_NOTE) : null,
+      fixNote(message.arty) ? h("p", { class: "notice" }, fixNote(message.arty)) : null,
+      receiptLines(message.arty).length ? h("div", { class: "receipts" }, h("p", { class: "notice" }, "Kept from the original branch:"),
+        receiptLines(message.arty).map((line) => h("span", { class: "chip" }, line))) : null,
       message.phone ? this.phoneActionElement(message.phone) : null,
       message.tools?.includes("later_queued") ? h("p", { class: "notice" }, "Saved to answer later. Find it under More > Answer later.") : null,
       shownTools(message.tools).length ? h("div", { class: "message-tools" }, shownTools(message.tools).map((tool) => h("span", { class: "chip" }, tool))) : null,
       message.timing ? h("p", { class: "notice" }, message.timing) : null,
       h("div", { class: "message-actions" }, actions, h("span", { class: "message-time" }, stampLabel(message.sent))));
+  }
+
+  userMessageElement(message, index) {
+    const heard = heardLine(message);
+    return h("div", { class: "message user" },
+      this.fixing === index ? this.fixEditor(message, index) : (message.content ? h("div", { class: "bubble" }, message.content) : null),
+      heard ? h("p", { class: "heard-as" }, heard) : null,
+      message.attachments?.length ? h("div", { class: "attachment-list" }, message.attachments.map((file) => h("span", { class: "chip" }, file.name))) : null,
+      this.deliveryElement(message),
+      this.fixing === index ? null : this.turnActions(message, index),
+      message.fix ? this.compareElement(index) : null);
+  }
+
+  turnActions(message, index) {
+    const actions = [];
+    if (canFixTurn(this.current, index)) {
+      actions.push(h("button", { type: "button", class: "link-button", disabled: this.turn !== null, onclick: () => this.startFix(index) }, "Fix and retry"));
+    }
+    if (message.fix) actions.push(h("button", { type: "button", class: "link-button", onclick: () => this.openCompare(index) }, "Compare from here"));
+    return actions.length ? h("div", { class: "message-actions" }, actions) : null;
+  }
+
+  fixEditor(message, index) {
+    const words = h("textarea", { class: "fix-text", rows: "2", "aria-label": "Corrected message" });
+    words.value = message.content;
+    return h("div", { class: "fix-editor" }, words, h("div", { class: "message-actions" },
+      h("button", { type: "button", class: "link-button accent", onclick: () => this.fixTurn(index, words.value) }, "Send fix"),
+      h("button", { type: "button", class: "link-button", onclick: () => this.cancelFix() }, "Cancel")));
+  }
+
+  startFix(index) {
+    if (this.turn) return;
+    this.fixing = index;
+    this.render();
+  }
+
+  cancelFix() {
+    this.fixing = null;
+    this.render();
+  }
+
+  fixTurn(index, corrected) {
+    if (this.busy) return undefined;
+    try {
+      this.current = this.store.save(fixedBranch(this.current, index, corrected, { newId: randomId }));
+    } catch (error) {
+      return showToast(error.message);
+    }
+    this.fixing = null;
+    savePreferences(this.storage, { lastChat: this.current.id });
+    this.onConversationsChanged();
+    this.startTurn(this.current);
+    return undefined;
+  }
+
+  renderBranches() {
+    if (branchCount(this.current) < 2) {
+      this.branchRow.hidden = true;
+      this.branchRow.replaceChildren();
+      return;
+    }
+    const locked = this.turn?.conversationId === this.current.id;
+    const choices = branchChoices(this.current).map((branch) => h("button", {
+      type: "button", class: `link-button${branch.active ? " accent" : ""}`, "aria-pressed": String(branch.active), disabled: locked || branch.active,
+      "aria-label": `Branch ${branch.label}`, onclick: () => this.switchBranch(branch.id),
+    }, branch.label));
+    this.branchRow.replaceChildren(h("span", { class: "branch-label" }, "Branches"), ...choices);
+    this.branchRow.hidden = false;
+  }
+
+  switchBranch(branchId) {
+    if (this.turn?.conversationId === this.current.id) return;
+    this.fixing = null;
+    this.current = this.store.save(switchedBranch(this.current, branchId));
+    this.render();
+  }
+
+  compareKey(index) {
+    return `${this.current.id}:${this.current.branchId}:${index}`;
+  }
+
+  openCompare(index) {
+    const listing = this.compareListing;
+    if (!listing?.available) return showToast(listing?.reason || COMPARE_UNAVAILABLE);
+    const key = this.compareKey(index);
+    if (!this.comparisons.has(key)) this.comparisons.set(key, { open: true, models: defaultPair(listing), report: null, error: "" });
+    else this.comparisons.get(key).open = !this.comparisons.get(key).open;
+    this.render();
+    return undefined;
+  }
+
+  compareElement(index) {
+    const state = this.comparisons.get(this.compareKey(index));
+    if (!state?.open) return null;
+    const pickers = [0, 1].map((slot) => {
+      const select = h("select", { "aria-label": `Model ${slot + 1}`, onchange: () => { state.models[slot] = select.value; } },
+        (this.compareListing?.models ?? []).map((model) => h("option", { value: model.model }, modelLine(model))));
+      select.value = state.models[slot] ?? "";
+      return select;
+    });
+    const running = state.starting || COMPARE_STATES_RUNNING.has(state.report?.state);
+    return h("div", { class: "compare-panel" }, h("div", { class: "compare-pickers" }, pickers,
+      h("button", { type: "button", class: "link-button accent", disabled: running, onclick: () => this.compareFrom(index) }, running ? "Comparing..." : "Compare")),
+    state.error ? h("p", { class: "error-text" }, state.error) : null,
+    state.report ? this.compareReportElement(state.report) : null);
+  }
+
+  compareReportElement(report) {
+    if (report.state === "waiting") return h("p", { class: "notice" }, `Waiting for the GPU: ${report.waiting_for ?? "it is busy"}.`);
+    if (report.state === "failed") return h("p", { class: "error-text" }, report.error || "The comparison didn't finish.");
+    const results = (report.results ?? []).map((result) => {
+      const answer = h("div", { class: "bubble" });
+      answer.innerHTML = renderMarkdown(result.answer || result.error || "");
+      return h("div", { class: "compare-result" }, h("p", { class: "message-model" }, modelLine(result)), answer,
+        heldLines(result).map((line) => h("span", { class: "chip" }, line)));
+    });
+    const context = h("details", { class: "compare-context" }, h("summary", {}, contextSummary(report.context)),
+      contextLines(report.context).map((line) => h("p", { class: "context-line" }, line)));
+    return h("div", { class: "compare-results" }, results, sameContext(report) ? h("p", { class: "notice" }, SAME_CONTEXT_NOTE) : null, context);
+  }
+
+  async compareFrom(index, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
+    const state = this.comparisons.get(this.compareKey(index));
+    if (!state || state.starting || COMPARE_STATES_RUNNING.has(state.report?.state)) return;
+    state.starting = true;
+    state.error = "";
+    try {
+      const started = await this.api.startCompare(compareMessages(this.current.messages, index), state.models, chatIdFor(this.current.id));
+      state.report = { state: started.state ?? "running" };
+      this.render();
+      await this.followComparison(state, started.id, sleep);
+    } catch (error) {
+      state.report = null;
+      state.error = error.message;
+    } finally {
+      state.starting = false;
+    }
+    this.render();
+  }
+
+  async followComparison(state, id, sleep) {
+    const started = Date.now();
+    for (;;) {
+      state.report = await this.api.compareReport(id);
+      if (!COMPARE_STATES_RUNNING.has(state.report.state)) return;
+      if (Date.now() - started > COMPARE_GIVE_UP_MS) throw new Error(COMPARE_GAVE_UP);
+      this.render();
+      await sleep(POLL_MS);
+    }
   }
 
   deliveryElement(message) {

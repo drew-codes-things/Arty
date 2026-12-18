@@ -32,6 +32,7 @@ import thinking_choice
 import outbound_watch
 import pc_lease
 import pc_turn
+import turn_fixes
 import turn_records
 import turn_trace
 import policy
@@ -987,7 +988,8 @@ def add_turn_notes(config: dict, run: AgentRun, history: list, messages: list, l
     voice = style.voice_note() if in_owner_voice else ""
     if not run.agent:
         notes = (current_context(config, recall_words(messages)) + date_gap.turn_note(local_zone(config)) + looked_up[1] + voice
-                 + manner_notes(config, run, request, messages, in_owner_voice, request if typed is None else typed))
+                 + manner_notes(config, run, request, messages, in_owner_voice, request if typed is None else typed)
+                 + turn_fixes.turn_note())
         with_context(history, notes)
         steer_away_from_repeats(history, messages, request, run.background)
 
@@ -1599,6 +1601,8 @@ def act_on_calls(turn: AgentTurn, message: dict, calls: list) -> dict | None:
         return refuse_made_up_messages(turn, message, calls, [sent == message_source.ASK_FOR_THE_WORDS for sent in sends])
     if (asked := confirm_sends(turn, message, calls, sends)) is not None:
         return asked
+    if (asked_again := ask_again_after_a_fix(turn, message, calls, sends)) is not None:
+        return asked_again
     written = written_calls.without_call_markup(message.get("content") or "").strip()
     if answered_before_unlocking(turn, calls, written):
         # It answered a plain question, then asked for tools it doesn't need (the next round would only
@@ -1623,6 +1627,30 @@ def act_on_calls(turn: AgentTurn, message: dict, calls: list) -> dict | None:
         if outcome is not None:
             return outcome
     return None
+
+
+def asks_with_its_own_card(turn: AgentTurn, name: str, sent: str | None) -> bool:
+    return sent == message_source.APP_ASKS or (name in app_actions.ASKS_FIRST and turn.approvals)
+
+
+def usual_approval_reason(turn: AgentTurn, name: str, arguments: dict) -> str | None:
+    if name in NATIVE_TOOLS:
+        return policy.native_reason(name, arguments, turn.context, turn.rules, turn.config)
+    return policy.approval_reason(name, arguments, turn.context, turn.rules)
+
+
+def ask_again_after_a_fix(turn: AgentTurn, message: dict, calls: list, sends: list) -> dict | None:
+    if turn.run.background:
+        return None
+    acting = [call_parts(call) for call, sent in zip(calls, sends)
+              if turn_fixes.needs_fresh_approval(call_parts(call)[0]) and not asks_with_its_own_card(turn, call_parts(call)[0], sent)]
+    if not acting:
+        return None
+    name, arguments = acting[0]
+    log.info("held %s for a fresh OK: this turn corrects an earlier message", name)
+    turn.add({"role": "assistant", "content": message.get("content") or "", "tool_calls": calls})
+    reason = usual_approval_reason(turn, name, arguments) or turn_fixes.approval_reason(name, arguments)
+    return wait_for_approval(turn, reason, calls[0], calls)
 
 
 def refuse_calls_holding_private_text(turn: AgentTurn, message: dict, calls: list, held: list) -> dict | None:
@@ -1822,12 +1850,12 @@ def run_tool_call(turn: AgentTurn, call: dict, calls: list) -> dict | None:
     turn.tool_log.append(name)
     step = pc_turn.steps.started(turn.run.steps_key, turn.run.attempt, name, arguments)
     recorded = turn_records.records.step_started(turn.run.steps_key, name, arguments)
-    with outbound_watch.for_tool(name):
+    with outbound_watch.for_tool(name), held_actions.noting_holds() as held_here:
         result, outcome = carried_out(turn, call, calls, name, arguments)
     result = held_actions.scrubbed_result(result)
     confirmed = outcome is None and acted({"role": "tool", "tool_name": name, "content": result})
     pc_turn.steps.finished(step, result, confirmed)
-    turn_records.records.step_finished(turn.run.steps_key, recorded, result, confirmed)
+    turn_records.records.step_finished(turn.run.steps_key, recorded, result, confirmed, held_here)
     if outcome is not None:
         return outcome
     note_a_desktop_sign_in(turn, name, result)

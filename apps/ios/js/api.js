@@ -262,13 +262,27 @@ export class ArtyApi {
     return this.request("POST", this.remotePath(sessionId, "interrupt"), {});
   }
 
-  async startChat(messages, model, chatId = "", thinking = null, confidence = null, turnId = "") {
+  async startChat(messages, model, chatId = "", thinking = null, confidence = null, turnId = "", fix = null) {
     const history = messages.map((message) => ({ role: message.role, content: messageContent(message), ...sentTime(message) }));
+    if (fix && history.at(-1)?.role === "user") history[history.length - 1] = { ...history.at(-1), fix };
     const body = { model, messages: history, client: CLIENT_NAME, arty_named_model: true, ...(chatId ? { chat_id: chatId } : {}),
       ...(typeof thinking === "boolean" ? { arty_thinking: thinking } : {}),
       ...(Number.isInteger(confidence) ? { arty_confidence: confidence } : {}), ...(turnId ? { turn_id: turnId } : {}) };
     const reply = await this.request("POST", "/v1/chat/jobs", body);
     return reply.id;
+  }
+
+  async compareModels() {
+    return this.request("GET", "/v1/chat/compare");
+  }
+
+  async startCompare(messages, models, chatId = "") {
+    const history = messages.map((message) => ({ ...message, content: message.role === "user" ? withTypedTagsEscaped(message.content) : message.content }));
+    return this.request("POST", "/v1/chat/compare", { messages: history, models, ...(chatId ? { chat_id: chatId } : {}) });
+  }
+
+  async compareReport(id) {
+    return this.request("GET", `/v1/chat/compare/${encodeURIComponent(id)}`);
   }
 
   async turnTrace(turnId, chatId = "") {

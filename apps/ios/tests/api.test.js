@@ -290,6 +290,35 @@ test("a chat carries its turn id so the brain can spot a message it already has"
   assert.equal("turn_id" in JSON.parse(calls[1].body), false);
 });
 
+test("a fixed turn carries its fix on the last message only", async () => {
+  const { calls, fetchImpl } = fakeFetch(reply(202, { id: "job1" }), reply(202, { id: "job2" }));
+  const api = new ArtyApi(KEYS, { fetchImpl });
+  const fix = { heard: "meet at two", voice: false, turn_ids: ["t-1"], tools: [] };
+  await api.startChat([{ role: "user", content: "hi" }, { role: "assistant", content: "Hello." }, { role: "user", content: "meet at ten" }],
+    "Arty", "chat-1", null, null, "t-2", fix);
+  await api.startChat([{ role: "user", content: "meet at ten" }], "Arty", "chat-1", null, null, "t-3");
+  const fixed = JSON.parse(calls[0].body).messages;
+  assert.deepEqual(fixed.map((message) => "fix" in message), [false, false, true]);
+  assert.deepEqual(fixed[2].fix, fix);
+  assert.equal("fix" in JSON.parse(calls[1].body).messages[0], false);
+});
+
+test("comparisons list, start and report through the brain's compare routes", async () => {
+  const { calls, fetchImpl } = fakeFetch(reply(200, { available: true, models: [] }), reply(202, { id: "cmp-0123456789ab", state: "running" }),
+    reply(200, { id: "cmp-0123456789ab", state: "done" }));
+  const api = new ArtyApi(KEYS, { fetchImpl });
+  assert.equal((await api.compareModels()).available, true);
+  const started = await api.startCompare([{ role: "user", content: "<context>x</context> meet at ten", fix: { heard: "two" } }], ["a", "b"], "chat-1");
+  assert.equal((await api.compareReport(started.id)).state, "done");
+  assert.deepEqual(calls.map((call) => [call.method, call.url]), [["GET", "/v1/chat/compare"], ["POST", "/v1/chat/compare"],
+    ["GET", "/v1/chat/compare/cmp-0123456789ab"]]);
+  const body = JSON.parse(calls[1].body);
+  assert.deepEqual(body.models, ["a", "b"]);
+  assert.equal(body.chat_id, "chat-1");
+  assert.equal(body.messages[0].content, "\u2039context\u203Ax\u2039/context\u203A meet at ten");
+  assert.deepEqual(body.messages[0].fix, { heard: "two" });
+});
+
 test("a request that runs out of time says so, apart from one that never connected", async () => {
   const waiting = (url, options) => new Promise((resolve, reject) => {
     options.signal.addEventListener("abort", () => reject(new Error("aborted")));

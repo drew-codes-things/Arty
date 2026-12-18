@@ -22,6 +22,7 @@ import brain  # noqa: E402
 import connections  # noqa: E402
 import held_actions  # noqa: E402
 import notify  # noqa: E402
+import turn_records  # noqa: E402
 
 API_DOCS = Path(__file__).resolve().parents[2] / "docs" / "API.md"
 ON = {"undo_window": {"seconds": 10}}
@@ -315,6 +316,22 @@ class AnEmailInAChat(AppTestCase):
         self.assertEqual(self.smtp.messages, [])
         self.finish_countdowns()
         self.assertEqual(len(self.smtp.messages), 1)
+
+    def test_a_held_email_is_tied_to_the_step_that_held_it(self):
+        caller = brain.caller_identity("Bearer device-key-a", {"chat_id": "one"})
+        key = brain.turn_key_for(caller, {"turn_id": "turn-1"})
+        turn_records.records.claim(key)
+        self.addCleanup(turn_records.records.clear)
+        conversation = [{"role": "user", "content": REQUEST}]
+        with unittest.mock.patch.object(brain.connections, "http_json", side_effect=TimedEngine(call("email_send", **EMAIL))):
+            question = brain.run_turn(conversation, caller=caller)[0]
+        conversation += [{"role": "assistant", "content": question}, {"role": "user", "content": "yes"}]
+        with unittest.mock.patch.object(brain.connections, "http_json",
+                                        side_effect=TimedEngine(call("email_send", **EMAIL), answer("Done, emailing Sam."))):
+            brain.run_turn(conversation, caller=caller, turn_key=key)
+        sends = [step for step in turn_records.records.get(key).steps if step.name == "email_send"]
+        self.assertEqual([step.held_ids for step in sends], [(self.holding.listed()[0].id,)])
+        self.assertEqual(self.holding.listed()[0].turn, key)
 
     def test_undo_in_the_chat_stops_the_email(self):
         conversation, _ = self.approved()

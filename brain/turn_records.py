@@ -39,6 +39,7 @@ class Step:
     arguments: dict
     result: str | None = None
     state: str = STEP_STARTED
+    held_ids: tuple = ()
 
 
 @dataclass
@@ -179,7 +180,7 @@ class TurnRecords:
             record.changed.notify_all()
             return len(record.steps) - 1
 
-    def step_finished(self, key: str, index: int | None, result, confirmed: bool) -> None:
+    def step_finished(self, key: str, index: int | None, result, confirmed: bool, held_ids=()) -> None:
         record = self.get(key)
         if record is None or index is None:
             return
@@ -187,6 +188,7 @@ class TurnRecords:
             step = record.steps[index]
             step.result = str(result)[:RESULT_CHARS]
             step.state = STEP_CONFIRMED if confirmed else STEP_FAILED
+            step.held_ids = tuple(held_ids)
             record.changed.notify_all()
 
     def finish(self, record: TurnRecord, answer: str, tools_used: list, calls: list, finish_reason: str, usage: dict,
