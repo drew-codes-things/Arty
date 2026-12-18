@@ -25,6 +25,7 @@ import brain  # noqa: E402
 import connections  # noqa: E402
 import memory_control  # noqa: E402
 import memory_edits  # noqa: E402
+import memory_evidence  # noqa: E402
 import memory_facts  # noqa: E402
 import memory_text  # noqa: E402
 import memory_tidy  # noqa: E402
@@ -258,7 +259,9 @@ class StaleText(WithMemory):
         status, answer = self.put("## Robin\n", version)
         self.assertEqual(status, 409)
         self.assertEqual(answer["error"]["message"], memory_text.STALE)
-        self.assertEqual(answer["text"], SAVED_TEXT.replace("- Supports Leeds United\n", "- Supports Leeds United\n- Has a bike\n"))
+        written = memory_evidence.tag_of(memory_evidence.loaded(), "Robin", "Has a bike")
+        self.assertTrue(written.startswith(" [you wrote, "))
+        self.assertEqual(answer["text"], SAVED_TEXT.replace("- Supports Leeds United\n", f"- Supports Leeds United\n- Has a bike{written}\n"))
         self.assertEqual(answer["version"], self.opened()["version"])
         self.assertEqual(self.facts_of("Robin"), ["Lives in Leeds", "Supports Leeds United", "Has a bike"])
 
@@ -835,7 +838,8 @@ class Routes(Server):
         status, opened = self.answer("GET", "/v1/memory/text")
         self.assertEqual((status, opened["text"]), (200, SAVED_TEXT))
         status, saved = self.answer("PUT", "/v1/memory/text", {"text": SAVED_TEXT + "- Runs on a mini PC\n", "version": opened["version"]})
-        self.assertEqual((status, saved["text"]), (200, SAVED_TEXT + "- Runs on a mini PC\n"))
+        written = memory_evidence.tag_of(memory_evidence.loaded(), "Atlas", "Runs on a mini PC")
+        self.assertEqual((status, saved["text"]), (200, f"{SAVED_TEXT}- Runs on a mini PC{written}\n"))
         status, stale = self.answer("PUT", "/v1/memory/text", {"text": SAVED_TEXT, "version": opened["version"]})
         self.assertEqual((status, stale["version"]), (409, saved["version"]))
         status, bad = self.answer("PUT", "/v1/memory/text", {"text": "## Robin\nnope\n", "version": saved["version"]})

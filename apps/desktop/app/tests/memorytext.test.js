@@ -21,6 +21,13 @@ test('a saved text comes back as the latest text with what changed', () => {
     warning: 'Not fully forgotten.' }).message, 'Saved as #5: 0 added, 1 removed. Not fully forgotten.');
 });
 
+test('a save that only changed how sure Arty is says so', () => {
+  assert.equal(context.memoryTextOutcome(200, { text: TEXT, version: 'v2', changed: false, evidence_changed: 1 }).message,
+    'Updated how sure Arty is about 1 fact.');
+  assert.equal(context.memoryTextOutcome(200, { text: TEXT, version: 'v3', changed: true, added: 1, removed: 0, saved_version: 6,
+    evidence_changed: 2 }).message, 'Saved as #6: 1 added, 0 removed. Updated how sure Arty is about 2 facts.');
+});
+
 test('a stale save keeps the latest text to show and says why', () => {
   assert.deepEqual(json(context.memoryTextOutcome(409, { error: { message: 'Arty’s memory changed.' }, text: TEXT, version: 'v9' })),
     { kind: 'stale', message: 'Arty’s memory changed.', text: TEXT, version: 'v9' });

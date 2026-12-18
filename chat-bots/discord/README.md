@@ -26,8 +26,10 @@ apps.
 ## Features
 
 - **`/arty` anywhere** - once the app is added to your account (User Install), it works in any server, group chat
-  or DM, even ones the bot isn't in. The `private` option makes the reply visible only to you.
+  or DM, even ones the bot isn't in. The `private` option makes the reply visible only to you. Without it, and for
+  @mentions in servers, others can read the reply, so Arty leaves out what it remembers about you.
 - **Ask Arty** - right-click a message > Apps > **Ask Arty** to have Arty reply to it or explain it, privately.
+  The other person's words are never learned as facts about you.
 - **DMs and mentions** - message the bot directly, or @mention it in servers it's been added to.
 - **Follow-ups** - each channel keeps a short history, so follow-ups work, including saying "yes" to an approval.
 - **Allow cards** - each Allow card a background job raises arrives as a DM with Allow and Deny buttons. Answer it

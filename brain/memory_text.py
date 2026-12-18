@@ -1,8 +1,10 @@
 import logging
 import re
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 
+import memory_evidence
 import memory_facts
 import memory_versions
 from connections import USER_NAME
@@ -28,6 +30,8 @@ FACT_WITHOUT_NAME = "this fact has no \"## name\" line above it"
 HIDDEN_CHARACTERS = "has characters that can't be saved"
 NAME_TOO_LONG = f"the name can be at most {MAX_NAME_CHARS} characters"
 FACT_TOO_LONG = f"the fact can be at most {MAX_FACT_CHARS} characters"
+BROKEN_TAG = ("the part in [ ] at the end can't be read: leave it as Arty wrote it, with only the last word changed to sure, "
+              "fairly sure or unsure, or remove it")
 STALE = ("Arty's memory changed since this text was opened, so nothing was saved. Here is the latest text: "
          "make your change again on it.")
 MEMORY_DOWN = "Arty's memory store isn't answering; nothing was changed. Try again in a minute."
@@ -59,15 +63,18 @@ class Reading:
     names_at: dict[str, int] = field(default_factory=dict)
     facts_at: dict[tuple[str, str], list[int]] = field(default_factory=dict)
     problems: list[dict] = field(default_factory=list)
+    confidences: dict[tuple[str, str], str] = field(default_factory=dict)
 
     def refuse(self, number: int, problem: str) -> None:
         if len(self.problems) < MOST_LINE_PROBLEMS:
             self.problems.append({"line": number, "problem": problem})
 
 
-def rendered(snapshot: list[dict]) -> str:
+def rendered(snapshot: list[dict], records: dict | None = None) -> str:
+    evidence = memory_evidence.loaded() if records is None else records
     sections = ["\n".join([HEADING_MARK + folded(entity["name"]),
-                           *(FACT_MARK + folded(fact) for fact in entity["facts"] if folded(fact))]) for entity in snapshot]
+                           *(FACT_MARK + folded(fact) + memory_evidence.tag_of(evidence, entity["name"], fact)
+                             for fact in entity["facts"] if folded(fact))]) for entity in snapshot]
     return "".join(section + "\n\n" for section in sections)[:-1] if sections else ""
 
 
@@ -100,11 +107,14 @@ def read_heading(reading: Reading, number: int, name: str) -> None:
     reading.entities.append({"name": name, "facts": []})
 
 
-def read_fact(reading: Reading, number: int, fact: str) -> None:
+def read_fact(reading: Reading, number: int, written_fact: str) -> None:
     if not reading.entities:
         return reading.refuse(number, FACT_WITHOUT_NAME)
+    fact, confidence = (written_fact, None) if written_fact in reading.known_facts else memory_evidence.split_tag(written_fact)
     if not fact:
         return reading.refuse(number, EMPTY_FACT)
+    if fact not in reading.known_facts and memory_evidence.looks_like_a_broken_tag(fact):
+        return reading.refuse(number, BROKEN_TAG)
     if fact not in reading.known_facts and (problem := new_fact_problem(fact)):
         return reading.refuse(number, problem)
     entity = reading.entities[-1]
@@ -113,6 +123,8 @@ def read_fact(reading: Reading, number: int, fact: str) -> None:
         return reading.refuse(number, f"repeats a fact from line {seen[0]}")
     seen.append(number)
     entity["facts"].append(fact)
+    if confidence is not None:
+        reading.confidences[(entity["name"].casefold(), fact.casefold())] = confidence
     return None
 
 
@@ -133,16 +145,20 @@ def text_lines(text: str) -> list[str]:
     return [line[:-1] if line.endswith("\r") else line for line in text.split("\n")]
 
 
-def parsed(text: str, current: list[dict]) -> list[dict]:
+def reading_of(text: str, current: list[dict], records: dict | None = None) -> Reading:
     reading = Reading({folded(entity["name"]) for entity in current},
                       {folded(fact) for entity in current for fact in entity["facts"]},
-                      {line.strip() for line in rendered(current).split("\n")} - {""},
+                      {line.strip() for line in rendered(current, records).split("\n")} - {""},
                       Counter(wording(fact) for entity in current for fact in entity["facts"]))
     for number, line in enumerate(text_lines(text), start=1):
         read_line(reading, number, line)
     if reading.problems:
         raise Unreadable(reading.problems)
-    return reading.entities
+    return reading
+
+
+def parsed(text: str, current: list[dict]) -> list[dict]:
+    return reading_of(text, current).entities
 
 
 def stored_name(name: str, current: list[dict]) -> str:
@@ -335,12 +351,14 @@ def stale(current: list[dict]) -> tuple[int, dict]:
     return 409, {"error": {"message": STALE}, "text": rendered(current), "version": fingerprint(current)}
 
 
-def finished(after: list[dict], before: list[dict], source: str, details: dict | None) -> tuple[dict | None, list]:
+def finished(after: list[dict], before: list[dict], source: str, details: dict | None,
+             taken_at: float | None = None) -> tuple[dict | None, list]:
     try:
         version = memory_versions.saved(after, source, before=before, details=details or None)
     except OSError as error:
         log.warning("memory: couldn't keep a version of a %s change: %s", source, error)
         version = None
+    memory_evidence.synced(after, taken_at)
     outcomes = note_learning(before, after)
     memory_versions.end_change()
     log.info("memory: %s change saved as version %s", source, version["id"] if version else "none")
@@ -348,17 +366,78 @@ def finished(after: list[dict], before: list[dict], source: str, details: dict |
 
 
 def made_change(call, current: list[dict], target: list[dict], source: str, details: dict | None = None,
-                renames: dict[str, str] | None = None, relations: list[dict] = ()) -> tuple[int, dict]:
+                renames: dict[str, str] | None = None, relations: list[dict] = (), on_saved=None) -> tuple[int, dict]:
     if fingerprint(target) == fingerprint(current):
-        return 200, answer_for(current, current, None, [])
+        answer = answer_for(current, current, None, [])
+        return 200, with_evidence_changes(answer, on_saved, current) if on_saved else answer
     changes = changes_between(current, target, renames, relations)
     try:
         memory_versions.begin_change(source, details or {}, current, changes.calls())
     except OSError as error:
         return history_trouble(error)
+    taken_at = time.time()
     after = changed_to(call, current, target, changes)
-    version, outcomes = finished(after, current, source, details)
-    return 200, answer_for(after, current, version, outcomes)
+    evidence_changes = on_saved(after) if on_saved else 0
+    version, outcomes = finished(after, current, source, details, taken_at)
+    answer = answer_for(after, current, version, outcomes)
+    return 200, {**answer, "evidence_changed": evidence_changes} if evidence_changes else answer
+
+
+def with_evidence_changes(answer: dict, on_saved, snapshot: list[dict]) -> dict:
+    evidence_changes = on_saved(snapshot)
+    if not evidence_changes:
+        return answer
+    return {**answer, "text": rendered(snapshot), "evidence_changed": evidence_changes}
+
+
+def stored_pair(snapshot: list[dict], name: str, fact: str) -> tuple[str, str] | None:
+    wanted = identity(name, fact)
+    return next(((entity["name"], saved) for entity in snapshot for saved in entity["facts"]
+                 if identity(entity["name"], saved) == wanted), None)
+
+
+def moved_evidence(records: dict, before: list[dict], fact: str) -> dict | None:
+    return next((record for entity in before for saved in entity["facts"]
+                 if wording(saved) == wording(fact) and (record := memory_evidence.of(records, entity["name"], saved))), None)
+
+
+def note_written_by_hand(before: list[dict], after: list[dict]) -> None:
+    records = memory_evidence.loaded()
+    had = {identity(entity["name"], fact) for entity in before for fact in entity["facts"]}
+    for entity in after:
+        for fact in entity["facts"]:
+            if identity(entity["name"], fact) in had or memory_evidence.of(records, entity["name"], fact) or not folded(fact):
+                continue
+            moved = moved_evidence(records, before, fact)
+            if moved is not None:
+                memory_evidence.keep(entity["name"], fact, moved)
+            else:
+                memory_evidence.note([(entity["name"], fact)], memory_evidence.OWNER_WROTE)
+
+
+def changed_confidence(records: dict, pair: tuple[str, str], confidence: str) -> bool:
+    record = memory_evidence.of(records, *pair)
+    if confidence == memory_evidence.HIGH and (record is None or record["confidence"] != memory_evidence.HIGH):
+        memory_evidence.note([pair], memory_evidence.OWNER_CONFIRMED)
+        return True
+    if record is not None and memory_evidence.rank(record) > memory_evidence.CONFIDENCE_RANK[confidence]:
+        memory_evidence.lowered(*pair, confidence)
+        return True
+    return False
+
+
+def note_confidences(after: list[dict], confidences: dict[tuple[str, str], str]) -> int:
+    records = memory_evidence.loaded()
+    pairs = [(stored_pair(after, name, fact), confidence) for (name, fact), confidence in confidences.items()]
+    return sum(changed_confidence(records, pair, confidence) for pair, confidence in pairs if pair is not None)
+
+
+def text_evidence(before: list[dict], renames: dict[str, str], confidences: dict[tuple[str, str], str]):
+    def on_saved(after: list[dict]) -> int:
+        memory_evidence.renamed(renames)
+        note_written_by_hand(before, after)
+        return note_confidences(after, confidences)
+    return on_saved
 
 
 def finish_pending(call) -> None:
@@ -368,7 +447,8 @@ def finish_pending(call) -> None:
             return
         log.warning("memory: finishing a %s change that stopped part way", change["source"])
         run_calls(call, [(route, body) for route, body in change["calls"]])
-        finished(memory_versions.current_snapshot(call), change["before"], change["source"], change["details"])
+        taken_at = time.time()
+        finished(memory_versions.current_snapshot(call), change["before"], change["source"], change["details"], taken_at)
 
 
 def finish_pending_at_start(call) -> None:
@@ -431,14 +511,15 @@ def saved_text(call, body) -> tuple[int, dict]:
         if version != fingerprint(current):
             return stale(current)
         try:
-            entities = parsed(text, current)
+            reading = reading_of(text, current)
         except Unreadable as error:
             return bad_request(str(error), lines=error.problems)
-        target, renames = planned(entities, current)
+        target, renames = planned(reading.entities, current)
         if is_large_delete(current, target) and body.get("confirm_large_delete") is not True:
             return confirm_large_delete(current, target)
         details = {"renamed": [[old, new] for old, new in renames.items()]} if renames else None
-        return made_change(call, current, target, memory_versions.TEXT_SOURCE, details, renames=renames, relations=relations)
+        return made_change(call, current, target, memory_versions.TEXT_SOURCE, details, renames=renames, relations=relations,
+                           on_saved=text_evidence(current, renames, reading.confidences))
 
 
 def version_number(text: str) -> int | None:

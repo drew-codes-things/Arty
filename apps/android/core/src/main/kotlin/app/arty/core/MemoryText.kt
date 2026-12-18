@@ -25,6 +25,7 @@ sealed interface MemoryTextSave {
         val removed: Int,
         val savedVersion: Int?,
         val warning: String?,
+        val evidenceChanged: Int = 0,
     ) : MemoryTextSave
 
     data class Stale(val message: String, val latest: MemoryTextDoc) : MemoryTextSave
@@ -61,12 +62,21 @@ object MemoryText {
     }
 
     fun outcome(save: MemoryTextSave): String = when (save) {
-        is MemoryTextSave.Saved -> if (!save.changed) MemoryWarning.shown("No changes to save.", save.warning)
-            else MemoryWarning.shown("Saved as #${save.savedVersion}: ${save.added} added, ${save.removed} removed.", save.warning)
+        is MemoryTextSave.Saved -> MemoryWarning.shown(savedMessage(save), save.warning)
         is MemoryTextSave.Stale -> save.message
         is MemoryTextSave.Refused -> save.lines.joinToString("\n") { "Line ${it.line}: ${it.problem}" }
         is MemoryTextSave.ConfirmLargeDelete ->
             "Remove ${save.removing} ${if (save.removing == 1) "fact" else "facts"}? You can roll this back from History."
+    }
+
+    private fun sureness(changed: Int) =
+        if (changed > 0) "Updated how sure Arty is about $changed ${if (changed == 1) "fact" else "facts"}." else ""
+
+    private fun savedMessage(save: MemoryTextSave.Saved): String {
+        val sure = sureness(save.evidenceChanged)
+        if (!save.changed) return sure.ifEmpty { "No changes to save." }
+        val saved = "Saved as #${save.savedVersion}: ${save.added} added, ${save.removed} removed."
+        return if (sure.isEmpty()) saved else "$saved $sure"
     }
 
     internal fun doc(json: JSONObject) = MemoryTextDoc(json.optString("text"), json.optString("version"))
@@ -78,6 +88,7 @@ object MemoryText {
         json.optInt("removed"),
         (json.opt("saved_version") as? Number)?.toInt(),
         MemoryWarning.from(json),
+        json.optInt("evidence_changed"),
     )
 
     internal fun version(json: JSONObject) = MemoryVersion(

@@ -66,6 +66,7 @@ import media
 import memory_control
 import memory_edits
 import memory_facts
+import memory_questions
 import memory_text
 import model_choice
 import models
@@ -75,6 +76,7 @@ import outbound_watch
 import owner_watchers
 import pc_lease
 import pc_turn
+import person_memory
 import personal
 import phone
 import phone_link
@@ -333,6 +335,12 @@ def feed_position(query: dict) -> tuple[int, float]:
         raise ApiError(400, "after must be a whole number and wait a finite number of seconds") from None
 
 
+def undo_unheard_question(record: turn_records.TurnRecord | None) -> None:
+    if record is None or (not record.stopped and record.heard is None):
+        return
+    memory_questions.not_delivered(record.answer or "".join(record.partial), record.heard)
+
+
 def raise_chat_card(answer: str, owner: str, turn_key: str) -> None:
     reason = policy.asked_reason(answer) if isinstance(answer, str) else None
     if reason is not None:
@@ -543,12 +551,13 @@ def arty_turn(*turn, **options):
         answer = memory_facts.with_warnings(changes, answer)
     else:
         memory_facts.warn(changes, changes.warnings)
-    if not asked_to_keep:
-        return answer, tools_used, raw, client_calls
-    said, is_new = asked_to_keep[-1]
-    saved = memory_control.save_lasting(said) if is_new else memory_control.saved_earlier_in_the_turn(said)
-    if saved and client_calls is None:
-        answer = f"{answer}\n\n{memory_control.saved_note(saved)}"
+    if asked_to_keep:
+        said, is_new = asked_to_keep[-1]
+        saved = memory_control.save_lasting(said) if is_new else memory_control.saved_earlier_in_the_turn(said)
+        if saved and client_calls is None:
+            answer = f"{answer}\n\n{memory_control.saved_note(saved)}"
+    if client_calls is None:
+        answer = memory_questions.with_question(answer, changes.may_ask and memory_questions.TOOL not in tools_used)
     return answer, tools_used, raw, client_calls
 
 
@@ -566,7 +575,7 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
         auto_role, turn_model = "", chat_model(config, requested_model, said, has_new_picture(messages))
     use_requested_model(config, turn_model, any_installed, by_hand=not auto_role and turn_model == requested_model)
     attachments.turn_runs_on(config["model"])
-    config = memory_control.turn_config(content_rules.turn_config(config), messages)
+    config = memory_control.turn_config(person_memory.turn_config(content_rules.turn_config(config), messages), messages)
     log.info("this turn runs on %s%s", config["model"], f" (Arty Auto: {auto_role})" if auto_role else "")
     if on_model:
         on_model(auto_choice.picked(config, auto_role))
@@ -598,11 +607,17 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
             archive_turn(config, said, picked, [timetable_task.TOOL])
             return picked, [timetable_task.TOOL], {}, None
     if last_user is not None and not remote_turn and client != later_queue.LATER_CLIENT and not turn_fixes.is_fixed_turn():
+        shared = person_memory.is_shared(config)
+        keeps_memory = not shared and not person_memory.passes_on_words(config)
+        memory_facts.current_changes().may_ask = not shared
+        if keeps_memory and (settled := memory_questions.answer_reply(said, messages)) is not None:
+            archive_turn(config, said, settled, [memory_questions.TOOL])
+            return settled, [memory_questions.TOOL], {}, None
         if quizzing := personal.quiz_turn(said, lambda q, e, g: judge_answer(config, q, e, g), client,
                                           asks_for_something_else(said)):
             archive_turn(config, said, quizzing, ["quiz"])
             return quizzing, ["quiz"], {}, None
-        if TALKED_ABOUT.search(said):
+        if not shared and TALKED_ABOUT.search(said):
             reply = tidy_answer(recap_conversations(config, said))
             archive_turn(config, said, reply, ["recall_conversations"])
             return reply, ["recall_conversations"], {}, None
@@ -636,20 +651,20 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
             reply = email_watch.unread(connections.hub.call)
             archive_turn(config, said, reply, ["workspace__gmail_search"])
             return reply, ["workspace__gmail_search"], {}, None
-        if (reply := memory_control.memory_reply(config, said, messages)) is not None:
+        if keeps_memory and (reply := memory_control.memory_reply(config, said, messages)) is not None:
             archive_turn(config, said, reply, [MEMORY_CONTROL_TOOL])
             return reply, [MEMORY_CONTROL_TOOL], {}, None
-        if memory_control.lasting_to_save(said):
+        if keeps_memory and memory_control.lasting_to_save(said):
             if (last_role := messages[-1].get("role")) in ("user", "tool"):
                 asked_to_keep.append((said, last_role == "user"))
             config = {**config, "auto_memory": False}
-        if (reply := remember_reply(said)) is not None:
+        if keeps_memory and (reply := remember_reply(said)) is not None:
             archive_turn(config, said, reply, ["memory__add_observations"])
             return reply, ["memory__add_observations"], {}, None
-        if (reply := forget_reply(said)) is not None:
+        if keeps_memory and (reply := forget_reply(said)) is not None:
             archive_turn(config, said, reply, ["memory__delete_observations"])
             return reply, ["memory__delete_observations"], {}, None
-        if (reply := restore_memory_reply(said)) is not None:
+        if keeps_memory and (reply := restore_memory_reply(said)) is not None:
             archive_turn(config, said, reply, ["memory__add_observations"])
             return reply, ["memory__add_observations"], {}, None
         if (reply := weekly_recap.switch_reply(said)) is not None:
@@ -945,6 +960,7 @@ class ChatJobs:
                            **result_card_fields(record)}
                 turn_records.records.finish(record, answer, tools_used, [], "stop", {}, report, record.completion_id,
                                             record.completed_at, replayable=pc_lease.INCOMPLETE_TOOL not in (tools_used or []))
+                undo_unheard_question(record)
             except Exception:
                 log.exception("chat job %s failed", job_id)
                 outcome = {"status": "failed", "error": GENERIC_ERROR}
@@ -1733,6 +1749,7 @@ class Handler(BaseHTTPRequestHandler):
             stopped = turn_records.records.stop(stopped_key)
             if heard is not None:
                 turn_records.records.note_heard(stopped_key, heard)
+            undo_unheard_question(turn_records.records.get(stopped_key))
             withdrawn = allow_cards.withdraw_turn(stopped_key)
             if stopped is None and not withdrawn:
                 raise ApiError(404, NO_SUCH_TURN)
@@ -2152,6 +2169,7 @@ class Handler(BaseHTTPRequestHandler):
         finish = "tool_calls" if openai_calls else "stop"
         turn_records.records.finish(record, answer, tools_used, openai_calls, finish, usage, report, completion_id, created,
                                     replayable=pc_lease.INCOMPLETE_TOOL not in (tools_used or []))
+        undo_unheard_question(record)
         if not request.get("stream"):
             return self.send_json(200, completion_body(record))
         if stream.open:

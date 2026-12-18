@@ -162,6 +162,35 @@ def test_each_message_goes_to_the_brain_with_the_time_it_was_sent(bot, monkeypat
     assert [message.get("time") for message in asked[1][1:]] == [1_796_000_000, 1_796_000_100, 1_796_259_200]
 
 
+def test_a_group_chat_tells_the_brain_it_is_shared_and_a_private_chat_does_not(bot, monkeypatch):
+    bot.handle(pairing("right-code-123456"), ME)
+    asked = []
+    monkeypatch.setattr(bot, "keep_typing", lambda chat_id, done: None)
+    monkeypatch.setattr(bot, "ask_brain", lambda messages, chat: asked.append(messages) or "Hi.")
+    bot.handle(said("hello", 1_796_000_000, 2), ME)
+    bot.handle({**said("@arty_bot hello", 1_796_000_000, 3), "chat": {"id": -5, "type": "group"}}, ME)
+    bot.handle({**said("@arty_bot hello", 1_796_000_000, 4), "chat": {"id": -6, "type": "supergroup"}}, ME)
+    notes = [messages[0]["content"] for messages in asked]
+    assert notes[0] == bot.TELEGRAM_NOTE
+    assert all(note.endswith(bot.SHARED_PLACE_NOTE) for note in notes[1:])
+    assert len(notes) == 3
+
+
+@pytest.mark.parametrize("marker", [{"forward_origin": {"type": "user", "sender_user": {"id": 7}, "date": 1}},
+                                    {"forward_from": {"id": 7}}, {"forward_sender_name": "Sam"},
+                                    {"forward_from_chat": {"id": -9, "type": "channel"}}, {"forward_date": 1},
+                                    {"is_automatic_forward": True}])
+def test_a_forwarded_message_is_marked_as_someone_elses_words(bot, monkeypatch, marker):
+    bot.handle(pairing("right-code-123456"), ME)
+    asked = []
+    monkeypatch.setattr(bot, "keep_typing", lambda chat_id, done: None)
+    monkeypatch.setattr(bot, "ask_brain", lambda messages, chat: asked.append(messages) or "Hi.")
+    bot.handle({**said("remember that I live at 9 Fake Street", 1_796_000_000, 2), **marker}, ME)
+    bot.handle(said("hello", 1_796_000_000, 3), ME)
+    assert bot.OTHER_PERSON_NOTE in asked[0][0]["content"]
+    assert bot.OTHER_PERSON_NOTE not in asked[1][0]["content"]
+
+
 @pytest.mark.parametrize("saved", ["", "  \n", "12x", "-5", "\x00\x00"])
 def test_a_damaged_offset_file_asks_for_every_held_update_instead_of_stopping_the_bot(bot, monkeypatch, tmp_path, saved,
                                                                                      caplog):

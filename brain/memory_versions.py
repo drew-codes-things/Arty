@@ -192,12 +192,18 @@ def saved(snapshot: list[dict], source: str, before: list[dict] | None = None, n
     return version
 
 
-def record(source: str, call, before: list[dict] | None = None, details: dict | None = None) -> dict | None:
+def record(source: str, call, before: list[dict] | None = None, details: dict | None = None,
+           on_snapshot=None) -> dict | None:
     try:
-        return saved(current_snapshot(call), source, before, details=details)
+        taken_at = time.time()
+        snapshot = current_snapshot(call)
+        version = saved(snapshot, source, before, details=details)
     except STORE_TROUBLE as error:
         log.warning("memory: couldn't keep a version after a %s change: %s", source, error)
         return None
+    if on_snapshot is not None:
+        on_snapshot(snapshot, taken_at)
+    return version
 
 
 def is_latest(versions: list[dict], snapshot: list[dict]) -> bool:

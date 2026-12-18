@@ -27,6 +27,7 @@ import brain  # noqa: E402
 import agent_loop  # noqa: E402
 import connections  # noqa: E402
 import honesty  # noqa: E402
+import memory_evidence  # noqa: E402
 import memory_facts  # noqa: E402
 import native_calls  # noqa: E402
 import recall_left_out  # noqa: E402
@@ -493,7 +494,8 @@ class MemoryRequests(unittest.TestCase):
         with unittest.mock.patch.object(memory_facts, "save_facts") as save:
             reply = brain.remember_reply("Remember that my favourite snack is popcorn")
         save.assert_called_once_with([{"about": "Alex", "fact": "Alex's favourite snack is popcorn"}],
-                                     recall_left_out.message_mark("Remember that my favourite snack is popcorn"))
+                                     recall_left_out.message_mark("Remember that my favourite snack is popcorn"),
+                                     memory_evidence.OWNER_SAID)
         self.assertIn("remember", reply)
 
     def test_remember_leaves_reminders_and_secrets_alone(self):

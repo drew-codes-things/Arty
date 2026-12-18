@@ -14,6 +14,8 @@ from typing import NamedTuple
 
 import connections
 import engine_guard
+import memory_doubts
+import memory_evidence
 import memory_recall
 import memory_tidy
 import memory_versions
@@ -142,17 +144,26 @@ def is_for_this_chat(text: str) -> bool:
     return bool(FOR_THIS_CHAT.search((text or "").strip()))
 
 
-def save_facts(facts, said_mark: str = ""):
+def save_facts(facts, said_mark: str = "", source: str = memory_evidence.INFERRED):
     graph = connections.http_json(f"{HUB_URL}/memory/read_graph", body={}, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=20) or {}
     entities = {e.get("name", "").lower(): e for e in graph.get("entities") or []}
     saved_any = False
     for item in facts:
         about = str(item.get("about") or USER_NAME).strip()[:60] or USER_NAME
         fact = str(item.get("fact") or "").strip()[:300]
+        if source not in memory_evidence.OWNER_SOURCES:
+            fact = memory_evidence.without_tags(fact)
         if not fact or SECRET_PATTERN.search(fact) or NOT_A_FACT.search(fact):
             continue
         existing = entities.get(about.lower())
-        if existing and any(fact.lower() == o.lower() for o in existing.get("observations") or []):
+        known = [o for o in existing.get("observations") or [] if isinstance(o, str)] if existing else []
+        same = next((o for o in known if fact.lower() == o.lower()), None)
+        if same is not None:
+            memory_evidence.note([(existing["name"], same)], source, ref=said_mark)
+            continue
+        clash = memory_doubts.first_clash(known, fact)
+        if clash is not None and source not in memory_evidence.OWNER_SOURCES:
+            memory_doubts.hold(existing["name"], clash, memory_evidence.made(source, said_mark))
             continue
         if existing:
             body, route = {"observations": [{"entityName": existing["name"], "contents": [fact]}]}, "add_observations"
@@ -162,14 +173,26 @@ def save_facts(facts, said_mark: str = ""):
             entities[about.lower()] = {"name": about, "observations": [fact]}
         connections.http_json(f"{HUB_URL}/memory/{route}", body=body, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=20)
         log.info("remembered: %s: %s", about, fact)
-        note_learned(existing["name"] if existing else about, fact, made_entity=not existing, said_mark=said_mark)
+        name = existing["name"] if existing else about
+        memory_evidence.note([(name, fact)], source, ref=said_mark, fresh=True)
+        if clash is not None:
+            replace_said(existing, clash.old)
+        note_learned(name, fact, made_entity=not existing, said_mark=said_mark)
         saved_any = True
     if saved_any:
         keep_version(memory_versions.CHAT_SOURCE)
 
 
+def replace_said(entity: dict, old: str) -> None:
+    connections.http_json(f"{HUB_URL}/memory/delete_observations", headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=20,
+                          body={"deletions": [{"entityName": entity["name"], "observations": [old]}]})
+    entity["observations"] = [fact for fact in entity.get("observations") or [] if fact != old]
+    drop_forgotten([(entity["name"], old)], corrected=True)
+    log.info("the owner said something new about %s, so the fact it replaces is gone", entity["name"])
+
+
 def keep_version(source: str, call=None) -> None:
-    memory_versions.record(source, call or memory_hub)
+    memory_versions.record(source, call or memory_hub, on_snapshot=memory_evidence.synced)
 
 
 def version_tool_change(name: str, arguments, result) -> None:
@@ -312,6 +335,8 @@ def forget_ask(said: str, earlier: str) -> ForgetAsk | None:
 
 
 def forget_in_history(forgotten: list[tuple[str, str]]) -> None:
+    memory_evidence.forget(forgotten)
+    memory_doubts.forget(forgotten)
     try:
         memory_versions.forget(forgotten)
     except OSError as error:
@@ -369,6 +394,12 @@ class ModelChanges:
     pairing_seconds: float = SHORTEST_PAIRING_SECONDS
     in_reply: bool = True
     forget_ask: ForgetAsk | None = None
+    read_outside: bool = False
+    others_words: bool = False
+    outside_tools: tuple = ()
+    said_mark: str = ""
+    approved: bool = False
+    may_ask: bool = False
 
 
 _model_changes: contextvars.ContextVar = contextvars.ContextVar("memory_model_changes", default=None)
@@ -678,10 +709,11 @@ LEARNED_LOG_UNREADABLE = ("I couldn't read my list of recently learned things, s
                           "Try again in a minute.")
 
 
-def as_fact(text: str) -> str:
-    fact = re.sub(r"\b(I am|I'm)\b", f"{USER_NAME} is", text.strip(), flags=re.I)
-    fact = re.sub(r"\bmy\b", f"{USER_NAME}'s", fact, flags=re.I)
-    fact = re.sub(r"\bI\b", USER_NAME, fact)
+def as_fact(text: str, name: str | None = None) -> str:
+    name = name or USER_NAME
+    fact = re.sub(r"\b(I am|I'm)\b", f"{name} is", text.strip(), flags=re.I)
+    fact = re.sub(r"\bmy\b", f"{name}'s", fact, flags=re.I)
+    fact = re.sub(r"\bI\b", name, fact)
     return fact[0].upper() + fact[1:] if fact else fact
 
 
@@ -690,7 +722,7 @@ def remember_reply(said: str) -> str | None:
     if not match or SECRET_PATTERN.search(said) or NOT_A_FACT.search(match.group("fact")) or is_for_this_chat(said):
         return None
     fact = as_fact(match.group("fact"))
-    save_facts([{"about": USER_NAME, "fact": fact}], recall_left_out.message_mark(said))
+    save_facts([{"about": USER_NAME, "fact": fact}], recall_left_out.message_mark(said), memory_evidence.OWNER_SAID)
     return f"Got it, I'll remember that: {match.group('fact').strip()}."
 
 

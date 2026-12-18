@@ -7,7 +7,8 @@ from pathlib import Path
 FOLDER = Path(tempfile.mkdtemp(prefix="arty-test-state-"))
 PATHS = {"RECALL_LEFT_OUT_FILE": FOLDER / "left-out-of-recall.json", "RECALL_KEY_FILE": FOLDER / "secrets" / "recall-left-out.key",
          "LEARNED_LOG": FOLDER / "learned.jsonl", "MEMORY_VERSIONS_FILE": FOLDER / "memory-versions.jsonl",
-         "FAIL_CASES_DIR": FOLDER / "fail-cases"}
+         "FAIL_CASES_DIR": FOLDER / "fail-cases", "MEMORY_EVIDENCE_FILE": FOLDER / "memory-evidence.json",
+         "MEMORY_DOUBTS_FILE": FOLDER / "memory-doubts.json", "PERSON_MEMORY_FILE": FOLDER / "person-memory.json"}
 
 
 def isolate() -> None:

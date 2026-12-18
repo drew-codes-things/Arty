@@ -30,9 +30,16 @@ function memoryVersionSummary(version) {
     + `${memoryCount(version.facts)} facts`;
 }
 
+function memorySureness(answer) {
+  const changed = memoryCount(answer.evidence_changed);
+  return changed ? `Updated how sure Arty is about ${changed} ${changed === 1 ? 'fact' : 'facts'}.` : '';
+}
+
 function memorySavedMessage(answer) {
-  if (!answer.changed) return withMemoryWarning('No changes to save.', answer);
-  return withMemoryWarning(`Saved as #${answer.saved_version}: ${memoryCount(answer.added)} added, ${memoryCount(answer.removed)} removed.`, answer);
+  const sure = memorySureness(answer);
+  if (!answer.changed) return withMemoryWarning(sure || 'No changes to save.', answer);
+  const saved = `Saved as #${answer.saved_version}: ${memoryCount(answer.added)} added, ${memoryCount(answer.removed)} removed.`;
+  return withMemoryWarning(sure ? `${saved} ${sure}` : saved, answer);
 }
 
 function memoryLargeDeleteQuestion(removing) {

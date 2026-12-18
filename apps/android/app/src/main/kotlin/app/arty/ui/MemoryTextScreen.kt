@@ -32,7 +32,7 @@ import app.arty.core.MemoryVersion
 import java.text.DateFormat
 import java.util.Date
 
-private const val MEMORY_TEXT_HELP = "One \"## Name\" line for each name, then one \"- fact\" line for each fact about it. Save keeps the old version in History."
+private const val MEMORY_TEXT_HELP = "One \"## Name\" line for each name, then one \"- fact\" line for each fact about it. A fact can end in [where it came from, the day, how sure Arty is]: change its last word to sure, fairly sure or unsure. Save keeps the old version in History."
 private const val MILLIS_PER_SECOND = 1000
 private val MONOSPACE = TextStyle(fontFamily = FontFamily.Monospace)
 

@@ -7,6 +7,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import memory_evidence
 import memory_versions
 
 ARCHIVE_FILE = Path(os.environ.get("MEMORY_ARCHIVE_FILE", "/srv/ai/memory/archived-facts.jsonl"))
@@ -147,7 +148,7 @@ def tidy(call, complete, now: float | None = None, use_model: bool = True,
         call("delete_observations", {"deletions": [{"entityName": name, "observations": facts} for name, facts in deletions.items()]})
         if on_removed:
             on_removed([(record["entity"], record["fact"]) for record in records])
-        memory_versions.record(memory_versions.TIDY_SOURCE, call)
+        memory_versions.record(memory_versions.TIDY_SOURCE, call, on_snapshot=memory_evidence.synced)
     log.info("memory tidy %s archived %d fact(s)", run, len(records))
     return {"run": run, "archived": len(records)}
 
@@ -191,7 +192,7 @@ def restore_last_run(call, now: float | None = None, archive_file: Path | None =
         call("create_entities", {"entities": creations})
     if additions:
         call("add_observations", {"observations": additions})
-    memory_versions.record(memory_versions.RESTORE_SOURCE, call)
+    memory_versions.record(memory_versions.RESTORE_SOURCE, call, on_snapshot=memory_evidence.synced)
     append_records(archive_file, [{"run": run, "type": RESTORED, "time": datetime.fromtimestamp(now).isoformat(timespec="seconds")}])
     log.info("memory tidy %s restored %d fact(s)", run, len(facts))
     return f"Done, I've put back the {len(facts)} fact(s) the memory tidy-up of {run[:16].replace('T', ' ')} archived."

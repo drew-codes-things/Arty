@@ -12,7 +12,7 @@ _scratch = tempfile.mkdtemp(prefix="arty-room-harness-")
 for key, name in (("BRAIN_DB", "arty.db"), ("BRAIN_FILES", "files"), ("STYLE_FILE", "style.json"),
                   ("EXPIRY_STATE", "expiry.json"), ("CALENDAR_REMINDED", "calendar-reminded.json"),
                   ("EMAIL_WATCH_STATE", "email-watch.json"), ("DESKTOP_LOOK_STATE", "desktop-look.json"),
-                  ("ROOM_NOTES_STATE", "room-notes.json")):
+                  ("ROOM_NOTES_STATE", "room-notes.json"), ("PERSON_MEMORY_FILE", "person-memory.json")):
     os.environ.setdefault(key, os.path.join(_scratch, name))
 
 import brain  # noqa: E402,F401

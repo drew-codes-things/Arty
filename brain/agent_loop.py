@@ -26,6 +26,8 @@ import hidden_notes
 import look_guidance
 import main_calls
 import memory_facts
+import memory_guard
+import person_memory
 import message_source
 import models
 import thinking_choice
@@ -817,6 +819,7 @@ def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
     messages = state["messages"]
     approval_key = policy.approval_key(messages, message_text) if run.chat_approved else None
     context = state.setdefault("context", {})
+    mark_passed_on_words(config, context)
     requested = set(state.setdefault("groups", []))
     model_info = models.find(config["model"])
     toolless = bool(model_info) and not model_info["tools"]
@@ -2023,6 +2026,18 @@ def stored_facts_the_call_deletes(name: str, arguments: dict) -> list[tuple[str,
 
 def call_hub_tool(name: str, arguments: dict, changes: memory_facts.ModelChanges | None = None) -> str:
     changes = changes if changes is not None else memory_facts.current_changes()
+    if name not in memory_guard.GUARDED_TOOLS:
+        return call_unguarded_hub_tool(name, arguments, changes)
+    guarded = memory_guard.checked(name, arguments, changes)
+    if guarded.arguments is None:
+        return memory_guard.with_notes(memory_guard.NOTHING_LEFT, guarded.notes)
+    result = call_unguarded_hub_tool(name, guarded.arguments, changes)
+    if guarded.added and not connections.is_tool_failure(result):
+        memory_guard.note_saved(guarded, changes)
+    return memory_guard.with_notes(result, guarded.notes)
+
+
+def call_unguarded_hub_tool(name: str, arguments: dict, changes: memory_facts.ModelChanges) -> str:
     if name == recall_left_out.ADD_TOOL:
         result = connections.hub.call(name, arguments)
         if not connections.is_tool_failure(result):
@@ -2038,7 +2053,7 @@ def call_hub_tool(name: str, arguments: dict, changes: memory_facts.ModelChanges
     return "\n\n".join([result, *notes])
 
 
-def paired(turn: AgentTurn) -> memory_facts.ModelChanges:
+def paired(turn: AgentTurn, approved: bool = False) -> memory_facts.ModelChanges:
     changes = turn.memory_changes
     changes.pairing_seconds = max(memory_facts.SHORTEST_PAIRING_SECONDS, held_actions.window_seconds(turn.config))
     messages, state = getattr(turn, "messages", None), getattr(turn, "state", None)
@@ -2046,7 +2061,31 @@ def paired(turn: AgentTurn) -> memory_facts.ModelChanges:
     earlier = reply_before_the_request(messages) if has_messages else ""
     owner_typed = typed_request(state, messages) if has_messages and isinstance(state, dict) else getattr(turn, "last_request", "")
     changes.forget_ask = memory_facts.forget_ask(owner_typed, earlier)
+    changes.read_outside = has_read_outside_before_memory(turn)
+    changes.others_words = person_memory.passes_on_words(getattr(turn, "config", None))
+    changes.outside_tools = tools_logged(turn)
+    changes.said_mark = recall_left_out.message_mark(owner_typed)
+    changes.approved = approved
     return changes
+
+
+def mark_passed_on_words(config: dict, context: dict) -> None:
+    if person_memory.passes_on_words(config):
+        context["untrusted"] = True
+
+
+def has_read_outside_before_memory(turn: AgentTurn) -> bool:
+    context = getattr(turn, "context", None)
+    return getattr(turn, "read_outside_content", False) is True or (isinstance(context, dict) and bool(context.get("untrusted")))
+
+
+def tools_logged(turn: AgentTurn) -> tuple[str, ...]:
+    logged = getattr(turn, "tool_log", None)
+    return tuple(logged) if isinstance(logged, (list, tuple)) else ()
+
+
+def approved_call(turn: AgentTurn, reason: str | None) -> bool:
+    return bool(reason) and bool(turn.approvals)
 
 
 def run_hub_call(turn: AgentTurn, call: dict, calls: list, name: str, arguments: dict) -> tuple[str | None, dict | None]:
@@ -2060,7 +2099,8 @@ def run_hub_call(turn: AgentTurn, call: dict, calls: list, name: str, arguments:
     snapshot_before_desktop_work(turn, name)
     result = tool_sandbox.run_confined(name, lambda: shopping.fetch_tool_text(arguments), str) \
         if name == docs_reading.FETCH_TOOL else \
-        held_actions.hold_or_run(name, arguments, lambda: call_hub_tool(name, arguments, paired(turn)), turn.config)
+        held_actions.hold_or_run(name, arguments, lambda: call_hub_tool(name, arguments, paired(turn, approved_call(turn, reason))),
+                                 turn.config)
     policy.remember_tool_result(turn.context, name, result, turn.rules)
     if reason:
         turn.chat_approved = None

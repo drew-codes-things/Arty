@@ -1,6 +1,7 @@
 import logging
 import unicodedata
 
+import memory_evidence
 import memory_facts
 import memory_versions
 from api_support import ApiError, list_limit
@@ -86,12 +87,14 @@ def add(call, request: dict) -> dict:
             call("create_entities", {"entities": [{"name": name, "entityType": kind, "observations": []}]})
             add_fact(call, name, fact)
             note_learned(name, fact, source=APP_SOURCE, made_entity=True)
+            memory_evidence.note([(name, fact)], memory_evidence.OWNER_WROTE)
             log.info("memory: added %s with one fact from an app", name)
             return {"entity": name, "fact": fact}
         if any(isinstance(saved, str) and folded(saved).casefold() == fact.casefold() for saved in entity.get("observations") or []):
             raise ApiError(409, f"that fact is already saved under {entity['name']}")
         add_fact(call, entity["name"], fact)
         note_learned(entity["name"], fact, source=APP_SOURCE)
+        memory_evidence.note([(entity["name"], fact)], memory_evidence.OWNER_WROTE)
     log.info("memory: added a fact to %s from an app", entity["name"])
     return {"entity": entity["name"], "fact": fact}
 
@@ -109,6 +112,7 @@ def edit(call, request: dict) -> dict:
         call("delete_observations", {"deletions": [{"entityName": entity["name"], "observations": [saved]}]})
         outcome = memory_facts.drop_forgotten([(entity["name"], saved)], corrected=True)
         note_learned(entity["name"], new, source=APP_SOURCE)
+        memory_evidence.note([(entity["name"], new)], memory_evidence.OWNER_WROTE)
     log.info("memory: changed a fact on %s from an app", entity["name"])
     return memory_facts.with_outcome({"entity": entity["name"], "fact": new}, [outcome])
 
@@ -213,7 +217,7 @@ def page(call, query: dict) -> dict:
 def versioned(change):
     def changed(call, request: dict) -> dict:
         done = change(call, request)
-        memory_versions.record(memory_versions.APP_SOURCE, call)
+        memory_versions.record(memory_versions.APP_SOURCE, call, on_snapshot=memory_evidence.synced)
         return done
     return changed
 

@@ -1,5 +1,6 @@
 package app.arty.core
 
+import org.json.JSONObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -16,6 +17,15 @@ class MemoryTextTest {
     fun `removing many facts sends the text that was counted, or asks again when it changed`() {
         assertEquals(MemoryTextResend("## Robin\n", confirmed = true), MemoryText.confirmedSave("## Robin\n", "## Robin\n"))
         assertEquals(MemoryTextResend("", confirmed = false), MemoryText.confirmedSave("## Robin\n", ""))
+    }
+
+    @Test
+    fun `a save that only changed how sure Arty is says so`() {
+        val doc = MemoryTextDoc("", "v1")
+        assertEquals("Updated how sure Arty is about 1 fact.", MemoryText.outcome(MemoryTextSave.Saved(doc, false, 0, 0, null, null, 1)))
+        assertEquals("Saved as #9: 1 added, 0 removed. Updated how sure Arty is about 2 facts.",
+            MemoryText.outcome(MemoryTextSave.Saved(doc, true, 1, 0, 9, null, 2)))
+        assertEquals(1, MemoryText.saved(JSONObject("""{"text": "", "version": "v1", "evidence_changed": 1}""")).evidenceChanged)
     }
 
     @Test

@@ -43,6 +43,11 @@ POLL_SECONDS = 25  # home routers drop idle connections; longer waits kept faili
 BRAIN_TIMEOUT_SECONDS = 900
 TELEGRAM_NOTE = ("You are replying on Telegram. Keep replies short (under 1500 characters unless asked for more) "
                  "and use plain text: no markdown tables or headings.")
+SHARED_PLACE_NOTE = "This chat is shared: other people can read Arty's replies here."
+OTHER_PERSON_NOTE = "This message passes on words written by someone other than the owner."
+PRIVATE_CHAT = "private"
+FORWARD_MARKERS = ("forward_origin", "forward_from", "forward_from_chat", "forward_from_message_id", "forward_sender_name",
+                   "forward_signature", "forward_date", "is_automatic_forward")
 
 
 NETWORK_ERRORS = (OSError, http.client.HTTPException, ValueError, RuntimeError)
@@ -415,6 +420,15 @@ def prompt_for(message: dict, me: dict) -> str | None:
     return None
 
 
+def is_forwarded(message: dict) -> bool:
+    return any(message.get(marker) for marker in FORWARD_MARKERS)
+
+
+def system_note(chat_type: str, forwarded: bool = False) -> str:
+    notes = [TELEGRAM_NOTE, *([] if chat_type == PRIVATE_CHAT else [SHARED_PLACE_NOTE]), *([OTHER_PERSON_NOTE] if forwarded else [])]
+    return "\n\n".join(notes)
+
+
 def handle(message: dict, me: dict):
     sender = (message.get("from") or {}).get("id")
     chat_id = message["chat"]["id"]
@@ -470,7 +484,7 @@ def handle(message: dict, me: dict):
     thinking = threading.Event()
     threading.Thread(target=keep_typing, args=(chat_id, thinking), daemon=True).start()
     try:
-        answer = ask_brain([{"role": "system", "content": TELEGRAM_NOTE}, *history, asked], chat_id)
+        answer = ask_brain([{"role": "system", "content": system_note(message["chat"].get("type", ""), is_forwarded(message))}, *history, asked], chat_id)
         answer = send_made_files(chat_id, answer, reply_to)
     finally:
         thinking.set()

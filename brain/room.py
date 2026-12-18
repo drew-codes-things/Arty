@@ -18,6 +18,7 @@ import honesty
 import hidden_notes
 import model_choice
 import native_calls
+import person_memory
 import private_text
 import room_models
 import room_notes
@@ -400,6 +401,7 @@ def room_private_text(config: dict, earlier: tuple = ()) -> private_text.HiddenT
     tools = room_tools()
     instructions = "\n\n".join([room_instructions(config, tools), room_notes.SCRATCHPAD_LABEL,
                                 room_notes.SAID_HEADING, room_notes.PROMISED_HEADING, room_notes.PENDING_NOW, room_notes.PENDING_LATER,
+                                person_memory.NOTES_HEADING_START,
                                  *KIND_NOTES.values()])
     return hidden_notes.private_text_for(instructions, tools, earlier=earlier)
 
@@ -521,6 +523,7 @@ class RoomTurn:
     pick: object = None
     held: dict = field(default_factory=dict)
     works_without_tools: bool = False
+    person_notes: str = ""
 
     @functools.cached_property
     def thread_stems(self) -> frozenset:
@@ -574,6 +577,10 @@ def with_scratchpad(conversation: list[dict], pad: room_notes.Scratchpad) -> lis
     return copied
 
 
+def with_person_notes(conversation: list[dict], notes: str) -> list[dict]:
+    return [{"role": "user", "content": notes}, *conversation] if notes else conversation
+
+
 def with_focus(conversation: list[dict], focus: str) -> list[dict]:
     if not focus:
         return conversation
@@ -622,7 +629,7 @@ def attempt(config: dict, turn: RoomTurn) -> RoomReply:
     main_config = dict(turn.held.get("main_config") or config)
     config = dict(turn.held.get("config") or config)
     guard = engine_guard.Guard(turn.deadline(), turn.busy, turn.turn_time.clock)
-    conversation = with_focus(with_scratchpad(turn.conversation, turn.pad), turn.focus)
+    conversation = with_focus(with_person_notes(with_scratchpad(turn.conversation, turn.pad), turn.person_notes), turn.focus)
     state = {"messages": conversation, "context": {"untrusted": True}, "groups": []}
     switched = False
     sent = len(conversation)
@@ -839,6 +846,7 @@ def answer_for_turn(messages: list, turn: RoomTurn) -> RoomReply:
         return RoomReply(reply, [f"safety_{kind_declined}"])
     if turn.app.from_app and turn.app.scope and not room_text.has_spoofed_markers(turn.said):
         turn.pad = room_notes.scratchpad_for(turn.app.scope, legacy=turn.app.legacy_scope)
+        turn.person_notes = person_memory.room_notes(turn.app.scope, turn.app.names, room_text.newest_room_message(turn.said))
     reply = answer_with_pauses(config, turn)
     if turn.is_too_late():
         return given_up_late(turn, reply)

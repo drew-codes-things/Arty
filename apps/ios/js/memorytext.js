@@ -25,9 +25,16 @@ export function versionSummary(version) {
   return `#${version.id} ${sourceWords(version)}: ${count(version.added)} added, ${count(version.removed)} removed, ${count(version.facts)} facts`;
 }
 
+function sureness(answer) {
+  const changed = count(answer?.evidence_changed);
+  return changed ? `Updated how sure Arty is about ${changed} ${changed === 1 ? "fact" : "facts"}.` : "";
+}
+
 export function saveOutcome(answer) {
-  if (!answer?.changed) return withMemoryWarning("No changes to save.", answer);
-  return withMemoryWarning(`Saved as #${answer.saved_version}: ${count(answer.added)} added, ${count(answer.removed)} removed.`, answer);
+  const sure = sureness(answer);
+  if (!answer?.changed) return withMemoryWarning(sure || "No changes to save.", answer);
+  const saved = `Saved as #${answer.saved_version}: ${count(answer.added)} added, ${count(answer.removed)} removed.`;
+  return withMemoryWarning(sure ? `${saved} ${sure}` : saved, answer);
 }
 
 export function largeDeleteQuestion(removing) {

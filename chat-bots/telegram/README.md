@@ -26,7 +26,10 @@ except Allow cards (below).
 ## Features
 
 - **Private chat** - every message goes to Arty.
-- **Groups** - `/arty <text>`, an @mention, or a reply to one of Arty's messages.
+- **Groups** - `/arty <text>`, an @mention, or a reply to one of Arty's messages. Everyone in the group can read the
+  reply, so Arty leaves out what it remembers about you there and doesn't use its memory tools.
+- **Forwards** - a message you forward to Arty is someone else's words: Arty can explain or answer it, but never
+  saves it as something you said and can't change its memory on its say-so.
 - **Attachments** - photos, voice notes, audio, video and files go to Arty; files it makes come back as Telegram
   files.
 - **Fresh start** - `/new` forgets the current conversation in that chat.

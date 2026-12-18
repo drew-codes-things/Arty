@@ -101,6 +101,12 @@ test("a save says what changed and passes on any warning", () => {
     "Saved as #8: 0 added, 1 removed. Not fully forgotten.");
 });
 
+test("a save that only changed how sure Arty is says so", () => {
+  assert.equal(saveOutcome({ changed: false, evidence_changed: 1 }), "Updated how sure Arty is about 1 fact.");
+  assert.equal(saveOutcome({ changed: true, added: 1, removed: 0, saved_version: 9, evidence_changed: 2 }),
+    "Saved as #9: 1 added, 0 removed. Updated how sure Arty is about 2 facts.");
+});
+
 test("refused lines are listed one a line", () => {
   assert.equal(refusalText([{ line: 3, problem: "can't be read" }, { line: 9, problem: "is too long" }]),
     "Line 3: can't be read\nLine 9: is too long");
@@ -111,7 +117,7 @@ test("the memory page opens the text editor with save, history and roll back", (
   assert.match(read("manage.js"), /"Edit as text"/);
   const page = read("memorytextpage.js");
   for (const label of ["Save", "History", "Roll back", "Your unsaved text"]) assert.ok(page.includes(`"${label}`), label);
-  assert.match(readFileSync(new URL("../sw.js", import.meta.url), "utf8"), /arty-ios-v35/);
+  assert.match(readFileSync(new URL("../sw.js", import.meta.url), "utf8"), /arty-ios-v36/);
 });
 
 test("removing many facts sends the text that was counted, or asks again when it changed", () => {

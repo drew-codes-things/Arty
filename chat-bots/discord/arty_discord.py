@@ -90,6 +90,8 @@ DISCORD_NOTE = (
     "You are replying on Discord. Keep replies short (under 1800 characters unless asked for more), "
     "use Discord markdown, and no tables."
 )
+SHARED_PLACE_NOTE = "This chat is shared: other people can read Arty's replies here."
+OTHER_PERSON_NOTE = "This message passes on words written by someone other than the owner."
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("arty-discord")
@@ -110,10 +112,23 @@ def ask_brain(messages: list[dict], channel_key: str) -> str:
         return json.loads(response.read())["choices"][0]["message"]["content"].strip() or "(no reply)"
 
 
-async def answer(channel_key: str, prompt: str) -> str:
+FORWARD_REFERENCE = "forward"
+
+
+def passes_on_words(message) -> bool:
+    reference = getattr(message, "reference", None)
+    is_forward = str(getattr(reference, "type", "")).rsplit(".", 1)[-1] == FORWARD_REFERENCE
+    return bool(getattr(message, "message_snapshots", None)) or is_forward
+
+
+def system_note(shared: bool = False, passes_on: bool = False) -> str:
+    return "\n\n".join([DISCORD_NOTE, *([SHARED_PLACE_NOTE] if shared else []), *([OTHER_PERSON_NOTE] if passes_on else [])])
+
+
+async def answer(channel_key: str, prompt: str, shared: bool = False, passes_on: bool = False) -> str:
     history = histories[channel_key]
     asked = {"role": "user", "content": prompt, "time": int(time.time())}
-    messages = [{"role": "system", "content": DISCORD_NOTE}, *history, asked]
+    messages = [{"role": "system", "content": system_note(shared, passes_on)}, *history, asked]
     try:
         reply = await asyncio.to_thread(ask_brain, messages, channel_key)
     except (OSError, KeyError, ValueError) as error:  # OSError covers URLError, timeouts and dropped connections
@@ -287,7 +302,7 @@ async def arty(interaction: discord.Interaction, prompt: str, private: bool = Fa
         await interaction.response.send_message(NOT_YOURS, ephemeral=True)
         return
     await interaction.response.defer(ephemeral=private, thinking=True)
-    reply = await answer(f"channel-{interaction.channel_id}", prompt)
+    reply = await answer(f"channel-{interaction.channel_id}", prompt, shared=not private)
     parts, files = await reply_parts(reply)
     for index, part in enumerate(parts):
         last = index == len(parts) - 1
@@ -304,7 +319,7 @@ async def ask_about_message(interaction: discord.Interaction, message: discord.M
     await interaction.response.defer(ephemeral=True, thinking=True)
     prompt = (f'A Discord message from {message.author.display_name}:\n"{message.content[:3000]}"\n\n'
               "Explain it or draft a reply to it, whichever is more useful.")
-    reply = await answer(f"menu-{interaction.channel_id}", prompt)
+    reply = await answer(f"menu-{interaction.channel_id}", prompt, passes_on=True)
     for part in chunks(reply):
         await interaction.followup.send(part, ephemeral=True)
 
@@ -320,7 +335,7 @@ async def on_message(message: discord.Message):
     if not prompt:
         return
     async with message.channel.typing():
-        reply = await answer(f"channel-{message.channel.id}", prompt)
+        reply = await answer(f"channel-{message.channel.id}", prompt, shared=not is_dm, passes_on=passes_on_words(message))
     parts, files = await reply_parts(reply)
     await message.reply(parts[0], mention_author=False, **({"files": files} if len(parts) == 1 and files else {}))
     for index, part in enumerate(parts[1:], start=2):

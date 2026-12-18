@@ -2,6 +2,7 @@ import importlib
 import json
 import os
 import sys
+import types
 import unittest.mock
 
 import pytest
@@ -63,6 +64,26 @@ def test_each_message_goes_to_the_brain_with_the_time_it_was_sent(bot, monkeypat
     clock[0] = 1_796_259_200.0
     bot.asyncio.run(bot.answer("channel", "yes"))
     assert [message.get("time") for message in asked[1][1:]] == [1_796_000_000, 1_796_000_000, 1_796_259_200]
+
+
+def test_a_shared_channel_and_a_passed_on_message_are_named_to_the_brain(bot, monkeypatch):
+    asked = []
+    monkeypatch.setattr(bot, "ask_brain", lambda messages, chat: asked.append(messages[0]["content"]) or "Hi.")
+    bot.asyncio.run(bot.answer("dm", "hello"))
+    bot.asyncio.run(bot.answer("channel", "hello", shared=True))
+    bot.asyncio.run(bot.answer("menu", "explain this", passes_on=True))
+    assert asked[0] == bot.DISCORD_NOTE
+    assert bot.SHARED_PLACE_NOTE in asked[1] and bot.OTHER_PERSON_NOTE not in asked[1]
+    assert bot.OTHER_PERSON_NOTE in asked[2] and bot.SHARED_PLACE_NOTE not in asked[2]
+
+
+def test_a_forwarded_discord_message_counts_as_someone_elses_words(bot):
+    forward = types.SimpleNamespace(type="MessageReferenceType.forward")
+    reply = types.SimpleNamespace(type="MessageReferenceType.default")
+    assert bot.passes_on_words(types.SimpleNamespace(message_snapshots=[object()], reference=None))
+    assert bot.passes_on_words(types.SimpleNamespace(message_snapshots=[], reference=forward))
+    assert not bot.passes_on_words(types.SimpleNamespace(message_snapshots=[], reference=reply))
+    assert not bot.passes_on_words(types.SimpleNamespace(content="hello"))
 
 
 @pytest.mark.parametrize("setting,value", [("DISCORD_OWNER_ID", None), ("ARTY_API_KEY", None), ("DISCORD_BOT_TOKEN", None),

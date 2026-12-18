@@ -1,6 +1,7 @@
 import json
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -11,8 +12,12 @@ import isolated_state  # noqa: E402
 isolated_state.isolate()
 tearDownModule = isolated_state.clear
 
+import test_turn_resume  # noqa: E402
 from test_turn_resume import ANSWER, TURN, WAIT_SECONDS, ResumeFixture, headers  # noqa: E402
 
+import memory_doubts  # noqa: E402
+import memory_evidence  # noqa: E402
+import memory_questions  # noqa: E402
 import turn_records  # noqa: E402
 
 HEARD = "Saving the"
@@ -80,6 +85,34 @@ class StoppingWithWhatWasHeard(ResumeFixture):
         self.stop_with({})
         _, state = self.turn_state()
         self.assertIsNone(state["heard"])
+
+
+class StoppingBeforeAMemoryQuestionWasHeard(ResumeFixture):
+    def setUp(self):
+        super().setUp()
+        isolated_state.clear()
+        clash = memory_doubts.clash_between("Lives in York", "Lives in Leeds")
+        memory_doubts.hold("Robin", clash, memory_evidence.made(memory_evidence.INFERRED))
+        self.reply = memory_questions.with_question(ANSWER, True)
+        self.turns.release.set()
+        with unittest.mock.patch.object(test_turn_resume, "ANSWER", self.reply):
+            self.post("phone")
+
+    def stop_with(self, body):
+        sent, _ = headers("desktop")
+        return self.request("POST", f"/v1/chat/turns/{TURN}/stop", body, sent)[0]
+
+    def asks(self):
+        return memory_doubts.waiting()[0]["asks"]
+
+    def test_the_stop_gives_back_a_question_the_person_never_heard(self):
+        self.assertEqual(self.asks(), 1)
+        self.assertEqual(self.stop_with({"heard": ANSWER}), 200)
+        self.assertEqual(self.asks(), 0)
+
+    def test_the_stop_keeps_a_question_that_was_heard(self):
+        self.assertEqual(self.stop_with({"heard": self.reply}), 200)
+        self.assertEqual(self.asks(), 1)
 
 
 class TheApiDocsDescribeHeard(unittest.TestCase):

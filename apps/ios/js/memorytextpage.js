@@ -2,7 +2,7 @@ import { fill, formatMoment, fromUnixSeconds, h, sectionHead, showToast, twoStep
 import { confirmedSave, largeDeleteQuestion, refusalText, saveOutcome, versionSummary } from "./memorytext.js";
 
 const TITLE = "Memory as text";
-const HELP = "One \"## Name\" line for each name, then one \"- fact\" line for each fact about it. Save keeps the old version in History.";
+const HELP = "One \"## Name\" line for each name, then one \"- fact\" line for each fact about it. A fact can end in [where it came from, the day, how sure Arty is]: change its last word to sure, fairly sure or unsure. Save keeps the old version in History.";
 const TEXT_ROWS = "18";
 
 function backButton(back) {

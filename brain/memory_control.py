@@ -3,6 +3,7 @@ import re
 import urllib.error
 from datetime import datetime
 
+import memory_evidence
 import memory_facts
 import memory_recall
 import memory_versions
@@ -13,6 +14,7 @@ from connections import USER_NAME
 log = logging.getLogger("brain")
 
 MOST_REASONS = 3
+FROM_THE_OWNERS_WORDS = memory_evidence.OWNER_SOURCES | {memory_evidence.INFERRED}
 MIN_SHARED_WORDS = 2
 EXCERPT_CHARS = 160
 ARCHIVE_SEARCHED = 5000
@@ -113,7 +115,11 @@ def day_words(moment: float) -> str:
     return f"{day.day} {day:%B %Y}"
 
 
-def source_words(config: dict, entry: dict | None) -> str:
+def source_words(config: dict, entry: dict | None, record: dict | None = None) -> str:
+    if record is not None:
+        excerpt = said_excerpt(config, record.get("ref", "")) if record["source"] in FROM_THE_OWNERS_WORDS else ""
+        said = f', when you said: "{excerpt}"' if excerpt else ""
+        return f"{memory_evidence.described(record)}{said}"
     if entry is None:
         return "saved over a week ago: I only keep where a fact came from for eight days"
     when = day_words(entry["time"])
@@ -123,6 +129,11 @@ def source_words(config: dict, entry: dict | None) -> str:
         return f"saved {when} by my memory tool during a chat"
     excerpt = said_excerpt(config, entry["said"]) if isinstance(entry.get("said"), str) else ""
     return f'saved {when} from a chat, when you said: "{excerpt}"' if excerpt else f"saved {when} from a chat"
+
+
+def fact_source(config: dict, details: dict, records: dict, fact: memory_recall.Fact) -> str:
+    entry = details.get(memory_facts.learned_key(fact.entity, fact.text))
+    return source_words(config, entry, memory_evidence.of(records, fact.entity, fact.text))
 
 
 def why_reply(config: dict, said: str, messages: list) -> str | None:
@@ -138,9 +149,8 @@ def why_reply(config: dict, said: str, messages: list) -> str | None:
     facts = leaned_on(graph, explained)
     if not facts:
         return None
-    details = memory_facts.learned_details()
-    lines = [f"- {fact.entity}: {fact.text} ({source_words(config, details.get(memory_facts.learned_key(fact.entity, fact.text)))})"
-             for fact in facts]
+    details, records = memory_facts.learned_details(), memory_evidence.loaded()
+    lines = [f"- {fact.entity}: {fact.text} ({fact_source(config, details, records, fact)})" for fact in facts]
     return WHY_HEADING + "\n".join(lines) + WHY_CHOICES
 
 
@@ -216,6 +226,7 @@ def change_that_reply(said: str, messages: list) -> str | None:
         memory_facts.memory_hub("add_observations", {"observations": [{"entityName": entity, "contents": [new]}]})
         outcome = delete_facts([(entity, old)], corrected=True)
         memory_facts.note_learned(entity, new, said_mark=recall_left_out.message_mark(said))
+        memory_evidence.note([(entity, new)], memory_evidence.OWNER_SAID, ref=recall_left_out.message_mark(said))
         memory_facts.keep_version(memory_versions.CHAT_SOURCE)
     log.info("changed a fact on request after explaining where it came from")
     partly = "" if outcome.applied else f"\n\n{memory_facts.PARTLY_FORGOTTEN}"
@@ -246,7 +257,7 @@ def save_lasting(said: str) -> str:
     if not fact:
         return ""
     try:
-        memory_facts.save_facts([{"about": USER_NAME, "fact": fact}], recall_left_out.message_mark(said))
+        memory_facts.save_facts([{"about": USER_NAME, "fact": fact}], recall_left_out.message_mark(said), memory_evidence.OWNER_SAID)
     except (urllib.error.URLError, TimeoutError) as error:
         log.warning("couldn't save a lasting preference: %s", error)
         return ""
