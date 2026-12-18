@@ -2,6 +2,7 @@ import logging
 import re
 from dataclasses import dataclass
 
+import allow_cards
 import notify
 import store
 from email_watch import BULK_DOMAIN, MATTERS, from_a_person
@@ -177,7 +178,7 @@ def open_card(run: Run, changes: list[Change]) -> None:
     task = store.create_task(f"Inbox tidy: {len(changes)} changes", "Apply the inbox changes you allow.", SOURCE)
     pending = {"kind": "approval", "message": message,
                "call": {"name": APPLY_TOOL, "arguments": {"changes": [change.as_arguments() for change in changes]}}}
-    store.update_task(task["id"], status="waiting", waiting=pending)
+    allow_cards.hold_task_on_card(task["id"], pending, status="waiting")
     buttons = task_links(store.get_task(task["id"]), [("Allow", "approve"), ("Deny", "deny")])
     run.services.send(f"Arty wants to tidy your inbox (task #{task['id']})", message, buttons, urgent=True, category=notify.APPROVALS)
     run.state["open_task"] = task["id"]

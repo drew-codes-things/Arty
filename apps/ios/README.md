@@ -27,7 +27,7 @@ Store.
 | Updates | Reminders, briefings, task results and alerts as they happen, with Approve / Deny |
 | Tasks | Background tasks: start one, approve, deny, mark done or cancel |
 | Calendar | The next 30 days from Arty and Google; add events in plain words, remove Arty's own |
-| More | Schedules, lectures (record or add a recording; read the notes), memory (search, add, edit and delete what Arty remembers, for every app; **Recently learned** with when and how each fact was learned; **Forget what Arty learned in the last N minutes**), **Answer later** (questions Arty is saving for when it is free, with the answers, and Cancel for the waiting ones), read-aloud, **Notifications** (a switch per kind: email, server, tasks, approvals, reminders, calendar, lectures, Arty's own notices, other; a switched-off kind doesn't pop up or count on the badge but stays in Updates), the keys, **Approved devices** (every computer you approved, with a two-tap **Turn off** and a **Can control Arty CLI** switch), and **Computers** (follow Arty CLI on a computer that ran `/remote`: its transcript, Allow / Deny for its questions, a message box and Stop) |
+| More | Schedules, lectures (record or add a recording; read the notes), memory (search, add, edit and delete what Arty remembers, for every app; **Recently learned** with when and how each fact was learned; **Forget what Arty learned in the last N minutes**), **Answer later** (questions Arty is saving for when it is free, with the answers, and Cancel for the waiting ones), read-aloud, **Notifications** (a switch per kind: email, server, tasks, approvals, reminders, calendar, lectures, Arty's own notices, other; a switched-off kind doesn't pop up or count on the badge but stays in Updates), the keys, **Approved devices** (every computer you approved, with a two-tap **Turn off** and a **Can control Arty CLI** switch), **Computers** (follow Arty CLI on a computer that ran `/remote`: its transcript, Allow / Deny for its questions, a message box and Stop), and **Wake words** (the one list of names Arty answers to, kept on the brain and shared by the room speakers, the headset and Arty Desktop; Save writes it straight to the brain, and if another device changed it first the latest list is shown to edit again) |
 | Approve a computer | Opened by the link a computer shows when it asks to join (`/ios/?authorise=CODE`): type the code it shows, then Approve or Deny. A failed approve has **Try again**. In a browser with no Arty key it shows the code with a link and a QR code to starfire's Arty devices page (when the brain has `BRAIN_STARFIRE_URL`), or **Paste an API key instead** |
 
 A new question (an approval in Updates or Tasks, or a computer's Allow / Deny) shows a short **New question** flash, and
@@ -57,6 +57,19 @@ open to anyone while every API call still needs both keys (see [docs/cloudflare.
 
 - **Talking:** tap the microphone on the iPhone keyboard to dictate. Replies can be read aloud (More > Read Arty's
   replies aloud), using the iPhone's own voices.
+- **Outbox:** a message that never left the phone (the browser said it was offline before sending), or that a proxy
+  refused before the brain took it, stays in the chat as **Waiting
+  to send** and is tried again after 2, 5, 15, 30 and then every 60 seconds, at once when the phone is back online, and
+  when the app is opened. A message that was sent but got no reply (timeout, Arty restarted, 20 minutes) shows **May
+  not have sent** with **Retry** and **Delete** and is never sent again by itself, and neither is a send that failed
+  after the request started even while online; the retry carries the same `turn_id`, so a message that did arrive is not
+  answered twice. The brain keeps turn ids in memory for an hour and forgets them when it restarts, so Retry says "If
+  it did arrive, Arty may answer twice" and warns again when the message is over an hour old. A gateway error that can come after the brain took the
+  message (502, 504, 520, 527) is retried by itself for 50 minutes at most, then the message shows **May not have sent**. Retry on a failed reply
+  uses a new turn id. Held messages are kept on the phone and survive closing the app.
+- **Snooze:** each chat can be snoozed for 1 hour, until tomorrow 8:00, 1 week or a time you pick; it shows under the
+  model picker and is cleared when you open the chat after it has passed. It is kept on the phone. This web app sends
+  no chat notifications, so for now it is only a mark on the chat.
 - **Updates arrive while the app is open.** There are no notifications when it's closed: that needs Web Push, which
   the brain doesn't send yet.
 - **Calls and texts:** a web app can't read contacts. Asking Arty to text someone shows an Allow card with the exact

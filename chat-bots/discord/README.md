@@ -30,6 +30,9 @@ apps.
 - **Ask Arty** - right-click a message > Apps > **Ask Arty** to have Arty reply to it or explain it, privately.
 - **DMs and mentions** - message the bot directly, or @mention it in servers it's been added to.
 - **Follow-ups** - each channel keeps a short history, so follow-ups work, including saying "yes" to an approval.
+- **Allow cards** - each Allow card a background job raises arrives as a DM with Allow and Deny buttons. Answer it
+  here or anywhere else and the DM changes to "Allowed by ...", "Denied by ...", "Withdrawn" or "Expired" and loses
+  its buttons. Which cards were sent is kept in `sent-cards.json` beside the bot.
 
 ---
 

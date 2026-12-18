@@ -22,7 +22,11 @@ data class TurnReport(
     val usage: TurnUsage? = null,
     val pick: String? = null,
     val persist: Boolean = false,
+    val thinkingUsed: Boolean? = null,
+    val thinkingAsked: Boolean = false,
 ) {
+    val thinkingNotUsed: Boolean get() = thinkingAsked && thinkingUsed == false
+
     fun persistedPick(): String? = pick?.takeIf { persist && it.isNotBlank() }
 
     fun toJson(): JSONObject {
@@ -31,6 +35,8 @@ data class TurnReport(
         steps?.let { json.put("steps", it) }
         pick?.let { json.put("pick", it) }
         if (persist) json.put("persist", true)
+        thinkingUsed?.let { json.put("thinking_used", it) }
+        if (thinkingAsked) json.put("thinking_asked", true)
         usage?.let { numbers ->
             val usageJson = JSONObject().put("prompt_tokens", numbers.promptTokens).put("completion_tokens", numbers.completionTokens)
                 .put("context_tokens", numbers.contextTokens)
@@ -62,6 +68,8 @@ data class TurnReport(
                 usage = usage,
                 pick = if (json.has("pick") && !json.isNull("pick")) json.optString("pick") else null,
                 persist = json.optBoolean("persist"),
+                thinkingUsed = if (json.has("thinking_used") && !json.isNull("thinking_used")) json.optBoolean("thinking_used") else null,
+                thinkingAsked = json.optBoolean("thinking_asked"),
             )
         }
     }

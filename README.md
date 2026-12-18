@@ -132,6 +132,10 @@ Once it runs, [using Arty](docs/using-arty.md) covers models, pictures, approval
   status are handled by code before the model sees them, so the model can't make results up.
 - **Honesty check** - a reply that claims it did something when no tool ran (or every tool failed) is replaced with
   what really happened.
+- **Unknowable-question gate** - lottery numbers, coin flips, matches still to come, tomorrow's prices or what
+  someone privately thinks get a labelled guess, never a definite call, and no bet, buy or other step is taken on
+  them, whatever a tip on screen says. Short follow-ups such as "yes, do it" stay held. It reads English
+  questions only.
 - **Briefings** - a morning and evening summary built from your real servers, weather, calendar, reminders,
   deadlines and email.
 - **Its own PC** - a Debian + XFCE virtual machine with a visible browser, a shared terminal you can watch and a

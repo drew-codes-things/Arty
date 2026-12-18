@@ -3,6 +3,8 @@ package app.arty
 import android.app.Application
 import android.content.ContentValues
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -29,6 +31,12 @@ import app.arty.core.Cancellable
 import app.arty.core.CalendarEvent
 import app.arty.core.ChatIds
 import app.arty.core.ConfidenceSetting
+import app.arty.core.Delivery
+import app.arty.core.Handover
+import app.arty.core.Outbox
+import app.arty.core.Snooze
+import app.arty.core.SnoozeChoice
+import app.arty.core.SnoozeRefused
 import app.arty.core.ForgetWindow
 import app.arty.core.HeldItem
 import app.arty.core.HeldSnapshot
@@ -63,6 +71,7 @@ import app.arty.core.withDeviceNote
 import app.arty.data.Conversation
 import app.arty.data.ConversationStore
 import app.arty.data.MessagePatch
+import app.arty.data.Retries
 import app.arty.data.identity
 import app.arty.data.StoredMessage
 import app.arty.notify.Announcements
@@ -80,6 +89,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.time.ZoneId
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -146,6 +156,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     var partialReply by mutableStateOf<String?>(null); private set
     private var spokenEarly = ""
     var autoSpeak by mutableStateOf(prefs.getBoolean(PREF_AUTO_SPEAK, false)); private set
+    private var askedThinking = false
     var replyMode by mutableStateOf(ReplyMode.stored(prefs.getString(PREF_REPLY_MODE, null))); private set
     var confidenceOn by mutableStateOf(prefs.getBoolean(PREF_CONFIDENCE_ON, false)); private set
     var confidencePercent by mutableStateOf(
@@ -265,6 +276,8 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     var speaking by mutableStateOf(false); private set
 
     private var waitJob: Job? = null
+    private var outboxJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var speakNextReply = false
     private var ttsReady = false
     private var utterances = 0
@@ -290,6 +303,8 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         val last = prefs.getString(PREF_LAST_CHAT, null)?.let(store::load) ?: conversations.firstOrNull()
         if (last != null) open(last)
         refreshModels()
+        watchNetwork()
+        Connection.takeHeldDroppedNotice(application)?.let { notice = it }
     }
 
     // ---- chat ----
@@ -297,13 +312,16 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     fun send(text: String, spoken: Boolean = false) {
         val message = text.trim()
         if (thinkingSince != null || pendingFiles.any { it.uploading }) return
+        Outbox.blockReason(heldMessage()?.delivery)?.let { notice = it; return }
         val attachments = pendingFiles.mapNotNull { it.attachment }
         if (message.isEmpty() && attachments.isEmpty()) return
         speakNextReply = spoken || autoSpeak
         draft = ""
         pendingFiles.clear()
         val title = if (current.messages.isEmpty()) message.ifEmpty { attachments.first().name }.take(Conversation.TITLE_LENGTH) else current.title
-        update(current.copy(title = title, messages = current.messages + StoredMessage("user", message, System.currentTimeMillis(), attachments = attachments)))
+        val asked = StoredMessage("user", message, System.currentTimeMillis(), attachments = attachments, turnId = UUID.randomUUID().toString(),
+            delivery = Delivery.SENDING)
+        update(current.copy(title = title, messages = current.messages + asked))
         startTurn()
     }
 
@@ -443,7 +461,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     /** Sends the conversation again after a failed reply. */
     fun retry() {
         if (thinkingSince != null) return
-        update(current.copy(messages = current.messages.filterNot { it.failed }))
+        update(current.copy(messages = Retries.afterFailedReply(current.messages, UUID.randomUUID().toString())))
         if (current.messages.lastOrNull()?.role == "user") startTurn()
     }
 
@@ -460,17 +478,136 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         thinkingSince = System.currentTimeMillis()
         turnChanged()
         noteWaitWhileSending()
+        val turnMode = ReplyMode.forTurn(ReplyMode.shown(replyMode, thinkingAvailable), inCall)
+        askedThinking = turnMode.thinks
+        val conversationId = current.id
+        val turnId = current.messages.lastOrNull()?.turnId
         waitJob = viewModelScope.launch {
-            try {
-                val jobId = withContext(Dispatchers.IO) { client.startChat(history, current.model, ChatIds.plain(current.id), ReplyMode.forTurn(replyMode, inCall),
-                    ConfidenceSetting.forTurn(confidenceOn, confidencePercent)) }
-                update(current.copy(pendingJobId = jobId))
-                awaitReply(current.id, jobId)
+            val jobId = try {
+                withContext(Dispatchers.IO) { client.startChat(history, current.model, ChatIds.plain(conversationId), turnMode,
+                    ConfidenceSetting.forTurn(confidenceOn, confidencePercent), turnId) }
             } catch (error: ArtyException) {
-                finishTurn(current.id, StoredMessage("assistant", error.message ?: "Something went wrong.", System.currentTimeMillis(), failed = true))
+                failStart(conversationId, error)
+                return@launch
+            }
+            acknowledge(jobId, turnMode.thinks)
+            try {
+                awaitReply(conversationId, jobId)
+            } catch (error: ArtyException) {
+                finishTurn(conversationId, StoredMessage("assistant", error.message ?: "Something went wrong.", System.currentTimeMillis(), failed = true))
             }
         }
     }
+
+    private fun heldMessage(): StoredMessage? = current.messages.lastOrNull()?.takeIf { it.delivery != null }
+
+    private fun handoverOf(message: StoredMessage): Handover? = message.delivery?.let { Handover(it, message.attempts, message.retryAt, message.mayBeTaken) }
+
+    private fun StoredMessage.withHandover(handover: Handover?) = copy(
+        delivery = handover?.delivery, attempts = handover?.attempts ?: 0, retryAt = handover?.retryAt ?: 0L, mayBeTaken = handover?.mayBeTaken ?: false,
+    )
+
+    private fun withLastMessage(change: (StoredMessage) -> StoredMessage) =
+        current.messages.mapIndexed { index, message -> if (index == current.messages.lastIndex) change(message) else message }
+
+    private fun acknowledge(jobId: String, thinks: Boolean) {
+        update(current.copy(messages = withLastMessage { if (it.role == "user") it.withHandover(null) else it }, pendingJobId = jobId, pendingThinking = thinks))
+    }
+
+    private fun failStart(conversationId: String, error: ArtyException) {
+        val asked = current.messages.lastOrNull()
+        val kind = Outbox.classifyFailure(error, System.currentTimeMillis() - (asked?.time ?: System.currentTimeMillis()))
+        if (kind == null || asked?.role != "user") {
+            finishTurn(conversationId, StoredMessage("assistant", error.message ?: "Something went wrong.", System.currentTimeMillis(), failed = true))
+            return
+        }
+        holdLastMessage(conversationId, kind, Outbox.refusalMayHaveBeenTaken(error))
+    }
+
+    private fun holdLastMessage(conversationId: String, kind: Delivery, mayBeTaken: Boolean = false) {
+        if (current.id != conversationId) return
+        update(current.copy(
+            messages = withLastMessage { it.withHandover(Outbox.afterFailure(handoverOf(it), kind, System.currentTimeMillis(), mayBeTaken)) },
+            pendingJobId = null, pendingThinking = false,
+        ))
+        thinkingSince = null
+        turnChanged()
+        thinkingPick = null
+        clearPartial()
+        scheduleOutbox()
+    }
+
+    private fun scheduleOutbox() {
+        outboxJob?.cancel()
+        val waiting = heldMessage()?.takeIf { it.delivery == Delivery.WAITING } ?: return
+        outboxJob = viewModelScope.launch {
+            val staleAt = Outbox.staleAt(handoverOf(waiting)!!, waiting.time)
+            delay((minOf(waiting.retryAt, staleAt ?: Long.MAX_VALUE) - System.currentTimeMillis()).coerceAtLeast(0L))
+            flushOutbox(force = false)
+        }
+    }
+
+    private fun expireStaleHeld() {
+        val held = heldMessage() ?: return
+        val expired = Outbox.expireIfStale(handoverOf(held)!!, held.time, System.currentTimeMillis())
+        if (expired.delivery != held.delivery) update(current.copy(messages = withLastMessage { it.withHandover(expired) }))
+    }
+
+    private fun flushOutbox(force: Boolean) {
+        expireStaleHeld()
+        val waiting = heldMessage()?.takeIf { it.delivery == Delivery.WAITING }
+        if (waiting == null || thinkingSince != null) return
+        if (!force && !Outbox.isDue(handoverOf(waiting)!!, System.currentTimeMillis())) return scheduleOutbox()
+        sendHeld()
+    }
+
+    private fun sendHeld() {
+        outboxJob?.cancel()
+        update(current.copy(messages = withLastMessage { it.withHandover(Outbox.sending(handoverOf(it))) }))
+        startTurn()
+    }
+
+    fun retryHeld() {
+        val held = heldMessage()
+        if (thinkingSince != null || held == null) return
+        if (held.delivery == Delivery.UNSURE) Outbox.retryWarning(held.time, System.currentTimeMillis())?.let { notice = it }
+        sendHeld()
+    }
+
+    fun deleteHeld() {
+        outboxJob?.cancel()
+        update(current.copy(messages = current.messages.filter { it.delivery == null }))
+    }
+
+    private fun watchNetwork() {
+        val manager = getApplication<Application>().getSystemService(ConnectivityManager::class.java) ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                viewModelScope.launch(Dispatchers.Main) { flushOutbox(force = true) }
+            }
+        }
+        try {
+            manager.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (error: SecurityException) {
+            Log.w(LOG_TAG, "can't watch the network, so waiting messages retry on a timer only", error)
+        }
+    }
+
+    fun snooze(choice: SnoozeChoice, customMs: Long? = null) {
+        try {
+            update(current.copy(snoozedUntil = Snooze.until(choice, System.currentTimeMillis(), ZoneId.systemDefault(), customMs)))
+        } catch (refused: SnoozeRefused) {
+            notice = refused.message
+        }
+    }
+
+    fun clearSnooze() {
+        update(current.copy(snoozedUntil = null))
+    }
+
+    fun snoozeNote(nowMs: Long): String? = current.snoozedUntil?.takeIf { Snooze.isSnoozed(it, nowMs) }
+        ?.let { Snooze.label(it, nowMs, ZoneId.systemDefault()) }
 
     private suspend fun awaitReply(conversationId: String, jobId: String) {
         val started = System.currentTimeMillis()
@@ -479,6 +616,10 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
                 withContext(Dispatchers.IO) { client.chatJob(jobId) }
             } catch (error: ArtyException) {
                 val failure = ChatWait.failure(error)
+                if (failure != null && Outbox.replyNeverCame(failure)) {
+                    holdLastMessage(conversationId, Delivery.UNSURE)
+                    return
+                }
                 if (failure != null) {
                     finishTurn(conversationId, StoredMessage("assistant", failure, System.currentTimeMillis(), failed = true))
                     return
@@ -496,7 +637,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
             if (job != null && job.finished) {
                 val reply = if (job.status == "done") {
                     val (text, action) = PhoneAction.split(job.answer.orEmpty())
-                    StoredMessage("assistant", text, System.currentTimeMillis(), job.toolsUsed, phoneAction = action?.toJson(), report = job.report,
+                    StoredMessage("assistant", text, System.currentTimeMillis(), job.toolsUsed, phoneAction = action?.toJson(), report = job.report?.copy(thinkingAsked = askedThinking),
                         ratedText = job.answer?.takeIf { it != text })
                 } else {
                     StoredMessage("assistant", "Arty hit an error: ${job.error}", System.currentTimeMillis(), failed = true)
@@ -506,18 +647,21 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
             }
             delay(POLL_MS)
         }
-        finishTurn(conversationId, StoredMessage("assistant", "No answer after 20 minutes. Tap retry to ask again.", System.currentTimeMillis(), failed = true))
+        holdLastMessage(conversationId, Delivery.UNSURE)
     }
 
     private fun finishTurn(conversationId: String, reply: StoredMessage) {
         val conversation = (if (current.id == conversationId) current else store.load(conversationId)) ?: return
         val switched = reply.report?.persistedPick()
         if (switched != null) prefs.edit().putString(PREF_MODEL_CHOICE, switched).apply()
-        val updated = conversation.copy(messages = conversation.messages + reply, pendingJobId = null, updated = System.currentTimeMillis(),
+        val asked = conversation.messages.map { if (it.delivery == Delivery.SENDING) it.withHandover(null) else it }
+        val updated = conversation.copy(messages = asked + reply, pendingJobId = null, pendingThinking = false, updated = System.currentTimeMillis(),
             model = switched ?: conversation.model)
         if (!reply.failed) ArtyWidget.setLatest(getApplication(), reply.content)
         // Away from the app: "Arty has replied" with its first few words, like other assistants do.
-        if (!onScreen) Announcements.showReply(getApplication(), conversationId, reply.content, reply.failed)
+        if (!onScreen && !Snooze.isSnoozed(conversation.snoozedUntil, System.currentTimeMillis())) {
+            Announcements.showReply(getApplication(), conversationId, reply.content, reply.failed)
+        }
         // Just asked for: open the call or text straight away (it still waits for the user to press call or send).
         if (onScreen) PhoneAction.fromJson(reply.phoneAction)?.takeIf { it.startsWhenTheReplyArrives }?.let { phoneRequest = it }
         if (current.id == conversationId) {
@@ -678,7 +822,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun open(conversation: Conversation) {
         if (!modelsKnown) refreshModels()
-        val conversation = MessagePatch.fresh(store, conversation)
+        val conversation = awake(MessagePatch.fresh(store, conversation))
         waitJob?.cancel()
         thinkingSince = null
         turnChanged()
@@ -687,10 +831,20 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         current = conversation
         prefs.edit().putString(PREF_LAST_CHAT, conversation.id).apply()
         conversation.pendingJobId?.let { jobId ->
+            askedThinking = conversation.pendingThinking
             thinkingSince = System.currentTimeMillis()
             turnChanged()
             waitJob = viewModelScope.launch { awaitReply(conversation.id, jobId) }
         }
+        scheduleOutbox()
+    }
+
+    private fun awake(conversation: Conversation): Conversation {
+        val interrupted = conversation.messages.lastOrNull()?.takeIf { it.delivery == Delivery.SENDING && conversation.pendingJobId == null }
+        val messages = if (interrupted == null) conversation.messages else conversation.messages.dropLast(1) + interrupted.withHandover(Outbox.afterRestart(handoverOf(interrupted)!!))
+        val snoozedUntil = Snooze.clearIfPast(conversation.snoozedUntil, System.currentTimeMillis())
+        if (messages === conversation.messages && snoozedUntil == conversation.snoozedUntil) return conversation
+        return conversation.copy(messages = messages, snoozedUntil = snoozedUntil).also { store.save(it) }
     }
 
     fun delete(conversation: Conversation) {
@@ -765,7 +919,10 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         prefs.edit().putBoolean(PREF_AUTO_SPEAK, autoSpeak).apply()
     }
 
+    val thinkingAvailable: Boolean get() = ReplyMode.thinkingAvailable(models, current.model)
+
     fun chooseReplyMode(mode: ReplyMode) {
+        if (!thinkingAvailable) return
         replyMode = mode
         prefs.edit().putString(PREF_REPLY_MODE, mode.stored).apply()
     }
@@ -1085,6 +1242,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        networkCallback?.let { getApplication<Application>().getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(it) }
         Announcements.onFresh = null
         tts.shutdown()
     }

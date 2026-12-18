@@ -18,6 +18,8 @@ import pytest
 import arty_voice
 from listening import WHISPER_RATE, Utterance
 from live_text import LiveTranscript
+from wake import wake_rules
+from wake_list import WakeList
 from wake_spotter import (EMBEDDING_SIZE, FIRST_EMBEDDING_SAMPLES, WINDOW_FRAMES, WINDOW_SAMPLES, WakeClassifier,
                           WakeSpotter, load_wake_spotter, wake_spotter_from_settings)
 
@@ -178,6 +180,54 @@ def run_turn(spotter, utterance):
     return senses.used, acted, output, assistant
 
 
+class HeardSenses(RecordingSenses):
+
+    def __init__(self, heard: str):
+        super().__init__()
+        self.heard = heard
+
+    def transcribe(self, model, audio, beam_size, primer=None, with_names=True):
+        super().transcribe(model, audio, beam_size, primer, with_names)
+        return self.heard
+
+
+def jarvis_list(tmp_path):
+    wake_list = WakeList(None, tmp_path / "wake-words.json")
+    wake_list.rules = wake_rules(["Jarvis"])
+    return wake_list
+
+
+def run_listed_turn(wake_list, heard: str):
+    senses, acted = HeardSenses(heard), []
+
+    async def act(command):
+        acted.append(command)
+        return True
+
+    assistant = arty_voice.Assistant(senses, Quiet(), None, act=act, wake_spotter=Spotter(False), wake_list=wake_list)
+    asyncio.run(assistant.handle_utterance(bytes(WHISPER_RATE * 2)))
+    return senses, acted
+
+
+def test_the_shared_list_decides_which_name_wakes_her(tmp_path):
+    wake_list = jarvis_list(tmp_path)
+    assert run_listed_turn(wake_list, "hey jarvis what's the time")[1] == ["what's the time"]
+    assert run_listed_turn(wake_list, "hey arty what's the time")[1] == []
+
+
+def test_the_wake_check_is_primed_with_the_shared_list_s_first_name(tmp_path):
+    senses, _ = run_listed_turn(jarvis_list(tmp_path), "hey jarvis what's the time")
+    assert senses.calls[0] == ("wake", "Hey Jarvis. Jarvis on. Jarvis off.", False)
+
+
+def test_the_shared_list_s_name_switches_her_off(tmp_path):
+    wake_list = jarvis_list(tmp_path)
+    senses, output = HeardSenses("Jarvis off."), Quiet()
+    assistant = arty_voice.Assistant(senses, output, None, wake_list=wake_list)
+    asyncio.run(assistant.handle_utterance(bytes(WHISPER_RATE * 2)))
+    assert output.wake_states == [False]
+
+
 def test_a_spotted_wake_word_skips_the_whisper_checks():
     spotter = Spotter(True)
     used, acted, _, _ = run_turn(spotter, live_utterance("Hey Arty, play the next song"))
@@ -222,7 +272,7 @@ def test_the_wake_check_keeps_names_out_and_the_command_check_takes_them():
     assistant = arty_voice.Assistant(senses, Quiet(), None, act=act)
     asyncio.run(assistant.handle_utterance(bytes(WHISPER_RATE * 2)))
     wake_call, command_call = senses.calls[0], senses.calls[1]
-    assert wake_call == ("wake", arty_voice.WAKE_PRIMER, False)
+    assert wake_call == ("wake", arty_voice.DEFAULT_RULES.primer, False)
     assert command_call[0] == "command" and command_call[2] is True
 
 

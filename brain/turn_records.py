@@ -1,6 +1,7 @@
 import contextlib
 import hashlib
 import json
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -16,6 +17,7 @@ ARGUMENT_CHARS = 500
 ARGUMENT_NAMES_KEPT = 20
 ARGUMENT_NAME_CHARS = 100
 ANY_CLIENT = ""
+PHONE_BATTERY_NOTE = re.compile(r"\n\n<context>the phone is at \d{1,3}% battery(?: and charging|, not charging)</context>\Z")
 RUNNING, DONE, FAILED = "running", "done", "failed"
 STEP_STARTED, STEP_CONFIRMED, STEP_FAILED = "started", "confirmed", "failed"
 
@@ -227,8 +229,21 @@ class TurnRecords:
         record.last_seen = self.clock()
 
 
+def without_notes(message):
+    if not isinstance(message, dict) or message.get("role") != "user":
+        return message
+    content = message.get("content")
+    if isinstance(content, str):
+        return {**message, "content": PHONE_BATTERY_NOTE.sub("", content)}
+    if isinstance(content, list):
+        return {**message, "content": [{**part, "text": PHONE_BATTERY_NOTE.sub("", part["text"])} if isinstance(part, dict) and isinstance(part.get("text"), str) else part
+                                       for part in content]}
+    return message
+
+
 def fingerprint(messages) -> str:
-    return hashlib.sha256(json.dumps(messages, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+    stable = [without_notes(message) for message in messages] if isinstance(messages, list) else messages
+    return hashlib.sha256(json.dumps(stable, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
 
 
 def shortened_value(value):

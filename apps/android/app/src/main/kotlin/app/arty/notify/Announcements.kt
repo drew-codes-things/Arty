@@ -32,6 +32,7 @@ import app.arty.core.ArtyException
 import app.arty.core.LegacyChannels
 import app.arty.core.LockScreen
 import app.arty.core.NotificationCategory
+import app.arty.core.TaskNotifications
 import app.arty.Connection
 import app.arty.newArtyClient
 import app.arty.widget.ArtyWidget
@@ -150,7 +151,9 @@ object Announcements {
             }
         }
         try {
-            NotificationManagerCompat.from(context).notify(item.id.toInt(), builder.build())
+            val manager = NotificationManagerCompat.from(context)
+            if (taskId != null) manager.notify(TaskNotifications.tag(taskId), TaskNotifications.NOTIFICATION_ID, builder.build())
+            else manager.notify(item.id.toInt(), builder.build())
         } catch (error: SecurityException) {
             Log.w(TAG, "notifications are off for Arty", error)
         }
@@ -194,10 +197,10 @@ object Announcements {
     }
 
     /** Clears an approval's notification once it's been answered, showing what happened instead. */
-    internal fun replace(context: Context, notificationId: Int, text: String) {
+    internal fun replace(context: Context, taskId: Long, text: String) {
         try {
             NotificationManagerCompat.from(context).notify(
-                notificationId,
+                TaskNotifications.tag(taskId), TaskNotifications.NOTIFICATION_ID,
                 NotificationCompat.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_notification)
                     .setContentTitle("Arty").setContentText(text).setAutoCancel(true).build(),
             )
@@ -223,7 +226,6 @@ class DecisionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val taskId = intent.getLongExtra(EXTRA_TASK, -1)
         val action = intent.getStringExtra(EXTRA_ACTION) ?: return
-        val notificationId = intent.getIntExtra(EXTRA_NOTIFICATION, 0)
         if (taskId < 0 || action !in ACTIONS) return
         val postedAt = intent.getLongExtra(EXTRA_POSTED, AnswerGuard.POSTED_UNKNOWN)
         if (!AnswerGuard.acceptsNotificationAnswer(postedAt, SystemClock.elapsedRealtime())) return
@@ -234,7 +236,7 @@ class DecisionReceiver : BroadcastReceiver() {
             } catch (error: ArtyException) {
                 "Couldn't $action task #$taskId: ${error.message}"
             }
-            Announcements.replace(context, notificationId, outcome)
+            Announcements.replace(context, taskId, outcome)
             pending.finish()
         }
     }
@@ -243,14 +245,13 @@ class DecisionReceiver : BroadcastReceiver() {
         val ACTIONS = setOf("approve", "deny", "done", "cancel")
         private const val EXTRA_TASK = "task"
         private const val EXTRA_ACTION = "action"
-        private const val EXTRA_NOTIFICATION = "notification"
         private const val EXTRA_POSTED = "posted"
 
         fun intent(context: Context, notificationId: Int, taskId: Long, action: String, postedAt: Long): PendingIntent =
             PendingIntent.getBroadcast(
                 context, notificationId * 8 + ACTIONS.indexOf(action),
                 Intent(context, DecisionReceiver::class.java)
-                    .putExtra(EXTRA_TASK, taskId).putExtra(EXTRA_ACTION, action).putExtra(EXTRA_NOTIFICATION, notificationId)
+                    .putExtra(EXTRA_TASK, taskId).putExtra(EXTRA_ACTION, action)
                     .putExtra(EXTRA_POSTED, postedAt),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )

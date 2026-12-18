@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 const RENDERER = path.join(__dirname, '..', 'renderer');
 const SCRIPTS = ['bridge.js', 'sites.js', 'phones.js', 'questions.js', 'turnstatus.js', 'messagestamp.js', 'presenting.js', 'replymode.js', 'poller.js',
-  'holds.js', 'waitnote.js', 'later.js', 'recentmemory.js', 'ratings.js', 'app.js'];
+  'holds.js', 'waitnote.js', 'later.js', 'recentmemory.js', 'ratings.js', 'wakewords.js', 'app.js'];
 
 function matches(element, compound) {
   const negated = [...compound.matchAll(/:not\(([^)]*)\)/g)];
@@ -118,7 +118,7 @@ function createWorld({ routes = {}, hidden = false, storage = {} } = {}) {
     clearInterval: () => {},
     queueMicrotask,
   });
-  context.window = { addEventListener() {}, arty: { token: () => 't', show() {}, hide() {}, onListen() {}, onLook() {}, onExplain() {}, onTransparency() {}, onConnect() {}, onPhoneCode() {}, onChromeSites() {}, onStarfireLink() {}, onUpdateNotice() {} } };
+  context.window = { addEventListener() {}, arty: { token: () => 't', show() {}, hide() {}, onListen() {}, onLook() {}, onExplain() {}, onTransparency() {}, onConnect() {}, onPhoneCode() {}, onChromeSites() {}, onStarfireLink() {}, onWakeWords() {}, onUpdateNotice() {} } };
   context.location = { reload() {} };
   const world = { document, context, calls, timers, routes: { ...routes }, byId, element: (id) => document.getElementById(id), run: (code) => vm.runInContext(code, context) };
   for (const file of SCRIPTS) vm.runInContext(fs.readFileSync(path.join(RENDERER, file), 'utf8'), context, { filename: file });

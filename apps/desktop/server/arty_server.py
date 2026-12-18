@@ -30,7 +30,7 @@ import anyio
 from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 from starlette.background import BackgroundTask
 
 from process import artybox
@@ -57,6 +57,7 @@ from process.asr_func.recorder import Recorder, SAMPLERATE
 from process.asr_func.vad import VAD
 from process.config import load_config
 from process.text_func.speech import SentenceSplitter, split_reply
+from process.wake_words import SharedWakeWords, WakeWordsRefused
 from process.tools import computer
 from process.tools import context
 from process.tools import idle
@@ -187,10 +188,9 @@ _listen_cfg = config.get("listen") or {}
 LISTEN_SECONDS = float(_listen_cfg.get("max_seconds", 15))
 PAUSE_MS = int(_listen_cfg.get("pause_ms", 900))
 _wake_cfg = config.get("wake") or {}
-WAKE_WORDS = [str(w) for w in (_wake_cfg.get("words") or ["arty"])]
+WAKE_LIST = SharedWakeWords(brain.wake_words, brain.save_wake_words, cfg.DATA_ROOT / "wake_words.json",
+                            legacy_words=_wake_cfg.get("words"))
 WAKE_WAIT = float(_wake_cfg.get("listen_seconds", LISTEN_SECONDS))
-# Whisper spells names it hasn't been told about however it likes.
-WAKE_PROMPT = ", ".join(w.capitalize() for w in WAKE_WORDS[:1]) + "."
 _hearing_cfg = config.get("hearing") or {}
 HEARING = HearingPrimer(brain.hearing_words if _hearing_cfg.get("words", True) else None)
 _barge_cfg = config.get("barge_in") or {}
@@ -473,8 +473,7 @@ def interrupt(body: InterruptIn):
     """Stops the current reply; only the first `chunks` sentences count as heard."""
     with _stream_lock:
         _stream["stop_at"] = max(0, body.chunks)
-    confirm.cancel_all()  # stopping Arty is a no to anything it was asking
-    return {"ok": True}
+    return {"ok": True, "withdrawn": confirm.withdraw_all()}
 
 
 class ConfirmIn(BaseModel):
@@ -486,7 +485,11 @@ class ConfirmIn(BaseModel):
 def confirm_answer(body: ConfirmIn):
     """The user's answer to something Arty asked before doing it on this computer."""
     print(f"[computer] they {'allowed' if body.ok else 'refused'} it", flush=True)
-    return {"ok": confirm.answer(body.id, body.ok)}
+    if confirm.answer(body.id, body.ok):
+        return {"ok": True}
+    if confirm.is_withdrawn_id(body.id):
+        return {"ok": False, "withdrawn": True, "message": confirm.WITHDRAWN_MESSAGE}
+    return {"ok": False}
 
 
 # ---------- listening ----------
@@ -553,8 +556,13 @@ def listen_finish():
     return {"ok": True, "listening": ear is not None}
 
 
-def _phrase_prompt(after_wake):
-    return HEARING.prompt(WAKE_PROMPT) if after_wake else WAKE_PROMPT
+def _wake_prompt(words):
+    return ", ".join(w.capitalize() for w in words[:1]) + "."
+
+
+def _phrase_prompt(after_wake, words=None):
+    prompt = _wake_prompt(words or WAKE_LIST.words())
+    return HEARING.prompt(prompt) if after_wake else prompt
 
 
 def _wake_stream(timeout):
@@ -591,12 +599,13 @@ def _wake_stream(timeout):
                 continue
             # Only the wake word and what follows it is kept; everything else the mic
             # hears is transcribed and thrown away.
-            text = transcribe_audio(whisper(), event[1], prompt=_phrase_prompt(woke_at is not None))
+            words = WAKE_LIST.words()
+            text = transcribe_audio(whisper(), event[1], prompt=_phrase_prompt(woke_at is not None, words))
             if woke_at is not None:
                 if text:
                     request = text
                 continue
-            rest = wake_match(text, WAKE_WORDS)
+            rest = wake_match(text, words)
             if rest is None:
                 continue
             if rest:
@@ -607,6 +616,32 @@ def _wake_stream(timeout):
     finally:
         ear.close()
     yield from _reply_to(request, thinking=INSTANT)
+
+
+WAKE_WORDS_MOST = 100
+
+
+class WakeWordsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    words: list[StrictStr] = Field(min_length=1, max_length=WAKE_WORDS_MOST)
+    version: StrictInt | None = None
+
+
+@app.get("/wake/words")
+def wake_words():
+    WAKE_LIST.words()
+    return WAKE_LIST.state()
+
+
+@app.put("/wake/words")
+def save_wake_words(body: WakeWordsIn):
+    try:
+        return WAKE_LIST.save(body.words, body.version)
+    except WakeWordsRefused as refused:
+        answer = refused.answer if isinstance(refused.answer, dict) else {"error": {"message": str(refused)}}
+        return JSONResponse(answer, status_code=refused.status if refused.status >= 400 else 502)
+    except brain.BrainError as error:
+        return JSONResponse({"error": {"message": str(error)}}, status_code=502)
 
 
 @app.get("/wake/listen")
@@ -1261,6 +1296,8 @@ def _answer_while_caller_waits(ask, request):
         if gone or time.monotonic() >= deadline:
             break
     allowed = confirm.withdraw(ask)
+    if confirm.was_withdrawn(ask):
+        return "withdrawn"
     if allowed and (gone or _is_caller_gone(request)):
         return "abandoned"
     if allowed:
@@ -1288,12 +1325,15 @@ def _ask_the_user(question, request, what):
 
 
 LINK_OUTCOME_LOG = {"allowed": "allowed", "declined": "they said no", "timed_out": "no answer in time",
-                    "abandoned": "the app stopped waiting, so nothing was done"}
+                    "abandoned": "the app stopped waiting, so nothing was done",
+                    "withdrawn": "withdrawn when Arty was interrupted, so nothing was done"}
 
 
 def _not_allowed(outcome):
     if outcome == "abandoned":
         return _refused("The app stopped waiting, so nothing was done.", declined=False, reason="abandoned")
+    if outcome == "withdrawn":
+        return _refused(confirm.WITHDRAWN_MESSAGE, declined=False, reason="withdrawn")
     declined = outcome == "declined"
     return _refused("You said no." if declined else "Nobody answered in time, which counts as no.",
                     declined=declined, reason="declined" if declined else "timed_out")

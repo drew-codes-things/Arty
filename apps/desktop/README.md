@@ -48,7 +48,13 @@ itself and [Arty for your browser](../../extensions/browser/README.md).
   speaking (`tts.kokoro.idle_unload_seconds`), which gives about 600 MB back. If `models/kokoro/kokoro-v1.0.int8.onnx`
   (about 90 MB, fetched with `./download-kokoro.sh light`) is there it is used instead of the 325 MB model. Click the
   orb or press **Ctrl+Shift+Space** to talk; tap the orb or press Esc to stop it talking. **WAKE** listens for
-  "Arty, ..." hands-free.
+  "Arty, ..." hands-free. The names it answers to are the one wake word list kept on the brain
+  (`GET`/`PUT /v1/wake-words`), shared with the room speakers and the headset: **Wake words...** in the tray menu edits
+  it, and the change reaches every device within a minute. This computer keeps the last list it was sent in
+  `wake_words.json` beside its config, so the wake word still works while the brain is away; with no list ever sent it
+  uses the built-in names (Arty, Artie, Arti, Ardy, Hearty, Harty). On the first start with no saved list, a `wake.words`
+  entry in an older `arty_config.yaml` is copied to the shared list once, but only while the brain still has the
+  built-in list (the log says which happened); after that it is no longer read.
 - **Presentation mode** - for showing Arty to other people. The screen chip beside the orb, or **Ctrl+Shift+P** while
   the window is in front, hides the Memory, Updates and Later views, the chat history on screen, the read-aloud chip, desktop
   notifications and spoken updates, models from the private add-on, addresses in error messages and tooltips, and the

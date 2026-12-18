@@ -164,3 +164,37 @@ test('a call turn listens as Instant whatever the switch says', async () => {
   await settleAll();
   assert.equal(world.calls.filter((call) => call.path.startsWith('/listen/auto')).at(-1).path, '/listen/auto?thinking=false');
 });
+
+test('a model that cannot think makes Thinking unavailable, keeps the stored choice and sends Instant', () => {
+  const saved = [];
+  const shown = [];
+  const context = load('replymode.js');
+  const mode = context.createReplyMode({ initial: 'thinking', save: (value) => saved.push(value), changed: (value, available) => shown.push([value, available]) });
+  assert.equal(mode.thinking, true);
+  mode.setAvailable(false);
+  assert.equal(mode.thinking, false);
+  assert.equal(mode.mode, 'thinking');
+  assert.deepEqual(shown.at(-1), ['instant', false]);
+  mode.set('instant');
+  mode.set('thinking');
+  assert.deepEqual(saved, []);
+  mode.setAvailable(true);
+  assert.equal(mode.thinking, true);
+  assert.deepEqual(shown.at(-1), ['thinking', true]);
+});
+
+test('only a model the brain says cannot think is unavailable for Thinking', () => {
+  const { thinkingAvailable } = load('replymode.js');
+  const models = [{ id: 'a', can_think: true }, { id: 'b', can_think: false }, { id: 'auto', can_think: null }];
+  assert.deepEqual(['a', 'b', 'auto', 'missing'].map((id) => thinkingAvailable(models, id)), [true, false, true, true]);
+  assert.equal(thinkingAvailable([], 'a'), true);
+});
+
+test('the not-used note shows only when Thinking was asked and the reply says it was not used', () => {
+  const { thinkingNotUsed } = load('replymode.js');
+  assert.equal(thinkingNotUsed({ thinking_used: false }, true), true);
+  assert.equal(thinkingNotUsed({ thinking_used: true }, true), false);
+  assert.equal(thinkingNotUsed({ thinking_used: false }, false), false);
+  assert.equal(thinkingNotUsed({}, true), false);
+  assert.equal(thinkingNotUsed(null, true), false);
+});

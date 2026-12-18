@@ -18,6 +18,7 @@ import headset_commands
 import headset_panels
 import music
 from listening import UtteranceCollector
+from wake_list import WakeList
 
 
 @pytest.mark.parametrize("command, expected", [
@@ -79,6 +80,13 @@ def run_session(scenario):
         return await scenario(session, ws)
 
     return asyncio.run(run())
+
+
+def test_a_headset_session_listens_with_the_shared_wake_list(tmp_path):
+    wake_list = WakeList(None, tmp_path / "wake-words.json")
+    session = headset.HeadsetSession(FakeSenses(), None, FakeSocket(), wake_list)
+    assert session.assistant.wake_list is wake_list
+    assert headset.build_app(FakeSenses(), None, wake_list)["wake_list"] is wake_list
 
 
 def test_a_headset_command_is_sent_and_its_reply_spoken():

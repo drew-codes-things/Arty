@@ -72,8 +72,11 @@ function taskCard(task, api, reload) {
     onclick: (event) => {
       if (isQuestion && !guard.isReady()) return undefined;
       return withBusy(event.currentTarget, async () => {
-        showToast(await api.decideTask(task.id, action) || `${label}: sent`);
-        reload();
+        try {
+          showToast(await api.decideTask(task.id, action) || `${label}: sent`);
+        } finally {
+          reload();
+        }
       });
     },
   }, label));

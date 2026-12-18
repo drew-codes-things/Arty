@@ -87,7 +87,7 @@ def test_brain_failure_message_names_no_container(bot, monkeypatch):
     def down(*args, **kwargs):
         raise urllib.error.URLError("refused")
     monkeypatch.setattr(bot.urllib.request, "urlopen", down)
-    assert not re.search(r"\bCT \d+", bot.ask_brain([{"role": "user", "content": "hi"}]))
+    assert not re.search(r"\bCT \d+", bot.ask_brain([{"role": "user", "content": "hi"}], 5))
 
 
 def test_a_locked_pairing_says_so_once_per_lock(bot, monkeypatch):
@@ -134,8 +134,17 @@ def test_the_brain_is_told_the_telegram_bot_is_asking(bot, monkeypatch):
         return BrainReply()
 
     monkeypatch.setattr(bot.urllib.request, "urlopen", record)
-    assert bot.ask_brain([{"role": "user", "content": "hi"}]) == "Hi."
+    assert bot.ask_brain([{"role": "user", "content": "hi"}], 5) == "Hi."
     assert sent["client"] == "telegram"
+
+
+def test_each_telegram_chat_has_its_own_stable_chat_id(bot, monkeypatch):
+    sent = []
+    monkeypatch.setattr(bot.urllib.request, "urlopen", lambda request, timeout=None: sent.append(json.loads(request.data)) or BrainReply())
+    bot.ask_brain([{"role": "user", "content": "first"}], 5)
+    bot.ask_brain([{"role": "user", "content": "trimmed later"}], 5)
+    bot.ask_brain([{"role": "user", "content": "first"}], 6)
+    assert [body["chat_id"] for body in sent] == ["telegram-5", "telegram-5", "telegram-6"]
 
 
 def said(text, sent_at, message_id):
@@ -146,7 +155,7 @@ def test_each_message_goes_to_the_brain_with_the_time_it_was_sent(bot, monkeypat
     bot.handle(pairing("right-code-123456"), ME)
     asked = []
     monkeypatch.setattr(bot, "keep_typing", lambda chat_id, done: None)
-    monkeypatch.setattr(bot, "ask_brain", lambda messages: asked.append(messages) or "Shall I book it?")
+    monkeypatch.setattr(bot, "ask_brain", lambda messages, chat: asked.append(messages) or "Shall I book it?")
     monkeypatch.setattr(bot.time, "time", lambda: 1_796_000_100.0)
     bot.handle(said("book Luigi's for tomorrow at 7pm", 1_796_000_000, 2), ME)
     bot.handle(said("yes", 1_796_259_200, 3), ME)
@@ -170,3 +179,102 @@ def test_a_saved_offset_is_read_back_and_a_missing_file_is_zero(bot, monkeypatch
     bot.save_offset(9001)
     assert bot.read_offset() == 9001
     assert sorted(path.name for path in tmp_path.iterdir()) == [".offset"]
+
+
+CARD_ID = "0123456789abcdef"
+
+
+def pending_card(**changes):
+    return {"id": CARD_ID, "kind": "task", "task_id": 7, "text": "restart the web server", "state": "pending", "line": "",
+            **changes}
+
+
+@pytest.fixture
+def calls(bot, monkeypatch, tmp_path):
+    made = []
+
+    def fake_telegram(method, http_timeout=30, **params):
+        made.append((method, params))
+        return {"message_id": 99} if method == "sendMessage" else True
+    monkeypatch.setattr(bot, "telegram", fake_telegram)
+    monkeypatch.setattr(bot, "CARDS_FILE", tmp_path / "sent-cards.json")
+    (tmp_path / "owner.txt").write_text("42")
+    return made
+
+
+def test_a_new_card_is_sent_with_allow_and_deny_buttons(bot, calls):
+    sent = {}
+    bot.show_card(pending_card(), sent, 42)
+    method, params = calls[0]
+    buttons = params["reply_markup"]["inline_keyboard"][0]
+    assert method == "sendMessage" and params["chat_id"] == 42
+    assert [button["callback_data"] for button in buttons] == [f"c:{CARD_ID}:allow", f"c:{CARD_ID}:deny"]
+    assert sent == {CARD_ID: [42, 99]}
+
+
+def test_a_card_answered_elsewhere_is_edited_to_say_who_and_loses_its_buttons(bot, calls):
+    sent = {CARD_ID: [42, 99]}
+    bot.show_card(pending_card(state="allowed", line="Allowed by Discord"), sent, 42)
+    method, params = calls[0]
+    assert method == "editMessageText" and params["message_id"] == 99
+    assert params["text"].endswith("Allowed by Discord")
+    assert params["reply_markup"] == {"inline_keyboard": []}
+    assert sent == {}
+
+
+def test_a_withdrawn_card_says_withdrawn(bot, calls):
+    sent = {CARD_ID: [42, 99]}
+    bot.show_card(pending_card(state="withdrawn", line="Withdrawn"), sent, 42)
+    assert calls[0][1]["text"].endswith("Withdrawn")
+
+
+def test_a_card_is_sent_once_and_never_for_a_chat_or_a_bad_id(bot, calls):
+    sent = {CARD_ID: [42, 99]}
+    bot.show_card(pending_card(), sent, 42)
+    bot.show_card(pending_card(id="1123456789abcdef", kind="chat"), sent, 42)
+    bot.show_card(pending_card(id="../x"), sent, 42)
+    assert calls == []
+
+
+def test_a_button_press_answers_through_the_brain_and_closes_the_message(bot, calls, monkeypatch):
+    asked = []
+
+    def brain(method, path, body=None, http_timeout=30):
+        asked.append((method, path, body))
+        return 200, {"message": "Approved, Arty is carrying on.", "card": pending_card(state="allowed", line="Allowed by Telegram")}
+    monkeypatch.setattr(bot, "brain_call", brain)
+    bot.handle_callback({"id": "q", "from": {"id": 42}, "data": f"c:{CARD_ID}:allow",
+                         "message": {"chat": {"id": 42}, "message_id": 99}})
+    assert asked == [("POST", f"/v1/allow-cards/{CARD_ID}/allow", {"via": "telegram"})]
+    assert [method for method, _ in calls] == ["answerCallbackQuery", "editMessageText"]
+
+
+def test_a_late_press_shows_the_brains_polite_refusal(bot, calls, monkeypatch):
+    monkeypatch.setattr(bot, "brain_call", lambda *a, **k: (409, {"message": "That request was withdrawn, so it can't be allowed now.",
+                                                                 "card": pending_card(state="withdrawn", line="Withdrawn")}))
+    bot.handle_callback({"id": "q", "from": {"id": 42}, "data": f"c:{CARD_ID}:allow",
+                         "message": {"chat": {"id": 42}, "message_id": 99}})
+    assert calls[0][1]["text"].startswith("That request was withdrawn")
+    assert calls[1][1]["text"].endswith("Withdrawn")
+
+
+@pytest.mark.parametrize("data", [f"c:{CARD_ID}:approve", f"c:{CARD_ID}x:allow", "c:0123456789ABCDEF:allow",
+                                  f"c:{CARD_ID}:allow:extra", "c::allow", "t:1:allow"])
+def test_forged_callback_data_never_reaches_the_brain(bot, calls, monkeypatch, data):
+    monkeypatch.setattr(bot, "brain_call", lambda *a, **k: pytest.fail("reached the brain"))
+    monkeypatch.setattr(bot, "task_action", lambda *a, **k: pytest.fail("reached the brain"))
+    bot.handle_callback({"id": "q", "from": {"id": 42}, "data": data})
+    assert calls == [("answerCallbackQuery", {"callback_query_id": "q", "text": "That button has expired."})]
+
+
+def test_someone_else_pressing_a_card_button_is_refused(bot, calls, monkeypatch):
+    monkeypatch.setattr(bot, "brain_call", lambda *a, **k: pytest.fail("reached the brain"))
+    bot.handle_callback({"id": "q", "from": {"id": 7}, "data": f"c:{CARD_ID}:allow"})
+    assert calls[0][1]["text"] == "These buttons are for Arty's owner."
+
+
+def test_following_the_feed_remembers_where_it_got_to(bot, calls, monkeypatch):
+    monkeypatch.setattr(bot, "brain_call", lambda *a, **k: (200, {"cards": [pending_card()], "last": 12}))
+    state = bot.load_sent_cards()
+    bot.follow_cards_once(state)
+    assert bot.load_sent_cards() == {"last": 12, "sent": {CARD_ID: [42, 99]}}

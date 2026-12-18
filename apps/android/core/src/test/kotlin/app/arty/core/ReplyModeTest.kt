@@ -40,4 +40,30 @@ class ReplyModeTest {
         assertEquals(listOf("Instant", "Thinking"), ReplyMode.entries.map { it.label })
         ReplyMode.entries.forEach { assertTrue(it.description.startsWith(it.label) && it.description.length > it.label.length) }
     }
+
+    private val listed = listOf(
+        ModelOption("Arty", "Arty", canThink = true),
+        ModelOption("remote/x", "Remote", canThink = false),
+        ModelOption("auto", "Arty Auto"),
+    )
+
+    @Test
+    fun `only a model the brain says cannot think makes Thinking unavailable`() {
+        assertEquals(listOf(true, false, true, true), listOf("Arty", "remote/x", "auto", "missing").map { ReplyMode.thinkingAvailable(listed, it) })
+    }
+
+    @Test
+    fun `unavailable Thinking shows as Instant and the stored choice is untouched`() {
+        assertEquals(ReplyMode.INSTANT, ReplyMode.shown(ReplyMode.THINKING, available = false))
+        assertEquals(ReplyMode.THINKING, ReplyMode.shown(ReplyMode.THINKING, available = true))
+        assertEquals(ReplyMode.THINKING, ReplyMode.stored(ReplyMode.THINKING.stored))
+    }
+
+    @Test
+    fun `a reply that did not think after Thinking was asked is flagged`() {
+        assertTrue(TurnReport(thinkingUsed = false, thinkingAsked = true).thinkingNotUsed)
+        assertEquals(false, TurnReport(thinkingUsed = true, thinkingAsked = true).thinkingNotUsed)
+        assertEquals(false, TurnReport(thinkingUsed = false, thinkingAsked = false).thinkingNotUsed)
+        assertEquals(false, TurnReport().thinkingNotUsed)
+    }
 }

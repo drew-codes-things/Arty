@@ -238,6 +238,7 @@ class ArtyClientTest {
         assertEquals("Please sign in", tasks[0].waitingMessage)
         assertNull(tasks[1].waitingKind)
         assertEquals("Thanks, Arty is carrying on.", client.decideTask(4, "done"))
+        assertEquals("android", JSONObject(seen.last().body).getString("via"))
     }
 
     @Test
@@ -530,6 +531,29 @@ class ArtyClientTest {
         routes["POST /v1/chat/jobs"] = 202 to """{"id":"job3","status":"running"}"""
         client.startChat(listOf(ChatMessage("user", "hello")), "Arty", chatId = "1f0c-77aa")
         assertEquals("1f0c-77aa", JSONObject(seen.single().body).getString("chat_id"))
+    }
+
+    @Test
+    fun `a chat job carries its turn id only when it has one`() {
+        routes["POST /v1/chat/jobs"] = 202 to """{"id":"job9","status":"running"}"""
+        client.startChat(listOf(ChatMessage("user", "hello")), "Arty", turnId = "turn-1")
+        client.startChat(listOf(ChatMessage("user", "hello")), "Arty")
+        assertEquals("turn-1", JSONObject(seen[0].body).getString("turn_id"))
+        assertFalse(JSONObject(seen[1].body).has("turn_id"))
+    }
+
+    @Test
+    fun `a request that never connected says it never left, one that timed out after connecting does not`() {
+        routes["POST /v1/chat/jobs"] = 202 to """{"id":"job10","status":"running"}"""
+        slowRoutes["POST /v1/chat/jobs"] = 1_500
+        val impatient = ArtyClient(ArtyConfig("http://127.0.0.1:${server.address.port}/", "test-key"), readTimeoutMs = 300)
+        val timedOut = assertFailsWith<ArtyException> { impatient.startChat(listOf(ChatMessage("user", "hello")), "Arty") }
+        assertEquals(0, timedOut.status)
+        assertFalse(timedOut.neverSent)
+        val closed = ArtyClient(ArtyConfig("http://127.0.0.1:1/", "test-key"))
+        val refused = assertFailsWith<ArtyException> { closed.startChat(listOf(ChatMessage("user", "hello")), "Arty") }
+        assertEquals(0, refused.status)
+        assertTrue(refused.neverSent)
     }
 
     @Test

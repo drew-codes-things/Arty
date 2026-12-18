@@ -170,3 +170,78 @@ test("the next option wraps round, and an unknown key or mode moves nothing", ()
   assert.equal(nextReplyMode("nonsense", "ArrowRight"), "thinking");
   assert.equal(nextReplyMode("instant", "Enter"), null);
 });
+
+import { CANT_THINK_NOTE, shownReplyMode, thinkingAvailable, thinkingNotUsed } from "../js/replymode.js";
+
+test("only a model the brain says can't think makes Thinking unavailable", () => {
+  const models = [{ id: "a", canThink: true }, { id: "b", canThink: false }, { id: "auto", canThink: null }];
+  assert.deepEqual(["a", "b", "auto", "missing"].map((id) => thinkingAvailable(models, id)), [true, false, true, true]);
+  assert.equal(thinkingAvailable([], "a"), true);
+});
+
+test("an unavailable Thinking shows as Instant without losing the stored choice", () => {
+  assert.equal(shownReplyMode("thinking", false), "instant");
+  assert.equal(shownReplyMode("thinking", true), "thinking");
+  assert.equal(shownReplyMode("instant", false), "instant");
+});
+
+test("a reply that did not think after Thinking was asked is flagged", () => {
+  assert.equal(thinkingNotUsed({ thinking_used: false }, true), true);
+  assert.equal(thinkingNotUsed({ thinking_used: true }, true), false);
+  assert.equal(thinkingNotUsed({ thinking_used: false }, false), false);
+  assert.equal(thinkingNotUsed({}, true), false);
+  assert.equal(thinkingNotUsed(undefined, true), false);
+});
+
+test("the models list carries can_think through, and null when the brain doesn't say", async () => {
+  const { api } = apiAnswering(reply(200, { data: [{ id: "x", can_think: false }, { id: "y", can_think: true }, { id: "z" }] }));
+  assert.deepEqual((await api.models()).map((model) => model.canThink), [false, true, null]);
+});
+
+test("picking a model that can't think greys out Thinking, keeps the stored choice, sends Instant, and re-enables on switching back", async () => {
+  const storage = memoryStorage();
+  savePreferences(storage, { replyMode: "thinking" });
+  const { view, started } = await chatView(storage);
+  view.models = [{ id: "Arty", canThink: true }, { id: "remote/x", canThink: false }];
+  const [instant, thinking] = switchButtons(view);
+  view.current = { ...view.current, model: "remote/x" };
+  view.showReplyMode(loadPreferences(storage).replyMode);
+  assert.equal(thinking.getAttribute("aria-disabled"), "true");
+  assert.equal(instant.getAttribute("aria-checked"), "true");
+  assert.equal(view.replyModeNote.hidden, false);
+  assert.equal(view.replyModeNote.text, CANT_THINK_NOTE);
+  thinking.listeners.click();
+  assert.equal(loadPreferences(storage).replyMode, "thinking");
+  await view.startTurn(view.current);
+  view.current = { ...view.current, model: "Arty" };
+  view.showReplyMode(loadPreferences(storage).replyMode);
+  assert.equal(thinking.getAttribute("aria-disabled"), "false");
+  assert.equal(thinking.getAttribute("aria-checked"), "true");
+  assert.equal(view.replyModeNote.hidden, true);
+  await view.startTurn(view.current);
+  assert.deepEqual(started, [false, true]);
+});
+
+test("a resumed pending job keeps whether Thinking was asked, so the not-used note still shows", async () => {
+  const { view } = await chatView(memoryStorage());
+  view.store.save({ ...view.current, pendingJobId: "job-1", pendingThinking: true });
+  view.beginTurn = () => { view.turn = {}; };
+  view.awaitReply = () => {};
+  view.resumePendingTurn();
+  assert.equal(view.turn.askedThinking, true);
+});
+
+test("the switch is redrawn when the models load and the chat falls back to the default model", async () => {
+  const storage = memoryStorage();
+  savePreferences(storage, { replyMode: "thinking" });
+  const { view } = await chatView(storage);
+  view.models = [{ id: "Arty", canThink: true }, { id: "remote/x", canThink: false }];
+  view.current = { ...view.current, model: "remote/x", messages: [] };
+  view.renderModels();
+  assert.equal(view.replyModeNote.hidden, false);
+  view.models = [{ id: "Arty", canThink: false }];
+  view.renderModels();
+  assert.equal(view.current.model, "Arty");
+  assert.equal(view.replyModeNote.hidden, false);
+  assert.equal(switchButtons(view)[1].getAttribute("aria-disabled"), "true");
+});

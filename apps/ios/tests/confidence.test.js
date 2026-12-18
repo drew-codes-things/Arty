@@ -164,6 +164,7 @@ test("the held-answer marker never shows as a tool chip", () => {
   assert.equal(HELD_TOOL, "confidence_held");
   assert.deepEqual(shownTools(["research__web_search", HELD_TOOL, "later_queued"]), ["research__web_search", "later_queued"]);
   assert.deepEqual(shownTools([HELD_TOOL]), []);
+  assert.deepEqual(shownTools(["research__web_search", "unknowable_held"]), ["research__web_search"]);
   assert.deepEqual(shownTools(undefined), []);
   const chat = readFileSync(new URL("../js/chat.js", import.meta.url), "utf8");
   assert.match(chat, /shownTools\(message\.tools\)/);

@@ -9,6 +9,7 @@ import model_choice
 import models
 import pc_lease
 import policy
+import thinking_choice
 
 from attachments import is_picture_part
 
@@ -125,13 +126,24 @@ def turn_report(chosen: dict | None, raw: dict | None, tools_used: list | None) 
         report["incomplete"] = True
     if usage := usage_numbers(raw):
         report["usage"] = usage
+    if (raw or {}).get(thinking_choice.THINKING_USED_KEY) is not None:
+        report[thinking_choice.THINKING_USED_KEY] = bool(raw[thinking_choice.THINKING_USED_KEY])
     return report
+
+
+def can_think_named(name: str) -> bool:
+    try:
+        return thinking_choice.can_think(models.find(name))
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        log.info("couldn't tell whether %s can think: %s", name, error)
+        return True
 
 
 def listing(config: dict) -> dict:
     main = config.get("model", "")
     looker = config.get("vision_model", "") if model_choice.routes_picture_chats(config) else ""
     coder = config.get("coding_model", "") if config.get("route_coding_chats", True) else ""
+    picks = [name for name in (main, looker, coder) if name] or [main]
     jobs = [f"pictures and videos on {looker or main}", f"code on {coder or main}", f"everything else on {main} with Arty's tools"]
     return {"id": AUTO_ID, "name": AUTO_NAME, "description": "Picks the model for each message: " + ", ".join(jobs),
-            "roles": list(ROLES)}
+            "roles": list(ROLES), "can_think": None if any(can_think_named(name) for name in picks) else False}

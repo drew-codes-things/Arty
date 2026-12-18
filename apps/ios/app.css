@@ -275,6 +275,8 @@ h1, h2, h3, h4, h5, h6 { margin: 0; font-weight: 600; letter-spacing: -.012em; }
 }
 .reply-option:active span { background: var(--press); color: var(--text); }
 .reply-option.chosen span { background: var(--raised); border-color: var(--line-strong); color: var(--text); }
+.reply-option.unavailable { opacity: 0.5; }
+.reply-mode-note { margin: 0 0 0 var(--s-3); color: var(--muted); font-size: var(--fs-sm); }
 .composer-row .icon-button { font-size: 26px; line-height: 1; }
 .composer textarea, .composer textarea:focus, .composer textarea:hover {
   flex: 1; min-height: var(--touch); max-height: 160px; padding: 10px var(--s-1); resize: none;
@@ -431,6 +433,11 @@ input:disabled, textarea:disabled { opacity: .5; }
 .wait-note { background: var(--warn-tint); color: var(--text); }
 .held-bar { display: grid; gap: var(--s-2); background: var(--accent-tint); border: 1px solid var(--accent-edge); }
 .visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.snooze-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 0 var(--s-2); }
+.snooze-label { color: var(--muted); font-size: var(--fs-xs); padding: 0 var(--s-3); }
+.delivery { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 2px; }
+.delivery-label { color: var(--faint); font-size: var(--fs-xs); padding: 0 var(--s-2); }
+.delivery.unsure .delivery-label { color: var(--warn); }
 .held-list { display: grid; gap: var(--s-2); }
 .held-item { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); }
 .held-text { min-width: 0; overflow-wrap: anywhere; }

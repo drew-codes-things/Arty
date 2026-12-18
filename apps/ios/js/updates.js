@@ -115,9 +115,13 @@ export class UpdatesFeed {
       onclick: (event) => {
         if (!guard.isReady()) return undefined;
         return withBusy(event.currentTarget, async () => {
-          showToast(await this.api.decideTask(item.task_id, action) || `${label}: sent`);
-          this.waitingTaskIds.delete(item.task_id);
-          this.render();
+          try {
+            showToast(await this.api.decideTask(item.task_id, action) || `${label}: sent`);
+          } finally {
+            this.waitingTaskIds.delete(item.task_id);
+            await this.refreshWaitingTasks();
+            this.render();
+          }
         });
       },
     }, label));

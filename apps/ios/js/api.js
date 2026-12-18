@@ -1,6 +1,7 @@
 export const MAX_UPLOAD_BYTES = 95 * 1024 * 1024;
 const ARTY_FILE_PATH = /\/arty-files\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[^/?#]+$/;
 export const CLIENT_NAME = "ios";
+export const ANSWERED_VIA = "iphone";
 export const POLL_MS = 1500;
 export const GIVE_UP_MS = 20 * 60 * 1000;
 
@@ -44,10 +45,17 @@ export function sentTime(message) {
   return Number.isFinite(message.sent) && message.sent > 0 ? { time: Math.floor(message.sent / MS_PER_SECOND) } : {};
 }
 
+const TYPED_NOTE_TAG = /<(\s*\/?\s*(?:context|screen)\b[^<>]*)>/gi;
+
+export function withTypedTagsEscaped(text) {
+  return String(text ?? "").replace(TYPED_NOTE_TAG, "\u2039$1\u203A");
+}
+
 export function messageContent(message) {
+  const content = message.role === "user" ? withTypedTagsEscaped(message.content) : message.content;
   const attachments = message.attachments ?? [];
-  if (attachments.length === 0) return message.content;
-  const parts = message.content.trim() ? [{ type: "text", text: message.content }] : [];
+  if (attachments.length === 0) return content;
+  const parts = content.trim() ? [{ type: "text", text: content }] : [];
   for (const file of attachments) parts.push({ type: "file", file: { file_id: file.fileId, filename: file.name } });
   return parts;
 }
@@ -119,7 +127,8 @@ export class ArtyApi {
         method, headers: sent, body: payload, signal: controller.signal, redirect: "manual", cache: "no-store",
       });
     } catch (error) {
-      throw new ArtyError(NETWORK_FAILURE, `Can't reach Arty (${error?.message || "no connection"}). Check your connection.`);
+      throw Object.assign(new ArtyError(NETWORK_FAILURE, `Can't reach Arty (${error?.message || "no connection"}). Check your connection.`),
+        { timedOut: controller.signal.aborted });
     } finally {
       clearTimeout(timer);
     }
@@ -150,6 +159,7 @@ export class ArtyApi {
     return listed.map((model) => ({
       id: model.id, name: model.name || model.id, model: model.model || "", description: model.description || "",
       available: model.available !== false, label: model.label || "", private: model.private === true,
+      canThink: typeof model.can_think === "boolean" ? model.can_think : null,
     }));
   }
 
@@ -168,6 +178,14 @@ export class ArtyApi {
 
   async revokeDevice(id) {
     return this.request("DELETE", `/v1/devices/${encodeURIComponent(id)}`);
+  }
+
+  async wakeWords() {
+    return this.request("GET", "/v1/wake-words");
+  }
+
+  async saveWakeWords(words, version) {
+    return this.request("PUT", "/v1/wake-words", { words, version });
   }
 
   async setRemoteControl(id, allow) {
@@ -201,11 +219,11 @@ export class ArtyApi {
     return this.request("POST", this.remotePath(sessionId, "interrupt"), {});
   }
 
-  async startChat(messages, model, chatId = "", thinking = null, confidence = null) {
+  async startChat(messages, model, chatId = "", thinking = null, confidence = null, turnId = "") {
     const history = messages.map((message) => ({ role: message.role, content: messageContent(message), ...sentTime(message) }));
     const body = { model, messages: history, client: CLIENT_NAME, arty_named_model: true, ...(chatId ? { chat_id: chatId } : {}),
       ...(typeof thinking === "boolean" ? { arty_thinking: thinking } : {}),
-      ...(Number.isInteger(confidence) ? { arty_confidence: confidence } : {}) };
+      ...(Number.isInteger(confidence) ? { arty_confidence: confidence } : {}), ...(turnId ? { turn_id: turnId } : {}) };
     const reply = await this.request("POST", "/v1/chat/jobs", body);
     return reply.id;
   }
@@ -298,7 +316,7 @@ export class ArtyApi {
   }
 
   async decideTask(id, action, note = "") {
-    return (await this.request("POST", `/v1/tasks/${id}/${encodeURIComponent(action)}`, { message: note })).message ?? "";
+    return (await this.request("POST", `/v1/tasks/${id}/${encodeURIComponent(action)}`, { message: note, via: ANSWERED_VIA })).message ?? "";
   }
 
   async schedules() {

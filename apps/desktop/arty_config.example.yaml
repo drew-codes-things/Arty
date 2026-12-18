@@ -77,7 +77,6 @@ listen:
   pause_ms: 900               # a pause this long after you've spoken ends it
 
 wake:
-  words: ["arty", "artie", "arti", "hearty"]   # how Whisper might spell the name
   listen_seconds: 10
   margin_db: 10
 

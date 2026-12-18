@@ -60,6 +60,10 @@ def sent_bodies(calls):
             else call["function"]["arguments"]["body"] for call in calls or [] if call["function"]["name"] == "send_message"]
 
 
+def raised_card_for(messages, asked, client=""):
+    brain.raise_chat_card(asked, brain.conversation_key(messages, client, brain.NO_CALLER), "")
+
+
 class MessagesTheUserNeverWrote(unittest.TestCase):
     def setUp(self):
         test_agent_mode.AgentTurns.setUp(self)
@@ -310,6 +314,7 @@ class MessagesTheUserNeverWrote(unittest.TestCase):
 
     def after_arty_asked(self, request, reply, *replies, asked=agent_loop.ASK_FOR_THE_WORDS):
         messages = conversation(request) + [{"role": "assistant", "content": asked}, {"role": "user", "content": reply}]
+        raised_card_for(messages, asked)
         return self.run_messages(messages, *replies)
 
     def assert_card(self, answer, calls):
@@ -365,6 +370,7 @@ class MessagesTheUserNeverWrote(unittest.TestCase):
         self.assert_card(*self.run_messages(sent_once, send_call("I quit"))[::3])
         after_a_card = sent_once + [{"role": "assistant", "content": policy.approval_question("reading a page")},
                                     {"role": "user", "content": "yes"}]
+        raised_card_for(after_a_card, policy.approval_question("reading a page"))
         self.assert_card(*self.run_messages(after_a_card, send_call("I quit"))[::3])
         self.assert_card(*self.run_messages(conversation("Tell Priya I quit"),
                                             sends_in_one_step(("Priya", "I quit"), ("Priya", "I quit")))[::3])

@@ -10,6 +10,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from typing import Callable
 
 import notify
 
@@ -17,6 +18,26 @@ DB_FILE = os.environ.get("BRAIN_DB", "/srv/ai/brain/state/arty.db")
 TASK_STATES = ("queued", "running", "waiting", "done", "failed", "cancelled")
 REBUILT_EACH_RUN = ("prefix", "rounds")
 write_lock = threading.Lock()
+
+ALLOW_CARDS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS allow_cards (
+  id TEXT PRIMARY KEY,
+  owner TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  turn TEXT NOT NULL DEFAULT '',
+  task_id INTEGER,
+  text TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'pending',
+  answered_by TEXT NOT NULL DEFAULT '',
+  answer_key TEXT NOT NULL DEFAULT '',
+  created REAL NOT NULL,
+  closed REAL,
+  expires REAL NOT NULL,
+  version INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS allow_cards_version ON allow_cards(version);
+CREATE INDEX IF NOT EXISTS allow_cards_task ON allow_cards(task_id);
+"""
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
@@ -105,6 +126,7 @@ def connect() -> sqlite3.Connection:
 def init():
     with write_lock, connect() as connection:
         connection.executescript(SCHEMA)
+        connection.executescript(ALLOW_CARDS_SCHEMA)
         # Added later: plain reminders store the exact text to send, and need no model when they fire.
         columns = {row["name"] for row in connection.execute("PRAGMA table_info(schedules)")}
         if "message" not in columns:
@@ -170,6 +192,12 @@ def list_tasks(status: str = "", limit: int = 30) -> list[dict]:
 def update_task(task_id: int, **fields):
     if not fields:
         return
+    with write_lock, connect() as connection:
+        _update_task_row(connection, task_id, fields)
+
+
+def _update_task_row(connection: sqlite3.Connection, task_id: int, fields: dict) -> None:
+    fields = dict(fields)
     if "history" in fields:
         fields["history"] = history_to_keep(fields["history"])
     for key in ("history", "waiting", "tools_used"):
@@ -177,8 +205,7 @@ def update_task(task_id: int, **fields):
             fields[key] = json.dumps(fields[key], ensure_ascii=False)
     fields["updated"] = time.time()
     columns = ", ".join(f"{key} = ?" for key in fields)
-    with write_lock, connect() as connection:
-        connection.execute(f"UPDATE tasks SET {columns} WHERE id = ?", (*fields.values(), task_id))
+    connection.execute(f"UPDATE tasks SET {columns} WHERE id = ?", (*fields.values(), task_id))
 
 
 def claim_next_task() -> dict | None:
@@ -349,3 +376,170 @@ def revoke_device(device_id: int) -> bool:
         cursor = connection.execute("UPDATE approved_devices SET revoked = ? WHERE id = ? AND revoked IS NULL",
                                     (time.time(), device_id))
         return cursor.rowcount > 0
+
+
+CARD_PENDING = "pending"
+CARD_WITHDRAWN = "withdrawn"
+CARD_EXPIRED = "expired"
+CARDS_KEPT = 1000
+
+
+def _cards_connection() -> sqlite3.Connection:
+    connection = connect()
+    connection.executescript(ALLOW_CARDS_SCHEMA)
+    return connection
+
+
+def _card(row) -> dict | None:
+    return dict(row) if row is not None else None
+
+
+def _next_card_version(connection: sqlite3.Connection) -> int:
+    return connection.execute("SELECT COALESCE(MAX(version), 0) + 1 FROM allow_cards").fetchone()[0]
+
+
+def add_allow_card(card_id: str, owner: str, kind: str, text: str, expires: float, turn: str = "",
+                   task_id: int | None = None) -> dict:
+    with write_lock, _cards_connection() as connection:
+        return _insert_card(connection, card_id, owner, kind, text, expires, turn, task_id)
+
+
+def add_task_card(card_id: str, owner: str, kind: str, text: str, expires: float, task_id: int, task_fields: dict) -> dict:
+    with write_lock, _cards_connection() as connection:
+        card = _insert_card(connection, card_id, owner, kind, text, expires, "", task_id)
+        _update_task_row(connection, task_id, task_fields)
+        return card
+
+
+def _insert_card(connection: sqlite3.Connection, card_id: str, owner: str, kind: str, text: str, expires: float, turn: str,
+                 task_id: int | None) -> dict:
+    version = _next_card_version(connection)
+    connection.execute(
+        "INSERT INTO allow_cards (id, owner, kind, turn, task_id, text, created, expires, version) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (card_id, owner, kind, turn, task_id, text, time.time(), expires, version))
+    connection.execute("DELETE FROM allow_cards WHERE version <= ? AND state != ?", (version - CARDS_KEPT, CARD_PENDING))
+    return _card(connection.execute("SELECT * FROM allow_cards WHERE id = ?", (card_id,)).fetchone())
+
+
+def get_allow_card(card_id: str) -> dict | None:
+    with _cards_connection() as connection:
+        return _card(connection.execute("SELECT * FROM allow_cards WHERE id = ?", (card_id,)).fetchone())
+
+
+def _close_card(connection: sqlite3.Connection, card_id: str, owner: str, state: str, answered_by: str, answer_key: str,
+                now: float) -> bool:
+    cursor = connection.execute(
+        "UPDATE allow_cards SET state = ?, answered_by = ?, answer_key = ?, closed = ?, version = ? "
+        "WHERE id = ? AND owner = ? AND state = ? AND expires > ?",
+        (state, answered_by, answer_key, now, _next_card_version(connection), card_id, owner, CARD_PENDING, now))
+    return cursor.rowcount == 1
+
+
+def close_allow_card(card_id: str, owner: str, state: str, answered_by: str, answer_key: str = "") -> bool:
+    with write_lock, _cards_connection() as connection:
+        return _close_card(connection, card_id, owner, state, answered_by, answer_key, time.time())
+
+
+def _withdraw_where(connection: sqlite3.Connection, condition: str, values: tuple, now: float) -> int:
+    ids = [row["id"] for row in connection.execute(
+        f"SELECT id FROM allow_cards WHERE state = ? AND {condition} ORDER BY created", (CARD_PENDING, *values))]
+    for card_id in ids:
+        connection.execute("UPDATE allow_cards SET state = ?, closed = ?, version = ? WHERE id = ? AND state = ?",
+                           (CARD_WITHDRAWN, now, _next_card_version(connection), card_id, CARD_PENDING))
+    return len(ids)
+
+
+def withdraw_turn_cards(turn: str) -> int:
+    if not turn:
+        return 0
+    with write_lock, _cards_connection() as connection:
+        return _withdraw_where(connection, "turn = ?", (turn,), time.time())
+
+
+def withdraw_owner_cards(owner: str, kind: str) -> int:
+    with write_lock, _cards_connection() as connection:
+        return _withdraw_where(connection, "owner = ? AND kind = ?", (owner, kind), time.time())
+
+
+def expire_allow_cards(not_run_history: Callable[[dict], dict | None], task_result: str) -> list[dict]:
+    now = time.time()
+    with write_lock, _cards_connection() as connection:
+        ids = [row["id"] for row in connection.execute(
+            "SELECT id FROM allow_cards WHERE state = ? AND expires <= ?", (CARD_PENDING, now))]
+        expired = []
+        for card_id in ids:
+            connection.execute("UPDATE allow_cards SET state = ?, closed = ?, version = ? WHERE id = ? AND state = ?",
+                               (CARD_EXPIRED, now, _next_card_version(connection), card_id, CARD_PENDING))
+            card = _card(connection.execute("SELECT * FROM allow_cards WHERE id = ?", (card_id,)).fetchone())
+            _end_task_waiting_on(connection, card, not_run_history, task_result)
+            expired.append(card)
+        return expired
+
+
+def _end_task_waiting_on(connection: sqlite3.Connection, card: dict, not_run_history: Callable[[dict], dict | None],
+                         task_result: str) -> None:
+    task = get_task(card["task_id"], connection) if card["task_id"] is not None else None
+    if task is None or task["status"] != "waiting" or (task["waiting"] or {}).get("card") != card["id"]:
+        return
+    history = not_run_history(task)
+    kept = json.dumps(history_to_keep(history), ensure_ascii=False) if history is not None else None
+    connection.execute("UPDATE tasks SET status = 'cancelled', waiting = NULL, history = COALESCE(?, history), result = ?, "
+                       "updated = ? WHERE id = ? AND status = 'waiting'", (kept, task_result, time.time(), task["id"]))
+
+
+def allow_cards_after(version: int, owner: str, limit: int = 100) -> list[dict]:
+    with _cards_connection() as connection:
+        rows = connection.execute("SELECT * FROM allow_cards WHERE version > ? AND owner = ? ORDER BY version LIMIT ?",
+                                  (version, owner, limit)).fetchall()
+    return [_card(row) for row in rows]
+
+
+def latest_allow_card_version() -> int:
+    with _cards_connection() as connection:
+        return connection.execute("SELECT COALESCE(MAX(version), 0) FROM allow_cards").fetchone()[0]
+
+
+def newest_card_for(owner: str, kind: str, text: str) -> dict | None:
+    with _cards_connection() as connection:
+        return _card(connection.execute(
+            "SELECT * FROM allow_cards WHERE owner = ? AND kind = ? AND text = ? ORDER BY created DESC, version DESC LIMIT 1",
+            (owner, kind, text)).fetchone())
+
+
+def newest_task_card(task_id: int) -> dict | None:
+    with _cards_connection() as connection:
+        return _card(connection.execute(
+            "SELECT * FROM allow_cards WHERE task_id = ? ORDER BY version DESC LIMIT 1", (task_id,)).fetchone())
+
+
+def answer_task_card(task_id: int, card_id: str, owner: str, state: str, answered_by: str, waiting: dict) -> bool:
+    now = time.time()
+    with write_lock, _cards_connection() as connection:
+        if not _close_card(connection, card_id, owner, state, answered_by, "", now):
+            return False
+        cursor = connection.execute("UPDATE tasks SET status = 'queued', waiting = ?, updated = ? WHERE id = ? AND status = 'waiting'",
+                                    (json.dumps(waiting, ensure_ascii=False), now, task_id))
+        if cursor.rowcount != 1:
+            connection.rollback()
+            return False
+        return True
+
+
+def answer_waiting_task(task_id: int, waiting: dict) -> bool:
+    with write_lock, _cards_connection() as connection:
+        cursor = connection.execute("UPDATE tasks SET status = 'queued', waiting = ?, updated = ? WHERE id = ? AND status = 'waiting'",
+                                    (json.dumps(waiting, ensure_ascii=False), time.time(), task_id))
+        return cursor.rowcount == 1
+
+
+def cancel_task(task_id: int, history: dict | None) -> bool:
+    now = time.time()
+    kept = json.dumps(history_to_keep(history), ensure_ascii=False) if history is not None else None
+    with write_lock, _cards_connection() as connection:
+        cursor = connection.execute(
+            "UPDATE tasks SET status = 'cancelled', waiting = NULL, history = COALESCE(?, history), updated = ? "
+            "WHERE id = ? AND status NOT IN ('done', 'failed', 'cancelled')", (kept, now, task_id))
+        if cursor.rowcount != 1:
+            return False
+        _withdraw_where(connection, "task_id = ?", (task_id,), now)
+        return True

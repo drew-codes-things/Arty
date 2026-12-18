@@ -405,7 +405,11 @@ def approved_reason(messages: list[dict], text_of) -> str | None:
         return None
     if not is_plain_approval(text_of(chat[-1])):
         return None
-    said = text_of(chat[-2]).strip()
+    return asked_reason(text_of(chat[-2]))
+
+
+def asked_reason(said: str) -> str | None:
+    said = said.strip()
     if said.count(QUESTION_START) != 1:
         return None
     asked = APPROVAL_ASKED.match(said[said.find(QUESTION_START):])

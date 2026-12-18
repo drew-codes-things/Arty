@@ -38,13 +38,14 @@ class ArtyClient(
             ModelOption(
                 it.getString("id"), it.optString("name", it.getString("id")), it.optString("model"), it.optString("description"),
                 it.optBoolean("available", true), it.optString("label"), it.optBoolean("private"),
+                if (it.has("can_think") && !it.isNull("can_think")) it.optBoolean("can_think") else null,
             )
         }
     }
 
     /** Starts a chat turn and returns its job id; poll it with [chatJob]. */
     fun startChat(messages: List<ChatMessage>, model: String, chatId: String? = null, replyMode: ReplyMode? = null,
-                  confidence: Int? = null): String {
+                  confidence: Int? = null, turnId: String? = null): String {
         val history = JSONArray()
         messages.forEach { history.put(it.toJson()) }
         // "client": the brain then knows this app can open calls and texts for the user.
@@ -53,6 +54,7 @@ class ArtyClient(
         chatId?.let { body.put("chat_id", it) }
         replyMode?.let { body.put(THINKING_FIELD, it.thinks) }
         confidence?.let { body.put(CONFIDENCE_FIELD, it) }
+        turnId?.let { body.put(TURN_ID_FIELD, it) }
         return request("POST", "/v1/chat/jobs", body).getString("id")
     }
 
@@ -173,7 +175,8 @@ class ArtyClient(
 
     /** Answers a paused task: "approve", "deny", "done" or "cancel". Returns the brain's message. */
     fun decideTask(id: Long, action: String, note: String = ""): String =
-        request("POST", "/v1/tasks/$id/${encode(action)}", JSONObject().put("message", note)).optString("message")
+        request("POST", "/v1/tasks/$id/${encode(action)}", JSONObject().put("message", note).put("via", TaskNotifications.ANSWERED_VIA))
+            .optString("message")
 
     fun schedules(): List<Schedule> =
         request("GET", "/v1/schedules").getJSONArray("schedules").objects().map {
@@ -372,12 +375,14 @@ class ArtyClient(
     private fun request(method: String, path: String, body: JSONObject? = null): JSONObject = exchangeJson(method, path, readTimeoutMs, body)
 
     private fun exchangeJson(method: String, path: String, timeoutMs: Int, body: JSONObject? = null): JSONObject {
-        val text = exchange(method, path, timeoutMs) { connection ->
+        val prepare = { connection: HttpURLConnection ->
             if (body != null) {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json")
-                connection.outputStream.use { it.write(body.toString().toByteArray()) }
             }
+        }
+        val text = exchange(method, path, timeoutMs, prepare = prepare) { connection ->
+            if (body != null) connection.outputStream.use { it.write(body.toString().toByteArray()) }
         }.decodeToString()
         return try {
             if (text.isBlank()) JSONObject() else JSONObject(text)
@@ -386,13 +391,16 @@ class ArtyClient(
         }
     }
 
-    private fun exchange(method: String, path: String, timeoutMs: Int, into: OutputStream? = null, send: (HttpURLConnection) -> Unit): ByteArray {
+    private fun exchange(
+        method: String, path: String, timeoutMs: Int, into: OutputStream? = null, prepare: ((HttpURLConnection) -> Unit)? = null,
+        send: (HttpURLConnection) -> Unit,
+    ): ByteArray {
         if (isPlainHttp() && !isIdentityStillProven()) {
             requireProvenIdentity()
             identityProvenAtMs = clockMs()
         }
         return try {
-            exchangeWith(method, path, timeoutMs, into, withKey = true, send)
+            exchangeWith(method, path, timeoutMs, into, withKey = true, prepare, send)
         } catch (error: ArtyException) {
             if (error.status in AUTH_FAILURES) identityProvenAtMs = null
             throw error
@@ -413,7 +421,7 @@ class ArtyClient(
     private fun requireProvenIdentity() {
         val nonce = newNonce()
         val reply = try {
-            exchangeWith("GET", "$IDENTITY_PATH?nonce=$nonce", readTimeoutMs, into = null, withKey = false) { }.decodeToString()
+            exchangeWith("GET", "$IDENTITY_PATH?nonce=$nonce", readTimeoutMs, into = null, withKey = false, prepare = { }) { }.decodeToString()
         } catch (error: ArtyException) {
             if (error.status == 0) throw error
             throw ArtyException(IDENTITY_NOT_PROVEN, "The server at ${config.baseUrl} can't prove it's your Arty, so the key wasn't sent. Update Arty's brain, or use its https address.")
@@ -428,15 +436,24 @@ class ArtyClient(
         }
     }
 
+    private fun connectBeforeSending(connection: HttpURLConnection) {
+        try {
+            connection.connect()
+        } catch (error: IOException) {
+            throw ArtyException(0, "Can't reach Arty (${error.message ?: error.javaClass.simpleName}). Check your connection.", neverSent = true)
+        }
+    }
+
     private fun exchangeWith(
-        method: String, path: String, timeoutMs: Int, into: OutputStream?, withKey: Boolean, send: (HttpURLConnection) -> Unit,
+        method: String, path: String, timeoutMs: Int, into: OutputStream?, withKey: Boolean, prepare: ((HttpURLConnection) -> Unit)? = null,
+        send: (HttpURLConnection) -> Unit,
     ): ByteArray {
         val connection = try {
             URI(config.baseUrl.trimEnd('/') + path).toURL().openConnection() as HttpURLConnection
         } catch (error: IllegalArgumentException) {
-            throw ArtyException(0, "Bad server address: ${config.baseUrl}")
+            throw ArtyException(0, "Bad server address: ${config.baseUrl}", neverSent = true)
         } catch (error: java.net.URISyntaxException) {
-            throw ArtyException(0, "Bad address: ${config.baseUrl.trimEnd('/')}$path")
+            throw ArtyException(0, "Bad address: ${config.baseUrl.trimEnd('/')}$path", neverSent = true)
         }
         try {
             connection.requestMethod = method
@@ -448,6 +465,10 @@ class ArtyClient(
             if (withKey && config.accessClientId.isNotEmpty()) {
                 connection.setRequestProperty("CF-Access-Client-Id", config.accessClientId)
                 connection.setRequestProperty("CF-Access-Client-Secret", config.accessClientSecret)
+            }
+            if (prepare != null) {
+                prepare(connection)
+                connectBeforeSending(connection)
             }
             send(connection)
             val status = connection.responseCode
@@ -519,6 +540,7 @@ class ArtyClient(
         private const val UNNAMED_DOWNLOAD = "arty-file"
         private const val THINKING_FIELD = "arty_thinking"
         private const val CONFIDENCE_FIELD = "arty_confidence"
+        private const val TURN_ID_FIELD = "turn_id"
 
         fun downloadName(link: String): String =
             plainName(link.substringBefore('?').substringBefore('#').substringAfterLast('/')).ifBlank { UNNAMED_DOWNLOAD }

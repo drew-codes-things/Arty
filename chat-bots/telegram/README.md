@@ -18,7 +18,8 @@
 
 A Telegram bot that passes your messages to Arty's brain and sends back its replies. The Bot API is plain HTTPS,
 read with long polling, so there are no dependencies to install. It talks to the brain over the home network, so it
-only answers while the brain is on. Notifications don't come here - they go to Updates in the phone and desktop apps.
+only answers while the brain is on. Notifications don't come here - they go to Updates in the phone and desktop apps -
+except Allow cards (below).
 
 ---
 
@@ -30,6 +31,9 @@ only answers while the brain is on. Notifications don't come here - they go to U
   files.
 - **Fresh start** - `/new` forgets the current conversation in that chat.
 - **Owner only** - after pairing, everyone else is ignored and their messages never reach Arty.
+- **Allow cards** - each Allow card a background job raises arrives with Allow and Deny buttons. Answer it here or
+  anywhere else and the message changes to "Allowed by ...", "Denied by ...", "Withdrawn" or "Expired" and loses its
+  buttons. Which cards were sent is kept in `sent-cards.json` beside the bot.
 
 ---
 

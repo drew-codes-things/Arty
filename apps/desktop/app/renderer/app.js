@@ -125,18 +125,25 @@ function hideWhatTheAudienceMustNotSee() {
 
 const REPLY_MODE_BUTTONS = Object.freeze({ instant: 'reply-instant', thinking: 'reply-thinking' });
 
-function showReplyMode(mode) {
+function showReplyMode(mode, available = true) {
   for (const [name, id] of Object.entries(REPLY_MODE_BUTTONS)) {
     const button = $(id);
-    button.title = REPLY_MODES[name].description;
-    button.setAttribute('aria-label', REPLY_MODES[name].description);
+    const blocked = !available && REPLY_MODES[name].thinking;
+    const description = blocked ? `${REPLY_MODES[name].label}: ${CANT_THINK_NOTE}` : REPLY_MODES[name].description;
+    button.title = description;
+    button.setAttribute('aria-label', description);
+    button.setAttribute('aria-disabled', String(blocked));
+    button.classList.toggle('unavailable', blocked);
     button.setAttribute('aria-checked', String(name === mode));
     button.tabIndex = name === mode ? 0 : -1;
     button.classList.toggle('chosen', name === mode);
   }
+  $('reply-mode-note').textContent = CANT_THINK_NOTE;
+  $('reply-mode-note').hidden = available;
 }
 
 function moveReplyMode(event) {
+  if (!replyMode.available) return;
   const next = nextReplyMode(replyMode.mode, event.key);
   if (!next) return;
   event.preventDefault();
@@ -255,8 +262,13 @@ function addQuestion(id, text) {
   setState('asking', 'Waiting for your OK');
   log.append(stepQuestionCard(text, async (ok) => {
     setState('thinking', 'Working…');
-    await api(`/confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, ok }) })
-      .catch(() => add('error', 'Couldn’t send your answer to the local service.'));
+    try {
+      const reply = await (await api(`/confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, ok }) })).json();
+      return reply.withdrawn !== true;
+    } catch {
+      add('error', 'Couldn’t send your answer to the local service.');
+      return true;
+    }
   }));
   scrollDown();
 }
@@ -296,6 +308,7 @@ async function stopSpeaking() {
   await api(`/interrupt`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chunks: speech.played }),
   }).catch(() => {});
+  withdrawOpenQuestions();
   settle();
 }
 
@@ -383,7 +396,7 @@ function handle(event, stream) {
       stream.replying = false;
       if (stream.reply && event.rate_text) stream.reply.dataset.reply = event.rate_text;
       showMedia(stream.reply);
-      labelReply(stream.reply, stream.numbers, Date.now());
+      labelReply(stream.reply, stream.numbers, Date.now(), stream.askedThinking);
       addRatingButtons(stream.reply, stream.numbers);
       if (event.reply) notifyIfAway(event.reply);
       refreshStatus();
@@ -445,7 +458,7 @@ function notifyLinkQuestion() {
 async function run(kind, path, options = {}) {
   if (current && current.kind === 'wake' && !current.engaged) current.controller.abort();
   else if (current) return;
-  const stream = { kind, controller: new AbortController(), engaged: kind !== 'wake', replying: false, reply: null, finished: false };
+  const stream = { kind, controller: new AbortController(), engaged: kind !== 'wake', replying: false, reply: null, finished: false, askedThinking: replyMode.thinking };
   current = stream;
   input.disabled = kind !== 'wake';
   send.disabled = kind !== 'wake';
@@ -701,6 +714,7 @@ async function loadModels() {
     const { models, current } = await (await api(`/models`)).json();
     listedModels = models;
     pickedModelId = current;
+    replyMode.setAvailable(thinkingAvailable(models, current));
     showModel(models.find((model) => model.id === current), current);
     const shown = modelsForAudience(models, presentation.on);
     if (!shown.length) return;
@@ -1365,7 +1379,7 @@ function addRatingButtons(reply, arty) {
 
 // ---------- updates ----------
 
-const UPDATE_KINDS = { alert: 'Alert', approval: 'Approval', reminder: 'Reminder', message: 'Update' };
+const UPDATE_KINDS = { alert: 'Alert', approval: 'Approval', answered: 'Answered', reminder: 'Reminder', message: 'Update' };
 let unseenUpdates = 0;
 let updateNotification = null;
 
@@ -1509,8 +1523,8 @@ function replyTagText(sentAt, label) {
   return [stampLabel(sentAt), label].filter(Boolean).join(' · ');
 }
 
-function labelReply(element, numbers, sentAt) {
-  const label = replyModelLabel(numbers, listedModels);
+function labelReply(element, numbers, sentAt, askedThinking = false) {
+  const label = [replyModelLabel(numbers, listedModels), thinkingNotUsed(numbers, askedThinking) ? THINKING_NOT_USED_NOTE : ''].filter(Boolean).join(' · ');
   const text = replyTagText(sentAt, label);
   if (!element || !text) return;
   const tag = document.createElement('div');
@@ -1740,6 +1754,7 @@ async function showPhoneCode() {
   hidePhoneCode();
   hideChromeSites();
   hideStarfireLink();
+  hideWakeWords();
   $('panel').classList.add('showing-code');
   $('phone-code').hidden = false;
   await makePhoneCode();
@@ -1811,6 +1826,7 @@ async function switchAutomaticBrowsers() {
 async function showChromeSites() {
   hidePhoneCode();
   hideStarfireLink();
+  hideWakeWords();
   $('panel').classList.add('showing-sites');
   $('chrome-sites').hidden = false;
   chromeSitesStatus('Loading…');
@@ -1832,6 +1848,81 @@ window.arty?.onChromeSites(whenNotPresenting(showChromeSites));
 $('connect-form').addEventListener('submit', saveConnection);
 $('connect-cancel').addEventListener('click', hideConnect);
 window.arty?.onConnect(whenNotPresenting(async () => showConnect(await readConnection(), true)));
+
+let wakeWordsVersion = null;
+
+function wakeWordsStatus(text, problem = false) {
+  const status = $('wake-words-status');
+  status.textContent = text;
+  status.classList.toggle('problem', problem);
+}
+
+function hideWakeWords() {
+  $('panel').classList.remove('showing-wake');
+  $('wake-words').hidden = true;
+}
+
+function fillWakeWords(state) {
+  wakeWordsVersion = state.version ?? null;
+  $('wake-words-input').value = wakeWordsText(state.words);
+  $('wake-words-save').disabled = false;
+}
+
+async function loadWakeWords() {
+  const response = await api('/wake/words');
+  const answer = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(wakeWordsProblem(response.status, answer));
+  fillWakeWords(answer);
+  return answer;
+}
+
+async function showWakeWords() {
+  hidePhoneCode();
+  hideChromeSites();
+  hideStarfireLink();
+  $('panel').classList.add('showing-wake');
+  $('wake-words').hidden = false;
+  $('wake-words-save').disabled = true;
+  wakeWordsStatus('Loading…');
+  try {
+    wakeWordsStatus(wakeWordsSourceLine(await loadWakeWords()));
+  } catch (error) {
+    wakeWordsStatus(`Couldn't reach Arty's local service: ${error.message}`, true);
+  }
+}
+
+async function saveWakeWords(event) {
+  event.preventDefault();
+  const words = parseWakeWords($('wake-words-input').value);
+  if (!words.length) {
+    wakeWordsStatus('Keep at least one name.', true);
+    return;
+  }
+  $('wake-words-save').disabled = true;
+  wakeWordsStatus('Saving…');
+  try {
+    const response = await api('/wake/words', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ words, version: wakeWordsVersion }),
+    });
+    const answer = await response.json().catch(() => ({}));
+    if (response.ok) {
+      fillWakeWords(answer);
+      wakeWordsStatus('Saved. Every device that listens for a wake word picks it up within a minute.');
+      return;
+    }
+    const problem = wakeWordsProblem(response.status, answer);
+    if (answer.current) fillWakeWords(answer.current);
+    wakeWordsStatus(problem, true);
+  } catch (error) {
+    wakeWordsStatus(`Couldn't save: ${error.message}`, true);
+  } finally {
+    $('wake-words-save').disabled = false;
+  }
+}
+
+$('wake-words-form').addEventListener('submit', saveWakeWords);
+$('wake-words-close').addEventListener('click', hideWakeWords);
+window.arty?.onWakeWords(whenNotPresenting(showWakeWords));
 
 async function start() {
   presentation.start();
@@ -1904,6 +1995,7 @@ async function switchAutomaticLink() {
 async function showStarfireLink() {
   hidePhoneCode();
   hideChromeSites();
+  hideWakeWords();
   $('panel').classList.add('showing-link');
   $('starfire-link').hidden = false;
   $('link-code').textContent = '';

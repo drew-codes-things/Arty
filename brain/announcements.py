@@ -1,3 +1,4 @@
+import math
 import threading
 import time
 
@@ -20,8 +21,15 @@ def record_announcement(title, message, actions, urgent, category=notify.OTHER):
         announced.notify_all()
 
 
+def wait_seconds(wait) -> float:
+    seconds = float(wait)
+    if not math.isfinite(seconds):
+        raise ValueError("wait must be a finite number of seconds")
+    return min(max(seconds, 0.0), ANNOUNCEMENT_WAIT_SECONDS)
+
+
 def wait_for_announcements(after: int, wait: float) -> list[dict]:
-    deadline = time.time() + min(max(wait, 0), ANNOUNCEMENT_WAIT_SECONDS)
+    deadline = time.time() + wait_seconds(wait)
     with announced:
         while True:
             found = store.list_announcements(after)

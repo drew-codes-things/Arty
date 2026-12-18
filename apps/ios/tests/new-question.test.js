@@ -208,3 +208,45 @@ test("the flash and the waiting look go after a second", async (t) => {
   assert.doesNotMatch(shownText(card), /New question/);
   assert.equal(allow.getAttribute("aria-disabled"), null);
 });
+
+test("an Allow card answered on another device loses its buttons when the late answer is refused", async (t) => {
+  fakePage();
+  stopTheClock(t);
+  const { UpdatesFeed } = await import("../js/updates.js");
+  const container = new FakeElement("div");
+  let waiting = [WAITING_TASK];
+  const api = {
+    tasks: async () => waiting,
+    decideTask: async () => {
+      waiting = [];
+      throw new Error("That Allow card was already allowed by Telegram, so this answer changed nothing.");
+    },
+  };
+  const storage = { getItem: () => null, setItem() {} };
+  const feed = new UpdatesFeed({ api, storage, container, badge: new FakeElement("span"), isShowing: () => false });
+  feed.items = [{ id: 3, kind: "approval", title: "Approval", message: "Delete 3 old backups?", created: 1, task_id: 7, actions: ["approve", "deny"] }];
+  feed.waitingTaskIds = new Set([7]);
+  feed.render();
+  t.mock.timers.tick(QUESTION_PAUSE_MS);
+  await press(findButton(container, "Approve"));
+  assert.equal(findButton(container, "Approve"), null);
+  assert.equal(findButton(container, "Deny"), null);
+});
+
+test("an answered Allow card from the feed takes the buttons off the card it closes", async (t) => {
+  fakePage();
+  stopTheClock(t);
+  const { UpdatesFeed } = await import("../js/updates.js");
+  const container = new FakeElement("div");
+  let waiting = [WAITING_TASK];
+  const storage = { getItem: () => null, setItem() {} };
+  const feed = new UpdatesFeed({ api: { tasks: async () => waiting }, storage, container, badge: new FakeElement("span"), isShowing: () => false });
+  feed.items = [{ id: 3, kind: "approval", title: "Approval", message: "Delete 3 old backups?", created: 1, task_id: 7, actions: ["approve", "deny"] }];
+  feed.waitingTaskIds = new Set([7]);
+  feed.render();
+  assert.notEqual(findButton(container, "Approve"), null);
+  waiting = [];
+  await feed.receive([{ id: 4, kind: "answered", title: "Allow card answered", message: "Allowed by Telegram: Delete 3 old backups?", created: 2, task_id: 7, actions: [] }]);
+  assert.equal(findButton(container, "Approve"), null);
+  assert.match(shownText(container), /Allowed by Telegram/);
+});

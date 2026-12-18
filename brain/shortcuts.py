@@ -15,6 +15,7 @@ import email_watch
 import greetings
 import memory_tidy
 import models
+import thinking_choice
 import personal
 import phone
 import policy
@@ -258,8 +259,8 @@ def solo_turn(model_name, messages, client=""):
             or screen_review.declined(config, model_name, said, earlier):
         kind, reply = declined
         return reply, [f"safety_{kind}"], {}, None
-    body = models.for_runner(config, {"model": model_name, "messages": solo_conversation(messages), "stream": False,
-                                      "keep_alive": config.get("keep_alive", "10m")})
+    body = thinking_choice.for_solo_model(models.for_runner(config, {
+        "model": model_name, "messages": solo_conversation(messages), "stream": False, "keep_alive": config.get("keep_alive", "10m")}))
     reply = connections.http_json(f"{ARTY_ENGINE_URL}/api/chat", body=body)
     answer = ((reply.get("message") or {}).get("content") or "").strip()
     if declined_answer := content_screen.declined_reply(answer, content_screen.earlier_text([earlier, said]), said):

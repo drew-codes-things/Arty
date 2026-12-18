@@ -7,6 +7,7 @@ import urllib.error
 import uuid
 from dataclasses import dataclass, field, replace
 
+import allow_cards
 import app_actions
 import browser_apps
 import code_check
@@ -27,6 +28,7 @@ import main_calls
 import memory_facts
 import message_source
 import models
+import thinking_choice
 import outbound_watch
 import pc_lease
 import pc_turn
@@ -45,6 +47,7 @@ import style
 import tool_guide
 import tool_sandbox
 import turn_manner
+import unknowable
 import web_pages
 import window_fit
 import written_calls
@@ -328,7 +331,7 @@ def acted(message: dict) -> bool:
         return False
     result = message_text(message).strip()
     return result not in (NOT_RUN_YET, HIDDEN_TOOL_RESULT) and not result.startswith(
-        (written_calls.NOTHING_HAPPENED, REFUSED_RESULT, *HELD_CALL_RESULTS)) and not is_client_refusal(result)
+        (written_calls.NOTHING_HAPPENED, REFUSED_RESULT, *allow_cards.NOT_RUN_RESULTS, *HELD_CALL_RESULTS)) and not is_client_refusal(result)
 
 
 def tools_that_ran(messages: list) -> list[tuple[str, str]]:
@@ -403,6 +406,7 @@ def trimmed_reply(body: dict, config: dict, draft, risky, on_thinking, reason: s
 
 def model_reply(body: dict, config: dict, draft, risky, on_thinking, agent: bool, ran: list[tuple[str, str]],
                 stopped=None) -> dict:
+    thinking_choice.note_call(body.get("think"))
     try:
         return engine_reply(body, draft, risky, on_thinking, stopped)
     except main_calls.MainModelDown as down:
@@ -534,6 +538,9 @@ class AgentTurn:
     memory_changes: memory_facts.ModelChanges = field(default_factory=memory_facts.current_changes)
     approvals: bool = True
     read_outside_content: bool = False
+    unknowable: bool = False
+    unknowable_request: str = ""
+    unknowable_earlier: tuple = ()
 
     @property
     def is_chat(self) -> bool:
@@ -549,8 +556,11 @@ class AgentTurn:
     def keep_groups(self):
         self.state["groups"] = sorted(self.requested)
 
+    def tools_used(self) -> list:
+        return [*self.tool_log, unknowable.HELD_TOOL] if self.unknowable else self.tool_log
+
     def outcome(self, status: str, **fields) -> dict:
-        return {"status": status, **fields, "tools_used": self.tool_log, "raw": self.raw}
+        return {"status": status, **fields, "tools_used": self.tools_used(), "raw": self.raw}
 
 
 BACKGROUND_TOOL_ROUNDS = 30
@@ -667,7 +677,7 @@ def rounds_until_answered(turn: AgentTurn) -> dict:
             return out_of_time(turn)
         outcome = agent_round(turn, round_number)
         if outcome is not None:
-            return without_private_text(turn, outcome)
+            return without_sure_calls(turn, without_private_text(turn, outcome))
     turn.keep_groups()
     return turn.outcome("done", answer=TOO_MANY_STEPS_ANSWER)
 
@@ -849,6 +859,7 @@ def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
         or own_results_read_outside_content(looked_up_names, rules) or policy.carries_a_screen_note(user_messages(messages)))
     turn.revision_offered = (revision_plan.offered_in(texts_from_the_request(history))
                              or revision_plan.declines_an_offer(own_words, reply_before_the_request(messages)))
+    hold_an_unknowable_request(turn, own_words, earlier_requests(state, messages))
     steer_the_request(turn)
     if asked_for_client_tools and not run.client_tools:
         steer_last_request(turn.history, REMOTE_COMPUTER_NOTE)
@@ -1028,6 +1039,43 @@ def tools_for_turn(config: dict, run: AgentRun, toolless: bool, looked_up: tuple
     return all_tools
 
 
+def earlier_requests(state: dict, messages: list) -> list[str]:
+    typed = state.get("typed") or [message_text(m) for m in messages if m.get("role") == "user"]
+    return [without_app_notes(text) for text in typed[:-1]]
+
+
+def hold_an_unknowable_request(turn: AgentTurn, own_words: str, earlier: list[str]):
+    hold = unknowable.holds(turn.config, own_words, turn.run.background, earlier)
+    turn.unknowable, turn.unknowable_request, turn.unknowable_earlier = hold.held, own_words, hold.earlier
+    if turn.unknowable:
+        steer_last_request(turn.history, unknowable.UNKNOWABLE_NOTE)
+
+
+def hold_acting_on_an_earlier_unknowable(turn: AgentTurn, calls: list):
+    if turn.unknowable or not turn.unknowable_earlier or not unknowable.has_an_acting_call(calls):
+        return
+    earlier, turn.unknowable_earlier = turn.unknowable_earlier, ()
+    if unknowable.judged_with(turn.config, turn.unknowable_request, earlier):
+        turn.unknowable = True
+        steer_last_request(turn.history, unknowable.UNKNOWABLE_NOTE)
+
+
+def held_if_unknowable(turn: AgentTurn, answer: str) -> str:
+    return unknowable.held_answer(answer) if turn.unknowable else answer
+
+
+def without_sure_calls(turn: AgentTurn, outcome: dict) -> dict:
+    if not turn.unknowable:
+        return outcome
+    for key in ("answer", "content"):
+        if isinstance(outcome.get(key), str):
+            outcome[key] = unknowable.held_text(outcome[key])
+    waiting = outcome.get("waiting")
+    if isinstance(waiting, dict) and isinstance(waiting.get("message"), str):
+        waiting["message"] = unknowable.held_text(waiting["message"])
+    return outcome
+
+
 def steer_the_request(turn: AgentTurn):
     last_request = turn.last_request
     if turn.is_chat and content_rules.keeps_safety_rules(turn.config, turn.config["model"]) and asks_to_disguise_harm(last_request):
@@ -1186,6 +1234,8 @@ def start_draft_round(turn: AgentTurn, tools: list):
     watch, talk = private_text.Watch(turn.private), private_check.TalkWatch()
 
     def risky(text, may_nudge=may_nudge, may_search=may_search):
+        if turn.unknowable and unknowable.has_a_definite_call(text):
+            return True
         if watch.repeats(text) or code_sandbox.has_lookalike_summary(text) or talk.sounds_like_set_up_talk(text):
             return True
         if agent:
@@ -1267,6 +1317,7 @@ def answer_without_calls(turn: AgentTurn, tools: list, message: dict) -> dict | 
         answer += cut_short_note(turn.config, turn.raw, turn.run.agent)
     turn.keep_groups()
     answer = reads_fresh(turn, code_sandbox.without_lookalike_summaries(with_real_output(turn, answer)))
+    answer = held_if_unknowable(turn, answer)
     sandbox_line = sandbox_summary(turn)
     return turn.outcome("done", answer=f"{answer.rstrip()}\n\n{sandbox_line}" if sandbox_line else answer, sandbox_line=sandbox_line)
 
@@ -1514,6 +1565,10 @@ def act_on_calls(turn: AgentTurn, message: dict, calls: list) -> dict | None:
     held = [call_gives_away_the_set_up(turn, call) for call in calls]
     if any(held):
         return refuse_calls_holding_private_text(turn, message, calls, held)
+    hold_acting_on_an_earlier_unknowable(turn, calls)
+    acting = unknowable.acting_calls(turn.unknowable, calls)
+    if any(acting):
+        return refuse_calls_on_an_unknowable(turn, message, calls, acting)
     sends = send_decisions(turn, calls)
     if message_source.CANCELLED in sends:
         return cancel_sends(turn, calls, sends)
@@ -1526,7 +1581,7 @@ def act_on_calls(turn: AgentTurn, message: dict, calls: list) -> dict | None:
         # It answered a plain question, then asked for tools it doesn't need (the next round would only
         # chat about the unlocked tools): keep the answer. Not when it's about to actually do something.
         turn.keep_groups()
-        return turn.outcome("done", answer=code_sandbox.without_lookalike_summaries(written))
+        return turn.outcome("done", answer=held_if_unknowable(turn, code_sandbox.without_lookalike_summaries(written)))
     if turn.run.draft:
         turn.run.draft.before_tools()
     end_if_the_screen_stopped(turn.run.screen_stopped)
@@ -1536,7 +1591,7 @@ def act_on_calls(turn: AgentTurn, message: dict, calls: list) -> dict | None:
         turn.keep_groups()
         return {"status": "client_tools", "calls": client_calls,
                 "content": code_sandbox.without_lookalike_summaries(written_calls.without_call_markup(message.get("content") or "")),
-                "tools_used": turn.tool_log + [c["function"]["name"] for c in client_calls], "raw": turn.raw}
+                "tools_used": turn.tools_used() + [c["function"]["name"] for c in client_calls], "raw": turn.raw}
     turn.add({"role": "assistant", "content": message.get("content") or "", "tool_calls": calls})
     for call in calls:
         if has_run_out_of_time(turn.run):
@@ -1556,6 +1611,17 @@ def refuse_calls_holding_private_text(turn: AgentTurn, message: dict, calls: lis
     turn.keep_groups()
     names = [(call.get("function") or {}).get("name") or "" for call, holds in zip(calls, held) if holds]
     return turn.outcome("done", answer=stop_answer(turn, names))
+
+
+def refuse_calls_on_an_unknowable(turn: AgentTurn, message: dict, calls: list, acting: list) -> dict | None:
+    record_refused_step(turn, message, calls, unknowable.held_results(acting))
+    log.info("not running %d tool call(s): %d would act on something nobody can know (refused step %d)",
+             len(calls), sum(acting), turn.refused_steps)
+    if not refused_too_often(turn):
+        return None
+    turn.keep_groups()
+    return turn.outcome("done", answer=unknowable.stopped_answer(
+        [unknowable.call_name(call) for call, does in zip(calls, acting) if does]))
 
 
 def call_parts(call: dict) -> tuple[str, dict]:

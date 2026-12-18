@@ -14,6 +14,7 @@ class ArtyException(
     message: String,
     val fromBrain: Boolean = false,
     val accessLapsed: Boolean = false,
+    val neverSent: Boolean = false,
 ) : Exception(message)
 
 /** A file uploaded to Arty (kept there for 24 hours). [kind] is "image", "audio", "video" or "other". */
@@ -72,6 +73,7 @@ data class ModelOption(
     val available: Boolean = true,
     val label: String = "",
     val private: Boolean = false,
+    val canThink: Boolean? = null,
 )
 
 /** A background task. When [status] is "waiting", [waitingKind] is "approval" or "user". */

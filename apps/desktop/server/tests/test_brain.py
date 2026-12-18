@@ -460,3 +460,18 @@ def test_a_shown_approval_question_is_never_saved_into_the_tools_note(fake, monk
     pieces = [piece for piece in brain.llm_stream("click it") if isinstance(piece, brain.Activity)]
     assert [piece for piece in pieces if piece.confirm]
     assert not any("<" in piece.label or ">" in piece.label for piece in pieces if not piece.confirm)
+
+
+def test_an_allow_card_answered_here_names_arty_desktop(monkeypatch):
+    sent = []
+
+    class Answer:
+        status_code = 200
+
+        def json(self):
+            return {"message": "Approved, Arty is carrying on."}
+
+    monkeypatch.setattr(brain.requests, "post", lambda url, json=None, **kwargs: sent.append((url, json)) or Answer())
+    assert brain.decide_task(7, "approve") == "Approved, Arty is carrying on."
+    assert sent[0][0].endswith("/tasks/7/approve")
+    assert sent[0][1] == {"via": "desktop"}

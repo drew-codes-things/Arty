@@ -5,6 +5,7 @@ import { renderCalendar, renderDevices, renderLectures, renderMemory, renderSche
 import { renderLater } from "./laterpage.js";
 import { renderNotificationSwitches } from "./notifications.js";
 import { renderConfidenceSetting } from "./confidencesetting.js";
+import { renderWakeWords } from "./wakewords.js";
 import { renderSetup } from "./setup.js";
 import { approveElsewhereLink, readAuthoriseCode, renderApproveElsewhere, renderAuthorise, setupHint, withoutAuthoriseCode } from "./authorise.js";
 import { ArtyApi, approvePage } from "./api.js";
@@ -18,7 +19,7 @@ const storage = window.localStorage;
 const byId = (id) => document.getElementById(id);
 const VIEWS = ["chat", "updates", "tasks", "calendar", "more"];
 const MORE_PAGES = { schedules: renderSchedules, lectures: renderLectures, memory: renderMemory, later: renderLater, devices: renderDevices,
-  computers: renderComputers };
+  computers: renderComputers, wakewords: renderWakeWords };
 
 const state = { api: null, chat: null, updates: null, view: "chat", appUpdate: null };
 
@@ -51,7 +52,7 @@ function renderMore(container) {
   container.replaceChildren(
     sectionHead("More"),
     h("ul", { class: "menu" }, page("schedules", "Schedules"), page("lectures", "Lectures"), page("memory", "Memory"),
-      page("later", "Answer later"), page("devices", "Approved devices"), page("computers", "Computers"),
+      page("later", "Answer later"), page("devices", "Approved devices"), page("computers", "Computers"), page("wakewords", "Wake words"),
       h("li", {}, h("a", { href: ARTYBOX_PATH, class: "menu-link" }, "ArtyBox"))),
     h("h3", { class: "kicker" }, "This iPhone"),
     h("label", { class: "toggle" }, h("span", {}, "Read Arty's replies aloud"), readAloud),

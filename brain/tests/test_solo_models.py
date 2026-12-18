@@ -97,7 +97,7 @@ class SoloListing(unittest.TestCase):
             entries = models.solo_entries()
         self.assertEqual(entries, [{"id": "solo/side-model:12b", "name": "side-model:12b (on its own: no Arty, no memory)",
                                     "label": "side-model:12b", "restricted": False, "object": "model", "owned_by": "home", "model": "side-model:12b",
-                                    "description": "Talks straight to the model, like starfire. Nothing is saved to Arty's memory."}])
+                                    "description": "Talks straight to the model, like starfire. Nothing is saved to Arty's memory.", "can_think": False}])
 
 
 if __name__ == "__main__":

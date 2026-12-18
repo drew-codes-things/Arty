@@ -28,6 +28,7 @@ MAIN_MODEL = "Arty"
 RETIRED_MAIN_MODEL = "assistant-core"
 AUTO_MODEL = "auto"
 AUTO_NAME = "Arty Auto"
+ANSWERED_VIA = "desktop"
 AUTO_HINT = "Picks the best model for each message"
 NOW_MAIN = {RETIRED_MAIN_MODEL, ""}
 NAMED_BY_MODEL = ("arty/", "solo/")
@@ -77,6 +78,8 @@ DECLINED_STEP = ("The user said no to this step when asked, so it was not done. 
                  "Tell the user they said no to it, in those plain words. It was their choice, not a restriction, "
                  "a setting or an error, so do not describe it as one, and do not try another way round it. "
                  "Ask what they would like instead.")
+WITHDRAWN_STEP = ("Not run: the user interrupted, so this request was withdrawn and nothing was done. "
+                  "Do not say it was done or that they said no; ask whether they still want it.")
 UNANSWERED_STEP = ("The user did not answer the question about this step in time, so it was not done. "
                    "Tell the user it was not done because they did not answer, and ask whether they want it done.")
 TYPED_NOTE_TAG = re.compile(r"<(\s*/?\s*(?:context|screen)\b[^<>]*)>", re.I)
@@ -136,6 +139,8 @@ def turn_numbers(reports, computer_steps):
         return None
     combined = {key: known[0][key] for key in ("model", "role", "auto", "context_window", "persist", "pick") if key in known[0]}
     combined["steps"] = sum(int(report.get("steps") or 0) for report in known) + computer_steps
+    if any("thinking_used" in report for report in known):
+        combined["thinking_used"] = any(report.get("thinking_used") is True for report in known)
     measured = [report for report in known if isinstance(report.get("usage"), dict)]
     if measured:
         combined["usage"] = measured[-1]["usage"]
@@ -385,7 +390,7 @@ def watch_announcements(on_announcement):
 def decide_task(task_id, action):
     """Answers a paused background task (approve, deny, done or cancel); returns the brain's reply."""
     try:
-        response = requests.post(f"{_base()}/tasks/{int(task_id)}/{action}", json={}, timeout=30, headers=_headers())
+        response = requests.post(f"{_base()}/tasks/{int(task_id)}/{action}", json={"via": ANSWERED_VIA}, timeout=30, headers=_headers())
     except requests.RequestException as error:
         raise BrainError(f"Couldn't reach Arty's brain: {error}") from None
     try:
@@ -483,7 +488,8 @@ def _is_labelled(entry):
 
 def _picker_entry(entry, name, group):
     return {"id": entry["id"], "name": name, "model": str(entry.get("model") or ""), "description": entry.get("description", ""),
-            "private": entry.get("private") is True, "group": group}
+            "private": entry.get("private") is True, "group": group,
+            "can_think": entry["can_think"] if isinstance(entry.get("can_think"), bool) else None}
 
 
 def _once_each(entries, group):
@@ -500,7 +506,8 @@ def _once_each(entries, group):
 def picker_models(listed, auto=None):
     hint = (auto or {}).get("description") or AUTO_HINT
     main = [_picker_entry(entry, MAIN_MODEL, "arty") for entry in listed if entry.get("id") == MAIN_MODEL][:1]
-    auto = {"id": AUTO_MODEL, "name": AUTO_NAME, "model": "", "description": hint, "private": False, "group": "arty"}
+    auto = {"id": AUTO_MODEL, "name": AUTO_NAME, "model": "", "description": hint, "private": False, "group": "arty",
+            "can_think": (auto or {}).get("can_think") if isinstance((auto or {}).get("can_think"), bool) else None}
     singles = [entry for entry in listed if entry.get("id") not in (AUTO_MODEL, MAIN_MODEL, None) and not _is_helper(entry)]
     local = [entry for entry in singles if not _is_remote(entry)]
     arty = main + [auto] if main or local else []
@@ -587,6 +594,15 @@ def memory_facts(limit, offset, query):
                        params={"limit": limit, "offset": offset, **({"q": query} if query else {})})
 
 
+def wake_words(since):
+    return _brain_call("GET", "/wake-words", "read the wake words", params={} if since is None else {"since": since})
+
+
+def save_wake_words(words, version):
+    body = {"words": words, **({} if version is None else {"version": version})}
+    return _brain_call("PUT", "/wake-words", "save the wake words", body=body)
+
+
 def rate_reply(rating):
     return _brain_call("POST", "/ratings", "send that rating", body={**rating, "client": CLIENT_NAME})
 
@@ -659,7 +675,7 @@ def llm_stream(user_input, extra_system=None, note="", arty_started=False, think
                     result = tools.run(name, arguments, card=question)
                 else:
                     tools.consent_refused(name, arguments)
-                    result = DECLINED_STEP if confirm.was_answered(ask) else UNANSWERED_STEP
+                    result = withheld_step_result(ask)
             else:
                 result = tools.run(name, arguments)
             computer_steps += 1
@@ -675,6 +691,12 @@ def llm_stream(user_input, extra_system=None, note="", arty_started=False, think
     numbers = turn_numbers(reports, computer_steps)
     if numbers:
         yield TurnNumbers(numbers)
+
+
+def withheld_step_result(ask):
+    if confirm.was_withdrawn(ask):
+        return WITHDRAWN_STEP
+    return DECLINED_STEP if confirm.was_answered(ask) else UNANSWERED_STEP
 
 
 def _calls_signature(calls):

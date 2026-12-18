@@ -4,6 +4,7 @@ import logging
 import os
 import threading
 import time
+import uuid
 from collections import deque
 from typing import Awaitable, Callable, Protocol
 
@@ -20,7 +21,8 @@ from speaking import NOT_FOR_ME, SentenceBuffer, SpokenTurn, Voice, expressive_s
 from thinking_cue import ThinkingCue, acknowledgement_wav, cue_seconds_from
 from turn_end import load_listening
 from wake_spotter import WakeSpotter, wake_spotter_from_settings
-from wake import find_switch, find_wake, has_words, is_filler
+from wake import DEFAULT_RULES, WakeRules, find_switch, find_wake, has_words, is_filler
+from wake_list import WakeList, brain_wake_fetch, cache_path_from
 
 HUB_URL = os.environ.get("HUB_URL", "http://127.0.0.1:8780").rstrip("/")
 BRAIN_URL = os.environ.get("BRAIN_URL", "http://127.0.0.1:8081/v1").rstrip("/")
@@ -33,7 +35,6 @@ COMMAND_IDLE_UNLOAD_SECONDS = float(os.environ.get("COMMAND_IDLE_UNLOAD_SECONDS"
 NEVER_UNLOAD = 0
 WAKE_CHECK_SECONDS = 3
 WAKE_CHECK_BYTES = WAKE_CHECK_SECONDS * WHISPER_RATE * 2
-WAKE_PRIMER = "Hey Arty. Arty on. Arty off."
 LISTEN_AFTER_WAKE_SECONDS = 8
 FOLLOW_UP_SECONDS = 6
 ECHO_GUARD_SECONDS = 0.6
@@ -109,21 +110,39 @@ class Senses:
             return self.voice.wav(text)
 
 
+def said_at(role: str, content: str, sent: float) -> dict:
+    return {"role": role, "content": content, "time": int(sent)}
+
+
+def new_chat_id() -> str:
+    return f"{CLIENT_NAME}-{uuid.uuid4().hex}"
+
+
 class Conversation:
 
     def __init__(self):
         self.messages: list[dict] = []
         self.last_turn = 0.0
+        self.asked: tuple[str, float] = ("", 0.0)
+        self.chat_id = new_chat_id()
 
     def history(self) -> list[dict]:
         if time.time() - self.last_turn > HISTORY_SECONDS:
+            if self.messages:
+                self.chat_id = new_chat_id()
             self.messages = []
         return list(self.messages)
 
+    def ask(self, question: str) -> dict:
+        self.asked = (question, time.time())
+        return said_at("user", question, self.asked[1])
+
     def remember(self, question: str, answer: str) -> None:
-        self.messages = (self.history() + [{"role": "user", "content": question},
-                                           {"role": "assistant", "content": answer}])[-HISTORY_MESSAGES:]
-        self.last_turn = time.time()
+        now = time.time()
+        asked = self.asked[1] if self.asked[0] == question else now
+        self.messages = (self.history() + [said_at("user", question, asked),
+                                           said_at("assistant", answer, now)])[-HISTORY_MESSAGES:]
+        self.last_turn = now
 
 
 def is_live(utterance: bytes) -> bool:
@@ -139,11 +158,13 @@ class Assistant:
 
     def __init__(self, senses: Senses, output: Output, http: aiohttp.ClientSession, bare_wake: bool = False,
                  act: Callable[[str], Awaitable[bool]] | None = None, wake_spotter: WakeSpotter | None = None,
-                 barge: BargeInDetector | None = None):
+                 barge: BargeInDetector | None = None, wake_list: WakeList | None = None):
         self.senses = senses
+        self.wake_list = wake_list
         self.barge = barge
         self.turn_task: asyncio.Task | None = None
         self.turn: SpokenTurn | None = None
+        self.turn_id = ""
         self.interrupted = False
         self.prepared: deque[tuple[str, asyncio.Task]] = deque()
         self.wake_spotter = wake_spotter
@@ -161,6 +182,9 @@ class Assistant:
 
     def muted(self) -> bool:
         return self.speaking or time.time() < self.muted_until
+
+    def wake_rules(self) -> WakeRules:
+        return self.wake_list.rules if self.wake_list else DEFAULT_RULES
 
     def hear(self, utterance: bytes) -> None:
         if self.utterances.full():
@@ -204,12 +228,26 @@ class Assistant:
         self.muted_until = 0.0
         log.info("barge-in: stopping to listen")
         stopper = asyncio.create_task(self.output.stop())
+        withdrawing = asyncio.create_task(self.stop_brain_turn(self.turn_id, self.conversation.chat_id))
         task.cancel()
         try:
             await stopper
         except Exception as error:
             log.warning("couldn't tell the speakers to stop: %r", error)
+        await withdrawing
         return True
+
+    async def stop_brain_turn(self, turn_id: str, chat_id: str) -> None:
+        if not turn_id or self.http is None:
+            return
+        try:
+            async with self.http.post(f"{BRAIN_URL}/chat/turns/{turn_id}/stop", json={"chat_id": chat_id},
+                                      headers={"Authorization": f"Bearer {BRAIN_KEY}"},
+                                      timeout=aiohttp.ClientTimeout(total=STOP_TIMEOUT_SECONDS)) as response:
+                if response.status not in (200, 404):
+                    log.warning("the brain couldn't stop the turn: %s", response.status)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+            log.warning("couldn't tell the brain the turn was interrupted: %r", error)
 
     async def finish_interrupted(self) -> None:
         self.listening_until = time.time() + LISTEN_AFTER_BARGE_SECONDS
@@ -240,9 +278,10 @@ class Assistant:
     async def handle_turn(self, utterance: bytes) -> None:
         if await self.handled_by_spotter(utterance):
             return
+        rules = self.wake_rules()
         opening = await asyncio.to_thread(self.senses.transcribe, self.senses.wake_model,
-                                          utterance[:WAKE_CHECK_BYTES], 1, WAKE_PRIMER, False)
-        switch_to = find_switch(opening)
+                                          utterance[:WAKE_CHECK_BYTES], 1, rules.primer, False)
+        switch_to = find_switch(opening, rules)
         if switch_to is not None:
             await self.switch(switch_to)
             return
@@ -259,11 +298,12 @@ class Assistant:
         if not await asyncio.to_thread(self.wake_spotter.heard, utterance[:WAKE_CHECK_BYTES]):
             return False
         text = await self.command_text(utterance)
-        switch_to = find_switch(text)
+        rules = self.wake_rules()
+        switch_to = find_switch(text, rules)
         if switch_to is not None:
             await self.switch(switch_to)
             return True
-        woke, rest = find_wake(text, self.bare_wake)
+        woke, rest = find_wake(text, self.bare_wake, rules)
         if not woke or not self.wake_enabled:
             return False
         log.info("heard the wake word (spotter)")
@@ -304,21 +344,22 @@ class Assistant:
         await self.say_all([reply])
 
     async def command_from(self, utterance: bytes, opening: str) -> str | None:
+        rules = self.wake_rules()
         if time.time() < self.listening_until:
             text = await self.command_text(utterance)
-            woke, rest = find_wake(text, self.bare_wake)
+            woke, rest = find_wake(text, self.bare_wake, rules)
             command = rest if woke else text
             if not woke and is_filler(command):
                 log.info("ignored overheard filler")
                 return None
             return command if has_words(text) else None
-        if not find_wake(opening, self.bare_wake)[0]:
+        if not find_wake(opening, self.bare_wake, rules)[0]:
             return None
         log.info("heard the wake word")
         text = await self.command_text(utterance)
-        woke, rest = find_wake(text, self.bare_wake)
+        woke, rest = find_wake(text, self.bare_wake, rules)
         if not woke and is_live(utterance):
-            woke, rest = find_wake(await self.whisper_text(utterance), self.bare_wake)
+            woke, rest = find_wake(await self.whisper_text(utterance), self.bare_wake, rules)
         if not woke:
             log.info("wake word not confirmed; ignoring")
             return None
@@ -329,6 +370,7 @@ class Assistant:
         self.listening_until = 0.0
         spoken: asyncio.Queue[str | None] = asyncio.Queue()
         self.turn = SpokenTurn()
+        self.turn_id = uuid.uuid4().hex
         speaker = asyncio.create_task(self.speak_queue(spoken))
         answer, ignored = "", False
         self.speaking = True
@@ -412,9 +454,10 @@ class Assistant:
             spoken.put_nowait("One moment.")
 
     async def ask_brain(self, question: str):
-        body = {"model": "Arty", "stream": True, "client": CLIENT_NAME,
-                "messages": [{"role": "system", "content": SPOKEN_STYLE}, *self.conversation.history(),
-                             {"role": "user", "content": question}]}
+        history = self.conversation.history()
+        body = {"model": "Arty", "stream": True, "client": CLIENT_NAME, "turn_id": self.turn_id,
+                "chat_id": self.conversation.chat_id,
+                "messages": [{"role": "system", "content": SPOKEN_STYLE}, *history, self.conversation.ask(question)]}
         headers = {"Authorization": f"Bearer {BRAIN_KEY}"}
         timeout = aiohttp.ClientTimeout(total=None, sock_read=BRAIN_SILENCE_SECONDS)
         async with self.http.post(f"{BRAIN_URL}/chat/completions", json=body, headers=headers,
@@ -650,13 +693,16 @@ async def main() -> None:
     async with aiohttp.ClientSession() as http:
         if hearing_setting(os.environ):
             senses.hearing = HearingPrimer(brain_fetch(http, BRAIN_URL, BRAIN_KEY))
+        wake_list = WakeList(brain_wake_fetch(http, BRAIN_URL, BRAIN_KEY), cache_path_from(os.environ))
         output = HubOutput(http)
-        server_room = Assistant(senses, output, http, wake_spotter=senses.wake_spotter, barge=senses.barge_in)
+        server_room = Assistant(senses, output, http, wake_spotter=senses.wake_spotter, barge=senses.barge_in,
+                                wake_list=wake_list)
         server_room.act = lambda command: room_command(server_room, output, command)
         await asyncio.gather(keep_running("the server mic", HubLink(server_room).keep_listening),
                              keep_running("the room assistant", server_room.handle_utterances),
                              keep_running("the hearing words", senses.hearing.keep_fresh),
-                             keep_running("the headset server", lambda: headset.serve(senses, http)),
+                             keep_running("the wake words", wake_list.keep_fresh),
+                             keep_running("the headset server", lambda: headset.serve(senses, http, wake_list)),
                              keep_running("the speech server", lambda: satellite.serve(senses)))
 
 

@@ -4,6 +4,7 @@ import threading
 import time
 import urllib.parse
 
+import allow_cards
 import connections
 import engine_guard
 import notify
@@ -83,7 +84,7 @@ def self_heal(monitor: dict):
         "context": {}, "groups": ["homelab"]}
     waiting = {"kind": "approval", "message": f"{fix['action']} {fix['name']}", "call": {"name": tool, "arguments": {"vmid": fix["vmid"]}},
                "recheck": {"address": address, "port": port}}
-    store.update_task(task["id"], status="waiting", history=state, waiting=waiting)
+    allow_cards.hold_task_on_card(task["id"], waiting, status="waiting", history=state)
     buttons = task_links(store.get_task(task["id"]), [(f"Fix ({fix['action']} {fix['name']})", "approve"), ("Ignore", "deny")])
     notify.send(f"🛠 {name} is down", f"{diagnosis['summary']}\n\nShall I {fix['action']} {fix['name']}?", buttons, urgent=True,
                 category=notify.APPROVALS)

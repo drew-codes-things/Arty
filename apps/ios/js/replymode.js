@@ -12,6 +12,22 @@ export function thinksFor(mode) {
   return REPLY_MODES[storedReplyMode(mode)].thinking;
 }
 
+export const CANT_THINK_NOTE = "This model can't think; replies are Instant.";
+export const THINKING_NOT_USED_NOTE = "Thinking wasn't used for this reply.";
+
+export function thinkingAvailable(models, modelId) {
+  const entry = (models ?? []).find((model) => model.id === modelId);
+  return entry?.canThink !== false;
+}
+
+export function shownReplyMode(mode, available) {
+  return available ? storedReplyMode(mode) : DEFAULT_REPLY_MODE;
+}
+
+export function thinkingNotUsed(arty, asked) {
+  return asked === true && arty?.thinking_used === false;
+}
+
 const REPLY_MODE_ORDER = Object.freeze(Object.keys(REPLY_MODES));
 const ARROW_STEPS = Object.freeze({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 });
 

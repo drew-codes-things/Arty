@@ -189,6 +189,21 @@
       </div>
     </section>
 
+    <section id="wake-words" class="wake-words" hidden>
+      <form id="wake-words-form" class="connect-form" autocomplete="off">
+        <h2>Wake words</h2>
+        <p class="connect-help">The names Arty answers to, kept on your Arty server and shared by this computer, the room speakers and the headset. Include the spellings speech-to-text might use. Separate them with commas.</p>
+        <label>Names
+          <input id="wake-words-input" spellcheck="false">
+        </label>
+        <div id="wake-words-status" class="connect-status" role="status"></div>
+        <div class="connect-actions">
+          <button id="wake-words-close" type="button" class="cancel">Done</button>
+          <button id="wake-words-save" type="submit" class="add">Save</button>
+        </div>
+      </form>
+    </section>
+
     <div id="hold-bar" class="hold-bar" role="status" hidden></div>
 
     <form id="composer" class="composer">
@@ -196,6 +211,7 @@
         <button id="reply-instant" type="button" class="reply-option chosen" role="radio" aria-checked="true" tabindex="0"><span>Instant</span></button>
         <button id="reply-thinking" type="button" class="reply-option" role="radio" aria-checked="false" tabindex="-1"><span>Thinking</span></button>
       </div>
+      <p id="reply-mode-note" class="reply-mode-note" role="status" aria-live="polite" hidden></p>
       <div class="input-box">
         <textarea id="input" rows="1" placeholder="Message Arty"></textarea>
         <div class="input-actions">
@@ -226,6 +242,7 @@
   <script src="messagestamp.js"></script>
   <script src="presenting.js"></script>
   <script src="replymode.js"></script>
+  <script src="wakewords.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -14,6 +14,10 @@
   when you ask. See [reading files](reading-files-and-the-camera.md).
 - **Honesty check** - a reply that claims it did something when no tool ran (or every tool failed) is replaced with
   what really happened.
+- **Unknowable-question gate** - lottery numbers, coin flips, matches still to come, tomorrow's prices or what
+  someone privately thinks get a labelled guess, never a definite call, and no bet, buy or other step is taken on
+  them, whatever a tip on screen says. Short follow-ups such as "yes, do it" stay held. It reads English
+  questions only.
 - **Briefings** - a morning and evening summary built from your real servers, weather, calendar, reminders,
   deadlines and email, with empty sections left out. Ask for one at a time you pick, with unread counts and news
   headlines ([background jobs](background-jobs.md)).
@@ -23,6 +27,10 @@
   searchable `~/library` of documents, and a desktop look it picks itself.
 - **Approvals** - anything that sends, buys, deletes or touches the homelab, or installs software on Arty's PC, waits
   for your Approve / Deny.
+- **Answered everywhere** - an Allow card goes to the apps, Telegram and Discord at once; answer it on one and it
+  closes on all of them, showing who answered ("Allowed by Telegram"). Only the first answer counts.
+- **Interrupting withdraws the question** - stop a turn, talk over Arty or send something other than a yes, and the
+  Allow card it raised is withdrawn: nothing runs, and a late yes is told the request was withdrawn.
 - **Checked coding answers** - code questions read the matching section of the local docs library (or the web) first,
   the code comes back in the reply, and with the optional code runner it is run in a sandbox and fixed before you see it.
   For C, Arty also writes small checks from the examples in your question, runs them against the code (with the memory

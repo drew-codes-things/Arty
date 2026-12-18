@@ -5,10 +5,12 @@ import { HeldWatcher } from "./heldwatch.js";
 import { canRateReply, chatIdFor, heldLine, heldSummary, ratingRequest, undoFailure, undoneMessage, usesArtyBrain, waitNote } from "./live.js";
 import { fileNameFromPath, mediaKind } from "./links.js";
 import { renderMarkdown, speakableText } from "./markdown.js";
+import { RETRY_NOTE, SENDING, UNSURE, WAITING, blocksSending, classifyFailure, deliveryLabel, dueForRetry, markSending, markSent, markUnsure, queueAfterFailure, recoverAfterRestart, replyNeverCame, retryWarning, expireIfStale, mayHaveBeenTaken, AUTO_RETRY_LIMIT_MS } from "./outbox.js";
 import { stampLabel } from "./messagestamp.js";
 import { allowCard, isCameraAction, phoneLink, photoQuestion, splitPhoneAction } from "./phone.js";
-import { REPLY_MODES, nextReplyMode, thinksFor } from "./replymode.js";
+import { CANT_THINK_NOTE, REPLY_MODES, THINKING_NOT_USED_NOTE, nextReplyMode, shownReplyMode, thinkingAvailable, thinkingNotUsed, thinksFor } from "./replymode.js";
 import { loadPreferences, savePreferences } from "./settings.js";
+import { SNOOZE_CHOICES, clearIfPast, isSnoozed, snoozeLabel, snoozeUntil } from "./snooze.js";
 import { REMOTE_SECTION, chatStats, defaultModel, drawnTabs, modelLabel, persistedPick, pickerTab, pickerTabs, replyModelLabel, statusLine } from "./turnstatus.js";
 
 const THINKING_TICK_MS = 1000;
@@ -20,6 +22,9 @@ const SPEECH_LANGUAGE = "en-GB";
 const MAX_COMPOSER_HEIGHT = 160;
 const RING_WARN_PERCENT = 75;
 const RING_FULL_PERCENT = 90;
+const OTHER_CHAT_NOTE = "Arty is busy with a message from another chat.";
+
+const isOnline = () => globalThis.navigator?.onLine !== false;
 
 const sendIcon = () => h("span", { "aria-hidden": "true" }, "↑");
 
@@ -40,7 +45,10 @@ export class ChatView {
     this.heldRows = new Map();
     this.heldTick = null;
     this.held = new HeldWatcher({ api, onChange: (items) => this.renderHeld(items) });
+    this.outboxTimer = null;
+    this.snoozePanelOpen = false;
     this.buildLayout(container);
+    globalThis.addEventListener?.("online", () => this.flushOutbox(true));
   }
 
   buildLayout(container) {
@@ -61,7 +69,7 @@ export class ChatView {
     const attachButton = h("button", { type: "button", class: "icon-button", "aria-label": "Attach files", onclick: () => this.fileInput.click() },
       h("span", { "aria-hidden": "true" }, "+"));
     this.replyModeSwitch = this.buildReplyModeSwitch();
-    const composer = h("form", { class: "composer" }, this.pendingList, this.replyModeSwitch,
+    const composer = h("form", { class: "composer" }, this.pendingList, this.replyModeSwitch, this.replyModeNote,
       h("div", { class: "composer-row" }, attachButton, this.textInput, this.sendButton), this.fileInput, this.cameraInput);
     composer.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -72,7 +80,9 @@ export class ChatView {
     this.heldSummary = h("p", { class: "visually-hidden", role: "status", "aria-live": "polite" });
     this.heldList = h("div", { class: "held-list" });
     this.heldBar = h("div", { class: "held-bar", hidden: true }, this.heldSummary, this.heldList);
-    container.replaceChildren(h("div", { class: "model-row" }, h("label", { for: "model" }, "Model"), this.modelButton, this.modelPanel), this.messageList,
+    this.snoozeRow = h("div", { class: "snooze-row" });
+    this.deliveryStatus = h("p", { class: "visually-hidden", role: "status", "aria-live": "polite" });
+    container.replaceChildren(h("div", { class: "model-row" }, h("label", { for: "model" }, "Model"), this.modelButton, this.modelPanel), this.snoozeRow, this.deliveryStatus, this.messageList,
       this.waitNote, this.heldBar, composer, this.statusBar);
   }
 
@@ -83,15 +93,22 @@ export class ChatView {
     }, h("span", {}, label))]);
     const group = h("div", { class: "reply-mode", role: "radiogroup", "aria-label": "Reply mode", onkeydown: (event) => this.moveReplyMode(event) },
       this.replyModeButtons.map(([, button]) => button));
+    this.replyModeNote = h("p", { class: "reply-mode-note", role: "status", "aria-live": "polite", hidden: true }, CANT_THINK_NOTE);
     this.showReplyMode(loadPreferences(this.storage).replyMode);
     return group;
   }
 
+  canThink() {
+    return thinkingAvailable(this.models, this.current?.model);
+  }
+
   chooseReplyMode(mode) {
+    if (!this.canThink()) return;
     this.showReplyMode(savePreferences(this.storage, { replyMode: mode }).replyMode);
   }
 
   moveReplyMode(event) {
+    if (!this.canThink()) return;
     const next = nextReplyMode(loadPreferences(this.storage).replyMode, event.key);
     if (!next) return;
     event.preventDefault();
@@ -99,20 +116,41 @@ export class ChatView {
     this.replyModeButtons.find(([mode]) => mode === next)[1].focus();
   }
 
-  showReplyMode(chosen) {
+  showReplyMode(stored) {
+    const available = this.canThink();
+    const chosen = shownReplyMode(stored, available);
     for (const [mode, button] of this.replyModeButtons) {
+      const blocked = !available && REPLY_MODES[mode].thinking;
       button.setAttribute("aria-checked", String(mode === chosen));
       button.setAttribute("tabindex", mode === chosen ? "0" : "-1");
-      button.className = mode === chosen ? "reply-option chosen" : "reply-option";
+      button.setAttribute("aria-disabled", String(blocked));
+      button.className = `reply-option${mode === chosen ? " chosen" : ""}${blocked ? " unavailable" : ""}`;
     }
+    this.replyModeNote.hidden = available;
   }
 
   start() {
     const { lastChat } = loadPreferences(this.storage);
-    this.current = (lastChat && this.store.get(lastChat)) || this.store.create(newChatModel(loadPreferences(this.storage)));
+    this.recoverInterruptedSends();
+    const last = lastChat && this.store.get(lastChat);
+    this.current = (last && this.awake(last)) || this.store.create(newChatModel(loadPreferences(this.storage)));
     this.render();
     this.loadModels();
     this.resumePendingTurn();
+    this.flushOutbox(true);
+  }
+
+  recoverInterruptedSends() {
+    for (const conversation of this.store.list()) {
+      const last = conversation.messages.at(-1);
+      if (!last || recoverAfterRestart(last) === last) continue;
+      this.store.save({ ...conversation, messages: [...conversation.messages.slice(0, -1), recoverAfterRestart(last)], pendingJobId: null, pendingThinking: null });
+    }
+  }
+
+  awake(conversation) {
+    const cleared = clearIfPast(conversation, Date.now());
+    return cleared === conversation ? conversation : this.store.save(cleared);
   }
 
   async loadModels() {
@@ -126,9 +164,11 @@ export class ChatView {
   }
 
   renderModels() {
+    this.showReplyMode(loadPreferences(this.storage).replyMode);
     if (!this.current.messages.length && this.models.length && !this.models.some((model) => model.id === this.current.model)) {
       this.current = { ...this.current, model: defaultModel(this.models) };
     }
+    this.showReplyMode(loadPreferences(this.storage).replyMode);
     this.modelName.textContent = this.currentModelName();
     const { tabs, remote } = pickerTabs(this.models);
     const shown = this.modelTab ?? pickerTab(this.models, this.current.model);
@@ -180,9 +220,10 @@ export class ChatView {
   }
 
   open(id) {
-    const found = this.store.get(id);
-    if (!found) return;
-    this.current = found;
+    const stored = this.store.get(id);
+    if (!stored) return;
+    this.current = this.awake(stored);
+    this.snoozePanelOpen = false;
     savePreferences(this.storage, { lastChat: id });
     this.render();
     if (!this.modelsLoaded) this.loadModels();
@@ -247,10 +288,13 @@ export class ChatView {
     const text = this.textInput.value.trim();
     const attachments = this.pendingFiles.map((file) => file.attachment).filter(Boolean);
     if (this.busy || (!text && attachments.length === 0)) return;
+    const blocked = blocksSending(this.current.messages);
+    if (blocked) return showToast(blocked);
     this.unlockSpeech();
     const title = this.current.messages.length ? this.current.title : titleFor(text, attachments);
     this.current = this.store.save({
-      ...this.current, title, messages: [...this.current.messages, { role: "user", content: text, attachments, sent: Date.now() }],
+      ...this.current, title,
+      messages: [...this.current.messages, markSending({ role: "user", content: text, attachments, sent: Date.now(), turnId: randomId() })],
     });
     savePreferences(this.storage, { lastChat: this.current.id });
     this.textInput.value = "";
@@ -259,27 +303,137 @@ export class ChatView {
     this.renderPending();
     this.onConversationsChanged();
     this.startTurn(this.current);
+    return undefined;
   }
 
   retry() {
     const messages = [...this.current.messages];
     if (messages.at(-1)?.failed) messages.pop();
+    if (messages.at(-1)?.role === "user") messages[messages.length - 1] = { ...messages.at(-1), turnId: randomId() };
     this.current = this.store.save({ ...this.current, messages });
     this.startTurn(this.current);
   }
 
   async startTurn(conversation) {
     this.beginTurn(conversation.id);
+    const asked = conversation.messages.at(-1);
+    let jobId;
     try {
+      if (!isOnline()) throw Object.assign(new Error("You're offline."), { status: 0, neverSent: true });
       const preferences = loadPreferences(this.storage);
-      const jobId = await this.api.startChat(historyToSend(conversation.messages), conversation.model, chatIdFor(conversation.id),
-        thinksFor(preferences.replyMode), confidenceFor(preferences));
-      const stored = this.store.get(conversation.id);
-      if (stored) this.store.save({ ...stored, pendingJobId: jobId });
+      const thinks = thinksFor(shownReplyMode(preferences.replyMode, thinkingAvailable(this.models, conversation.model)));
+      if (this.turn) this.turn.askedThinking = thinks;
+      jobId = await this.api.startChat(historyToSend(conversation.messages), conversation.model, chatIdFor(conversation.id),
+        thinks, confidenceFor(preferences), asked?.turnId);
+    } catch (error) {
+      this.failStart(conversation.id, error);
+      return;
+    }
+    this.acknowledge(conversation.id, jobId, this.turn?.askedThinking);
+    try {
       await this.awaitReply(conversation.id, jobId);
     } catch (error) {
       this.finishTurn(conversation.id, { role: "assistant", content: error.message, failed: true });
     }
+  }
+
+  acknowledge(conversationId, jobId, thinks) {
+    const stored = this.store.get(conversationId);
+    if (!stored) return;
+    const messages = stored.messages.map((message, index) => (index === stored.messages.length - 1 && message.role === "user" ? markSent(message) : message));
+    const saved = this.store.save({ ...stored, messages, pendingJobId: jobId, pendingThinking: thinks });
+    if (this.current.id === conversationId) this.current = saved;
+  }
+
+  failStart(conversationId, error) {
+    const kind = classifyFailure(error, Date.now() - (this.store.get(conversationId)?.messages.at(-1)?.sent ?? Date.now()));
+    const asked = this.store.get(conversationId)?.messages.at(-1);
+    if (!kind || asked?.role !== "user") {
+      this.finishTurn(conversationId, { role: "assistant", content: error.message, failed: true });
+      return;
+    }
+    this.holdLastMessage(conversationId, (message) => (kind === WAITING ? queueAfterFailure(message, Date.now(), mayHaveBeenTaken(error)) : markUnsure(message)));
+  }
+
+  holdLastMessage(conversationId, change) {
+    this.endTurn();
+    const stored = this.store.get(conversationId);
+    if (stored) {
+      const last = stored.messages.length - 1;
+      const saved = this.store.save({ ...stored, pendingJobId: null, pendingThinking: null, messages: stored.messages.map((message, index) => (index === last ? change(message) : message)) });
+      if (this.current.id === conversationId) this.current = saved;
+    }
+    this.onConversationsChanged();
+    this.render();
+    this.scheduleOutbox();
+  }
+
+  endTurn() {
+    clearInterval(this.tick);
+    this.turn = null;
+    this.hideWait();
+    this.held.setTurnActive(false);
+  }
+
+  scheduleOutbox() {
+    clearTimeout(this.outboxTimer);
+    this.outboxTimer = null;
+    const waiting = this.store.list().map((conversation) => conversation.messages.at(-1)).filter((message) => message?.delivery === WAITING);
+    if (waiting.length === 0) return;
+    const next = (message) => Math.min(message.retryAt ?? 0, message.risky === true ? message.sent + AUTO_RETRY_LIMIT_MS : Infinity);
+    const soonest = Math.min(...waiting.map(next));
+    this.outboxTimer = setTimeout(() => this.flushOutbox(false), Math.max(soonest - Date.now(), 0));
+  }
+
+  expireStale() {
+    const now = Date.now();
+    for (const conversation of this.store.list()) {
+      const last = conversation.messages.at(-1);
+      const expired = last && expireIfStale(last, now);
+      if (!expired || expired === last) continue;
+      const saved = this.store.save({ ...conversation, messages: [...conversation.messages.slice(0, -1), expired] });
+      if (this.current.id === saved.id) {
+        this.current = saved;
+        this.render();
+      }
+    }
+  }
+
+  flushOutbox(ignoreWait) {
+    this.expireStale();
+    if (this.turn || !isOnline()) return;
+    const now = Date.now();
+    const due = this.store.list().find((conversation) => {
+      const last = conversation.messages.at(-1);
+      return last && (ignoreWait ? last.delivery === WAITING : dueForRetry(last, now, true));
+    });
+    if (!due) return this.scheduleOutbox();
+    this.sendHeld(due.id);
+    return undefined;
+  }
+
+  sendHeld(conversationId) {
+    const stored = this.store.get(conversationId);
+    if (!stored || this.turn) return;
+    const messages = stored.messages.map((message, index) => (index === stored.messages.length - 1 ? markSending(message) : message));
+    const saved = this.store.save({ ...stored, messages });
+    if (this.current.id === conversationId) this.current = saved;
+    this.startTurn(saved);
+  }
+
+  retryHeld() {
+    const held = this.current.messages.at(-1);
+    const warning = held?.delivery === UNSURE ? retryWarning(held.sent, Date.now()) : "";
+    if (warning) showToast(warning);
+    this.sendHeld(this.current.id);
+  }
+
+  deleteHeld() {
+    const messages = this.current.messages.filter((message) => message.delivery !== WAITING && message.delivery !== UNSURE);
+    this.current = this.store.save({ ...this.current, messages });
+    this.onConversationsChanged();
+    this.render();
+    this.scheduleOutbox();
   }
 
   beginTurn(conversationId) {
@@ -369,9 +523,14 @@ export class ChatView {
         if (this.current.id === conversationId) this.render();
       },
     });
+    if (replyNeverCame(result)) {
+      this.holdLastMessage(conversationId, markUnsure);
+      return;
+    }
     const { text, action } = result.failed ? { text: result.text, action: null } : splitPhoneAction(result.text);
     this.finishTurn(conversationId, {
       role: "assistant", content: text, ...(!result.failed && result.text !== text ? { rawContent: result.text } : {}), failed: result.failed, tools: result.toolsUsed ?? [], phone: action, ...(result.arty ? { arty: result.arty } : {}),
+      ...(thinkingNotUsed(result.arty, this.turn?.askedThinking) ? { thinkingNotUsed: true } : {}),
     });
   }
 
@@ -379,24 +538,24 @@ export class ChatView {
     const waiting = this.store.list().find((conversation) => conversation.pendingJobId);
     if (!waiting || this.turn) return;
     this.beginTurn(waiting.id);
+    if (this.turn) this.turn.askedThinking = waiting.pendingThinking === true;
     this.awaitReply(waiting.id, waiting.pendingJobId);
   }
 
   finishTurn(conversationId, reply) {
-    clearInterval(this.tick);
-    this.turn = null;
-    this.hideWait();
-    this.held.setTurnActive(false);
+    this.endTurn();
     const stored = this.store.get(conversationId);
     if (!stored) return this.render();
     const switched = persistedPick(reply.arty);
     if (switched) savePreferences(this.storage, { modelChoice: switched });
+    const asked = stored.messages.map((message, index) => (index === stored.messages.length - 1 && message.delivery === SENDING ? markSent(message) : message));
     const updated = this.store.save({
-      ...stored, ...(switched ? { model: switched } : {}), messages: [...stored.messages, { ...reply, sent: Date.now() }], pendingJobId: null,
+      ...stored, ...(switched ? { model: switched } : {}), messages: [...asked, { ...reply, sent: Date.now() }], pendingJobId: null, pendingThinking: null,
     });
     if (this.current.id === conversationId) this.current = updated;
     this.onConversationsChanged();
     this.render();
+    this.flushOutbox(false);
     if (!reply.failed && loadPreferences(this.storage).readAloud) this.speak(reply.content);
   }
 
@@ -408,6 +567,8 @@ export class ChatView {
   render() {
     this.titleElement.textContent = this.current.messages.length ? this.current.title : "Arty";
     this.renderModels();
+    this.renderSnooze();
+    this.renderDeliveryStatus();
     const showingTurn = this.turn?.conversationId === this.current.id;
     const items = this.current.messages.map((message, index) => this.messageElement(message, index === this.current.messages.length - 1, index));
     if (showingTurn) items.push(this.thinkingElement());
@@ -459,7 +620,8 @@ export class ChatView {
     if (message.role === "user") {
       return h("div", { class: "message user" },
         message.content ? h("div", { class: "bubble" }, message.content) : null,
-        message.attachments?.length ? h("div", { class: "attachment-list" }, message.attachments.map((file) => h("span", { class: "chip" }, file.name))) : null);
+        message.attachments?.length ? h("div", { class: "attachment-list" }, message.attachments.map((file) => h("span", { class: "chip" }, file.name))) : null,
+        this.deliveryElement(message));
     }
     const bubble = h("div", { class: "bubble" });
     bubble.innerHTML = renderMarkdown(message.content);
@@ -474,10 +636,71 @@ export class ChatView {
     return h("div", { class: `message assistant${message.failed ? " failed" : ""}` },
       modelLabel ? h("div", { class: "message-model" }, modelLabel) : null,
       bubble,
+      message.thinkingNotUsed ? h("p", { class: "notice" }, THINKING_NOT_USED_NOTE) : null,
       message.phone ? this.phoneActionElement(message.phone) : null,
       message.tools?.includes("later_queued") ? h("p", { class: "notice" }, "Saved to answer later. Find it under More > Answer later.") : null,
       shownTools(message.tools).length ? h("div", { class: "message-tools" }, shownTools(message.tools).map((tool) => h("span", { class: "chip" }, tool))) : null,
       h("div", { class: "message-actions" }, actions, h("span", { class: "message-time" }, stampLabel(message.sent))));
+  }
+
+  deliveryElement(message) {
+    const label = deliveryLabel(message);
+    if (!label) return null;
+    const waiting = message.delivery === WAITING;
+    const retry = h("button", { type: "button", class: "link-button accent", disabled: this.turn !== null, onclick: () => this.retryHeld() }, waiting ? "Send now" : "Retry");
+    const remove = h("button", { type: "button", class: "link-button", onclick: () => this.deleteHeld() }, "Delete");
+    return h("div", { class: `delivery ${message.delivery}` },
+      h("span", { class: "delivery-label" }, label), retry, remove,
+      waiting ? null : h("p", { class: "delivery-note" }, RETRY_NOTE));
+  }
+
+  renderDeliveryStatus() {
+    const held = this.current.messages.at(-1);
+    const otherChat = this.turn !== null && this.turn.conversationId !== this.current.id;
+    const status = deliveryLabel(held ?? {}) || (otherChat ? OTHER_CHAT_NOTE : "");
+    if (this.deliveryStatus.textContent !== status) this.deliveryStatus.textContent = status;
+    if (otherChat) this.sendButton.title = OTHER_CHAT_NOTE;
+  }
+
+  renderSnooze() {
+    const now = Date.now();
+    if (isSnoozed(this.current, now)) {
+      this.snoozeRow.replaceChildren(h("span", { class: "snooze-label" }, snoozeLabel(this.current.snoozedUntil, now)),
+        h("button", { type: "button", class: "link-button", onclick: () => this.setSnooze(undefined) }, "Clear snooze"));
+      return;
+    }
+    if (!this.current.messages.length) {
+      this.snoozeRow.replaceChildren();
+      return;
+    }
+    const toggle = h("button", { type: "button", class: "link-button", "aria-expanded": String(this.snoozePanelOpen),
+      onclick: () => { this.snoozePanelOpen = !this.snoozePanelOpen; this.renderSnooze(); } }, "Snooze");
+    this.snoozeRow.replaceChildren(toggle, ...(this.snoozePanelOpen ? this.snoozeChoices() : []));
+  }
+
+  snoozeChoices() {
+    const picker = h("input", { type: "datetime-local", "aria-label": "Snooze until", hidden: true });
+    const confirm = h("button", { type: "button", class: "link-button accent", hidden: true,
+      onclick: () => this.setSnooze("custom", picker.value ? new Date(picker.value).getTime() : Number.NaN) }, "Snooze");
+    const custom = h("button", { type: "button", class: "link-button", onclick: () => {
+      picker.hidden = false;
+      confirm.hidden = false;
+    } }, "Pick a time");
+    const fixed = SNOOZE_CHOICES.filter((choice) => choice.key !== "custom").map((choice) => h("button", {
+      type: "button", class: "link-button", onclick: () => this.setSnooze(choice.key),
+    }, choice.label));
+    return [...fixed, custom, picker, confirm];
+  }
+
+  setSnooze(choice, custom) {
+    try {
+      const { snoozedUntil, ...awake } = this.current;
+      this.current = this.store.save(choice ? { ...awake, snoozedUntil: snoozeUntil(choice, Date.now(), custom) } : awake);
+      this.snoozePanelOpen = false;
+      this.render();
+    } catch (error) {
+      showToast(error.message);
+    }
   }
 
   ratingButtons(message, index) {

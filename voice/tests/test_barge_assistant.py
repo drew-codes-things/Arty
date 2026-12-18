@@ -155,12 +155,12 @@ def test_the_next_sentence_is_prepared_while_the_current_one_plays(monkeypatch):
     assert played == 2
 
 
-def run_interrupted_turn(monkeypatch, barge=None):
+def run_interrupted_turn(monkeypatch, barge=None, http=None):
     monkeypatch.setattr(arty_voice, "PLAYBACK_START_SECONDS", 0.0)
 
     async def run():
         output = SlowOutput()
-        assistant = arty_voice.Assistant(FakeSenses(), output, None, barge=barge)
+        assistant = arty_voice.Assistant(FakeSenses(), output, http, barge=barge)
         monkeypatch.setattr(assistant, "ask_brain", streamed(f"{FIRST_SENTENCE} {SECOND_SENTENCE} {THIRD_SENTENCE}"))
 
         async def turn(_utterance):
@@ -188,7 +188,8 @@ def test_talking_over_her_stops_the_speakers_and_keeps_what_she_had_said(monkeyp
     assert len(output.played) == 1
     assert seconds < 0.5
     remembered = assistant.conversation.history()
-    assert remembered[0] == {"role": "user", "content": "tell me things"}
+    assert (remembered[0]["role"], remembered[0]["content"]) == ("user", "tell me things")
+    assert isinstance(remembered[0]["time"], int)
     assert remembered[1]["role"] == "assistant"
     assert remembered[1]["content"].endswith("...")
     assert remembered[1]["content"].startswith("This is the")
@@ -530,3 +531,55 @@ def test_an_answer_that_arrives_while_the_hum_is_playing_stops_it_before_the_fir
     log, stops = asyncio.run(run())
     assert log == ["hum", "stop", "answer"]
     assert stops == 1
+
+
+def test_remembered_turns_carry_when_each_was_said(monkeypatch):
+    clock = [1_796_000_000.0]
+    monkeypatch.setattr(arty_voice.time, "time", lambda: clock[0])
+    conversation = arty_voice.Conversation()
+    asked = conversation.ask("remind me tomorrow")
+    clock[0] += 20
+    conversation.remember("remind me tomorrow", "Done.")
+    assert asked == {"role": "user", "content": "remind me tomorrow", "time": 1_796_000_000}
+    assert [message["time"] for message in conversation.history()] == [1_796_000_000, 1_796_000_020]
+
+
+class StopReply:
+    status = 200
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *details):
+        return False
+
+
+class BrainStops:
+    def __init__(self):
+        self.posted = []
+
+    def post(self, url, **options):
+        self.posted.append((url, options.get("headers", {}).get("Authorization"), options.get("json")))
+        return StopReply()
+
+
+def test_talking_over_her_stops_the_brain_turn_so_its_allow_card_is_withdrawn(monkeypatch):
+    brain = BrainStops()
+    assistant, _, stopped, _ = run_interrupted_turn(monkeypatch, http=brain)
+    assert stopped is True
+    assert assistant.turn_id
+    assert brain.posted == [(f"{arty_voice.BRAIN_URL}/chat/turns/{assistant.turn_id}/stop", f"Bearer {arty_voice.BRAIN_KEY}",
+                             {"chat_id": assistant.conversation.chat_id})]
+
+
+def test_one_spoken_conversation_keeps_one_chat_id_until_it_is_forgotten(monkeypatch):
+    conversation = arty_voice.Conversation()
+    first = conversation.chat_id
+    conversation.remember("turn the lights on", "Before I do that, I need your OK: lights. Shall I go ahead?")
+    for turn in range(arty_voice.HISTORY_MESSAGES):
+        conversation.remember(f"question {turn}", f"answer {turn}")
+    assert conversation.history()[0]["content"] != "turn the lights on"
+    assert conversation.chat_id == first and first.startswith("voice-")
+    monkeypatch.setattr(arty_voice.time, "time", lambda: conversation.last_turn + arty_voice.HISTORY_SECONDS + 1)
+    assert conversation.history() == []
+    assert conversation.chat_id != first

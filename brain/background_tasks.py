@@ -2,6 +2,7 @@ import json
 import logging
 import time
 
+import allow_cards
 import connections
 import engine_guard
 import held_actions
@@ -24,6 +25,7 @@ log = logging.getLogger("brain")
 
 
 WORKER_IDLE_SECONDS = 3
+CARD_SWEEP_SECONDS = 60
 SHORT_REPORT_CHARS = 60
 
 
@@ -181,7 +183,10 @@ def process_task(task: dict):
         return
     if outcome["status"] == "waiting":
         pending = outcome["waiting"]
-        store.update_task(task["id"], status="waiting", history=state, waiting=pending, tools_used=tools_used)
+        if pending["kind"] == "approval":
+            allow_cards.hold_task_on_card(task["id"], pending, status="waiting", history=state, tools_used=tools_used)
+        else:
+            store.update_task(task["id"], status="waiting", history=state, waiting=pending, tools_used=tools_used)
         refreshed = store.get_task(task["id"])
         if pending["kind"] == "approval":
             buttons = task_links(refreshed, [("Approve", "approve"), ("Deny", "deny"), ("Cancel task", "cancel")])
@@ -258,8 +263,12 @@ def worker_step() -> bool:
 
 
 def worker_loop():
+    swept = 0.0
     while True:
         try:
+            if time.monotonic() - swept >= CARD_SWEEP_SECONDS:
+                allow_cards.expire_due()
+                swept = time.monotonic()
             busy = worker_step()
         except Exception:
             log.exception("the task worker hit an error; carrying on")
@@ -268,24 +277,65 @@ def worker_loop():
             time.sleep(WORKER_IDLE_SECONDS)
 
 
-def decide_task(task_id: int, action: str, note: str = "") -> tuple[int, str]:
+ANSWERS = {"approve": "Approved, Arty is carrying on.", "deny": "Denied, Arty will carry on without it.",
+           "done": "Thanks, Arty is carrying on."}
+ALREADY_ANSWERED_TASK = "That task was already answered, so this answer changed nothing."
+CARD_NOT_FOR_THIS_TASK = "That Allow card isn't the one this task is waiting on, so nothing was done."
+
+
+def cancel_task(task: dict) -> tuple[int, str]:
+    if not store.cancel_task(task["id"], allow_cards.not_run_history(task, allow_cards.WITHDRAWN_RESULT)):
+        current = store.get_task(task["id"]) or task
+        return 409, f"Task is already {current['status']}."
+    allow_cards.announce_task_withdrawn(task["id"])
+    return 200, "Task cancelled."
+
+
+def task_card(task: dict, waiting: dict) -> str:
+    card_id = waiting.get("card")
+    if allow_cards.is_card_id(card_id):
+        return card_id
+    return allow_cards.hold_task_on_card(task["id"], waiting)
+
+
+def answer_approval(task: dict, waiting: dict, action: str, note: str, by: str, card_id: str | None) -> tuple[int, str]:
+    current = task_card(task, waiting)
+    if card_id is not None and card_id != current:
+        refused = allow_cards.refusal(allow_cards.owned_card(card_id, allow_cards.OWNER))
+        return (refused.status, refused.message) if refused.card is not None else (409, CARD_NOT_FOR_THIS_TASK)
+    decided = {**waiting, "card": current, "decision": action, "note": note[:500]}
+    answered = allow_cards.answer_task_card(task["id"], current, action == "approve", by, decided)
+    return (200, ANSWERS[action]) if answered.status == 200 else (answered.status, answered.message)
+
+
+def not_waiting(task: dict) -> tuple[int, str]:
+    card = store.newest_task_card(task["id"])
+    if card is not None and card["state"] != allow_cards.PENDING:
+        refused = allow_cards.refusal(card)
+        return refused.status, refused.message
+    return 409, f"Task isn't waiting (it's {task['status']})."
+
+
+def decide_task(task_id: int, action: str, note: str = "", by: str = allow_cards.MAIN_KEY_LABEL,
+                card_id: str | None = None) -> tuple[int, str]:
     task = store.get_task(task_id)
     if task is None:
         return 404, "No such task."
     if action == "cancel":
         if task["status"] in ("done", "failed", "cancelled"):
             return 409, f"Task is already {task['status']}."
-        store.update_task(task_id, status="cancelled", waiting=None)
-        return 200, "Task cancelled."
+        return cancel_task(task)
     waiting = task["waiting"] or {}
     if task["status"] != "waiting":
-        return 409, f"Task isn't waiting (it's {task['status']})."
+        return not_waiting(task)
     expected = ("approve", "deny") if waiting.get("kind") == "approval" else ("done",)
     if action not in expected:
         return 409, f"This task is waiting for: {' or '.join(expected)}."
-    waiting.update({"decision": action, "note": note[:500]})
-    store.update_task(task_id, status="queued", waiting=waiting)
-    return 200, {"approve": "Approved, Arty is carrying on.", "deny": "Denied, Arty will carry on without it.", "done": "Thanks, Arty is carrying on."}[action]
+    if waiting.get("kind") == "approval":
+        return answer_approval(task, waiting, action, note, by, card_id)
+    if not store.answer_waiting_task(task_id, {**waiting, "decision": action, "note": note[:500]}):
+        return 409, ALREADY_ANSWERED_TASK
+    return 200, ANSWERS[action]
 
 
 def public_task(task: dict, with_history: bool = False) -> dict:

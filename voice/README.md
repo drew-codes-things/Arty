@@ -40,6 +40,17 @@ The USB mic and the speakers are plugged into the Proxmox host. Only one contain
   `/var/lib/my-voice/wake.json`, pushed to the assistant over its mic stream). Saying "Arty off" / "Arty on" does the
   same by voice; while it's off the assistant only listens for "Arty on". The wake check primes whisper `tiny.en`
   with "Hey Arty. Arty on. Arty off." because unprimed it mishears the name in two-word phrases.
+- **Wake words**: the names the assistant answers to come from the one list kept on the brain (`GET /v1/wake-words`,
+  see [docs/API.md](../docs/API.md#wake-words)), shared with Arty Desktop and edited there or in the iPhone app under
+  More > Wake words. The assistant asks every minute, sending the version it has so the words only come back when they
+  changed, and keeps the last good list in `WAKE_WORDS_CACHE` (default `/var/lib/arty-voice/wake-words.json`, so the
+  unit needs `StateDirectory=arty-voice`) to use while the brain is away; with no list ever fetched it uses the built-in
+  names Arty, Artie, Arti, Ardy, Hearty and Harty. Words that break the brain's rules (`wake_word_rules.py`, the same
+  file as the brain's) are dropped, and the log names each dropped word and the rule it broke. If one fetch fails it tries again after 30 s, then 2 minutes, then every 5 minutes. The matching rules stay the assistant's own: a name needs "hey",
+  "hi" or "ok" before it (a headset or a follow-up may use the bare name, except "Hearty", which is too common alone),
+  "Arty" also matches a spelled-out "R T", and "<name> on" / "<name> off" switch the wake word. The wake check is
+  primed with the list's first name. The "Hey Arty" spotter below only knows "Hey Arty": other names go through the
+  whisper checks.
 
 ## When a request has ended
 
@@ -59,6 +70,7 @@ request anyway after 1.6 s. On the recorded test phrases this cut the wait after
 | `SMART_TURN_MODEL` | `/opt/ai-arty/models/smart-turn-v3.2-cpu.onnx` | |
 | `SILERO_VAD_MODEL` | `/opt/ai-arty/models/silero_vad.onnx` | |
 | `EXPRESSIVE_VOICE` | `on` | `off` speaks every reply at one steady speed. On, each sentence gets a small speed change from its punctuation and wording (questions, exclamations, lists, long sentences, bad news); Piper has no pitch control, so only speed changes here |
+| `WAKE_WORDS_CACHE` | `/var/lib/arty-voice/wake-words.json` | where the last good wake word list from the brain is kept for when the brain is away |
 | `HEARING_WORDS` | `on` | `off` stops the assistant fetching names (people, devices, apps) from the brain's `GET /v1/hearing-words` every 15 minutes to prime speech recognition. The names are never logged |
 | `THINKING_CUE` | `on` | `off` removes the soft two-note acknowledgement played once when the brain has not started answering after `THINKING_CUE_SECONDS` |
 | `THINKING_CUE_SECONDS` | `1.8` | how long the brain may take before the acknowledgement plays (at least 0.5). The room speakers only: headset sessions never play it. If the brain decides an overheard remark was not for Arty and answers `(not for me)` after the delay, the hum has already played; that is a known limit |

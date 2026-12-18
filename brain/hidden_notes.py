@@ -26,6 +26,7 @@ import style
 import timing
 import tool_guide
 import turn_manner
+import unknowable
 import window_fit
 import written_calls
 from archive import message_text
@@ -46,7 +47,7 @@ NOTE_TEMPLATES = (
     steering.NOTHING_TO_SIGN_IN, steering.SEARCH_RESULTS_NOTE, steering.NOTHING_DONE_NOTE, steering.PRETEND_TOOLS_NOTE,
     steering.HALF_WRITTEN_CALL_NOTE, steering.EMPTY_REPLY_NOTE, steering.COURSEWORK_NOTE, steering.UNASKED_PRIVACY_NOTE,
     steering.HARMFUL_REWRITE_NOTE, steering.REMOTE_COMPUTER_NOTE, steering.OWN_SCREEN_NOTE,
-    steering.TOPIC_GIVEN_NOTE, turn_manner.MOOD_NOTE, turn_manner.LONG_GAP_NOTE,
+    steering.TOPIC_GIVEN_NOTE, unknowable.UNKNOWABLE_NOTE, turn_manner.MOOD_NOTE, turn_manner.LONG_GAP_NOTE,
     turn_manner.TYPED_NOTE, turn_manner.SPOKEN_NOTE, revision_plan.PLAN_NOTE, date_gap.DATES_NOTE, date_gap.DATES_LINE,
     reply_rules.FAILED_NOTE, docs_reading.DOCS_NOTE,
     docs_reading.UNCONFIRMED_NOTE, sharing.SENT_NOTE, window_fit.LEFT_OUT_ASK, fresh_answer.FRESH_ANSWER,
@@ -59,7 +60,8 @@ SIDE_PROMPT_TEMPLATES = (
     research.ANSWER_PROMPT, shortcuts.RECAP_PROMPT, shortcuts.QUIZ_JUDGE_PROMPT, style.PROFILE_PROMPT, style.DRAFT_PROMPT,
     style.CHECK_PROMPT, lectures.SECTION_PROMPT, lectures.COMBINE_PROMPT, lectures.CARDS_PROMPT,
     memory_tidy.REPLACED_PROMPT, memory_facts.EXTRACT_PROMPT, email_watch.JUDGE_PROMPT, desktop_look.PICK_PROMPT,
-    example_checks.WRITER_PROMPT, private_check.CHECK_PROMPT, private_check.CHECK_SYSTEM,
+    example_checks.WRITER_PROMPT, private_check.CHECK_PROMPT, private_check.CHECK_SYSTEM, unknowable.UNKNOWABLE_PROMPT,
+    unknowable.UNKNOWABLE_IN_CONTEXT_PROMPT,
 )
 TOOL_GUIDE_TEMPLATES = (tool_guide.HEADING, *(rule.template for rule in tool_guide.GUIDE), *tool_guide.BROWSER_CONDUCT)
 

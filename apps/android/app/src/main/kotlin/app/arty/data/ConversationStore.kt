@@ -1,6 +1,7 @@
 package app.arty.data
 
 import app.arty.core.Attachment
+import app.arty.core.Delivery
 import app.arty.core.MainModel
 import app.arty.core.TurnReport
 import app.arty.core.TurnStatus
@@ -23,6 +24,11 @@ data class StoredMessage(
     val ratingId: Long? = null,
     val noRating: Boolean = false,
     val ratedText: String? = null,
+    val turnId: String? = null,
+    val delivery: Delivery? = null,
+    val attempts: Int = 0,
+    val retryAt: Long = 0L,
+    val mayBeTaken: Boolean = false,
 )
 
 /** One chat. [pendingJobId] is set while Arty is still answering, so the reply survives the app closing. */
@@ -33,6 +39,8 @@ data class Conversation(
     val updated: Long = System.currentTimeMillis(),
     val messages: List<StoredMessage> = emptyList(),
     val pendingJobId: String? = null,
+    val snoozedUntil: Long? = null,
+    val pendingThinking: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_MODEL = MainModel.ID
@@ -42,6 +50,10 @@ data class Conversation(
 
 /** Chats as one small JSON file each in the app's private storage. Nothing leaves the phone except what is sent to Arty. */
 class ConversationStore(root: File) : ConversationStorage {
+    private companion object {
+        const val DELIVERY_RULES = 3
+    }
+
     private val folder = File(root, "conversations").apply { mkdirs() }
 
     override fun list(): List<Conversation> =
@@ -59,6 +71,23 @@ class ConversationStore(root: File) : ConversationStorage {
         temporary.renameTo(target)
     }
 
+    fun dropHeldMessages(): Int {
+        var dropped = 0
+        list().forEach { conversation ->
+            val kept = conversation.messages.filter { it.delivery == null }
+            if (kept.size == conversation.messages.size) return@forEach
+            dropped += conversation.messages.size - kept.size
+            save(conversation.copy(messages = kept, pendingJobId = null, pendingThinking = false))
+        }
+        return dropped
+    }
+
+    private fun savedDelivery(message: JSONObject): Delivery? {
+        val saved = Delivery.entries.firstOrNull { it.name == message.optString("delivery") } ?: return null
+        val waitedUnderOlderRules = saved == Delivery.WAITING && message.optInt("deliveryRules") < DELIVERY_RULES
+        return if (waitedUnderOlderRules) Delivery.UNSURE else saved
+    }
+
     fun delete(id: String) {
         File(folder, "$id.json").delete()
     }
@@ -69,6 +98,8 @@ class ConversationStore(root: File) : ConversationStorage {
         .put("model", conversation.model)
         .put("updated", conversation.updated)
         .put("pendingJobId", conversation.pendingJobId ?: JSONObject.NULL)
+        .put("snoozedUntil", conversation.snoozedUntil ?: JSONObject.NULL)
+        .put("pendingThinking", conversation.pendingThinking)
         .put("messages", JSONArray().apply {
             conversation.messages.forEach { message ->
                 put(JSONObject()
@@ -83,6 +114,12 @@ class ConversationStore(root: File) : ConversationStorage {
                     .put("ratingId", message.ratingId ?: JSONObject.NULL)
                     .put("noRating", message.noRating)
                     .put("ratedText", message.ratedText ?: JSONObject.NULL)
+                    .put("turnId", message.turnId ?: JSONObject.NULL)
+                    .put("delivery", message.delivery?.name ?: JSONObject.NULL)
+                    .put("deliveryRules", DELIVERY_RULES)
+                    .put("attempts", message.attempts)
+                    .put("retryAt", message.retryAt)
+                    .put("mayBeTaken", message.mayBeTaken)
                     .put("attachments", JSONArray().apply {
                         message.attachments.forEach {
                             put(JSONObject().put("id", it.fileId).put("name", it.name).put("mime", it.mime).put("kind", it.kind).put("size", it.size))
@@ -99,6 +136,8 @@ class ConversationStore(root: File) : ConversationStorage {
             model = TurnStatus.savedModel(json.optString("model", Conversation.DEFAULT_MODEL)),
             updated = json.optLong("updated"),
             pendingJobId = if (json.isNull("pendingJobId")) null else json.optString("pendingJobId"),
+            snoozedUntil = if (json.isNull("snoozedUntil")) null else json.optLong("snoozedUntil"),
+            pendingThinking = json.optBoolean("pendingThinking"),
             messages = (0 until messages.length()).map { index ->
                 val message = messages.getJSONObject(index)
                 val tools = message.optJSONArray("tools") ?: JSONArray()
@@ -115,6 +154,11 @@ class ConversationStore(root: File) : ConversationStorage {
                     ratingId = if (message.isNull("ratingId")) null else message.optLong("ratingId"),
                     noRating = message.optBoolean("noRating"),
                     ratedText = if (message.isNull("ratedText")) null else message.optString("ratedText"),
+                    turnId = if (message.isNull("turnId")) null else message.optString("turnId"),
+                    delivery = savedDelivery(message),
+                    attempts = message.optInt("attempts"),
+                    retryAt = message.optLong("retryAt"),
+                    mayBeTaken = message.optBoolean("mayBeTaken"),
                     attachments = (0 until attachments.length()).map { at ->
                         val file = attachments.getJSONObject(at)
                         Attachment(file.getString("id"), file.optString("name"), file.optString("mime"), file.optString("kind", "other"), file.optLong("size"))

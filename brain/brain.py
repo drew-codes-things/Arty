@@ -26,6 +26,7 @@ from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import NamedTuple
 
+import allow_cards
 import app_api
 import artybox_app
 import caller_origin
@@ -41,6 +42,7 @@ import conversation_delete
 import content_rules
 import content_screen
 import date_gap
+import day_meant
 import desktop_look
 import devices
 import drafts
@@ -95,10 +97,12 @@ import style
 import thinking_choice
 import tool_sandbox
 import turn_records
+import unknowable
+import wake_words
 import web_app
 import weekly_recap
 
-from announcements import record_announcement, wait_for_announcements
+from announcements import record_announcement, wait_for_announcements, wait_seconds
 from api_support import (IDENTITY_NONCE, optional_int, ApiError, same_secret, identity_proofs, text_field, list_limit,
     valid_messages, client_name)
 import archive
@@ -141,6 +145,7 @@ ALERT_TOKEN = os.environ.get("ALERT_TOKEN", "")  # Uptime Kuma's webhook puts th
 MAX_BODY_BYTES = 64 * 1024 * 1024  # chat requests can carry full-size photos as base64
 UNKEYED_BODY_BYTES = 4096
 TASK_ACTIONS = ("done", "approve", "deny", "cancel")
+CARD_ANSWERS = {"allow": "approve", "deny": "deny"}
 REQUEST_IDLE_SECONDS = 60
 STREAM_WORKING_EVERY_SECONDS = 15
 MAX_RUNNING_CHAT_JOBS = 4
@@ -235,6 +240,8 @@ def answered_turn(messages, requested_model, client_tools, skip_groups, on_text,
     messages, timed = date_gap.taken_times(messages)
     if (undone := undo_held_reply(messages, client, caller)) is not None:
         return undone, [UNDO_HELD_TOOL], {}, None
+    if (closed := closed_card_reply(messages, client, caller)) is not None:
+        return closed, [allow_cards.WITHDRAWN_TOOL], {}, None
     later, messages, answering_now = answer_later_or_now(messages, client, date_gap.question_sent(timed), confidence)
     if later is not None:
         return later, [later_queue.QUEUED_TOOL], {}, None
@@ -247,11 +254,40 @@ def answered_turn(messages, requested_model, client_tools, skip_groups, on_text,
             answer, tools_used, raw, client_calls = turn_answer(messages, requested_model, client_tools, skip_groups, on_text,
                                                                 client, any_installed, agent, on_thinking, on_model,
                                                                 early_text_replaced, names_a_model)
+            raw = thinking_choice.reported_in(raw)
         except (main_calls.MainModelDown, model_choice.PickedModelGone) as down:
             return held.with_undo_note(str(down)), [], {}, None
     if gpu_wait.is_timed(raw, alone, agent):
         gpu_wait.reply_times.record(time.monotonic() - started, gpu_wait.busy_check.known(), raw)
+    raise_chat_card(answer, conversation_key(messages, client, caller), turn_key)
     return held.with_undo_note(phone.only_from_code(answer, tools_used)), tools_used, raw, client_calls
+
+
+def closed_card_reply(messages: list, client: str, caller: Caller) -> str | None:
+    if not messages or messages[-1].get("role") != "user":
+        return None
+    owner = conversation_key(messages, client, caller)
+    reason = policy.approved_reason(messages, message_text)
+    if reason is None:
+        allow_cards.withdraw_chat_cards(owner)
+        return None
+    reply = allow_cards.use_chat_yes(owner, policy.same_words(reason), policy.approval_key(messages, message_text))
+    if reply is not None:
+        archive_turn(connections.load_config(), user_words(message_text(messages[-1]), client), reply, [allow_cards.WITHDRAWN_TOOL])
+    return reply
+
+
+def feed_position(query: dict) -> tuple[int, float]:
+    try:
+        return max(0, int((query.get("after") or ["0"])[0])), wait_seconds((query.get("wait") or ["0"])[0])
+    except ValueError:
+        raise ApiError(400, "after must be a whole number and wait a finite number of seconds") from None
+
+
+def raise_chat_card(answer: str, owner: str, turn_key: str) -> None:
+    reason = policy.asked_reason(answer) if isinstance(answer, str) else None
+    if reason is not None:
+        allow_cards.raise_chat_card(owner, turn_key, policy.same_words(reason))
 
 
 def undo_held_reply(messages: list, client: str, caller: Caller) -> str | None:
@@ -309,11 +345,12 @@ def has_hung_up(connection: socket.socket) -> bool:
 def picker_entries(config: dict, wants_remote: bool) -> list[dict]:
     main = models.find(config.get("model", ""))
     listed = [{"id": MODEL_ID, "object": "model", "owned_by": "home", "model": main["name"] if main else "",
-               "description": arty_description(config, main)}]
+               "description": arty_description(config, main), "can_think": thinking_choice.can_think(main)}]
     listed += [{"id": f"{models.DROPDOWN_PREFIX}{m['name']}", "name": f"Arty ({models.display_name(m['name'])}{'' if m['tools'] else ', no tools'}"
                                                                     f"{'' if models.is_available(m) else ', ' + models.OFFLINE_MARK})",
                 "label": models.display_name(m["name"]), "object": "model", "owned_by": "home", "model": m["name"],
-                "description": models.summary(m), "available": models.is_available(m), "restricted": models.is_restricted(m)}
+                "description": models.summary(m), "available": models.is_available(m), "restricted": models.is_restricted(m),
+                "can_think": thinking_choice.can_think(m)}
                for m in models.chat_models() + (models.remote_chat_models() if wants_remote else [])]
     listed += models.solo_entries()
     listed += local_addon.listed_models() if local_addon else []
@@ -503,6 +540,10 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
             log.info("a go-ahead came after the day it was for; asked about rescheduling instead")
             archive_turn(config, said, stale, [date_gap.STALE_TOOL])
             return stale, [date_gap.STALE_TOOL], {}, None
+        if messages[-1].get("role") == "user" and (meant := day_meant.turn_answer(local_zone(config))) is not None:
+            log.info("a question about the day an earlier message meant was answered from when it was sent")
+            archive_turn(config, said, meant, [day_meant.TOOL])
+            return meant, [day_meant.TOOL], {}, None
     if last_user is not None and not remote_turn and client != later_queue.LATER_CLIENT:
         if quizzing := personal.quiz_turn(said, lambda q, e, g: judge_answer(config, q, e, g), client,
                                           asks_for_something_else(said)):
@@ -668,9 +709,9 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
                            draft.everything() if draft and not early_text_replaced else "", said if last_user is not None else "",
                            config["model"], config.get("keep_alive"), state.get("prefix"), outcome.get("sandbox_line", ""))
         evidence = confidence_check.turn_evidence(state["messages"], looked_up.notes) if confidence_check.is_on() else ""
-        checked = confidence_check.checked_answer(honest, said if last_user is not None else "", evidence, config["model"],
-                                                  config.get("keep_alive"), state.get("prefix"),
-                                                  confidence_check.earlier_exchange(messages))
+        checked = honest if unknowable.HELD_TOOL in outcome["tools_used"] else confidence_check.checked_answer(
+            honest, said if last_user is not None else "", evidence, config["model"], config.get("keep_alive"),
+            state.get("prefix"), confidence_check.earlier_exchange(messages))
         if checked != honest:
             outcome["tools_used"].append(confidence_check.HELD_TOOL)
         honest = checked
@@ -1002,7 +1043,7 @@ class Handler(BaseHTTPRequestHandler):
             form = (f"<p><b>{escape(task['title'])}</b></p><p>{escape(waiting.get('message', ''))}</p>"
                     f"<form method=post><button style='font-size:1.2rem;padding:.6rem 1.4rem'>{escape(action.title())}</button></form>")
             return self.send_html(200, f"Task #{task['id']}: {action}?", form)
-        status, message = decide_task(task["id"], action)
+        status, message = decide_task(task["id"], action, by=allow_cards.NOTIFICATION_LINK_LABEL)
         return self.send_html(status, message, "")
 
     def do_GET(self):
@@ -1130,7 +1171,8 @@ class Handler(BaseHTTPRequestHandler):
                 {"id": f"{models.DROPDOWN_PREFIX}{m['name']}", "object": "model", "owned_by": "home", "model": m["name"],
                  "label": models.display_name(m["name"]), "description": models.summary(m), "coding": models.is_for_coding(m["name"], coding_name),
                  "context_tokens": models.context_tokens(config, m["name"]), "reply_tokens": reply_size, "agent_sampling": models.agent_sampling(config, m["name"]),
-                 "available": models.is_available(m), "restricted": models.is_restricted(m)}
+                 "available": models.is_available(m), "restricted": models.is_restricted(m),
+                 "can_think": thinking_choice.can_think(m)}
                 for m in downloaded]})
         if segments in (["v1", "models"], ["models"]):
             listed = [{"id": MODEL_ID, "object": "model", "owned_by": "home"}]
@@ -1170,6 +1212,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, public_task(task, with_history="history" in query))
         if segments == ["v1", "schedules"]:
             return self.send_json(200, {"schedules": store.list_schedules(include_disabled="all" in query)})
+        if segments == ["v1", "wake-words"]:
+            return self.send_json(*wake_words.answer_get(query))
         if segments == ["v1", "hearing-words"]:
             device_names = [device["name"] for device in store.list_devices()]
             return self.send_json(200, {"words": hearing_words.hearing_words(memory_graph(), device_names, phone.COMMON_APPS)})
@@ -1191,9 +1235,10 @@ class Handler(BaseHTTPRequestHandler):
             if lecture is None:
                 raise ApiError(404, "no such lecture")
             return self.send_json(200, lecture)
+        if segments == ["v1", "allow-cards"]:
+            return self.send_allow_cards(query)
         if segments == ["v1", "announcements"]:
-            after = int((query.get("after") or ["0"])[0])
-            wait = float((query.get("wait") or ["0"])[0])
+            after, wait = feed_position(query)
             found = wait_for_announcements(after, wait)
             return self.send_json(200, {"announcements": found, "last": found[-1]["id"] if found else max(after, store.latest_announcement_id())})
         if segments == ["v1", "conversations"]:
@@ -1250,6 +1295,29 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             log.exception("request failed")
             self.send_json(500, {"error": {"message": GENERIC_ERROR}})
+
+    def do_PUT(self):
+        segments, _ = self.route()
+        if self.refused_another_account():
+            return
+        if is_room_key(self.headers.get("Authorization", "")):
+            return self.room_request("PUT", segments)
+        if not self.authorised():
+            return
+        try:
+            self.dispatch_put(segments, self.body())
+        except ApiError as error:
+            self.send_json(error.status, {"error": {"message": str(error)}})
+        except CLIENT_DROPPED_ERRORS:
+            log.info("%s hung up before the answer (%s)", self.address_string(), self.path.split("?")[0])
+        except Exception:
+            log.exception("request failed")
+            self.send_json(500, {"error": {"message": GENERIC_ERROR}})
+
+    def dispatch_put(self, segments, request):
+        if segments == ["v1", "wake-words"]:
+            return self.send_json(*wake_words.answer_put(request))
+        self.send_json(404, {"error": {"message": "not found"}})
 
     def do_DELETE(self):
         segments, _ = self.route()
@@ -1337,6 +1405,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def caller(self, request: dict) -> Caller:
         return caller_identity(self.headers.get("Authorization", ""), request, self.headers.get("X-Arty-Chat-Id", ""))
+
+    def answer_label(self, request: dict) -> str:
+        return allow_cards.answer_label(remote_caller(self.headers.get("Authorization", "")), request.get("via"))
+
+    def send_allow_cards(self, query: dict):
+        after, wait = feed_position(query)
+        cards, last = allow_cards.feed(self.caller({}).owner, after, wait)
+        return self.send_json(200, {"cards": cards, "last": last})
+
+    def answer_allow_card(self, card_id: str, answer: str, request: dict):
+        card = allow_cards.owned_card(card_id, self.caller(request).owner)
+        if card is None or card["kind"] != allow_cards.TASK_KIND:
+            raise ApiError(404, allow_cards.NO_SUCH_CARD)
+        status, message = decide_task(card["task_id"], CARD_ANSWERS[answer], str(request.get("message", "")),
+                                      by=self.answer_label(request), card_id=card["id"])
+        return self.send_json(status, {"message": message, "card": allow_cards.public(store.get_allow_card(card["id"]))})
 
     def turn_key(self, request: dict, caller: Caller) -> str:
         return turn_key_for(caller, request, self.headers.get(TURN_ID_HEADER, ""))
@@ -1433,18 +1517,24 @@ class Handler(BaseHTTPRequestHandler):
             created = store.create_task(title, instructions, "api")
             return self.send_json(201, public_task(created))
         if len(segments) == 4 and segments[:2] == ["v1", "tasks"] and segments[2].isdigit() and segments[3] in TASK_ACTIONS:
-            status, message = decide_task(int(segments[2]), segments[3], str(request.get("message", "")))
+            status, message = decide_task(int(segments[2]), segments[3], str(request.get("message", "")),
+                                          by=self.answer_label(request))
             return self.send_json(status, {"message": message})
+        if len(segments) == 4 and segments[:2] == ["v1", "allow-cards"] and segments[3] in CARD_ANSWERS:
+            return self.answer_allow_card(segments[2], segments[3], request)
         if segments == ["v1", "schedules"]:
             created, message = create_schedule(request, connections.load_config().get("crisis_help"))
             if created is None:
                 raise ApiError(400, message)
             return self.send_json(201, {**created, "message": message})
         if len(segments) == 5 and segments[:3] == ["v1", "chat", "turns"] and segments[4] == "stop":
-            stopped = turn_records.records.stop(self.turn_key({"turn_id": segments[3]}, self.caller(request)))
-            if stopped is None:
+            stopped_key = self.turn_key({"turn_id": segments[3]}, self.caller(request))
+            stopped = turn_records.records.stop(stopped_key)
+            withdrawn = allow_cards.withdraw_turn(stopped_key)
+            if stopped is None and not withdrawn:
                 raise ApiError(404, NO_SUCH_TURN)
-            return self.send_json(200, {"stopped": stopped.stopped})
+            withdrawn_cards = {"withdrawn": withdrawn} if withdrawn else {}
+            return self.send_json(200, {"stopped": bool(stopped and stopped.stopped), **withdrawn_cards})
         if segments == ["v1", "chat", "jobs"]:
             messages = valid_messages(request.get("messages"))
             try:
@@ -1871,6 +1961,7 @@ def init_storage(config):
     ratings.init()
     later_queue.init()
     media.init()
+    wake_words.init()
 
 
 LOCAL_ADDON = "local_addon"

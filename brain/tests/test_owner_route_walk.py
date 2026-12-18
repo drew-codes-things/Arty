@@ -21,7 +21,7 @@ import web_app  # noqa: E402
 SEGMENTS = "segments"
 WHOLE, PREFIX, SUFFIX = "whole", "prefix", "suffix"
 PLACEHOLDER = "1"
-METHODS = ("GET", "POST", "DELETE")
+METHODS = ("GET", "POST", "PUT", "DELETE")
 NO_CREDENTIAL = 401
 REMOTE_CLAIMS = (
     {},
@@ -50,11 +50,12 @@ OPEN_FIRST_SEGMENTS = frozenset({
 })
 OWNER_ROUTES_THE_WALK_MUST_FIND = ("/v1/chat/completions", "/v1/devices", "/v1/memory", "/v1/tasks", "/v1/held",
                                    "/v1/ratings/export", "/v1/device/approve", "/v1/remote/1", "/v1/devices/1",
-                                   "/v1/artybox/character", "/v1/devices/1/remote-control", "/v1/chat/turns/1/stop")
+                                   "/v1/artybox/character", "/v1/devices/1/remote-control", "/v1/chat/turns/1/stop",
+                                   "/v1/wake-words")
 REFUSED_BODY = {"name": 5, "device_code": 5, "offer": 5, "session": 5, "proof": 5}
 FORBIDDEN = 403
 HANDLER = "Handler"
-REQUEST_METHODS = ("do_DELETE", "do_GET", "do_POST")
+REQUEST_METHODS = ("do_DELETE", "do_GET", "do_POST", "do_PUT")
 KEY_CHECK = "if not self.authorised():\n    return"
 OPEN_BEFORE_THE_KEY_CHECK = {
     "do_GET": ("segments, query = self.route()", "self.refused_another_account()", "segments[:1] == ['hooks']",
@@ -66,6 +67,8 @@ OPEN_BEFORE_THE_KEY_CHECK = {
                 "segments[:2] == ['v1', 'device'] and segments[2:] in (['start'], ['token'])",
                 "segments[:2] == ['link', 'phone'] and segments[2:] in (['begin'], ['finish'])",
                 "is_room_key(self.headers.get('Authorization', ''))"),
+    "do_PUT": ("segments, _ = self.route()", "self.refused_another_account()",
+               "is_room_key(self.headers.get('Authorization', ''))"),
     "do_DELETE": ("segments, _ = self.route()", "self.refused_another_account()"),
 }
 MAIN_KEY_ONLY_ROUTES = (("GET", "/v1/ratings/export"), ("GET", "/v1/phone-link/offers/1"), ("POST", "/v1/rules"),
@@ -275,7 +278,7 @@ class RouteWalk(unittest.TestCase):
 
 
 class KeyCheckComesFirst(unittest.TestCase):
-    def test_the_handler_answers_only_get_post_and_delete(self):
+    def test_the_handler_answers_only_get_post_put_and_delete(self):
         self.assertEqual(sorted(request_methods(brain_handler())), list(REQUEST_METHODS))
         self.assertEqual(sorted(name for name in dir(brain.Handler) if name.startswith("do_")), list(REQUEST_METHODS))
 

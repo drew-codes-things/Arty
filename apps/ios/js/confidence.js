@@ -14,7 +14,9 @@ export function confidenceFor({ confidenceOn, confidencePercent }) {
 }
 
 export const HELD_TOOL = "confidence_held";
+export const UNKNOWABLE_HELD_TOOL = "unknowable_held";
+const HIDDEN_TOOLS = new Set([HELD_TOOL, UNKNOWABLE_HELD_TOOL]);
 
 export function shownTools(tools) {
-  return (tools ?? []).filter((tool) => tool !== HELD_TOOL);
+  return (tools ?? []).filter((tool) => !HIDDEN_TOOLS.has(tool));
 }

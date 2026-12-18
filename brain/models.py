@@ -462,7 +462,8 @@ def solo_entries() -> list[dict]:
     for _name, model in solo_installed():
         entries.append({"id": f"{SOLO_PREFIX}{model['name']}", "name": SOLO_LABEL.format(name=display_name(model["name"])),
                         "label": display_name(model["name"]), "restricted": is_restricted(model),
-                        "object": "model", "owned_by": "home", "model": model["name"], "description": SOLO_DESCRIPTION})
+                        "object": "model", "owned_by": "home", "model": model["name"], "description": SOLO_DESCRIPTION,
+                        "can_think": bool(model.get("thinking"))})
     return entries
 
 

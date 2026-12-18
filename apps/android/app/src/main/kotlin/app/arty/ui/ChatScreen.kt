@@ -103,9 +103,11 @@ import app.arty.core.TurnStatus
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import app.arty.core.Attachment
 import app.arty.core.MainModel
@@ -113,6 +115,7 @@ import app.arty.core.MessageStamp
 import app.arty.core.ModelOption
 import app.arty.core.ReplyMode
 import app.arty.core.ConfidenceSetting
+import app.arty.core.ToolChips
 import app.arty.data.Conversation
 import app.arty.data.StoredMessage
 import kotlinx.coroutines.delay
@@ -162,6 +165,7 @@ private fun ChatLayout(vm: ArtyViewModel, drawer: androidx.compose.material3.Dra
     ) {
         Column(Modifier.fillMaxSize().imePadding()) {
             ChatTopBar(vm, onMenu = { scope.launch { drawer.open() } })
+            SnoozeNote(vm)
             Box(Modifier.weight(1f)) {
                 if (vm.current.messages.isEmpty() && vm.thinkingSince == null) EmptyChat(onPick = { vm.send(it) })
                 else MessageList(vm)
@@ -247,7 +251,9 @@ private fun ModelRow(model: ModelOption, selected: Boolean, onClick: () -> Unit)
 private fun ChatTopBar(vm: ArtyViewModel, onMenu: () -> Unit) {
     var modelMenu by remember { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
+    var snoozing by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    if (snoozing) SnoozeDialog(vm, onDismiss = { snoozing = false })
     val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) vm.startCall() else vm.notice = "Calls need microphone access. You can allow it in Settings > Apps > Arty."
     }
@@ -290,6 +296,11 @@ private fun ChatTopBar(vm: ArtyViewModel, onMenu: () -> Unit) {
                     text = { Text("Read every reply aloud", style = MaterialTheme.typography.bodyMedium) },
                     trailingIcon = { Switch(checked = vm.autoSpeak, onCheckedChange = { vm.toggleAutoSpeak() }) },
                     onClick = { vm.toggleAutoSpeak() },
+                )
+                DropdownMenuItem(
+                    text = { Text("Snooze this chat", style = MaterialTheme.typography.bodyMedium) },
+                    enabled = vm.current.messages.isNotEmpty(),
+                    onClick = { moreMenu = false; snoozing = true },
                 )
                 DropdownMenuItem(
                     text = { Text("Stop speaking", style = MaterialTheme.typography.bodyMedium) },
@@ -365,7 +376,7 @@ private fun MessageList(vm: ArtyViewModel) {
     ) {
         itemsIndexed(messages, key = { index, _ -> messageKey(chatId, index) }) { index, message ->
             Box(Modifier.arrival(this, arrivals, messageKey(chatId, index))) {
-                if (message.role == "user") UserBubble(message) else ArtyMessage(message, index, vm)
+                if (message.role == "user") UserBubble(message, vm) else ArtyMessage(message, index, vm)
             }
         }
         vm.thinkingSince?.let { since ->
@@ -379,7 +390,7 @@ private const val THINKING_KEY = "thinking"
 private fun messageKey(chatId: String, index: Int) = "$chatId:$index"
 
 @Composable
-private fun UserBubble(message: StoredMessage) {
+private fun UserBubble(message: StoredMessage, vm: ArtyViewModel) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         message.attachments.forEach { FileChip(it.name, kindLabel(it)) }
         if (message.content.isNotBlank()) Text(
@@ -389,6 +400,7 @@ private fun UserBubble(message: StoredMessage) {
                 .background(ArtyColors.Raised, YourBubbleShape)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         )
+        DeliveryNote(message, vm)
     }
 }
 
@@ -407,16 +419,20 @@ private fun ArtyMessage(message: StoredMessage, index: Int, vm: ArtyViewModel) {
                 }
                 return@Column
             }
+            if (message.report?.thinkingNotUsed == true) {
+                Text(ReplyMode.THINKING_NOT_USED_NOTE, style = MaterialTheme.typography.labelMedium, color = ArtyColors.TextDim)
+            }
             MarkdownText(message.content)
             PhoneAction.fromJson(message.phoneAction)?.let { action ->
                 ArtyOutlinedButton(onClick = { vm.openPhoneAction(action) }, modifier = Modifier.padding(top = 6.dp)) {
                     Text(action.buttonLabel, color = ArtyColors.SignalText)
                 }
             }
-            if (message.tools.isNotEmpty()) {
+            val shownTools = ToolChips.shown(message.tools)
+            if (shownTools.isNotEmpty()) {
                 Spacer(Modifier.size(6.dp))
                 Text(
-                    "used " + message.tools.distinct().joinToString(" · ") { it.substringAfter("__").replace('_', ' ') },
+                    "used " + shownTools.distinct().joinToString(" · ") { it.substringAfter("__").replace('_', ' ') },
                     style = MaterialTheme.typography.labelSmall, color = ArtyColors.TextFaint,
                 )
             }
@@ -647,7 +663,7 @@ private fun InputBar(vm: ArtyViewModel) {
             .border(1.dp, if (composerFocused) ArtyColors.LineControl else ArtyColors.LineStrong, ComposerShape),
     ) {
         PendingFiles(vm.pendingFiles, vm::removePending)
-        ReplyModeSwitch(vm.replyMode, vm::chooseReplyMode)
+        ReplyModeSwitch(vm.replyMode, vm.thinkingAvailable, vm::chooseReplyMode)
         Row(
             Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.Bottom,
@@ -715,27 +731,38 @@ private val ReplyModeShape = RoundedCornerShape(percent = 50)
 private val MinTouchTarget = 48.dp
 
 @Composable
-private fun ReplyModeSwitch(chosen: ReplyMode, onChoose: (ReplyMode) -> Unit) {
+private fun ReplyModeSwitch(chosen: ReplyMode, thinkingAvailable: Boolean, onChoose: (ReplyMode) -> Unit) {
+    val shown = ReplyMode.shown(chosen, thinkingAvailable)
     Row(
         Modifier.padding(start = 8.dp, end = 8.dp).selectableGroup(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ReplyMode.entries.forEach { mode -> ReplyModeOption(mode, mode == chosen) { onChoose(mode) } }
+        ReplyMode.entries.forEach { mode ->
+            ReplyModeOption(mode, mode == shown, enabled = thinkingAvailable || !mode.thinks) { onChoose(mode) }
+        }
+    }
+    if (!thinkingAvailable) {
+        Text(
+            ReplyMode.CANT_THINK_NOTE,
+            style = MaterialTheme.typography.labelMedium,
+            color = ArtyColors.TextDim,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        )
     }
 }
 
 @Composable
-private fun ReplyModeOption(mode: ReplyMode, selected: Boolean, onClick: () -> Unit) {
+private fun ReplyModeOption(mode: ReplyMode, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     Box(
         Modifier.sizeIn(minWidth = MinTouchTarget, minHeight = MinTouchTarget)
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
-            .clearAndSetSemantics { contentDescription = mode.description },
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .clearAndSetSemantics { contentDescription = if (enabled) mode.description else "${mode.label}: ${ReplyMode.CANT_THINK_NOTE}" },
         contentAlignment = Alignment.Center,
     ) {
         Text(
             mode.label,
             style = MaterialTheme.typography.labelLarge,
-            color = if (selected) ArtyColors.Text else ArtyColors.TextDim,
+            color = if (selected) ArtyColors.Text else if (enabled) ArtyColors.TextDim else ArtyColors.TextFaint,
             modifier = Modifier.clip(ReplyModeShape)
                 .background(if (selected) ArtyColors.Raised else Color.Transparent, ReplyModeShape)
                 .border(1.dp, if (selected) ArtyColors.LineStrong else Color.Transparent, ReplyModeShape)

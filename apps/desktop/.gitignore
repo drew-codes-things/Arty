@@ -23,3 +23,4 @@ native-host/
 .venv.update-state
 .venv.update-state.tmp
 .arty-requirements-failed
+wake_words.json

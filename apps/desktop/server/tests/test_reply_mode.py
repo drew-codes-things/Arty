@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 import arty_server
 from process import brain
 from process.notice import Notice
+from process.wake_words import SharedWakeWords
 
 client = TestClient(arty_server.app, base_url="http://127.0.0.1:8765")
 HEADERS = {"X-Arty-Token": arty_server.TOKEN}
@@ -192,12 +193,12 @@ def test_copied_must_be_a_real_boolean(monkeypatch):
     assert seen == []
 
 
-def test_a_wake_word_request_is_sent_without_thinking(monkeypatch):
+def test_a_wake_word_request_is_sent_without_thinking(monkeypatch, tmp_path):
     seen = recorded_replies(monkeypatch)
     monkeypatch.setattr(arty_server, "Ear", OnePhrase)
     monkeypatch.setattr(arty_server, "whisper", lambda: None)
     monkeypatch.setattr(arty_server, "transcribe_audio", lambda *args, **kwargs: "Arty, what's the time")
-    monkeypatch.setattr(arty_server, "WAKE_WORDS", ["arty"])
+    monkeypatch.setattr(arty_server, "WAKE_LIST", SharedWakeWords(None, None, tmp_path / "wake_words.json"))
     client.get("/wake/listen?timeout=5", headers=HEADERS)
     assert len(seen) == 1 and seen[0][1] is False
 

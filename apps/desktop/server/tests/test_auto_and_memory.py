@@ -132,7 +132,8 @@ def test_the_picker_never_shows_an_engine_id_or_the_picture_helper():
 def test_an_older_brain_without_labels_or_auto_still_gets_both_groups():
     picked = brain.picker_models([{"id": "Arty", "model": "qwen3:14b"}, {"id": "arty/qwen3:14b", "name": "Arty (qwen3:14b)", "model": "qwen3:14b"}])
     assert _groups(picked) == [("arty", "Arty"), ("arty", "Arty Auto"), ("choose", "qwen3:14b")]
-    assert picked[1] == {"id": "auto", "name": "Arty Auto", "model": "", "description": brain.AUTO_HINT, "private": False, "group": "arty"}
+    assert picked[1] == {"id": "auto", "name": "Arty Auto", "model": "", "description": brain.AUTO_HINT, "private": False, "group": "arty",
+                         "can_think": None}
 
 
 def test_arty_is_the_default_and_a_remote_only_key_starts_on_its_first_remote_model():
@@ -282,3 +283,22 @@ def test_a_one_turn_pick_leaves_this_app_s_model_alone(monkeypatch, tmp_path):
     monkeypatch.setattr(arty_server.brain, "llm_stream", reply)
     list(arty_server._stream_reply("use qwen3:14b to say hi", speak=False))
     assert brain.current_model() == "Arty"
+
+
+def test_the_picker_carries_whether_each_model_can_think():
+    listed = [{"id": "Arty", "model": "m", "can_think": True},
+              {"id": "arty/a", "name": "Arty (a)", "model": "a", "can_think": False},
+              {"id": "arty/b", "name": "Arty (b)", "model": "b"}]
+    picked = {entry["id"]: entry["can_think"] for entry in brain.picker_models(listed)}
+    assert picked == {"Arty": True, "auto": None, "arty/a": False, "arty/b": None}
+
+
+def test_the_turn_numbers_pass_thinking_used_through():
+    assert brain.turn_numbers([{"model": "m", "thinking_used": False}], 0)["thinking_used"] is False
+    assert brain.turn_numbers([{"model": "m", "thinking_used": False}, {"thinking_used": True}], 0)["thinking_used"] is True
+    assert "thinking_used" not in brain.turn_numbers([{"model": "m"}], 0)
+
+
+def test_the_auto_entry_carries_the_brains_can_think():
+    picked = brain.picker_models([{"id": "Arty", "model": "m"}], {"id": "auto", "can_think": False})
+    assert [entry["can_think"] for entry in picked if entry["id"] == "auto"] == [False]

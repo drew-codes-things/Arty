@@ -8,6 +8,7 @@ const TASK_LABELS = { approve: 'Approve', deny: 'Deny', done: 'Done', cancel: 'C
 const ALLOWED_NOTE = '  (allowed)';
 const NOT_ALLOWED_NOTE = '  (not allowed)';
 const TOO_LATE_NOTE = '  (too late, nothing was done)';
+const WITHDRAWN_NOTE = '  (withdrawn when you interrupted, nothing was done)';
 const LINK_CARD_CLASS = 'link-ask';
 const PAGER_CLASS = 'card-pager';
 const PAGER_KEYS = { ArrowLeft: -1, ArrowRight: 1 };
@@ -167,6 +168,22 @@ function answeredNote(ok) {
   return ok ? ALLOWED_NOTE : NOT_ALLOWED_NOTE;
 }
 
+const openQuestions = new Map();
+
+function withdrawOpenQuestions() {
+  for (const [card, { actions, question }] of openQuestions) {
+    card.classList.add('done');
+    actions.remove();
+    stopPaging(card);
+    question.textContent += WITHDRAWN_NOTE;
+  }
+  openQuestions.clear();
+}
+
+function markWithdrawn(question) {
+  question.textContent = question.textContent.replace(/ {2}\((?:not )?allowed\)$/, '') + WITHDRAWN_NOTE;
+}
+
 function questionCard(text, onPress) {
   const card = document.createElement('div');
   card.className = 'ask';
@@ -177,6 +194,7 @@ function questionCard(text, onPress) {
   const guard = answerGuard();
   const buttons = STEP_ANSWERS.map(([label, ok]) => {
     const button = answerButton(label, guard, () => {
+      openQuestions.delete(card);
       card.classList.add('done');
       actions.remove();
       stopPaging(card);
@@ -187,15 +205,16 @@ function questionCard(text, onPress) {
   });
   actions.append(...buttons);
   card.append(question, actions);
+  openQuestions.set(card, { actions, question });
   flashNewQuestion(card, buttons, guard);
   startPaging(card);
   return card;
 }
 
 function stepQuestionCard(text, onAnswer) {
-  return questionCard(text, (ok, question) => {
+  return questionCard(text, async (ok, question) => {
     question.textContent += answeredNote(ok);
-    onAnswer(ok);
+    if (await onAnswer(ok) === false) markWithdrawn(question);
   });
 }
 

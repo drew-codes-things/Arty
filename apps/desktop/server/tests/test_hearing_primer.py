@@ -130,13 +130,15 @@ def test_recovery_is_printed_once_and_resets_the_wait(capsys):
     assert capsys.readouterr().out.count("are back") == 1
 
 
-def test_names_stay_out_of_the_wake_check_and_go_into_the_request(monkeypatch):
+def test_names_stay_out_of_the_wake_check_and_go_into_the_request(monkeypatch, tmp_path):
     import arty_server
+    from process.wake_words import SharedWakeWords
 
     class Words:
         def prompt(self, fixed=None):
             return f"Robin. {fixed}"
 
     monkeypatch.setattr(arty_server, "HEARING", Words())
-    assert arty_server._phrase_prompt(False) == arty_server.WAKE_PROMPT
-    assert arty_server._phrase_prompt(True) == f"Robin. {arty_server.WAKE_PROMPT}"
+    monkeypatch.setattr(arty_server, "WAKE_LIST", SharedWakeWords(None, None, tmp_path / "wake_words.json"))
+    assert arty_server._phrase_prompt(False) == "Arty."
+    assert arty_server._phrase_prompt(True) == "Robin. Arty."

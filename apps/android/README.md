@@ -70,6 +70,20 @@ internet, a fake server on another Wi-Fi could pass the challenge on to the real
   the model for each message and each reply says which model and role it used), then every model Arty offers, once
   each; a chat keeps the model it was set to. The bar under the message box shows turns, steps, speed, tokens,
   cache hit and how full the context window is.
+- **Outbox** - a message that never left the phone (no connection when the app tried to connect), or one a proxy
+  refused before the brain took it, stays in the chat as **Waiting to send** and is tried again after 2, 5, 15, 30 and then every 60 seconds, and at once when the phone gets
+  a connection back; **Send now** and **Delete** are under it. If the message was sent but no reply ever came (the
+  request timed out or dropped after it was sent, Arty restarted, or 20 minutes passed) it shows **May not have sent**
+  with **Retry** and **Delete**, and is never sent again by itself. Each message carries a `turn_id`, so if you tap
+  Retry on one that did arrive the brain follows the earlier turn instead of answering twice. The brain keeps turn ids
+  in memory for an hour and forgets them when it restarts, so Retry says "If it did arrive, Arty may answer twice" and
+  warns again when the message is over an hour old. A gateway error that can come after the brain took the
+  message (502, 504, 520, 527) is retried by itself for 50 minutes at most, then the message shows **May not have sent**. Retry on a failed reply uses a new turn id. Waiting messages are
+  dropped, with a notice, when you change Arty's address. The chat can't send another message while one
+  is held. Only the open chat is retried; a waiting message in another chat goes when you open it.
+- **Snooze** (More menu in a chat) - mutes the "Arty has replied" notification for that chat for 1 hour, until
+  tomorrow 8:00, 1 week or a time you pick. It shows under the top bar with a Clear button and is cleared when you open
+  the chat after it has passed. Snoozes are kept on the phone: chat settings aren't synced to Arty.
 - **Calls** - a hands-free voice call with Arty, from the app or the home-screen widget.
 - **Updates** - everything Arty sends you: reminders, the morning and evening briefings, task results and homelab
   alerts, with Approve / Deny on anything waiting for you. New ones also arrive as notifications. On the lock screen

@@ -35,6 +35,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 OWNER_FILE = HERE / "owner.txt"
 OFFSET_FILE = HERE / ".offset"
+CARDS_FILE = HERE / "sent-cards.json"
 HISTORY_MESSAGES = 8  # sent with each message: 8 to 12 (see trimmed)
 HISTORY_STEP_MESSAGES = 4
 TELEGRAM_LIMIT = 4096
@@ -46,6 +47,15 @@ TELEGRAM_NOTE = ("You are replying on Telegram. Keep replies short (under 1500 c
 
 NETWORK_ERRORS = (OSError, http.client.HTTPException, ValueError, RuntimeError)
 RETRY_SECONDS = 5
+CARD_ID = re.compile(r"[0-9a-f]{16}")
+CARD_CALLBACK = re.compile(rf"c:({CARD_ID.pattern}):(allow|deny)")
+CARD_TEXT_CHARS = 3500
+CARD_WAIT_SECONDS = 50
+CARD_BUTTONS = (("Allow", "allow"), ("Deny", "deny"))
+CARD_HEADING = "Arty wants your OK (task #{task}):"
+TASK_CARD_KIND = "task"
+PENDING = "pending"
+VIA = "telegram"
 
 
 def load_config(path: Path):
@@ -106,8 +116,8 @@ def telegram(method: str, http_timeout: int = 30, **params):
     return body["result"]
 
 
-def ask_brain(messages: list[dict]) -> str:
-    body = json.dumps({"model": "Arty", "messages": messages, "client": CLIENT_NAME}).encode()
+def ask_brain(messages: list[dict], chat_id: int) -> str:
+    body = json.dumps({"model": "Arty", "messages": messages, "client": CLIENT_NAME, "chat_id": f"{CLIENT_NAME}-{chat_id}"}).encode()
     request = urllib.request.Request(BRAIN_URL, data=body, headers={"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"})
     try:
         with urllib.request.urlopen(request, timeout=BRAIN_TIMEOUT_SECONDS) as response:
@@ -120,7 +130,7 @@ def ask_brain(messages: list[dict]) -> str:
 def task_action(task_id: int, action: str) -> str:
     """Answer a paused background task through the brain's API; returns its message."""
     base = BRAIN_URL.split("/v1/", 1)[0]
-    request = urllib.request.Request(f"{base}/v1/tasks/{task_id}/{action}", data=b"{}", method="POST",
+    request = urllib.request.Request(f"{base}/v1/tasks/{task_id}/{action}", data=json.dumps({"via": VIA}).encode(), method="POST",
                                      headers={"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"})
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
@@ -130,6 +140,106 @@ def task_action(task_id: int, action: str) -> str:
         return json_message(error.read(), fallback, fallback)
     except (urllib.error.URLError, TimeoutError) as error:
         return f"Couldn't reach the AI server ({error})."
+
+
+def brain_call(method: str, path: str, body: dict | None = None, http_timeout: int = 30) -> tuple[int, dict]:
+    data = json.dumps(body).encode() if body is not None else None
+    request = urllib.request.Request(f"{BRAIN_BASE}{path}", data=data, method=method,
+                                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"})
+    try:
+        with urllib.request.urlopen(request, timeout=http_timeout) as response:
+            return response.status, json.loads(response.read() or b"{}")
+    except urllib.error.HTTPError as error:
+        try:
+            return error.code, json.loads(error.read() or b"{}")
+        except ValueError:
+            return error.code, {}
+
+
+def answer_card(card_id: str, answer: str) -> tuple[str, dict | None]:
+    try:
+        status, body = brain_call("POST", f"/v1/allow-cards/{card_id}/{answer}", {"via": VIA})
+    except NETWORK_ERRORS as error:
+        return f"Couldn't reach the AI server ({error}).", None
+    card = body.get("card") if isinstance(body.get("card"), dict) else None
+    message = body.get("message") if isinstance(body.get("message"), str) else ""
+    if not message and isinstance(body.get("error"), dict):
+        message = str(body["error"].get("message") or "")
+    return message or (card or {}).get("line") or f"Error {status}", card
+
+
+def card_text(card: dict) -> str:
+    text = f"{CARD_HEADING.format(task=card.get('task_id'))}\n{str(card.get('text', ''))[:CARD_TEXT_CHARS]}"
+    return text if card.get("state") == PENDING else f"{text}\n\n{card.get('line', '')}"
+
+
+def card_markup(card_id: str) -> dict:
+    return {"inline_keyboard": [[{"text": label, "callback_data": f"c:{card_id}:{answer}"} for label, answer in CARD_BUTTONS]]}
+
+
+def load_sent_cards() -> dict:
+    try:
+        saved = json.loads(CARDS_FILE.read_text())
+    except (FileNotFoundError, ValueError):
+        return {"last": 0, "sent": {}}
+    if not isinstance(saved, dict) or not isinstance(saved.get("sent"), dict) or not isinstance(saved.get("last"), int):
+        return {"last": 0, "sent": {}}
+    return saved
+
+
+def save_sent_cards(state: dict) -> None:
+    pending = CARDS_FILE.with_name(CARDS_FILE.name + ".tmp")
+    pending.write_text(json.dumps(state))
+    os.replace(pending, CARDS_FILE)
+
+
+def close_card_message(chat_id: int, message_id: int, card: dict) -> None:
+    try:
+        telegram("editMessageText", chat_id=chat_id, message_id=message_id, text=card_text(card), reply_markup={"inline_keyboard": []})
+    except RuntimeError as error:
+        log.warning("couldn't update the Allow card message: %s", error)
+
+
+def show_card(card: dict, sent: dict, owner: int) -> None:
+    card_id = card.get("id")
+    if not isinstance(card_id, str) or not CARD_ID.fullmatch(card_id):
+        return
+    if card.get("state") == PENDING and card.get("kind") == TASK_CARD_KIND and card_id not in sent:
+        message = telegram("sendMessage", chat_id=owner, text=card_text(card), reply_markup=card_markup(card_id))
+        sent[card_id] = [owner, message["message_id"]]
+    elif card.get("state") != PENDING and card_id in sent:
+        chat_id, message_id = sent.pop(card_id)
+        close_card_message(chat_id, message_id, card)
+
+
+def follow_cards_once(state: dict) -> None:
+    owner = owner_id()
+    if owner is None:
+        time.sleep(CARD_WAIT_SECONDS)
+        return
+    status, body = brain_call("GET", f"/v1/allow-cards?after={state['last']}&wait={CARD_WAIT_SECONDS}",
+                              http_timeout=CARD_WAIT_SECONDS + 30)
+    if status != 200:
+        raise RuntimeError(f"the brain answered {status} for Allow cards")
+    for card in body.get("cards") or []:
+        if not isinstance(card, dict):
+            continue
+        try:
+            show_card(card, state["sent"], owner)
+        except RuntimeError as error:
+            log.warning("couldn't send an Allow card: %s", error)
+    state["last"] = max(state["last"], int(body.get("last") or 0))
+    save_sent_cards(state)
+
+
+def follow_cards() -> None:
+    state = load_sent_cards()
+    while True:
+        try:
+            follow_cards_once(state)
+        except NETWORK_ERRORS as error:
+            log.warning("following Allow cards failed: %s", error)
+            time.sleep(RETRY_SECONDS)
 
 
 def json_message(raw: bytes, missing: str, unreadable: str) -> str:
@@ -166,6 +276,9 @@ def handle_callback(query: dict):
     if (query.get("from") or {}).get("id") != owner_id():
         telegram("answerCallbackQuery", callback_query_id=query["id"], text="These buttons are for Arty's owner.")
         return
+    card = CARD_CALLBACK.fullmatch(data)
+    if card:
+        return handle_card_callback(query, card.group(1), card.group(2))
     match = re.fullmatch(r"t:(\d+):(approve|deny|done|cancel)", data)
     if not match:
         telegram("answerCallbackQuery", callback_query_id=query["id"], text="That button has expired.")
@@ -177,6 +290,14 @@ def handle_callback(query: dict):
         telegram("editMessageReplyMarkup", chat_id=message["chat"]["id"], message_id=message["message_id"],
                  reply_markup={"inline_keyboard": []})
         reply(message["chat"]["id"], result, reply_to=message["message_id"])
+
+
+def handle_card_callback(query: dict, card_id: str, answer: str) -> None:
+    result, card = answer_card(card_id, answer)
+    telegram("answerCallbackQuery", callback_query_id=query["id"], text=result[:190])
+    message = query.get("message")
+    if message and card and card.get("state") != PENDING:
+        close_card_message(message["chat"]["id"], message["message_id"], card)
 
 
 def chunks(text: str) -> list[str]:
@@ -349,7 +470,7 @@ def handle(message: dict, me: dict):
     thinking = threading.Event()
     threading.Thread(target=keep_typing, args=(chat_id, thinking), daemon=True).start()
     try:
-        answer = ask_brain([{"role": "system", "content": TELEGRAM_NOTE}, *history, asked])
+        answer = ask_brain([{"role": "system", "content": TELEGRAM_NOTE}, *history, asked], chat_id)
         answer = send_made_files(chat_id, answer, reply_to)
     finally:
         thinking.set()
@@ -428,6 +549,7 @@ def main():
     log.info("running as @%s; owner %s", me["username"], owner_id() or "not paired yet (send /pair <code> in a private chat)")
     offset = read_offset()
     threading.Thread(target=message_worker, name="messages", daemon=True).start()
+    threading.Thread(target=follow_cards, name="allow-cards", daemon=True).start()
     while True:
         try:
             updates = telegram("getUpdates", http_timeout=POLL_SECONDS + 10, offset=offset,

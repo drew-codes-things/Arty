@@ -10,6 +10,7 @@ import app.arty.core.ArtyConfig
 import app.arty.core.ConnectionChoice
 import app.arty.core.ServerAddress
 import app.arty.core.StoredConnection
+import app.arty.data.ConversationStore
 import java.net.InetAddress
 import java.security.GeneralSecurityException
 import java.security.KeyStore
@@ -28,6 +29,9 @@ object Connection {
     private const val PREFS = "arty-connection"
     private const val SEALED = "sealed"
     private const val UNREADABLE = "unreadable"
+    private const val HELD_DROPPED = "heldDropped"
+    private const val HELD_DROPPED_ONE = "Arty's address changed, so the message that was waiting to send was dropped."
+    private const val HELD_DROPPED_MANY = "Arty's address changed, so the messages that were waiting to send were dropped."
     private const val UNREADABLE_NOTICE = "The saved connection on this phone couldn't be read, so it was cleared. Enter Arty's details again or scan the setup code."
     private const val KEY_ALIAS = "arty-connection"
     private const val KEYSTORE = "AndroidKeyStore"
@@ -44,9 +48,23 @@ object Connection {
     fun isSet(context: Context): Boolean = current(context) != null
 
     fun save(context: Context, config: ArtyConfig) {
+        val previous = current(context)?.baseUrl?.let(::normalised)
         val cipher = Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, key()) }
         val sealed = cipher.iv + cipher.doFinal(StoredConnection.toJson(config).toByteArray())
         prefs(context).edit().putString(SEALED, Base64.encodeToString(sealed, Base64.NO_WRAP)).putBoolean(UNREADABLE, false).apply()
+        if (previous != null && previous != normalised(config.baseUrl)) dropHeldMessages(context)
+    }
+
+    private fun dropHeldMessages(context: Context) {
+        val dropped = ConversationStore(context.filesDir).dropHeldMessages()
+        if (dropped > 0) prefs(context).edit().putInt(HELD_DROPPED, dropped).apply()
+    }
+
+    fun takeHeldDroppedNotice(context: Context): String? {
+        val dropped = prefs(context).getInt(HELD_DROPPED, 0)
+        if (dropped == 0) return null
+        prefs(context).edit().remove(HELD_DROPPED).apply()
+        return if (dropped == 1) HELD_DROPPED_ONE else HELD_DROPPED_MANY
     }
 
     fun takeUnreadableNotice(context: Context): String? {
