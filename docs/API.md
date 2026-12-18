@@ -271,7 +271,9 @@ that lease ends. Making room on the GPU never unloads a PC model's runner; the e
     steps are kept for an hour, until an attempt finishes whole.
   - `GET /v1/chat/turns/{id}` (same turn and chat headers) returns `{"turn_id", "state": "running" | "done" |
     "failed", "stopped", "partial", "answer", "steps": [{"name", "arguments", "result", "state"}],
-    "last_confirmed_step", "pending", "finish_reason"}`. Step arguments and results are cut to 500 characters each.
+    "last_confirmed_step", "pending", "finish_reason", "heard"}`. Step arguments and results are cut to 500 characters each.
+    `heard` is what the person actually heard of a spoken reply, as reported with the stop below, or `null` when no
+    client reported it.
     `pending` lists the client tool calls still waiting for the app's decision and the sends or deletes held in their
     undo window from this turn's chat. 404 when there is no such turn.
   - `POST /v1/chat/turns/{id}/stop` stops a running turn: no further tool action runs, and a chat completion still
@@ -282,6 +284,9 @@ that lease ends. Making room on the GPU never unloads a PC model's runner; the e
     and no tool calls, and does not run the turn again for an hour, whether it then finished, was cut short or failed. A stopped
     chat job hands back the same: its `answer` and `partial` end at the stop and its `arty` has `"stopped": true`.
     The turn's `partial` and `answer` in `GET /v1/chat/turns/{id}` end at the stop too.
+    A client that speaks the reply can send `{"heard": "<what was spoken before the stop>"}` with the stop. It is kept
+    with the turn (up to 8,000 characters) as `heard`, also when the turn had already finished, so the record says how
+    much of the reply was really spoken; anything other than text there is a `400`.
     Stopping also withdraws any Allow card that turn raised and nobody has answered, even when the turn had already
     finished or the stop arrives before the card is raised; when it withdrew any, the answer also carries
     `"withdrawn": <count>`, and a

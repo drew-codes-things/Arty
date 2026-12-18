@@ -490,7 +490,7 @@ class Judging(unittest.TestCase):
         self.assertFalse(result["passed"])
 
     def test_slow_check_patterns_stop_at_the_time_limit_and_fail_the_run(self):
-        for pattern in (".*.*.*Z", r"\w*\w*\w*!", "(a*)?b"):
+        for pattern in (".*.*.*Z", r"\w*\w*\w*!", "a*a*a*b"):
             with self.subTest(pattern=pattern):
                 started = time.monotonic()
                 result, _ = self.replayed(said("a" * 20_000), expected=[], check={"kind": "matches", "text": pattern})
@@ -612,7 +612,7 @@ class Replay(WithStore):
         self.assertFalse(fail_cases.replay_running.locked())
 
     def test_a_slow_check_pattern_leaves_the_replay_lock_free(self):
-        case = {**judged_case([], {"kind": "matches", "text": "(a*)?b"}), "id": "case-slowcheck"}
+        case = {**judged_case([], {"kind": "matches", "text": ".*.*.*Z"}), "id": "case-slowcheck"}
         fail_cases.write_private(fail_cases.private_folder() / "case-slowcheck.json", {**case, "created": 0, "version": 1,
                                                                                      "source": {"kind": "task", "id": 0}})
         engine = ScriptedModels({FIRST_MODEL: [said("a" * 20_000)], SECOND_MODEL: [said("b")]})

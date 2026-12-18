@@ -1,6 +1,7 @@
 import io
 import re
 import wave
+from dataclasses import dataclass
 
 from prosody import sentence_prosody, split_sentences
 
@@ -113,6 +114,20 @@ class SpokenTurn:
             words, began, seconds = self.current
             partial = words_heard(words, (now - began - latency) / seconds)
         return " ".join(part for part in (*self.said, partial) if part)
+
+    def position(self, now: float, latency: float = 0.0) -> "SpokenPosition":
+        return SpokenPosition.of(self.heard(now, latency))
+
+
+@dataclass(frozen=True)
+class SpokenPosition:
+    text: str
+    words: int
+    characters: int
+
+    @classmethod
+    def of(cls, text: str) -> "SpokenPosition":
+        return cls(text, len(text.split()), len(text))
 
 
 def expressive_setting(environment) -> bool:

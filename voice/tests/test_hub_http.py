@@ -157,6 +157,45 @@ def test_only_the_assistant_switches_by_voice_and_the_mic_stream_hears_it(tmp_pa
     assert run_with_client(tmp_path, monkeypatch, scenario) == (True, 403, 200, {"wake_enabled": False})
 
 
+def test_the_listening_mode_is_set_from_the_page_saved_and_sent_to_the_mic_stream(tmp_path, monkeypatch):
+    async def scenario(client):
+        _, assistant_key = client.app["devices"].add("Arty", "assistant", "assistant")
+        microphone = client.app["microphone"]
+
+        async def quiet_subscribe():
+            return asyncio.Queue()
+
+        monkeypatch.setattr(microphone, "subscribe", quiet_subscribe)
+        monkeypatch.setattr(microphone, "unsubscribe", lambda queue: None)
+        ws = await client.ws_connect("/ws/mic", headers={"Authorization": f"Bearer {assistant_key}"})
+        first = await ws.receive_json()
+        bad = await client.post("/api/listen-mode", json={"mode": "shouting"})
+        switched = await client.post("/api/listen-mode", json={"mode": "muted"})
+        pushed = await ws.receive_json(timeout=5)
+        await ws.close()
+        status = await (await client.get("/api/status")).json()
+        again = await client.ws_connect("/ws/mic", headers={"Authorization": f"Bearer {assistant_key}"})
+        reconnected = await again.receive_json()
+        await again.close()
+        return first["listen_mode"], bad.status, switched.status, pushed, status["listen_mode"], reconnected["listen_mode"]
+
+    assert run_with_client(tmp_path, monkeypatch, scenario) == ("wake", 400, 200, {"listen_mode": "muted"}, "muted",
+                                                                 "muted")
+    assert voice_hub.ListenModeSwitch(set()).mode == "muted"
+
+
+def test_the_listening_mode_needs_login_and_same_site(tmp_path, monkeypatch):
+    async def scenario(client):
+        cross_site = await client.post("/api/listen-mode", json={"mode": "muted"},
+                                       headers={"Origin": "http://evil.example"})
+        client.session.cookie_jar.clear()
+        signed_out = await client.post("/api/listen-mode", json={"mode": "muted"})
+        return cross_site.status, signed_out.status
+
+    assert run_with_client(tmp_path, monkeypatch, scenario) == (403, 401)
+    assert voice_hub.ListenModeSwitch(set()).mode == "wake"
+
+
 def test_mixer_state_and_volume_targets():
     assert voice_hub.mixer_state("  Mono: Playback 0 [0%] [-64.00dB] [off]") == (0, True)
     assert voice_hub.mixer_state("  Front Left: Playback 40 [62%] [-9.00dB] [on]") == (62, False)

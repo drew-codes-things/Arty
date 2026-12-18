@@ -74,7 +74,8 @@ class HeadsetSession:
                  wake_list: WakeList | None = None):
         self.output = HeadsetOutput(ws)
         self.http = http
-        self.assistant = Assistant(senses, self.output, http, bare_wake=True, act=self.act, wake_list=wake_list)
+        self.assistant = Assistant(senses, self.output, http, bare_wake=True, act=self.act, wake_list=wake_list,
+                                   thought=senses.thought_pause, timings=senses.timings)
         self.assistant.cue_seconds = None
         self.collector = senses.new_collector()
         self.pending: dict[int, asyncio.Future] = {}

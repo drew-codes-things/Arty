@@ -17,6 +17,7 @@ RESULT_CHARS = 500
 ARGUMENT_CHARS = 500
 ARGUMENT_NAMES_KEPT = 20
 ARGUMENT_NAME_CHARS = 100
+HEARD_CHARS = 8000
 ANY_CLIENT = ""
 PHONE_BATTERY_NOTE = re.compile(r"\n\n<context>the phone is at \d{1,3}% battery(?: and charging|, not charging)</context>\Z")
 RUNNING, DONE, FAILED = "running", "done", "failed"
@@ -60,6 +61,7 @@ class TurnRecord:
     replayable: bool = True
     texts_before_stop: int = 0
     past_last_stop: bool = False
+    heard: str | None = None
     trace: turn_trace.TurnTrace = field(default_factory=turn_trace.TurnTrace)
     changed: threading.Condition = field(default_factory=threading.Condition, repr=False)
 
@@ -206,6 +208,14 @@ class TurnRecords:
                 record.changed.notify_all()
         return record
 
+    def note_heard(self, key: str, heard: str) -> TurnRecord | None:
+        record = self.get(key)
+        if record is None:
+            return None
+        with record.changed:
+            record.heard = heard[:HEARD_CHARS]
+        return record
+
     def pass_the_last_stop(self, key: str) -> bool:
         record = self.get(key)
         if record is None:
@@ -295,7 +305,7 @@ def view(record: TurnRecord, held: list[dict]) -> dict:
     return {"turn_id": record.key, "state": record.state, "stopped": record.stopped, "partial": record.shown_text(),
             "answer": shown_answer(record), "steps": [step_view(step) for step in record.steps],
             "last_confirmed_step": confirmed_step(record), "pending": [*pending_tool_calls(record), *held],
-            "finish_reason": record.finish_reason if record.state == DONE else ""}
+            "finish_reason": record.finish_reason if record.state == DONE else "", "heard": record.heard}
 
 
 records = TurnRecords()

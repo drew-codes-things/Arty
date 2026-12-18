@@ -209,7 +209,7 @@ _whisper_lock = threading.Lock()
 recorder = Recorder()
 call = phone_call.Call()
 _ears = {"button": None}
-_stream = {"id": 0, "stop_at": None}
+_stream = {"id": 0, "stop_at": None, "share": 0.0}
 _stream_lock = threading.Lock()
 
 
@@ -258,12 +258,17 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
     with _stream_lock:
         _stream["id"] += 1
         _stream["stop_at"] = None
+        _stream["share"] = 0.0
         stream_id = _stream["id"]
     asked_at = int(time.time())
 
     def stop_at():
         with _stream_lock:
             return index if _stream["id"] != stream_id else _stream["stop_at"]
+
+    def share_heard():
+        with _stream_lock:
+            return 0.0 if _stream["id"] != stream_id else _stream["share"]
 
     yield _ndjson({"type": "start", "id": stream_id, "transcript": user_text})
     splitter = SentenceSplitter()
@@ -340,13 +345,19 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
     limit = stop_at()
     if limit is not None:
         interrupted = True
-        heard = " ".join(spoken[:max(0, limit)]).rstrip()
-        heard = f"{heard}..." if heard else ""
+        heard = _heard_before_the_stop(spoken, max(0, limit), share_heard())
     else:
         heard = " ".join(shown)
     kept = {"rate_text": last_round} if last_round and not interrupted else {}
     brain.save_turn(user_text, heard, actions=actions, numbers=numbers, asked_at=asked_at, **kept)
     yield _ndjson({"type": "interrupted" if interrupted else "done", "chunks": index, "reply": heard, "rate_text": last_round})
+
+
+def _heard_before_the_stop(spoken, chunks, share):
+    partial = spoken[chunks].split() if chunks < len(spoken) else []
+    cut = " ".join(partial[:int(len(partial) * share)])
+    heard = " ".join(part for part in (*spoken[:chunks], cut) if part).rstrip()
+    return f"{heard}..." if heard else ""
 
 
 @app.post("/chat/stream")
@@ -466,13 +477,14 @@ def notice_reply(body: NoticeReplyIn):
 
 class InterruptIn(BaseModel):
     chunks: int = 0
+    share: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
 @app.post("/interrupt")
 def interrupt(body: InterruptIn):
-    """Stops the current reply; only the first `chunks` sentences count as heard."""
     with _stream_lock:
         _stream["stop_at"] = max(0, body.chunks)
+        _stream["share"] = body.share
     return {"ok": True, "withdrawn": confirm.withdraw_all()}
 
 

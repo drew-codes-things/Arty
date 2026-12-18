@@ -568,10 +568,13 @@ def test_talking_over_her_stops_the_brain_turn_so_its_allow_card_is_withdrawn(mo
     brain = BrainStops()
     assistant, _, stopped, _ = run_interrupted_turn(monkeypatch, http=brain)
     assert stopped is True
-    assert assistant.turn_id
-    stops = [posted for posted in brain.posted if posted[0].endswith("/stop")]
-    assert stops == [(f"{arty_voice.BRAIN_URL}/chat/turns/{assistant.turn_id}/stop", f"Bearer {arty_voice.BRAIN_KEY}",
-                      {"chat_id": assistant.conversation.chat_id})]
+    heard = assistant.heard_at_stop.text
+    assert heard and FIRST_SENTENCE.startswith(heard)
+    [(url, authorization, body)] = [posted for posted in brain.posted if posted[0].endswith("/stop")]
+    stopped_turn = url.removeprefix(f"{arty_voice.BRAIN_URL}/chat/turns/").removesuffix("/stop")
+    assert len(stopped_turn) == 32 and assistant.turn_id == ""
+    assert (authorization, body) == (f"Bearer {arty_voice.BRAIN_KEY}",
+                                     {"chat_id": assistant.conversation.chat_id, "heard": heard})
 
 
 def test_one_spoken_conversation_keeps_one_chat_id_until_it_is_forgotten(monkeypatch):
@@ -607,12 +610,14 @@ class StreamedReply:
 class TracedBrain:
     def __init__(self):
         self.asked = []
+        self.turns = []
         self.marked = []
 
     def post(self, url, **options):
         headers = options.get("headers", {})
         if url.endswith("/chat/completions"):
             self.asked.append(headers.get("X-Arty-Request-Id"))
+            self.turns.append(options.get("json", {}).get("turn_id"))
             return StreamedReply(FIRST_SENTENCE)
         self.marked.append((url, headers.get("X-Arty-Request-Id"), options.get("json")))
         return StopReply()
@@ -632,7 +637,7 @@ def test_one_request_id_goes_to_the_brain_and_the_first_sound_is_reported_once(m
 
     assistant, brain = asyncio.run(run())
     assert len(brain.asked) == 1 and len(brain.asked[0]) == 32
-    assert brain.marked == [(f"{arty_voice.BRAIN_URL}/chat/turns/{assistant.turn_id}/trace", brain.asked[0],
+    assert brain.marked == [(f"{arty_voice.BRAIN_URL}/chat/turns/{brain.turns[0]}/trace", brain.asked[0],
                              {"mark": "first_audio", "chat_id": assistant.conversation.chat_id})]
 
 
@@ -655,6 +660,7 @@ class SlowTracedBrain(TracedBrain):
     def post(self, url, **options):
         if url.endswith("/chat/completions"):
             self.asked.append(options.get("headers", {}).get("X-Arty-Request-Id"))
+            self.turns.append(options.get("json", {}).get("turn_id"))
             return SlowStreamedReply(FIRST_SENTENCE, self.may_answer)
         return super().post(url, **options)
 
@@ -680,5 +686,5 @@ def test_the_one_moment_filler_is_never_reported_as_the_first_sound(monkeypatch)
     assistant, brain, output, marked_during_the_filler = asyncio.run(run())
     assert len(output.played) == 2
     assert marked_during_the_filler == []
-    assert brain.marked == [(f"{arty_voice.BRAIN_URL}/chat/turns/{assistant.turn_id}/trace", brain.asked[0],
+    assert brain.marked == [(f"{arty_voice.BRAIN_URL}/chat/turns/{brain.turns[0]}/trace", brain.asked[0],
                              {"mark": "first_audio", "chat_id": assistant.conversation.chat_id})]

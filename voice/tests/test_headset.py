@@ -18,6 +18,8 @@ import headset_commands
 import headset_panels
 import music
 from listening import UtteranceCollector
+from thought_pause import ThoughtPause
+from voice_metrics import VoiceTimings
 from wake_list import WakeList
 
 
@@ -50,6 +52,8 @@ class FakeSenses:
 
     def __init__(self):
         self.collectors = []
+        self.thought_pause = ThoughtPause()
+        self.timings = VoiceTimings()
 
     def wav(self, text):
         return b"RIFF" + text.encode()

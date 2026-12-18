@@ -201,6 +201,67 @@ you.
 
 Not measured: a real room. Settings and the table will change with real speakers and a real mic.
 
+## Interrupting her like a person
+
+One stop does everything at once. When you talk over her, press talk, or end the conversation, the assistant in the
+same moment tells the hub to stop the speakers (which also drops any sentence still queued), sends an `interrupted`
+state with the words you actually heard (for captions and for a face to close its mouth), and stops the brain turn.
+What you heard is worked out from how long each sentence had been playing, and it goes three places: the
+conversation history (the words, then "..."), the brain's turn record (`heard` in the stop, see `docs/API.md`), and
+the `interrupted` state. So the next turn knows you heard "Sure, I can book a table for" and not the rest.
+
+A thought left hanging gets more time. If what you said ends in "and", "um", "so", "because" and the like, or trails
+off with a comma or "...", she waits up to 1.6 s for the rest before answering. A question that ends on a small word
+("What is this for?", "who is it from") is finished and gets no wait. If your voice is still climbing steeply in the
+last moment (at least 4 semitones above the lowest point of the last half second, still rising about a sixth of a
+semitone every 20 ms at the very end, and ending at least a semitone above the top of your pitch in the 2 s before)
+and the words are not a question or a tag like "right" or "okay", she waits up to 0.8 s. It needs at least 0.4 s of
+voice before that last half second to know your range, so very short requests never wait for this. A slow or small
+rise still counts (about 6 semitones over half a second); a rise that levels off or falls again before you stop, or
+one that only climbs back into your usual range, does not. On 100 made-up speech clips each of 1, 1.2, 1.6, 2, 3 and
+4 s it fires on none. When you carry on, both parts become one request; when you don't, she answers what you said. A finished request ("what time is it") is not held back. The headset assistant uses
+the same waits and settings.
+
+Saying "stop", "that's all", "never mind", "goodbye" or "be quiet" (with or without "Arty" and "thanks") ends the
+conversation: the follow-up window closes, the voice history is cleared, a new chat starts, and she goes back to
+waiting for "Hey Arty". Your words never go to the brain. If her last reply asked you something ("What would you like
+the message to say?", "Shall I go ahead?"), the assistant also stops that turn through the brain's stop route, which
+withdraws any Allow card it raised, so nothing is left waiting for an answer. The hub's end button does the same.
+"Stop the timer" is still a request.
+
+The hub can send three more settings down the mic socket, next to `wake_enabled`: `{"listen_mode": "wake"}` (the
+normal way), `"push_to_talk"` (she only takes what you say while talk is held, or up to 2 s after you let go, needs no
+wake word, and talking over her does nothing; pressing talk stops her) or `"muted"` (the mic is ignored completely,
+shown as the `muted` state); `{"talk": true}` and `{"talk": false}` for the talk button; and `{"end": true}` for an
+end button that works like the exit words. The listening mode is kept by the hub in `listen_mode.json` in its data
+folder, set with `POST /api/listen-mode` and `{"mode": "wake" | "push_to_talk" | "muted"}` (logged in, same site, like
+`/api/wake`), shown in `/api/status`, and sent in the first message of every mic stream, so mute survives a restart of
+the hub or the assistant. If the mic stream drops while talk is held, the assistant lets go of talk. The hub's own page
+does not have these buttons yet.
+
+States sent to a headset, which double as captions: `thinking` (with your words), `speaking` (with the sentence being
+played), `interrupted` (with what you heard), `listening`, `idle`, `off` and `muted`.
+
+Two timings are recorded for every turn, in memory (the last 200 of each) and, with `VOICE_TIMINGS_FILE` set, one JSON
+line each (`{"at", "name", "ms"}`) in that file:
+
+- `end_of_speech_to_first_word`: from the end of your speech (the last loud frame before the pause that ended it) to
+  her first sentence being handed to the speakers, plus the 0.15 s the speakers take to start.
+- `interruption_to_silence`: from the moment she decides to stop to the hub confirming the speakers stopped. A stop the
+  hub never confirms is not recorded.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `VOICE_THOUGHT_WAIT_MS` | `1600` | how long she waits for the rest of a request that ends in "and", "um" and the like. `0` turns it off |
+| `VOICE_RISE_WAIT_MS` | `800` | how long she waits after a voice that rises at the end on words that are not a question. `0` turns it off |
+| `VOICE_TIMINGS_FILE` | empty | file the timings are added to, one JSON line each; empty keeps them in memory only |
+
+Tested with recorded and made-up audio and fakes, no mic and no speakers (`tests/test_interruptions.py`): a
+correction in the middle of her sentence, a pause on "and", her own echo, and two people chatting further away. Two
+made-up voices taking turns 15 dB quieter than her echo at the mic did not stop her in any of the three made-up rooms;
+12 dB quieter stopped her in 1 of 3, 9 dB quieter in 2 of 3 and 6 dB quieter in all 3, so people talking close to
+the speaker can still stop her. When that happens and what they said was not meant for her, she says nothing more.
+
 ## Room speaker volume
 
 Said to the room assistant, "louder", "quieter", "turn the volume down a bit", "volume to 40", "mute" and "unmute"

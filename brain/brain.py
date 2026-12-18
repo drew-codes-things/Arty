@@ -188,6 +188,7 @@ TURN_ID_HEADER = "X-Arty-Turn-Id"
 RESUMABLE_HEADER = "X-Arty-Resumable"
 TURN_OWNER = "owner"
 NO_SUCH_TURN = "no such turn (it finished long ago or the brain restarted)"
+HEARD_NOT_TEXT = "heard must be the text that was spoken before the stop"
 TURN_ID_REUSED = "that turn id was already used for a different message; send a new turn id for each request"
 REPLAY_POLL_SECONDS = 1.0
 DOWNLOAD_LINK = re.compile(r"!?\[[^\]]*\]\((https?://[^)\s]+/" + media.DOWNLOAD_PREFIX + r"/[^)\s]+)\)")
@@ -1652,8 +1653,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(400, message)
             return self.send_json(201, {**created, "message": message})
         if len(segments) == 5 and segments[:3] == ["v1", "chat", "turns"] and segments[4] == "stop":
+            heard = request.get("heard")
+            if heard is not None and not isinstance(heard, str):
+                raise ApiError(400, HEARD_NOT_TEXT)
             stopped_key = self.turn_key({"turn_id": segments[3]}, self.caller(request))
             stopped = turn_records.records.stop(stopped_key)
+            if heard is not None:
+                turn_records.records.note_heard(stopped_key, heard)
             withdrawn = allow_cards.withdraw_turn(stopped_key)
             if stopped is None and not withdrawn:
                 raise ApiError(404, NO_SUCH_TURN)

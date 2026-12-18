@@ -22,12 +22,16 @@ import headset_panels
 import pairing
 import satellite
 from listening import FRAME_BYTES, MAX_FRAMES, WHISPER_RATE, Downsampler, UtteranceCollector
+from thought_pause import ThoughtPause
+from voice_metrics import VoiceTimings
 
 
 class FakeSenses:
 
     def __init__(self):
         self.collectors = []
+        self.thought_pause = ThoughtPause()
+        self.timings = VoiceTimings()
 
     def wav(self, text):
         return b"RIFF" + text.encode()

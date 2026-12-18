@@ -47,6 +47,8 @@ MAX_FAILED_LOGINS_EVERYWHERE = 100
 MAX_TRACKED_LOGIN_KEYS = 1000
 LOCKOUT_SECONDS = 15 * 60
 MIC_RETRY_SECONDS = 3
+LISTEN_MODES = ("wake", "push_to_talk", "muted")
+DEFAULT_LISTEN_MODE = "wake"
 
 log = logging.getLogger("my-voice")
 
@@ -99,11 +101,41 @@ class WakeSwitch:
     async def set(self, enabled: bool, by: str) -> None:
         write_private_json(self.path, {"enabled": enabled})
         log.info("wake words turned %s by %s", "on" if enabled else "off", by)
-        for ws in list(self.sockets):
-            try:
-                await ws.send_json({"wake_enabled": enabled})
-            except ConnectionError:
-                self.sockets.discard(ws)
+        await tell_mic_sockets(self.sockets, {"wake_enabled": enabled})
+
+
+class ListenModeSwitch:
+
+    def __init__(self, sockets: set):
+        self.path = os.path.join(DATA_DIR, "listen_mode.json")
+        self.sockets = sockets
+
+    @property
+    def mode(self) -> str:
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                mode = json.load(f).get("mode")
+        except FileNotFoundError:
+            return DEFAULT_LISTEN_MODE
+        except (OSError, ValueError, AttributeError) as error:
+            log.warning("couldn't read the listening mode, using %s: %r", DEFAULT_LISTEN_MODE, error)
+            return DEFAULT_LISTEN_MODE
+        return mode if mode in LISTEN_MODES else DEFAULT_LISTEN_MODE
+
+    async def set(self, mode: str, by: str) -> None:
+        if mode not in LISTEN_MODES:
+            raise ValueError(f"unknown listening mode {mode!r}; use one of {', '.join(LISTEN_MODES)}")
+        write_private_json(self.path, {"mode": mode})
+        log.info("listening mode set to %s by %s", mode, by)
+        await tell_mic_sockets(self.sockets, {"listen_mode": mode})
+
+
+async def tell_mic_sockets(sockets: set, message: dict) -> None:
+    for ws in list(sockets):
+        try:
+            await ws.send_json(message)
+        except ConnectionError:
+            sockets.discard(ws)
 
 
 class FailedLogins:
@@ -452,6 +484,7 @@ async def status(request: web.Request):
         "mic_error": microphone.error,
         "speaker_listeners": len(request.app["speakers"].listeners),
         "wake_enabled": request.app["wake"].enabled,
+        "listen_mode": request.app["listen_mode"].mode,
         "devices": [d.public() for d in devices.list() if not d.revoked],
         "user": logged_in_email(request),
     })
@@ -499,6 +532,19 @@ async def set_wake(request: web.Request):
     return web.json_response({"wake_enabled": enabled})
 
 
+@require_login
+async def set_listen_mode(request: web.Request):
+    require_same_origin(request)
+    try:
+        mode = (await request.json()).get("mode")
+    except (ValueError, AttributeError):
+        mode = None
+    if mode not in LISTEN_MODES:
+        raise web.HTTPBadRequest(text=f'send {{"mode": ...}} with one of {", ".join(LISTEN_MODES)}')
+    await request.app["listen_mode"].set(mode, logged_in_email(request) or "the website")
+    return web.json_response({"listen_mode": mode})
+
+
 async def assistant_set_wake(request: web.Request):
     device = authenticated_device(request)
     if device.role != "assistant":
@@ -527,9 +573,10 @@ def close_socket(request: web.Request, device, ws) -> None:
     request.app["connections"].get(device.id, set()).discard(ws)
 
 
-async def forward_mic(ws: web.WebSocketResponse, queue: asyncio.Queue, wake_enabled: bool) -> None:
+async def forward_mic(ws: web.WebSocketResponse, queue: asyncio.Queue, wake_enabled: bool, listen_mode: str) -> None:
     try:
-        await ws.send_json({"format": "s16le", "rate": MIC_RATE, "channels": 1, "wake_enabled": wake_enabled})
+        await ws.send_json({"format": "s16le", "rate": MIC_RATE, "channels": 1, "wake_enabled": wake_enabled,
+                            "listen_mode": listen_mode})
         while not ws.closed:
             await ws.send_bytes(await queue.get())
     except ConnectionError:
@@ -544,7 +591,7 @@ async def mic_socket(request: web.Request):
     wake: WakeSwitch = request.app["wake"]
     wake.sockets.add(ws)
     log.info("%s is listening to the mic", device.name)
-    sender = asyncio.create_task(forward_mic(ws, queue, wake.enabled))
+    sender = asyncio.create_task(forward_mic(ws, queue, wake.enabled, request.app["listen_mode"].mode))
     try:
         async for message in ws:
             if message.type == WSMsgType.ERROR:
@@ -634,6 +681,7 @@ def build_app() -> web.Application:
     app["speakers"] = Speakers()
     app["volume"] = Volume()
     app["wake"] = WakeSwitch()
+    app["listen_mode"] = ListenModeSwitch(app["wake"].sockets)
     app["failures"] = FailedLogins()
     app["connections"] = {}
     app.router.add_get("/login", login_page)
@@ -644,6 +692,7 @@ def build_app() -> web.Application:
     app.router.add_get("/", home)
     app.router.add_get("/api/status", status)
     app.router.add_post("/api/wake", set_wake)
+    app.router.add_post("/api/listen-mode", set_listen_mode)
     app.router.add_post("/download", download)
     app.router.add_post("/devices/{device_id}/revoke", revoke)
     app.router.add_get("/ws/mic", mic_socket)

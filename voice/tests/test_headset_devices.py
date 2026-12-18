@@ -18,6 +18,8 @@ from aiohttp.test_utils import TestClient, TestServer
 
 import headset
 import headset_devices
+from thought_pause import ThoughtPause
+from voice_metrics import VoiceTimings
 
 OWNER_KEY = "o" * 40
 OWNER = {"Authorization": f"Bearer {OWNER_KEY}"}
@@ -152,6 +154,10 @@ def test_a_code_redeemed_without_a_name_never_gets_the_owner_key_by_default(tmp_
 
 
 class QuietSenses:
+    def __init__(self):
+        self.thought_pause = ThoughtPause()
+        self.timings = VoiceTimings()
+
     def new_collector(self):
         from listening import UtteranceCollector
         return UtteranceCollector()

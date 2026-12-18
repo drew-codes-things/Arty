@@ -17,9 +17,13 @@ from hearing import HearingPrimer, brain_fetch, hearing_setting
 from listening import WHISPER_RATE, Downsampler, Utterance, UtteranceCollector, to_float
 from lazy_model import LazyModel
 from live_text import LiveTextFailed
-from speaking import NOT_FOR_ME, SentenceBuffer, SpokenTurn, Voice, expressive_setting, might_be_ignored, plain_speech, wav_seconds
+from speaking import (NOT_FOR_ME, SentenceBuffer, SpokenPosition, SpokenTurn, Voice, expressive_setting, might_be_ignored,
+                      plain_speech, wav_seconds)
+from talk_modes import MODES, MUTED, PUSH_TO_TALK, WAKE, is_exit
 from thinking_cue import ThinkingCue, acknowledgement_wav, cue_seconds_from
+from thought_pause import ThoughtPause, thought_pause_from_settings
 from turn_end import load_listening
+from voice_metrics import END_OF_SPEECH_TO_FIRST_WORD, INTERRUPTION_TO_SILENCE, VoiceTimings, timings_from_settings
 from wake_spotter import WakeSpotter, wake_spotter_from_settings
 from wake import DEFAULT_RULES, WakeRules, find_switch, find_wake, has_words, is_filler
 from wake_list import WakeList, brain_wake_fetch, cache_path_from
@@ -41,6 +45,8 @@ ECHO_GUARD_SECONDS = 0.6
 LISTEN_AFTER_BARGE_SECONDS = 10
 PLAYBACK_START_SECONDS = 0.15
 STOP_TIMEOUT_SECONDS = 3
+TALK_RELEASE_GRACE_SECONDS = 2.0
+UNFINISHED_MARKS = " ,.-\u2026"
 HISTORY_SECONDS = 5 * 60
 HISTORY_MESSAGES = 8
 SLOW_ANSWER_SECONDS = 6
@@ -92,6 +98,8 @@ class Senses:
         self.listening = load_listening(os.environ)
         self.wake_spotter = wake_spotter_from_settings(os.environ)
         self.barge_in = barge_in_from_settings(os.environ)
+        self.thought_pause = thought_pause_from_settings(os.environ)
+        self.timings = timings_from_settings(os.environ)
         self.hearing = HearingPrimer()
 
     def new_collector(self) -> UtteranceCollector:
@@ -146,6 +154,16 @@ class Conversation:
                                            said_at("assistant", answer, now)])[-HISTORY_MESSAGES:]
         self.last_turn = now
 
+    def awaits_reply(self) -> bool:
+        history = self.history()
+        return bool(history) and history[-1]["role"] == "assistant" and history[-1]["content"].rstrip().endswith("?")
+
+    def forget(self) -> None:
+        self.messages = []
+        self.last_turn = 0.0
+        self.asked = ("", 0.0)
+        self.chat_id = new_chat_id()
+
 
 def is_live(utterance: bytes) -> bool:
     return isinstance(utterance, Utterance) and utterance.live is not None
@@ -164,17 +182,36 @@ def release(utterance: bytes) -> None:
         utterance.live.cancel()
 
 
+def speech_ended_of(utterance: bytes) -> float | None:
+    return getattr(utterance, "speech_ended", None)
+
+
+def joined_thought(start: str, rest: str) -> str:
+    return f"{start.rstrip(UNFINISHED_MARKS)} {rest.strip()}".strip()
+
+
 class Assistant:
 
     def __init__(self, senses: Senses, output: Output, http: aiohttp.ClientSession, bare_wake: bool = False,
                  act: Callable[[str], Awaitable[bool]] | None = None, wake_spotter: WakeSpotter | None = None,
-                 barge: BargeInDetector | None = None, wake_list: WakeList | None = None):
+                 barge: BargeInDetector | None = None, wake_list: WakeList | None = None,
+                 thought: ThoughtPause | None = None, timings: VoiceTimings | None = None):
         self.senses = senses
+        self.thought = thought or ThoughtPause()
+        self.timings = timings or VoiceTimings()
+        self.clock = time.monotonic
+        self.mode = WAKE
+        self.talk_held = False
+        self.talk_until = 0.0
+        self.heard_at_stop = SpokenPosition.of("")
+        self.listen_after_stop = True
+        self.speech_ended_at: float | None = None
         self.wake_list = wake_list
         self.barge = barge
         self.turn_task: asyncio.Task | None = None
         self.turn: SpokenTurn | None = None
         self.turn_id = ""
+        self.last_answered_turn = ""
         self.request_id = ""
         self.first_sound_pending = False
         self.reports: set[asyncio.Task] = set()
@@ -194,12 +231,23 @@ class Assistant:
         self.cue_seconds = cue_seconds_from(os.environ)
 
     def muted(self) -> bool:
-        return self.speaking or time.time() < self.muted_until
+        return self.mode == MUTED or self.speaking or time.time() < self.muted_until
+
+    def talk_is_open(self) -> bool:
+        return self.talk_held or self.clock() < self.talk_until
+
+    def accepts(self) -> bool:
+        if self.mode == MUTED:
+            return False
+        return self.mode != PUSH_TO_TALK or self.talk_is_open()
 
     def wake_rules(self) -> WakeRules:
         return self.wake_list.rules if self.wake_list else DEFAULT_RULES
 
     def hear(self, utterance: bytes) -> None:
+        if not self.accepts():
+            release(utterance)
+            return
         if self.utterances.full():
             release(self.utterances.get_nowait())
         self.utterances.put_nowait(utterance)
@@ -210,6 +258,46 @@ class Assistant:
         self.wake_enabled = enabled
         self.listening_until = 0.0
         log.info("wake words %s", "on" if enabled else "off")
+        await self.show_resting_state()
+
+    async def set_mode(self, mode: str) -> bool:
+        if mode not in MODES:
+            log.warning("ignored an unknown listening mode %r", mode)
+            return False
+        self.mode = mode
+        self.talk_held = False
+        self.talk_until = 0.0
+        self.listening_until = 0.0
+        log.info("listening mode: %s", mode)
+        if not self.speaking:
+            await self.show_resting_state()
+        return True
+
+    async def press_talk(self) -> None:
+        if self.mode == MUTED:
+            return
+        self.talk_held = True
+        if self.speaking:
+            await self.interrupt(by_voice=False)
+        await self.output.state("listening", seconds=0)
+
+    async def release_talk(self) -> None:
+        if not self.talk_held:
+            return
+        self.talk_held = False
+        self.talk_until = self.clock() + TALK_RELEASE_GRACE_SECONDS
+
+    def let_go_of_talk(self) -> None:
+        self.talk_held = False
+        self.talk_until = 0.0
+
+    async def end_conversation(self) -> None:
+        self.listening_until = 0.0
+        if self.speaking:
+            await self.interrupt(by_voice=False, listen_after=False)
+        await self.close_open_question()
+        self.conversation.forget()
+        log.info("the conversation was ended")
         await self.show_resting_state()
 
     async def handle_utterances(self) -> None:
@@ -223,7 +311,7 @@ class Assistant:
             try:
                 await self.turn_task
             except asyncio.CancelledError:
-                if not self.interrupted:
+                if not self.interrupted or asyncio.current_task().cancelling():
                     raise
                 await self.finish_interrupted()
             except Exception:
@@ -232,29 +320,49 @@ class Assistant:
             finally:
                 self.turn_task = None
 
-    async def interrupt(self) -> bool:
+    async def interrupt(self, by_voice: bool = True, listen_after: bool = True) -> bool:
         task = self.turn_task
         if task is None or task.done() or not self.speaking or self.interrupted:
             return False
+        if by_voice and self.mode != WAKE:
+            return False
+        began = self.clock()
+        self.listen_after_stop = listen_after
         self.interrupted = True
         self.speaking = False
         self.muted_until = 0.0
-        log.info("barge-in: stopping to listen")
-        stopper = asyncio.create_task(self.output.stop())
-        withdrawing = asyncio.create_task(self.stop_brain_turn(self.turn_id, self.conversation.chat_id))
+        self.heard_at_stop = self.turn.position(began, PLAYBACK_START_SECONDS) if self.turn else SpokenPosition.of("")
+        log.info("barge-in: stopping to listen after %d words", self.heard_at_stop.words)
+        stopper = asyncio.create_task(self.silence_speakers(began))
+        showing = asyncio.create_task(self.output.state("interrupted", self.heard_at_stop.text))
+        withdrawing = asyncio.create_task(self.stop_brain_turn(self.turn_id, self.conversation.chat_id,
+                                                               self.heard_at_stop.text))
         task.cancel()
-        try:
-            await stopper
-        except Exception as error:
-            log.warning("couldn't tell the speakers to stop: %r", error)
+        for job, what in ((stopper, "tell the speakers to stop"), (showing, "show that she stopped")):
+            try:
+                await job
+            except Exception as error:
+                log.warning("couldn't %s: %r", what, error)
         await withdrawing
         return True
 
-    async def stop_brain_turn(self, turn_id: str, chat_id: str) -> None:
+    async def close_open_question(self) -> None:
+        asking_turn, self.last_answered_turn = self.last_answered_turn, ""
+        if not self.conversation.awaits_reply():
+            return
+        log.info("her last reply asked something; withdrawing it so nothing waits for an answer")
+        await self.stop_brain_turn(asking_turn, self.conversation.chat_id)
+
+    async def silence_speakers(self, began: float) -> None:
+        await self.output.stop()
+        self.timings.record(INTERRUPTION_TO_SILENCE, self.clock() - began)
+
+    async def stop_brain_turn(self, turn_id: str, chat_id: str, heard: str | None = None) -> None:
         if not turn_id or self.http is None:
             return
+        body = {"chat_id": chat_id} if heard is None else {"chat_id": chat_id, "heard": heard}
         try:
-            async with self.http.post(f"{BRAIN_URL}/chat/turns/{turn_id}/stop", json={"chat_id": chat_id},
+            async with self.http.post(f"{BRAIN_URL}/chat/turns/{turn_id}/stop", json=body,
                                       headers={"Authorization": f"Bearer {BRAIN_KEY}"},
                                       timeout=aiohttp.ClientTimeout(total=STOP_TIMEOUT_SECONDS)) as response:
                 if response.status not in (200, 404):
@@ -282,14 +390,14 @@ class Assistant:
             log.warning("couldn't tell the brain when the first sound played: %r", error)
 
     async def finish_interrupted(self) -> None:
-        self.listening_until = time.time() + LISTEN_AFTER_BARGE_SECONDS
+        self.listening_until = time.time() + LISTEN_AFTER_BARGE_SECONDS if self.listen_after_stop else 0.0
         self.interrupted = False
         if self.barge:
             self.barge.reset_turn()
         await self.show_resting_state()
 
     def keep_what_was_heard(self, question: str) -> None:
-        heard = self.turn.heard(time.monotonic(), PLAYBACK_START_SECONDS) if self.turn else ""
+        heard = self.heard_at_stop.text
         if heard:
             self.conversation.remember(question, f"{heard}...")
             log.info("kept what was heard before the interruption (%d characters)", len(heard))
@@ -302,9 +410,11 @@ class Assistant:
             log.warning("couldn't show the resting state after a failed turn: %r", error)
 
     async def handle_utterance(self, utterance: bytes) -> None:
+        self.speech_ended_at = speech_ended_of(utterance)
         try:
             await self.handle_turn(utterance)
         finally:
+            self.speech_ended_at = None
             release(utterance)
 
     async def handle_turn(self, utterance: bytes) -> None:
@@ -322,7 +432,7 @@ class Assistant:
         command = await self.command_from(utterance, opening)
         if command is None:
             return
-        await self.carry_out(command)
+        await self.carry_out(command, utterance)
 
     async def handled_by_spotter(self, utterance: bytes) -> bool:
         if self.wake_spotter is None or not is_live(utterance):
@@ -339,10 +449,17 @@ class Assistant:
         if not woke or not self.wake_enabled:
             return False
         log.info("heard the wake word (spotter)")
-        await self.carry_out(rest)
+        await self.carry_out(rest, utterance)
         return True
 
-    async def carry_out(self, command: str) -> None:
+    async def carry_out(self, command: str, utterance: bytes = b"") -> None:
+        if is_exit(command):
+            await self.end_conversation()
+            return
+        command = await self.finish_thought(command, utterance)
+        if command is None:
+            await self.end_conversation()
+            return
         if not has_words(command):
             self.listening_until = time.time() + LISTEN_AFTER_WAKE_SECONDS
             await self.say_all(["Yes?"])
@@ -351,6 +468,42 @@ class Assistant:
         if self.act and await self.act(command):
             return
         await self.answer(command)
+
+    async def finish_thought(self, command: str, utterance: bytes) -> str | None:
+        wait = await asyncio.to_thread(self.thought.wait_for, command, utterance)
+        ended = speech_ended_of(utterance) or self.clock()
+        while wait > 0:
+            more = await self.next_utterance(ended + wait - self.clock())
+            if more is None:
+                log.info("waited for the rest of an unfinished thought; answering what was said")
+                return command
+            try:
+                rest = self.without_wake(await self.command_text(more))
+            finally:
+                release(more)
+            if is_exit(rest):
+                log.info("the rest of an unfinished thought was an exit word; dropping the whole request")
+                return None
+            command = joined_thought(command, rest)
+            ended = speech_ended_of(more) or self.clock()
+            self.speech_ended_at = ended
+            wait = await asyncio.to_thread(self.thought.wait_for, command, more)
+        return command
+
+    def without_wake(self, text: str) -> str:
+        woke, rest = find_wake(text, self.bare_wake, self.wake_rules())
+        return rest if woke else text
+
+    async def next_utterance(self, seconds: float) -> bytes | None:
+        if not self.utterances.empty():
+            return self.utterances.get_nowait()
+        if seconds <= 0:
+            return None
+        await self.output.state("listening", seconds=seconds)
+        try:
+            return await asyncio.wait_for(self.utterances.get(), seconds)
+        except asyncio.TimeoutError:
+            return None
 
     async def command_text(self, utterance: bytes) -> str:
         if is_live(utterance):
@@ -377,11 +530,11 @@ class Assistant:
 
     async def command_from(self, utterance: bytes, opening: str) -> str | None:
         rules = self.wake_rules()
-        if time.time() < self.listening_until:
+        if time.time() < self.listening_until or self.mode == PUSH_TO_TALK:
             text = await self.command_text(utterance)
             woke, rest = find_wake(text, self.bare_wake, rules)
             command = rest if woke else text
-            if not woke and is_filler(command):
+            if not woke and is_filler(command) and not is_exit(command):
                 log.info("ignored overheard filler")
                 return None
             return command if has_words(text) else None
@@ -418,6 +571,7 @@ class Assistant:
             await speaker
             if answer and not ignored:
                 self.conversation.remember(question, answer)
+                self.last_answered_turn = self.turn_id
                 log.info("answered (%d characters)", len(answer))
         except asyncio.CancelledError:
             speaker.cancel()
@@ -426,6 +580,7 @@ class Assistant:
             raise
         finally:
             self.first_sound_pending = False
+            self.turn, self.turn_id = None, ""
             if not self.interrupted:
                 await self.finish_speaking(follow_up=not ignored)
 
@@ -478,7 +633,9 @@ class Assistant:
 
     async def show_resting_state(self) -> None:
         window = self.listening_until - time.time()
-        if self.wake_enabled and window > 0:
+        if self.mode == MUTED:
+            await self.output.state("muted")
+        elif self.wake_enabled and window > 0:
             await self.output.state("listening", seconds=window)
         else:
             await self.output.state("idle" if self.wake_enabled else "off")
@@ -548,10 +705,12 @@ class Assistant:
 
     async def say_all(self, texts: list[str], follow_up: bool = False) -> None:
         self.speaking = True
+        self.turn, self.turn_id = SpokenTurn(), ""
         try:
             for text in texts:
                 await self.say(text)
         finally:
+            self.turn = None
             if not self.interrupted:
                 await self.finish_speaking(follow_up)
 
@@ -562,14 +721,21 @@ class Assistant:
         wav = await self.synthesis_of(words)
         await self.output.state("speaking", words)
         if self.turn:
-            self.turn.begin(words, wav_seconds(wav, words), time.monotonic())
+            self.turn.begin(words, wav_seconds(wav, words), self.clock())
         if self.barge:
             self.barge.play(wav)
+        self.note_first_word()
         if not isinstance(text, Filler):
             self.report_first_sound()
         await self.output.play(wav)
         if self.turn:
             self.turn.end()
+
+    def note_first_word(self) -> None:
+        if self.speech_ended_at is None:
+            return
+        self.timings.record(END_OF_SPEECH_TO_FIRST_WORD, self.clock() + PLAYBACK_START_SECONDS - self.speech_ended_at)
+        self.speech_ended_at = None
 
 
 class HubOutput:
@@ -624,6 +790,13 @@ class HubLink:
     async def listen(self) -> None:
         downsampler, collector = Downsampler(), self.assistant.senses.new_collector()
         headers = {"Authorization": f"Bearer {HUB_TOKEN}"}
+        try:
+            await self.follow_mic_stream(downsampler, collector, headers)
+        finally:
+            self.assistant.let_go_of_talk()
+        log.warning("the hub closed the mic stream")
+
+    async def follow_mic_stream(self, downsampler: Downsampler, collector: UtteranceCollector, headers: dict) -> None:
         async with self.assistant.http.ws_connect(f"{HUB_URL}/ws/mic", headers=headers, heartbeat=20) as ws:
             log.info("listening to the server mic")
             async for message in ws:
@@ -635,13 +808,15 @@ class HubLink:
                 if message.type != aiohttp.WSMsgType.BINARY:
                     continue
                 mic = downsampler.feed(message.data)
+                if self.assistant.mode == MUTED:
+                    collector.reset()
+                    continue
                 if self.assistant.muted():
                     collector.reset()
                     await self.listen_for_barge_in(mic, collector)
                     continue
                 for utterance in collector.feed(mic):
                     self.assistant.hear(utterance)
-        log.warning("the hub closed the mic stream")
 
     async def listen_for_barge_in(self, mic: bytes, collector: UtteranceCollector) -> None:
         barge = self.assistant.barge
@@ -661,9 +836,21 @@ class HubLink:
         except ValueError:
             log.warning("ignored a message from the hub that wasn't JSON")
             return
-        enabled = settings.get("wake_enabled") if isinstance(settings, dict) else None
+        if not isinstance(settings, dict):
+            return
+        enabled = settings.get("wake_enabled")
         if isinstance(enabled, bool):
             await self.assistant.follow_wake_setting(enabled)
+        mode = settings.get("listen_mode")
+        if isinstance(mode, str):
+            await self.assistant.set_mode(mode)
+        talk = settings.get("talk")
+        if talk is True:
+            await self.assistant.press_talk()
+        elif talk is False:
+            await self.assistant.release_talk()
+        if settings.get("end") is True:
+            await self.assistant.end_conversation()
 
     async def keep_listening(self) -> None:
         attempt = 0
@@ -733,7 +920,7 @@ async def main() -> None:
         wake_list = WakeList(brain_wake_fetch(http, BRAIN_URL, BRAIN_KEY), cache_path_from(os.environ))
         output = HubOutput(http)
         server_room = Assistant(senses, output, http, wake_spotter=senses.wake_spotter, barge=senses.barge_in,
-                                wake_list=wake_list)
+                                wake_list=wake_list, thought=senses.thought_pause, timings=senses.timings)
         server_room.act = lambda command: room_command(server_room, output, command)
         await asyncio.gather(keep_running("the server mic", HubLink(server_room).keep_listening),
                              keep_running("the room assistant", server_room.handle_utterances),

@@ -1,6 +1,7 @@
 import logging
+import time
 from collections import deque
-from typing import Protocol
+from typing import Callable, Protocol
 
 import numpy
 import webrtcvad
@@ -51,10 +52,12 @@ class LiveEar(Protocol):
 class Utterance(bytes):
 
     live: LiveText | None
+    speech_ended: float | None
 
-    def __new__(cls, audio: bytes, live: LiveText | None = None):
+    def __new__(cls, audio: bytes, live: LiveText | None = None, speech_ended: float | None = None):
         utterance = super().__new__(cls, audio)
         utterance.live = live
+        utterance.speech_ended = speech_ended
         return utterance
 
 
@@ -88,8 +91,10 @@ class UtteranceCollector:
 
     def __init__(self, aggressiveness: int = VAD_AGGRESSIVENESS, speech: SpeechDetector | None = None,
                  turn: TurnJudge | None = None, turn_wait_frames: int = TURN_WAIT_FRAMES,
-                 live: LiveEar | None = None, pause_frames: int = PAUSE_FRAMES):
+                 live: LiveEar | None = None, pause_frames: int = PAUSE_FRAMES,
+                 clock: Callable[[], float] = time.monotonic):
         self.speech = speech or WebrtcSpeech(aggressiveness)
+        self.clock = clock
         self.turn = turn
         self.turn_wait_frames = turn_wait_frames
         self.base_pause_frames = pause_frames
@@ -137,7 +142,8 @@ class UtteranceCollector:
             return None
         utterance = None
         if self.speech_frames >= MIN_SPEECH_FRAMES:
-            utterance, self.live_text = Utterance(b"".join(self.frames), self.live_text), None
+            utterance = Utterance(b"".join(self.frames), self.live_text, self._speech_ended())
+            self.live_text = None
         self._drop_live_text()
         self.skipping_rest = not quiet
         self.frames, self.speech_frames, self.silence_run, self.speech_run = [], 0, 0, 0
@@ -145,6 +151,9 @@ class UtteranceCollector:
         self.judge_failed = False
         self.pre_roll.clear()
         return utterance
+
+    def _speech_ended(self) -> float:
+        return self.clock() - self.silence_run * FRAME_MS / 1000
 
     def _turn_has_ended(self) -> bool:
         if self.turn is None or self.judge_failed or self.speech_frames < MIN_SPEECH_FRAMES:

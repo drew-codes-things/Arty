@@ -301,14 +301,20 @@ function playNext() {
   player.play().catch(advance);
 }
 
+function shareOfSentencePlayed(player) {
+  if (!player || !Number.isFinite(player.duration) || player.duration <= 0) return 0;
+  return Math.min(1, Math.max(0, player.currentTime / player.duration));
+}
+
 async function stopSpeaking() {
   speech.queue = [];
+  const share = shareOfSentencePlayed(speech.playing);
   if (speech.playing) {
     speech.playing.pause();
     speech.playing = null;
   }
   await api(`/interrupt`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chunks: speech.played }),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chunks: speech.played, share }),
   }).catch(() => {});
   withdrawOpenQuestions();
   settle();
