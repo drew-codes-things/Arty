@@ -22,13 +22,50 @@ JavaScript to show anything, and you are talking through Arty Desktop, Arty open
   page or search it read for this reply showed, or a short plain address (no `?` or `#` part) on a site whose whole
   name you typed, like `bbc.co.uk` (just "BBC" is not enough, and `you.github.io` only counts for that one site).
   Anything else asks first, because a made-up address can carry what was read to another site.
+- **"Yes" allows the address in the question.** Arty does not ask about that address again in that chat. It also opens
+  links on that same site which the page showed, so a list you allowed doesn't ask again for each item. Until you ask for
+  something new it may open the front page of the same site too, and the links that page shows.
+- **"Any website" allows more, for the rest of that chat.** Arty then opens, without asking, links exactly as a page, a
+  search result or you showed them, and the bare front page of any site. It tells you once that it remembers this.
+- **An address Arty put together itself always asks**, also after "any website", because such an address can carry your words
+  or your private things to another site. That covers a changed path, anything after a `?` that no page showed, and a name in
+  front of the site. What you ask for goes only to the search tool.
+- **"Any website" counts only as an answer.** The message right before it must be Arty's own question about reading an address,
+  the question must still be open, and your whole reply must be one of a fixed set of short answers, such as "any website",
+  "yes, any website", "you can read any website" or "stop asking about websites". The same words beside a request, in a
+  pasted text or at any other moment change nothing. The question says what you can answer.
+- **Taking it back is easy.** Any message about websites, pages, reading, browsing or permission with a word like "no", "not",
+  "only", "stop" or "without" ends it, and so does "ask me first". Arty then says it will ask again. This sometimes ends it
+  when you didn't mean to, which costs one question. The sites and addresses you allowed are forgotten too.
+- **An address that may do something asks every time**, such as `/unsubscribe-from-all`, `/accept-invite`, `/delete-post`,
+  `/confirm/...` or `?action=cancel`, also when a page showed it or you said yes before, unless you typed the address
+  yourself. The word has to stand alone or give an order: a title such as `/best-kettles-to-buy` is only a page. A page whose
+  whole name is such a word, for example an article called "Vote", still asks.
+- A yes to reading is only for plain page reads (`read_web_page` and `fetch`). Opening a page in the desktop's browser,
+  documents, downloads, git, commands, forms and sending keep their own questions, and home addresses, a router's own name
+  such as `fritz.box` included, are still refused.
+- A redirect is checked where it ends up, and the site it leads to is not allowed by your yes to the first one.
+
+## When a reply takes many steps
+
+- A reply has 12 steps (`max_tool_rounds`), a background job 30. The last one has no tools: Arty must answer from what it
+  has, saying what it found and what it couldn't check.
+- If the model still says nothing, the brain writes a short line itself with what was searched and read.
+- The same call with the same details is not made twice in a row, so steps are not wasted. A failed call may be tried once
+  more, things that change by themselves (a status, the screen) as long as they change or up to three times when they don't,
+  and reading again after something was changed is fine. After three such repeats with no other successful step between them
+  Arty has to answer.
+- A page that could not be opened is listed under "Couldn't check", never under "Sources", however often it was tried.
 
 ## Where a researched answer is uncertain
 
 When a reply read pages, the brain (not the model) adds what it knows about them, from `brain/source_check.py`:
 
 - **Sources:** each page read that the reply doesn't already link, with the version and date found at its top.
-- **Couldn't check:** each page that failed to load, and why (a dead link, an error, a bot check).
+- **Couldn't check:** each page that failed to load, and why (a dead link, an error, a bot check). A page that came with
+  an error status counts as failed only when it has less than 400 characters of text, and a page without one only when
+  a bare server error ("502 Bad Gateway") is all it shows. Whatever words a page has still go to the model, with the error
+  named beside them.
 - When the question names a version, the answer has to be backed by a page for that version. A number counts as a
   version only next to a version word (version, v, release, build, update, firmware), a known platform (iOS, Android,
   Python and the like) or a product name the pages also give a version ("in Tidewell 3.2"). Amounts with units

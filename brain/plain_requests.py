@@ -120,6 +120,11 @@ ADD_TASK = (rf"(?:add|create|make|put|set|start|log|open|stick|pop|new) {ANY_GAP
 END_TASK = (rf"(?:tick|mark|complete|finish|check|cross|close) {ANY_GAP}(?:\b(?:tasks?|to-?dos?|done|complete|finished|off)\b|#\d)")
 ADD_READING = (rf"(?:save|add|put|keep|stick|pop) {ANY_GAP}(?:\b(?:later|reading list|read-later|links?|articles?|pages?)\b|https?://|\bwww\.)|bookmark \w")
 FORGET = rf"(?:delete|remove|erase|wipe|clear) {SOFT_GAP}\b(?:from|in) (?:your |my |the )?memory\b"
+SPOKEN_THINGS = (r"(?:\bvoice ?(?:note|memo)s?\b|\baudio (?:note|story|file|version)\b|\bbreathing\b"
+                 r"|\bmeditation\b|\baloud\b|\bin your voice\b|\bas audio\b)")
+VOICE_NOTE = (rf"(?:make|record|create|do|tell|read|give|send|put|guide|lead|narrate|say|save|turn) {ANY_GAP}{SPOKEN_THINGS}"
+              r"|breathe with me\b"
+              rf"|record {ANY_GAP}\bstory\b")
 
 WORDINGS = {
     "keep": KEEP, "forget": FORGET, "remove note": REMOVE_NOTE, "add to list": ADD_TO_LIST, "tick off list": TICK_OFF_LIST,
@@ -131,7 +136,7 @@ WORDINGS = {
     "get file": GET_FILE, "read document": READ_DOCUMENT, "share": SHARE, "send file": SEND_FILE, "send picture": SEND_PICTURE,
     "screenshot": SCREENSHOT, "recording": RECORDING, "snapshot": SNAPSHOT, "computer": USE_COMPUTER, "clipboard": SET_CLIPBOARD,
     "browser": USE_BROWSER, "play": PLAY, "video": VIDEO_INFO, "repo": REPO, "server power": SERVER_POWER, "reindex": REINDEX,
-    "switch model": SWITCH_MODEL, "ask model": ASK_MODEL, "undo": UNDO, "wake pc": WAKE, "linkedin": LINKEDIN,
+    "switch model": SWITCH_MODEL, "ask model": ASK_MODEL, "undo": UNDO, "wake pc": WAKE, "linkedin": LINKEDIN, "voice note": VOICE_NOTE,
 }
 REQUESTS = {kind: re.compile(rf"{LEAD}(?P<asked>{wording})", re.IGNORECASE) for kind, wording in WORDINGS.items()}
 TOLD_TO_REMEMBER = re.compile(rf"{LEAD}(?P<asked>{TOLD})", re.IGNORECASE)
@@ -145,6 +150,17 @@ SOMEONES_WORDS_FOLLOW = re.compile(
     r"^[^\n]{0,200}?\b(?:wrote|writes|said|says|sent|sends|texted|replied|posted|emailed|messaged|message|e-?mail|text|letter|article|post|"
     r"reads|goes|transcript|quote|pasted)\b[^\n:]{0,60}:[ ]?$", re.IGNORECASE | re.MULTILINE)
 REPORTED = re.compile(r"\b(?:said|says|say|told|tells|asked|asks|wrote|writes|texted|replied|goes|reads)\b[^,;]{0,30}[,:;]?\s?$", re.IGNORECASE)
+ONLY_FROM_THE_OWNER = frozenset({"voice note"})
+SPEAKS_TO_ARTY = r"(?:(?:hey|hi|ok|okay|please|also|now|arty|quick one|one more thing)\b[ ,]*)+:\s*"
+SOMEONES_LINE = re.compile(
+    rf"^(?P<kept>(?:{SPEAKS_TO_ARTY})?+(?:[^\n:]|:(?=\d|//))*:(?!\d|//))(?P<theirs>\s*[^\n]+)", re.IGNORECASE | re.MULTILINE)
+SOMEONE_ASKS = re.compile(
+    r"(?P<kept>(?<!\bi )\b(?:said|says|saying|told|tells|asked|asks|wants|needs)\b)(?P<theirs>[^.!?\n]+)", re.IGNORECASE)
+SOMEONES_MESSAGE = re.compile(
+    r"(?P<kept>(?<!\bi )\b(?:(?:wrote|writes|texted|messaged|e-?mailed|replied)\b"
+    r"|(?:sent|sends|forwarded|posted|got|received) (?:(?:me|us|you) )?"
+    r"(?:this|these|the following|(?:a|an|another|the) (?:message|text|e-?mail|note|letter|request))\b"
+    r"|(?:message|text|e-?mail|letter|note|request) from\b))(?P<theirs>.+)", re.IGNORECASE | re.DOTALL)
 ASKED_HOW = re.compile(r"\b(?:how|what|when|why|where|which|who|if|whether)\b[^,;]{0,20}$", re.IGNORECASE)
 SAME_IN_THE_PAST = re.compile(r"(?:put|set|let|cut|read|get back|run)\b", re.IGNORECASE)
 STARTS_WITH_A_REQUEST = re.compile(
@@ -169,6 +185,12 @@ def own_words(text: str) -> str:
     text = QUOTED.sub(masked, CODE_BLOCK.sub(masked, text))
     follows = SOMEONES_WORDS_FOLLOW.search(text)
     return text[:follows.end()] + "x" * (len(text) - follows.end()) if follows else text
+
+
+def without_what_others_ask(text: str) -> str:
+    for passed_on_words in (SOMEONES_MESSAGE, SOMEONES_LINE, SOMEONE_ASKS):
+        text = passed_on_words.sub(lambda found: found["kept"] + "x" * len(found["theirs"]), text)
+    return text
 
 
 def is_turned_down(said: str) -> bool:
@@ -206,6 +228,8 @@ def request_words(said: str, kinds: tuple, tool: str = "") -> str:
     if passed_on.is_quoted(said or "") or is_turned_down(text):
         return ""
     own, asked = own_words(text), []
+    if not ONLY_FROM_THE_OWNER.isdisjoint(kinds):
+        own = without_what_others_ask(own)
     for found in SENTENCE.finditer(own):
         sentence = found.group().strip()
         if any(asks_for(sentence, kind) for kind in kinds) or (not kinds and names_the_tool(sentence, tool)):

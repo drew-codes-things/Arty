@@ -52,6 +52,8 @@ def home(tmp_path):
         database.execute("INSERT INTO later (message) VALUES ('read this')")
         database.execute("CREATE TABLE group_facts (id INTEGER PRIMARY KEY, fact TEXT)")
         database.execute("INSERT INTO group_facts (fact) VALUES ('I like jazz')")
+        database.execute("CREATE TABLE skills (id INTEGER PRIMARY KEY, name TEXT)")
+        database.execute("INSERT INTO skills (name) VALUES ('train time to note')")
     (state / "learned.jsonl").write_text('{"about": "Sam", "fact": "likes tea"}\n')
     (state / "follow-ups.json").write_text('{"open": []}')
     (root / "memory" / "memory.json").write_text("".join(json.dumps(line) + "\n" for line in MEMORY_LINES))
@@ -100,6 +102,7 @@ def test_round_trip_restores_every_covered_file_and_opens_the_stores(backup, hom
     assert "arty.db:tasks: 3" in output
     assert "arty.db:later: 1" in output
     assert "arty.db:group_facts: 1" in output
+    assert "arty.db:skills: 1" in output
     assert "memory/memory.json: 2" in output
     destination = tmp_path / "real-restore"
     restore(backup, archive, key, destination, tmp_path)

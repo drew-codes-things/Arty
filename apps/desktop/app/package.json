@@ -35,6 +35,7 @@
       "service-start.js",
       "safe-update.js",
       "update-notice.js",
+      "page-link.js",
       "preload.js",
       "control-indicator.js",
       "control-preload.js",

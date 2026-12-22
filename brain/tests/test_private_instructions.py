@@ -1286,8 +1286,9 @@ class RepeatedRefusals(unittest.TestCase):
         self.assertNotIn("read file", outcome["answer"])
 
     def test_a_step_that_ran_several_times_is_named_once(self):
-        clean = {"function": {"name": "note_save", "arguments": {"title": "milk", "text": "buy milk"}}}
-        outcome, _, _, native, _ = self.run_forever(held_call(items=[COMPUTER_PART]), first=[clean] * REPEATED_STEPS)
+        clean = [{"function": {"name": "note_save", "arguments": {"title": "milk", "text": f"buy milk {number}"}}}
+                 for number in range(REPEATED_STEPS)]
+        outcome, _, _, native, _ = self.run_forever(held_call(items=[COMPUTER_PART]), first=clean)
         self.assertEqual(native.call_count, REPEATED_STEPS)
         self.assertEqual(outcome["answer"].count("note save"), 1)
         self.assertRegex(outcome["answer"], r"\bdid run: note save\.")

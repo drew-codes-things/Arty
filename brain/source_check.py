@@ -5,14 +5,16 @@ from dataclasses import dataclass, field
 from datetime import date
 from urllib.parse import urlsplit
 
+import page_problems
 import turn_limits
-from reply_rules import TOOL_FAILED
+from reply_rules import TOOL_FAILED, never_ran
 
 log = logging.getLogger("brain.sources")
 
 PAGE_TOOLS = ("fetch__fetch", "workspace__browser_open")
 RESULT_ROLES = ("tool", "function")
 NO_PAGE_REASON = "no readable page came back"
+NOT_OPENED_REASON = "it was not opened"
 
 READ_PAGE = re.compile(r"^\s*Contents of (\S+?):\s*\n")
 UNREAD_PAGE = re.compile(r"^\W*Couldn't read (https?://\S+?):\s*([^\n]*)", re.IGNORECASE)
@@ -296,7 +298,7 @@ def matching_arguments(waiting: list, call_id, name: str) -> dict:
     return {}
 
 
-def page_runs(messages: list) -> list[tuple[str, dict, str]]:
+def page_runs(messages: list) -> list[tuple[dict, str, bool]]:
     last_request = max((index for index, message in enumerate(messages) if message.get("role") == "user"), default=-1)
     waiting, runs = [], []
     for message in messages[last_request + 1:]:
@@ -310,26 +312,30 @@ def page_runs(messages: list) -> list[tuple[str, dict, str]]:
         call_id = message.get("tool_call_id") if isinstance(message.get("tool_call_id"), str) else ""
         arguments = matching_arguments(waiting, call_id, name)
         if name in PAGE_TOOLS:
-            runs.append((name, arguments, str(message.get("content") or "")))
+            runs.append((arguments, str(message.get("content") or ""), never_ran(message)))
     return runs
 
 
-def source_from_run(arguments: dict, result: str) -> Source | None:
+def source_from_run(arguments: dict, result: str, was_not_run: bool) -> Source | None:
     asked_url = str(arguments.get("url") or "").strip()
+    if was_not_run:
+        return unread_source(asked_url, NOT_OPENED_REASON) if asked_url else None
     if unread := UNREAD_PAGE.match(result):
         return unread_source(unread.group(1).rstrip(".,"), unread.group(2))
+    if asked_url and (problem := page_problems.problem_in(result)):
+        return unread_source(asked_url, problem)
     if read := READ_PAGE.match(result):
         return read_source(read.group(1), page_body(result))
     if not asked_url:
         return None
-    if TOOL_FAILED.search(result):
+    if TOOL_FAILED.search(result) and not page_problems.BROWSER_PAGE.match(result):
         return unread_source(asked_url, result.strip().splitlines()[0])
     body = page_body(result)
     return read_source(asked_url, body) if body else unread_source(asked_url, NO_PAGE_REASON)
 
 
 def from_messages(messages: list) -> list[Source]:
-    sources = [source_from_run(arguments, result) for _, arguments, result in page_runs(messages)]
+    sources = [source_from_run(*run) for run in page_runs(messages)]
     return [source for source in sources if source]
 
 

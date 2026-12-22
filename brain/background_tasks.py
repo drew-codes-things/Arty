@@ -16,11 +16,12 @@ import secret_scrub
 import store
 import tryout_places
 import tryout_tools
+import voice_notes
 import turn_limits
 import turn_sources
 
 from native_tools import NATIVE_TOOLS
-from reply_rules import trim_offers, TOOL_FAILED
+from reply_rules import trim_offers, NOT_RUN, TOOL_FAILED
 from steering import on_my_desktop, task_links
 from replies import tidy_answer
 from native_calls import run_native_safely
@@ -82,8 +83,11 @@ NOT_RUN_WHILE_ASKING = ("Not run: the user was asked about the messages in this 
                         "still needed.")
 
 
-def tool_result(state: dict, name: str, content: str):
-    state["messages"].append({"role": "tool", "content": content, "tool_name": name})
+MARKED_NOT_RUN = {NOT_RUN: True}
+
+
+def tool_result(state: dict, name: str, content: str, **mark):
+    state["messages"].append({"role": "tool", "content": content, "tool_name": name, **mark})
 
 
 def held_kinds(calls: list) -> bool:
@@ -124,7 +128,7 @@ def run_approved_calls(state: dict, calls: list, note: str, keep_record) -> None
             log.exception("an approved %s failed", call["name"])
             tool_result(state, call["name"], SEND_FAILED.format(error=secret_scrub.error_text(error)))
             for left in calls[index + 1:]:
-                tool_result(state, left["name"], NOT_SENT_AFTER_A_FAILURE)
+                tool_result(state, left["name"], NOT_SENT_AFTER_A_FAILURE, **MARKED_NOT_RUN)
             keep_record(state)
             return
         policy.remember_tool_result(state.setdefault("context", {}), call["name"], outcome)
@@ -146,11 +150,12 @@ def apply_decision(state: dict, waiting: dict, decision: str, note: str, keep_re
     else:
         still_needed, recheck_note = fix_still_needed(waiting)
         if still_needed:
-            run_approved_calls(state, calls, recheck_note, keep_record)
+            with voice_notes.asked_in(state["messages"]):
+                run_approved_calls(state, calls, recheck_note, keep_record)
         else:
             tool_result(state, call.get("name", "ask_user"), recheck_note)
     for name in waiting.get("not_run", []):
-        tool_result(state, name, NOT_RUN_WHILE_ASKING)
+        tool_result(state, name, NOT_RUN_WHILE_ASKING, **MARKED_NOT_RUN)
 
 
 INTERRUPTED_DECISION = ("Arty restarted while carrying out what the user approved, so it may or may not have happened. "
@@ -316,6 +321,7 @@ def cancel_task(task: dict) -> tuple[int, str]:
     if not store.cancel_task(task["id"], allow_cards.not_run_history(task, allow_cards.WITHDRAWN_RESULT)):
         current = store.get_task(task["id"]) or task
         return 409, f"Task is already {current['status']}."
+    voice_notes.withdraw(task)
     allow_cards.announce_task_withdrawn(task["id"])
     return 200, "Task cancelled."
 

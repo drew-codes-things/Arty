@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+import argparse
+import contextlib
+import fcntl
+import http.client
+import os
+import pwd
+import secrets
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
+
+ARTY_ROOT = Path(os.environ.get("ARTY_ROOT", "/srv/ai"))
+sys.path.append(os.environ.get("ARTY_HUB_DIR", str(ARTY_ROOT / "hub")))
+
+import key_proxy  # noqa: E402
+
+COMMAND = "arty-key-proxy"
+UNIT = "arty-key-proxy.service"
+HUB_UNIT = "tool-hub.service"
+ACCOUNT = key_proxy.ACCOUNTS[key_proxy.HOMELAB]
+TOOL_SETTINGS, CA_COPY, DESKTOP_KEY = "homelab.env", "proxmox-ca.pem", "workspace_key"
+COPIES = (TOOL_SETTINGS, CA_COPY, DESKTOP_KEY)
+TOOL_KEEPS = ("PVE_URL", "PVE_NODE", "DESKTOP_VMID", "DESKTOP_SNAPSHOTS_KEPT", "UPTIME_KUMA_URL", "NEXTCLOUD_URL", "NEXTCLOUD_USER",
+              "PUFFERPANEL_URL", "PUFFERPANEL_CLIENT_ID", "PUFFERPANEL_CLIENT_SECRET", "HOST_FACTS_FILE", "ARTY_VMID",
+              "WORKSPACE_OUTPUT_CHARS", "WORKSPACE_TIMEOUT_SECONDS")
+DESKTOP_HOST = "WORKSPACE_HOST"
+PLACEHOLDER_BYTES = 24
+TEMPORARY_BYTES = 4
+PROGRAM_SECONDS = 120
+START_SECONDS = 15
+PAUSE_SECONDS = 0.2
+PRIVATE_FILE, GROUP_FILE, OPEN_FILE, OPEN_FOLDER = 0o600, 0o640, 0o644, 0o755
+
+
+class SwitchError(Exception):
+    pass
+
+
+FAILURES = (SwitchError, OSError, subprocess.SubprocessError)
+
+
+def explained(error: Exception) -> str:
+    if isinstance(error, PermissionError):
+        return f"{error.filename or 'a file'} can't be used by this account. Run this as root."
+    return str(error)
+
+
+def run_program(words: list[str]) -> bool:
+    return subprocess.run(words, stdin=subprocess.DEVNULL, capture_output=True, timeout=PROGRAM_SECONDS).returncode == 0
+
+
+def account_ids(name: str) -> tuple[int, int] | None:
+    try:
+        found = pwd.getpwnam(name)
+    except KeyError:
+        return None
+    return found.pw_uid, found.pw_gid
+
+
+@dataclass
+class Setup:
+    root: Path = ARTY_ROOT
+    units_folder: Path = Path("/etc/systemd/system")
+    socket_path: Path = Path(key_proxy.LISTEN_SOCKET)
+    lock_file: Path = Path("/run/arty-key-proxy.lock")
+    tool_python: Path = Path("/opt/ai-mcp/bin/python")
+    run: Callable[[list[str]], bool] = run_program
+    ids: Callable[[str], tuple[int, int] | None] = account_ids
+    start_seconds: float = START_SECONDS
+
+    @property
+    def folder(self) -> Path:
+        return self.root / "key-proxy"
+
+    @property
+    def keys_file(self) -> Path:
+        return self.root / "secrets" / "homelab.env"
+
+    @property
+    def desktop_settings(self) -> Path:
+        return self.root / "secrets" / "workspace.env"
+
+    @property
+    def hub_switch(self) -> Path:
+        return self.units_folder / f"{HUB_UNIT}.d" / "key-proxy.conf"
+
+
+@contextlib.contextmanager
+def one_at_a_time(setup: Setup):
+    with open(setup.lock_file, "a", encoding="utf-8", opener=key_proxy.private_opener) as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SwitchError(f"another {COMMAND} is running; wait for it to finish. Nothing was changed.") from None
+        yield
+
+
+def write_whole(path: Path, content: bytes, mode: int, owner: tuple[int, int] | None = None) -> None:
+    temporary = path.with_name(f".{path.name}.{secrets.token_hex(TEMPORARY_BYTES)}.tmp")
+    try:
+        with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE), "wb") as handle:
+            handle.write(content)
+        if owner is not None:
+            os.chown(temporary, *owner)
+        temporary.chmod(mode)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def leftovers(setup: Setup) -> list[Path]:
+    random_part = "[0-9a-f]" * (2 * TEMPORARY_BYTES)
+    return [leftover for path in (*(setup.folder / name for name in COPIES), setup.hub_switch)
+            for leftover in path.parent.glob(f".{path.name}.{random_part}.tmp")]
+
+
+def remove_leftovers(setup: Setup) -> None:
+    for leftover in leftovers(setup):
+        leftover.unlink(missing_ok=True)
+
+
+def saved_settings(path: Path) -> dict[str, str]:
+    return key_proxy.settings_in(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def certificate_file(setup: Setup, settings: dict[str, str]) -> Path:
+    return Path(settings.get("PVE_CA") or setup.root / "secrets" / "pve-root-ca.pem")
+
+
+def desktop_key_file(setup: Setup) -> Path:
+    return setup.root / "mcp" / "workspace_key"
+
+
+def new_placeholders(settings: dict[str, str]) -> dict[str, str]:
+    return {kind.name: key_proxy.PLACEHOLDER_START + secrets.token_hex(PLACEHOLDER_BYTES)
+            for kind in key_proxy.KEY_KINDS if key_proxy.is_in_use(kind, settings)}
+
+
+def desktop_host(settings_file: Path) -> str | None:
+    return saved_settings(settings_file).get(DESKTOP_HOST) or None
+
+
+def tool_settings(setup: Setup, settings: dict[str, str], placeholders: dict[str, str]) -> bytes:
+    host = desktop_host(setup.desktop_settings)
+    kept = {name: settings[name] for name in TOOL_KEEPS if name in settings} | ({DESKTOP_HOST: host} if host else {})
+    return "".join(f"{name}={value}\n" for name, value in {**kept, **placeholders}.items()).encode()
+
+
+def is_switched_on(setup: Setup) -> bool:
+    return setup.hub_switch.exists()
+
+
+def must_run(setup: Setup, words: list[str]) -> None:
+    if not setup.run(words):
+        raise SwitchError(f"this failed: {' '.join(words)}")
+
+
+def made_account(setup: Setup) -> tuple[int, int]:
+    if setup.ids(ACCOUNT) is None:
+        must_run(setup, ["useradd", "--system", "--user-group", "--no-create-home", "--home-dir", "/nonexistent",
+                         "--shell", "/usr/sbin/nologin", ACCOUNT])
+    found = setup.ids(ACCOUNT)
+    if found is None:
+        raise SwitchError(f"the account {ACCOUNT} couldn't be made")
+    return found
+
+
+def refuse_an_unreadable_tool(setup: Setup) -> None:
+    server = setup.root / "mcp" / "homelab_server.py"
+    as_the_tool = ["setpriv", f"--reuid={ACCOUNT}", f"--regid={ACCOUNT}", "--clear-groups", "--"]
+    for wanted, path in (("-r", server), ("-x", setup.tool_python)):
+        if not setup.run([*as_the_tool, "test", wanted, str(path)]):
+            raise SwitchError(f"the account {ACCOUNT} can't use {path}, so the homelab tools couldn't start under it")
+
+
+def write_folder(setup: Setup, files: list[tuple[str, bytes, int, tuple[int, int] | None]]) -> None:
+    setup.folder.mkdir(mode=OPEN_FOLDER, exist_ok=True)
+    setup.folder.chmod(OPEN_FOLDER)
+    for name, content, mode, file_owner in files:
+        write_whole(setup.folder / name, content, mode, file_owner)
+    for name in set(COPIES) - {name for name, *_ in files}:
+        (setup.folder / name).unlink(missing_ok=True)
+
+
+def is_answering(setup: Setup) -> bool:
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(START_SECONDS)
+            connection.connect(str(setup.socket_path))
+            response = http.client.HTTPResponse(connection)
+            response.begin()
+            return response.getheader(key_proxy.REFUSED_HEADER) is not None
+    except (OSError, http.client.HTTPException):
+        return False
+
+
+def wait_for_the_proxy(setup: Setup) -> None:
+    deadline = time.monotonic() + setup.start_seconds
+    while not is_answering(setup):
+        if time.monotonic() > deadline:
+            raise SwitchError(f"the key proxy didn't start. Look at: journalctl -u {UNIT}")
+        time.sleep(PAUSE_SECONDS)
+
+
+def hub_switch_text(setup: Setup) -> bytes:
+    return (f"[Unit]\nWants={UNIT}\nAfter={UNIT}\n\n"
+            f"[Service]\nEnvironment=ARTY_KEY_PROXY=on\nTemporaryFileSystem={setup.keys_file.parent}:ro,mode=0700\n"
+            f"BindReadOnlyPaths=-{setup.desktop_settings}\n").encode()
+
+
+def start_everything(setup: Setup) -> None:
+    must_run(setup, ["systemctl", "daemon-reload"])
+    must_run(setup, ["systemctl", "enable", UNIT])
+    must_run(setup, ["systemctl", "restart", UNIT])
+    wait_for_the_proxy(setup)
+    setup.hub_switch.parent.mkdir(mode=OPEN_FOLDER, exist_ok=True)
+    write_whole(setup.hub_switch, hub_switch_text(setup), OPEN_FILE)
+    must_run(setup, ["systemctl", "daemon-reload"])
+    must_run(setup, ["systemctl", "restart", HUB_UNIT])
+
+
+def switch_on(setup: Setup) -> None:
+    remove_leftovers(setup)
+    settings = saved_settings(setup.keys_file)
+    placeholders = new_placeholders(settings)
+    certificate = certificate_file(setup, settings)
+    keys = key_proxy.made_keys(settings, placeholders, certificate)
+    was_on = is_switched_on(setup)
+    owner = made_account(setup)
+    refuse_an_unreadable_tool(setup)
+    files = [(TOOL_SETTINGS, tool_settings(setup, settings, placeholders), GROUP_FILE, (os.geteuid(), owner[1]))]
+    if any(key.ca_file for key in keys):
+        files.append((CA_COPY, certificate.read_bytes(), OPEN_FILE, None))
+    desktop_key = desktop_key_file(setup)
+    if desktop_key.is_file():
+        files.append((DESKTOP_KEY, desktop_key.read_bytes(), PRIVATE_FILE, owner))
+    try:
+        write_folder(setup, files)
+        start_everything(setup)
+    except BaseException:
+        if was_on:
+            print(f"{COMMAND}: still switched on, so the homelab tools may not work until this is fixed. "
+                  f"To go back: {COMMAND} off", file=sys.stderr)
+        else:
+            print(f"{COMMAND}: {put_back(setup)}", file=sys.stderr)
+        raise
+    print("On. The key proxy holds: " + ", ".join(f"{key.name} for {key.origin}" for key in keys))
+    print(f"The homelab tools run as {ACCOUNT} with placeholders. To go back: {COMMAND} off")
+
+
+def put_back(setup: Setup) -> str:
+    try:
+        switch_off(setup)
+    except SwitchError as error:
+        return f"not everything could be put back. {error}"
+    return "put back as it was."
+
+
+def remove_folder(setup: Setup) -> None:
+    if setup.folder.exists():
+        setup.folder.rmdir()
+
+
+def steps_back(setup: Setup) -> list[tuple[str, Callable[[], None]]]:
+    commands = (["systemctl", "daemon-reload"], ["systemctl", "restart", HUB_UNIT], ["systemctl", "disable", "--now", UNIT])
+    return [(f"removing {setup.hub_switch}", partial(setup.hub_switch.unlink, missing_ok=True)),
+            *((" ".join(words), partial(must_run, setup, words)) for words in commands),
+            ("removing leftovers", partial(remove_leftovers, setup)),
+            *((f"removing {setup.folder / name}", partial((setup.folder / name).unlink, missing_ok=True)) for name in COPIES),
+            (f"removing {setup.folder}", partial(remove_folder, setup))]
+
+
+def switch_off(setup: Setup) -> None:
+    failed = []
+    for name, step in steps_back(setup):
+        try:
+            step()
+        except SwitchError:
+            failed.append(name)
+        except FAILURES as error:
+            failed.append(f"{name} ({explained(error)})")
+    if failed:
+        raise SwitchError("These steps failed: " + "; ".join(failed))
+
+
+def content_of(path: Path) -> bytes | None:
+    return path.read_bytes() if path.is_file() else None
+
+
+def changed_files(setup: Setup) -> list[Path]:
+    settings_copy, ca_copy = setup.folder / TOOL_SETTINGS, setup.folder / CA_COPY
+    certificate, desktop_key = certificate_file(setup, saved_settings(setup.keys_file)), desktop_key_file(setup)
+    is_current = settings_copy.exists() and settings_copy.stat().st_mtime >= setup.keys_file.stat().st_mtime
+    has_new_certificate = ca_copy.is_file() and content_of(certificate) != content_of(ca_copy)
+    has_new_desktop_key = content_of(desktop_key) != content_of(setup.folder / DESKTOP_KEY)
+    has_new_host = desktop_host(setup.desktop_settings) != desktop_host(settings_copy)
+    changes = ((setup.keys_file, not is_current), (certificate, has_new_certificate), (desktop_key, has_new_desktop_key),
+               (setup.desktop_settings, has_new_host))
+    return [path for path, has_changed in changes if has_changed]
+
+
+def show_left_behind(state: str, paths: list[Path], action: str) -> None:
+    print(f"{state}, but a run that was cut short, or one that is still going, left these files, which can hold keys:")
+    print("\n".join(map(str, paths)))
+    print(f"To remove them: {COMMAND} {action}")
+
+
+def show_status(setup: Setup) -> bool:
+    left_behind = leftovers(setup)
+    if not is_switched_on(setup):
+        left_behind = [path for name in COPIES if (path := setup.folder / name).exists()] + left_behind
+        if left_behind:
+            show_left_behind("Off", left_behind, "off")
+        else:
+            print(f"Off. The homelab tools hold their own keys. To switch on: {COMMAND} on")
+        return not left_behind
+    is_up = is_answering(setup)
+    changed = changed_files(setup)
+    print("On. The key proxy is " + ("answering." if is_up else f"NOT answering. Look at: journalctl -u {UNIT}"))
+    for path in changed:
+        print(f"{path} changed since. To use the new values: {COMMAND} on")
+    if left_behind:
+        show_left_behind("On", left_behind, "on")
+    return is_up and not changed and not left_behind
+
+
+def main(argv: list[str], setup: Setup | None = None) -> int:
+    parser = argparse.ArgumentParser(prog=COMMAND, description="Keep the homelab keys out of the tools' reach.")
+    parser.add_argument("action", choices=("on", "off", "status"))
+    action = parser.parse_args(argv).action
+    setup = setup or Setup()
+    try:
+        if action == "status":
+            return 0 if show_status(setup) else 1
+        with one_at_a_time(setup):
+            if action == "on":
+                switch_on(setup)
+            else:
+                switch_off(setup)
+                print("Off. The homelab tools hold their own keys again, as before.")
+        return 0
+    except (*FAILURES, key_proxy.SettingsError, key_proxy.BadRequest) as error:
+        print(f"{COMMAND}: {explained(error)}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

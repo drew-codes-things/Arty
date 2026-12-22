@@ -7,10 +7,11 @@ from reply_rules import OFFER_SENTENCE
 MOST_CHARS = 500
 CLAUSE_ENDS = re.compile(r"[,.;:!?\n]+|\b(?:and|then|but)\b", re.I)
 ADDRESSES = re.compile(r"^(?:(?:arty|hey|oh|ah|well|please|just|can you|could you|will you|would you)\b\s*)+", re.I)
-FEELINGS = (r"(?:happy|sad|glad|angry|annoyed|surprised|shocked|curious|proud|shy|calm|worried|excited|tired|sleepy|bored|lonely|"
-            r"scared|nervous|upset|sick|ill|poorly|hungry|cute|silly|funny|sweet|kind|lovely|nice|great|good|awesome|amazing|"
-            r"brilliant|adorable|beautiful|pretty|clever|smart|cool|ok|okay|fine|well|alright|serious|confused|thoughtful|"
-            r"hilarious|weird|awful|terrible|annoying|rude)")
+LOW_FEELINGS = (r"sad|angry|annoyed|worried|tired|sleepy|bored|lonely|scared|nervous|upset|sick|ill|poorly|confused|awful|terrible|"
+                r"annoying|rude")
+FEELINGS = (rf"(?:{LOW_FEELINGS}|happy|glad|surprised|shocked|curious|proud|shy|calm|excited|hungry|cute|silly|funny|sweet|kind|lovely|nice|"
+            r"great|good|awesome|amazing|brilliant|adorable|beautiful|pretty|clever|smart|cool|ok|okay|fine|well|alright|serious|"
+            r"thoughtful|hilarious|weird)")
 HOW_MUCH = r"(?:(?:so|very|really|too|a bit|a little|quite|just|all|more|not)\s+)*"
 TAIL = (r"(?:\s+(?:arty|please|again|too|today|now|there|mate|everyone|for me|for us|at me|at us|to me|to us|once|twice|"
         r"a lot|so much|very much|really|though))*")

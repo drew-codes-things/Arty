@@ -9,11 +9,13 @@ MOOD_HOURS = 3
 EASING = r"(?:so|really|very|pretty|a bit|quite|super|completely|totally|just|too|absolutely|kind of|kinda)"
 LOW_MOODS = (r"tired|exhausted|knackered|shattered|stressed(?: out)?|burnt out|burned out|overwhelmed|anxious|worn out|"
              r"drained|sleepy|wiped out|frazzled|done in|fried|run down")
+HARD_DAYS = r"long|rough|hard|stressful|awful|horrible|tough"
+GOOD_MOODS = r"fine|ok|okay|good|great"
 SAID_TIRED_OR_STRESSED = re.compile(
     rf"\b(?:I(?:['’]m| am| feel|['’]ve been| have been| get)|im|ive been)\s+(?:{EASING}\s+)*"
     rf"(?:{LOW_MOODS})\b(?!\s+of\b)|"
     rf"^\W*(?:{EASING}\s+)*(?:{LOW_MOODS})\W*$|"
-    r"\b(?:I(?:['’]ve)? had|it['’]?s been|been) (?:such )?an? (?:long|rough|hard|stressful|awful|horrible|tough) "
+    rf"\b(?:I(?:['’]ve)? had|it['’]?s been|been) (?:such )?an? (?:{HARD_DAYS}) "
     r"(?:day|week|night)\b", re.IGNORECASE)
 QUOTED_TEXT = re.compile(r"[\"\u201c][^\"\u201d]*[\"\u201d]|(?<![A-Za-z])['\u2018][^'\u2019]*['\u2019](?![A-Za-z])")
 NOT_ABOUT_NOW = re.compile(r"\b(?:said|says|tells|translate\w*|story|poem|quote|character|yesterday|last (?:night|week)|"
@@ -21,8 +23,8 @@ NOT_ABOUT_NOW = re.compile(r"\b(?:said|says|tells|translate\w*|story|poem|quote|
 I_AM = r"(?:I['’]m|im|I am|I feel|feeling)"
 MOOD_CLEARED = re.compile(r"\b(?:no longer|not)\s+(?:{easing}\s+)*(?:{moods})(?:\s+any ?more)?\b|"
                           r"\b{i_am}\s+(?:much\s+|a lot\s+|a bit\s+)?(?:better|rested|calmer|relaxed)\b|"
-                          r"^\W*{i_am}\s+(?:fine|ok|okay|good|great)(?:\s+now)?\W*$|"
-                          r"\b{i_am}\s+(?:fine|ok|okay|good|great)\s+now\b".format(easing=EASING, moods=LOW_MOODS, i_am=I_AM),
+                          r"^\W*{i_am}\s+(?:{good})(?:\s+now)?\W*$|"
+                          r"\b{i_am}\s+(?:{good})\s+now\b".format(easing=EASING, moods=LOW_MOODS, good=GOOD_MOODS, i_am=I_AM),
                           re.IGNORECASE)
 TURNS_DOWN_AN_OFFER = re.compile(r"^\W*(?:no|nah|nope)\b[\s,]*(?:thanks?|thank you)?[\s,]*(?:I['’]m|im)\s+"
                                  r"(?:fine|ok|okay|good)\b", re.IGNORECASE)
@@ -41,8 +43,11 @@ SPEAKING_CLIENTS = frozenset({"voice"})
 SPOKEN_MARKS = (VOICE_MODE, ON_A_PHONE_CALL)
 TYPED_NOTE = ("(Typed chat on their phone: for everyday chat, reply like a friendly text, short and casual. Essays, code "
               "and plans keep their full form.)")
+LEAD_SENTENCES = 12
 SPOKEN_NOTE = ("(Spoken reply: talk the way you would out loud. No lists or symbols: say \"degrees\", \"percent\" and "
-               "\"and\" instead of \u00b0, % and &.)")
+               "\"and\" instead of \u00b0, % and &. Give the answer itself first, in one short sentence. Then add at most three "
+               "short sentences, one idea in each. Anything more worth knowing goes after those: after about "
+               f"{LEAD_SENTENCES} sentences the reading stops and the rest is offered, so don't ask whether to go on.)")
 MOOD_NOTE = ("(They said they're tired or stressed: for now keep answers short, warm and gentle, without extra detail they "
              "didn't ask for. Essays, code and plans keep their full form.)")
 
@@ -124,17 +129,17 @@ def is_spoken(client: str, client_system: str) -> bool:
     return client in SPEAKING_CLIENTS or any(mark in (client_system or "") for mark in SPOKEN_MARKS)
 
 
-def channel_note(client: str, client_system: str) -> str:
-    if is_spoken(client, client_system):
+def channel_note(client: str, client_system: str, is_read_aloud: bool = False) -> str:
+    if is_read_aloud or is_spoken(client, client_system):
         return SPOKEN_NOTE
     return TYPED_NOTE if client in TYPING_CLIENTS else ""
 
 
 def manner_notes(config: dict, user_texts: list[str], client: str = "", client_system: str = "",
-                 now: datetime | None = None, continues: bool = False, long_form: bool = False) -> str:
+                 now: datetime | None = None, continues: bool = False, long_form: bool = False, is_read_aloud: bool = False) -> str:
     now = now or datetime.now()
     reads_the_archive = "own_memories" not in config
-    notes = [channel_note(client, client_system)]
+    notes = [channel_note(client, client_system, is_read_aloud)]
     if reads_the_archive:
         notes += [long_gap_note(config, now, continues), "" if long_form else mood_note(config, user_texts, now)]
     notes = [note for note in notes if note]

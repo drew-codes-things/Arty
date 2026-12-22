@@ -31,6 +31,9 @@ OUTSIDE_READS = ("workspace__browser_navigate", "workspace__browser_click", "chr
                  "computer_camera")
 WEATHER = "weather"
 NOTE_SAVE = "note_save"
+CLICK = "workspace__browser_click"
+CLICK_ON_SCREEN = "workspace__click"
+READ = "workspace__browser_read"
 RUN_COMMAND = "workspace__run_command"
 COMMAND_CALL = {"function": {"name": RUN_COMMAND, "arguments": {"command": "ls -la"}}}
 COMMAND_OUTPUT = "total 0"
@@ -61,7 +64,7 @@ class TheRealLoop(ScriptedEngine):
         super().setUp()
         turn_records.records.clear()
         self.addCleanup(turn_records.records.clear)
-        self.ran = []
+        self.ran, self.says, self.waits_at = [], "Saved", 1
         self.first_ran = threading.Event()
         self.go_on = threading.Event()
         self.addCleanup(self.go_on.set)
@@ -74,10 +77,10 @@ class TheRealLoop(ScriptedEngine):
 
     def carried_out(self, turn, call, calls, name, arguments):
         self.ran.append(name)
-        self.first_ran.set()
-        if len(self.ran) == 1:
+        if len(self.ran) == self.waits_at:
+            self.first_ran.set()
             self.go_on.wait(WAIT_SECONDS)
-        return "Saved", None
+        return self.says if isinstance(self.says, str) else self.says[len(self.ran) - 1], None
 
     def send_in_the_background(self, body: dict) -> tuple[threading.Thread, dict]:
         result = {}
@@ -103,6 +106,56 @@ class StopEndsTheMainLoop(TheRealLoop):
         self.assertEqual(stopped[0], 200)
         self.assertEqual(self.ran, [ACTION])
         self.assertTrue(streamed_content(result["reply"][1]).endswith(agent_loop.USER_STOPPED_ANSWER))
+
+    def test_a_click_that_had_already_gone_through_is_told_after_the_stop(self):
+        page = "[The page below comes from a website.]\n\nPosted | https://one.example/\n\nPage text:\nYour post is live."
+        for name, result, answer in ((CLICK, page, agent_loop.CLICKED_THEN_STOPPED_ANSWER),
+                                     (CLICK_ON_SCREEN, "done. The window in front is now: Editor", agent_loop.CLICKED_THEN_STOPPED_ANSWER),
+                                     (CLICK, f"BLOCKED: this page needs a human (login required).\n\n{page}", agent_loop.CLICKED_THEN_STOPPED_ANSWER),
+                                     (CLICK, agent_loop.NOT_RUN_YET, agent_loop.USER_STOPPED_ANSWER),
+                                     (CLICK, agent_loop.NotRun("Not opened: that page is not for this chat."), agent_loop.USER_STOPPED_ANSWER),
+                                     (ACTION, "Saved", agent_loop.USER_STOPPED_ANSWER)):
+            with self.subTest(name=name, result=result[:40]):
+                self.ran.clear(), self.first_ran.clear(), self.go_on.clear(), turn_records.records.clear()
+                self.says = result
+                _, told = self.stop_during_the_first_action([{"reply": "", "calls": [read_call(name)]}, {"reply": "Done."}])
+                self.assertEqual(self.ran, [name])
+                self.assertTrue(streamed_content(told["reply"][1]).endswith(answer), told)
+        self.assertIn("already gone through", agent_loop.CLICKED_THEN_STOPPED_ANSWER)
+
+    def test_a_click_with_an_unknown_result_is_told_as_not_known(self):
+        for name in (CLICK, CLICK_ON_SCREEN):
+            for result in ("", "ssh: connect to host desktop port 22: Connection timed out", '{"title": "Posted", "text": "Your po',
+                           "tool unavailable: timed out", "browser error: Timeout 5000ms exceeded",
+                           "browser error: Page.evaluate: Execution context was destroyed, most likely because of a navigation",
+                           "tool unavailable: Remote end closed connection without response",
+                           "The browser isn't running on the desktop (it starts with the desktop session).", "error: 1"):
+                with self.subTest(name=name, result=result):
+                    self.ran.clear(), self.first_ran.clear(), self.go_on.clear(), turn_records.records.clear()
+                    self.says = result
+                    _, told = self.stop_during_the_first_action([{"reply": "", "calls": [read_call(name)]}, {"reply": "Done."}])
+                    self.assertTrue(streamed_content(told["reply"][1]).endswith(agent_loop.CLICK_NOT_KNOWN_ANSWER), told)
+        self.assertIn("not known whether", agent_loop.CLICK_NOT_KNOWN_ANSWER)
+
+    def test_an_earlier_click_is_still_told_after_a_later_step(self):
+        done = "done. The window in front is now: Editor"
+        for earlier, later, answer in (((CLICK_ON_SCREEN, done), (READ, "Lists"), agent_loop.CLICKED_THEN_STOPPED_ANSWER),
+                                       ((CLICK_ON_SCREEN, done), (ACTION, "Saved"), agent_loop.CLICKED_THEN_STOPPED_ANSWER),
+                                       ((CLICK_ON_SCREEN, ""), (ACTION, "Saved"), agent_loop.CLICK_NOT_KNOWN_ANSWER),
+                                       ((CLICK_ON_SCREEN, done), (CLICK_ON_SCREEN, "error: no display"), agent_loop.CLICK_NOT_KNOWN_ANSWER),
+                                       ((CLICK_ON_SCREEN, ""), (CLICK_ON_SCREEN, done), agent_loop.CLICK_NOT_KNOWN_ANSWER)):
+            with self.subTest(earlier=earlier, later=later):
+                self.ran.clear(), self.first_ran.clear(), self.go_on.clear(), turn_records.records.clear()
+                self.says, self.waits_at = [earlier[1], later[1]], 2
+                rounds = [{"reply": "", "calls": [{"function": {"name": name, "arguments": {"x": number}}}]}
+                          for number, (name, _) in enumerate((earlier, later))]
+                _, told = self.stop_during_the_first_action([*rounds, {"reply": "Done."}])
+                self.assertEqual(self.ran, [earlier[0], later[0]])
+                self.assertTrue(streamed_content(told["reply"][1]).endswith(answer), told)
+
+    def test_only_what_came_after_the_stop_is_told_as_not_done(self):
+        for answer in (agent_loop.CLICKED_THEN_STOPPED_ANSWER, agent_loop.CLICK_NOT_KNOWN_ANSWER):
+            self.assertIn("Nothing more was done after the stop.", answer)
 
     def test_stop_skips_the_later_calls_of_the_same_round(self):
         self.stop_during_the_first_action([{"reply": "", "calls": [action_call(1), action_call(2)]}, {"reply": "Done."}])

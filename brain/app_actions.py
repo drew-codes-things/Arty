@@ -20,6 +20,7 @@ import named_model
 import own_calendar
 import own_drive
 import own_web_apps
+import reply_steps
 import tryout_places
 import tryout_tools
 import undo
@@ -377,7 +378,8 @@ def email_inbox(arguments: dict) -> str:
 
 def email_read(arguments: dict) -> str:
     item = mail_box.message(_mail_settings(), _message_number(arguments.get("message")))
-    text = item["body"][:EMAIL_BODY_SHOWN_CHARS]
+    left_out = len(item["body"]) - EMAIL_BODY_SHOWN_CHARS
+    text = item["body"][:EMAIL_BODY_SHOWN_CHARS] + (f"\n... [{left_out} characters cut] ..." if left_out > 0 else "")
     return (f"{EMAIL_IS_DATA}\nEmail #{item['uid']} from {item['name'] or item['address']} <{item['address']}>, "
             f"{item['date']}\nSubject: {item['subject']}\n\n{text}")
 
@@ -736,7 +738,7 @@ def prepare(name: str, arguments: dict, user_texts: list[str], config: dict) -> 
     try:
         return PREPARERS[name](arguments, own_words(user_texts), config)
     except APP_ERRORS as error:
-        return _failure(name, error)
+        return reply_steps.failed(_failure(name, error))
 
 
 def carry_out(name: str, prepared: Prepared) -> str:
@@ -745,7 +747,7 @@ def carry_out(name: str, prepared: Prepared) -> str:
     try:
         return prepared.carry_out()
     except APP_ERRORS as error:
-        return _failure(name, error)
+        return reply_steps.failed(_failure(name, error))
 
 
 def run(name: str, arguments: dict, config: dict) -> str:
@@ -754,4 +756,4 @@ def run(name: str, arguments: dict, config: dict) -> str:
     try:
         return QUIET_RUNNERS[name](arguments, config)
     except APP_ERRORS as error:
-        return _failure(name, error)
+        return reply_steps.failed(_failure(name, error))

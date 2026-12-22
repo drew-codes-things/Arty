@@ -629,6 +629,7 @@ class FakeTab:
         self.closed = False
         self.target_id = f"T{next(TARGET_IDS)}"
         self.refuses_to_close = False
+        self.answer = None
 
     def on(self, event, handler):
         setattr(handler.__self__ if inspect.ismethod(handler) else handler, PLAYWRIGHT_HANDLER_MARK, True)
@@ -648,6 +649,7 @@ class FakeTab:
 
     def goto(self, url, wait_until=None):
         self.url = url
+        return self.answer
 
     def wait_for_timeout(self, milliseconds):
         pass
@@ -764,6 +766,21 @@ def attached_browser(monkeypatch):
         chromium=types.SimpleNamespace(connect_over_cdp=lambda address: chrome), stop=lambda: None)
     monkeypatch.setattr(agent, "chrome_listening", lambda: True)
     return browser, context
+
+
+class TestTheStatusOfThePage:
+    def test_an_error_the_site_answered_with_is_told_while_that_page_is_open(self, attached_browser):
+        browser, _ = attached_browser
+        tab = browser.page()
+        tab.answer = types.SimpleNamespace(status=502)
+        assert browser.act("open", {"url": "https://example.com/a"})["status"] == 502
+        assert browser.act("read", {})["status"] == 502
+        tab.url = "https://example.com/b"
+        assert "status" not in browser.act("read", {})
+        tab.answer = types.SimpleNamespace(status=200)
+        assert browser.act("open", {"url": "https://example.com/a"})["status"] == 200
+        tab.answer = None
+        assert "status" not in browser.act("open", {"url": "https://example.com/a"})
 
 
 class TestAClosedTab:

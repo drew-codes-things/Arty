@@ -637,6 +637,17 @@ class TheOwnersDevicesShareTheirTurns(ResumeFixture):
 
 
 class AChatJobSharesTheTurn(ResumeFixture):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(unittest.mock.patch.object(brain, "waiting_for", return_value={}))
+
+    def test_a_running_job_can_be_asked_after_without_a_settings_file(self):
+        job = self.start_job()
+        status, body = self.request("GET", f"/v1/chat/jobs/{job}")
+        self.assertEqual((status, json.loads(body)["status"]), (200, "running"))
+        self.turns.release.set()
+        self.assertEqual(self.job_when_finished(job)["status"], "done")
+
     def test_a_chat_completion_after_a_job_of_the_same_turn_replays_it(self):
         self.turns.release.set()
         self.job_when_finished(self.start_job())

@@ -12,6 +12,7 @@ import online_typed
 import policy
 import safety
 import screen_review
+import web_yes
 
 from archive import message_text
 from reply_rules import user_words
@@ -102,4 +103,5 @@ def agent_reply(config, messages, client_tools, on_text, on_thinking, client="",
         outcome["tools_used"].append("safety_minors")
     if draft:
         answer = draft.finish(answer)
+    answer = web_yes.with_the_note(answer, outcome.get(web_yes.NOTE, ""))
     return answer, outcome["tools_used"], outcome["raw"], None

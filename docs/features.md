@@ -14,6 +14,13 @@
   when you ask. See [reading files](reading-files-and-the-camera.md).
 - **Honesty check** - a reply that claims it did something when no tool ran (or every tool failed) is replaced with
   what really happened.
+- **Names help when someone may be in danger** - when a message sounds as if someone may harm themselves, has already
+  done so, can't go on or is worried about someone else in danger, the reply names your help line (the emergency
+  number first if something was taken or done, or someone won't wake up), even when the model can't answer, but it
+  looks for known wording in nine languages and can miss things, so never rely on it.
+- **See what it is doing** - while a reply is made, the iPhone app shows "Thinking... 9s"; tap it for a timeline of
+  what really happens: searches with their words and pages, pages read, checks, waiting. The finished reply keeps it
+  under "Thought for 12s" ([for app makers](steps.md)).
 - **Test mode** - try Arty on the live server without leaving a mess: a chat marked as a test saves its reminders,
   notes, lists, memory and files apart from yours, sends nothing outside, says what it would have sent, and is cleared
   with one sentence or by itself after a day ([API](API.md#test-mode)).
@@ -28,6 +35,12 @@
 - **Briefings** - a morning and evening summary built from your real servers, weather, calendar, reminders,
   deadlines and email, with empty sections left out. Ask for one at a time you pick, with unread counts and news
   headlines ([background jobs](background-jobs.md)).
+- **Digests** - a regular newsletter on up to 8 topics you pick: "every Sunday at 9 send me a digest about electric cars
+  and Welsh rugby, and what is in my calendar next week". Every point comes from a page Arty read and carries its link
+  and date, only what is new since the last issue is in it, and your own calendar, tasks, notes or unread count are
+  added by code and never sent to the web ([background jobs](background-jobs.md#digests)).
+- **Check-ins** - "check in with me every evening at 8": Arty starts the chat with one question, and one you miss waits
+  quietly as past due instead of coming late ([background jobs](background-jobs.md#check-ins)).
 - **Watchers and inbox tidy** - "tell me when this page changes, this price drops or this server goes down", and
   inbox label and archive suggestions that wait for your Allow ([background jobs](background-jobs.md)).
 - **Its own PC** - a Debian + XFCE virtual machine with a visible browser, a shared terminal you can watch, a
@@ -46,8 +59,25 @@
   making more of them right.
 - **Feelings and gestures for a character** - a page that shows a talking character, such as ArtyBox, can ask for
   them: the reply then says when to smile, look worried, nod or wave, and can ask to change into another outfit, which
-  the page always checks with you first. The words you read, hear and find in your history stay clean, and other apps
-  notice nothing. See `reply_tags` in the [API](API.md).
+  the page always checks with you first. Ask for a move, such as a bow, a stretch or a shrug, and the character does
+  it when the page can show moves; Arty works out a move it does not know yet once and then remembers it. After
+  something sad it makes no move of its own; one you ask for is still done, with calm words. The words you read, hear
+  and find in your history stay clean, and other apps notice nothing. See `reply_tags` in the [API](API.md).
+- **Voice notes** - ask for a bedtime story, guided breathing or a voice memo and Arty records it in its own voice,
+  with timed pauses and, if wanted, quiet rain, waves or a warm tone made in code. It needs a speaking voice
+  (`ARTY_SPEECH_ADDRESS`) and the download link is kept for 24 hours like any file Arty makes.
+- **Quick first words when you talk to it** - an app that speaks can ask for a short first sentence within about a
+  second, such as "Let me check your calendar.", while the full reply is still being written. Only short everyday
+  requests get one. It never promises anything, and any other message is met with quiet until the real reply starts.
+  See `arty_quick_first` in the [API](API.md).
+- **Honest while it is busy** - when a spoken request takes long, an app can have Arty say how far it has really got
+  ("I've read two of the pages and I'm on the third.") instead of going silent. It says when a step failed or is slow,
+  never guesses how long is left, and after a message that may need care it only says it is still there. See
+  `arty_busy_voice` in the [API](API.md).
+- **Skills learned from experience** - when a job with several steps goes well, Arty offers once to keep how it did it
+  and uses it as a suggestion next time. Private details are left out, every step has a check, and a skill never
+  skips an OK. See [using Arty](using-arty.md).
+- **Search past chats** - "when did we talk about roses?" finds the date, the chat and the words.
 - **Safe browsing** - logins, CAPTCHAs and bot checks are reported back to you, never got around.
 - **Everywhere** - desktop app, Android, iPhone and Quest (beta: your own virtual reality AI), voice, Telegram and Discord, all sharing one memory.
 - **Group memory** - off by default in Telegram and Discord groups. Switched on with `/groupmemory`, Arty keeps for

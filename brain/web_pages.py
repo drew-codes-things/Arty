@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 import connections
 import sharing
+import turn_trace
 import web_host
 
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) Arty"
@@ -22,6 +23,11 @@ REQUEST_HEADERS = {"User-Agent": USER_AGENT, "Accept": "text/html,application/xh
 PAGE_TYPES = {"text/html", "application/xhtml+xml", "text/plain"}
 WEB_SCHEMES = ("http", "https")
 HOME_NAME_ENDINGS = (".local", ".lan", ".home.arpa", ".home", ".internal", ".localdomain", ".localhost", ".ts.net")
+HOME_ROUTER_NAMES = frozenset({
+    "arcor.easybox", "asusrouter.com", "congstar.box", "dlinkrouter.com", "easy.box", "fritz.box", "fritz.nas", "fritz.repeater", "hi.link",
+    "homerouter.cpe", "linksyssmartwifi.com", "mafreebox.freebox.fr", "mobile.hotspot", "my.router", "mywifiext.net", "o2.box", "orbilogin.com",
+    "orbilogin.net", "pi.hole", "repeater.asus.com", "router.asus.com", "routerlogin.com", "routerlogin.net", "speedport.ip",
+    "tplinkap.net", "tplinkextender.net", "tplinklogin.net", "tplinkmodem.net", "tplinkrepeater.net", "tplinkwifi.net"})
 SHARED_ADDRESS_SPACE = ipaddress.ip_network("100.64.0.0/10")
 TRANSLATED_IPV4 = ipaddress.ip_network("64:ff9b::/96")
 PLAIN_WEB_ADDRESS = re.compile(r"https?://[^/?#@]+(?:[/?#].*)?", re.IGNORECASE | re.DOTALL)
@@ -172,7 +178,8 @@ def is_home_address(url: str) -> bool:
     if address is not None:
         address = _embedded_ipv4(address)
         return not address.is_global or address in SHARED_ADDRESS_SPACE
-    return host == "localhost" or "." not in host or host.endswith(HOME_NAME_ENDINGS)
+    is_a_router = web_host.is_at_or_under(host.lower(), HOME_ROUTER_NAMES)
+    return host == "localhost" or "." not in host or host.endswith(HOME_NAME_ENDINGS) or is_a_router
 
 
 def is_plain_web_address(url: str) -> bool:
@@ -257,8 +264,12 @@ class Fetcher:
         url = str(url or "").strip()
         if not is_plain_web_address(url):
             raise PageRefused(NOT_A_WEB_ADDRESS)
+        pages_left = budget or reply_budget()
+        return turn_trace.ended_by_a_stop(lambda: self.page_at(url, pages_left))
+
+    def page_at(self, url: str, budget: ReplyBudget) -> Page:
         self.check(url)
-        (budget or reply_budget()).take()
+        budget.take()
         (self.pacing or current_pacing()).wait_for(site_of(url))
         request = urllib.request.Request(url, headers=REQUEST_HEADERS)
         try:

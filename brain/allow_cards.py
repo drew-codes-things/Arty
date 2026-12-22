@@ -13,6 +13,8 @@ import store
 import tryout_places
 import turn_limits
 
+from reply_rules import NOT_RUN
+
 OWNER = "owner"
 TASK_KIND = "task"
 CHAT_KIND = "chat"
@@ -97,7 +99,7 @@ def not_run_history(task: dict, result: str) -> dict | None:
         return None
     calls = [waiting.get("call") or {}, *waiting.get("also", [])]
     messages = [*history.get("messages", []),
-                *({"role": "tool", "content": result, "tool_name": call.get("name", "ask_user")} for call in calls)]
+                *({"role": "tool", "content": result, "tool_name": call.get("name", "ask_user"), NOT_RUN: True} for call in calls)]
     return {**history, "messages": messages}
 
 

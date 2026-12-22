@@ -284,7 +284,7 @@ class ToolErrors(Remembered):
 
     def ran_through_the_agent_loop(self, carried) -> str:
         turn = unittest.mock.Mock(tool_log=[], recent_tools=(), run=unittest.mock.Mock(looked_up=None),
-                                  context={}, messages=[], all_tools=[], state={"typed": []})
+                                  context={}, messages=[], all_tools=[], state={"typed": []}, calls_made=agent_loop.repeated_calls.CallsMade())
         turn.run.client = "made-up-client"
         turn.run.client_tools = None
         recorded = unittest.mock.Mock()

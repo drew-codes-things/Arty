@@ -1,0 +1,802 @@
+#!/usr/bin/env python3
+import argparse
+import fcntl
+import http.client
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ARTY_ROOT = Path(os.environ.get("ARTY_ROOT", "/srv/ai"))
+BRAIN_CODE_DIR = Path(os.environ.get("ARTY_BRAIN_DIR", str(ARTY_ROOT / "brain")))
+sys.path.append(str(BRAIN_CODE_DIR))
+
+import api_support  # noqa: E402
+import remote_host  # noqa: E402
+import secret_scrub  # noqa: E402
+
+COMMAND = "arty-remote-access"
+PROGRAM = "cloudflared"
+STOP_BY_HAND = f"If you started {PROGRAM} by hand, stop it now: it keeps running until you do."
+PROGRAM_PAGE = "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
+DEFAULT_TUNNEL = "arty-brain"
+UNIT = "arty-remote-access.service"
+FOLDER_NAME = "remote-access"
+CONFIG_NAME, CREDENTIALS_NAME, STATE_NAME, LOCK_NAME = "config.yml", "tunnel.json", "state.json", "lock"
+CERTIFICATE_NAME = "cert.pem"
+BRAIN_ENVIRONMENT_FILES = ("mcpo.env", "brain.env", "notify.env")
+OWNER_KEY, APP_KEY = "BRAIN_API_KEY", "ARTY_API_KEY"
+LOGIN_KEYS = (OWNER_KEY, APP_KEY, "ROOM_API_KEY", "ALERT_TOKEN")
+MIN_KEY_CHARACTERS = 32
+MIN_DIFFERENT_CHARACTERS = 8
+EXAMPLE_WORDS = ("changeme", "change-me", "change_me", "example", "password", "placeholder", "replace", "your-", "your_",
+                 "yourkey", "secretkey", "default")
+KNOWN_DEFAULT_KEYS = ("k", "key", "test", "arty", "brain", "admin", "secret", "changeme", "password", "example", "default",
+                      "your-key", "your-api-key", "sk-arty", "1234", "12345678")
+MAKE_A_KEY = "Make a new one with: openssl rand -hex 24, put it in {file}, restart the brain, then run this again."
+LOCAL_LISTENERS = ("", "0.0.0.0", "127.0.0.1", "localhost")
+LOCAL_ADDRESS = "127.0.0.1"
+DEFAULT_PORT = "8081"
+MAX_PORT = 65535
+MAX_HOST_CHARACTERS = 253
+HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+HOST_SHAPE = re.compile(rf"(?:{HOST_LABEL}\.)+(?:[a-z]{{2,63}}|xn--[a-z0-9-]{{1,59}})")
+HOME_ENDINGS = (".local", ".lan", ".home", ".internal", ".localhost", ".localdomain", ".home.arpa")
+TUNNEL_NAME_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}")
+TUNNEL_ID_SHAPE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+UNKNOWN_ROUTE = "/v1/remote-access-check"
+READ_ROUTES = ("/v1/models", "/models", "/v1/tasks", "/v1/devices", "/v1/memory", "/v1/shares", "/v1/persona", "/v1/outbound")
+PROBES = (*((method, UNKNOWN_ROUTE) for method in ("GET", "POST", "PUT", "DELETE")), ("POST", "/v1/chat/completions"),
+          *(("GET", path) for path in READ_ROUTES))
+WRONG_LOGINS = ({}, {"Authorization": "Bearer "}, {"Authorization": "Bearer not-the-key"})
+THROUGH_A_TUNNEL = {"Cf-Ray": "0123456789abcdef-LHR", "Cf-Connecting-Ip": LOCAL_ADDRESS, "X-Forwarded-For": LOCAL_ADDRESS}
+CLOUDFLARE_LOGIN = re.compile(r"https://[a-z0-9-]+\.cloudflareaccess\.com(?:[/?#].*)?", re.IGNORECASE | re.DOTALL)
+STARTS_AT_BOOT = ("enabled", "enabled-runtime")
+CLOUDFLARE_LOGIN_HEADER = "cf-access-"
+UNAUTHORISED, FORBIDDEN, MISDIRECTED, TOO_MANY, SERVER_TROUBLE = 401, 403, 421, 429, 500
+OK = 200
+NONCE_BYTES = 16
+MAX_ANSWER_BYTES = 1 << 20
+ANSWER_SECONDS = 15
+PROGRAM_SECONDS = 120
+PUBLIC_TRIES = 24
+PUBLIC_PAUSE_SECONDS = 5
+SIGNAL_EXIT = 128
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+TRIAL_SECONDS = 600
+SYSTEMD_FOLDER = "${CREDENTIALS_DIRECTORY}"
+PRIVATE_FILE, PRIVATE_FOLDER, UNIT_FILE = 0o600, 0o700, 0o644
+ALLOWED, CONFIG, SERVICE = "allowed host", "config", "service"
+BY_THE_BRAIN, BY_CLOUDFLARE_ACCESS = "the brain", "Cloudflare Access"
+
+
+class RemoteAccessError(Exception):
+    pass
+
+
+class NoLogin(RemoteAccessError):
+    pass
+
+
+class NoAnswer(RemoteAccessError):
+    pass
+
+
+def running_systemctl() -> list[str]:
+    found = shutil.which("systemctl")
+    return [found] if found and Path("/run/systemd/system").is_dir() else []
+
+
+def installed_program() -> list[str]:
+    found = shutil.which(PROGRAM)
+    return [os.path.abspath(found)] if found else []
+
+
+def public_connection(host: str) -> http.client.HTTPConnection:
+    return http.client.HTTPSConnection(host, timeout=ANSWER_SECONDS)
+
+
+@dataclass
+class Setup:
+    secrets_folder: Path = ARTY_ROOT / "secrets"
+    units_folder: Path = Path("/etc/systemd/system")
+    hosts_file: Path = remote_host.HOSTS_FILE
+    certificate_folders: tuple[Path, ...] = (Path.home() / ".cloudflared", Path("/etc/cloudflared"))
+    program: list[str] = field(default_factory=installed_program)
+    systemctl: list[str] = field(default_factory=running_systemctl)
+    connect_publicly: Callable[[str], http.client.HTTPConnection] = public_connection
+    pause: Callable[[float], None] = time.sleep
+
+    @property
+    def folder(self) -> Path:
+        return self.secrets_folder / FOLDER_NAME
+
+    @property
+    def config(self) -> Path:
+        return self.folder / CONFIG_NAME
+
+    @property
+    def credentials(self) -> Path:
+        return self.folder / CREDENTIALS_NAME
+
+    @property
+    def unit(self) -> Path:
+        return self.units_folder / UNIT
+
+
+@dataclass
+class State:
+    host: str
+    made: list[str] = field(default_factory=list)
+    made_hosts_file: bool = False
+    is_open: bool = False
+
+
+@dataclass
+class Answer:
+    status: int
+    headers: dict[str, str]
+    body: bytes
+
+
+@dataclass
+class Brain:
+    port: int
+    keys: list[str]
+
+    def connect(self) -> http.client.HTTPConnection:
+        return http.client.HTTPConnection(LOCAL_ADDRESS, self.port, timeout=ANSWER_SECONDS)
+
+    @property
+    def address(self) -> str:
+        return f"http://{LOCAL_ADDRESS}:{self.port}"
+
+
+def write_whole(path: Path, text: str, mode: int) -> None:
+    temporary = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+    try:
+        with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        temporary.chmod(mode)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def text_of(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+
+
+class OneRun:
+    def __init__(self, folder: Path):
+        self.folder = folder
+
+    def __enter__(self):
+        self.folder.mkdir(mode=PRIVATE_FOLDER, exist_ok=True)
+        self.folder.chmod(PRIVATE_FOLDER)
+        self.handle = open(self.folder / LOCK_NAME, "a", encoding="utf-8")
+        try:
+            fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self.handle.close()
+            raise RemoteAccessError(f"another {COMMAND} is running; wait for it to finish. Nothing was changed.") from None
+
+    def __exit__(self, *details):
+        fcntl.flock(self.handle, fcntl.LOCK_UN)
+        self.handle.close()
+
+
+def load_state(setup: Setup) -> State | None:
+    path = setup.folder / STATE_NAME
+    text = text_of(path)
+    if text is None:
+        return None
+    try:
+        return State(**json.loads(text))
+    except (ValueError, TypeError):
+        raise RemoteAccessError(f"{path} can't be read, so it isn't clear what was set up. Restore it from a backup.") from None
+
+
+def save_state(setup: Setup, state: State) -> None:
+    write_whole(setup.folder / STATE_NAME, json.dumps(vars(state), indent=1) + "\n", PRIVATE_FILE)
+
+
+def note_made(setup: Setup, state: State, part: str) -> None:
+    if part not in state.made:
+        state.made.append(part)
+        save_state(setup, state)
+
+
+def checked_host(text: str) -> str:
+    host = text.strip().rstrip(".").lower()
+    if len(host) > MAX_HOST_CHARACTERS or not HOST_SHAPE.fullmatch(host):
+        raise RemoteAccessError("give one whole host name on your own domain, such as arty.example.org: no https://, port, path, "
+                                "star, number address or network.")
+    if host.endswith(HOME_ENDINGS):
+        raise RemoteAccessError(f"{host} is a home network name. Use a name on a domain you have at Cloudflare.")
+    return host
+
+
+def checked_tunnel_name(text: str) -> str:
+    if not TUNNEL_NAME_SHAPE.fullmatch(text):
+        raise RemoteAccessError("a tunnel name may only hold letters, digits and dashes, and starts with a letter or digit.")
+    return text
+
+
+def unquoted(value: str) -> str:
+    text = value.strip()
+    return text[1:-1] if len(text) > 1 and text[0] == text[-1] and text[0] in "\"'" else text
+
+
+def saved_environment(setup: Setup) -> dict[str, tuple[str, Path]]:
+    found = {}
+    for name in BRAIN_ENVIRONMENT_FILES:
+        path = setup.secrets_folder / name
+        for line in (text_of(path) or "").splitlines():
+            key, separator, value = line.partition("=")
+            if separator and not key.lstrip().startswith(("#", ";")):
+                found[key.strip()] = (unquoted(value), path)
+    return found
+
+
+def weakness(key: str) -> str | None:
+    lowered = key.lower()
+    if len(key) < MIN_KEY_CHARACTERS:
+        return f"is too short ({MIN_KEY_CHARACTERS} characters or more are needed)"
+    if any(word in lowered for word in EXAMPLE_WORDS):
+        return "looks like an example, not a real key"
+    if len(set(key)) < MIN_DIFFERENT_CHARACTERS or key in (key + key)[1:-1]:
+        return "is too easy to guess"
+    return None
+
+
+def brain_with_a_login(setup: Setup) -> Brain:
+    values = saved_environment(setup)
+    own_file = setup.secrets_folder / "brain.env"
+    if not values.get(OWNER_KEY, ("", own_file))[0]:
+        raise NoLogin(f"the brain has no login: {OWNER_KEY} is not set in {own_file}. {MAKE_A_KEY.format(file=own_file)}")
+    for name in LOGIN_KEYS:
+        value, path = values.get(name, ("", own_file))
+        if value and (problem := weakness(value)):
+            raise NoLogin(f"{name} in {path} {problem}. {MAKE_A_KEY.format(file=path)}")
+    listens_on = values.get("BRAIN_HOST", ("", own_file))[0]
+    if listens_on not in LOCAL_LISTENERS:
+        raise RemoteAccessError(f"BRAIN_HOST in {own_file} ties the brain to one address, so the tunnel can't use {LOCAL_ADDRESS}. "
+                                "Take that line out, restart the brain, then run this again.")
+    port = values.get("BRAIN_PORT", ("", own_file))[0] or DEFAULT_PORT
+    if not (port.isascii() and port.isdigit() and 0 < int(port) <= MAX_PORT):
+        raise RemoteAccessError(f"BRAIN_PORT in {own_file} must be one port number.")
+    keys = [values[name][0] for name in (OWNER_KEY, APP_KEY) if name in values and values[name][0]]
+    return Brain(int(port), keys)
+
+
+def ask(connection: http.client.HTTPConnection, method: str, path: str, headers: dict[str, str]) -> Answer:
+    try:
+        connection.request(method, path, headers={"User-Agent": COMMAND, "Connection": "close", **headers})
+        response = connection.getresponse()
+        sent = {name.lower(): value for name, value in response.getheaders()}
+        return Answer(response.status, sent, response.read(MAX_ANSWER_BYTES))
+    except (OSError, http.client.HTTPException) as error:
+        raise NoAnswer(f"no answer ({type(error).__name__})") from None
+    finally:
+        connection.close()
+
+
+def identity(connection: http.client.HTTPConnection, headers: dict[str, str]) -> tuple[str, Answer]:
+    nonce = secrets.token_hex(NONCE_BYTES)
+    return nonce, ask(connection, "GET", f"/v1/identity?nonce={nonce}", headers)
+
+
+def proofs_in(answer: Answer) -> list:
+    try:
+        proofs = json.loads(answer.body)["proofs"]
+    except (ValueError, KeyError, TypeError):
+        return []
+    return proofs if answer.status == OK and isinstance(proofs, list) else []
+
+
+def proves_every_key(nonce: str, answer: Answer, keys: list[str]) -> bool:
+    given = proofs_in(answer)
+    return bool(keys) and all(proof in given for proof in api_support.identity_proofs(nonce, keys))
+
+
+def refuse_an_open_brain(brain: Brain, headers: dict[str, str]) -> None:
+    for method, path in PROBES:
+        for login in WRONG_LOGINS:
+            answer = ask(brain.connect(), method, path, {**headers, **login})
+            if answer.status != UNAUTHORISED:
+                raise NoLogin(f"the brain answered {method} {path} with {answer.status} to a caller without a key, so it isn't "
+                              "asking everyone to log in. Update the brain with deploy.sh, restart it, then run this again.")
+
+
+def refuse_a_brain_without_a_login(brain: Brain) -> None:
+    try:
+        nonce, answer = identity(brain.connect(), {})
+    except NoAnswer:
+        raise RemoteAccessError(f"the brain isn't answering at {brain.address}. Start it with: systemctl start brain") from None
+    if any(proof in proofs_in(answer) for proof in api_support.identity_proofs(nonce, KNOWN_DEFAULT_KEYS)):
+        raise NoLogin("the running brain takes a well-known default key. Set a long random key, restart the brain, then run this again.")
+    if not proves_every_key(nonce, answer, brain.keys):
+        raise RemoteAccessError(f"what answers at {brain.address} is not the brain with the saved keys. If the "
+                                "keys or the port were changed, restart the brain, then run this again.")
+    refuse_an_open_brain(brain, {})
+    refuse_an_open_brain(brain, {name: value for name, value in THROUGH_A_TUNNEL.items() if name not in remote_host.TUNNEL_HEADERS})
+
+
+def refuse_a_brain_that_trusts_the_tunnel(brain: Brain, host: str) -> None:
+    unlisted = ask(brain.connect(), "GET", UNKNOWN_ROUTE, {**THROUGH_A_TUNNEL, "Host": f"not-listed.{host}"})
+    if unlisted.status != MISDIRECTED:
+        raise NoLogin("the running brain doesn't check which host a tunnel asks for. Update it with deploy.sh, restart it, "
+                      "then run this again.")
+    refuse_an_open_brain(brain, {**THROUGH_A_TUNNEL, "Host": host})
+
+
+def is_cloudflare_login(answer: Answer) -> bool:
+    if answer.status in (UNAUTHORISED, FORBIDDEN):
+        return any(name.startswith(CLOUDFLARE_LOGIN_HEADER) for name in answer.headers)
+    return answer.status // 100 == 3 and CLOUDFLARE_LOGIN.fullmatch(answer.headers.get("location", "")) is not None
+
+
+def refuse_an_open_public_address(setup: Setup, host: str) -> None:
+    for method, path in PROBES:
+        for login in WRONG_LOGINS:
+            answer = ask(setup.connect_publicly(host), method, path, login)
+            if answer.status >= SERVER_TROUBLE or answer.status == TOO_MANY:
+                raise NoAnswer(f"it answered {answer.status}")
+            if answer.status not in (UNAUTHORISED, FORBIDDEN) and not is_cloudflare_login(answer):
+                raise NoLogin(f"https://{host} answered {method} {path} with {answer.status} to a caller without a key.")
+
+
+def public_guard(setup: Setup, host: str, brain: Brain) -> str:
+    nonce, answer = identity(setup.connect_publicly(host), {})
+    is_guarded = is_cloudflare_login(answer)
+    if not is_guarded and not proves_every_key(nonce, answer, brain.keys):
+        raise NoAnswer(f"it answered {answer.status}, but not as your brain")
+    refuse_an_open_public_address(setup, host)
+    return BY_CLOUDFLARE_ACCESS if is_guarded else BY_THE_BRAIN
+
+
+def wait_for_the_public_address(setup: Setup, host: str, brain: Brain) -> str:
+    for tried in range(1, PUBLIC_TRIES + 1):
+        try:
+            return public_guard(setup, host, brain)
+        except NoAnswer as problem:
+            if tried == PUBLIC_TRIES:
+                raise RemoteAccessError(f"https://{host} could not be checked: {problem}. A new name can take a few minutes to work: "
+                                        "run this again later.") from None
+            setup.pause(PUBLIC_PAUSE_SECONDS)
+    raise AssertionError("the last try always returns or raises")
+
+
+def clean_environment() -> dict[str, str]:
+    return {name: value for name, value in os.environ.items() if not name.startswith("TUNNEL_")}
+
+
+def run_program(setup: Setup, arguments: list[str], doing: str) -> subprocess.CompletedProcess:
+    try:
+        done = subprocess.run([*setup.program, "tunnel", *arguments], env=clean_environment(), stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=PROGRAM_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise RemoteAccessError(f"{PROGRAM} took too long while {doing}.") from None
+    if done.returncode:
+        said = (done.stderr.strip() or done.stdout.strip() or "it gave no reason").splitlines()[-1]
+        raise RemoteAccessError(f"{PROGRAM} failed while {doing}: {secret_scrub.scrubbed(said)}")
+    return done
+
+
+def certificate(setup: Setup) -> Path | None:
+    return next((folder / CERTIFICATE_NAME for folder in setup.certificate_folders if (folder / CERTIFICATE_NAME).is_file()), None)
+
+
+def signed_in(setup: Setup) -> Path:
+    if certificate(setup) is None:
+        print("Sign in to Cloudflare in your own browser and pick your domain. If no browser opens, open the address shown here:", flush=True)
+        subprocess.run([*setup.program, "tunnel", "login"], env=clean_environment(), check=False)
+    if (found := certificate(setup)) is None:
+        raise RemoteAccessError("the Cloudflare sign-in was not finished, so nothing was opened.")
+    found.chmod(found.stat().st_mode & PRIVATE_FILE)
+    return found
+
+
+def tunnel_id(setup: Setup) -> str | None:
+    text = text_of(setup.credentials)
+    if text is None:
+        return None
+    try:
+        found = str(json.loads(text)["TunnelID"]).lower()
+    except (ValueError, KeyError, TypeError):
+        found = ""
+    if not TUNNEL_ID_SHAPE.fullmatch(found):
+        raise RemoteAccessError(f"{setup.credentials} is not a tunnel's credentials file. Move it away, then run this again.")
+    return found
+
+
+def refuse_a_deleted_tunnel(setup: Setup, signed: Path, wanted: str) -> None:
+    listed = run_program(setup, ["--origincert", str(signed), "list", "--output", "json", "--id", wanted], "looking up the tunnel")
+    try:
+        tunnels = json.loads(listed.stdout or "null") or []
+        is_there = any(tunnel["id"] == wanted for tunnel in tunnels)
+    except (ValueError, KeyError, TypeError):
+        raise RemoteAccessError(f"{PROGRAM} gave a list of tunnels that can't be read.") from None
+    if not is_there:
+        raise RemoteAccessError(f"the tunnel in {setup.credentials} is no longer at Cloudflare. Delete that file, then run this again.")
+
+
+def made_or_reused_tunnel(setup: Setup, signed: Path, name: str) -> str:
+    if (kept := tunnel_id(setup)) is not None:
+        refuse_a_deleted_tunnel(setup, signed, kept)
+        return kept
+    run_program(setup, ["--origincert", str(signed), "create", "--credentials-file", str(setup.credentials), name],
+                f"making the tunnel {name} (if that name is taken, pick another with --name)")
+    if (made := tunnel_id(setup)) is None:
+        raise RemoteAccessError(f"{PROGRAM} made no credentials file, so nothing was opened.")
+    setup.credentials.chmod(PRIVATE_FILE)
+    return made
+
+
+def point_the_name_at_the_tunnel(setup: Setup, signed: Path, tunnel: str, host: str) -> None:
+    done = run_program(setup, ["--origincert", str(signed), "route", "dns", tunnel, host],
+                       f"pointing {host} at the tunnel (a name that is already used is never taken over)")
+    if re.search(rf"{re.escape(host)}\.[a-z0-9]", done.stdout + done.stderr):
+        raise RemoteAccessError(f"you signed in to Cloudflare for another domain, so {PROGRAM} made a longer name than {host}. Delete "
+                                f"that DNS record in the Cloudflare dashboard, move {signed} away, then run this again.")
+
+
+def config_text(tunnel: str, host: str, brain: Brain) -> str:
+    return (f"tunnel: {tunnel}\n"
+            "no-autoupdate: true\n"
+            "ingress:\n"
+            f"  - hostname: {host}\n"
+            f"    service: {brain.address}\n"
+            "  - service: http_status:404\n")
+
+
+def unit_word(text: str) -> str:
+    escaped = text.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
+    return f'"{escaped}"'
+
+
+def run_arguments(folder: str, tunnel: str) -> list[str]:
+    return ["tunnel", "--config", f"{folder}/{CONFIG_NAME}", "--no-autoupdate", "run",
+            "--credentials-file", f"{folder}/{CREDENTIALS_NAME}", tunnel]
+
+
+def handed_over(path: Path) -> str:
+    return f"LoadCredential={path.name}:{str(path).replace('%', '%%')}\n"
+
+
+def unit_text(setup: Setup, tunnel: str, is_trial: bool = False) -> str:
+    command = [*(unit_word(word) for word in setup.program), *(f'"{word}"' for word in run_arguments(SYSTEMD_FOLDER, tunnel))]
+    ending = f"Restart=no\nRuntimeMaxSec={TRIAL_SECONDS}\n" if is_trial else (
+        "Restart=on-failure\n"
+        "RestartSec=5\n\n"
+        "[Install]\n"
+        "WantedBy=multi-user.target\n")
+    return ("[Unit]\n"
+            "Description=Arty remote access: a Cloudflare Tunnel to the brain and nothing else\n"
+            "After=network-online.target brain.service\n"
+            "Wants=network-online.target\n\n"
+            "[Service]\n"
+            f"ExecStart={' '.join(command)}\n"
+            f"{handed_over(setup.config)}"
+            f"{handed_over(setup.credentials)}"
+            "DynamicUser=yes\n"
+            "NoNewPrivileges=yes\n"
+            "CapabilityBoundingSet=\n"
+            "ProtectSystem=strict\n"
+            "ProtectHome=yes\n"
+            "PrivateTmp=yes\n"
+            "PrivateDevices=yes\n"
+            f"{ending}")
+
+
+def hosts_line(lines: list[str]) -> int | None:
+    found = [number for number, line in enumerate(lines) if line.partition("=")[0].strip() == remote_host.HOSTS_SETTING]
+    return found[-1] if found else None
+
+
+def hosts_in(lines: list[str]) -> list[str]:
+    number = hosts_line(lines)
+    return [] if number is None else remote_host.listed_hosts(lines[number].partition("=")[2])
+
+
+def with_hosts(lines: list[str], hosts: list[str]) -> list[str]:
+    number = hosts_line(lines)
+    if number is None:
+        return [*lines, f"{remote_host.HOSTS_SETTING}={','.join(hosts)}"]
+    changed = [f"{remote_host.HOSTS_SETTING}={','.join(hosts)}"] if hosts else []
+    return [*lines[:number], *changed, *lines[number + 1:]]
+
+
+def allow_host(setup: Setup, state: State) -> None:
+    text = text_of(setup.hosts_file)
+    lines = (text or "").splitlines()
+    if state.host in hosts_in(lines):
+        return
+    state.made_hosts_file = state.made_hosts_file or text is None
+    note_made(setup, state, ALLOWED)
+    write_whole(setup.hosts_file, "\n".join(with_hosts(lines, [*hosts_in(lines), state.host])) + "\n", PRIVATE_FILE)
+
+
+def forget_host(setup: Setup, state: State) -> None:
+    text = text_of(setup.hosts_file)
+    lines = (text or "").splitlines()
+    if state.host not in hosts_in(lines):
+        return
+    kept = with_hosts(lines, [host for host in hosts_in(lines) if host != state.host])
+    if state.made_hosts_file and not kept:
+        setup.hosts_file.unlink()
+    else:
+        write_whole(setup.hosts_file, "".join(f"{line}\n" for line in kept), PRIVATE_FILE)
+
+
+def asked_service(setup: Setup, *words: str) -> subprocess.CompletedProcess:
+    return subprocess.run([*setup.systemctl, *words], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=PROGRAM_SECONDS)
+
+
+def service_does(setup: Setup, *words: str) -> bool:
+    return asked_service(setup, *words).returncode == 0
+
+
+def tell_service(setup: Setup, *words: str) -> None:
+    if not service_does(setup, *words):
+        raise RemoteAccessError(f"systemctl {' '.join(words)} failed. Look at: journalctl -u {UNIT}")
+
+
+def is_running(setup: Setup) -> bool:
+    return service_does(setup, "is-active", "--quiet", UNIT)
+
+
+def starts_at_boot(setup: Setup) -> bool:
+    return asked_service(setup, "is-enabled", UNIT).stdout.strip() in STARTS_AT_BOOT
+
+
+def start_service(setup: Setup, text: str) -> None:
+    write_whole(setup.unit, text, UNIT_FILE)
+    tell_service(setup, "daemon-reload")
+    tell_service(setup, "restart", UNIT)
+
+
+def close_service(setup: Setup) -> None:
+    if not setup.systemctl:
+        raise RemoteAccessError(f"systemd isn't running here, so {UNIT} can't be stopped. Nothing was taken back.")
+    service_does(setup, "stop", UNIT)
+    service_does(setup, "disable", UNIT)
+    if is_running(setup) or starts_at_boot(setup):
+        raise RemoteAccessError(f"{UNIT} could not be stopped, so remote access is STILL OPEN. Run: systemctl disable --now {UNIT}")
+    setup.unit.unlink(missing_ok=True)
+    tell_service(setup, "daemon-reload")
+
+
+def ignore_signals() -> None:
+    for number in STOP_SIGNALS:
+        signal.signal(number, signal.SIG_IGN)
+
+
+def take_back(setup: Setup, state: State) -> None:
+    ignore_signals()
+    if SERVICE in state.made:
+        close_service(setup)
+    if CONFIG in state.made:
+        setup.config.unlink(missing_ok=True)
+    if ALLOWED in state.made:
+        forget_host(setup, state)
+    (setup.folder / STATE_NAME).unlink(missing_ok=True)
+
+
+def is_already_open(setup: Setup, state: State, brain: Brain) -> bool:
+    tunnel = tunnel_id(setup)
+    if not state.is_open or tunnel is None or state.host not in hosts_in((text_of(setup.hosts_file) or "").splitlines()):
+        return False
+    if text_of(setup.config) != config_text(tunnel, state.host, brain):
+        return False
+    if not setup.systemctl:
+        return True
+    return text_of(setup.unit) == unit_text(setup, tunnel) and is_running(setup) and starts_at_boot(setup)
+
+
+def make_everything(setup: Setup, state: State, brain: Brain, name: str) -> None:
+    signed = signed_in(setup)
+    tunnel = made_or_reused_tunnel(setup, signed, name)
+    allow_host(setup, state)
+    refuse_a_brain_that_trusts_the_tunnel(brain, state.host)
+    note_made(setup, state, CONFIG)
+    write_whole(setup.config, config_text(tunnel, state.host, brain), PRIVATE_FILE)
+    run_program(setup, ["--config", str(setup.config), "ingress", "validate"], "checking its config")
+    point_the_name_at_the_tunnel(setup, signed, tunnel, state.host)
+    if setup.systemctl:
+        note_made(setup, state, SERVICE)
+        if starts_at_boot(setup):
+            tell_service(setup, "disable", UNIT)
+        start_service(setup, unit_text(setup, tunnel, is_trial=True))
+        print(f"Waiting for https://{state.host} to answer.", flush=True)
+        wait_for_the_public_address(setup, state.host, brain)
+        start_service(setup, unit_text(setup, tunnel))
+        guard = wait_for_the_public_address(setup, state.host, brain)
+        tell_service(setup, "enable", UNIT)
+        print(f"https://{state.host} answers, and {guard} refuses a request without a key.")
+    state.is_open = True
+    save_state(setup, state)
+
+
+def refuse_what_someone_else_made(setup: Setup, state: State) -> None:
+    if SERVICE not in state.made and setup.systemctl and setup.unit.exists():
+        raise RemoteAccessError(f"{setup.unit} is already there and this command didn't make it. Move it away, then run this again.")
+
+
+def say_how_to_start(setup: Setup) -> None:
+    print("This machine has no systemd, so nothing was started and the public address was not checked. Start the tunnel yourself with:")
+    print("  " + " ".join(json.dumps(word) for word in [*setup.program, *run_arguments(str(setup.folder), tunnel_id(setup) or "")]))
+    print(f"Then run: {COMMAND} --check")
+
+
+def open_or_confirm(setup: Setup, state: State, name: str) -> bool:
+    try:
+        refuse_what_someone_else_made(setup, state)
+        brain = brain_with_a_login(setup)
+        refuse_a_brain_without_a_login(brain)
+        if is_already_open(setup, state, brain):
+            confirm_still_open(setup, state, brain)
+            return False
+        state.is_open = False
+        save_state(setup, state)
+        make_everything(setup, state, brain, name)
+        return True
+    except BaseException:
+        ignore_signals()
+        raise
+
+
+def open_access(setup: Setup, host: str, name: str) -> None:
+    if not setup.program:
+        raise RemoteAccessError(f"{PROGRAM} is not installed. Get it from its maker, Cloudflare: {PROGRAM_PAGE} , then run this again.")
+    if not setup.secrets_folder.is_dir():
+        raise RemoteAccessError(f"{setup.secrets_folder} is not here. Run this on the machine the brain runs on.")
+    with OneRun(setup.folder):
+        state = load_state(setup) or State(host)
+        if state.host != host:
+            raise RemoteAccessError(f"remote access is set up for {state.host}. Run {COMMAND} --undo first to change the name.")
+        try:
+            if not open_or_confirm(setup, state, name):
+                return
+        except BaseException as problem:
+            if not state.is_open or NoLogin in (type(problem), type(problem.__context__)):
+                take_back(setup, state)
+                print("Nothing was left open." if setup.systemctl else STOP_BY_HAND, file=sys.stderr)
+            else:
+                print(f"Remote access for {host} was not closed. Close it with {COMMAND} --undo", file=sys.stderr)
+            raise
+    if not setup.systemctl:
+        say_how_to_start(setup)
+        return
+    print(f"Remote access is open. Look at it with {COMMAND} --check, close it with {COMMAND} --undo.")
+
+
+def confirm_still_open(setup: Setup, state: State, brain: Brain) -> None:
+    refuse_a_brain_that_trusts_the_tunnel(brain, state.host)
+    if setup.systemctl:
+        wait_for_the_public_address(setup, state.host, brain)
+    print(f"Remote access for {state.host} is already set up. Nothing was changed.")
+
+
+def undo_access(setup: Setup) -> None:
+    if not setup.folder.is_dir():
+        print("Remote access is not set up. Nothing was changed.")
+        return
+    with OneRun(setup.folder):
+        state = load_state(setup)
+        if state is None:
+            print("Remote access is not set up. Nothing was changed.")
+            return
+        take_back(setup, state)
+    print(f"Remote access for {state.host} is closed: what this command made on this machine is gone.")
+    if SERVICE not in state.made:
+        print(STOP_BY_HAND)
+    print(f"Left as they were: your Cloudflare sign-in, the tunnel with its key in {setup.credentials} and the DNS record, "
+          "which lead nowhere now. Delete them in the Cloudflare dashboard if you don't want them back.")
+
+
+def check_lines(setup: Setup, state: State):
+    is_allowed = state.host in hosts_in((text_of(setup.hosts_file) or "").splitlines())
+    yield bool(setup.program), f"{PROGRAM} is installed"
+    yield is_allowed, f"{state.host} is on the brain's list of remote hosts"
+    try:
+        brain = brain_with_a_login(setup)
+        refuse_a_brain_without_a_login(brain)
+        if is_allowed:
+            refuse_a_brain_that_trusts_the_tunnel(brain, state.host)
+    except RemoteAccessError as problem:
+        yield False, f"the brain asks everyone to log in: {problem}"
+        return
+    yield True, "the brain asks everyone to log in"
+    tunnel = tunnel_id(setup)
+    yield (tunnel is not None and text_of(setup.config) == config_text(tunnel, state.host, brain),
+           "the tunnel's config publishes the brain and nothing else")
+    if setup.systemctl:
+        yield tunnel is not None and text_of(setup.unit) == unit_text(setup, tunnel), "the service is as this command made it"
+        yield is_running(setup), "the service is running"
+        yield starts_at_boot(setup), "the service starts when this machine starts"
+    try:
+        guard = public_guard(setup, state.host, brain)
+    except RemoteAccessError as problem:
+        yield False, f"https://{state.host} answers and refuses a request without a key: {problem}"
+        return
+    yield True, f"https://{state.host} answers and {guard} refuses a request without a key"
+
+
+def check_access(setup: Setup) -> bool:
+    state = load_state(setup)
+    if state is None:
+        print("Remote access is not set up.")
+        return False
+    if not state.is_open:
+        print(f"Remote access for {state.host} was not finished. Run it again, or run {COMMAND} --undo.")
+    results = list(check_lines(setup, state))
+    for is_fine, line in results:
+        print(f"{'yes' if is_fine else 'NO '}  {line}")
+    return state.is_open and all(is_fine for is_fine, _ in results)
+
+
+def stop_on_signal(number, frame) -> None:
+    ignore_signals()
+    if number == signal.SIGINT:
+        raise KeyboardInterrupt
+    raise SystemExit(SIGNAL_EXIT + number)
+
+
+def parse_arguments(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog=COMMAND, description="Reach the brain from outside through a Cloudflare Tunnel.")
+    parser.add_argument("host", nargs="?", help="the public name, such as arty.example.org")
+    parser.add_argument("--name", default=DEFAULT_TUNNEL, help=f"the tunnel's name at Cloudflare (default: {DEFAULT_TUNNEL})")
+    instead = parser.add_mutually_exclusive_group()
+    instead.add_argument("--check", action="store_true", help="show the state and change nothing")
+    instead.add_argument("--undo", action="store_true", help="close it and take back what this command made")
+    arguments = parser.parse_args(argv)
+    if (arguments.check or arguments.undo) == bool(arguments.host):
+        parser.error("give either a host name, --check or --undo")
+    return arguments
+
+
+def run_command(arguments: argparse.Namespace, setup: Setup) -> int:
+    if arguments.check:
+        return 0 if check_access(setup) else 1
+    if arguments.undo:
+        undo_access(setup)
+    else:
+        open_access(setup, checked_host(arguments.host), checked_tunnel_name(arguments.name))
+    return 0
+
+
+def main(argv: list[str], setup: Setup | None = None) -> int:
+    for number in STOP_SIGNALS:
+        signal.signal(number, stop_on_signal)
+    os.umask(0o077)
+    arguments = parse_arguments(argv)
+    try:
+        return run_command(arguments, setup or Setup())
+    except KeyboardInterrupt:
+        print(f"{COMMAND}: stopped. Look at the state with {COMMAND} --check", file=sys.stderr)
+        return SIGNAL_EXIT + signal.SIGINT
+    except PermissionError as error:
+        print(f"{COMMAND}: {error.filename or 'a file'} can't be used by this account. Run this as root.", file=sys.stderr)
+    except (RemoteAccessError, OSError, subprocess.SubprocessError) as error:
+        print(f"{COMMAND}: {error}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

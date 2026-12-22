@@ -28,6 +28,7 @@ import online_models  # noqa: E402
 import online_replies  # noqa: E402
 import online_sharing  # noqa: E402
 import prompting  # noqa: E402
+import quick_first  # noqa: E402
 import reply_tags  # noqa: E402
 import turn_limits  # noqa: E402
 
@@ -291,6 +292,21 @@ class TakesOver(TurnCase):
         sent = json.dumps(fake.bodies())
         for kept_home in (SECRET_MEMORY, "workspace__run_command", "memory__add_observations"):
             self.assertNotIn(kept_home, sent)
+
+    def test_the_online_model_is_told_what_was_already_said_aloud(self):
+        fake, said, reply = self.switched_on(Script("Otters hold hands.")), [], self.home.reply
+
+        def spoken_to_then_down(body):
+            quick_first.about_to_use(quick_first.SEARCH_TOOL)
+            quick_first.current().speak_if_still_silent()
+            quick_first.words_the_model_has_not_seen()
+            return reply(body)
+        self.home.reply = spoken_to_then_down
+        with quick_first.for_turn(quick_first.Opening()):
+            answer, *_ = self.turn(model="Arty", on_text=said.append)
+        self.assertEqual("".join(said).count(quick_first.LOOK_UP_LINE), 1)
+        self.assertTrue(answer.startswith(f"{quick_first.LOOK_UP_LINE}\n\nOtters hold hands."))
+        self.assertIn(json.dumps(quick_first.SAID_NOTE.format(said=quick_first.LOOK_UP_LINE))[1:-1], json.dumps(fake.bodies()))
 
     def test_an_engine_that_is_wholly_gone_is_taken_over_too(self):
         self.switched_on(Script("Otters hold hands."))

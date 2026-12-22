@@ -70,6 +70,10 @@ internet, a fake server on another Wi-Fi could pass the challenge on to the real
   the model for each message and each reply says which model and role it used), then every model Arty offers, once
   each; a chat keeps the model it was set to. The bar under the message box shows turns, steps, speed, tokens,
   cache hit and how full the context window is.
+- **Steps of a reply** - while Arty works, a line under the dots counts "Thinking... 9s"; tap it for a **Summary** of
+  what it is really doing (searches, pages, failures), and afterwards **Thought for 12s** opens the same list. It needs
+  a brain that sends steps ([docs/steps.md](../../docs/steps.md)); with an older one the chat looks as before. They are
+  kept on the phone with the reply, which then drops its "used ..." line.
 - **Outbox** - a message that never left the phone (no connection when the app tried to connect), or one a proxy
   refused before the brain took it, stays in the chat as **Waiting to send** and is tried again after 2, 5, 15, 30 and then every 60 seconds, and at once when the phone gets
   a connection back; **Send now** and **Delete** are under it. If the message was sent but no reply ever came (the

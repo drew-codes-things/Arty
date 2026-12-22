@@ -12,6 +12,10 @@ class JobFailed(Exception):
     pass
 
 
+class TryLater(Exception):
+    pass
+
+
 class Mailbox(Protocol):
     def inbox(self, limit: int) -> list["Message"]: ...
 
@@ -46,6 +50,7 @@ class Services:
     mailbox: Mailbox | None = None
     place: dict | None = None
     read_price: Callable[[str], object] | None = None
+    main_is_remote: bool = False
 
 
 @dataclass

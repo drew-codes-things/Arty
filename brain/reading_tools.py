@@ -5,6 +5,7 @@ import urllib.error
 import attachments
 import file_reading
 import media
+import reply_steps
 import sheet_calc
 import sharing
 import workbook
@@ -44,7 +45,7 @@ def read_attached_file(arguments: dict) -> str:
         meta = stored_file(arguments)
         return file_reading.marked(file_reading.read_attachment(meta, optional_int(arguments.get("start")), attachments.look))
     except READ_ERRORS as error:
-        return f"Couldn't read it: {error}"
+        return reply_steps.failed(f"Couldn't read it: {error}")
 
 
 def spreadsheet_answer(book: workbook.Workbook, arguments: dict) -> str:
@@ -72,7 +73,7 @@ def spreadsheet(arguments: dict) -> str:
         meta = stored_file(arguments)
         return file_reading.marked(spreadsheet_answer(open_workbook(meta), arguments))
     except READ_ERRORS as error:
-        return f"Couldn't do that: {error}"
+        return reply_steps.failed(f"Couldn't do that: {error}")
 
 
 def _tool(name, description, properties, required):

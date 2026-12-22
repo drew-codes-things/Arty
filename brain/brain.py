@@ -34,17 +34,25 @@ import attachments
 import auto_choice
 import named_model
 import browser_apps
+import busy_voice
 import calendar_feed
+import chat_search
+import check_in_chat
+import check_in_turn
+import check_ins
 import code_sandbox
 import confidence_check
 import connections
 import conversation_delete
 import content_rules
 import content_screen
+import crisis
+import crisis_words
 import date_gap
 import day_meant
 import desktop_look
 import devices
+import digest_chat
 import drafts
 import email_watch
 import engine_guard
@@ -92,17 +100,22 @@ import personal
 import phone
 import phone_link
 import policy
+import private_check
 import private_log
 import private_saves
 import private_text
 import prompting
 import quick
+import quick_first
+import quick_kinds
 import ratings
 import fail_cases
 import recall_left_out
+import remote_host
 import remote_sessions
 import result_cards
 import quiet_hours
+import reply_steps
 import reply_tags
 import reply_wait
 import research
@@ -113,8 +126,13 @@ import screen_review
 import server_alerts
 import secret_scrub
 import share_links
+import skill_offers
+import skill_requests
+import skill_store
+import skill_use
 import sharing
 import speaking_voice
+import spoken_answer
 import starfire_rules
 import store
 import style
@@ -128,12 +146,16 @@ import tryouts
 import turn_compare
 import turn_fixes
 import turn_limits
+import turn_manner
+import turn_moves
 import turn_records
 import turn_sources
 import turn_trace
+import voice_notes
 import unknowable
 import wake_words
 import web_app
+import web_yes
 import weekly_recap
 
 from announcements import record_announcement, wait_for_announcements, wait_seconds
@@ -145,7 +167,7 @@ from environment import BRAIN_KEY, APP_KEY, HUB_KEY
 from settings import LISTEN_HOST, LISTEN_PORT, HUB_URL, ARTY_ENGINE_URL, TRUSTED_PROXIES, STARFIRE_URL
 from native_tools import NATIVE_TOOLS, API_CALLABLE_NATIVE
 from reply_rules import (OFFER_SENTENCE, trim_offers, ACTION_REQUEST, REMIND_REQUEST, DO_REQUEST, NOT_FOR_ME,
-    VOICE_MODE, user_words, APP_NOTES)
+    VOICE_MODE, user_words, without_app_notes, APP_NOTES)
 from schedules import NOT_SET_AFTER_A_FIX, NOT_SET_WITHOUT_TOOLS, create_schedule, ensure_reminder
 from steering import parse_arguments
 from connections import complete_text, complete_without_thinking, http_json, load_config
@@ -158,7 +180,8 @@ from native_calls import NATIVE_TOOL_ERRORS, NO_LOOKUP, LookedUp, look_up_first,
 from prompting import local_zone
 from attachments import vision_model, expand_attachments, has_new_picture, to_engine_messages, typed_texts
 from agent_loop import (know_the_page, private_upload, turn_rounds, WindowOverflow, MessageTooLong, AgentRun, run_agent,
-                        ROUNDS_KEY, SCREEN_STOPPED, STOPPED_BY_THE_USER, TOLD_BY_CUES, USER_STOPPED_ANSWER, finished_answer)
+                        ROUNDS_KEY, SAID_BY_CODE, SCREEN_STOPPED, STOPPED_BY_THE_USER, TOLD_BY_CUES, USER_STOPPED_ANSWER, finished_answer,
+                        ENGINE_FAILED_KEY, OUT_OF_TIME_ANSWER, TOO_MANY_STEPS_ANSWER)
 from honesty import client_tool_runs, empty_reply, be_honest
 from shortcuts import (addressed_to_arty, TALKED_ABOUT, recap_conversations, phone_action, camera_action, asks_for_something_else,
     quick_action, judge_answer, researched_answer, solo_turn, said_aloud, needs_owner_data, LOCAL_MODEL_NEEDED)
@@ -177,6 +200,7 @@ __all__ = ["APP_NOTES", "AgentRun", "NOT_A_FACT", "OFFER_SENTENCE", "ARTY_ENGINE
 
 ALERT_TOKEN = os.environ.get("ALERT_TOKEN", "")  # Uptime Kuma's webhook puts this in its URL
 MAX_BODY_BYTES = 64 * 1024 * 1024  # chat requests can carry full-size photos as base64
+TAKES_PUT = (["v1", "digests"], ["v1", "check-ins"], ["v1", "skills"])
 MEMORY_TEXT_ROUTE = ["v1", "memory", "text"]
 PERSONA_ROUTE = persona_share.ROUTE
 SPEECH_ROUTE = speaking_voice.SEGMENTS
@@ -192,6 +216,7 @@ DOWNLOAD_TOKEN = re.compile(r"(/arty-files/[^/\s\"?]+/)[^/\s\"?]+(?=/)")
 SHARE_TOKEN = re.compile(rf"(/{share_links.PREFIX}/)[^/\s\"?]+")
 MAX_DIRECT_CHATS = 6
 TASK_LINK_TROUBLE = "Arty couldn't open that task just now: try again in a minute."
+MISDIRECTED = 421
 ERROR_STATUS = 400
 GENERIC_ERROR = "Arty's brain hit an error; the details are in its log."
 MEMORY_DOWN = "Arty's memory store isn't answering; try again in a minute."
@@ -207,13 +232,15 @@ private_log.install()
 log = logging.getLogger("brain")
 
 
-SENDS_FILES = {"convert_file", *sharing.TOOLS}
+SENDS_FILES = {"convert_file", *voice_notes.TOOLS, *sharing.TOOLS}
 MEMORY_CONTROL_TOOL = recall_left_out.MEMORY_CONTROL_TOOL
 OUTBOUND_NEEDS_MAIN_KEY = "only Arty's own key can read the outbound request watch"
 OTHER_ACCOUNT_HEADER = "X-Arty-Other-Account"
 OTHER_ACCOUNT_MARK = "1"
 OTHER_ACCOUNT_REFUSED = "Arty only answers its owner: this request says it comes from another account."
 UNDO_HELD_TOOL = "undo_held"
+SELF_HARM_TOOL = "safety_self_harm"
+NO_TOKENS_USED = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 TESTS_ROUTE = ["v1", "tests"]
 TEST_TASK_SEGMENTS = 6
 TURN_ID_HEADER = "X-Arty-Turn-Id"
@@ -275,13 +302,41 @@ def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on
     with archive.in_chat(caller.chat), tryout_tools.noting_held() as noted:
         if (cleared := cleared_test_reply(messages, client, caller, bool(client_tools))) is not None:
             return cleared, [], {}, None
-        answer, *rest = answered_turn(messages, requested_model, client_tools, skip_groups, on_text, client, any_installed, agent,
-                                      on_thinking, on_model, early_text_replaced, names_a_model, caller, turn_key, thinking,
-                                      confidence, tag_cues)
+        danger = crisis.heard(messages, client)
+        if on_text and danger == crisis_words.DESPAIR:
+            on_text = crisis.HeldWhileJson(on_text)
+        try:
+            answer, *rest = answered_turn(messages, requested_model, client_tools, skip_groups, on_text, client, any_installed, agent,
+                                          on_thinking, on_model, early_text_replaced, names_a_model, caller, turn_key, thinking,
+                                          confidence, tag_cues)
+        except Exception as error:
+            if not danger:
+                raise
+            log.error("a turn that needed help named failed, so only the help is sent: %r", error, exc_info=not isinstance(error, ApiError))
+            answer, rest = "", [[], {}, None]
+        if content_screen.MINORS_TOOL in (rest[0] or []) or str(answer).startswith(content_screen.MINORS_REPLY):
+            reply_steps.reply_was_replaced()
+        answer = quick_first.whole(answer)
         shown = tryout_tools.with_held_note(answer, noted)
+        if danger and rest[-1] is None:
+            shown = with_crisis_help(shown, danger, messages, rest[0])
         if rest[-1] is None:
             keep_what_was_read(shown, tag_cues, [] if shown == answer else turn_sources.names_behind(answer, messages), messages)
         return shown, *rest
+
+
+def with_crisis_help(answer: str, danger: str, messages: list, tools_used: list) -> str:
+    if danger in safety.FIXED_REPLIES and SELF_HARM_TOOL in tools_used:
+        return answer
+    return crisis.with_help(answer, danger, messages, connections.load_config().get("crisis_help"))
+
+
+def help_if_it_fails(messages, client: str) -> str:
+    try:
+        danger = crisis.heard(valid_messages(messages), client)
+    except ApiError:
+        return ""
+    return with_crisis_help("", danger, messages, []) if danger else ""
 
 
 def cleared_test_reply(messages: list, client: str, caller: Caller, runs_own_tools: bool = False) -> str | None:
@@ -368,17 +423,23 @@ def kept_steps(caller: Caller, turn_id: str) -> list:
         return list(record.steps)
 
 
+def knowing_the_place(config: dict, messages: list) -> dict:
+    return person_memory.turn_config(config, messages) if person_memory.is_shared_place(messages) else config
+
+
 def closed_card_reply(messages: list, client: str, caller: Caller) -> str | None:
     if not messages or messages[-1].get("role") != "user":
         return None
     owner = conversation_key(messages, client, caller)
-    reason = policy.approved_reason(messages, message_text)
+    reason = policy.approved_reason(messages, message_text) \
+        or web_yes.question_answered(messages, online_typed.in_each_message(messages), message_text)
     if reason is None:
         allow_cards.withdraw_chat_cards(owner)
         return None
     reply = allow_cards.use_chat_yes(owner, policy.same_words(reason), policy.approval_key(messages, message_text))
     if reply is not None:
-        archive_turn(connections.load_config(), user_words(message_text(messages[-1]), client), reply, [allow_cards.WITHDRAWN_TOOL])
+        archive_turn(knowing_the_place(connections.load_config(), messages), user_words(message_text(messages[-1]), client), reply,
+                     [allow_cards.WITHDRAWN_TOOL])
     return reply
 
 
@@ -417,7 +478,7 @@ def undo_held_reply(messages: list, client: str, caller: Caller) -> str | None:
     said = user_words(message_text(messages[-1]), client)
     reply = held_actions.undo_reply(said, conversation_key(messages, client, caller))
     if reply is not None:
-        archive_turn(connections.load_config(), said, reply, [UNDO_HELD_TOOL])
+        archive_turn(knowing_the_place(connections.load_config(), messages), said, reply, [UNDO_HELD_TOOL])
     return reply
 
 
@@ -616,6 +677,7 @@ def arty_turn(*turn, **options):
             raise
     if answer == NOT_FOR_ME:
         return answer, tools_used, raw, client_calls
+    answer = quick_first.whole(answer)
     if client_calls is None:
         online_sharing.remember_reply(reply_tags.reply_in_words(answer, reply_tags.current()), lambda: used_only_harmless_tools(tools_used))
         answer = memory_facts.with_warnings(changes, answer)
@@ -627,8 +689,50 @@ def arty_turn(*turn, **options):
         if saved and client_calls is None:
             answer = f"{answer}\n\n{memory_control.saved_note(saved)}"
     if client_calls is None:
-        answer = memory_questions.with_question(answer, changes.may_ask and memory_questions.TOOL not in tools_used)
+        may_ask = changes.may_ask and memory_questions.TOOL not in tools_used and not crisis.keep_it_gentle(turn[0])
+        answer = memory_questions.with_question(answer, may_ask)
     return answer, tools_used, raw, client_calls
+
+
+def is_a_new_spoken_request(request: dict, messages: list, spoken: bool) -> bool:
+    return spoken and messages[-1].get("role") == "user" and not reply_tags.wants_structured_output({**request, "tools": None})
+
+
+def latest_texts(messages: list) -> list[str]:
+    return quick_first.messages_read([without_app_notes(text) for text in person_memory.user_texts(messages)])
+
+
+def are_all_ordinary(config: dict, texts: list[str]) -> bool:
+    if not quick_first.are_short(texts):
+        return False
+    may_need_care = quick_first.needs_care(texts) or any(map(turn_manner.says_tired_or_stressed, texts))
+    return not may_need_care and not private_check.asks_about_the_set_up(texts) \
+        and all(quick_kinds.is_ordinary(config, text) for text in texts)
+
+
+def quick_opening(request: dict, messages: list, spoken: bool) -> quick_first.Opening | None:
+    if not quick_first.requested(request) or not is_a_new_spoken_request(request, messages, spoken) \
+            or person_memory.is_shared_place(messages):
+        return None
+    texts, config = latest_texts(messages), connections.load_config()
+    if quick_kinds.is_a_courtesy(texts[-1]) or not are_all_ordinary(config, texts) or crisis.keep_it_gentle(messages):
+        return None
+    return quick_first.Opening(quick_kinds.fixed_line(config, texts[-1]))
+
+
+def voice_while_busy(request: dict, messages: list, spoken: bool, say=lambda line: None) -> busy_voice.Voice | None:
+    if not busy_voice.requested(request) or not is_a_new_spoken_request(request, messages, spoken):
+        return None
+    others_may_hear = person_memory.is_shared_place(messages) or person_memory.passes_on_other_words(messages)
+    is_everyday = are_all_ordinary(connections.load_config(), latest_texts(messages)) and not crisis.keep_it_gentle(messages)
+    return busy_voice.Voice(is_everyday, others_may_hear, say)
+
+
+def get_ready_to_speak_first(on_text, draft: drafts.Draft | None = None) -> None:
+    opening = quick_first.current()
+    if opening is not None and on_text is not None:
+        opening.begin(draft or drafts.Draft(on_text, tidy_answer, OFFER_SENTENCE.search))
+    busy_voice.writes_with(draft)
 
 
 def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None, skip_groups=(), on_text=None, client="",
@@ -654,6 +758,7 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
     remote_turn = content_rules.is_remote(config["model"])
     if last_user is not None:
         desktop_look.user_active()
+        config = check_in_turn.with_note(config, said, messages, system_text_of(messages), remote_turn)
         earlier = earlier_words([m for m in messages if m is not last_user])
         asked = unanswered_user_words(messages, client)
         if declined := safety.check(asked, config.get("crisis_help"), content_rules.safety_checks(config, config["model"]), earlier) \
@@ -662,6 +767,12 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
             log.info("declined a %s request", kind)
             archive_turn(config, said, reply, [f"safety_{kind}"])
             return reply, [f"safety_{kind}"], {}, None
+        if not turn_fixes.is_fixed_turn() and (again := spoken_answer.follow_up(
+                said, messages, may_send=not (turn_limits.answers_only() or turn_limits.is_private() or person_memory.is_shared(config)))):
+            log.info("a follow-up on the last spoken answer was answered from it, with no model call")
+            if not spoken_answer.repeats_private_words():
+                archive_turn(config, said, again, [spoken_answer.TOOL])
+            return again, [spoken_answer.TOOL], {}, None
         if remote_turn and needs_owner_data(said, client):
             log.info("a remote model was asked for something that needs the owner's own things")
             return LOCAL_MODEL_NEEDED, [], {}, None
@@ -689,12 +800,28 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
         if keeps_memory and not turn_limits.is_private() and (settled := memory_questions.answer_reply(said, messages)) is not None:
             archive_turn(config, said, settled, [memory_questions.TOOL])
             return settled, [memory_questions.TOOL], {}, None
+        if keeps_memory and (digest := digest_chat.reply_to(said, messages, config)) is not None:
+            archive_turn(config, said, digest.kept or digest.text, [digest.tool])
+            return digest.text, [digest.tool], {}, None
+        if keeps_memory and (check_in := check_in_chat.reply_to(said, messages, config)) is not None:
+            archive_turn(config, said, check_in.kept or check_in.text, [check_in.tool])
+            return check_in.text, [check_in.tool], {}, None
+        if keeps_memory and not turn_limits.is_private() and (settled := skill_reply(said, messages)) is not None:
+            archive_turn(config, said, *settled)
+            return *settled, {}, None
         if quizzing := personal.quiz_turn(said, lambda q, e, g: judge_answer(config, q, e, g), client,
                                           asks_for_something_else(said)):
             archive_turn(config, said, quizzing, ["quiz"])
             return quizzing, ["quiz"], {}, None
+        if keeps_memory and (asked_about := chat_search.wanted(said)):
+            reply, tools_used = screened_search(chat_search.reply(config, asked_about), messages, said)
+            archive_turn(config, said, reply, tools_used)
+            return reply, tools_used, {}, None
         if not shared and TALKED_ABOUT.search(said):
-            reply = tidy_answer(recap_conversations(config, said))
+            get_ready_to_speak_first(on_text)
+            quick_first.about_to_use("recall_conversations")
+            with busy_voice.tool("recall_conversations"):
+                reply = tidy_answer(recap_conversations(config, said))
             archive_turn(config, said, reply, ["recall_conversations"])
             return reply, ["recall_conversations"], {}, None
         if action := phone_action(said, client):
@@ -712,19 +839,27 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
         if asked := quick.unclear_request(said):
             archive_turn(config, said, asked, [])
             return asked, [], {}, None
+        asked_at = time.monotonic()
         if not quick.refers_back(said) and (done := quick_action(said, after_a_question=greetings.answers_a_question(messages))):
             reply, tool = done
+            reply_steps.shortcut_ran(tool, reply, asked_at)
             archive_turn(config, said, reply, [tool])
             return reply, [tool], {}, None
         if email_watch.is_request(said):
             # Code reads the list and the model only sorts and sums up: a failed check is reported, never "nothing".
+            get_ready_to_speak_first(on_text)
+            quick_first.about_to_use("workspace__gmail_search")
             connections.hub.refresh()
-            reply = email_watch.answer(connections.hub.call, complete_without_thinking)
+            with busy_voice.tool("workspace__gmail_search"):
+                reply = email_watch.answer(connections.hub.call, complete_without_thinking)
             archive_turn(config, said, reply, ["workspace__gmail_search"])
             return reply, ["workspace__gmail_search"], {}, None
         if email_watch.is_unread_request(said):
+            get_ready_to_speak_first(on_text)
+            quick_first.about_to_use("workspace__gmail_search")
             connections.hub.refresh()
-            reply = email_watch.unread(connections.hub.call)
+            with busy_voice.tool("workspace__gmail_search"):
+                reply = email_watch.unread(connections.hub.call)
             archive_turn(config, said, reply, ["workspace__gmail_search"])
             return reply, ["workspace__gmail_search"], {}, None
         if keeps_memory and (reply := memory_control.memory_reply(config, said, messages)) is not None:
@@ -768,6 +903,8 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
             return reply, ["draft"], {}, None
         if not on_routed_model and not research.is_request(said) and facts.researches:
             # Recent facts, "best ...", "how do I make ...": read the top pages (no browser) and answer with sources.
+            get_ready_to_speak_first(on_text)
+            quick_first.about_to_use(quick_first.SEARCH_TOOL)
             connections.hub.refresh()
             answer, used = researched_answer(said, quick=True, noting=facts.noting)
             if not facts.gave_up_researching(answer):
@@ -776,13 +913,15 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
                 return answer, used, {}, None
         if research.is_request(said):
             # "Use your desktop to find out ...": fixed steps (search, read pages, note, write), see research.py.
+            get_ready_to_speak_first(on_text)
+            quick_first.about_to_use(quick_first.SEARCH_TOOL)
             connections.hub.refresh()
             answer, used = researched_answer(said, quick=False)
             answer = tidy_answer(answer)
             archive_turn(config, said, answer, used)
             return answer, used, {}, None
     if may_act and not turn_limits.is_private() and not turn_limits.test_mark() and last_user is not None and not remote_turn \
-            and not turn_fixes.is_fixed_turn() and (offered := later_offer(config, said, messages, client)):
+            and not turn_fixes.is_fixed_turn() and not crisis.keep_it_gentle(messages) and (offered := later_offer(config, said, messages, client)):
         return offered
     typed, typed_words = typed_texts(messages), online_typed.in_each_message(messages)
     chat_tables = timetable_task.chat_tables(said, messages)
@@ -800,10 +939,13 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
     connections.hub.refresh()
     # Only for a new message: not when an app sends its tools' results back to finish the same turn.
     new_message = bool(conversation) and conversation[-1].get("role") == "user"
-    if new_message and last_user is not None and VOICE_MODE in client_system and not addressed_to_arty(config, said, conversation):
+    may_be_overheard = new_message and last_user is not None and VOICE_MODE in client_system and crisis_words.level(said) != crisis_words.DESPAIR
+    if may_be_overheard and not addressed_to_arty(config, said, conversation):
         log.info("voice heard something not meant for Arty; not answering or saving it")
         return NOT_FOR_ME, [], {}, None
     asked_now = new_message and last_user is not None
+    if asked_now:
+        get_ready_to_speak_first(on_text, draft)
     looked_up = LookedUp(*look_up_first(config, said)) if may_act and asked_now else NO_LOOKUP
     if asked_now:
         looked_up = facts.with_search(looked_up)
@@ -824,7 +966,9 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
         state["lookups_stay_home"] = True
     config = thinking_choice.with_user_choice(config)
     chat_approved = None if turn_fixes.is_fixed_turn() else policy.approved_reason(conversation, message_text)
-    outcome = run_agent(config, state, run=AgentRun(chat_approved=chat_approved,
+    uses_skills = asked_now and may_act and not remote_turn and may_use_skills(config, client)
+    known = known_skill(config, said, state, bool(attached)) if uses_skills else skill_use.Found()
+    outcome = run_agent(config, state, run=AgentRun(chat_approved=chat_approved, skill=known.suggestion,
                                                     client=client, client_system=client_system, client_tools=client_tools,
                                                     skip_groups=skip_groups, draft=draft, looked_up=looked_up,
                                                     client_texts=hidden_notes.known_to_the_client(messages, client_tools),
@@ -847,13 +991,14 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
     if outcome.get("asks_approval"):
         return approval_reply(config, conversation, client, draft, outcome)
     answer = tidy_answer(trim_offers(outcome["answer"]))
-    fallback = ""
+    fallback = answer if outcome.get(SAID_BY_CODE) else ""
     tag_cues = reply_tags.current()
+    move = tag_cues.move if tag_cues else turn_moves.NO_PLAN
     is_told_by_cues = bool(outcome.get(TOLD_BY_CUES)) and not answer
     if not answer and not is_told_by_cues:
         log.warning("reply was empty after tidying; the model wrote: %r",
                     turn_limits.for_the_log((outcome["answer"] or "")[:300]))
-        answer = fallback = empty_reply(conversation)
+        answer = fallback = turn_moves.HERE if tag_cues and tag_cues.has_dropped_a_cue and not outcome["tools_used"] else empty_reply(conversation)
     reminded = ensure_reminder(conversation, outcome["tools_used"], answer, may_set=may_act and not turn_fixes.is_fixed_turn(),
                                not_set=NOT_SET_AFTER_A_FIX if may_act else NOT_SET_WITHOUT_TOOLS)
     if reminded != answer and reminded.startswith("Reminder set"):
@@ -866,7 +1011,8 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
     if answer != fallback:
         honest = be_honest(answer, client_used + outcome["tools_used"], client_failed + state.get("context", {}).get("failed", []),
                            draft.everything() if draft and not early_text_replaced else "", said if last_user is not None else "",
-                           config["model"], config.get("keep_alive"), state.get("prefix"), outcome.get("sandbox_line", ""))
+                           config["model"], config.get("keep_alive"), state.get("prefix"), outcome.get("sandbox_line", ""),
+                           **move.for_the_claim_check())
         evidence = confidence_check.turn_evidence(state["messages"], looked_up.notes) if confidence_check.is_on() else ""
         checked = honest if unknowable.HELD_TOOL in outcome["tools_used"] else confidence_check.checked_answer(
             honest, said if last_user is not None else "", evidence, config["model"], config.get("keep_alive"),
@@ -877,8 +1023,9 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
         elif new_message:
             honest = facts.checked(honest, outcome["tools_used"], state["messages"], looked_up.notes,
                                    draft.everything() if draft and not early_text_replaced else "", state.get("prefix"))
-    took_back_early_text = early_text_replaced and honest != answer
-    answer = finished_answer(draft, honest) if draft and not took_back_early_text else honest
+    claimed_nothing_false = honest == answer
+    took_back_early_text = early_text_replaced and not claimed_nothing_false
+    answer = finished_answer(draft, honest) if draft and not took_back_early_text else quick_first.in_front(honest)
     # Small models sometimes describe the conversion but drop the link; never lose a file the user asked for.
     conversions = [message_text(m) for m in conversation if m.get("role") == "tool" and m.get("tool_name") in SENDS_FILES]
     for result in conversions + ([converted] if converted else []):
@@ -892,16 +1039,84 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
         log.info("held back a reply that broke the minors rule")
         answer = declined_answer
         outcome["tools_used"].append("safety_minors")
-    if is_overheard(answer):
+    if is_overheard(quick_first.after_it(answer)):
         log.info("voice heard something not meant for Arty; not saving it")
         return NOT_FOR_ME, outcome["tools_used"], outcome["raw"], None
     is_wordless = is_told_by_cues and not answer.strip()
     kept_answer = tag_cues.in_words() if is_wordless else answer
     if user_text:
         archive_turn(config, user_text, kept_answer, [*outcome["tools_used"], *turn_sources.imported_in(state["context"])])
-        if not turn_fixes.is_fixed_turn() and not turn_limits.learns_nothing():
+        if not turn_fixes.is_fixed_turn() and not turn_limits.learns_nothing() and not is_about_reading_sites(outcome, said):
             keep_what_the_turn_taught(config, state, said, user_text, kept_answer)
-    return reply_tags.WORDLESS_TEXT if is_wordless else answer, outcome["tools_used"], outcome["raw"], None
+    if is_wordless:
+        return reply_tags.WORDLESS_TEXT, outcome["tools_used"], outcome["raw"], None
+    answer = web_yes.with_the_note(answer, outcome.get(web_yes.NOTE, ""))
+    if known.set_aside:
+        answer = f"{answer}\n\n{known.set_aside}"
+    said_plainly = claimed_nothing_false and not declined_answer and not asked_to_keep
+    may_offer_a_skill = uses_skills and said_plainly and finished_well(outcome, state) and not crisis.keep_it_gentle(messages)
+    if may_offer_a_skill and (question := skill_question(config, said, state, answer)):
+        answer = f"{answer}\n\n{question}"
+    return answer, outcome["tools_used"], outcome["raw"], None
+
+
+def is_about_reading_sites(outcome: dict, said: str) -> bool:
+    return bool(outcome.get(web_yes.NOTE)) or web_yes.says_yes_to_reading(said)
+
+
+ENDED_EARLY = (TOO_MANY_STEPS_ANSWER, OUT_OF_TIME_ANSWER)
+
+
+def finished_well(outcome: dict, state: dict) -> bool:
+    ran_to_the_end = outcome["status"] == "done" and outcome["answer"] not in ENDED_EARLY
+    return ran_to_the_end and not outcome["raw"].get(ENGINE_FAILED_KEY) and not state["context"].get("failed")
+
+
+def screened_search(reply: str, messages: list, said: str) -> tuple[str, list]:
+    declined = content_screen.declined_final_reply(reply, earlier_words(messages), said)
+    if declined:
+        log.info("held back a chat search that broke the minors rule")
+        return declined, content_screen.with_minors_tool([chat_search.TOOL])
+    return reply, [chat_search.TOOL]
+
+
+def may_use_skills(config: dict, client: str) -> bool:
+    is_the_owners_own = not person_memory.is_shared(config) and not person_memory.passes_on_words(config)
+    return is_the_owners_own and not turn_limits.is_private() and not turn_fixes.is_fixed_turn() and client != later_queue.LATER_CLIENT
+
+
+def skill_reply(said: str, messages: list) -> tuple[str, list] | None:
+    try:
+        if (settled := skill_offers.answer_reply(said, messages, skill_use.offered_now)) is not None:
+            return settled, [skill_offers.TOOL]
+        reply = skill_requests.reply(said, skill_use.offered_now)
+    except (sqlite3.Error, OSError) as error:
+        log.warning("couldn't reach the saved skills: %s", error)
+        return None
+    return None if reply is None else (reply, [skill_requests.TOOL])
+
+
+def known_skill(config: dict, said: str, state: dict, has_a_file: bool) -> skill_use.Found:
+    try:
+        found = skill_use.for_request(said, lambda: skill_use.offered_inputs(config), has_a_file)
+    except (sqlite3.Error, OSError) as error:
+        log.warning("couldn't look for a saved skill: %s", error)
+        return skill_use.Found()
+    if found.suggestion:
+        groups = skill_use.groups_with(found.suggestion.tools, config.get("tool_groups", {}))
+        state["groups"] = [*state["groups"], *(group for group in groups if group not in state["groups"])]
+    return found
+
+
+def skill_question(config: dict, said: str, state: dict, answer: str) -> str:
+    if turn_limits.test_mark() or memory_facts.current_changes().warnings:
+        return ""
+    is_outside = bool(turn_sources.outside_names(turn_sources.touched(state["context"]), config.get("approval", {})))
+    try:
+        return skill_offers.offer_after(said, state["messages"], answer, lambda: skill_use.offered_inputs(config), is_outside)
+    except (sqlite3.Error, OSError) as error:
+        log.warning("couldn't offer to save a skill: %s", error)
+        return ""
 
 
 def keep_what_the_turn_taught(config: dict, state: dict, said: str, user_text: str, answer: str):
@@ -921,7 +1136,7 @@ def note_revision_offer(user_text: str, answer: str = ""):
 
 
 def note_follow_ups(config: dict, user_text: str):
-    if not config.get("follow_ups", True) or person_memory.is_shared(config):
+    if not config.get("follow_ups", True) or person_memory.is_shared(config) or crisis_words.level(user_text):
         return
     try:
         follow_ups.remember_events(user_text)
@@ -965,12 +1180,15 @@ class ChatJobs:
         self.pruned: dict[str, None] = {}
         self.polled: dict[str, float] = {}
         self.by_turn: dict[str, str] = {}
+        self.voices: dict[str, busy_voice.Voice] = {}
+        self.timelines: dict[str, reply_steps.Timeline] = {}
         self.lock = threading.Lock()
 
     def prune(self, now: float):
         for old in [k for k, j in self.jobs.items() if now - j["created"] > self.KEEP_SECONDS]:
             del self.jobs[old]
             self.polled.pop(old, None)
+            self.timelines.pop(old, None)
             self.by_turn = {turn: job for turn, job in self.by_turn.items() if job != old}
             self.pruned[old] = None
         while len(self.pruned) > PRUNED_JOBS_KEPT:
@@ -980,7 +1198,8 @@ class ChatJobs:
         return sum(1 for job in self.jobs.values() if job["status"] == "running")
 
     def start(self, messages, model, client="", names_a_model=False, caller=None, turn_key="", fingerprint="", thinking=None,
-              confidence=None, request_id="", spoken=False, limits=turn_limits.UNLIMITED) -> str:
+              confidence=None, request_id="", spoken=False, limits=turn_limits.UNLIMITED, opening=None, voice=None,
+              shows_steps=False) -> str:
         job_id = uuid.uuid4().hex
         with self.lock:
             now = time.time()
@@ -988,11 +1207,19 @@ class ChatJobs:
             record, resumed = turn_records.records.claim(turn_key, fingerprint=fingerprint, request_id=request_id)
             if resumed and (earlier := self.live_job_for(turn_key)):
                 return earlier
-            if not resumed and self.running() >= MAX_RUNNING_CHAT_JOBS:
+            if not resumed:
+                record.help_text = help_if_it_fails(messages, client)
+            if not resumed and not record.help_text and self.running() >= MAX_RUNNING_CHAT_JOBS:
                 turn_records.records.fail(record)
                 raise ChatJobs.Busy()
+            if shows_steps and not resumed:
+                record.keep_steps(timeline_for(messages, limits))
+            if shows_steps and record.timeline is not None:
+                self.timelines[job_id] = record.timeline
             self.jobs[job_id] = {"status": "running", "created": now, "request_id": record.trace.request_id}
             self.polled[job_id] = now
+            if voice is not None and not resumed:
+                self.voices[job_id] = voice
             if turn_key:
                 self.by_turn[turn_key] = job_id
         if resumed:
@@ -1004,7 +1231,7 @@ class ChatJobs:
         archive.begin_chat(chat)
         try:
             threading.Thread(target=self._run, args=(job_id, messages, model, client, names_a_model, caller, record, thinking,
-                                                      confidence, spoken, limits),
+                                                      confidence, spoken, limits, opening),
                              daemon=True).start()
         except BaseException:
             archive.end_chat(chat)
@@ -1022,9 +1249,10 @@ class ChatJobs:
         return None
 
     def _run(self, job_id, messages, model, client, names_a_model=False, caller=None, record=None, thinking=None,
-             confidence=None, spoken=False, limits=turn_limits.UNLIMITED):
+             confidence=None, spoken=False, limits=turn_limits.UNLIMITED, opening=None):
         try:
-            with turn_limits.for_turn(limits), self._listed_while_running(messages, limits, record) as shown:
+            with turn_limits.for_turn(limits), self._listed_while_running(messages, limits, record) as shown, \
+                    quick_first.for_turn(opening):
                 self._answer_job(job_id, messages, model, client, names_a_model, caller, record, thinking, confidence, spoken)
                 shown.outcome = self._helper_outcome(job_id)
         finally:
@@ -1049,24 +1277,32 @@ class ChatJobs:
     def _answer_traced_job(self, job_id, messages, model, client, names_a_model, caller, record, thinking, confidence,
                            spoken=False):
         chosen = {}
+        talk = spoken_turn(record, messages) if spoken else None
         with turn_records.records.running(record):
             try:
                 with main_calls.answering_while(lambda: self.is_watched(job_id) and not record.stopped), \
-                        result_cards.collecting(self.card_adder(job_id, record) if spoken else None):
+                        result_cards.collecting(self.card_adder(job_id, record) if spoken else None), \
+                        busy_voice.for_turn(self.voices.get(job_id)), reply_steps.recording(record.timeline), \
+                        spoken_answer.speaking(talk):
                     messages = result_cards.with_client_results_shown(messages)
-                    answer, tools_used, raw, _ = run_turn(messages, model, on_text=lambda text: self._add_partial(job_id, record, text),
+                    add_partial = busy_voice.hearing(lambda text: self._add_partial(job_id, record, text, talk))
+                    answer, tools_used, raw, _ = run_turn(messages, model, on_text=add_partial,
                                                           client=client, on_model=lambda pick: self._set_model(job_id, chosen, pick),
                                                           early_text_replaced=True, names_a_model=names_a_model, caller=caller,
                                                           turn_key=record.key, thinking=thinking, confidence=confidence)
                 report = auto_choice.turn_report(chosen, raw, tools_used)
+                if talk:
+                    talk.finish(answer, tools_used)
                 outcome = {"status": "done", "answer": answer, "tools_used": tools_used, "arty": report,
-                           **result_card_fields(record)}
+                           **spoken_fields(record)}
                 turn_records.records.finish(record, answer, tools_used, [], "stop", {}, report, record.completion_id,
                                             record.completed_at, replayable=pc_lease.INCOMPLETE_TOOL not in (tools_used or []))
                 undo_unheard_question(record)
             except Exception:
                 log.exception("chat job %s failed", job_id)
                 outcome = {"status": "failed", "error": GENERIC_ERROR}
+                if record.help_text:
+                    outcome = {"status": "done", "answer": record.help_text, "tools_used": [SELF_HARM_TOOL], "arty": {}}
         self._settle(job_id, stopped_job_outcome(record) if record.stopped else outcome)
 
     def _follow(self, job_id, record, messages, limits):
@@ -1080,14 +1316,16 @@ class ChatJobs:
             outcome = stopped_job_outcome(record)
         elif finished and record.state == turn_records.DONE:
             outcome = {"status": "done", "answer": record.answer, "tools_used": record.tools_used, "arty": record.report,
-                       **result_card_fields(record)}
+                       **spoken_fields(record)}
         else:
             outcome = {"status": "failed", "error": GENERIC_ERROR}
         self._settle(job_id, outcome)
 
     def _settle(self, job_id, outcome):
         with self.lock:
+            self.voices.pop(job_id, None)
             if job_id in self.jobs:
+                self.jobs[job_id].pop("speech", None)
                 self.jobs[job_id].update(outcome)
 
     def _set_model(self, job_id, chosen, pick):
@@ -1104,19 +1342,29 @@ class ChatJobs:
                     self.jobs[job_id]["result_cards"] = record.shown_result_cards()
         return add_card
 
-    def _add_partial(self, job_id, record, text):
+    def _add_partial(self, job_id, record, text, talk=None):
         record.add_text(text)
-        shown = record.shown_text()
+        if talk:
+            talk.hear(text)
+        shown, speech = record.shown_text(), record.shown_speech()
         with self.lock:
             if job_id in self.jobs:
                 self.jobs[job_id]["partial"] = shown
+                if speech:
+                    self.jobs[job_id]["speech"] = speech
 
     def get(self, job_id):
         with self.lock:
             job = self.jobs.get(job_id)
             if job:
                 self.polled[job_id] = time.time()
-            return dict(job) if job else None
+            voice = self.voices.get(job_id)
+            shown = {**job, **self.shown_timeline(job_id, job)} if job else None
+        return {**shown, **voice.shown()} if shown and voice is not None else shown
+
+    def shown_timeline(self, job_id: str, job: dict) -> dict:
+        timeline = self.timelines.get(job_id)
+        return {"arty": {**job.get("arty", {}), reply_steps.TIMELINE_KEY: timeline.view()}} if timeline is not None else {}
 
     def is_watched(self, job_id) -> bool:
         with self.lock:
@@ -1129,14 +1377,25 @@ class ChatJobs:
             return job_id in self.pruned
 
 
+def timeline_for(messages: list, limits: turn_limits.Limits) -> reply_steps.Timeline:
+    screen = content_screen.RepeatedScreen(earlier_words(messages), last_user_text(messages))
+    return reply_steps.Timeline(person_memory.is_shared_place(messages), person_memory.passes_on_other_words(messages), limits.test,
+                                crosses_the_line=screen.crosses_the_line)
+
+
 def stopped_job_outcome(record) -> dict:
     return {"status": "done", "answer": record.stopped_text(), "tools_used": record.tools_used,
-            "arty": {**record.report, "stopped": True}, **result_card_fields(record)}
+            "arty": {**record.report, "stopped": True}, **spoken_fields(record)}
 
 
-def result_card_fields(record) -> dict:
-    cards = record.shown_result_cards()
-    return {"result_cards": cards} if cards else {}
+def spoken_fields(record) -> dict:
+    cards, speech = record.shown_result_cards(), record.shown_speech()
+    return {**({"result_cards": cards} if cards else {}), **({"speech": speech} if speech else {})}
+
+
+def spoken_turn(record, messages, send=lambda text: None) -> spoken_answer.SpokenTurn:
+    return spoken_answer.SpokenTurn(record.conversation, lambda text: record.add_speech(text) and send(text), record.settle_speech,
+                                    is_private=turn_limits.is_private() or person_memory.is_shared_place(messages))
 
 
 chat_jobs = ChatJobs()
@@ -1175,9 +1434,19 @@ class Handler(BaseHTTPRequestHandler):
         if not super().parse_request():
             return False
         if request_target.is_plain(self.path):
-            return True
+            return self.is_for_a_listed_host()
         self.close_connection = True
         self.send_error(400, "Use a plain address: no #, backslash, empty or dot segments")
+        return False
+
+    def nearest_peer(self) -> str:
+        return remote_host.nearest_peer(self.client_address[0], self.connection.getsockname()[0])
+
+    def is_for_a_listed_host(self) -> bool:
+        if not remote_host.is_from_an_unlisted_tunnel(self.nearest_peer(), self.headers):
+            return True
+        self.close_connection = True
+        self.send_error(MISDIRECTED, remote_host.NOT_THIS_HOST)
         return False
 
     def log_request(self, code="-", size="-"):
@@ -1465,7 +1734,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(404, "no such task")
             return self.send_json(200, public_task(task, with_history="history" in query))
         if segments == ["v1", "schedules"]:
-            return self.send_json(200, {"schedules": store.list_schedules(include_disabled="all" in query)})
+            return self.send_json(200, {"schedules": [check_ins.without_what_is_private(row) for row in store.list_schedules("all" in query)]})
         if segments == ["v1", "wake-words"]:
             return self.send_json(*wake_words.answer_get(query))
         if segments == ["v1", "watchers"]:
@@ -1586,6 +1855,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, quiet_hours.replace(request))
             except quiet_hours.QuietHoursError as error:
                 raise ApiError(400, str(error)) from None
+        if segments[:2] in TAKES_PUT and (answered := app_api.answer("PUT", segments, {}, request)) is not None:
+            return self.send_answer(*answered)
         if len(segments) == 3 and segments[:2] == ["v1", "watchers"] and segments[2].isdigit():
             return self.send_json(200, self.changed_watcher(owner_watchers.update, int(segments[2]), request,
                                                             connections.load_config()))
@@ -1707,6 +1978,8 @@ class Handler(BaseHTTPRequestHandler):
         return self.send_json(200, {"ok": True})
 
     def caller_address(self) -> str:
+        if remote_host.is_through_remote_host(self.nearest_peer(), self.headers):
+            return remote_host.visitor_address(self.client_address[0], self.headers, TRUSTED_PROXIES)
         return caller_origin.caller_address(self.client_address[0], self.headers, TRUSTED_PROXIES)
 
     def unkeyed_device(self, step: str):
@@ -1917,6 +2190,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(400, HEARD_NOT_TEXT)
             stopped_key = self.turn_key({"turn_id": segments[3]}, self.caller(request))
             stopped = turn_records.records.stop(stopped_key)
+            if stopped is not None and stopped.stopped:
+                voice_notes.stop_those_asked_in(stopped_key)
             if heard is not None:
                 turn_records.records.note_heard(stopped_key, heard)
             withdrawn = settled_after_a_stop(stopped_key)
@@ -1933,13 +2208,16 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 # "client": "phone" from the Arty phone app, which can open calls and texts (phone.py).
                 client, caller = calling_client(request), self.caller(request)
+                spoken = result_cards.is_spoken_turn(client, system_text_of(messages), request)
                 job_id = chat_jobs.start(messages, str(request.get("model") or ""), client,
                                          names_a_model=request.get("arty_named_model") is True, caller=caller,
                                          turn_key=self.turn_key(request, caller),
                                          fingerprint=turn_records.fingerprint(request.get("messages")),
                                          thinking=thinking_choice.requested(request),
                                          confidence=confidence_check.requested(request), request_id=request_id, limits=limits,
-                                         spoken=result_cards.is_spoken_turn(client, system_text_of(messages), request))
+                                         spoken=spoken, opening=quick_opening(request, messages, spoken),
+                                         voice=voice_while_busy(request, messages, spoken),
+                                         shows_steps=reply_steps.are_requested(self.headers, request))
             except ChatJobs.Busy:
                 raise ApiError(503, "Arty is busy with other answers; try again in a moment") from None
             except turn_records.TurnIdReused:
@@ -2025,7 +2303,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_speech(self, request):
         try:
-            audio = speaking_voice.speak(request)
+            audio = speaking_voice.speak(request, worded=spoken_answer.for_the_voice)
         except ApiError as error:
             if error.__cause__ is not None:
                 log.warning("the speaking voice failed: %s", error.__cause__)
@@ -2181,21 +2459,37 @@ class Handler(BaseHTTPRequestHandler):
         record, resumed = self.claimed_turn(request, caller)
         self.answered_request_id = record.trace.request_id
         if resumed:
-            return self.replay_turn(record, bool(request.get("stream")), reply_tags.offered(request) is not None)
+            return self.replay_turn(record, bool(request.get("stream")), reply_tags.offered(request) is not None,
+                                    reply_steps.are_requested(self.headers, request))
         record.test = limits.test
         with turn_limits.for_turn(limits):
             return self.chat_in_a_slot(request, record, client, caller)
 
     def chat_in_a_slot(self, request, record, client, caller):
         with archive.in_chat(caller.chat), turn_records.records.running(record), turn_trace.tracing(record.trace):
-            if not direct_chat_slots.acquire(blocking=False):
-                raise ApiError(503, "Arty is busy with other chats; try again in a moment")
-            record.trace.mark(turn_trace.STARTED)
+            record.help_text = help_if_it_fails(request.get("messages"), client)
             try:
-                return self.answer_chat(request, record, client, caller)
-            finally:
-                direct_chat_slots.release()
-                record.trace.mark(turn_trace.SLOT_RELEASED)
+                return self.answer_in_the_slot(request, record, client, caller)
+            except ApiError as error:
+                if not record.help_text:
+                    raise
+                log.warning("a chat that needed help named was refused, so only the help is sent: %s", error)
+                return self.send_only_the_help(record, bool(request.get("stream")))
+
+    def answer_in_the_slot(self, request, record, client, caller):
+        if not direct_chat_slots.acquire(blocking=False):
+            raise ApiError(503, "Arty is busy with other chats; try again in a moment")
+        record.trace.mark(turn_trace.STARTED)
+        try:
+            return self.answer_chat(request, record, client, caller)
+        finally:
+            direct_chat_slots.release()
+            record.trace.mark(turn_trace.SLOT_RELEASED)
+
+    def send_only_the_help(self, record, streaming):
+        turn_records.records.finish(record, record.help_text, [SELF_HARM_TOOL], [], "stop", dict(NO_TOKENS_USED), {},
+                                    f"chatcmpl-{uuid.uuid4().hex}", int(time.time()))
+        return self.replay_turn(record, True) if streaming else self.send_json(200, completion_body(record))
 
     def waited_for(self, record) -> bool | None:
         deadline = time.monotonic() + turn_records.REPLAY_WAIT_SECONDS
@@ -2206,7 +2500,7 @@ class Handler(BaseHTTPRequestHandler):
                 return None
         return False
 
-    def replay_turn(self, record, streaming, shows_cues=False):
+    def replay_turn(self, record, streaming, shows_cues=False, shows_steps=False):
         turn_records.records.attach(record)
         if not streaming:
             waited = self.waited_for(record)
@@ -2214,36 +2508,40 @@ class Handler(BaseHTTPRequestHandler):
                 log.info("%s hung up while waiting for a turn it sent again", self.address_string())
                 return None
             if record.stopped:
-                return self.send_json(200, stopped_body(record))
+                return self.send_json(200, stopped_body(record, shows_steps))
             if not waited:
                 raise ApiError(409, "that turn is still running; ask again in a moment")
             if record.state != turn_records.DONE:
                 raise ApiError(500, GENERIC_ERROR)
-            return self.send_json(200, completion_body(record, shows_cues))
+            return self.send_json(200, completion_body(record, shows_cues, shows_steps))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         sent, stream = [], keepalive.Stream(self.wfile, STREAM_WORKING_EVERY_SECONDS)
         send_chunk = chunk_sender(stream, record.completion_id, record.completed_at)
+        steps = reply_steps.News(lambda: record.timeline if shows_steps and not record.stopped else None)
         with stream:
             finished = False
             while stream.open and not finished:
-                texts, finished = record.wait_for_news(len(sent), STREAM_WORKING_EVERY_SECONDS)
+                texts, finished = record.wait_for_news(len(sent), STREAM_WORKING_EVERY_SECONDS, steps.are_there)
+                for step in steps.take():
+                    send_step(send_chunk, step)
                 for text in texts:
                     send_text(send_chunk, sent, text, record.shown_cues() if shows_cues else [])
                     sent.append(text)
             if not stream.open:
                 return
             if record.stopped:
-                finish_stopped_stream(send_chunk, stream, sent, record)
+                finish_stopped_stream(send_chunk, stream, sent, record, shows_steps)
                 return
             if record.state != turn_records.DONE:
                 after_early_text = "\n\n" if sent else ""
-                send_chunk({"role": "assistant", "content": f"{after_early_text}({GENERIC_ERROR})"}, finish="stop")
+                send_chunk({"role": "assistant", "content": f"{after_early_text}({GENERIC_ERROR})"}, finish="stop",
+                           **failed_report(record, shows_steps))
                 stream.write(b"data: [DONE]\n\n")
                 return
-            finish_stream(send_chunk, stream, sent, record, shows_cues)
+            finish_stream(send_chunk, stream, sent, record, shows_cues, shows_steps)
 
     def answer_chat(self, request, record, client, caller):
         messages = with_a_valid_fix(valid_messages(request.get("messages")))
@@ -2251,7 +2549,7 @@ class Handler(BaseHTTPRequestHandler):
         # Apps asking a precise question about a picture (e.g. a desktop screenshot) can skip Arty and ask the
         # vision model directly. Everything else, attachments included, goes through Arty with its tools.
         if self.headers.get("X-Arty-Direct-Vision", "") == "1" or request.get("arty_direct_vision") is True:
-            return self.vision(request, messages)
+            return self.send_only_the_help(record, streaming=False) if record.help_text else self.vision(request, messages)
         # Only apps that opt in get their tools run by the model (the desktop app does). Open WebUI sends its
         # own built-in tools with every chat; those must not reach Arty's model.
         opted_in = self.headers.get("X-Arty-Client-Tools", "") == "1" or request.get("arty_client_tools") is True
@@ -2278,9 +2576,14 @@ class Handler(BaseHTTPRequestHandler):
         turn_key = record.key
         chosen = {}
         spoken = result_cards.is_spoken_turn(client, system_text_of(messages), request)
+        shows_steps = reply_steps.are_requested(self.headers, request)
+        if shows_steps:
+            record.keep_steps(timeline_for(messages, turn_limits.current()))
+        talk = spoken_turn(record, messages) if spoken else None
         if not request.get("stream"):
             try:
-                with result_cards.collecting(record.add_result_card if spoken else None):
+                with result_cards.collecting(record.add_result_card if spoken else None), reply_steps.recording(record.timeline), \
+                        spoken_answer.speaking(talk):
                     answer, tools_used, raw, client_calls = run_turn(*with_results_shown(turn), client=client,
                                                                      any_installed=any_installed, agent=agent,
                                                                      on_model=chosen.update, names_a_model=names_a_model,
@@ -2300,12 +2603,18 @@ class Handler(BaseHTTPRequestHandler):
             def send_early(text):
                 # The answer's first sentences, while the model writes the rest (drafts.py). An app that hangs
                 # up mustn't stop the turn: the answer is still archived.
-                if tag_cues:
+                if tag_cues and not quick_first.is_speaking():
                     record.add_cues(reply_tags.from_the_start(tag_cues.place(text), sent))
                 record.add_text(text)
                 if stream.open and not send_text(send_chunk, sent, text, record.shown_cues()):
                     log.warning("%s hung up during a streamed answer", self.address_string())
                 sent.append(text)
+                if talk:
+                    talk.hear(text)
+
+            def send_speech_text(text):
+                if stream.open:
+                    send_chunk({}, arty_speech=text)
 
             def send_reasoning(text):
                 send_chunk({"reasoning_content": text})
@@ -2314,14 +2623,27 @@ class Handler(BaseHTTPRequestHandler):
                 record.add_result_card(card)
                 if stream.open:
                     send_chunk({}, arty_result_card=card)
+            talk = spoken_turn(record, messages, send_speech_text) if spoken else None
+
+            def send_waiting_line(line):
+                if stream.open:
+                    send_chunk(None, arty={busy_voice.EVENT_KEY: {"text": line}})
+
             wants_names = tool_names.are_requested(self.headers, request) and not opted_in
             send_name = tool_names.as_stream_events(send_chunk, lambda: stream.open and not record.stopped)
+
+            def send_live_step(step):
+                if stream.open and not record.stopped:
+                    send_step(send_chunk, step)
             try:
-                with stream, main_calls.answering_while(lambda: turn_records.records.keeps_going(record, stream.open)), \
+                with stream, quick_first.for_turn(None if agent else quick_opening(request, messages, spoken)), \
+                        busy_voice.for_turn(None if agent else voice_while_busy(request, messages, spoken, send_waiting_line)), \
+                        main_calls.answering_while(lambda: turn_records.records.keeps_going(record, stream.open)), \
                         result_cards.collecting(send_card if spoken else None), \
-                        tool_names.told_to(send_name if wants_names else None):
+                        tool_names.told_to(send_name if wants_names else None), \
+                        reply_steps.recording(record.timeline, send_live_step), spoken_answer.speaking(talk):
                     answer, tools_used, raw, client_calls = run_turn(
-                        *with_results_shown(turn), on_text=send_early, client=client, any_installed=any_installed, agent=agent,
+                        *with_results_shown(turn), on_text=busy_voice.hearing(send_early), client=client, any_installed=any_installed, agent=agent,
                         on_thinking=content_screen.SentenceGuardedText(send_reasoning, earlier_words(messages), last_user_text(messages))
                         if agent and asked_for_reasoning else None, on_model=chosen.update, names_a_model=names_a_model,
                         caller=caller, turn_key=turn_key, thinking=thinking, confidence=confidence, tag_cues=tag_cues)
@@ -2329,14 +2651,15 @@ class Handler(BaseHTTPRequestHandler):
                 if stream.open:
                     after_early_text = "\n\n" if sent else ""
                     send_chunk({"role": "assistant", "content": f"{after_early_text}{overflow}"})
-                    send_chunk({}, finish="stop", error=overflow.details())
+                    send_chunk({}, finish="stop", error=overflow.details(), **failed_report(record, shows_steps))
                     stream.write(b"data: [DONE]\n\n")
                 return
             except Exception:
                 log.exception("streamed chat failed")
                 if stream.open:
                     after_early_text = "\n\n" if sent else ""
-                    send_chunk({"role": "assistant", "content": f"{after_early_text}({GENERIC_ERROR})"}, finish="stop")
+                    send_chunk({"role": "assistant", "content": f"{after_early_text}({GENERIC_ERROR})"}, finish="stop",
+                               **failed_report(record, shows_steps))
                     stream.write(b"data: [DONE]\n\n")
                 return
         usage = {"prompt_tokens": raw.get("prompt_eval_count", 0), "completion_tokens": raw.get("eval_count", 0)}
@@ -2353,16 +2676,18 @@ class Handler(BaseHTTPRequestHandler):
         early = sent if request.get("stream") else []
         if tag_cues and answer == reply_tags.WORDLESS_TEXT:
             reply_tags.wordless_replies.remember(chat_owner, asked, tag_cues.in_words())
-        if tag_cues and not record.stopped and content_screen.MINORS_TOOL not in (tools_used or []):
+        if tag_cues and not record.stopped and content_screen.MINORS_TOOL not in (tools_used or []) and not is_overheard(answer):
             rest = rest_after("".join(early), answer)
             record.add_cues(reply_tags.from_the_start(tag_cues.place(rest, is_last=True), early))
+        if talk:
+            talk.finish(answer, tools_used, client_calls)
         turn_records.records.finish(record, answer, tools_used, openai_calls, finish, usage, report, completion_id, created,
                                     replayable=pc_lease.INCOMPLETE_TOOL not in (tools_used or []))
         undo_unheard_question(record)
         if not request.get("stream"):
-            return self.send_json(200, completion_body(record, tag_cues is not None))
+            return self.send_json(200, completion_body(record, tag_cues is not None, shows_steps))
         if stream.open:
-            finish_stream(send_chunk, stream, sent, record, tag_cues is not None)
+            finish_stream(send_chunk, stream, sent, record, tag_cues is not None, shows_steps)
 
 
 def with_results_shown(turn: tuple) -> tuple:
@@ -2375,6 +2700,19 @@ def chunk_sender(stream, completion_id, created):
                  "choices": [{"index": 0, "delta": delta, "finish_reason": finish}] if delta is not None else [], **extra}
         return stream.write(f"data: {json.dumps(chunk)}\n\n".encode())
     return send_chunk
+
+
+def send_step(send_chunk, step: dict):
+    return send_chunk(None, arty={reply_steps.EVENT_KEY: step})
+
+
+def with_timeline(report: dict, record, shows_steps: bool) -> dict:
+    return {**report, **turn_records.timeline_field(record)} if shows_steps else report
+
+
+def failed_report(record, shows_steps: bool) -> dict:
+    timeline = with_timeline({}, record, shows_steps)
+    return {"arty": timeline} if timeline else {}
 
 
 def send_text(send_chunk, sent, text, cues, is_last=False):
@@ -2394,7 +2732,7 @@ def rest_after(already, answer):
     return answer[len(already):] if answer.startswith(already) else "\n\n" + answer
 
 
-def finish_stream(send_chunk, stream, sent, record, shows_cues=False):
+def finish_stream(send_chunk, stream, sent, record, shows_cues=False, shows_steps=False):
     already = "".join(sent)
     rest = rest_after(already, record.answer)
     if not record.answer.startswith(already):
@@ -2404,22 +2742,24 @@ def finish_stream(send_chunk, stream, sent, record, shows_cues=False):
         send_text(send_chunk, sent, rest, cues, is_last=True)
     if record.calls:
         send_chunk({"tool_calls": [{"index": i, **call} for i, call in enumerate(record.calls)]})
-    send_chunk({}, finish=record.finish_reason, usage=record.usage, arty=record.report, **result_card_fields(record))
+    send_chunk({}, finish=record.finish_reason, usage=record.usage, arty=with_timeline(record.report, record, shows_steps),
+               **spoken_fields(record))
     stream.write(b"data: [DONE]\n\n")
 
 
-def finish_stopped_stream(send_chunk, stream, sent, record):
-    send_chunk({} if sent else {"role": "assistant", "content": ""}, finish="stop", usage=record.usage,
-               arty={**record.report, "stopped": True}, **result_card_fields(record))
+def finish_stopped_stream(send_chunk, stream, sent, record, shows_steps=False):
+    send_chunk({} if sent else {"role": "assistant", "content": record.stopped_text()}, finish="stop", usage=record.usage,
+               arty=with_timeline({**record.report, "stopped": True}, record, shows_steps), **spoken_fields(record))
     stream.write(b"data: [DONE]\n\n")
 
 
-def stopped_body(record):
+def stopped_body(record, shows_steps=False):
     message = {"role": "assistant", "content": record.stopped_text()}
     return {"id": record.completion_id, "object": "chat.completion", "created": record.completed_at, "model": MODEL_ID,
             "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
-            "usage": record.usage, "tools_used": record.tools_used, "arty": {**record.report, "stopped": True},
-            **result_card_fields(record)}
+            "usage": record.usage, "tools_used": record.tools_used,
+            "arty": with_timeline({**record.report, "stopped": True}, record, shows_steps),
+            **spoken_fields(record)}
 
 
 def report_with_cues(record, shows_cues):
@@ -2427,12 +2767,13 @@ def report_with_cues(record, shows_cues):
     return {**record.report, reply_tags.CUES_KEY: cues} if cues else record.report
 
 
-def completion_body(record, shows_cues=False):
+def completion_body(record, shows_cues=False, shows_steps=False):
     message = {"role": "assistant", "content": record.answer, **({"tool_calls": record.calls} if record.calls else {})}
     return {"id": record.completion_id, "object": "chat.completion", "created": record.completed_at, "model": MODEL_ID,
             "choices": [{"index": 0, "message": message, "finish_reason": record.finish_reason}],
-            "usage": record.usage, "tools_used": record.tools_used, "arty": report_with_cues(record, shows_cues),
-            **result_card_fields(record)}
+            "usage": record.usage, "tools_used": record.tools_used,
+            "arty": with_timeline(report_with_cues(record, shows_cues), record, shows_steps),
+            **spoken_fields(record)}
 
 
 def init_storage(config):
@@ -2440,6 +2781,7 @@ def init_storage(config):
     personal.init(config.get("starter_deck"))
     lectures.init()
     ratings.init()
+    skill_store.init()
     later_queue.init()
     share_links.init()
     share_links.sweep()
@@ -2483,7 +2825,7 @@ def answer_later_or_now(messages: list, client: str, asked: float | None = None,
     kind, value = decided
     if kind == later_queue.ANSWER_NOW:
         return None, value, True
-    archive_turn(config, said, value, [later_queue.QUEUED_TOOL])
+    archive_turn(knowing_the_place(config, messages), said, value, [later_queue.QUEUED_TOOL])
     return value, messages, False
 
 
@@ -2539,6 +2881,7 @@ if __name__ == "__main__":
     connect_inbox_tidy()
     threading.Thread(target=engine_guard.run_background, args=(lectures.worker, complete_text, notify.send), name="lectures",
                      daemon=True).start()
+    threading.Thread(target=voice_notes.worker, args=(notify.send,), name="voice-notes", daemon=True).start()
     threading.Thread(target=worker_loop, name="worker", daemon=True).start()
     threading.Thread(target=scheduler_loop, name="scheduler", daemon=True).start()
     log.info("brain listening on %s:%d", LISTEN_HOST, LISTEN_PORT)

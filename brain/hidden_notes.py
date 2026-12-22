@@ -1,5 +1,6 @@
 import re
 
+import check_in_words
 import code_check
 import code_sandbox
 import date_gap
@@ -11,10 +12,12 @@ import fact_check
 import fresh_answer
 import honesty
 import lectures
+import made_moves
 import memory_facts
 import memory_tidy
 import private_check
 import prompting
+import quick_first
 import reply_rules
 import research
 import revision_plan
@@ -27,6 +30,7 @@ import style
 import timing
 import tool_guide
 import turn_manner
+import turn_moves
 import unknowable
 import window_fit
 import written_calls
@@ -46,23 +50,24 @@ NOTE_TEMPLATES = (
     steering.WRITE_ONLY_NOTE, steering.WRITE_AND_RUN_NOTE, steering.RUN_THE_CODE_NOTE, steering.DONT_RUN_NOTE,
     steering.WRITE_ONLY_UNCHECKED_NOTE, steering.DONT_RUN_UNCHECKED_NOTE, steering.HOW_TO_NOTE, steering.READ_LINK_NOTE,
     steering.NOTHING_TO_SIGN_IN, steering.SEARCH_RESULTS_NOTE, steering.NOTHING_DONE_NOTE, steering.PRETEND_TOOLS_NOTE,
-    steering.HALF_WRITTEN_CALL_NOTE, steering.EMPTY_REPLY_NOTE, steering.COURSEWORK_NOTE, steering.UNASKED_PRIVACY_NOTE,
+    steering.HALF_WRITTEN_CALL_NOTE, steering.EMPTY_REPLY_NOTE, steering.LAST_STEP_NOTE, steering.COURSEWORK_NOTE, steering.UNASKED_PRIVACY_NOTE,
     steering.HARMFUL_REWRITE_NOTE, steering.REMOTE_COMPUTER_NOTE, steering.OWN_SCREEN_NOTE, steering.ANSWER_ONLY_NOTE,
     steering.TOPIC_GIVEN_NOTE, unknowable.UNKNOWABLE_NOTE, turn_manner.MOOD_NOTE, turn_manner.LONG_GAP_NOTE,
-    turn_manner.TYPED_NOTE, turn_manner.SPOKEN_NOTE, revision_plan.PLAN_NOTE, date_gap.DATES_NOTE, date_gap.DATES_LINE,
+    check_in_words.NOTE, check_in_words.NOTE_RUNG, check_in_words.NOTE_CALM, turn_manner.TYPED_NOTE, turn_manner.SPOKEN_NOTE, quick_first.NOTE, quick_first.SAID_NOTE,
+    revision_plan.PLAN_NOTE, date_gap.DATES_NOTE, date_gap.DATES_LINE,
     reply_rules.FAILED_NOTE, docs_reading.DOCS_NOTE,
     docs_reading.UNCONFIRMED_NOTE, sharing.SENT_NOTE, window_fit.LEFT_OUT_ASK, fresh_answer.FRESH_ANSWER,
     fact_check.FOUND_NOTE, fact_check.NOT_FOUND_NOTE, code_check.REWRITE_NOTE, example_checks.REWRITE_NOTE, research.CORRECTION_NOTE,
-    code_sandbox.rewrite_note([]), shown_output.rewrite_note([]), written_calls.missing_tool_note([], []),
+    turn_moves.SHOWN_NOTE, turn_moves.IN_FEW_WORDS, turn_moves.IN_CALM_WORDS, turn_moves.WITH_THE_TAGS, code_sandbox.rewrite_note([]), shown_output.rewrite_note([]), written_calls.missing_tool_note([], []),
 )
 SIDE_PROMPT_TEMPLATES = (
     honesty.CLAIM_CHECK_PROMPT, honesty.CLAIM_CONFIRM_PROMPT, run_requests.RUN_REQUEST_PROMPT, reply_rules.ADDRESSED_PROMPT,
     research.PAGE_PROMPT, research.PREMISE_PROMPT, research.CORRECTION_PROMPT, research.SUBJECT_PROMPT,
     research.ANSWER_PROMPT, shortcuts.RECAP_PROMPT, shortcuts.QUIZ_JUDGE_PROMPT, style.PROFILE_PROMPT, style.DRAFT_PROMPT,
-    style.CHECK_PROMPT, lectures.SECTION_PROMPT, lectures.COMBINE_PROMPT, lectures.CARDS_PROMPT,
+    style.CHECK_PROMPT, lectures.SECTION_PROMPT, lectures.COMBINE_PROMPT, lectures.CARDS_PROMPT, check_in_words.QUESTION_PROMPT,
     memory_tidy.REPLACED_PROMPT, memory_facts.EXTRACT_PROMPT, email_watch.JUDGE_PROMPT, desktop_look.PICK_PROMPT,
     example_checks.WRITER_PROMPT, private_check.CHECK_PROMPT, private_check.CHECK_SYSTEM, unknowable.UNKNOWABLE_PROMPT,
-    unknowable.UNKNOWABLE_IN_CONTEXT_PROMPT, fact_check.CHECK_PROMPT,
+    unknowable.UNKNOWABLE_IN_CONTEXT_PROMPT, fact_check.CHECK_PROMPT, made_moves.MAKE_PROMPT,
 )
 TOOL_GUIDE_TEMPLATES = (tool_guide.HEADING, *(rule.template for rule in tool_guide.GUIDE), *tool_guide.BROWSER_CONDUCT)
 

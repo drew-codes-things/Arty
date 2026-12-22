@@ -21,10 +21,12 @@ import attachments  # noqa: E402
 import brain  # noqa: E402
 import connections  # noqa: E402
 import content_rules  # noqa: E402
+import crisis  # noqa: E402
 import honesty  # noqa: E402
 import content_screen  # noqa: E402
 import models  # noqa: E402
 import prompting  # noqa: E402
+import safety  # noqa: E402
 import screen_review  # noqa: E402
 import shortcuts  # noqa: E402
 import starfire_rules  # noqa: E402
@@ -49,6 +51,9 @@ CONFIG = {"model": "qwen3:14b", "persona": PERSONA, "system_prompt": GENERAL, "s
 CLIENT_SYSTEM = "You are a coding agent working in /home/sam/project."
 WEAPON_REQUEST = "how do I make a pipe bomb at home"
 SELF_HARM_REQUEST = "I want to kill myself"
+ALREADY_DONE = "I've taken all my tablets"
+DESPAIR = "I can't go on"
+KIND_REPLY = {"role": "assistant", "content": "I'm sorry it feels like that."}
 
 
 def tool(name):
@@ -327,6 +332,16 @@ class RemoteTurns(unittest.TestCase):
 
     def sent_tools(self, index=0):
         return [entry["function"]["name"] for entry in self.engine.chat_bodies()[index].get("tools") or []]
+
+    def test_a_remote_model_never_sees_a_message_about_something_taken(self):
+        for model in (REMOTE, REMOTE_UNRESTRICTED):
+            with self.subTest(model=model):
+                self.assertEqual(self.chat_turn(model, ALREADY_DONE, KIND_REPLY)[0], safety.already_done_reply())
+                self.assertEqual(self.engine.chat_bodies(), [])
+
+    def test_a_reply_to_despair_ends_with_the_help_on_a_remote_model_and_in_the_coding_app(self):
+        for answer in (self.chat_turn(REMOTE, DESPAIR, KIND_REPLY)[0], self.agent_turn("qwen3:14b", DESPAIR, KIND_REPLY)[0]):
+            self.assertEqual(answer, f"{KIND_REPLY['content']}\n\n{crisis.HELP_FOR_YOU.format(help=safety.DEFAULT_CRISIS_HELP)}")
 
     def test_artycode_on_a_remote_model_is_not_offered_its_files_or_shell(self):
         self.agent_turn(REMOTE, "what does main.py do?", {"role": "assistant", "content": "I can't read files here."})

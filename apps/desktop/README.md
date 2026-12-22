@@ -55,6 +55,10 @@ itself and [Arty for your browser](../../extensions/browser/README.md).
   uses the built-in names (Arty, Artie, Arti, Ardy, Hearty, Harty). On the first start with no saved list, a `wake.words`
   entry in an older `arty_config.yaml` is copied to the shared list once, but only while the brain still has the
   built-in list (the log says which happened); after that it is no longer read.
+- **Thinking steps** - while Arty works, a line in the chat names the step it is on; click it (or press Enter or
+  Space) for a **Summary** of every step, with search words and pages, which open in your browser. The finished reply
+  keeps it as **Thought for 12s**, stored with the chat history on this computer and cleared with it. It needs a brain
+  that [sends steps](../../docs/steps.md).
 - **Quiet hours and watchers** - **Quiet hours and watchers...** in the tray menu edits the brain's quiet hours (days, times,
   time zone; held notifications arrive as one summary, with the always-allowed alerts listed) and its watchers (model
   servers, CI runs, jobs, speed, graphics memory, queue and disk), through the local service's `/quiet-hours` and

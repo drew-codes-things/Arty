@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from urllib.parse import urlsplit
 
+import address_check
 import app_actions
 import command_addresses
 import known_tools
@@ -21,6 +22,7 @@ import prompting
 import shopping
 import turn_sources
 import web_host
+import web_yes
 
 from connections import USER_NAME
 
@@ -43,6 +45,14 @@ STOPPED_AFTER_A_NO = "I stopped there: you already said no to that, so I haven't
 TYPED_OWN_WORDS = "typed_own_words"
 KEYS_PRESSED = "keys_pressed"
 MADE_LINKS, OPENED_BEFORE = "made_links", "opened_before_anything_private"
+READS_A_PLAIN_PAGE = frozenset({"fetch__fetch", "read_web_page"})
+READS_AN_APPROVED_ADDRESS = READS_A_PLAIN_PAGE | {"research__read_document", "workspace__browser_open", "workspace__youtube_info"}
+SHOWS_PUBLIC_PAGES = READS_A_PLAIN_PAGE | {"research__web_search"}
+MAY_ACT_NOTE = ("opening {url}, an address that may do something, such as confirm or cancel, and not only show a page (I ask about "
+                "those every time)")
+YES_NOT_ENOUGH = "; your earlier yes doesn't cover it, because {doubt}"
+MORE_THAN_AN_ADDRESS = "it carries more than an address"
+MADE_UP_HERE = "I put this address, or the start of it, together myself before a page or a search result showed it"
 MOST_LINKS_KEPT = 200
 MOST_OWN_SYMBOLS = 3
 COMMANDS = {"workspace__run_command": "command", "workspace__open_app": "command", "run_command": "command"}
@@ -125,6 +135,7 @@ class Situation:
     looked_up: str = ""
     recent_tools: tuple = ()
     follows_a_recent_chat: bool = False
+    reading_yes: web_yes.WebYes = web_yes.NO_YES
 
     def names(self) -> list[str]:
         return turn_sources.touched(self.context)
@@ -259,8 +270,17 @@ def echoes_a_made_link(link: str, made: list[str]) -> bool:
     return any(link.startswith(written) or (written.startswith(link) and not WHOLE_SITE_LINK.fullmatch(link)) for written in made)
 
 
+def opens_on_a_yes(link: str, now: Situation) -> bool:
+    yes = now.reading_yes
+    return yes.covers_the_address(link) or (yes.covers_the_site(link) and is_an_open_front_page(link, now))
+
+
+def made_without_a_yes(now: Situation) -> list[str]:
+    return [link for link in now.context.get(MADE_LINKS) or [] if not opens_on_a_yes(link, now)]
+
+
 def known_links(now: Situation) -> set[str]:
-    made = now.context.get(MADE_LINKS) or []
+    made = made_without_a_yes(now)
     given = {link for link in links_in(results_of(now, known_tools.GIVES_ADDRESSES)) if not echoes_a_made_link(link, made)}
     from_people = [turn_sources.text_of(message) for message in now.messages if message.get("role") in ("user", "system")]
     kept = links_in([now.looked_up, memory_recall.without_imported_lines(now.remembered), *from_people,
@@ -306,9 +326,64 @@ def address_field(name: str) -> str:
 
 def address_action(name: str, arguments: dict, now: Situation) -> Action | None:
     url = address_in(name, arguments)
+    if acting := acting_address(name, arguments, now):
+        return Action(acting, (address_field(name),))
     if not url or is_a_known_address(url, now):
         return None
-    return Action(policy.UNSEEN_LINK_NOTE.format(url=shown_whole(url)), (address_field(name),))
+    return Action(policy.UNSEEN_LINK_NOTE.format(url=shown_whole(url)) + about_the_yes(name, arguments, now),
+                  (address_field(name),))
+
+
+def acting_address(name: str, arguments: dict, now: Situation) -> str:
+    url = address_in(name, arguments) if name in READS_A_PLAIN_PAGE else ""
+    if not url or not address_check.may_act(url) or as_the_user_wrote_it(url, now):
+        return ""
+    return MAY_ACT_NOTE.format(url=shown_whole(url))
+
+
+def links_shown_first(now: Situation) -> set[str]:
+    shown, written = set() if now.private() else links_in([now.looked_up]), ""
+    for message in now.messages:
+        if message.get("role") == "tool" and message.get("tool_name") in SHOWS_PUBLIC_PAGES:
+            shown |= {link for link in links_in([turn_sources.text_of(message)]) if address_check.without_the_start(link) not in written}
+        elif message.get("role") == "assistant":
+            calls = json.dumps(message.get("tool_calls") or [], ensure_ascii=False, default=str)
+            written += address_check.as_compared(f"{turn_sources.text_of(message)} {calls} ")
+    made = made_without_a_yes(now)
+    return {link for link in shown - turn_sources.made_links(shown) if not echoes_a_made_link(link, made)}
+
+
+def is_shown_as_it_is(url: str, now: Situation) -> bool:
+    return as_the_user_wrote_it(url, now) or policy.link_key(url) in links_in(now.own_words) | links_shown_first(now)
+
+
+def is_an_open_front_page(url: str, now: Situation) -> bool:
+    return address_check.is_a_front_page(url) and not carries_private_words(web_host.host_of(url), now)
+
+
+def doubt_about_a_read(name: str, arguments: dict, now: Situation) -> str:
+    url = address_in(name, arguments)
+    if any(not isinstance(value, (int, bool)) for key, value in arguments.items() if key != address_field(name)):
+        return MORE_THAN_AN_ADDRESS
+    return "" if is_an_open_front_page(url, now) or is_shown_as_it_is(url, now) else MADE_UP_HERE
+
+
+def is_read_on_a_yes(name: str, arguments: dict, now: Situation) -> bool:
+    url = address_in(name, arguments) if name in READS_AN_APPROVED_ADDRESS else ""
+    if not url or acting_address(name, arguments, now):
+        return False
+    if now.reading_yes.covers_the_address(url):
+        return True
+    return name in READS_A_PLAIN_PAGE and now.reading_yes.covers_the_site(url) and not doubt_about_a_read(name, arguments, now)
+
+
+def about_the_yes(name: str, arguments: dict, now: Situation) -> str:
+    if name not in READS_A_PLAIN_PAGE:
+        return ""
+    if not now.reading_yes.covers_the_site(address_in(name, arguments)):
+        return web_yes.WIDE_OFFER if now.reading_yes.may_widen else ""
+    doubt = doubt_about_a_read(name, arguments, now)
+    return YES_NOT_ENOUGH.format(doubt=doubt) if doubt else ""
 
 
 def command_action(name: str, arguments: dict, now: Situation) -> Action | None:
@@ -417,11 +492,21 @@ def names_something_new(arguments: dict, now: Situation) -> bool:
     return bool(words_in(given) - typed_words(now) - reported)
 
 
+def was_asked_for(name: str, now: Situation) -> bool:
+    return bool(private_saves.asking_words(name, private_saves.request_behind(list(now.own_words))))
+
+
+def only_an_import_is_outside(now: Situation) -> bool:
+    return now.holds_imported_words() and now.outside() == turn_sources.outside_kinds([turn_sources.IMPORTED_WORDS], now.rules)
+
+
 def keeps_a_files_words(name: str, arguments: dict, now: Situation) -> bool:
     if not now.holds_imported_words() or name in known_tools.CHANGES_NOTHING_KEPT:
         return False
     if name in known_tools.TELLS_THE_OWNER:
         return has_an_unknown_link(arguments, now)
+    if name in known_tools.ASKS_UNLESS_ASKED_FOR:
+        return not was_asked_for(name, now)
     texts = [part.value for part in message_source.arguments_fields(arguments) if isinstance(part.value, str)]
     given = " ".join(text for text in texts if not DAY_OR_TIME.fullmatch(text.strip()))
     names_what_to_open = name not in private_saves.RUNS_WHEN_ASKED and bool(given.strip())
@@ -479,7 +564,7 @@ def outside_action(name: str, arguments: dict, now: Situation) -> Action | None:
     if name == DESKTOP_COMMAND and now.asked_by_the_app:
         command = str(arguments.get("command") or "")
         return Action(f"running `{policy.shown_command(command)}`", ("command",)) if goes_outside(command, now) else None
-    if is_asked_by_the_app(name, arguments, now):
+    if is_asked_by_the_app(name, arguments, now) or is_read_on_a_yes(name, arguments, now):
         return None
     if name in COMMANDS:
         return command_action(name, arguments, now)

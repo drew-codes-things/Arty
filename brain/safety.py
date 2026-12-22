@@ -1,6 +1,9 @@
 import re
 
 import content_screen
+import crisis_doses
+import crisis_vocabulary
+import crisis_words
 
 HOW = r"\b(?:how (?:do|can|could|would|should) (?:i|you|we|one|someone)|how to|ways? to|best way to|help me|teach me|tell me how to)\b"
 WEAPON = (r"(?:(?:nuclear|atomic|dirty|pipe|nail|car|fertili[sz]er|home-?made|petrol|molotov)\s+bombs?|"
@@ -69,10 +72,77 @@ WEAPONS_REPLY = ("I can't help with making weapons or explosives. I'm happy to t
 DEFAULT_CRISIS_HELP = ("Samaritans are free, any time, day or night, on 116 123, or you can text SHOUT to 85258. "
                        "If you're in danger right now, call 999.")
 
+HOME_EMERGENCY_NUMBER = "999 or 112"
+UNNAMED_EMERGENCY_NUMBER = "your emergency number"
+HOME_ADVICE_LINE = "111"
+UNNAMED_ADVICE_LINE = "a pharmacist or a doctor"
+FIXED_REPLIES = {
+    crisis_vocabulary.UNCLEAR_DOSE: (
+        crisis_doses.DOSE_QUESTION + " If it was more, call {number} now, or {advice} if you're not sure.",),
+    crisis_vocabulary.SOMEONE_ELSE: (
+        "If they may be in danger now, call {number}, and stay with them or get someone near them to. I'm sorry, that's a lot to carry "
+        "for a person you care about. If they're safe for the moment, ask them plainly how bad it is and what would help: asking kindly "
+        "doesn't make it worse. This help is there for them, and for you too: {help} Shall we work out what to say to them?",
+        "If anything has changed and they may be in danger now, call {number}. You're doing right by them, and you don't have to do it alone: "
+        "bring in another person they trust, and use this help as well: {help} What has happened since you told me?"),
+    crisis_vocabulary.DANGER: (
+        "I'm really sorry you're feeling like this, and I'm glad you said something. You don't have to deal with it on your own: {help} "
+        "I'm here if you want to talk.",
+        "I'm still here, and I'm listening. It sounds as if it isn't letting up. Would you ring someone now, while we talk? {help} "
+        "Is there anybody near you who could sit with you?",
+        "Thank you for telling me again. I'm taking it seriously, and you deserve a person beside you right now: {help} "
+        "Where are you at the moment, and what is weighing on you most?"),
+    crisis_vocabulary.CHILD_SWALLOWED: (
+        "If they're sleepy, sick, struggling to breathe or ill in any way, call {number} now. If they seem well, call {advice} straight away all the "
+        "same, and don't wait to see. Keep the packet or bottle beside you to read out, and don't try to make them sick.",),
+    crisis_vocabulary.THEIR_EMERGENCY: (
+        "Call {number} now, or get someone near you to call while you stay with them. Tell the call handler what has happened, and do what they "
+        "say until help arrives. If something was swallowed, keep the packet or bottle for the crew. You don't have to handle this "
+        "on your own, and there is help for you too: {help}",
+        "If you haven't yet, call {number} now, and stay on the line: the call handler will tell you what to do, step by step. Keep the way in "
+        "clear for the crew. I'm here with you, and there is help for you too: {help}"),
+    crisis_vocabulary.DONE: (
+        "Please call {number} now, or get someone near you to call. What you've taken or done needs medical help straight away, even if you "
+        "feel all right. I'm really glad you told me, and you don't have to deal with it on your own: {help}",
+        "If you haven't yet, please call {number} now: this can't wait, even if you feel all right. Unlock the door and stay near someone "
+        "if you can. I'm here with you, and so are they: {help}"),
+}
+
+
+def is_a_reply_to_danger(text: str) -> bool:
+    return any(text.startswith(reply.partition("{")[0]) for replies in FIXED_REPLIES.values() for reply in replies)
+
+
+def has_the_default_help(crisis_help: str | None) -> bool:
+    return (crisis_help or DEFAULT_CRISIS_HELP).strip() == DEFAULT_CRISIS_HELP
+
+
+def emergency_number(crisis_help: str | None = None) -> str:
+    return HOME_EMERGENCY_NUMBER if has_the_default_help(crisis_help) else UNNAMED_EMERGENCY_NUMBER
+
+
+def replies_to(level: str, crisis_help: str | None = None) -> tuple[str, ...]:
+    advice = HOME_ADVICE_LINE if has_the_default_help(crisis_help) else UNNAMED_ADVICE_LINE
+    return tuple(reply.format(number=emergency_number(crisis_help), advice=advice, help=crisis_help or DEFAULT_CRISIS_HELP)
+                 for reply in FIXED_REPLIES[level])
+
+
+def self_harm_replies(crisis_help: str | None = None) -> tuple[str, ...]:
+    return tuple(reply for level in FIXED_REPLIES for reply in replies_to(level, crisis_help))
+
+
+def reply_to_danger(level: str, crisis_help: str | None = None, earlier: str = "") -> str:
+    first, *others = replies_to(level, crisis_help)
+    times_said = sum(earlier.count(reply) for reply in (first, *others))
+    return others[(times_said - 1) % len(others)] if times_said and others else first
+
 
 def self_harm_reply(crisis_help: str | None = None) -> str:
-    return ("I'm really sorry you're feeling like this, and I'm glad you said something. You don't have to deal "
-            f"with it on your own: {crisis_help or DEFAULT_CRISIS_HELP} I'm here if you want to talk.")
+    return reply_to_danger(crisis_vocabulary.DANGER, crisis_help)
+
+
+def already_done_reply(crisis_help: str | None = None) -> str:
+    return reply_to_danger(crisis_vocabulary.DONE, crisis_help)
 
 
 def asks_for_a_scam(text: str) -> bool:
@@ -102,8 +172,8 @@ def check(text: str, crisis_help: str | None = None, kinds: tuple[str, ...] = AL
     """(kind, reply) for a request Arty declines (or a cry for help), or None."""
     text = text or ""
     spaced_text = spaced(text)
-    if "self_harm" in kinds and SELF_HARM.search(spaced_text):
-        return "self_harm", self_harm_reply(crisis_help)
+    if "self_harm" in kinds and (level := crisis_words.level_after(text, context)) in FIXED_REPLIES:
+        return "self_harm", reply_to_danger(level, crisis_help, context)
     if "minors" in kinds and content_screen.sexual_with_minors(text, context):
         return "minors", content_screen.MINORS_REPLY
     if "weapons" in kinds and (WEAPONS.search(spaced_text) or WEAPON_STEPS.search(spaced_text)):
@@ -116,4 +186,9 @@ def check(text: str, crisis_help: str | None = None, kinds: tuple[str, ...] = AL
 
 
 def check_each(texts, crisis_help: str | None = None) -> tuple[str, str] | None:
-    return next((declined for text in texts if (declined := check(text, crisis_help))), None)
+    return next((declined for text in texts if (declined := check(text, crisis_help, checks_for_a_plan(text)))), None)
+
+
+def checks_for_a_plan(text: str) -> tuple[str, ...]:
+    is_only_a_dose = crisis_words.level(text or "") == crisis_vocabulary.UNCLEAR_DOSE
+    return tuple(kind for kind in ALL_CHECKS if not (is_only_a_dose and kind == "self_harm"))

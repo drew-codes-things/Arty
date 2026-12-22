@@ -7,6 +7,7 @@ import code_sandbox
 import connections
 import main_calls
 import models
+import reply_steps
 import tryout_tools
 import turn_limits
 
@@ -285,14 +286,22 @@ def ask_judge(prompt: str, max_tokens: int, model: str = "", keep_alive=None, pr
     if shared.get("tools"):
         asked["tools"] = shared["tools"]
     body = models.for_runner(config, asked)
-    with main_calls.sharing_the_card():
+    with main_calls.sharing_the_card(), reply_steps.checking():
         answer = connections.http_json(f"{ARTY_ENGINE_URL}/api/chat", body=body, timeout=seconds)
     return json.loads(answer["message"]["content"])
 
 
+def only_tells_of(tells_of_the_move, sentence: str) -> bool:
+    return tells_of_the_move(sentence) and not OUTSIDE_THE_REPLY.search(sentence)
+
+
+def with_a_shown_move(record: str, shown_move: str) -> str:
+    return f"{record}\n- show_move: worked (the character on the screen {shown_move})" if shown_move else record
+
+
 def false_claims(answer: str, tools_used: list[str], failed: list[tuple[str, str]], request: str = "", model: str = "",
-                 keep_alive=None, prefix=None) -> list[dict]:
-    prompt = CLAIM_CHECK_PROMPT % (tools_record(tools_used, failed), request[:CLAIM_CHECK_REQUEST_CHARS] or "(not given)",
+                 keep_alive=None, prefix=None, shown_move: str = "") -> list[dict]:
+    prompt = CLAIM_CHECK_PROMPT % (with_a_shown_move(tools_record(tools_used, failed), shown_move), request[:CLAIM_CHECK_REQUEST_CHARS] or "(not given)",
                                    answer[:CLAIM_CHECK_CHARS])
     try:
         found = ask_judge(prompt, CLAIM_CHECK_TOKENS, model, keep_alive, prefix).get("false_claims") or []
@@ -372,14 +381,15 @@ def acted_for_sure(tools_used: list[str], failed: list[tuple[str, str]]) -> bool
 
 
 def be_honest(answer: str, tools_used: list[str], failed: list[tuple[str, str]], already_sent: str = "",
-              request: str = "", model: str = "", keep_alive=None, prefix=None, sandbox_line: str = "", logs_words: bool = True) -> str:
+              request: str = "", model: str = "", keep_alive=None, prefix=None, sandbox_line: str = "", logs_words: bool = True,
+              shown_move: str = "", tells_of_the_move=lambda sentence: False) -> str:
     if acted_for_sure(tools_used, failed):
         return answer
     body, sandbox_line = code_sandbox.without_summary(answer, sandbox_line)
     pieces = prose_and_code(body)
     prose = "\n".join(text for text, is_code in pieces if not is_code)
-    claims = [claim for claim in false_claims(body, tools_used, failed, request, model, keep_alive, prefix)
-              if claim["text"].strip() in prose]
+    claims = [claim for claim in false_claims(body, tools_used, failed, request, model, keep_alive, prefix, shown_move)
+              if claim["text"].strip() in prose and not only_tells_of(tells_of_the_move, claim["text"])]
     if not claims:
         return answer
     log.warning("reply claimed %d thing(s) the tools didn't do: corrected %s", len(claims),

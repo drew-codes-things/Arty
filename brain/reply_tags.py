@@ -8,12 +8,15 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 
+import turn_moves
+
 from archive import message_text
 from tag_reader import EMOTIONS, GESTURES, TagReader
 
 log = logging.getLogger("brain")
 
 REQUEST_FIELD = "reply_tags"
+MOVES_FIELD = "moves"
 MAX_OUTFITS = 32
 MAX_OUTFIT_CHARS = 32
 OFFERED_ID = re.compile(r"[a-z0-9]+(?:[._-][a-z0-9]+){0,2}")
@@ -51,6 +54,7 @@ _turn_cues: contextvars.ContextVar = contextvars.ContextVar("reply_tag_cues", de
 @dataclass(frozen=True)
 class Offer:
     outfits: tuple[str, ...] = ()
+    shows_moves: bool = False
 
     def allows(self, cue: dict) -> bool:
         return cue["type"] != "outfit" or cue["id"] in self.outfits
@@ -80,7 +84,7 @@ def offered(request: dict) -> Offer | None:
         log.warning("ignored the chat request's %s: it needs a version of 1 or more and a list of outfits", REQUEST_FIELD)
         return None
     valid = [outfit for outfit in outfits if is_a_plain_name(outfit)]
-    return Offer(tuple(dict.fromkeys(valid))[:MAX_OUTFITS])
+    return Offer(tuple(dict.fromkeys(valid))[:MAX_OUTFITS], asked.get(MOVES_FIELD) is True)
 
 
 def is_a_plain_name(outfit) -> bool:
@@ -176,7 +180,11 @@ class TurnCues:
         self._asked_in_this_round = False
         self._carried = 0
         self._raw = ""
-        self.asks_for_an_outfit = False
+        self.asks_for_an_outfit = self.has_dropped_a_cue = False
+        self.move = turn_moves.NO_PLAN
+        self._move_is_out = False
+        self._has_a_gesture = False
+        self._model_answered = False
 
     def with_instruction(self, system: str) -> str:
         return f"{system}\n\n{self.offer.instruction}"
@@ -195,12 +203,19 @@ class TurnCues:
         return Round(self, on_text)
 
     def wrote(self, text: str) -> None:
+        self._model_answered = True
         self._unread += text
 
     def asked(self, cue: dict) -> None:
+        self._model_answered = True
+        if cue.get("name") in self.move.drops:
+            self.has_dropped_a_cue = True
+            return
+        self._has_a_gesture = self._has_a_gesture or cue["type"] == "gesture"
         self._read_words(whole=True)
         waiting = Waiting(len(self._words), cue)
-        is_full = self._placed + len(self._waiting) >= MAX_CUES_PER_REPLY
+        room_for_a_move = bool(self.move.steps) and not self._move_is_out
+        is_full = self._placed + len(self._waiting) + room_for_a_move >= MAX_CUES_PER_REPLY
         if not is_full and waiting not in self._waiting[-1:]:
             self._waiting.append(waiting)
         self._asked_in_this_round = True
@@ -219,14 +234,19 @@ class TurnCues:
     def is_told_without_words(self, text: str) -> bool:
         return self._asked_in_this_round and bool(self._waiting) and not text.strip()
 
+    def answer_with_a_new_move(self, steps: list[dict]) -> None:
+        self._model_answered = True
+        self.move = self.move.with_steps(steps)
+
     def in_words(self) -> str:
-        return f"({', '.join(dict.fromkeys(told_in_words(waiting.cue) for waiting in self._waiting))})"
+        moved = [self.move.told] if self.move.is_asked and self.move.steps else []
+        return f"({', '.join(dict.fromkeys([*moved, *(told_in_words(waiting.cue) for waiting in self._waiting)]))})"
 
     def place(self, shown: str, is_last: bool = False) -> list[tuple[int, dict]]:
         self._read_words(whole=is_last)
         found = list(WORDS.finditer(shown))
         words = [word.group().lower() for word in found]
-        placed: list[tuple[int, dict]] = []
+        placed = self._move_at(0, self.move.is_asked and (self._model_answered or not shown.strip()))
         for position, word in enumerate(found):
             index = self._written_index(words, position)
             self._ends_together = index is not None and index == len(self._words) - 1
@@ -239,8 +259,16 @@ class TurnCues:
             placed += [(0, waiting.cue) for waiting in self._waiting]
         elif is_last and self._ends_together and self._next == len(self._words):
             placed += [(len(shown), waiting.cue) for waiting in self._waiting if waiting.index >= len(self._words)]
+        if is_last:
+            placed += self._move_at(len(shown), self._model_answered and not self.move.is_asked and not self._has_a_gesture)
         self._placed += len(placed)
         return placed
+
+    def _move_at(self, position: int, is_due: bool) -> list[tuple[int, dict]]:
+        if self._move_is_out or not is_due or not self.move.steps:
+            return []
+        self._move_is_out = True
+        return [(position, self.move.cue)]
 
     def _read_words(self, whole: bool) -> None:
         found = list(WORDS.finditer(self._unread))

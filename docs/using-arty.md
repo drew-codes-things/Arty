@@ -188,6 +188,21 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   instead of "Done". If the left-out file can't be read, Arty leaves all past chats out of those places until it is
   fixed. The conversations list still shows everything. The nightly tidy-up's archive (below) keeps only facts it
   moved there itself.
+- **Skills learned from experience**: when a job that took two or more different tools goes well, Arty asks once, in one
+  sentence, whether to keep how it did it. Only a plain yes in that chat, within a day, saves it; after a no, or no
+  answer, it doesn't ask about that kind of job again. It never asks in private chats, tests, groups, background jobs,
+  answers queued for later, or after a job that failed, was stopped or had to stop for your OK. A skill is the list of steps
+  with everything you typed and everything Arty read left out as blanks, plus a check for each step (the note is really
+  there, the file exists, the search gave links). Jobs with a step code can't check (commands, clicking, sending,
+  deleting) are not offered. Next time you ask for the same kind of thing, Arty gets the steps as a suggestion; each
+  step asks for your OK exactly as it would without the skill. If a step can't run any more, Arty sets the skill aside, says so and
+  does the job the normal way. If a tool is only away for now, the skill rests until the tool is back. Say "what skills do you know", "show the ... skill", "rename the ... skill to ...",
+  "forget the ... skill", "try the ... skill again", or "stop offering to save skills".
+- **Searching past chats**: "search our chats for roses" or "when did we talk about roses" lists up to five matches,
+  newest first, each with its date, how that chat began and a short piece. It looks through the newest 20,000 exchanges and
+  says so when there are older ones. Private chats are never kept, so they are never found;
+  things you asked Arty to forget, words passed on from other people, what you said in a group or shared
+  chat, tests and replies from online models are left out.
 - **Other accounts**: Arty only answers its owner. starfire offers Arty models to its admin accounts only, and the
   brain refuses any request starfire marks as from another of its accounts.
 - **Sharing a result**: **Share** on a finished background task (iPhone web app) or an answered answer-later item

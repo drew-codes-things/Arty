@@ -6,6 +6,7 @@
     "sequential-thinking": {"command": "mcp-server-sequential-thinking", "env": {"DISABLE_THOUGHT_LOGGING": "true"}},
     "workspace": {"command": "/opt/ai-mcp/bin/python", "args": ["/srv/ai/mcp/workspace_server.py"], "env": {"ARTY_ENGINE_URL": "http://127.0.0.1:11438", "VISION_MODEL": "bonsai2.5-27b-ptq1:latest"}},
     "research": {"command": "/opt/ai-mcp/bin/python", "args": ["/srv/ai/mcp/research_server.py"], "env": {"ARTY_ENGINE_URL": "http://127.0.0.1:11438"}},
-    "homelab": {"command": "/opt/ai-mcp/bin/python", "args": ["/srv/ai/mcp/homelab_server.py"]}
+    "homelab": {"command": "/opt/ai-mcp/bin/python", "args": ["/srv/ai/mcp/homelab_server.py"],
+      "key_proxy": {"account": "arty-homelab", "env": {"HOMELAB_ENV": "/srv/ai/key-proxy/homelab.env", "WORKSPACE_KEY": "/srv/ai/key-proxy/workspace_key", "KEY_PROXY_SOCKET": "/run/arty-key-proxy/requests.sock"}}}
   }
 }

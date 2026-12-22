@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 import named_model
 import policy
+import quick_first
 
 SEND = "send"
 APP_ASKS = "the app asks"
@@ -234,11 +235,11 @@ class Typed:
 
 
 def asked_for_the_words(reply_before: str) -> bool:
-    return reply_before.strip() in (WHAT_TO_SAY, ASKED_FOR_THE_WORDS)
+    return quick_first.without_a_fixed_line(reply_before).strip() in (WHAT_TO_SAY, ASKED_FOR_THE_WORDS)
 
 
 def showed_a_card(reply_before: str) -> bool:
-    said = reply_before.strip()
+    said = quick_first.without_a_fixed_line(reply_before).strip()
     return said.count(policy.QUESTION_START) == 1 and bool(policy.APPROVAL_ASKED.match(said))
 
 

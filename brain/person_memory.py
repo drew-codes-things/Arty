@@ -11,7 +11,7 @@ import memory_facts
 import memory_versions
 import passed_on
 import tryout_places
-from archive import message_text
+from archive import SHARED_PLACE, message_text
 
 log = logging.getLogger("brain")
 
@@ -27,7 +27,6 @@ KEY_JOIN = "\n"
 SHARED_PLACE_NOTE = "This chat is shared: other people can read Arty's replies here."
 OTHER_PERSON_NOTE = "This message passes on words written by someone other than the owner."
 OWNER_MEMORY_TOOLS = "memory__*"
-SHARED_PLACE = "shared_place"
 PASSED_ON_WORDS = passed_on.PASSED_ON_WORDS
 SPEAKER_LINE = re.compile(rf"(?P<name>[\w .'-]{{1,{MOST_PERSON_CHARS}}}?)(?P<person> \[person\])?: (?P<said>.+)", re.DOTALL)
 REMEMBER = re.compile(r"^\W*(?:@?[\w .'-]{1,40}[,:]\s*)?(?:please |can you |could you )*remember (?:that |this:?\s*)"

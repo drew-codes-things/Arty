@@ -1,6 +1,8 @@
 import contextlib
 import contextvars
+import os
 import re
+import socket
 import threading
 import time
 import uuid
@@ -71,6 +73,7 @@ class TurnTrace:
         self.card_wait_ms = 0
         self.waited_for_a_card = False
         self.stopped = False
+        self.has_spoken_first = False
         self.hang_ups: list = []
 
     def now_ms(self) -> int:
@@ -85,6 +88,10 @@ class TurnTrace:
             moment = self.now_ms()
             self.marks.setdefault(FIRST_TOKEN, moment)
             self.marks[LAST_TOKEN] = moment
+
+    def spoke_first(self) -> None:
+        with self.lock:
+            self.has_spoken_first = True
 
     def cancel(self) -> None:
         with self.lock:
@@ -113,7 +120,7 @@ class TurnTrace:
             now = self.now_ms()
             if name in self.marks:
                 return ALREADY_MARKED
-            if FIRST_TOKEN not in self.marks:
+            if FIRST_TOKEN not in self.marks and not self.has_spoken_first:
                 return SOUND_BEFORE_WORDS
             if FINISHED in self.marks and now - self.marks[FINISHED] > LATE_MARK_SECONDS * MS_PER_SECOND:
                 return TOO_LATE
@@ -184,6 +191,89 @@ def engine_headers() -> dict:
 def end_if_stopped(trace: TurnTrace | None) -> None:
     if trace is not None and trace.is_cancelled():
         raise StoppedByTheUser("the user stopped this turn while the model was writing")
+
+
+class OpenLines:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.kept: list[socket.socket] = []
+        self.is_cut = self.is_over = False
+
+    def opened(self, line: socket.socket) -> None:
+        with self.lock:
+            if self.is_cut:
+                raise StoppedByTheUser("the user stopped this turn before the connection was made")
+            if not self.is_over:
+                self.kept.append(socket.socket(fileno=os.dup(line.fileno())))
+
+    def taken(self) -> list[socket.socket]:
+        with self.lock:
+            kept, self.kept = self.kept, []
+            return kept
+
+    def cut(self) -> None:
+        with self.lock:
+            self.is_cut = True
+        for line in self.taken():
+            with line, contextlib.suppress(OSError):
+                line.shutdown(socket.SHUT_RDWR)
+
+    def forget(self) -> None:
+        with self.lock:
+            self.is_over = True
+        for line in self.taken():
+            line.close()
+
+
+_lines: contextvars.ContextVar[OpenLines | None] = contextvars.ContextVar("turn_open_lines", default=None)
+
+
+def line_opened(line: socket.socket) -> None:
+    if (lines := _lines.get()) is not None:
+        lines.opened(line)
+
+
+def ended_by_a_stop(work):
+    trace = current()
+    if trace is None:
+        return work()
+    end_if_stopped(trace)
+    finished, outcome, lines = threading.Event(), {}, OpenLines()
+
+    def run():
+        _lines.set(lines)
+        try:
+            outcome["result"] = work()
+        except BaseException as error:
+            outcome["error"] = error
+        finally:
+            lines.forget()
+            finished.set()
+
+    def let_go():
+        finished.set()
+        lines.cut()
+    trace.hang_up_on_cancel(let_go)
+    threading.Thread(target=contextvars.copy_context().run, args=(run,), daemon=True, name="look-up").start()
+    finished.wait()
+    trace.forget_hang_up(let_go)
+    end_if_stopped(trace)
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["result"]
+
+
+def carried(work):
+    trace, lines = current(), _lines.get()
+
+    def in_the_turn(*arguments, **named):
+        token = _lines.set(lines)
+        try:
+            with tracing(trace):
+                return work(*arguments, **named)
+        finally:
+            _lines.reset(token)
+    return in_the_turn
 
 
 def waited_for_the_card(seconds: float) -> None:

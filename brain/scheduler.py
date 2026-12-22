@@ -6,7 +6,9 @@ from datetime import datetime
 from pathlib import Path
 
 import briefing
+import check_in_run
 import connections
+import content_rules
 import date_gap
 import desktop_look
 import email_watch
@@ -16,6 +18,8 @@ import group_memory
 import helper_jobs
 import inbox_tidy
 import jobs
+import lectures
+import media
 import memory_tidy
 import notify
 import owner_watchers
@@ -116,6 +120,9 @@ def tell_missed(schedule: dict, zone):
 def run_schedule(schedule: dict, now: datetime):
     if is_waiting_to_tell_again(schedule, now):
         return
+    if check_in_run.is_one(schedule):
+        start_background(run_check_in, "check-in", schedule, now)
+        return
     # Move it on before acting, so a failure below can't make it fire again every tick.
     if schedule["cron"]:
         due = datetime.fromtimestamp(schedule["next_run"]) if schedule.get("next_run") else now
@@ -172,12 +179,17 @@ def job_services(send=notify.send) -> Services:
                     complete=complete_without_thinking, send=send,
                     record_chat=lambda user_text, answer: archive_turn(config, user_text, answer, []),
                     settings=settings, gate=GpuGate.from_settings(settings), mailbox=inbox_tidy.connected(),
-                    place=config.get("weather"), read_price=shopping.read_price)
+                    place=config.get("weather"), read_price=shopping.read_price,
+                    main_is_remote=content_rules.is_remote(config.get("model", "")))
 
 
 def run_job(schedule: dict, now: datetime):
     guarded(f"job {schedule['id']}",
             lambda: jobs.run(schedule, job_services(notify.send), now))
+
+
+def run_check_in(schedule: dict, now: datetime):
+    guarded(f"check-in {schedule['id']}", lambda: check_in_run.fire(schedule, job_services(notify.send), now))
 
 
 def start_style_refresh():
@@ -237,6 +249,7 @@ def start_memory_tidy():
 def scheduler_tick(now: datetime):
     for schedule in due_schedules_now(now):
         guarded(f"schedule {schedule['id']}", lambda schedule=schedule: run_schedule(schedule, now))
+    guarded("check-ins", lambda: check_in_run.sweep(now, start_background))
     guarded("calendar or deadline reminders", send_calendar_and_deadline_reminders)
     guarded("follow-ups", send_follow_ups)
     guarded("style refresh", start_style_refresh)
@@ -247,8 +260,14 @@ def scheduler_tick(now: datetime):
     guarded("quiet hours summary", quiet_hours.deliver_summary)
     guarded("watchers", start_owner_watchers)
     guarded("share links", share_links.sweep)
+    guarded("expired files", sweep_expired_files)
     guarded("group memory", group_memory.sweep)
     guarded("tests", lambda: tick_tests(now))
+
+
+def sweep_expired_files():
+    lectures.keep_queued_recordings()
+    media.cleanup()
 
 
 def tick_tests(now: datetime):

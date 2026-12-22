@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import connections
+import crisis_words
 import engine_guard
 import group_memory
 import memory_doubts
@@ -24,6 +25,8 @@ import models
 import notify
 import owner
 import recall_left_out
+import reply_steps
+import step_words
 import tryout_places
 import turn_limits
 
@@ -828,6 +831,9 @@ def only_typed(facts: list[dict], typed: str) -> list[dict]:
 
 @engine_guard.background()
 def extract_memories(config, user_text, answer, save=None, prefix=None, asked_at=None, typed=None):
+    if crisis_words.level(user_text):
+        log.info("words about danger or despair: nothing from them is saved to memory")
+        return
     if is_one_off(user_text):
         log.info("a one-off request: nothing from it is saved to memory")
         return
@@ -862,7 +868,8 @@ def extract_memories(config, user_text, answer, save=None, prefix=None, asked_at
 
 def memory_graph():
     try:
-        return connections.http_json(f"{HUB_URL}/memory/read_graph", body={}, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=20)
+        with reply_steps.step(step_words.LOOKS_IN_MEMORY):
+            return connections.http_json(f"{HUB_URL}/memory/read_graph", body={}, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=20)
     except (urllib.error.URLError, TimeoutError):
         return None
 

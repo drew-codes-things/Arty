@@ -18,6 +18,7 @@ import named_model
 import notify
 import online_models
 import pc_lease
+import reply_steps
 import tryout_places
 from settings import CONFIG_FILE, ARTY_ENGINE_URL
 
@@ -28,6 +29,7 @@ MODEL_NAME = re.compile(r"^[a-z0-9][a-z0-9._/-]*(:[a-z0-9._-]+)?$")
 DROPDOWN_PREFIX = "arty/"
 SOLO_PREFIX = "solo/"
 REMOTE_PREFIX = "remote/"
+LOADED_CHECK_SECONDS = 2
 OFFLINE_MARK = "offline"
 CODER_MARK = "coder"
 VRAM_BUDGET_MB = 11500
@@ -812,8 +814,22 @@ def is_loaded(name: str) -> bool:
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
         log.warning("couldn't ask the engine which models are loaded: %s", error)
         return False
+    return is_among(name, running)
+
+
+def is_among(name: str, running: list[dict]) -> bool:
     wanted = {name, f"{name}:latest"}
     return any(model.get("name") in wanted or model.get("model") in wanted for model in running)
+
+
+def has_to_load(name: str) -> bool:
+    if not name or is_remote(name):
+        return False
+    try:
+        running = _engine("/api/ps", timeout=LOADED_CHECK_SECONDS).get("models", [])
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return False
+    return not is_among(name, running)
 
 
 def _wait_until_gone(names: list[str]) -> None:
@@ -888,5 +904,5 @@ def ask(name: str, prompt: str, config: dict, keep_alive=0) -> str:
                                                          "keep_alive": keep_alive}),
                         timeout=900)
     except (urllib.error.URLError, TimeoutError) as error:
-        return f"{name} didn't answer: {error}"
+        return reply_steps.failed(f"{name} didn't answer: {error}")
     return f"{model['name']} says:\n{(reply.get('message') or {}).get('content', '').strip()}"

@@ -17,6 +17,7 @@ import hub_policies
 import native_tools
 import sharing
 import turn_limits
+import turn_trace
 import web_host
 import web_pages
 
@@ -64,7 +65,8 @@ FILE_EVENTS = {
     "sqlite3.connect": (WRITE, (0,), ()),
 }
 LOOKUP_EVENTS = ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyname_ex", "socket.gethostbyaddr")
-SOCKET_EVENTS = ("socket.connect", "socket.sendto")
+LINE_OPENED = "socket.connect"
+SOCKET_EVENTS = (LINE_OPENED, "socket.sendto")
 PROGRAM_EVENTS = {"subprocess.Popen": (0, 1), "os.exec": (0, None), "os.posix_spawn": (0, None), "os.spawn": (1, None)}
 WATCHED_EVENTS = frozenset({"open", *FILE_EVENTS, *LOOKUP_EVENTS, *SOCKET_EVENTS, *PROGRAM_EVENTS, "os.system"})
 VERBS = {READ: "reading", WRITE: "writing"}
@@ -226,8 +228,12 @@ def argument_problem(policy: ToolPolicy, argument: str, kind: str, value) -> str
     return desktop_argument_problem(policy, kind, value)
 
 
+def refused_start(name: str) -> str:
+    return f"{REFUSED_START} {name}'s {RULES_NAME} "
+
+
 def refused_text(name: str, problem: str) -> str:
-    return f"{REFUSED_START} {name}'s {RULES_NAME} {problem}."
+    return f"{refused_start(name)}{problem}."
 
 
 def refusal(name: str, arguments) -> str | None:
@@ -476,6 +482,8 @@ def first_refusal(names: tuple[str, ...], event: str, arguments: tuple) -> str |
 def watch(event: str, arguments: tuple) -> None:
     if event not in WATCHED_EVENTS:
         return
+    if event == LINE_OPENED:
+        turn_trace.line_opened(arguments[0])
     names = confined_tools.get()
     if not names or getattr(inside_the_watch, "busy", False):
         return

@@ -56,7 +56,7 @@ AFTER_UNTRUSTED = ["memory__create_*", "memory__add_*", "memory__delete_*", "wor
                    "workspace__set_clipboard", "workspace__email_draft_link", "email_draft", "homelab__nextcloud_upload",
                    "start_background_task", "schedule_task", "add_watcher", "set_daily_briefing", "set_inbox_tidy",
                    "always_allow_inbox_change", "pause_job", "resume_job", "delete_job", "workspace__own_app_request",
-                   "workspace__drive_upload", "workspace__gmail_send", *web_app_tools.WRITES]
+                   "workspace__drive_upload", "workspace__gmail_send", "voice_note", *web_app_tools.WRITES]
 SCREEN_NOTE = re.compile(r"<\s*screen\b", re.IGNORECASE)
 LOCAL_CLIENT_TOOLS = ["read_file", "list_files", "glob", "grep", "search", "write_file", "edit_file", "multi_edit",
                       "notebook_edit", "run_command", "command_output", "stop_command", "todo_write", "undo_edits"]

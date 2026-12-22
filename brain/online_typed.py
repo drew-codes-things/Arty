@@ -65,6 +65,17 @@ def around_the_block(piece: str, opening: re.Pattern, closing: re.Pattern) -> li
     return [piece[:start.start()], piece[ends[-1]:]] if ends else [piece]
 
 
+def outside_the_blocks(text: str) -> str:
+    return "\n".join(pieces_outside_the_blocks(text or ""))
+
+
+def pieces_outside_the_blocks(text: str) -> list[str]:
+    pieces = [text]
+    for opening, closing in CARRIED_TAGS:
+        pieces = [part for piece in pieces for part in around_the_block(piece, opening, closing)]
+    return pieces
+
+
 def without_the_lead(text: str) -> str:
     text = text.lstrip()
     for lead in LEADS_BEFORE_TYPED_WORDS:
@@ -84,9 +95,7 @@ def looks_put_together(text: str) -> bool:
 
 
 def typed_words(text: str, is_vouched_for: bool = False) -> list[str]:
-    pieces = [without_the_lead(BATTERY_NOTE.sub("", text or ""))]
-    for opening, closing in CARRIED_TAGS:
-        pieces = [part for piece in pieces for part in around_the_block(piece, opening, closing)]
+    pieces = pieces_outside_the_blocks(without_the_lead(BATTERY_NOTE.sub("", text or "")))
     if any(mark in piece.lower() for piece in pieces for mark in CARRIED_MARKS):
         return []
     typed = []

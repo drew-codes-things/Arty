@@ -103,6 +103,16 @@ What the brain checks whatever the caller says:
     were in the chat, so a link that a list cut short or stuck to other text stays unknown. A file edited or built by a
     command in the same chat gives no addresses at all, and neither does any tool not named in `GIVES_ADDRESSES`,
     `SHOWS_FILES` or `KEEPS_WHAT_WAS_WRITTEN` in `brain/known_tools.py`.
+  - **A yes to reading sites.** The brain works out from the chat itself which addresses, which site and whether every site
+    was allowed (`brain/web_yes.py`). Code decides this, never the model, and nothing is stored. "Every site" is given only by
+    a reply from a closed list, typed by the owner right after Arty's own reading question while its card is open. There is no
+    such yes in a room, a shared chat, a background job, a corrected message, or for a caller that doesn't say what was typed.
+    It covers `read_web_page` and `fetch__fetch` only, and only two kinds of address: one that a page, a search result or the
+    owner showed exactly as it is, before the model wrote it itself, and the bare front page of a registered site name that holds
+    nothing private. No made-up address is judged by its words, because a page can list the words to spell a secret with. A link
+    on a page counts as shown even when it starts with an address the model wrote, if the owner approved that address or it is
+    a front page that opens without a question; under any other address the model wrote it does not, and neither does a link the
+    model itself wrote before. An address that gives an order in its path or query (`brain/address_check.py`) always asks.
   - **Keys pressed on a page count as typed text**, one at a time or several in one press (`p+r+e`), read the way the
     browser reads them (`brain/page_keys.py`). One letter passes as a shortcut; from the second on they must spell your own
     words, Enter and Space ask after anything else, and pasting in any spelling and a key the browser does not know always
@@ -140,7 +150,7 @@ What the brain checks whatever the caller says:
     all the reading, and it asks its user under its own permission rules, so the brain hands its calls over. A client
     that sends this header without asking anyone has no card at all.
   - **What this does not stop.** A choice between things that are all allowed can still say a little: which of a page's
-    own links is opened, which of your own words are typed, a click on "Next" or "Continue", or a single letter. The app
+    own links or which site's front page is opened, which of your own words are typed, a click on "Next" or "Continue", or a single letter. The app
     asks once per task before it uses the mouse and keyboard, not for each key, and not at all if you turned that
     question off. A file name that is also a host name, such as `notes.sh`, counts as a file unless the program is one
     that goes out. What a script, a build file or a line of program code does is not looked into. Sites the model wrote
@@ -152,8 +162,18 @@ What the brain checks whatever the caller says:
   through `/v1/tools`, and only send to addresses the user typed in the chat or saved as contacts
   ([details](acting-in-your-apps.md)).
 
+- **A saved skill gives no rights.** Code builds a skill from the steps that really ran, never from what a page, an email or the
+  model said. Every input is stored as a blank, and only tools from a fixed list, input names from the tool's own
+  definition and subject words from a fixed list are kept, so nothing read can be stored in it and come back later as if you had
+  said it. A step that changes something is only kept when your own message plainly asked for it. A stored skill that
+  holds anything else is ignored. When one is used, the model gets the steps as a note that says it gives no
+  permission, every call goes through the same rules, and an earlier yes counts for nothing. A skill made after
+  reading outside text marks each turn that uses it as having read outside text.
+
 ## Limits of the Checks
 
+- **Tool programs hold real keys unless you switch the key proxy on.** [Which program holds which key](keys.md) lists them
+  and says what the proxy changes.
 - **Commands are checked against a deny-list.** `command_patterns` in `brain.json` catches the common ways of sending
   data out (`git push`, `ssh`, `curl` with a body, mail, piping a download into a shell and a few more). It does not
   understand the shell: a script written to a file and then run, `gh`, `npm publish`, `docker push` or a here-document
@@ -190,7 +210,10 @@ What the brain checks whatever the caller says:
   address in `BRAIN_TRUSTED_PROXIES` (the Cloudflare tunnel's machine), and only if it holds a real address; otherwise
   it uses the connection's own address. A request from this machine that carries any forwarding header
   (`X-Forwarded-For`, `Forwarded`, `X-Real-Ip`, `Cf-Connecting-Ip`, `Via` and the like) came through a tunnel or proxy,
-  so its address is shown as "unknown, came through a proxy" and never matches `ROOM_ADDRESSES`. Being the owner never
+  so its address is shown as "unknown, came through a proxy" and never matches `ROOM_ADDRESSES`. A request for a host in
+  `BRAIN_REMOTE_HOSTS` that comes from this machine, over loopback or its own LAN address, counts as remote even when
+  this machine is a trusted proxy: a public `Cf-Connecting-Ip` is believed only from a trusted proxy, and a home address
+  or this machine never is. Being the owner never
   depends on the address or the Host header: only Arty's own key, an approved device key or a linked phone counts.
 
 ## What This Means in Practice

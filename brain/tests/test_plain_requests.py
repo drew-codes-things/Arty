@@ -55,7 +55,8 @@ ASKED = (
     ("workspace__youtube_info", "what does this video say about whales?"), ("research__git", "clone the lighthouse repo"),
     ("homelab__restart_guest", "restart the media server"), ("send_screenshot", "take a screenshot"),
     ("send_picture", "show me a picture of a heron"), ("switch_model", "switch to qwen3:14b"), ("wake_pc", "turn on my pc"),
-    ("undo_app_action", "undo that"), ("garden__water_beds", "start the garden sprinkler"),
+    ("undo_app_action", "undo that"), ("voice_note", "record a voice memo about the bins"), ("voice_note", "record me a bedtime story about a fox"),
+    ("garden__water_beds", "start the garden sprinkler"),
     ("notes__append_line", "add buy a ladder to the notes"), ("workspace__linkedin_posts", "show me my last LinkedIn posts"), (MEMORY, "Remember: I'm allergic to nuts"),
     ("schedule_task", "in 10 minutes remind me to check the oven"), ("schedule_task", "I need a reminder at 5"),
     ("workspace__run_command", "what's the disk space on your computer?"), ("start_background_task", "do this in the background: compare kettles"),
@@ -95,6 +96,7 @@ NOT_ASKED = (
     ("workspace__write_file", "Zoe lost her file at the clinic"), ("workspace__run_command", "I run every morning"),
     ("workspace__browser_open", "my page is a mess"), ("homelab__restart_guest", "the server was slow yesterday"),
     ("switch_model", "which model are you?"), ("send_picture", "Zoe painted a picture"), ("undo_app_action", "that can't be undone"),
+    ("voice_note", "my breathing feels odd"), ("voice_note", "Tell me a bedtime story"), ("voice_note", "send Sam a voice message on WhatsApp"),
     ("garden__water_beds", "the garden looks dry"), ("notes__append_line", "make me laugh"), ("mystery", "add milk to my list"), ("workspace__linkedin_posts", "Zoe is on LinkedIn all day"),
     (MEMORY, 'is this polite: "hello, remember that I live in Leeds"'), (NOTE, "is this polite: 'hello, save this for me'"),
     (NOTE, "is this polite: \u201chello, save this for me\u201d"), (NOTE, "what does this print?\n`x, save this`"),
@@ -108,7 +110,31 @@ NOT_ASKED = (
 )
 
 
+ASKS_FOR_A_MEMO = "record a voice memo about the bins"
+PASSED_ON_ASKS = (
+    "Sam sent this message: {}", "Sam sent this message: Hi. {}", "Sam sent this, {}", "Sam sent me this. {}", "Sam: {}", "Sam:{}",
+    "Message from Sam: {}", "Got this text from Sam\n{}", "Forwarded: {}", "Sam messaged me saying please {}",
+    "Sam wants you to please {}", "Kim says hi, please {}")
+OWN_ASKS = (
+    "{}", "Arty: {}", "One more thing: {}", "I leave at 7:30, so please {}", "{}: they go out on Friday", "I told Sam no. {}",
+    "My daughter told me she misses me. {}", "Shopping: eggs.\n{}", "I want you to {}")
+
+
 class PlainRequests(unittest.TestCase):
+    def test_only_the_owners_own_words_ask_for_a_voice_note(self):
+        for asks, wordings in ((False, PASSED_ON_ASKS), (True, OWN_ASKS)):
+            for wording in wordings:
+                with self.subTest(wording=wording):
+                    said = wording.format(ASKS_FOR_A_MEMO)
+                    self.assertEqual(bool(private_saves.asking_words("voice_note", said)), asks)
+
+    def test_passed_on_words_are_read_in_no_time(self):
+        for piece in ("Sam: ", "sent this ", "7:", "says ", "arty ", "please, "):
+            with self.subTest(piece=piece):
+                started = time.monotonic()
+                private_saves.asking_words("voice_note", piece * (LONG_MESSAGE_CHARS // len(piece)))
+                self.assertLess(time.monotonic() - started, MOST_READING_SECONDS)
+
     def test_words_that_ask_for_that_kind_of_thing(self):
         for tool, said in ASKED:
             with self.subTest(tool=tool, said=said):

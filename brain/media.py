@@ -303,9 +303,13 @@ def for_download(file_id: str, token: str) -> dict | None:
     return None
 
 
+def is_expired(meta: dict) -> bool:
+    return meta.get("created", 0) < time.time() - FILE_TTL_SECONDS
+
+
 def opened_with(file_id: str, token: str) -> dict | None:
     meta = get(file_id)
-    if meta is None or not secrets.compare_digest(str(token or "").encode(), str(meta["token"]).encode()):
+    if meta is None or is_expired(meta) or not secrets.compare_digest(str(token or "").encode(), str(meta["token"]).encode()):
         return None
     return meta
 

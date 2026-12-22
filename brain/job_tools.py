@@ -10,6 +10,9 @@ WATCHER_KINDS = {PAGE: jobs.WATCH_PAGE, PRICE: jobs.WATCH_PRICE, SERVER: jobs.WA
 DEFAULT_EVERY = {PAGE: "every 30 minutes", PRICE: "every 1 hour", SERVER: "every 5 minutes"}
 MAX_PRICE = 1_000_000_000
 MAX_NEWS_QUERY_CHARS = 100
+IS_THEIRS = ("#{{id}} is a {name}, and only the user's own words can change one, so nothing was done. Tell the user to say \"{{verb}} {name} {{id}}\" "
+             "as a whole message.")
+OWNER_ONLY = {jobs.DIGEST: IS_THEIRS.format(name="digest"), jobs.CHECK_IN: IS_THEIRS.format(name="check-in")}
 
 
 def tool(name: str, description: str, properties: dict, required: list[str]) -> dict:
@@ -97,16 +100,21 @@ def list_jobs(arguments: dict, config: dict) -> str:
     return jobs.listing()
 
 
+def owner_only_refusal(job_id: int, verb: str) -> str:
+    found = jobs.find(job_id)
+    return OWNER_ONLY[found[1]["kind"]].format(id=job_id, verb=verb) if found and found[1]["kind"] in OWNER_ONLY else ""
+
+
 def pause_job(arguments: dict, config: dict) -> str:
-    return jobs.pause(job_number(arguments))
+    return owner_only_refusal(job_number(arguments), "pause") or jobs.pause(job_number(arguments))
 
 
 def resume_job(arguments: dict, config: dict) -> str:
-    return jobs.resume(job_number(arguments))
+    return owner_only_refusal(job_number(arguments), "resume") or jobs.resume(job_number(arguments))
 
 
 def delete_job(arguments: dict, config: dict) -> str:
-    return jobs.delete(job_number(arguments))
+    return owner_only_refusal(job_number(arguments), "delete") or jobs.delete(job_number(arguments))
 
 
 EVERY_HELP = "how often to check, in the user's words, e.g. 'every 30 minutes' or 'hourly' (pages and prices at most every 15 minutes, servers every 5)"
@@ -148,7 +156,7 @@ TOOLS = {
          "label": {"type": "string", "description": "for label rules: the label's name"},
          "remove": {"type": "boolean"}},
         ["sender", "action"])),
-    "list_jobs": (list_jobs, tool("list_jobs", "List the user's background jobs (watchers, briefing, inbox tidy) and whether each is active, paused or failing.", {}, [])),
+    "list_jobs": (list_jobs, tool("list_jobs", "List the user's background jobs (watchers, briefing, inbox tidy, digests, check-ins) and whether each is active, paused or failing.", {}, [])),
     "pause_job": (pause_job, tool("pause_job", "Pause one background job by its number; it stays listed and can be resumed.",
                                   {"job_id": {"type": "integer"}}, ["job_id"])),
     "resume_job": (resume_job, tool("resume_job", "Resume a paused background job by its number.", {"job_id": {"type": "integer"}}, ["job_id"])),

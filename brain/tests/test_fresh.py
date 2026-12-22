@@ -16,6 +16,7 @@ for key, name in (("BRAIN_DB", "arty.db"), ("BRAIN_FILES", "files"), ("STYLE_FIL
 import brain  # noqa: E402
 import steering  # noqa: E402
 import fresh  # noqa: E402
+import quick_first  # noqa: E402
 
 
 def chat(*replies, said="hello"):
@@ -41,6 +42,12 @@ VARIED = chat(
 class RepeatedOpeners(unittest.TestCase):
     def test_an_opener_used_again_and_again_is_named(self):
         self.assertIn("oh nice one", fresh.openers(fresh.recent_replies(LOOPING)))
+
+    def test_the_line_said_first_aloud_is_not_a_habit_of_the_replies(self):
+        first = quick_first.WEATHER_LINE
+        replies = fresh.recent_replies(chat(f"{first}\n\nDry until noon.", f"{first}\n\nRain is on the way.", first))
+        self.assertEqual(replies, ["Dry until noon.", "Rain is on the way."])
+        self.assertEqual(fresh.openers(replies), [])
 
     def test_one_line_replies_have_no_opener(self):
         self.assertEqual(fresh.openers(["Done.", "Yes."]), [])

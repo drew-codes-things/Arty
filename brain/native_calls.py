@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import NamedTuple
 
 import app_actions
+import busy_voice
 import calendar_feed
 import connections
 import docs_reading
@@ -16,10 +17,13 @@ import media
 import media_tools
 import models
 import notify
+import person_memory
 import personal
 import private_saves
+import quick_first
 import reading_tools
 import reckon
+import reply_steps
 import research
 import revision_plan
 import safety
@@ -31,6 +35,8 @@ import tool_names
 import tool_sandbox
 import tryout_tools
 import turn_limits
+import turn_trace
+import voice_notes
 import wake_pc
 import weather
 import weekly_recap
@@ -66,6 +72,7 @@ LOOKUP_LABELS = {"homelab__proxmox_status": "the Proxmox server status", "homela
                  "place_time": "the time there", "currency_facts": "the currency rates",
                  "workspace__look_at_desktop": "the look at my desktop", "homelab__pufferpanel_servers": "the game servers",
                  "list_scheduled": "the scheduled jobs", "work_out": "the working out"}
+READY_IN_THE_PRIVATE_CHAT = ": ready in the private chat"
 NOTHING_FOUND_LEAD = "no results"
 FAILURE_HEAD_CHARS = 200
 
@@ -80,6 +87,10 @@ class LookedUp(NamedTuple):
 NO_LOOKUP = LookedUp([], "", None)
 
 
+WAITS_ON_ANOTHER_COMPUTER = frozenset({
+    "analyse_sound", "ask_other_model", "calendar_app_events", "calendar_events", "convert_currency", "currency_facts", "email_inbox",
+    "email_read", "identify_song", "list_models", "look_at_attachment", "read_attached_file", "read_image_text", "spreadsheet", "weather",
+    "work_out"})
 NATIVE_TOOL_ERRORS = (ValueError, TypeError, KeyError, AttributeError, OSError, sqlite3.Error, urllib.error.URLError)
 
 
@@ -125,10 +136,17 @@ def look_up_first(config, said: str) -> LookedUp:
 
         if not rule_applies(rule, said):
             continue
+        turn_trace.end_if_stopped(turn_trace.current())
         query = QUERY_PADDING.sub("", said).strip(" ?.!")[:200]
         arguments = {key: filled_in(value, query, said) for key, value in (rule.get("arguments") or {}).items()}
+        if not tool_sandbox.refusal(name, arguments):
+            quick_first.about_to_use(name)
         try:
-            result = run_native(name, arguments, config, False, None)[0] if name in NATIVE_TOOLS else connections.hub.call(name, arguments)
+            with busy_voice.tool(name) as looking:
+                result = run_native(name, arguments, config, False, None)[0] if name in NATIVE_TOOLS else connections.hub.call(name, arguments)
+                looking.came_back(result)
+        except turn_trace.StoppedByTheUser:
+            raise
         except Exception as error:  # a failed lookup just leaves the model to use its tools
             log.warning("lookup %s failed: %s", name, error)
             continue
@@ -183,8 +201,11 @@ def reads_found_pages(config: dict) -> bool:
 
 
 def top_page_for(search_text: str, said: str) -> str:
+    turn_trace.end_if_stopped(turn_trace.current())
     try:
         return docs_reading.read_top_page(search_text, said)
+    except turn_trace.StoppedByTheUser:
+        raise
     except Exception as error:
         log.warning("couldn't read the top page for %r: %r", turn_limits.for_the_log(said[:80]), error)
         return ""
@@ -206,14 +227,25 @@ def weather_for(arguments: dict, home: dict | None) -> str:
     return weather.forecast(arguments.get("days", 1), place)
 
 
+def task_line(task: dict, others_can_read: bool) -> str:
+    start = f"#{task['id']} [{task['status']}] "
+    if others_can_read and task["source"] in store.VOICE_NOTE_SOURCES:
+        return start + voice_notes.PRIVATE_TITLE + (READY_IN_THE_PRIVATE_CHAT if task["status"] == "done" else "")
+    return start + task["title"] + (f": {task['result'][:200]}" if task["result"] else "")
+
+
 def run_native(name, arguments, config, background, task):
     if refused := tool_sandbox.refusal(name, arguments):
         return refused, None
     if kept_inside := tryout_tools.held(name, arguments):
         return kept_inside, None
     tool_names.tell(name)
-    result, waiting = tool_sandbox.run_confined(name, lambda: native_tool_result(name, arguments, config, background, task),
-                                                lambda refused: (refused, None))
+    def confined():
+        return tool_sandbox.run_confined(name, lambda: native_tool_result(name, arguments, config, background, task),
+                                         lambda refused: (reply_steps.failed(refused), None))
+    with reply_steps.tool(name, arguments) as ran:
+        result, waiting = turn_trace.ended_by_a_stop(confined) if name in WAITS_ON_ANOTHER_COMPUTER else confined()
+        ran.came_back(result)
     return held_actions.scrubbed_result(result), waiting
 
 
@@ -246,12 +278,13 @@ def native_tool_result(name, arguments, config, background, task):
             return "Nothing is scheduled.", None
         return "\n".join(f"#{s['id']} {s['title']}: {s['description']}, next {datetime.fromtimestamp(s['next_run']):%a %d %b %H:%M}" for s in rows if s["next_run"]), None
     if name == "cancel_scheduled":
-        return cancel_active(optional_int(arguments.get("schedule_id")) or 0), None
+        schedule_id = optional_int(arguments.get("schedule_id")) or 0
+        return job_tools.owner_only_refusal(schedule_id, "pause") or cancel_active(schedule_id), None
     if name == "list_tasks":
         rows = store.list_tasks(limit=10)
         if not rows:
             return "No background tasks yet.", None
-        return "\n".join(f"#{t['id']} [{t['status']}] {t['title']}" + (f": {t['result'][:200]}" if t["result"] else "") for t in rows), None
+        return "\n".join(task_line(t, person_memory.is_shared(config)) for t in rows), None
     if name == "list_models":
         return models.list_text(config["model"]), None
     if name == "ask_other_model":
@@ -278,6 +311,8 @@ def native_tool_result(name, arguments, config, background, task):
         return media_tools.TOOLS[name][0](arguments), None
     if name in shopping.TOOLS:
         return shopping.TOOLS[name][0](arguments, zone=local_zone(config)), None
+    if name in voice_notes.TOOLS:
+        return voice_notes.TOOLS[name][0](arguments, config), None
     if name in wake_pc.TOOLS:
         return wake_pc.TOOLS[name][0](arguments, config), None
     if name == "weather":

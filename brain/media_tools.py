@@ -8,6 +8,7 @@ import file_reading
 import image_text
 import look_guidance
 import media
+import reply_steps
 import songs
 import sound_facts
 from api_support import ApiError
@@ -85,7 +86,7 @@ def look_at_attachment(arguments: dict) -> str:
             raise FileReadError(f"{meta['name']} isn't a picture or a video")
         return file_reading.marked(seen)
     except MEDIA_ERRORS as error:
-        return f"Couldn't look at it: {error}"
+        return reply_steps.failed(f"Couldn't look at it: {error}")
 
 
 def read_image_text(arguments: dict) -> str:
@@ -95,7 +96,7 @@ def read_image_text(arguments: dict) -> str:
             raise FileReadError(f"{meta['name']} isn't a picture")
         return file_reading.marked(image_text.read_text(meta, attachments.look))
     except MEDIA_ERRORS as error:
-        return f"Couldn't read the text: {error}"
+        return reply_steps.failed(f"Couldn't read the text: {error}")
 
 
 LISTEN_PROMPT = ("Listen to this recording. Describe in plain words only what you hear: the kind of sound or sounds, how they repeat, "
@@ -125,7 +126,7 @@ def analyse_sound(arguments: dict) -> str:
         heard = heard_by_listening_model(meta, str(arguments.get("question") or ""), start)
         return sound_facts.report(meta["path"], start, heard)
     except MEDIA_ERRORS as error:
-        return f"Couldn't analyse the sound: {error}"
+        return reply_steps.failed(f"Couldn't analyse the sound: {error}")
 
 
 def web_search(query: str) -> str:
@@ -139,7 +140,7 @@ def identify_song(arguments: dict) -> str:
             raise FileReadError(f"{meta['name']} isn't an audio or video file")
         return file_reading.marked(songs.identify(meta, web_search))
     except MEDIA_ERRORS as error:
-        return f"Couldn't identify it: {error}"
+        return reply_steps.failed(f"Couldn't identify it: {error}")
 
 
 TOOLS = {

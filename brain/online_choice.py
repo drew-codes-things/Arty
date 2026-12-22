@@ -12,6 +12,7 @@ import online_replies
 import online_sharing
 import online_typed
 import question_kinds
+import quick_first
 import turn_fixes
 import turn_limits
 
@@ -88,7 +89,7 @@ def is_the_home_model_down(error: Exception) -> bool:
 
 
 def has_shown_text(stream) -> bool:
-    return stream is not None and bool(stream.guard.sent)
+    return stream is not None and stream.guard.sent not in ("", quick_first.said())
 
 
 def takeover_for(error: Exception, messages: list[dict], requested_model: str, stream, client: str, agent: bool,

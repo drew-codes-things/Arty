@@ -58,6 +58,7 @@ BOT_CHECK_STRONG = re.compile(
     r"unusual traffic from your (?:computer|network)|checking your browser before accessing|"
     r"attention required! \| cloudflare|cf-chl-|just a moment\.\.\.|please enable cookies and javascript|"
     r"press (?:&amp; |and |& )hold to confirm|px-captcha", re.I)
+CHECK_MARKUP = re.compile(r"/errors/validatecaptcha|cf-chl-|px-captcha", re.I)
 BLOCKED_PAGE = re.compile(r"request blocked|access denied|automated access|too many requests", re.I)
 CAPTCHA_WORD = re.compile(r"captcha", re.I)
 SHORT_PAGE_CHARS = 1500
@@ -545,6 +546,12 @@ def bot_check(html: str, parts: PageParts | None = None) -> str:
     if is_short and BLOCKED_PAGE.search(seen):
         return "a block on automated visits"
     return ""
+
+
+def check_in_the_markup(html: str, parts: PageParts) -> str:
+    if len(parts.text()) >= SHORT_PAGE_CHARS or not CHECK_MARKUP.search(html):
+        return ""
+    return "a CAPTCHA" if CAPTCHA_WORD.search(html) else "a bot check"
 
 
 def needs_javascript(html: str, parts: PageParts | None = None) -> bool:

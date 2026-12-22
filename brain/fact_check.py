@@ -7,6 +7,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
+import busy_voice
 import connections
 import content_rules
 import honesty
@@ -14,11 +15,15 @@ import memory_facts
 import memory_recall
 import outbound_watch
 import policy
+import quick_first
+import reply_steps
 import research
 import result_cards
 import secret_scrub
 import source_check
+import step_words
 import turn_limits
+import turn_trace
 import turn_manner
 import unknowable
 
@@ -71,6 +76,7 @@ SHORTENED = {short: full for full, shorts in (("william", "bill billy will"), ("
 TOO_SLOW = "the web search took too long"
 NOT_WORKING = "the web search isn't working right now"
 FOUND_NOTHING = "the web search found nothing about it"
+STEP_STATES = {TOO_SLOW: busy_voice.FAILED, NOT_WORKING: busy_voice.FAILED, FOUND_NOTHING: busy_voice.EMPTY}
 KEPT_PRIVATE = "looking it up could have sent something private to the web"
 UNCLEAR = "I couldn't tell from your own words who or what that was about"
 CHECK_TOO_SLOW = "the check took too long"
@@ -191,12 +197,14 @@ def within(seconds: float, work, too_slow):
 
 def called_search(call_tool, arguments: dict, seconds: float) -> str:
     with outbound_watch.for_tool(SEARCH_TOOL):
-        return str(within(seconds, lambda: call_tool(SEARCH_TOOL, arguments), SLOW_SEARCH_RESULT))
+        return str(within(seconds, turn_trace.carried(lambda: call_tool(SEARCH_TOOL, arguments)), SLOW_SEARCH_RESULT))
 
 
 def search(query: str, seconds: float) -> Found:
     try:
         text = called_search(connections.hub.call, {"query": query, "results": SEARCH_RESULTS}, seconds)
+    except turn_trace.StoppedByTheUser:
+        raise
     except Exception as error:
         log.warning("a fact search failed: %s", turn_limits.for_the_log(secret_scrub.error_text(error)))
         return Found("", NOT_WORKING)
@@ -266,7 +274,9 @@ class Memory:
 
 def read_memory(config: dict) -> Memory | None:
     try:
-        graph = within(MEMORY_SECONDS, memory_facts.memory_graph, None)
+        graph = within(MEMORY_SECONDS, turn_trace.carried(lambda: turn_trace.ended_by_a_stop(memory_facts.memory_graph)), None)
+    except turn_trace.StoppedByTheUser:
+        raise
     except Exception as error:
         log.warning("couldn't read what is private before a fact search: %s", turn_limits.for_the_log(secret_scrub.error_text(error)))
         return None
@@ -524,7 +534,10 @@ class TurnFacts:
             self.problem = KEPT_PRIVATE
         else:
             started = time.monotonic()
-            found = search(self.decision.query, min(self.seconds_left, SPOKEN_SEARCH_SECONDS if self.spoken else SEARCH_SECONDS))
+            quick_first.about_to_use(SEARCH_TOOL)
+            with busy_voice.tool(SEARCH_TOOL) as searching:
+                found = search(self.decision.query, min(self.seconds_left, SPOKEN_SEARCH_SECONDS if self.spoken else SEARCH_SECONDS))
+                searching.state = STEP_STATES.get(found.problem) or busy_voice.state_of(found.text, SEARCH_TOOL)
             self.seconds_left -= time.monotonic() - started
             self.query_words = words_of(self.decision.query)
             self.problem = found.problem
@@ -620,6 +633,8 @@ def is_spoken_turn(client: str, client_system: str) -> bool:
 def for_turn(config: dict, said: str, messages: list[dict], words_of_user=str, spoken: bool = False) -> TurnFacts:
     started = time.monotonic()
     decision = decide(config, said, messages, words_of_user)
+    if decision.reason != OFF:
+        reply_steps.happened(step_words.CHECKS_FOR_A_SEARCH, started)
     goes_to_the_web = decision.needed or (decision.researches and decision.reason != OFF)
     memory = read_memory(config) if goes_to_the_web else None
     if memory and (memory.names_someone_in(said) or memory.names_someone_in(decision.query)):

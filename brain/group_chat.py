@@ -11,6 +11,7 @@ import app_api
 import connections
 import content_rules
 import content_screen
+import crisis
 import group_facts
 import group_memory
 import hidden_notes
@@ -20,6 +21,7 @@ import models
 import private_text
 import room
 import room_safety
+import safety
 from api_support import ApiError, client_name, valid_messages
 from archive import message_text
 from prompting import system_prompt, time_line
@@ -220,10 +222,33 @@ def turn(body: dict) -> dict:
     if not group_memory.is_on(group):
         raise ApiError(409, GROUP_IS_OFF)
     conversation = conversation_of(messages)
+    if own_words_say_under_18(body, conversation):
+        group_memory.choose(group, speaker["id"], group_memory.NEVER)
+    danger = crisis.heard(conversation)
+    if danger in safety.FIXED_REPLIES:
+        return with_help(answered(group, speaker["id"], ""), danger, conversation)
+    try:
+        reply = usual_turn(body, group, speaker, messages, conversation)
+    except ApiError as error:
+        if not danger:
+            raise
+        log.warning("a group turn that needed help named failed, so only the help is sent: %s", error)
+        reply = answered(group, speaker["id"], "")
+    return with_help(reply, danger, conversation)
+
+
+def own_words_say_under_18(body: dict, conversation: list[dict]) -> bool:
+    return body.get("own_words") is True and group_facts.says_under_18(conversation[-1]["content"])
+
+
+def with_help(reply: dict, danger: str, conversation: list[dict]) -> dict:
+    crisis_help = room.room_config(connections.load_config()).get("crisis_help") if danger else None
+    return {**reply, "reply": crisis.with_help(reply["reply"], danger, conversation, crisis_help)}
+
+
+def usual_turn(body: dict, group: str, speaker: dict, messages: list, conversation: list[dict]) -> dict:
     said, person, own_words = conversation[-1]["content"], speaker["id"], body.get("own_words") is True
     in_private = body.get("private", False) is not False
-    if own_words and group_facts.says_under_18(said):
-        group_memory.choose(group, person, group_memory.NEVER)
     if own_words and (done := command_answer(group, person, said)) is not None:
         return done
     if own_words and (done := asked_answer(group, person, said, in_private)) is not None:

@@ -16,6 +16,7 @@ import message_source
 import notify
 import outbound_watch
 import policy
+import reply_steps
 import secret_scrub
 import turn_limits
 from reply_rules import TOOL_FAILED
@@ -290,6 +291,7 @@ def hold_or_run(tool: str, arguments: dict, run, config: dict, summary: str | No
     if kind is None or not seconds or (kind == SEND and turn_limits.test_mark()):
         return run()
     held = holding.hold(tool, kind, summary or describe(tool, arguments), run, seconds)
+    reply_steps.held_back(tool)
     return HELD_RESULT.format(summary=held.summary, seconds=f"{seconds:g}", verb="goes" if kind == SEND else "is deleted")
 
 

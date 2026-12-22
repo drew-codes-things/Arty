@@ -10,6 +10,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+import digest_spec
 import hub_policies
 import memory_evidence
 import memory_versions
@@ -36,6 +37,8 @@ SIGNED_IN_PAGE = "signed_in_page"
 OUTSIDE_COMMAND = "outside_command"
 OTHER_WORDS = "other_words"
 NO_RECORD = "no_record"
+SHOWN_DIGEST = digest_spec.SHOWN_DIGEST
+SAVED_SKILL = "saved_skill"
 IMPORTED_WORDS = persona_state.IMPORTED_WORDS
 MEMORY_READS = "memory__*"
 INCOMPLETE = "incomplete"
@@ -71,6 +74,7 @@ PRIVATE_KINDS = (
                              "workspace__active_window", "computer_look", "computer_camera", "read_clipboard",
                              "desktop_notifications", "desktop_windows", SHOWN_SCREEN)),
     ("a page you are signed in to", (SIGNED_IN_PAGE, "chrome_*")),
+    ("your digests", (SHOWN_DIGEST,)),
     ("whatever they showed me", (NO_RECORD,)),
 )
 OUTSIDE_KINDS = (
@@ -80,10 +84,11 @@ OUTSIDE_KINDS = (
                             "homelab__nextcloud_*", "computer_read_file", "computer_search")),
     ("words passed on from someone else", (PASSED_ON, OTHER_WORDS)),
     ("a persona file from someone else", (IMPORTED_WORDS,)),
+    ("a skill saved after reading someone else's words", (SAVED_SKILL,)),
     ("earlier messages I have no record of", (NO_RECORD,)),
     ("text on a screen", (SHOWN_SCREEN, "workspace__look_at_desktop", "workspace__read_screen_text", "computer_look",
                           "workspace__get_clipboard", "read_clipboard", "workspace__read_terminal")),
-    ("the web", (WEB_PAGE, OUTSIDE_COMMAND, "fetch__*", "research__web_search", "check_price", "workspace__browser_*",
+    ("the web", (WEB_PAGE, OUTSIDE_COMMAND, SHOWN_DIGEST, "fetch__*", "research__web_search", "check_price", "workspace__browser_*",
                  "workspace__youtube_*", "workspace__linkedin_posts", "chrome_*", "arty_browser_*", "web_*", "identify_song")),
     ("saved text that may hold someone else's words", (
         "note_search", "keep_search", "list_*", "deadline*", "tasks_*", "read_later_list", "calendar_*",
@@ -92,7 +97,8 @@ OUTSIDE_KINDS = (
 ANOTHER_TOOL = "what another tool returned"
 NEVER_OUTSIDE = (SIGNED_IN_PAGE, *policy.LOCAL_CLIENT_TOOLS)
 APP_TOOLS = ("computer_*", "desktop_*", "arty_*", "chrome_*", "quiz_*", "open_url", "system_status")
-MARKERS = (ATTACHED, PASSED_ON, SHOWN_SCREEN, OUTSIDE_COMMAND, OTHER_WORDS, NO_RECORD, IMPORTED_WORDS)
+MARKERS = (ATTACHED, PASSED_ON, SHOWN_SCREEN, OUTSIDE_COMMAND, OTHER_WORDS, NO_RECORD, IMPORTED_WORDS,
+           SHOWN_DIGEST, SAVED_SKILL)
 NOT_READS = ("", "use_tools", "code_sandbox", "ask_user")
 _lock = threading.Lock()
 _unsaved: dict = {}
@@ -218,6 +224,11 @@ def imported_in(context: dict) -> list[str]:
 
 def note_imported_words(context: dict) -> None:
     add(context, [IMPORTED_WORDS])
+    context["untrusted"] = True
+
+
+def note_saved_skill(context: dict) -> None:
+    add(context, [SAVED_SKILL])
     context["untrusted"] = True
 
 

@@ -122,6 +122,7 @@ function hideWhatTheAudienceMustNotSee() {
   $('memory-search').value = '';
   memoryEntities = [];
   closeMemoryText();
+  stepsView.close();
   markPastMessages();
 }
 
@@ -255,6 +256,35 @@ const resultCards = createResultCards({
   },
 });
 
+const stepsView = createStepsView({
+  doc: document,
+  now: () => performance.now(),
+  setTimer: (callback, ms) => setTimeout(callback, ms),
+  clearTimer: (timer) => clearTimeout(timer),
+  openPage: (url) => window.arty?.openPage(url),
+  clean: forAudience,
+});
+
+function showStep(stream, step) {
+  if (stream.steps) {
+    stepsView.take(stream.steps, step);
+    return;
+  }
+  stream.steps = stepsView.start(stream.startedAt, step);
+  if (!stream.steps) return;
+  log.querySelector('.empty')?.remove();
+  log.append(stream.steps.element);
+  scrollDown();
+}
+
+function finishSteps(stream, timeline) {
+  if (stream.steps) stepsView.finish(stream.steps, timeline);
+}
+
+function placeStepsAbove(reply, line) {
+  if (reply && line) reply.before(line.element);
+}
+
 function addActivity(text, fixedTag) {
   const tag = fixedTag || (ACTION_TAGS.find(([pattern]) => pattern.test(text)) || [null, 'Doing'])[1];
   const row = document.createElement('div');
@@ -269,6 +299,7 @@ function addActivity(text, fixedTag) {
 }
 
 function addQuestion(id, text) {
+  stepsView.close();
   setState('asking', 'Waiting for your OK');
   log.append(stepQuestionCard(text, async (ok) => {
     setState('thinking', 'Working…');
@@ -370,6 +401,7 @@ function handle(event, stream) {
       break;
     case 'start':
       stream.replying = true;
+      stream.startedAt = performance.now();
       speech.played = 0;
       setState('thinking', 'Thinking…');
       waitingForReply = true;
@@ -386,6 +418,12 @@ function handle(event, stream) {
       break;
     case 'result_card':
       resultCards.show(event.card);
+      break;
+    case 'step':
+      showStep(stream, event.step);
+      break;
+    case 'timeline':
+      finishSteps(stream, event.timeline);
       break;
     case 'chunk':
       stopWaiting();
@@ -416,6 +454,7 @@ function handle(event, stream) {
       stream.replying = false;
       if (stream.reply && event.rate_text) stream.reply.dataset.reply = event.rate_text;
       showMedia(stream.reply);
+      placeStepsAbove(stream.reply, stream.steps);
       labelReply(stream.reply, stream.numbers, Date.now(), stream.askedThinking);
       addRatingButtons(stream.reply, stream.numbers);
       if (event.reply) notifyIfAway(event.reply);
@@ -424,6 +463,7 @@ function handle(event, stream) {
     case 'interrupted':
       stopWaiting();
       stream.replying = false;
+      placeStepsAbove(stream.reply, stream.steps);
       labelReply(stream.reply, stream.numbers, Date.now());
       refreshStatus();
       break;
@@ -455,6 +495,7 @@ function notifyIfAway(reply) {
 window.addEventListener('focus', () => replyNotification?.close());
 
 function showLinkQuestion(note) {
+  stepsView.close();
   log.append(linkQuestionCard(note.summary, async (ok) => {
     try {
       const reply = await (await api('/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: note.ask, ok }) })).json();
@@ -478,7 +519,7 @@ function notifyLinkQuestion() {
 async function run(kind, path, options = {}) {
   if (current && current.kind === 'wake' && !current.engaged) current.controller.abort();
   else if (current) return;
-  const stream = { kind, controller: new AbortController(), engaged: kind !== 'wake', replying: false, reply: null, finished: false, askedThinking: replyMode.thinking };
+  const stream = { kind, controller: new AbortController(), engaged: kind !== 'wake', replying: false, reply: null, finished: false, askedThinking: replyMode.thinking, steps: null, startedAt: null };
   current = stream;
   input.disabled = kind !== 'wake';
   send.disabled = kind !== 'wake';
@@ -492,6 +533,7 @@ async function run(kind, path, options = {}) {
     }
   } finally {
     stream.finished = true;
+    finishSteps(stream);
     if (current === stream) current = null;
     stopWaiting();
     if (stream.engaged) holdWatch.start();
@@ -1858,6 +1900,7 @@ async function loadHistory() {
       const element = add(message.role === 'user' ? 'you' : 'arty', message.content);
       if (message.role !== 'user' && message.rate_text) element.dataset.reply = message.rate_text;
       if (message.role !== 'user') showMedia(element);
+      if (message.role !== 'user') placeStepsAbove(element, stepsView.stored(message.timeline));
       if (message.role !== 'user') labelReply(element, message.arty, message.time * MS_PER_SECOND);
       if (message.role !== 'user') addRatingButtons(element, message.arty);
     }

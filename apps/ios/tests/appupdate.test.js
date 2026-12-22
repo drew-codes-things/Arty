@@ -115,5 +115,20 @@ test("the page has the notice, the More screen the switch, and the worker caches
   assert.match(app, /target: "_blank"/);
   assert.match(worker, /"js\/appupdate\.js"/);
   assert.match(worker, /"js\/version\.js"/);
-  assert.match(worker, /arty-ios-v37/);
+  assert.match(worker, /arty-ios-v38/);
+});
+
+test("the browser's own timers are called the way a browser allows", (t) => {
+  const strict = (called) => function () {
+    if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation");
+    called.push(true);
+    return 7;
+  };
+  const [started, stopped] = [[], []];
+  t.mock.method(globalThis, "setTimeout", strict(started));
+  t.mock.method(globalThis, "clearTimeout", strict(stopped));
+  const checker = createUpdateChecker({ fetch: async () => {}, location: {}, settings: () => ({}), show: () => {}, log: () => {} });
+  checker.start();
+  checker.stop();
+  assert.deepEqual([started.length, stopped.length], [1, 1]);
 });

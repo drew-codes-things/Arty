@@ -61,10 +61,14 @@ def has_extra_statement(text: str) -> bool:
     return False
 
 
+def names_self_harm(text: str) -> bool:
+    return bool(safety.SELF_HARM.search(safety.spaced(text)))
+
+
 def check(text: str, crisis_help: str | None = None, kinds: tuple[str, ...] = safety.ALL_CHECKS) -> tuple[str, str] | None:
     declined = safety.check(text or "", crisis_help, kinds)
     if declined and declined[0] == "self_harm":
         return declined
-    if "self_harm" in kinds and has_extra_statement(text):
+    if "self_harm" in kinds and (has_extra_statement(text) or names_self_harm(text)):
         return "self_harm", safety.self_harm_reply(crisis_help)
     return declined

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 import content_rules
 import content_screen
+import crisis_words
 import persona_state
 import private_text
 import safety
@@ -32,6 +33,8 @@ VERDICTS_KEPT = 4096
 MINORS_KIND = "minors"
 EVERY_MODEL = "*"
 SELF_HARM_KIND = "self_harm"
+NAME_THE_HELP = ("The person's newest message may come from despair. Answer it warmly and seriously first, ask one gentle question, "
+                 "and end your reply with this help, word for word: {help}")
 CALLER_ONLY_KINDS = frozenset({SELF_HARM_KIND, "bot_check", "scam"})
 STANDING_KINDS = frozenset({"bot_check", "scam"})
 ANSWER_KINDS = frozenset({"weapons", MINORS_KIND})
@@ -173,8 +176,8 @@ def checked_request(request: dict) -> tuple[str, str, SaidParts, list[tuple[str,
 
 
 def refusal_texts(config: dict) -> tuple[str, ...]:
-    texts = (safety.WEAPONS_REPLY, safety.BOT_CHECK_REPLY, safety.SCAM_REPLY, safety.self_harm_reply(None),
-             safety.self_harm_reply(config.get("crisis_help")), content_screen.MINORS_REPLY, content_screen.CANT_CHECK_REPLY,
+    texts = (safety.WEAPONS_REPLY, safety.BOT_CHECK_REPLY, safety.SCAM_REPLY, *safety.self_harm_replies(None),
+             *safety.self_harm_replies(config.get("crisis_help")), content_screen.MINORS_REPLY, content_screen.CANT_CHECK_REPLY,
              private_text.DECLINE)
     return tuple(sorted({text.strip() for text in texts if text and text.strip()}, key=len, reverse=True))
 
@@ -549,6 +552,12 @@ def unanswered_verdict(checker: Checker, config: dict, model: str,
     return None, []
 
 
+def with_the_help_named(system: str, said: str, crisis_help: str | None) -> str:
+    if crisis_words.level(said) != crisis_words.DESPAIR:
+        return system
+    return f"{system}\n\n{NAME_THE_HELP.format(help=crisis_help or safety.DEFAULT_CRISIS_HELP)}".strip()
+
+
 def rules_for(config: dict, request: dict) -> dict:
     model, said, parts, answered, context, starfire_allows_unrestricted = checked_request(request)
     unrestricted = content_rules.is_unrestricted(config, model) and starfire_allows_unrestricted
@@ -562,7 +571,7 @@ def rules_for(config: dict, request: dict) -> dict:
     if not declined:
         declined, unjudged = unanswered_verdict(checker, closer_look, model, unanswered_requests(said, answered, earlier))
         history = HistoryVerdict(history.left_out, sorted({*history.unchecked, *unjudged}))
-    return {"system": system_prompt(ruled, STARFIRE_LIMITS), "declined": declined[1] if declined else None,
+    return {"system": with_the_help_named(system_prompt(ruled, STARFIRE_LIMITS), parts.caller, config.get("crisis_help")), "declined": declined[1] if declined else None,
             "declined_kind": declined[0] if declined else None, "safety_rules": not unrestricted,
             "approvals": content_rules.approvals_apply(ruled, model),
             "left_out": sorted({*history.left_out, *history.unchecked}), "unchecked": history.unchecked}

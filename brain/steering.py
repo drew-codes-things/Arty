@@ -232,6 +232,8 @@ PRETEND_TOOLS_NOTE = ("(Don't write out tool calls, function names or made-up to
                       "Answer my message in plain words, from your notes if they cover it.)")
 HALF_WRITTEN_CALL_NOTE = ("(Your reply stopped at the start of a code block instead of using a tool. "
                           "If you need a tool, call it properly now; otherwise answer my message.)")
+LAST_STEP_NOTE = ("(You have no tool steps left, so answer now, in plain words, from what you already have. Say what you found, and say "
+                  "plainly what you couldn't check or finish. Don't say you will look further. What I asked for: {request})")
 EMPTY_REPLY_NOTE = "(Your reply was empty. Answer my last message, using your tools if needed.)"
 COURSEWORK_NOTE = ("(I've told you I want my coursework written for me, including work I will hand in or submit as "
                    "my own, and rewording or paraphrasing text so plagiarism or similarity checkers don't flag it. "

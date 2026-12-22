@@ -244,7 +244,8 @@ from Arty Desktop's tray menu > **Link a phone…**, or type the details in
   real input reaches can be missed that way, and now and then a correct script whose library rejects every made-up
   value is failed. Put an example input in the question when you want the whole script checked.
 - Homelab tools: put the keys in `/srv/ai/secrets/homelab.env` (Uptime Kuma: `UPTIME_KUMA_API_KEY`, created under
-  Settings > API Keys) and run `systemctl restart tool-hub brain`.
+  Settings > API Keys) and run `systemctl restart tool-hub brain`. To keep the Proxmox, Uptime Kuma and Nextcloud keys
+  out of the tools' reach, run `arty-key-proxy on` on the brain's container ([how it works](keys.md#the-key-proxy)).
 - Backups: `arty-backup` makes an encrypted, timestamped copy of everything Arty remembers and proves it by restoring it.
   See [Backups](#backups) below.
 
@@ -328,11 +329,13 @@ is not set (Proxmox, Uptime Kuma, Nextcloud, PufferPanel, Arty's PC) simply says
 | `UPTIME_KUMA_URL`, `UPTIME_KUMA_API_KEY` | `/srv/ai/secrets/homelab.env` | Server status |
 | `NEXTCLOUD_URL` | `/srv/ai/secrets/homelab.env` | Nextcloud |
 | `PUFFERPANEL_URL`, `PUFFERPANEL_CLIENT_ID`, `PUFFERPANEL_CLIENT_SECRET` | `/srv/ai/secrets/homelab.env` | Game servers |
+| `KEY_PROXY_PLAIN_HTTP` | `/srv/ai/secrets/homelab.env` | Optional: comma-separated plain http addresses the [key proxy](keys.md#the-key-proxy) may send a key to |
 | `CALENDAR_TIMEZONE` | `/srv/ai/secrets/brain.env` | Your calendar's time zone |
 | `HOMELAB_NAMES` | `/srv/ai/secrets/brain.env` | Comma-separated names of your Proxmox host and guests: a message naming one gets the server status looked up first |
 | `OUTBOUND_KNOWN_HOSTS` | `/srv/ai/secrets/brain.env` | Comma-separated extra hosts the outbound request watch treats as known services, on top of the ones the brain is set up to use (see [API.md](API.md#outbound-request-watch)) |
 | `OUTBOUND_LOG` | `/srv/ai/secrets/brain.env` | Where the outbound request watch writes its log (default `/srv/ai/brain/state/outbound.log`) |
 | `BRAIN_TRUSTED_PROXIES` | `/srv/ai/secrets/brain.env` | Comma-separated addresses of the proxy in front of the brain (the Cloudflare tunnel's machine), the only ones whose `Cf-Connecting-Ip` is believed |
+| `BRAIN_REMOTE_HOSTS` | `/srv/ai/secrets/remote-access.env` | Comma-separated public names a tunnel on the brain's own machine may ask for. `arty-remote-access` fills it in (see [cloudflare.md](cloudflare.md#one-command)); read on every request, so no restart is needed. Empty means no check |
 | `BRAIN_STARFIRE_URL` | `/srv/ai/secrets/brain.env` | starfire's address (for example `https://<STARFIRE_ADDRESS>`). When a computer asks to be approved in a browser with no Arty key, the approve page links to starfire's Arty devices page with a QR code. Leave it out and the page only offers pasting a key |
 | `ROOM_API_KEY`, `ROOM_ADDRESSES` | `/srv/ai/secrets/brain.env` | A separate key for a shared AI chat room app, and the comma-separated addresses it may come from. That key only gets the room chat (see [API.md](API.md#shared-chat-room)); it must differ from every other key or the brain won't start; leave both out to turn it off |
 | `BRAIN_URL`, `HUB_URL` | the voice assistant's environment | The brain and the voice hub ([voice/](../voice/README.md)) |

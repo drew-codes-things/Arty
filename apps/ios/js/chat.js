@@ -15,12 +15,15 @@ import { stampLabel } from "./messagestamp.js";
 import { allowCard, isCameraAction, phoneLink, photoQuestion, splitPhoneAction } from "./phone.js";
 import { CANT_THINK_NOTE, REPLY_MODES, THINKING_NOT_USED_NOTE, nextReplyMode, shownReplyMode, thinkingAvailable, thinkingNotUsed, thinksFor } from "./replymode.js";
 import { loadPreferences, savePreferences } from "./settings.js";
+import { hasSteps, readTimeline, storedTimeline, thoughtLine } from "./steps.js";
+import { StepSheet, chevron } from "./stepsheet.js";
 import { SNOOZE_CHOICES, clearIfPast, isSnoozed, snoozeLabel, snoozeUntil } from "./snooze.js";
 import { REMOTE_SECTION, chatStats, defaultModel, drawnTabs, modelLabel, persistedPick, pickerTab, pickerTabs, replyModelLabel, statusLine, timingLine, timingTurnId } from "./turnstatus.js";
 
 const THINKING_TICK_MS = 1000;
 const HELD_TICK_MS = 1000;
 const MS_PER_SECOND = 1000;
+const RUNNING_STEPS = "running";
 const NOT_IN_HISTORY = 404;
 const CANT_RATE_NOTE = "Arty can't keep a rating for this reply.";
 const SPEECH_LANGUAGE = "en-GB";
@@ -59,6 +62,8 @@ export class ChatView {
     this.fixing = null;
     this.compareListing = null;
     this.comparisons = new Map();
+    this.stepSheet = new StepSheet({ shell: document.getElementById("shell") });
+    this.openSteps = null;
     this.buildLayout(container);
     globalThis.addEventListener?.("online", () => this.flushOutbox(true));
   }
@@ -459,7 +464,7 @@ export class ChatView {
   }
 
   beginTurn(conversationId) {
-    this.turn = { conversationId, partial: "", pick: null, started: Date.now() };
+    this.turn = { conversationId, partial: "", pick: null, timeline: null, started: Date.now() };
     clearInterval(this.tick);
     this.tick = setInterval(() => this.updateElapsed(), THINKING_TICK_MS);
     this.render();
@@ -539,6 +544,7 @@ export class ChatView {
         if (this.current.id === conversationId) this.render();
       },
       onWait: (wait) => this.noteWait(conversationId, wait),
+      onSteps: (timeline) => this.noteSteps(conversationId, timeline),
       onPick: (pick) => {
         if (this.turn.pick?.model === pick.model && this.turn.pick?.role === pick.role) return;
         this.turn.pick = pick;
@@ -549,11 +555,49 @@ export class ChatView {
       this.holdLastMessage(conversationId, markUnsure);
       return;
     }
+    const { timeline, ...arty } = result.arty ?? {};
+    const steps = storedTimeline(timeline);
     const { text, action } = result.failed ? { text: result.text, action: null } : splitPhoneAction(result.text);
     this.finishTurn(conversationId, {
-      role: "assistant", content: text, ...(!result.failed && result.text !== text ? { rawContent: result.text } : {}), failed: result.failed, tools: result.toolsUsed ?? [], phone: action, ...(result.arty ? { arty: result.arty } : {}),
+      role: "assistant", content: text, ...(!result.failed && result.text !== text ? { rawContent: result.text } : {}), failed: result.failed, tools: result.toolsUsed ?? [], phone: action, ...(result.arty ? { arty } : {}), ...(steps ? { timeline: steps } : {}),
       ...(thinkingNotUsed(result.arty, this.turn?.askedThinking) ? { thinkingNotUsed: true } : {}),
     });
+  }
+
+  noteSteps(conversationId, timeline) {
+    const read = readTimeline(timeline);
+    if (!read || !this.turn) return;
+    const isFirst = hasSteps(read) && !hasSteps(this.turn.timeline);
+    this.turn.timeline = read;
+    this.turn.started = Math.min(this.turn.started, Date.now() - read.ms);
+    if (isFirst && this.current.id === conversationId) this.render();
+    if (this.openSteps === RUNNING_STEPS) this.stepSheet.update(read, true);
+  }
+
+  stepsLine(steps, words) {
+    return h("button", { type: "button", class: "steps-line", "aria-haspopup": "dialog", dataset: { steps }, onclick: () => this.showSteps(steps) },
+      words, h("span", { class: "visually-hidden" }, ". Show the steps"), chevron());
+  }
+
+  stepsButton(steps) {
+    return this.messageList.querySelector(`.steps-line[data-steps="${steps}"]`);
+  }
+
+  showSteps(steps) {
+    const isRunning = steps === RUNNING_STEPS;
+    const timeline = isRunning ? this.turn?.timeline : this.current.messages[steps]?.timeline;
+    if (!timeline) return;
+    this.openSteps = steps;
+    this.stepSheet.open(timeline, isRunning, () => this.stepsButton(this.openSteps));
+  }
+
+  settleOpenSteps(conversation) {
+    if (this.openSteps !== RUNNING_STEPS || !this.stepSheet.isOpen) return;
+    const index = conversation.messages.length - 1;
+    const { timeline } = conversation.messages[index];
+    if (!timeline) return this.stepSheet.close();
+    this.openSteps = index;
+    this.stepSheet.update(timeline, false);
   }
 
   resumePendingTurn() {
@@ -577,6 +621,7 @@ export class ChatView {
     if (this.current.id === conversationId) this.current = updated;
     this.onConversationsChanged();
     this.render();
+    if (this.current.id === conversationId) this.settleOpenSteps(updated);
     this.flushOutbox(false);
     if (!reply.failed && loadPreferences(this.storage).readAloud) this.speak(reply.content);
   }
@@ -596,7 +641,9 @@ export class ChatView {
     const items = this.current.messages.map((message, index) => this.messageElement(message, index === this.current.messages.length - 1, index));
     if (showingTurn) items.push(this.thinkingElement());
     if (items.length === 0) items.push(this.emptyState());
+    const focusedSteps = document.activeElement?.dataset?.steps;
     this.messageList.replaceChildren(...items);
+    if (focusedSteps !== undefined) this.stepsButton(focusedSteps)?.focus();
     this.sendButton.disabled = this.busy;
     this.renderStatus();
     this.updateElapsed();
@@ -631,10 +678,11 @@ export class ChatView {
   thinkingElement() {
     const partial = h("div", { class: "bubble" });
     partial.innerHTML = renderMarkdown(splitPhoneAction(this.turn.partial).text);
+    const elapsed = h("span", { class: "elapsed" }, "Thinking...");
     const pickLabel = replyModelLabel(this.turn.pick, this.models);
     return h("div", { class: "thinking" },
       h("span", { class: "dots", "aria-hidden": "true" }, h("i"), h("i"), h("i")),
-      h("span", { class: "elapsed" }, "Thinking..."),
+      hasSteps(this.turn.timeline) ? this.stepsLine(RUNNING_STEPS, elapsed) : elapsed,
       pickLabel ? h("span", { class: "message-model" }, pickLabel) : null,
       this.turn.partial ? partial : null);
   }
@@ -655,6 +703,7 @@ export class ChatView {
     const modelLabel = replyModelLabel(message.arty, this.models);
     return h("div", { class: `message assistant${message.failed ? " failed" : ""}` },
       modelLabel ? h("div", { class: "message-model" }, modelLabel) : null,
+      hasSteps(message.timeline) ? this.stepsLine(index, thoughtLine(message.timeline)) : null,
       bubble,
       message.thinkingNotUsed ? h("p", { class: "notice" }, THINKING_NOT_USED_NOTE) : null,
       fixNote(message.arty) ? h("p", { class: "notice" }, fixNote(message.arty)) : null,

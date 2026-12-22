@@ -103,6 +103,15 @@ CREATE TABLE IF NOT EXISTS schedules (
   last_task_id INTEGER,
   created REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS digest_issues (
+  id INTEGER PRIMARY KEY,
+  schedule_id INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  text TEXT NOT NULL,
+  points TEXT NOT NULL,
+  created REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS digest_issues_schedule ON digest_issues(schedule_id, id);
 """
 
 
@@ -172,6 +181,8 @@ def init():
         announcement_columns = {row["name"] for row in connection.execute("PRAGMA table_info(announcements)")}
         if "category" not in announcement_columns:
             connection.execute(f"ALTER TABLE announcements ADD COLUMN category TEXT NOT NULL DEFAULT '{notify.OTHER}'")
+        if "check_in" not in announcement_columns:
+            connection.execute("ALTER TABLE announcements ADD COLUMN check_in INTEGER")
         # A task interrupted by a restart goes back in the queue rather than hanging as "running".
         connection.execute("UPDATE tasks SET status = 'queued', updated = ? WHERE status = 'running'", (time.time(),))
 
@@ -220,13 +231,13 @@ def list_tasks(status: str = "", limit: int = 30) -> list[dict]:
 
 HELPER_TASK_COLUMNS = "id, shown_title, source, status, json_extract(waiting, '$.kind') AS waits_for, created"
 HELPER_TASKS_QUERY = " UNION ALL ".join(
-    f"SELECT * FROM (SELECT {HELPER_TASK_COLUMNS} FROM tasks WHERE {condition} AND source != :left_out ORDER BY id DESC LIMIT :limit)"
+    f"SELECT * FROM (SELECT {HELPER_TASK_COLUMNS} FROM tasks WHERE {condition} AND source NOT IN (:left_out, :private_voice_note) ORDER BY id DESC LIMIT :limit)"
     for condition in ("status = 'waiting'", "status = 'running'", "status = 'done' AND updated > :finished_since",
                       "status = 'failed' AND updated > :finished_since"))
 
 
 def helper_tasks_values(left_out: str, finished_since: float, limit: int) -> dict:
-    return {"left_out": left_out, "finished_since": finished_since, "limit": limit}
+    return {"left_out": left_out, "private_voice_note": PRIVATE_VOICE_NOTE, "finished_since": finished_since, "limit": limit}
 
 
 def helper_tasks(left_out: str, finished_since: float, limit: int) -> list[dict]:
@@ -253,17 +264,57 @@ def _update_task_row(connection: sqlite3.Connection, task_id: int, fields: dict)
     connection.execute(f"UPDATE tasks SET {columns} WHERE id = ?", (*fields.values(), task_id))
 
 
+VOICE_NOTE, PRIVATE_VOICE_NOTE = "voice note", "private voice note"
+VOICE_NOTE_SOURCES = (VOICE_NOTE, PRIVATE_VOICE_NOTE)
+NEXT_QUEUED = "SELECT id FROM tasks WHERE status = 'queued' AND source {} (?, ?) ORDER BY id LIMIT 1"
+VOICE_NOTES_IN_HAND = "FROM tasks WHERE status IN ('queued', 'running') AND source IN (?, ?)"
+
+
 def claim_next_task() -> dict | None:
     """Atomically take the oldest queued task and mark it running."""
     with write_lock, connect() as connection:
-        row = connection.execute("SELECT id FROM tasks WHERE status = 'queued' ORDER BY id LIMIT 1").fetchone()
-        if row is None:
-            return None
-        connection.execute("UPDATE tasks SET status = 'running', updated = ? WHERE id = ?", (time.time(), row["id"]))
-        return get_task(row["id"], connection)
+        return _claimed(connection, NEXT_QUEUED.format("NOT IN"))
+
+
+def claim_next_voice_note() -> dict | None:
+    with write_lock, connect() as connection:
+        return _claimed(connection, NEXT_QUEUED.format("IN"))
+
+
+def _claimed(connection: sqlite3.Connection, next_queued: str) -> dict | None:
+    row = connection.execute(next_queued, VOICE_NOTE_SOURCES).fetchone()
+    if row is None:
+        return None
+    connection.execute("UPDATE tasks SET status = 'running', updated = ? WHERE id = ?", (time.time(), row["id"]))
+    return get_task(row["id"], connection)
+
+
+def count_voice_notes_in_hand() -> int:
+    with connect() as connection:
+        return connection.execute(f"SELECT COUNT(*) {VOICE_NOTES_IN_HAND}", VOICE_NOTE_SOURCES).fetchone()[0]
+
+
+def voice_note_instructions_in_hand() -> set[str]:
+    with connect() as connection:
+        rows = connection.execute(f"SELECT instructions {VOICE_NOTES_IN_HAND}", VOICE_NOTE_SOURCES)
+        return {row["instructions"] for row in rows}
+
+
+def note_task_progress(task_id: int, progress: str) -> None:
+    with write_lock, connect() as connection:
+        connection.execute("UPDATE tasks SET result = ?, updated = ? WHERE id = ? AND status = 'running'",
+                           (progress, time.time(), task_id))
+
+
+def finish_running_task(task_id: int, status: str, result: str) -> bool:
+    with write_lock, connect() as connection:
+        cursor = connection.execute("UPDATE tasks SET status = ?, result = ?, updated = ? WHERE id = ? AND status = 'running'",
+                                    (status, result, time.time(), task_id))
+        return cursor.rowcount == 1
 
 
 ANNOUNCEMENTS_KEPT = 500
+CHECK_IN_KIND = "check_in"
 
 
 def add_announcement(kind: str, title: str, message: str, task_id: int | None = None, actions: list[str] | None = None,
@@ -279,6 +330,28 @@ def add_announcement(kind: str, title: str, message: str, task_id: int | None = 
         return cursor.lastrowid
 
 
+def add_check_in_announcement(check_in_id: int, title: str, message: str, actions: list[str], category: str) -> int:
+    with write_lock, connect() as connection:
+        cursor = connection.execute(
+            "INSERT INTO announcements (kind, title, message, actions, created, category, check_in) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (CHECK_IN_KIND, title[:200], message[:4000], json.dumps(actions), time.time(), notify.known_category(category), check_in_id))
+        connection.execute("DELETE FROM announcements WHERE check_in = ? AND id < ?", (check_in_id, cursor.lastrowid))
+        connection.execute("DELETE FROM announcements WHERE id <= ?", (cursor.lastrowid - ANNOUNCEMENTS_KEPT,))
+        return cursor.lastrowid
+
+
+def is_announced_after(announcement_id: int, check_in_ids: tuple[int, ...]) -> bool:
+    marks = ", ".join("?" * len(check_in_ids))
+    with connect() as connection:
+        return connection.execute(f"SELECT 1 FROM announcements WHERE id > ? AND check_in IN ({marks})", (announcement_id, *check_in_ids)).fetchone() is not None
+
+
+def reword_check_in(check_in_id: int, title: str, message: str, is_over: bool = False) -> None:
+    with write_lock, connect() as connection:
+        connection.execute("UPDATE announcements SET title = ?, message = ?, actions = CASE WHEN ? THEN NULL ELSE actions END WHERE check_in = ?",
+                           (title, message, int(is_over), check_in_id))
+
+
 def list_announcements(after: int = 0, limit: int = 50) -> list[dict]:
     with connect() as connection:
         if after:
@@ -288,6 +361,7 @@ def list_announcements(after: int = 0, limit: int = 50) -> list[dict]:
     announcements = [dict(row) for row in rows]
     for item in announcements:
         item["actions"] = json.loads(item["actions"]) if item["actions"] else []
+        item["check_in"] = item["check_in"] or None
     return announcements
 
 
@@ -328,45 +402,87 @@ def delete_event(event_id: int) -> bool:
         return connection.execute("DELETE FROM events WHERE id = ?", (event_id,)).rowcount > 0
 
 
+ON, ON_UNSEEN_BY_OLDER_BRAINS = 1, 2
+
+
+def _schedule(row) -> dict:
+    return {**dict(row), "enabled": int(row["enabled"] != 0)}
+
+
 def create_schedule(title: str, instructions: str, cron: str | None, description: str, next_run: float,
-                    message: str | None = None, job: dict | None = None, shown_title: str = "") -> dict:
+                    message: str | None = None, job: dict | None = None, shown_title: str = "", enabled: int = ON) -> dict:
     with write_lock, connect() as connection:
         cursor = connection.execute(
-            "INSERT INTO schedules (title, instructions, cron, description, next_run, created, message, job, shown_title) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (title[:120], instructions, cron, description, next_run, time.time(), message, json.dumps(job) if job else None, shown_title),
+            "INSERT INTO schedules (title, instructions, cron, description, next_run, created, message, job, shown_title, enabled) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (title[:120], instructions, cron, description, next_run, time.time(), message, json.dumps(job) if job else None, shown_title, enabled),
         )
-        return dict(connection.execute("SELECT * FROM schedules WHERE id = ?", (cursor.lastrowid,)).fetchone())
+        return _schedule(connection.execute("SELECT * FROM schedules WHERE id = ?", (cursor.lastrowid,)).fetchone())
 
 
 def get_schedule(schedule_id: int) -> dict | None:
     with connect() as connection:
         row = connection.execute("SELECT * FROM schedules WHERE id = ?", (schedule_id,)).fetchone()
-    return dict(row) if row else None
+    return _schedule(row) if row else None
 
 
 def delete_schedule(schedule_id: int) -> bool:
     with write_lock, connect() as connection:
+        connection.execute("DELETE FROM digest_issues WHERE schedule_id = ?", (schedule_id,))
         return connection.execute("DELETE FROM schedules WHERE id = ?", (schedule_id,)).rowcount > 0
+
+
+DIGEST_ISSUES_KEPT = 10
+
+
+def add_digest_issue(schedule_id: int, schedule_created: float, now: float, title: str, text: str, points: list[dict]) -> bool:
+    with write_lock, connect() as connection:
+        added = connection.execute(
+            "INSERT INTO digest_issues (schedule_id, title, text, points, created) SELECT id, ?, ?, ?, ? FROM schedules "
+            "WHERE id = ? AND created = ? AND enabled = 1",
+            (title, text, json.dumps(points, ensure_ascii=False), now, schedule_id, schedule_created)).rowcount > 0
+        connection.execute("DELETE FROM digest_issues WHERE schedule_id = ? AND id NOT IN (SELECT id FROM digest_issues "
+                           "WHERE schedule_id = ? ORDER BY id DESC LIMIT ?)", (schedule_id, schedule_id, DIGEST_ISSUES_KEPT))
+        return added
+
+
+def digest_issues(schedule_id: int) -> list[dict]:
+    with connect() as connection:
+        rows = connection.execute("SELECT * FROM digest_issues WHERE schedule_id = ? ORDER BY id DESC", (schedule_id,)).fetchall()
+    return [{**dict(row), "points": json.loads(row["points"])} for row in rows]
 
 
 def list_job_schedules() -> list[dict]:
     with connect() as connection:
-        return [dict(row) for row in connection.execute("SELECT * FROM schedules WHERE job IS NOT NULL ORDER BY id").fetchall()]
+        return [_schedule(row) for row in connection.execute("SELECT * FROM schedules WHERE job IS NOT NULL ORDER BY id").fetchall()]
 
 
 def save_job(schedule_id: int, job: dict) -> bool:
     return update_schedule(schedule_id, job=json.dumps(job))
 
 
+def swap_jobs(changes: list[tuple[dict, dict, dict]]) -> bool:
+    with write_lock, connect() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        for row, job, fields in changes:
+            columns = "".join(f", {key} = ?" for key in fields)
+            swapped = connection.execute(f"UPDATE schedules SET job = ?{columns} WHERE id = ? AND enabled <> 0 AND next_run IS ? AND job = ?",
+                                         (json.dumps(job), *fields.values(), row["id"], row["next_run"], row["job"])).rowcount
+            if not swapped:
+                connection.rollback()
+                return False
+        return True
+
+
 def list_schedules(include_disabled: bool = False) -> list[dict]:
-    query = "SELECT * FROM schedules" + ("" if include_disabled else " WHERE enabled = 1") + " ORDER BY next_run"
+    query = "SELECT * FROM schedules" + ("" if include_disabled else " WHERE enabled <> 0") + " ORDER BY next_run"
     with connect() as connection:
-        return [dict(row) for row in connection.execute(query).fetchall()]
+        return [_schedule(row) for row in connection.execute(query).fetchall()]
 
 
 def due_schedules(now: float) -> list[dict]:
     with connect() as connection:
-        return [dict(row) for row in connection.execute("SELECT * FROM schedules WHERE enabled = 1 AND next_run <= ?", (now,)).fetchall()]
+        return [_schedule(row) for row in connection.execute("SELECT * FROM schedules WHERE enabled <> 0 AND next_run <= ?", (now,)).fetchall()]
 
 
 def update_schedule(schedule_id: int, **fields) -> bool:

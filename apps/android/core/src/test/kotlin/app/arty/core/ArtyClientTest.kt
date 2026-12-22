@@ -264,6 +264,38 @@ class ArtyClientTest {
     }
 
     @Test
+    fun `asks the brain for the steps of a reply`() {
+        routes["POST /v1/chat/jobs"] = 202 to """{"id":"job1","status":"running"}"""
+        client.startChat(listOf(ChatMessage("user", "hello")), "Arty")
+        assertTrue(JSONObject(seen.first().body).getBoolean("arty_steps"))
+    }
+
+    @Test
+    fun `reads the steps from each poll of a job`() {
+        routes["GET /v1/chat/jobs/a"] = 200 to
+            """{"id":"a","status":"running","arty":{"timeline":{"steps":[{"id":1,"kind":"search","label":"Searching the web","state":"running","ms":null}],"ms":900}}}"""
+        val job = client.chatJob("a")
+        assertEquals(listOf("Searching the web"), job.timeline?.steps?.map { it.label })
+        assertEquals(900L, job.timeline?.ms)
+        assertNull(job.report)
+    }
+
+    @Test
+    fun `a brain that sends no steps leaves a job as it was`() {
+        routes["GET /v1/chat/jobs/a"] = 200 to """{"id":"a","status":"done","answer":"Hi","arty":{"model":"m","steps":2}}"""
+        val job = client.chatJob("a")
+        assertNull(job.timeline)
+        assertEquals(2, job.report?.steps)
+    }
+
+    @Test
+    fun `the steps are never sent back to the brain`() {
+        routes["POST /v1/chat/jobs"] = 202 to """{"id":"job1","status":"running"}"""
+        client.startChat(listOf(ChatMessage("assistant", "hi"), ChatMessage("user", "again")), "Arty")
+        assertFalse(seen.first().body.contains("timeline"))
+    }
+
+    @Test
     fun `a running job is not finished (with its first sentences so far) and a failed one carries its error`() {
         routes["GET /v1/chat/jobs/a"] = 200 to """{"id":"a","status":"running","partial":"Paris is the capital."}"""
         routes["GET /v1/chat/jobs/b"] = 200 to """{"id":"b","status":"failed","error":"model crashed"}"""

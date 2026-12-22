@@ -7,6 +7,7 @@ import android.content.Context
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import android.net.Uri
 import android.speech.RecognizerIntent
@@ -116,6 +117,11 @@ import app.arty.core.ModelOption
 import app.arty.core.ReplyMode
 import app.arty.core.ConfidenceSetting
 import app.arty.core.ToolChips
+import app.arty.core.OpenSteps
+import app.arty.core.ReplySteps
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import app.arty.data.Conversation
 import app.arty.data.StoredMessage
 import kotlinx.coroutines.delay
@@ -137,6 +143,7 @@ fun ChatScreen(vm: ArtyViewModel) {
     val scope = rememberCoroutineScope()
     val links = rememberArtyLinks(vm)
     CompositionLocalProvider(LocalUriHandler provides links) { ChatLayout(vm, drawer, scope) }
+    StepsSheetHost(vm)
 }
 
 @Composable
@@ -364,7 +371,8 @@ private fun MessageList(vm: ArtyViewModel) {
     val arrivals = rememberArrivals()
     val chatId = vm.current.id
     val tail = ScrollTail.of(messages.lastOrNull()?.content, vm.thinkingSince != null)
-    LaunchedEffect(itemCount, vm.current.id, vm.partialReply, tail) {
+    val hasLiveSteps = vm.liveSteps?.steps?.isNotEmpty() == true
+    LaunchedEffect(itemCount, vm.current.id, vm.partialReply, tail, hasLiveSteps) {
         if (itemCount > 0) listState.animateScrollToItem(itemCount - 1)
     }
     if (vm.partialReply != null) arrivals.markSeen(messageKey(chatId, messages.size))
@@ -380,7 +388,12 @@ private fun MessageList(vm: ArtyViewModel) {
             }
         }
         vm.thinkingSince?.let { since ->
-            item(key = THINKING_KEY) { Box(Modifier.arrival(this, arrivals, "$chatId:$THINKING_KEY:$since")) { Thinking(since, vm.partialReply, vm.thinkingPick, vm.models) } }
+            item(key = THINKING_KEY) {
+                Box(Modifier.arrival(this, arrivals, "$chatId:$THINKING_KEY:$since")) {
+                    Thinking(vm.countedFrom ?: since, vm.partialReply, vm.thinkingPick, vm.models,
+                        onShowSteps = if (hasLiveSteps) ({ vm.openStepsSheet(OpenSteps.Running) }) else null)
+                }
+            }
         }
     }
 }
@@ -410,6 +423,7 @@ private fun ArtyMessage(message: StoredMessage, index: Int, vm: ArtyViewModel) {
     Column(Modifier.fillMaxWidth()) {
         MessageHead(TurnStatus.replyModelLabel(message.report, vm.models), message.time.takeUnless { message.failed }?.let { MessageStamp.label(it, System.currentTimeMillis()) })
         Column(Modifier.fillMaxWidth()) {
+            message.timeline?.let { StepsLine(ReplySteps.thoughtLine(it), onClick = { vm.openStepsSheet(OpenSteps.Reply(message.time)) }) }
             if (message.failed) {
                 Text(message.content, style = MaterialTheme.typography.bodyMedium, color = ArtyColors.SignalText)
                 ArtyOutlinedButton(onClick = vm::retry, modifier = Modifier.padding(top = 6.dp)) {
@@ -428,13 +442,9 @@ private fun ArtyMessage(message: StoredMessage, index: Int, vm: ArtyViewModel) {
                     Text(action.buttonLabel, color = ArtyColors.SignalText)
                 }
             }
-            val shownTools = ToolChips.shown(message.tools)
-            if (shownTools.isNotEmpty()) {
+            ToolChips.usedLine(message.tools)?.let {
                 Spacer(Modifier.size(6.dp))
-                Text(
-                    "used " + shownTools.distinct().joinToString(" · ") { it.substringAfter("__").replace('_', ' ') },
-                    style = MaterialTheme.typography.labelSmall, color = ArtyColors.TextFaint,
-                )
+                Text(it, style = MaterialTheme.typography.labelSmall, color = ArtyColors.TextFaint)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ArtyIconButton(onClick = { vm.speak(message.content) }, modifier = Modifier.size(36.dp)) {
@@ -476,15 +486,9 @@ private fun ArtyAvatar() {
 }
 
 @Composable
-private fun Thinking(since: Long, partial: String?, pick: TurnReport?, models: List<ModelOption>) {
-    var elapsed by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(since) {
-        while (true) {
-            elapsed = (System.currentTimeMillis() - since) / 1000
-            delay(500)
-        }
-    }
-    val dots = ".".repeat((elapsed % 3 + 1).toInt())
+private fun Thinking(since: Long, partial: String?, pick: TurnReport?, models: List<ModelOption>, onShowSteps: (() -> Unit)?) {
+    val elapsed = elapsedSeconds(since)
+    val dots = ".".repeat((elapsed % DOT_COUNT + 1).toInt())
     if (partial != null) {
         // The first sentences so far; the finished answer replaces this and starts the same way.
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -494,7 +498,21 @@ private fun Thinking(since: Long, partial: String?, pick: TurnReport?, models: L
                 Text("writing$dots", style = MaterialTheme.typography.labelLarge, color = ArtyColors.TextDim)
             }
             Column(Modifier.padding(start = 38.dp)) { ReplyModel(pick, models) }
+            onShowSteps?.let { StepsLine(ReplySteps.thinkingLine(elapsed), it) }
             MarkdownText(partial)
+        }
+        return
+    }
+    if (onShowSteps != null) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ArtyAvatar()
+                Spacer(Modifier.width(10.dp))
+                ThinkingDots(lit = (elapsed % DOT_COUNT).toInt())
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) { ReplyModel(pick, models) }
+            }
+            StepsLine(ReplySteps.thinkingLine(elapsed), onShowSteps)
         }
         return
     }
@@ -507,6 +525,34 @@ private fun Thinking(since: Long, partial: String?, pick: TurnReport?, models: L
         Column(Modifier.weight(1f)) { ReplyModel(pick, models) }
     }
 }
+
+@Composable
+private fun elapsedSeconds(since: Long): Long {
+    var elapsed by remember(since) { mutableLongStateOf((SystemClock.elapsedRealtime() - since) / MS_PER_SECOND) }
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(since, owner) {
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                elapsed = (SystemClock.elapsedRealtime() - since) / MS_PER_SECOND
+                delay(TICK_MS)
+            }
+        }
+    }
+    return elapsed
+}
+
+@Composable
+private fun ThinkingDots(lit: Int) {
+    Row(Modifier.clearAndSetSemantics { contentDescription = "Arty is thinking" }, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        repeat(DOT_COUNT) { dot ->
+            Box(Modifier.size(7.dp).clip(CircleShape).background(if (dot == lit) ArtyColors.TextDim else ArtyColors.LineStrong))
+        }
+    }
+}
+
+private const val DOT_COUNT = 3
+private const val TICK_MS = 500L
+private const val MS_PER_SECOND = 1000L
 
 @Composable
 private fun ReplyModel(report: TurnReport?, models: List<ModelOption>) {

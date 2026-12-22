@@ -7,6 +7,7 @@ from pathlib import Path
 import abilities
 import app_actions
 import calendar_feed
+import chat_search
 import connections
 import content_rules
 import content_screen
@@ -26,6 +27,7 @@ import safety
 import screen_review
 import shopping
 import said_to_them
+import skill_requests
 import style
 import tryout_places
 import undo
@@ -59,7 +61,7 @@ def needs_owner_data(said: str, client: str = "") -> bool:
             REMIND_REQUEST.search, CANCEL_REMINDER.match, undo.is_request, quick.asks_for_ips, quick.calendar_add, quick.list_add,
             email_watch.is_request, email_watch.is_unread_request, REMEMBER_REQUEST.match, FORGET_REQUEST.match,
             memory_tidy.is_restore_request, desktop_look.GRANT.search, desktop_look.REVOKE.search, desktop_look.is_request,
-            style.is_learn_request, style.is_new_draft)
+            style.is_learn_request, style.is_new_draft, chat_search.is_request, skill_requests.is_request)
     return any(ask(said) for ask in asks)
 
 

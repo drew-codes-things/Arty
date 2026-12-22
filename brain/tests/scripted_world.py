@@ -54,6 +54,9 @@ CONFIG = {"model": "m", "approval": RULES, "system_prompt": "", "lookups": [], "
 
 
 class RecordingHub:
+    silent_servers = frozenset()
+    is_silent_about = connections.ToolHub.is_silent_about
+
     def __init__(self, results=None):
         self.results = {**READS, **(results or {})}
         self.routes = {name: "x" for name in (*self.results, *CHANGES)}

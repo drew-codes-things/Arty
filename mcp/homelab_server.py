@@ -22,6 +22,7 @@ import xml.etree.ElementTree as ElementTree
 
 from mcp.server.fastmcp import FastMCP
 
+import key_proxy_client
 from remote import (PRIVATE_EXIT, PRIVATE_REFUSAL, clip, load_env_file, private_path, quoted,
                     resolve_outside_private_folders, ssh)
 from remote import text as remote_text
@@ -70,9 +71,9 @@ def _pve(method: str, path: str, params: dict | None = None):
     data = urllib.parse.urlencode(params).encode() if params and method != "GET" else None
     url = f"{PVE_URL}/api2/json{path}" + (f"?{urllib.parse.urlencode(params)}" if params and method == "GET" else "")
     request = urllib.request.Request(url, data=data, method=method, headers={"Authorization": f"PVEAPIToken={PVE_TOKEN}"})
-    context = _pve_context()
+    context = None if key_proxy_client.is_on() else _pve_context()
     try:
-        with urllib.request.urlopen(request, timeout=30, context=context) as response:
+        with key_proxy_client.opened(request, timeout=30, context=context) as response:
             return json.loads(response.read())["data"]
     except urllib.error.HTTPError as error:
         raise RuntimeError(f"Proxmox said {error.code}: {error.read().decode(errors='replace')[:200]}") from None
@@ -480,7 +481,7 @@ def service_status() -> str:
                 + proxmox_status())
     request = urllib.request.Request(f"{KUMA_URL}/metrics", headers={"Authorization": "Basic " + base64.b64encode(f":{KUMA_KEY}".encode()).decode()})
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:
+        with key_proxy_client.opened(request, timeout=20) as response:
             metrics = response.read().decode()
     except (urllib.error.URLError, TimeoutError) as error:
         return f"could not reach Uptime Kuma: {error}"
@@ -509,7 +510,7 @@ def _dav(method: str, path: str, body: bytes | None = None, headers: dict | None
     auth = base64.b64encode(f"{NC_USER}:{NC_PASSWORD}".encode()).decode()
     request = urllib.request.Request(NC_URL + path, data=body, method=method, headers={"Authorization": f"Basic {auth}", **(headers or {})})
     try:
-        with urllib.request.urlopen(request, timeout=120) as response:
+        with key_proxy_client.opened(request, timeout=120) as response:
             return response.read()
     except urllib.error.HTTPError as error:
         if error.code == 404:

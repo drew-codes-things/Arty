@@ -5,12 +5,21 @@ out only once it's complete and nothing will rewrite it, and Draft.finish makes 
 with everything already sent. Clients can then treat the sent pieces as an ordinary append-only stream.
 """
 import re
+import threading
 
 # The end of a sentence (or a line, for lists): where a piece of the answer can go out. Not a colon
 # mid-line ('The error message "TypeError: ...'), which often isn't the end of anything.
 SENTENCE_END = re.compile(r"(?<=[.!?])[ \t]+|\n+")
 ROUND_BREAK = "\n\n"
 FENCE = "```"
+HELD_OBJECTS = (r"(?:that|it|this)(?: (?:for you|up|out|up for you|out for you))?|for you|into (?:that|it)|about (?:that|it)|"
+                r"the (?:weather|forecast|file)|your (?:calendar|e-?mails?|inbox|servers?|lists?|reminders?)|"
+                r"at (?:that|it|the file|your (?:lists?|reminders?))|back")
+HOLDING_WORDS = re.compile(r"\s*(?:(?:(?:okay|ok|sure|right)[,.!]?\s+)?"
+                           rf"(?:let me (?:just |quickly )?(?:check|look|see|think|find out|work)(?: (?:{HELD_OBJECTS}))?|"
+                           rf"(?:i(?:'|\u2019)?m |i am )?(?:just )?(?:checking|looking|working)(?: (?:{HELD_OBJECTS}))?(?: for you)?(?: now)?|"
+                           r"(?:one|just a) moment|just a (?:second|sec)|give me (?:just )?(?:one|a) (?:moment|second|sec)|hold on)"
+                           r"(?: please|, please)?(?:\.{1,3}|!|\u2026)(?:\s+|\Z))+", re.IGNORECASE)
 
 
 def _in_code_block(text: str) -> bool:
@@ -37,6 +46,10 @@ def shared_length(sent: str, final: str) -> int:
 
 def shares_a_sentence(sent: str, final: str) -> bool:
     return bool(SENTENCE_END.search(final[:shared_length(sent, final)]))
+
+
+def without_holding_words(text: str) -> str:
+    return HOLDING_WORDS.sub("", text, count=1) if HOLDING_WORDS.match(text) else text
 
 
 def sentences_of(text: str) -> list[str]:
@@ -92,13 +105,31 @@ class Draft:
         self.used = 0             # how much of raw has gone out
         self.open = False
         self.holds_line = None
+        self.said_first = ""
+        self.heard_while_waiting: set[str] = set()
+        self.lock = threading.RLock()
+
+    def say_first(self, line: str) -> None:
+        with self.lock:
+            self.earlier = self.said_first = line
+            self.on_text(line)
+
+    def without_a_repeat(self, text: str) -> str:
+        if not self.said_first and not self.heard_while_waiting:
+            return text
+        first = next((line for line in self.heard_while_waiting if text.startswith(line)), "")
+        return without_holding_words(text.removeprefix(first).lstrip() if first else text)
+
+    def is_writing(self) -> bool:
+        return self.open and bool(self.raw[self.used:].strip())
 
     def everything(self) -> str:
         return _join(self.earlier, self.sent)
 
     def start_round(self, allowed: bool, holds_line=None):
         """A new model call. allowed=False holds this round back (its answer may be thrown away)."""
-        self.earlier, self.sent, self.raw, self.used, self.open = self.everything(), "", "", 0, allowed
+        with self.lock:
+            self.earlier, self.sent, self.raw, self.used, self.open = self.everything(), "", "", 0, allowed
         self.holds_line = holds_line
 
     def feed(self, piece: str, risky):
@@ -136,18 +167,20 @@ class Draft:
         self.used = max(self.used, len(self.raw))
 
     def _send(self, raw_piece: str):
-        text = self.tidy(raw_piece)
-        if self.sent:
-            self.sent += text
-            self.on_text(text)
-            return
-        text = text.lstrip()
-        if text:
-            self.sent = text
-            self.on_text(ROUND_BREAK + text if self.earlier else text)
+        with self.lock:
+            text = self.tidy(raw_piece)
+            if self.sent:
+                self.sent += text
+                self.on_text(text)
+                return
+            text = self.without_a_repeat(text).lstrip()
+            if text:
+                self.sent = text
+                self.on_text(ROUND_BREAK + text if self.earlier else text)
 
     def finish(self, final: str) -> str:
         """The answer to give, starting with exactly what was already sent."""
+        final = self.without_a_repeat(final) or final
         if not self.sent:
             return _join(self.earlier, final)
         rest = remainder(self.sent, final)

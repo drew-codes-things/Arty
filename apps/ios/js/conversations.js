@@ -45,6 +45,29 @@ function withCurrentModelName(conversation) {
   return conversation?.model === RETIRED_MAIN_MODEL ? { ...conversation, model: DEFAULT_MODEL } : conversation;
 }
 
+function keptMessages(conversation) {
+  return [conversation, ...(conversation.branches ?? [])].flatMap((branch) => branch.messages ?? []);
+}
+
+function countSteps(conversations) {
+  return conversations.flatMap(keptMessages).filter((message) => message.timeline).length;
+}
+
+function withoutOldestSteps(newestFirst, count) {
+  let left = count;
+  const withoutSteps = (message) => {
+    if (left === 0 || !message.timeline) return message;
+    left -= 1;
+    const { timeline, ...rest } = message;
+    return rest;
+  };
+  const shortened = (branch) => (branch.messages ? { ...branch, messages: branch.messages.map(withoutSteps) } : branch);
+  return newestFirst.toReversed().map((conversation) => {
+    const branches = conversation.branches?.map(shortened);
+    return { ...shortened(conversation), ...(branches ? { branches } : {}) };
+  }).toReversed();
+}
+
 export class ConversationStore {
   constructor(storage, { now = Date.now, newId = randomId } = {}) {
     this.storage = storage;
@@ -63,7 +86,17 @@ export class ConversationStore {
 
   writeAll(conversations) {
     const newestFirst = [...conversations].sort((a, b) => b.updated - a.updated).slice(0, MAX_CONVERSATIONS);
-    this.storage.setItem(CONVERSATIONS_KEY, JSON.stringify(newestFirst));
+    this.writeDroppingStepsWhenFull(newestFirst);
+  }
+
+  writeDroppingStepsWhenFull(newestFirst) {
+    try {
+      this.storage.setItem(CONVERSATIONS_KEY, JSON.stringify(newestFirst));
+    } catch (error) {
+      const stepsKept = countSteps(newestFirst);
+      if (stepsKept === 0) throw error;
+      this.writeDroppingStepsWhenFull(withoutOldestSteps(newestFirst, Math.ceil(stepsKept / 2)));
+    }
   }
 
   list() {

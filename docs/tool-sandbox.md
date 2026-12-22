@@ -113,6 +113,7 @@ These keep exactly the checks they had before this page existed, until each gets
 - `tasks_done`
 - `tasks_today`
 - `undo_app_action`
+- `voice_note`
 - `wake_pc`
 - `week_recap`
 - `work_out`

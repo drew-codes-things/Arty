@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 
+import check_ins
 import connections
+import digests
 import gpu_wait
 import held_actions
 import later_queue
@@ -8,6 +10,8 @@ import models
 import pc_lease
 import ratings
 import share_links
+import skill_requests
+import skill_use
 
 JSON_LINES = "application/x-ndjson"
 
@@ -81,6 +85,14 @@ def later_answer(method: str, rest: list[str], query: dict, body) -> tuple[int, 
     return None
 
 
+def digests_answer(method: str, rest: list[str], query: dict, body) -> tuple[int, object] | None:
+    return digests.answer(method, rest, body, connections.load_config())
+
+
+def check_ins_answer(method: str, rest: list[str], query: dict, body) -> tuple[int, object] | None:
+    return check_ins.answer(method, rest, body, connections.load_config())
+
+
 BAD_PC_SESSION = (f"send holder (1 to 100 letters, digits, - or _), state ({', '.join(pc_lease.STATES)}) and, "
                   "unless the state is ended, the model the session runs on")
 NOT_YOUR_SESSION = "that PC model session was started with another key; only that key or Arty's own key can change it"
@@ -110,7 +122,12 @@ def session_changed(seconds: float | None) -> tuple[int, object]:
     return 200, {"leased": seconds > 0, "seconds": seconds}
 
 
-ROUTES = {"ratings": ratings_answer, "wait": wait_answer, "later": later_answer, "shares": share_links.answer}
+def skills_answer(method: str, rest: list[str], query: dict, body) -> tuple[int, object] | None:
+    return skill_requests.answer(method, rest, body, skill_use.offered_now)
+
+
+ROUTES = {"ratings": ratings_answer, "wait": wait_answer, "later": later_answer, "digests": digests_answer, "check-ins": check_ins_answer,
+          "shares": share_links.answer, "skills": skills_answer}
 
 
 def answer(method: str, segments: list[str], query: dict, body,

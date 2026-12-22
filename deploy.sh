@@ -150,7 +150,7 @@ if [ "${#artybox_characters[@]}" -gt 0 ]; then
   artybox_parts+=(artybox-characters)
 fi
 tar czf "$bundle" --exclude=services/arty-desktop-egress.service --exclude='mcp/test_*.py' brain/*.py brain/persona.md brain/system-prompt.md brain/safety-prompt.md brain/brain.json \
-  mcp/*.py mcp/tool-hub.json hub/tool_hub.py hub/web_host.py hub/secret_scrub.py hub/public_proxy.py "$PINNED_DESKTOP_KEY" bin/ai-pull bin/ai-models bin/ai-use bin/ai-toolless bin/ai-engine-lib bin/arty-backup services/*.service \
+  mcp/*.py mcp/tool-hub.json hub/tool_hub.py hub/web_host.py hub/secret_scrub.py hub/public_proxy.py hub/key_proxy.py hub/tool_account.py "$PINNED_DESKTOP_KEY" bin/ai-pull bin/ai-models bin/ai-use bin/ai-toolless bin/ai-engine-lib bin/arty-backup bin/arty-remote-access bin/arty-key-proxy services/*.service \
   services/*.timer doclib/*.py doclib/retrieval_set.json \
   apps/ios/index.html apps/ios/app.css apps/ios/sw.js apps/ios/manifest.webmanifest apps/ios/js/*.js apps/ios/js/vendor/*.js \
   apps/ios/fonts/*.ttf apps/ios/icons/*.png -C "$own_apps_folder" own-apps.json home-owned-extra.txt "${artybox_parts[@]}"
@@ -191,7 +191,7 @@ mkdir -p /srv/ai/brain/state
 install -d -m 700 /srv/ai/backups
 install -m 644 deploy/mcp/* /srv/ai/mcp/
 install -d /srv/ai/hub
-install -m 644 deploy/hub/tool_hub.py deploy/hub/web_host.py deploy/hub/secret_scrub.py deploy/hub/public_proxy.py /srv/ai/hub/
+install -m 644 deploy/hub/tool_hub.py deploy/hub/web_host.py deploy/hub/secret_scrub.py deploy/hub/public_proxy.py deploy/hub/key_proxy.py deploy/hub/tool_account.py /srv/ai/hub/
 install -m 644 deploy/desktop_known_hosts /srv/ai/mcp/workspace_known_hosts
 install -m 755 deploy/bin/* /usr/local/bin/
 chmod 644 /usr/local/bin/ai-engine-lib
@@ -240,6 +240,7 @@ systemctl enable tool-hub
 systemctl enable docs-library docs-library-refresh.timer
 systemctl start docs-library-refresh.timer
 if [ -f /etc/arty-backup.key ]; then systemctl enable arty-backup.timer; systemctl start arty-backup.timer; else echo "nightly backups are off: make /etc/arty-backup.key (docs/setup.md, Backups) and deploy again"; fi
+systemctl try-restart arty-key-proxy
 systemctl restart tool-hub brain docs-library
 sleep 10
 systemctl is-active tool-hub brain docs-library

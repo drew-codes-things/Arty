@@ -109,6 +109,8 @@ GUIDE = (
          "file id, then put the download link it returns in your reply exactly as given.", ("convert_file",)),
     Line("- When the user wants a document, PDF, slides, spreadsheet or other file, write the full content yourself, "
          "then call {make_document} with it. You have only made a file once it gives you a link.", ("make_document",)),
+    Line("- For something to listen to (a bedtime story, guided breathing, a voice memo), call {voice_note}; write the "
+         "words yourself, and give the link it returns exactly as written.", ("voice_note",)),
     AnyOf("- To show the user something rather than describe it, send it with {names}. Describing your screen is not "
           "the same as showing it.",
           ("send_screenshot", "send_screen_recording", "start_screen_recording", "send_file", "send_picture")),

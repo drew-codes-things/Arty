@@ -82,7 +82,12 @@ export async function fetchLatest({ fetch, location }) {
   return latest;
 }
 
-export function createUpdateChecker({ fetch, location, settings, show, log, timers = { setTimeout, clearTimeout } }) {
+const browserTimers = {
+  setTimeout: (callback, delay) => setTimeout(callback, delay),
+  clearTimeout: (timer) => clearTimeout(timer),
+};
+
+export function createUpdateChecker({ fetch, location, settings, show, log, timers = browserTimers }) {
   let latest = null;
   let timer = null;
 

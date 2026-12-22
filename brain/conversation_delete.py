@@ -3,6 +3,7 @@ import later_queue
 import memory_facts
 import ratings
 import recall_left_out
+import spoken_answer
 import turn_records
 from api_support import ApiError
 
@@ -28,6 +29,7 @@ def delete(config: dict, chat_id: str, held_conversation: str) -> dict:
     except archive.ChatIsReplying:
         raise ApiError(409, STILL_REPLYING) from None
     replays = turn_records.records.drop_conversation(held_conversation)
+    spoken_answer.last_answers.forget(held_conversation)
     queued = sum(cancelled)
     if not removed and not replays and not queued:
         raise ApiError(404, NO_SUCH_CONVERSATION)

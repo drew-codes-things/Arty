@@ -43,6 +43,7 @@ data class ChatJob(
     val partial: String? = null,
     val report: TurnReport? = null,
     val wait: WaitInfo? = null,
+    val timeline: Timeline? = null,
 ) {
     val finished: Boolean get() = status != "running"
 }

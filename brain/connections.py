@@ -18,7 +18,9 @@ import online_replies
 import online_sharing
 import owner
 import persona_state
+import reply_steps
 import secret_scrub
+import step_words
 import tool_names
 import tryout_memory
 import tryout_tools
@@ -45,6 +47,7 @@ call_listeners: list = []
 MEMORY_STORE_WRITES = frozenset({"memory__create_entities", "memory__create_relations", "memory__add_observations",
                                  "memory__delete_entities", "memory__delete_observations", "memory__delete_relations"})
 MEMORY_WRITES_LOCK = threading.RLock()
+ONLY_MOVES_THE_BROWSER = frozenset({"workspace__browser_open", "workspace__browser_back", "workspace__browser_scroll"})
 USER_NAME = owner.configured_name(CONFIG_FILE)
 
 
@@ -297,10 +300,21 @@ def inline_refs(node, schemas, depth=0):
     return {key: inline_refs(value, schemas, depth + 1) for key, value in node.items() if key != "title"}
 
 
+def may_change_something(name: str) -> bool:
+    import pc_turn
+
+    return pc_turn.is_an_action(name) and name not in ONLY_MOVES_THE_BROWSER
+
+
+def tool_start(server: str) -> str:
+    return f"{server.replace('-', '_')}__"
+
+
 class ToolHub:
     def __init__(self):
         self.tools = []
         self.routes = {}
+        self.silent_servers = frozenset()
         self.loaded_at = 0.0
 
     def refresh(self):
@@ -318,7 +332,7 @@ class ToolHub:
                 operation = methods.get("post")
                 if not operation:
                     continue
-                name = f"{server.replace('-', '_')}__{path.strip('/')}"[:64]
+                name = f"{tool_start(server)}{path.strip('/')}"[:64]
                 parameters = {"type": "object", "properties": {}}
                 ref = (((operation.get("requestBody") or {}).get("content") or {}).get("application/json") or {}).get("schema", {}).get("$ref")
                 if ref:
@@ -326,9 +340,13 @@ class ToolHub:
                     parameters = {"type": "object", "properties": schema.get("properties", {}), "required": schema.get("required", [])}
                 tools.append({"type": "function", "function": {"name": name, "description": (operation.get("description") or operation.get("summary") or "")[:1024], "parameters": parameters}})
                 routes[name] = f"{HUB_URL}/{server}{path}"
+        self.silent_servers = frozenset(server for server in SERVERS if not any(name.startswith(tool_start(server)) for name in routes))
         if tools:
             self.tools, self.routes, self.loaded_at = tools, routes, time.time()
             log.info("loaded %d tools", len(tools))
+
+    def is_silent_about(self, name: str) -> bool:
+        return name.startswith(tuple(map(tool_start, self.silent_servers)))
 
     def call(self, name, arguments, limit=TOOL_RESULT_CHARS):
         with MEMORY_WRITES_LOCK if name in MEMORY_STORE_WRITES else contextlib.nullcontext():
@@ -349,15 +367,24 @@ class ToolHub:
 
             return tool_sandbox.run_confined(name, lambda: shopping.fetch_tool_text(arguments or {}), str)[:limit]
         tool_names.tell(name)
+        with reply_steps.tool(name, arguments) as ran:
+            return ran.came_back(self.answer_of_the_tool(route, name, arguments, limit))
+
+    def answer_of_the_tool(self, route, name, arguments, limit):
+        import tool_sandbox
+
         try:
             def asked():
                 return http_json(route, body=arguments or {}, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=900)
-            result = asked() if tryout_memory.takes(route) else tool_sandbox.run_confined(name, asked, str)
+
+            def answered():
+                return asked() if tryout_memory.takes(route) else tool_sandbox.run_confined(name, asked, reply_steps.failed)
+            result = answered() if may_change_something(name) else turn_trace.ended_by_a_stop(answered)
         except urllib.error.HTTPError as error:
             body = secret_scrub.scrubbed(error.read(TOOL_ERROR_READ_BYTES).decode(errors="replace"))
-            return f"{TOOL_ERROR}{error.code}: {body[:TOOL_ERROR_BODY_CHARS]}"
+            return reply_steps.failed(f"{TOOL_ERROR}{error.code}: {body[:TOOL_ERROR_BODY_CHARS]}")
         except (urllib.error.URLError, TimeoutError) as error:
-            return f"{TOOL_UNAVAILABLE}{secret_scrub.error_text(error)}"
+            return reply_steps.failed(f"{TOOL_UNAVAILABLE}{secret_scrub.error_text(error)}")
         text = held_actions.scrubbed_result(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False))
         tell_call_listeners(name, arguments, text)
         return text[:limit]
@@ -391,7 +418,7 @@ def complete_text(prompt: str, json_mode: bool = False, think: bool | None = Non
                                       **({"format": "json"} if json_mode else {})})
     wanted = (not json_mode and thinking_for(config, writing_job=True)) if think is None else think
     body = with_thinking(body, wanted)
-    with main_calls.writing_the_reply():
+    with main_calls.writing_the_reply(), reply_steps.step(step_words.ANSWERS):
         return (http_json(f"{ARTY_ENGINE_URL}/api/chat", body=body).get("message") or {}).get("content") or ""
 
 
@@ -400,4 +427,5 @@ def complete_without_thinking(prompt: str, json_mode: bool = False) -> str:
 
 
 def classify_text(prompt: str) -> str:
-    return complete_text(prompt, think=False)
+    with reply_steps.checking():
+        return complete_text(prompt, think=False)

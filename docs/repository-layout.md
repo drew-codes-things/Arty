@@ -4,7 +4,7 @@
 
 | Folder | What it is |
 |---|---|
-| `brain/`, `mcp/`, `bin/`, `services/`, `tests/` | The brain - persona, memory, the model and tool loop, tasks, schedules, briefings, the Arty API and its MCP tool servers (the [README](../README.md) and these docs) |
+| `brain/`, `mcp/`, `hub/`, `bin/`, `services/`, `tests/` | The brain - persona, memory, the model and tool loop, tasks, schedules, briefings, the Arty API, its MCP tool servers, the tool hub that runs them and the [key proxy](keys.md#the-key-proxy) (the [README](../README.md) and these docs) |
 | [`arty-pc/`](../arty-pc/) | Scripts for Arty's own computer - its browser agent, terminal, document reader and desktop look |
 | [`apps/desktop/`](../apps/desktop/) | Arty Desktop - voice, a small window and hands on your Linux PC, with the AppImage in `release/` |
 | [`apps/android/`](../apps/android/) | Arty for Android - chat, Updates, tasks, schedules and memory, with the APKs in `release/` |

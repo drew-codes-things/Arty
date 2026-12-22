@@ -1,4 +1,5 @@
 import collections
+import functools
 import io
 import json
 import os
@@ -38,6 +39,8 @@ NEEDS_TEXT = "text must be a sentence to speak"
 TOO_LONG = f"one sentence to speak can be at most {MAX_SENTENCE_CHARS} characters"
 MOSTLY = 0.5
 MIN_WORD_SCORE = 2
+SCRIPTS_REMEMBERED = 4096
+MAYBE_NOT_LATIN = re.compile(r"[^\x00-\u024f]|[\u00aa\u00b5\u00ba]")
 WORD = re.compile(r"[^\W\d_]+")
 SCRIPT_LANGUAGES = {
     "CYRILLIC": frozenset({"ru", "uk", "bg", "sr", "mk", "be", "kk"}),
@@ -72,6 +75,9 @@ LATIN_WORDS = {
 }
 
 
+LANGUAGES_OF_WORD = {word: [language for language, listed in LATIN_WORDS.items() if word in listed] for word in frozenset().union(*LATIN_WORDS.values())}
+
+
 class VoiceError(Exception):
     pass
 
@@ -88,11 +94,14 @@ def configured_address() -> tuple[str, int] | None:
     return host.strip("[]"), int(port)
 
 
+@functools.lru_cache(maxsize=SCRIPTS_REMEMBERED)
 def script_of(character: str) -> str:
     return unicodedata.name(character, "").split(" ", 1)[0]
 
 
 def script_languages(text: str) -> frozenset | None:
+    if not MAYBE_NOT_LATIN.search(text):
+        return None
     letters = [character for character in text if character.isalpha()]
     if not letters:
         return None
@@ -105,8 +114,8 @@ def script_languages(text: str) -> frozenset | None:
 
 def word_languages(text: str) -> frozenset:
     words = [word.casefold() for word in WORD.findall(text)]
-    scores = {language: sum(word in listed for word in words) for language, listed in LATIN_WORDS.items()}
-    best = max(scores.values())
+    scores = collections.Counter(language for word in words for language in LANGUAGES_OF_WORD.get(word, ()))
+    best = max(scores.values(), default=0)
     if best == 0:
         return frozenset()
     leaders = frozenset(language for language, score in scores.items() if score == best)
@@ -338,7 +347,7 @@ def sentence_from(request) -> str:
     return text
 
 
-def speak(request, make_link=VoiceLink) -> bytes:
+def speak(request, make_link=VoiceLink, worded=str) -> bytes:
     text = sentence_from(request)
     address = configured_address()
     if address is None:
@@ -349,6 +358,6 @@ def speak(request, make_link=VoiceLink) -> bytes:
     try:
         if not voice_speaks(text, known_languages.of(link)):
             raise ApiError(422, OTHER_LANGUAGE)
-        return link.wav(text)
+        return link.wav(worded(text))
     except VoiceError as error:
         raise ApiError(502, NOT_ANSWERING) from error

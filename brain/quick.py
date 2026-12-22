@@ -59,15 +59,15 @@ def refers_back(text: str) -> bool:
 SHORT_ASK = re.compile(r"^\W*(?:(?:hey |hi )?arty,?\s*)?(?:please\s+)?(?:can|could|would|will) you\s+(?:please\s+)?"
                        r"(?P<heard>[^\W\d_][\w'’]*(?:\s+(?!please\b)[^\W\d_][\w'’]*)?)(?:\s+please)?[\s?.!]*$", re.IGNORECASE)
 CLEAR_SHORT_ASKS = {
-    "add", "answer", "be", "book", "buy", "call", "calm", "cancel", "change", "check", "close", "code", "come", "continue",
-    "cook", "count", "cry", "dance", "delete", "do", "draw", "dream", "drink", "drive", "eat", "email", "explain", "feel",
-    "find", "finish", "fix", "fly", "focus", "forget", "get", "give", "go", "guess", "hear", "help", "hurry", "imagine",
-    "install", "joke", "keep", "laugh", "learn", "leave", "lie", "listen", "look", "love", "make", "message", "move", "not",
+    "add", "answer", "be", "book", "bounce", "bow", "buy", "call", "calm", "cancel", "change", "check", "chuckle", "clap", "close", "code", "come", "continue",
+    "cook", "count", "cry", "curtsy", "dance", "delete", "do", "draw", "dream", "drink", "drive", "eat", "email", "explain", "feel",
+    "find", "finish", "fix", "fly", "focus", "forget", "get", "giggle", "give", "go", "guess", "hear", "help", "hurry", "imagine",
+    "install", "joke", "keep", "laugh", "learn", "leave", "lie", "listen", "look", "love", "make", "message", "move", "nod", "not",
     "open", "order", "pause", "play", "pray", "pretend", "print", "read", "relax", "remember", "remind", "remove", "repeat",
-    "reply", "respond", "restart", "resume", "rhyme", "run", "save", "say", "search", "see", "send", "set", "show", "sing",
-    "skip", "sleep", "smell", "smile", "speak", "spell", "start", "stop", "summarise", "summarize", "swear", "swim",
+    "reply", "respond", "restart", "resume", "rhyme", "run", "salute", "save", "say", "search", "see", "send", "set", "show", "shrug", "sing",
+    "skip", "sleep", "smell", "smile", "speak", "spell", "start", "stop", "stretch", "summarise", "summarize", "swear", "swim",
     "switch", "talk", "taste", "teach", "tell", "text", "think", "translate", "try", "turn", "type", "understand", "undo",
-    "update", "wait", "wake", "walk", "watch", "work", "write",
+    "update", "wait", "wake", "walk", "watch", "wave", "work", "write", "yawn",
 }
 DIDNT_CATCH = "Sorry, I didn't catch that: \"{heard}\". What would you like me to do?"
 

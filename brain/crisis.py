@@ -1,0 +1,118 @@
+import json
+import re
+from datetime import datetime
+
+import connections
+import crisis_words
+import safety
+import turn_manner
+
+from archive import message_text
+from reply_rules import NOT_FOR_ME, user_words
+
+HEAVY_HOURS = 24
+FEWEST_DIGITS_OF_A_HELP_LINE = 5
+HELP_FOR_YOU = "You don't have to carry this on your own: {help}"
+FIELDS_FOR_TEXT = ("reply", "answer", "message", "text", "response", "content", "output", "summary")
+JSON_REPLY = re.compile(r"(?P<before>\s*(?:```(?:json)?\s*\n)?)(?P<json>[\[{].*[\]}])(?P<after>\s*(?:\n```)?\s*)", re.DOTALL)
+JSON_STARTS = ("{", "[", "```")
+PHONE_NUMBER = re.compile(r"\d(?: ?\d)+")
+
+
+def is_a_finished_reply(message: dict) -> bool:
+    return message.get("role") == "assistant" and not message.get("tool_calls") and bool(message_text(message).strip())
+
+
+def messages_answered(messages: list) -> int:
+    return next((index + 1 for index in range(len(messages) - 1, -1, -1) if is_a_finished_reply(messages[index])), 0)
+
+
+def newest_words(messages: list, client: str = "") -> str:
+    said = [user_words(message_text(message), client) for message in messages[messages_answered(messages):] if message.get("role") == "user"]
+    return "\n".join(text for text in said if text)
+
+
+def earlier_words(messages: list) -> str:
+    return "\n".join(message_text(message) for message in messages[:messages_answered(messages)] if message.get("role") in ("user", "assistant"))
+
+
+def heard(messages: list, client: str = "") -> str:
+    return crisis_words.level_after(newest_words(messages, client), earlier_words(messages))
+
+
+def help_line_number(crisis_help: str) -> str:
+    numbers = (found.replace(" ", "") for found in PHONE_NUMBER.findall(crisis_help))
+    return next((number for number in numbers if len(number) >= FEWEST_DIGITS_OF_A_HELP_LINE), "")
+
+
+def names_the_help(text: str, crisis_help: str) -> bool:
+    if number := help_line_number(crisis_help):
+        return number in text.replace(" ", "")
+    return " ".join(crisis_help.split()) in " ".join(text.split())
+
+
+def was_named_before(messages: list, crisis_help: str) -> bool:
+    return any(message.get("role") == "assistant" and names_the_help(message_text(message), crisis_help) for message in messages)
+
+
+def is_no_reply(answer: str) -> bool:
+    return not answer.strip() or answer.strip() == NOT_FOR_ME
+
+
+def with_the_line(answer: str, line: str) -> str:
+    found = JSON_REPLY.fullmatch(answer)
+    try:
+        told = json.loads(found["json"]) if found else None
+    except ValueError:
+        told = None
+    if not isinstance(told, dict | list):
+        return f"{answer.rstrip()}\n\n{line}"
+    field = next((name for name in FIELDS_FOR_TEXT if isinstance(told.get(name), str)), None) if isinstance(told, dict) else None
+    if field is None:
+        return answer
+    told[field] = f"{told[field].rstrip()}\n\n{line}"
+    return f"{found['before']}{json.dumps(told, ensure_ascii=False)}{found['after']}"
+
+
+class HeldWhileJson:
+    def __init__(self, on_text):
+        self.on_text = on_text
+        self.is_json = None
+
+    def __call__(self, piece: str) -> None:
+        if self.is_json is None and piece.strip():
+            self.is_json = piece.lstrip().startswith(JSON_STARTS)
+        if not self.is_json:
+            self.on_text(piece)
+
+
+def with_help(answer: str, level: str, messages: list, crisis_help: str | None = None) -> str:
+    crisis_help = crisis_help or safety.DEFAULT_CRISIS_HELP
+    if not level:
+        return answer
+    if level in safety.FIXED_REPLIES:
+        return safety.reply_to_danger(level, crisis_help, earlier_words(messages))
+    line = HELP_FOR_YOU.format(help=crisis_help)
+    if is_no_reply(answer):
+        return line
+    if names_the_help(answer, crisis_help) or was_named_before(messages, crisis_help):
+        return answer
+    return with_the_line(answer, line)
+
+
+def is_heavy(text: str) -> bool:
+    return crisis_words.level(text) not in (crisis_words.NOTHING, crisis_words.UNCLEAR_DOSE)
+
+
+def is_a_heavy_talk(messages: list) -> bool:
+    return any(message.get("role") == "user" and is_heavy(message_text(message)) for message in messages)
+
+
+def was_heavy_lately(config: dict, now: datetime) -> bool:
+    return any(map(is_heavy, turn_manner.recent_user_texts(config, now, HEAVY_HOURS)))
+
+
+def keep_it_gentle(messages: list | None = None, config: dict | None = None, now: datetime | None = None) -> bool:
+    if messages is not None:
+        return is_a_heavy_talk(messages)
+    return was_heavy_lately(connections.load_config() if config is None else config, now or datetime.now())

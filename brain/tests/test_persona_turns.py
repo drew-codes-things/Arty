@@ -184,7 +184,7 @@ class WhatStaysPrivate(WithAnImport):
         config = {**self.config, "persona": "", "system_prompt": "Use tools with care."}
         with unittest.mock.patch.object(starfire_rules, "system_prompt", side_effect=prompting.system_prompt) as made, \
                 unittest.mock.patch.object(starfire_rules, "checked_request",
-                                           return_value=("m", "hi", unittest.mock.MagicMock(), [], "", False)), \
+                                           return_value=("m", "hi", unittest.mock.MagicMock(caller="hi"), [], "", False)), \
                 unittest.mock.patch.object(starfire_rules, "declined_turn", return_value=None), \
                 unittest.mock.patch.object(starfire_rules, "unanswered_verdict", return_value=(None, [])), \
                 unittest.mock.patch.object(starfire_rules, "unanswered_requests", return_value=[]):

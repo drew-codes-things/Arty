@@ -20,7 +20,7 @@ ASKED_SHOWN = 60
 FAILED_SHOWN = 15
 LEARNED_SHOWN = 20
 NOT_ASKED = ("[background task", "[daily briefing")
-FAILED_ANSWER = re.compile(r"^\W*(?:sorry, the model failed|i ran out of time|i stopped after too many tool steps|"
+FAILED_ANSWER = re.compile(r"^\W*(?:sorry, the model failed|i ran out of time|i stopped after too many tool steps|i used all my steps|"
                            r"i couldn['’]?t|i could not|i didn['’]?t manage|that message is too long)", re.IGNORECASE)
 SUM_UP = ("Sum this up talking to the user as \"you\" (\"You asked me about...\", \"We sorted out...\"), including what "
           "didn't work and what you learned. Don't write it as their own post or in their voice unless they ask for a post.")

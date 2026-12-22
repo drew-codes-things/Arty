@@ -607,6 +607,7 @@ class Browser:
         self.crashed_tabs = set()
         self.own_hosts = frozenset()
         self.blocked_route = None
+        self.answered = ("", 0)
 
     def page(self):
         if self.context is None or self.browser is None or not self.browser.is_connected() or not self.browser.contexts:
@@ -759,6 +760,9 @@ class Browser:
         full_text = page.inner_text("body")
         title = page.title()
         result = {"title": title, "url": page.url, "text": full_text[:TEXT_LIMIT] if with_text else "", "elements": elements}
+        address, status = self.answered
+        if status and address == page.url:
+            result["status"] = status
         reason = blocked_reason(page, title, full_text)
         if reason:
             result["blocked"] = reason
@@ -806,7 +810,8 @@ class Browser:
                 url = "https://" + url
             self.refuse_own_app(url)
             self.close_other_tabs(page)
-            page.goto(url, wait_until="domcontentloaded")
+            answer = page.goto(url, wait_until="domcontentloaded")
+            self.answered = (page.url, answer.status if answer is not None else 0)
             page.wait_for_timeout(1500)
             accept_cookies(page)
             return self.snapshot(page)

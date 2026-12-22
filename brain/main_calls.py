@@ -1,8 +1,8 @@
+import contextvars
 import io
 import json
 import logging
 import re
-import threading
 import time
 import urllib.error
 import urllib.parse
@@ -12,7 +12,9 @@ from dataclasses import dataclass, field
 
 import engine_guard
 import models
+import reply_steps
 import secret_scrub
+import step_words
 import turn_limits
 import turn_trace
 
@@ -130,50 +132,49 @@ def main_for(url: str, body) -> MainModel | None:
     return main if main is not None and names_the_main(main, body.get("model")) else None
 
 
-_local = threading.local()
+_replying: contextvars.ContextVar[bool] = contextvars.ContextVar("main_calls_replying", default=False)
+_sharing: contextvars.ContextVar[bool] = contextvars.ContextVar("main_calls_sharing", default=False)
+_pinned: contextvars.ContextVar[bool] = contextvars.ContextVar("main_calls_pinned", default=False)
+_client_is_here: contextvars.ContextVar[Callable[[], bool] | None] = contextvars.ContextVar("main_calls_client_is_here", default=None)
 
 
 @contextmanager
 def writing_the_reply():
-    earlier = getattr(_local, "replying", False)
-    _local.replying = True
+    token = _replying.set(True)
     try:
         yield
     finally:
-        _local.replying = earlier
+        _replying.reset(token)
 
 
 @contextmanager
 def sharing_the_card():
-    earlier = getattr(_local, "sharing", False)
-    _local.sharing = True
+    token = _sharing.set(True)
     try:
         yield
     finally:
-        _local.sharing = earlier
+        _sharing.reset(token)
 
 
 def may_use_the_card_mate() -> bool:
-    return (getattr(_local, "sharing", False) and not getattr(_local, "replying", False)
-            and engine_guard.current() is None)
+    return _sharing.get() and not _replying.get() and engine_guard.current() is None
 
 
 @contextmanager
 def only_the_main():
-    earlier = getattr(_local, "pinned", False)
-    _local.pinned = True
+    token = _pinned.set(True)
     try:
         yield
     finally:
-        _local.pinned = earlier
+        _pinned.reset(token)
 
 
 def is_pinned_to_the_main() -> bool:
-    return getattr(_local, "pinned", False)
+    return _pinned.get()
 
 
 def is_a_reply() -> bool:
-    return getattr(_local, "replying", False)
+    return _replying.get()
 
 
 _card_mates: list[Callable[[], set[str]]] = []
@@ -283,21 +284,20 @@ clock = time.monotonic
 
 @contextmanager
 def answering_while(client_is_here: Callable[[], bool]):
-    earlier = getattr(_local, "client_is_here", None)
-    _local.client_is_here = client_is_here
+    token = _client_is_here.set(client_is_here)
     try:
         yield
     finally:
-        _local.client_is_here = earlier
+        _client_is_here.reset(token)
 
 
 def client_has_gone() -> bool:
-    client_is_here = getattr(_local, "client_is_here", None)
+    client_is_here = _client_is_here.get()
     return client_is_here is not None and not client_is_here()
 
 
 def client_watch() -> Callable[[], bool] | None:
-    return getattr(_local, "client_is_here", None)
+    return _client_is_here.get()
 
 
 def sent_when_the_card_is_free(body: dict, send, may_send_again: Callable[[], bool]):
@@ -312,7 +312,8 @@ def sent_when_the_card_is_free(body: dict, send, may_send_again: Callable[[], bo
                 raise readable_copy(error) from None
             log.info("the engine is busy with another model (%s); asking %s again", turn_limits.for_the_log(said[:200]), body.get("model"))
         paused_at = clock()
-        pause(BUSY_PAUSE_SECONDS)
+        with reply_steps.step(step_words.WAITS_FOR_ENGINE):
+            pause(BUSY_PAUSE_SECONDS)
         turn_trace.waited_for_the_card(clock() - paused_at)
 
 

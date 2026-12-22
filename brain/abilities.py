@@ -48,6 +48,9 @@ ALWAYS = [
     "work things out exactly (\"what's 15% of 240\")",
     "remember what you tell me, and what we talked about before",
     "undo the last thing I set or added (\"undo that\")",
+    "send you a regular digest on topics you pick, with your calendar, tasks, notes and unread mail count if you want (\"every "
+    "Sunday at 9 send me a digest about electric cars\")",
+    "check in with you on days you pick and ask how things are, with one question (\"check in with me every evening at 8\")",
     "in the phone app: open a call or a ready-written text for you to press call or send (\"text Sam saying I'm late\")",
 ]
 CANT = ("place calls or send texts myself (in the phone app I'll open them for you to press call or send), control "

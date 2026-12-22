@@ -4,6 +4,7 @@ from datetime import datetime
 
 import calendar_feed
 import connections
+import crisis
 import date_gap
 import follow_ups
 import notify
@@ -223,6 +224,6 @@ def send_calendar_and_deadline_reminders():
 def send_follow_ups(now: datetime | None = None, config: dict | None = None):
     config = connections.load_config() if config is None else config
     questions = follow_ups.due_follow_ups(now, send=config.get("follow_ups", True) is not False)
-    if questions:
+    if questions and not crisis.keep_it_gentle(config=config, now=now):
         reply_wait.deliver_after_the_reply(notify.send, follow_ups.FOLLOW_UP_TITLE, " ".join(questions), name="follow-up",
                                            category=notify.ARTY)

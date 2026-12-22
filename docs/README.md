@@ -13,7 +13,7 @@ Guides and reference for Arty. Each app and part also has its own README in its 
 | [How Arty works](how-it-works.md) | Which app talks to what, and where ArtyEngine fits |
 | [Reading files, spreadsheets and the camera](reading-files-and-the-camera.md) | PDFs, Word files, exact spreadsheet sums, photos, and the webcam and phone camera |
 | [Features](features.md) | The full list of what Arty does |
-| [Background jobs](background-jobs.md) | Watchers, the daily briefing and inbox tidy: what to ask, the limits and what they may never do |
+| [Background jobs](background-jobs.md) | Watchers, the daily briefing, inbox tidy, digests and check-ins: what to ask, the limits and what they may never do |
 | [Watchers and quiet hours](watchers-and-quiet-hours.md) | Arty watching model servers, CI runs, jobs and bottlenecks for you, and staying silent at the hours you choose |
 | [Limitations](limitations.md) | What to know before relying on it |
 | [What is in the repository](repository-layout.md) | Every folder and what it is for |
@@ -38,7 +38,9 @@ Guides and reference for Arty. Each app and part also has its own README in its 
 | Page | What it covers |
 |---|---|
 | [The Arty API](API.md) | Every route the apps and your own code can call |
+| [Showing the steps of a reply](steps.md) | What an app does to show Arty's timeline while it thinks and after |
 | [Who can run Arty's tools](tools-trust-boundary.md) | Which routes need a key, and what the checks do and do not cover |
+| [Which program holds which key](keys.md) | Every key, what its holder could do with it, and the key proxy that keeps three of them out of the tools' reach |
 | [What each tool may touch](tool-sandbox.md) | The folders, web addresses and programs each tool is allowed, and how the brain enforces them |
 
 ## Release notes

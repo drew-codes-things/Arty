@@ -609,6 +609,51 @@ body:has(> .setup:not([hidden])) {
 .remote-composer .row { flex-wrap: nowrap; gap: var(--s-2); }
 .remote-composer .button.small { min-height: var(--touch); }
 
+.steps-line {
+  display: inline-flex; align-items: center; align-self: flex-start; gap: 2px; min-height: var(--touch); padding: 0; border: 0;
+  border-radius: var(--r-sm); background: none; color: var(--muted); font-size: var(--fs-sm); text-align: left;
+}
+.steps-line:hover { color: var(--text); }
+.steps-chevron { display: inline-flex; flex: none; color: var(--faint); transition: transform var(--dur) var(--ease); }
+.steps-chevron svg { width: 16px; height: 16px; }
+.steps-sheet { position: fixed; inset: 0; z-index: 25; display: flex; align-items: flex-end; justify-content: center; }
+.steps-scrim { position: absolute; inset: 0; background: var(--scrim); animation: fade-in var(--dur) var(--ease); }
+.steps-panel {
+  position: relative; display: flex; flex-direction: column; width: min(560px, 100%); max-height: 80%; min-height: 40%;
+  padding: 0 var(--safe-right) var(--safe-bottom) var(--safe-left); border: 1px solid var(--line); border-bottom: 0;
+  border-radius: var(--r-xl) var(--r-xl) 0 0; background: var(--surface); box-shadow: var(--shadow-2); animation: sheet-in var(--dur-rise) var(--ease);
+}
+@keyframes sheet-in { from { transform: translateY(40px); opacity: 0; } }
+.steps-handle { align-self: center; width: 36px; height: 4px; margin-top: var(--s-2); border-radius: var(--r-pill); background: var(--line-strong); }
+.steps-head { display: flex; align-items: center; justify-content: space-between; padding: var(--s-1) var(--s-2) var(--s-1) var(--s-5); }
+.steps-head h2 { font-size: var(--fs-xl); }
+.steps-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--s-1) var(--s-5) var(--s-5); }
+.steps-scroll:focus-visible { outline-offset: -2px; }
+.steps-list, .steps-pages { margin: 0; padding: 0; list-style: none; }
+.steps-row { position: relative; display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: var(--s-3); padding-bottom: var(--s-4); font-size: var(--fs-md); --steps-line: 1.45em; }
+.steps-row:not(:last-child)::before { content: ""; position: absolute; top: calc(var(--steps-line) + 2px); bottom: -2px; left: 9.5px; width: 1px; background: var(--line-strong); }
+.steps-dot { justify-self: center; width: 7px; height: 7px; margin-top: calc((var(--steps-line) - 7px) / 2); border-radius: 50%; background: var(--faint); }
+.steps-globe { display: grid; place-items: center; height: var(--steps-line); color: var(--muted); }
+.steps-globe svg { width: 18px; height: 18px; }
+.steps-row.failed .steps-dot, .steps-row.live .steps-dot { background: var(--accent); }
+.steps-row.failed .steps-label, .steps-row.failed .steps-globe { color: var(--accent-text); }
+.steps-row.waiting .steps-dot { background: var(--warn); }
+.steps-row.live .steps-dot { width: 9px; height: 9px; margin-top: calc((var(--steps-line) - 9px) / 2); animation: typing 1.1s ease-in-out infinite; }
+.steps-words { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--s-2); min-width: 0; line-height: 1.45; overflow-wrap: anywhere; }
+.steps-note { color: var(--faint); font-size: var(--fs-xs); }
+.steps-detail { flex-basis: 100%; color: var(--muted); font-size: var(--fs-sm); }
+.steps-toggle {
+  position: relative; width: 100%; min-height: var(--touch); align-content: flex-start; margin: 0; padding: 0 var(--s-5) 0 0; border: 0; border-radius: var(--r-xs);
+  background: none; color: inherit; text-align: left;
+}
+.steps-toggle .steps-chevron { position: absolute; top: calc((var(--steps-line) - 16px) / 2); right: 0; }
+.steps-toggle[aria-expanded="true"] .steps-chevron { transform: rotate(90deg); }
+.steps-pages { display: grid; gap: 2px; margin-top: var(--s-1); }
+.steps-pages a, .steps-pages li > span { display: flex; flex-direction: column; justify-content: center; min-height: var(--touch); padding: var(--s-1) var(--s-3); border-radius: var(--r-sm); background: var(--hover); color: var(--text); text-decoration: none; }
+.steps-pages a:active { background: var(--press); }
+.steps-page-title, .steps-page-site { overflow-wrap: anywhere; font-size: var(--fs-sm); line-height: 1.4; }
+.steps-page-site { color: var(--faint); font-size: var(--fs-xs); }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: .001ms !important;

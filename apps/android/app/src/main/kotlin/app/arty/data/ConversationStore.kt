@@ -3,6 +3,8 @@ package app.arty.data
 import app.arty.core.Attachment
 import app.arty.core.Delivery
 import app.arty.core.MainModel
+import app.arty.core.ReplySteps
+import app.arty.core.Timeline
 import app.arty.core.TurnReport
 import app.arty.core.TurnStatus
 import org.json.JSONArray
@@ -29,6 +31,7 @@ data class StoredMessage(
     val attempts: Int = 0,
     val retryAt: Long = 0L,
     val mayBeTaken: Boolean = false,
+    val timeline: Timeline? = null,
 )
 
 /** One chat. [pendingJobId] is set while Arty is still answering, so the reply survives the app closing. */
@@ -120,6 +123,7 @@ class ConversationStore(root: File) : ConversationStorage {
                     .put("attempts", message.attempts)
                     .put("retryAt", message.retryAt)
                     .put("mayBeTaken", message.mayBeTaken)
+                    .put("timeline", message.timeline?.let(ReplySteps::toJson) ?: JSONObject.NULL)
                     .put("attachments", JSONArray().apply {
                         message.attachments.forEach {
                             put(JSONObject().put("id", it.fileId).put("name", it.name).put("mime", it.mime).put("kind", it.kind).put("size", it.size))
@@ -159,6 +163,7 @@ class ConversationStore(root: File) : ConversationStorage {
                     attempts = message.optInt("attempts"),
                     retryAt = message.optLong("retryAt"),
                     mayBeTaken = message.optBoolean("mayBeTaken"),
+                    timeline = ReplySteps.stored(ReplySteps.read(message.optJSONObject("timeline"))),
                     attachments = (0 until attachments.length()).map { at ->
                         val file = attachments.getJSONObject(at)
                         Attachment(file.getString("id"), file.optString("name"), file.optString("mime"), file.optString("kind", "other"), file.optLong("size"))

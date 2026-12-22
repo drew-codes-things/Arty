@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass, field
 
 import pc_turn
+import reply_steps
 import turn_trace
 
 KEEP_SECONDS = 3600
@@ -70,8 +71,11 @@ class TurnRecord:
     past_last_stop: bool = False
     result_cards: list[dict] = field(default_factory=list)
     result_cards_left_out: int = 0
+    speech: list[str] = field(default_factory=list)
     heard: str | None = None
     test: str = ""
+    timeline: reply_steps.Timeline | None = None
+    help_text: str = ""
     trace: turn_trace.TurnTrace = field(default_factory=turn_trace.TurnTrace)
     changed: threading.Condition = field(default_factory=threading.Condition, repr=False)
 
@@ -88,11 +92,21 @@ class TurnRecord:
 
     def stopped_text(self) -> str:
         with self.changed:
-            return "".join(self.partial[:self.texts_before_stop])
+            return "".join(self.partial[:self.texts_before_stop]) or self.help_text
 
     def shown_text(self) -> str:
         with self.changed:
             return "".join(self.shown_texts())
+
+    def keep_steps(self, timeline: reply_steps.Timeline) -> None:
+        self.timeline = timeline
+        timeline.listen(self.tell_of_news)
+        if self.stopped:
+            timeline.end()
+
+    def tell_of_news(self) -> None:
+        with self.changed:
+            self.changed.notify_all()
 
     def add_text(self, text: str) -> None:
         with self.changed:
@@ -115,14 +129,31 @@ class TurnRecord:
                 self.result_cards_left_out += 1
             self.changed.notify_all()
 
+    def add_speech(self, text: str) -> bool:
+        with self.changed:
+            if self.stopped:
+                return False
+            self.speech.append(text)
+            return True
+
+    def settle_speech(self, texts: list[str]) -> None:
+        with self.changed:
+            if not self.stopped:
+                self.speech = list(texts)
+
+    def shown_speech(self) -> str:
+        with self.changed:
+            return " ".join(self.speech)
+
     def shown_result_cards(self) -> list[dict]:
         with self.changed:
             more = [more_card(self.key, self.result_cards_left_out)] if self.result_cards_left_out else []
             return [*more, *self.result_cards]
 
-    def wait_for_news(self, texts_seen: int, seconds: float) -> tuple[list[str], bool]:
+    def wait_for_news(self, texts_seen: int, seconds: float, has_more=lambda: False) -> tuple[list[str], bool]:
         with self.changed:
-            self.changed.wait_for(lambda: len(self.shown_texts()) > texts_seen or not self.is_running or self.stopped, seconds)
+            self.changed.wait_for(lambda: len(self.shown_texts()) > texts_seen or not self.is_running or self.stopped or has_more(),
+                                  seconds)
             return self.shown_texts()[texts_seen:], not self.is_running or self.stopped
 
     def wait_until_finished(self, seconds: float) -> bool:
@@ -236,6 +267,8 @@ class TurnRecords:
             if record.is_running and not record.stopped and not record.past_last_stop:
                 record.stopped = True
                 record.texts_before_stop = len(record.partial)
+                if record.timeline is not None:
+                    record.timeline.end()
                 record.trace.cancel()
                 record.changed.notify_all()
         return record
@@ -344,7 +377,11 @@ def view(record: TurnRecord, held: list[dict]) -> dict:
             "answer": shown_answer(record), "steps": [step_view(step) for step in record.steps],
             "last_confirmed_step": confirmed_step(record), "pending": [*pending_tool_calls(record), *held],
             "finish_reason": record.finish_reason if record.state == DONE else "", "heard": record.heard,
-            "result_cards": record.shown_result_cards()}
+            "result_cards": record.shown_result_cards(), **timeline_field(record)}
+
+
+def timeline_field(record: TurnRecord) -> dict:
+    return {reply_steps.TIMELINE_KEY: record.timeline.view()} if record.timeline is not None else {}
 
 
 records = TurnRecords()

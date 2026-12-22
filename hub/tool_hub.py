@@ -23,6 +23,7 @@ from mcp.types.jsonrpc import CONNECTION_CLOSED
 
 import public_proxy
 import secret_scrub
+import tool_account
 import web_host
 
 KEY_VARIABLE = "MCPO_API_KEY"
@@ -96,7 +97,9 @@ def load_servers(config_path: Path) -> dict[str, StdioServerParameters]:
     servers = config.get("mcpServers") if isinstance(config, dict) else None
     if not isinstance(servers, dict) or not servers:
         raise ValueError(f"{config_path} needs an mcpServers object naming at least one server")
-    return {name: server_parameters(name, spec) for name, spec in servers.items()}
+    is_on = tool_account.is_key_proxy_on(os.environ)
+    return {name: server_parameters(name, tool_account.behind_key_proxy(name, spec) if is_on else spec)
+            for name, spec in servers.items()}
 
 
 def uses_the_public_proxy(parameters: dict[str, StdioServerParameters]) -> bool:

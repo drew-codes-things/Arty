@@ -108,6 +108,10 @@ def _today() -> list[dict]:
     return list(answer.get("overdue", [])) + list(answer.get("today", []))
 
 
+def due_tasks() -> list[dict]:
+    return _today()
+
+
 def tasks_today(arguments: dict) -> str:
     tasks = _today()
     if not tasks:

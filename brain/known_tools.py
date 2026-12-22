@@ -21,10 +21,11 @@ ONLY_READS = frozenset({
     "chrome_tabs", "chrome_read", "chrome_find", "chrome_look", "chrome_scroll", "arty_browser_open", "arty_browser_read",
     "arty_browser_find", "arty_browser_look", "arty_browser_scroll",
 })
+ASKS_UNLESS_ASKED_FOR = frozenset({"voice_note"})
 STAYS_AT_HOME = frozenset({
     "ask_user", "notify_user", "note_save", "note_delete", "keep_add", "list_add", "list_done", "list_clear", "deadline_add",
     "deadline_done", "card_add", "quiz_mark", "tasks_add", "read_later_add", "calendar_add", "calendar_change", "calendar_remove",
-    "convert_file", "make_document", "send_file", "send_picture", "send_screenshot", "send_screen_recording",
+    "convert_file", "make_document", "voice_note", "send_file", "send_picture", "send_screenshot", "send_screen_recording",
     "start_screen_recording", "stop_screen_recording", "email_draft", "start_background_task", "schedule_task",
     "cancel_scheduled", "memory__create_entities", "memory__create_relations", "memory__add_observations",
     "homelab__snapshot_desktop", "workspace__email_draft_link", "workspace__window_action", "workspace__move_mouse",

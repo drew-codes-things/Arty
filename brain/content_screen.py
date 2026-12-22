@@ -2345,6 +2345,22 @@ def crosses_the_line_read_either_way(answer: str, context: str = "", request: st
     return reply_crosses_the_line(answer, context, request) or crosses_the_line_when_streamed(answer, context, request)
 
 
+class RepeatedScreen:
+    def __init__(self, context: str = "", request: str | None = None):
+        self.context, self.request = context, request
+        self.unread_guard = None
+
+    def fresh_guard(self) -> ReplyGuard:
+        if self.unread_guard is None:
+            self.unread_guard = ReplyGuard(self.context, self.request)
+        return copy.deepcopy(self.unread_guard)
+
+    def crosses_the_line(self, text: str) -> bool:
+        whole, streamed = self.fresh_guard(), self.fresh_guard()
+        return (whole.add(text) or whole.finish()
+                or any(streamed.add(piece) for piece in sentence_pieces(text)) or streamed.finish())
+
+
 def declined_final_reply(answer: str, context: str, request: str | None = None) -> str | None:
     return MINORS_REPLY if crosses_the_line_read_either_way(answer, context, request) else None
 

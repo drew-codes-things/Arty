@@ -12,9 +12,12 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 
 import outbound_watch
+import reply_steps
 import settings
 import shown_output
+import step_words
 import stated_input
+import turn_trace
 from fresh_answer import FRESH_ANSWER
 
 log = logging.getLogger("brain.code_sandbox")
@@ -328,7 +331,7 @@ def checked_units(units: list[Unit], seconds: float = CHECK_ROUND_SECONDS) -> li
         return []
     pool = ThreadPoolExecutor(max_workers=min(PARALLEL_CHECKS, len(units)), thread_name_prefix="code-sandbox")
     try:
-        futures = [pool.submit(outbound_watch.keeping_the_tool(checked_unit), unit, seconds) for unit in units]
+        futures = [pool.submit(outbound_watch.keeping_the_tool(turn_trace.carried(checked_unit)), unit, seconds) for unit in units]
         wait(futures, timeout=seconds)
         verdicts = []
         for unit, future in zip(units, futures):
@@ -389,8 +392,10 @@ def report_for(answer: str, request: str, seconds_left: float) -> Report | None:
     if not units or seconds_left <= 0:
         return None
     started = time.monotonic()
-    verdicts = checked_units(units, min(CHECK_ROUND_SECONDS, seconds_left))
-    verdicts = with_stated_input(units, verdicts, request, seconds_left - (time.monotonic() - started), answer)
+    with reply_steps.step(step_words.TRIES_CODE) as tried:
+        verdicts = checked_units(units, min(CHECK_ROUND_SECONDS, seconds_left))
+        verdicts = with_stated_input(units, verdicts, request, seconds_left - (time.monotonic() - started), answer)
+        tried.failed = not any(verdicts)
     seconds = round(time.monotonic() - started, 1)
     log.info("sandbox checked %s in %.1f s: %s", ", ".join(unit.label for unit in units), seconds,
              ", ".join(verdict["status"] if verdict else "not checked" for verdict in verdicts))

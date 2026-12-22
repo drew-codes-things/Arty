@@ -5,6 +5,7 @@ import unicodedata
 from urllib.parse import urlparse
 
 import notify
+import page_problems
 import web_pages
 from briefing import GUEST
 from job_gate import quiet_now
@@ -55,8 +56,9 @@ def host_of(url: str) -> str:
 def read_page(run: Run) -> str:
     url = run.spec["url"]
     result = str(run.call(PAGE_TOOL, {"url": url, "max_length": PAGE_CHARS}))
-    if not result.strip() or TOOL_FAILED.search(result):
-        reason = plain(result, 100) or "no answer"
+    error = page_problems.error_beside(result)
+    if error or not result.strip() or TOOL_FAILED.search(result):
+        reason = error or plain(result, 100) or "no answer"
         raise JobFailed(f"couldn't read {host_of(url)} ({reason})")
     return plain(PAGE_HEADER.sub("", result, count=1), PAGE_CHARS)
 

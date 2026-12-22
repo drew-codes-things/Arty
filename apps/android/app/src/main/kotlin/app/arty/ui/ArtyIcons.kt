@@ -98,6 +98,13 @@ object ArtyIcons {
         moveTo(9f, 6f); lineTo(15f, 12f); lineTo(9f, 18f)
     }
 
+    val Globe = lineIcon("globe") {
+        moveTo(12f, 3f); curveTo(17f, 3f, 21f, 7f, 21f, 12f); curveTo(21f, 17f, 17f, 21f, 12f, 21f)
+        curveTo(7f, 21f, 3f, 17f, 3f, 12f); curveTo(3f, 7f, 7f, 3f, 12f, 3f); close()
+        moveTo(3f, 12f); lineTo(21f, 12f)
+        moveTo(12f, 3f); curveTo(15f, 6f, 15f, 18f, 12f, 21f); curveTo(9f, 18f, 9f, 6f, 12f, 3f)
+    }
+
     val Computer = lineIcon("computer") {
         moveTo(4f, 5f); lineTo(20f, 5f); lineTo(20f, 16f); lineTo(4f, 16f); close()
         moveTo(9f, 20f); lineTo(15f, 20f); moveTo(12f, 16f); lineTo(12f, 20f)

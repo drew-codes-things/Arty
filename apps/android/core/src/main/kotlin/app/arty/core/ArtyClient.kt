@@ -50,7 +50,7 @@ class ArtyClient(
         messages.forEach { history.put(it.toJson()) }
         // "client": the brain then knows this app can open calls and texts for the user.
         val body = JSONObject().put("model", model).put("messages", history).put("client", "phone")
-            .put("features", JSONArray(listOf("device_actions", "camera"))).put("arty_named_model", true)
+            .put("features", JSONArray(listOf("device_actions", "camera"))).put("arty_named_model", true).put(STEPS_FIELD, true)
         chatId?.let { body.put("chat_id", it) }
         replyMode?.let { body.put(THINKING_FIELD, it.thinks) }
         confidence?.let { body.put(CONFIDENCE_FIELD, it) }
@@ -87,6 +87,8 @@ class ArtyClient(
 
     fun chatJob(id: String): ChatJob {
         val job = request("GET", "/v1/chat/jobs/${encode(id)}")
+        val arty = job.optJSONObject("arty")
+        val timeline = ReplySteps.read(arty?.remove(TIMELINE_KEY) as? JSONObject)
         return ChatJob(
             id = id,
             status = job.getString("status"),
@@ -94,8 +96,9 @@ class ArtyClient(
             toolsUsed = job.optJSONArray("tools_used")?.strings().orEmpty(),
             error = job.optStringOrNull("error"),
             partial = job.optStringOrNull("partial"),
-            report = TurnReport.fromJson(job.optJSONObject("arty")),
+            report = TurnReport.fromJson(arty?.takeIf { it.length() > 0 }),
             wait = job.optJSONObject("wait")?.toWaitInfo(),
+            timeline = timeline,
         )
     }
 
@@ -589,6 +592,8 @@ class ArtyClient(
         private const val THINKING_FIELD = "arty_thinking"
         private const val CONFIDENCE_FIELD = "arty_confidence"
         private const val TURN_ID_FIELD = "turn_id"
+        private const val STEPS_FIELD = "arty_steps"
+        private const val TIMELINE_KEY = "timeline"
 
         fun downloadName(link: String): String =
             plainName(link.substringBefore('?').substringBefore('#').substringAfterLast('/')).ifBlank { UNNAMED_DOWNLOAD }

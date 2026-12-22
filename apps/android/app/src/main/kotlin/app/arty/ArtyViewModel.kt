@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
@@ -53,6 +54,9 @@ import app.arty.core.ShareView
 import app.arty.core.LearnedFact
 import app.arty.core.Ratings
 import app.arty.core.ReplyMode
+import app.arty.core.OpenSteps
+import app.arty.core.ReplySteps
+import app.arty.core.Timeline
 import app.arty.core.RatingOutcome
 import app.arty.core.UndoOutcome
 import app.arty.core.WaitNote
@@ -161,6 +165,9 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     /** The reply's first sentences, shown (and read out, when replies are spoken) while Arty writes the rest. */
     var partialReply by mutableStateOf<String?>(null); private set
     private var spokenEarly = ""
+    var liveSteps by mutableStateOf<Timeline?>(null); private set
+    var countedFrom by mutableStateOf<Long?>(null); private set
+    var openSteps by mutableStateOf<OpenSteps?>(null); private set
     var autoSpeak by mutableStateOf(prefs.getBoolean(PREF_AUTO_SPEAK, false)); private set
     private var askedThinking = false
     var replyMode by mutableStateOf(ReplyMode.stored(prefs.getString(PREF_REPLY_MODE, null))); private set
@@ -483,7 +490,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         val recent = recentWindow(current.messages.filterNot { it.failed }, HISTORY_MESSAGES, HISTORY_STEP) { it.role == "user" }
             .map { ChatMessage(it.role, it.content, it.attachments, sentSeconds(it.time)) }
         val history = withDeviceNote(if (inCall) listOf(ChatMessage("system", CALL_INSTRUCTIONS)) + recent else recent, deviceNote())
-        thinkingSince = System.currentTimeMillis()
+        thinkingSince = SystemClock.elapsedRealtime()
         turnChanged()
         noteWaitWhileSending()
         val turnMode = ReplyMode.forTurn(ReplyMode.shown(replyMode, thinkingAvailable), inCall)
@@ -541,7 +548,8 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         thinkingSince = null
         turnChanged()
         thinkingPick = null
-        clearPartial()
+        clearLiveReply()
+        openSteps = openSteps.takeUnless { it == OpenSteps.Running }
         scheduleOutbox()
     }
 
@@ -640,6 +648,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
                     waitNote = WaitNote.text(job.wait)
                 }
                 showPartial(conversationId, job.partial)
+                showSteps(conversationId, job.timeline)
                 if (current.id == conversationId) thinkingPick = job.report
             }
             if (job != null && job.finished) {
@@ -650,7 +659,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     StoredMessage("assistant", "Arty hit an error: ${job.error}", System.currentTimeMillis(), failed = true)
                 }
-                finishTurn(conversationId, reply)
+                finishTurn(conversationId, reply.copy(timeline = ReplySteps.stored(job.timeline)))
                 return
             }
             delay(POLL_MS)
@@ -678,7 +687,8 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
             turnChanged()
             thinkingPick = null
             val readOutEarly = spokenEarly
-            clearPartial()
+            clearLiveReply()
+            openSteps = ReplySteps.settle(openSteps, reply.time, reply.timeline)
             if (speakNextReply && (!reply.failed || inCall)) {
                 // The answer starts with what was already read out, so only the rest is still to say.
                 if (readOutEarly.isNotEmpty() && reply.content.startsWith(readOutEarly)) speakMore(reply.content.removePrefix(readOutEarly))
@@ -699,9 +709,32 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun clearPartial() {
+    private fun showSteps(conversationId: String, timeline: Timeline?) {
+        if (timeline == null || current.id != conversationId) return
+        liveSteps = timeline
+        val since = countedFrom ?: thinkingSince ?: return
+        countedFrom = ReplySteps.countedFrom(since, SystemClock.elapsedRealtime(), timeline)
+    }
+
+    private fun clearLiveReply() {
         partialReply = null
         spokenEarly = ""
+        liveSteps = null
+        countedFrom = null
+    }
+
+    fun openStepsSheet(steps: OpenSteps) {
+        openSteps = steps
+    }
+
+    fun closeStepsSheet() {
+        openSteps = null
+    }
+
+    val shownSteps: Timeline? get() = when (val open = openSteps) {
+        OpenSteps.Running -> liveSteps
+        is OpenSteps.Reply -> current.messages.firstOrNull { it.role == "assistant" && it.time == open.time }?.timeline
+        null -> null
     }
 
     private fun watchHeld(change: HeldWatcher.() -> Unit) {
@@ -816,7 +849,8 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         thinkingSince = null
         turnChanged()
         thinkingPick = null
-        clearPartial()
+        clearLiveReply()
+        openSteps = null
         current = Conversation(model = newChatModel())
         prefs.edit().remove(PREF_LAST_CHAT).apply()
     }
@@ -835,12 +869,13 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         thinkingSince = null
         turnChanged()
         thinkingPick = null
-        clearPartial()
+        clearLiveReply()
+        openSteps = null
         current = conversation
         prefs.edit().putString(PREF_LAST_CHAT, conversation.id).apply()
         conversation.pendingJobId?.let { jobId ->
             askedThinking = conversation.pendingThinking
-            thinkingSince = System.currentTimeMillis()
+            thinkingSince = SystemClock.elapsedRealtime()
             turnChanged()
             waitJob = viewModelScope.launch { awaitReply(conversation.id, jobId) }
         }

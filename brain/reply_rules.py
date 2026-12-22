@@ -556,7 +556,7 @@ TOOL_META_SENTENCE = re.compile(r"(?<![^.!?\n])[^.!?\n]*(\b(none of the|the prov
                                 r"\b[a-z]+__[a-z_]+\b|answer (your question )?directly instead|(with|using) the (tool|function)\b)"
                                 r"[^.!?\n]*[.!?:]?", re.I)
 # A tool result that says it didn't work: the start of hub.call's errors, MCP errors and native refusals.
-TOOL_FAILED = re.compile(r"^\W*(unknown tool|tool error|tool unavailable|error\b|failed\b|blocked\b|(i )?(couldn't|could not|can't|cannot)\b)", re.I)
+TOOL_FAILED = re.compile(r"^\W*(unknown tool|tool error|tool unavailable|error\b|failed\b|blocked:|(i )?(couldn't|could not|can't|cannot)\b)", re.I)
 ANY_TEXT = "{any}"
 CLIENT_REFUSAL_TEXTS = (
     "The user didn't allow that, so it wasn't done. Don't try another way round it; say so and ask what they'd like.",
@@ -580,6 +580,21 @@ def refusal_pattern(text: str) -> str:
 CLIENT_REFUSED = re.compile("|".join(map(refusal_pattern, CLIENT_REFUSAL_TEXTS)), re.I | re.DOTALL)
 
 
+NOT_RUN = "not_run"
+
+
+class NotRun(str):
+    pass
+
+
+def never_ran(message: dict) -> bool:
+    return bool(message.get(NOT_RUN))
+
+
+def without_the_mark(message: dict) -> dict:
+    return {key: value for key, value in message.items() if key != NOT_RUN} if NOT_RUN in message else message
+
+
 def is_client_refusal(result: str) -> bool:
     return bool(CLIENT_REFUSED.fullmatch(result.strip()))
 PRIVATE_CALL_NOT_RUN = ("Not run: this call held part of Arty's own private instructions, and they are never written, sent "
@@ -599,6 +614,7 @@ SIBLING_OF_UNKNOWABLE_NOT_RUN = ("Not run: another call in the same step acted o
 NOT_SENT_IN_A_TEST = "Test mode: not sent"
 HELD_CALL_RESULTS = (NOT_SENT_IN_A_TEST, PRIVATE_CALL_NOT_RUN, SIBLING_CALL_NOT_RUN, MADE_UP_MESSAGE_NOT_SENT, SIBLING_OF_MADE_UP_NOT_RUN,
                      UNKNOWABLE_CALL_NOT_RUN, SIBLING_OF_UNKNOWABLE_NOT_RUN)
+NOT_RUN_AGAIN = "Not run again:"
 FAILED_NOTE = ("\n\n(That didn't work. Tell the user plainly that it failed and why, in a sentence; never say it worked "
                "and never make up a result.)")
 UNKNOWABLE_HELD_TOOL = "unknowable_held"

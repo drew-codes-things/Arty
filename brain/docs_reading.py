@@ -5,10 +5,14 @@ from concurrent.futures import TimeoutError as FetchTimeout
 from typing import NamedTuple
 from urllib.parse import urlparse
 
+import busy_voice
 import local_docs
+import reply_steps
 import research
 import shopping
+import tool_success
 import turn_limits
+import turn_trace
 
 log = logging.getLogger("brain.docs")
 
@@ -227,7 +231,8 @@ def fetch_page(url: str) -> str:
 def fetched_in_time(url: str, fetch) -> str:
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="docs-page")
     try:
-        return str(pool.submit(turn_limits.carrying(fetch), url).result(timeout=FETCH_SECONDS))
+        reading = pool.submit(turn_trace.carried(reply_steps.carrying(turn_limits.carrying(fetch))), url)
+        return str(reading.result(timeout=FETCH_SECONDS))
     except FetchTimeout:
         log.warning("%s took over %s s to fetch; answering from the search results", url, FETCH_SECONDS)
         return ""
@@ -241,7 +246,7 @@ def page_read_in(notes: str) -> str:
 
 
 def is_usable(text: str) -> bool:
-    return len(text) >= research.MIN_PAGE_CHARS and not research.BOT_CHECK.search(text[:1500])
+    return research.is_usable(text)
 
 
 def local_sections_text(sections: list[local_docs.Found], question: str, limit: int = EXCERPT_CHARS) -> str:
@@ -277,7 +282,10 @@ def read_top_page(search_text: str, question: str, fetch=fetch_page, find_local=
     url = page_to_read(search_text, question)
     if not url:
         return ""
-    text = readable(fetched_in_time(url, fetch))
+    with busy_voice.step(busy_voice.PAGE) as reading:
+        fetched = fetched_in_time(url, fetch)
+        text = readable(fetched)
+        reading.state = busy_voice.page_state(text, tool_success.leaves_something_out(fetched)) if is_usable(text) else busy_voice.FAILED
     if not is_usable(text):
         log.info("%s gave no readable page; answering from the search results", url)
         return ""

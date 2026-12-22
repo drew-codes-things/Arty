@@ -10,6 +10,7 @@ const serviceStart = require('./service-start');
 const safeUpdate = require('./safe-update');
 const artyboxWindow = require('./artybox-window');
 const updateNotice = require('./update-notice');
+const pageLink = require('./page-link');
 
 // The window stays on top and goes where it was left, which a native Wayland window
 // can't ask KDE for, so it runs as an X11 client (XWayland). The flag has to be on the
@@ -681,6 +682,10 @@ function watchScreenControl() {
 ipcMain.on('control-stop', stopControl);
 ipcMain.on('update-open', () => {
   shell.openExternal(updateNotice.RELEASE_PAGE_URL).catch((error) => console.info(`Arty: opening the download page failed: ${error.message}`));
+});
+ipcMain.on('open-page', (_event, address) => {
+  const url = pageLink.webPageUrl(address);
+  if (url) shell.openExternal(url).catch((error) => console.info(`Arty: opening a page failed: ${error.message}`));
 });
 ipcMain.on('update-dismiss', (_event, version) => {
   if (!shownUpdate || version !== shownUpdate.version) return;

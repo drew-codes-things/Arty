@@ -16,6 +16,7 @@ from collections import Counter
 import requests
 
 from process import confirm
+from process import reply_steps
 from process import route
 from process.config import load_config, resolve_data, write_private
 from process.tools import context
@@ -135,6 +136,20 @@ class ResultCard(str):
         return piece
 
 
+class StepNews(str):
+    def __new__(cls, step):
+        piece = super().__new__(cls, "")
+        piece.step = step
+        return piece
+
+
+class RoundSteps(str):
+    def __new__(cls, timeline):
+        piece = super().__new__(cls, "")
+        piece.timeline = timeline
+        return piece
+
+
 class LastRound(str):
     def __new__(cls, text):
         piece = super().__new__(cls, "")
@@ -187,7 +202,7 @@ def _now_seconds():
     return int(time.time())
 
 
-def save_turn(user_text, reply, actions=(), numbers=None, rate_text="", asked_at=None):
+def save_turn(user_text, reply, actions=(), numbers=None, rate_text="", asked_at=None, timeline=None):
     """Keeps the exchange as the user heard it (a cut-off reply is saved cut off)."""
     if not user_text:
         return
@@ -199,6 +214,8 @@ def save_turn(user_text, reply, actions=(), numbers=None, rate_text="", asked_at
         answer["arty"] = dict(numbers)
     if rate_text:
         answer["rate_text"] = rate_text
+    if timeline:
+        answer["timeline"] = timeline
     history = load_history() + [{"role": "user", "content": user_text, "time": asked_at or saved_at}, answer]
     _save_history(trimmed(history))
 
@@ -324,7 +341,8 @@ def _stream(messages, offer_tools, lead="", thinking=None, spoken=False):
     """Asks the brain, yielding the reply's text as it arrives (the brain sends the first sentences while
     the model is still writing), with `lead` in front of the first piece. Returns the whole message."""
     chat = chat_id()
-    body = {"model": MODEL, "messages": messages, "stream": True, "client": CLIENT_NAME, "chat_id": chat}
+    body = {"model": MODEL, "messages": messages, "stream": True, "client": CLIENT_NAME, "chat_id": chat,
+            reply_steps.FIELD: True}
     if offer_tools:
         body["tools"] = offer_tools
     if thinking is not None:
@@ -355,6 +373,7 @@ def _stream(messages, offer_tools, lead="", thinking=None, spoken=False):
                 detail = response.text[:200]
             raise BrainError(f"Arty's brain hit an error: {detail or response.status_code}")
         content, calls, report = [], {}, None
+        timeline, showed_steps = None, False
         try:
             for line in response.iter_lines(decode_unicode=True):
                 if not line or not line.startswith("data: "):
@@ -362,8 +381,14 @@ def _stream(messages, offer_tools, lead="", thinking=None, spoken=False):
                 if line == "data: [DONE]":
                     break
                 event = json.loads(line[len("data: "):])
-                if isinstance(event.get("arty"), dict):
-                    report = event["arty"]
+                arty = event.get("arty")
+                if isinstance(arty, dict) and "step" in arty:
+                    showed_steps = True
+                    yield StepNews(arty["step"])
+                elif isinstance(arty, dict):
+                    timeline = arty.get("timeline", timeline)
+                    rest = {name: value for name, value in arty.items() if name != "timeline"}
+                    report = rest if rest or "timeline" not in arty else None
                 if isinstance(event.get(RESULT_CARD_FIELD), dict):
                     yield ResultCard(event[RESULT_CARD_FIELD])
                 delta = ((event.get("choices") or [{}])[0]).get("delta") or {}
@@ -377,6 +402,8 @@ def _stream(messages, offer_tools, lead="", thinking=None, spoken=False):
             raise BrainError("Lost the connection to Arty's brain partway through the answer.") from None
         except ValueError as error:
             raise BrainError(f"Arty's brain sent something unreadable: {error}") from None
+    if showed_steps or timeline is not None:
+        yield RoundSteps(timeline)
     return {"role": "assistant", "content": "".join(content), "tool_calls": [calls[i] for i in sorted(calls)], "arty": report}
 
 

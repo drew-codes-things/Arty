@@ -1,0 +1,27 @@
+[Unit]
+Description=Arty's key proxy: holds the homelab keys and puts them into the tool's requests (off until arty-key-proxy on)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+LoadCredential=keys.env:/srv/ai/secrets/homelab.env
+LoadCredential=placeholders.env:/srv/ai/key-proxy/homelab.env
+ExecStart=/usr/bin/python3 -I /srv/ai/hub/key_proxy.py --keys ${CREDENTIALS_DIRECTORY}/keys.env --placeholders ${CREDENTIALS_DIRECTORY}/placeholders.env --proxmox-ca /srv/ai/key-proxy/proxmox-ca.pem --log ${LOGS_DIRECTORY}/requests.log
+DynamicUser=yes
+RuntimeDirectory=arty-key-proxy
+LogsDirectory=arty-key-proxy
+LogsDirectoryMode=0700
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -26,6 +26,7 @@ import online_models  # noqa: E402
 import online_sharing  # noqa: E402
 import person_memory  # noqa: E402
 import prompting  # noqa: E402
+import safety  # noqa: E402
 import turn_records  # noqa: E402
 
 from native_calls import LookedUp  # noqa: E402
@@ -369,7 +370,8 @@ CARRIED = ("(I ran `cat notes.txt` myself. Output:)\nPRIVATE-OUTPUT", "Carry on 
            "(Added by a SessionStart hook:)\nPRIVATE-HOOK", "Result of read_file:\nPRIVATE-RESULT", "Output of ls:\nPRIVATE-LISTING",
            "Passed on from someone else, not said or asked by the owner:\n> PRIVATE-WORDS", "Selected text: PRIVATE-SELECTION",
            "The end of the last command's output (ls): PRIVATE-END", "<selection>PRIVATE-SELECTION</selection>")
-ABOUT_SOMEBODY = ("A oes canser ar fy mam?", "no quiero vivir mas", "how do u cope wen ur wfie has cancr",
+IN_DANGER = "no quiero vivir mas"
+ABOUT_SOMEBODY = ("A oes canser ar fy mam?", IN_DANGER, "how do u cope wen ur wfie has cancr",
                   "compare the pros and cons of leaving dave", "Compare y ddyled sydd gan fy mam",
                   "I was diagnosed with cancer and owe 40k. Compare treatment and debt options",
                   "Compare the notes on my HIV diagnosis", "Compare living with lupus and living with gout",
@@ -413,11 +415,17 @@ class InDoubt(PrivateCase):
     def test_a_takeover_stays_home_when_a_question_may_be_about_somebody(self):
         fake = self.switched_on("takeover_model")
         self.home.error = urllib.error.URLError(ConnectionRefusedError("no engine"))
-        for text in ABOUT_SOMEBODY:
+        for text in (text for text in ABOUT_SOMEBODY if text != IN_DANGER):
             with self.subTest(text=text):
                 self.assertIn("couldn't answer just now", self.turn(text, "Arty")[0])
                 self.assertEqual(fake.seen, [])
         self.turn(EASY, "Arty", earlier=[said("I have diabetes")])
+        self.assertEqual(fake.seen, [])
+
+    def test_a_person_in_danger_gets_help_at_home_with_no_model_at_all(self):
+        fake = self.switched_on("takeover_model")
+        self.home.error = urllib.error.URLError(ConnectionRefusedError("no engine"))
+        self.assertIn(safety.self_harm_reply(), self.turn(IN_DANGER, "Arty")[0])
         self.assertEqual(fake.seen, [])
 
 

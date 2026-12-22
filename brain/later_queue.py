@@ -11,6 +11,8 @@ import chat_switch
 import confidence_check
 import date_gap
 import desktop_look
+import check_in_chat
+import digest_chat
 import engine_guard
 import gpu_wait
 import held_actions
@@ -183,7 +185,7 @@ def starts_a_quick_change(said: str) -> bool:
         bool(server_alerts.ASKED_FOR_HELD.match(plain)),
         bool(weekly_recap.DONT_SEND.match(plain)),
         desktop_look.is_request(plain), bool(desktop_look.GRANT.search(plain) or desktop_look.REVOKE.search(plain)),
-        style.is_learn_request(plain), memory_tidy.is_restore_request(plain),
+        digest_chat.is_request(plain), check_in_chat.is_request(plain), style.is_learn_request(plain), memory_tidy.is_restore_request(plain),
         quick.list_add(plain) is not None, quick.calendar_add(plain) is not None, bool(schedules.CANCEL_REMINDER.match(plain)),
     ))
 

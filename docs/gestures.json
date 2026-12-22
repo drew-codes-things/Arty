@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "limits": {
+    "maxSteps": 12,
+    "maxSeconds": 10,
+    "minStepSeconds": 0.1,
+    "maxCharacters": 4000,
+    "maxNameCharacters": 40
+  },
+  "handTargets": ["rest", "chin", "chest", "belly", "hip", "open", "forward", "point", "side", "up"],
+  "angles": {
+    "head": { "turn": [-60, 60], "nod": [-30, 35], "tilt": [-25, 25] },
+    "torso": { "lean": [-15, 50], "turn": [-30, 30], "side": [-20, 20] },
+    "arm": { "raise": [0, 170], "forward": [-20, 100], "elbow": [0, 140] }
+  },
+  "amounts": { "shoulders": [0, 1], "knees": [0, 1], "sway": [-1, 1] }
+}

@@ -124,6 +124,15 @@ class LinkProvenance(unittest.TestCase):
 
 
 class HomeAddresses(unittest.TestCase):
+    def test_the_names_home_routers_answer_to_are_home_addresses(self):
+        for host in ("fritz.box", "www.fritz.box", "nas.fritz.box", "FRITZ.BOX.", "speedport.ip", "routerlogin.net", "tplinkwifi.net", "easy.box",
+                     "router.asus.com", "homerouter.cpe", "pi.hole", "fritz\u3002box"):
+            with self.subTest(host=host):
+                self.assertEqual(web_pages.address_problem(f"https://{host}/"), web_pages.NOT_PUBLIC)
+        for host in ("notfritz.box", "fritz.box.example.org", "asus.com", "example.box"):
+            with self.subTest(host=host):
+                self.assertIsNone(web_pages.address_problem(f"https://{host}/"))
+
     def test_home_and_local_addresses_are_recognised_without_looking_names_up(self):
         for url in ("http://127.0.0.1:8080/", "http://localhost/", "http://router/", "http://nas.local/", "http://10.1.2.3",
                     "http://192.168.1.1/admin", "http://[::1]/", "http://100.100.1.1/", "http://169.254.169.254/",

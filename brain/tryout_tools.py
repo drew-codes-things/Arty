@@ -57,7 +57,7 @@ RUNS_FOR_REAL = frozenset({
 HELD_BACK = frozenset({
     "email_draft", "email_send", "email_reply", "workspace__email_draft_link", "workspace__gmail_send",
     "calendar_app_add", "calendar_app_move", "calendar_app_cancel", "drive_save", "drive_share", "workspace__drive_upload",
-    "ask_other_model", "make_document", "sequential_thinking__sequentialthinking", "research__search_library",
+    "ask_other_model", "make_document", "voice_note", "sequential_thinking__sequentialthinking", "research__search_library",
     "workspace__gmail_read", "workspace__gmail_message", "workspace__linkedin_posts", "workspace__youtube_info",
     "workspace__browser_open", "workspace__browser_back", "workspace__browser_scroll", "workspace__scroll",
     "undo_app_action", "tasks_add", "tasks_done", "read_later_add", "keep_add",

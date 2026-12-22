@@ -31,9 +31,49 @@ The tunnel only connects outwards from the machine running `cloudflared`, so no 
 
 ---
 
+## One Command
+
+On the machine the brain runs on, as root, with a domain on Cloudflare and
+[`cloudflared` from its maker](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)
+installed (the command never downloads it):
+
+```sh
+arty-remote-access arty.<your domain>   # open it
+arty-remote-access --check              # show the state, change nothing
+arty-remote-access --undo               # close it
+```
+
+It has you sign in to Cloudflare in your own browser, makes a tunnel (or uses the one it made before), publishes only
+the brain's own port, adds the name to `BRAIN_REMOTE_HOSTS` in `/srv/ai/secrets/remote-access.env`, starts
+`arty-remote-access.service`, then checks that the public address is your brain and refuses a request without a key.
+Without systemd it prints the line that starts the tunnel instead.
+
+- **It opens nothing without a login.** A missing, short (under 32 characters), example or default key, or a brain that
+  answers any checked route without a key, stops it with a sentence saying what to do. If a later step fails, what was
+  set up is closed again. Until the public address has passed its check, the service runs as a trial that ends by itself
+  after 10 minutes and doesn't start at boot, so nothing stays open if the command is killed. If the key turns weak later, `--check` says so and the next run closes the tunnel.
+- **A request through the tunnel is never treated as this machine.** Once the list holds a name, the brain turns away
+  a tunnel on the same machine that asks for any other name, whether it connects to `127.0.0.1` or to the machine's own
+  LAN address. If you already run one there, add its name to the list too (separate names with commas). A tunnel on
+  another machine or in a container with its own address is not held to the list: for that one set
+  `BRAIN_TRUSTED_PROXIES`, or its visitors show up with that machine's address.
+- **Visitors share one view limit and one limit for linking devices** (after three tries linking through the tunnel waits
+  ten minutes; at home it goes on working) and show up as "unknown, came through a proxy", because any program on this machine
+  could make up their address. If only the tunnel can connect from here, set `BRAIN_TRUSTED_PROXIES=127.0.0.1` in
+  `/srv/ai/secrets/brain.env` and restart the brain to tell them apart.
+- **Undo** removes the config, the service and the list entry it made. Your Cloudflare sign-in, the tunnel and the DNS
+  record stay, so opening it again is quick; delete those in the Cloudflare dashboard.
+- **Cloudflare Access is not set up by this command.** The brain's key is then the only lock, and the few routes that
+  work without Arty's key can be reached by anyone: `/health`, `/v1/identity`, linking a phone or device (`/link/phone/`,
+  `/v1/device/start`, `/v1/device/token`, `/v1/device/approver`), the static files in `/ios/` and `/artybox/`, and those that
+  ask for their own token: share, file and task links (`/shared/`, `/arty-files/`, `/hooks/tasks/`) and alerts
+  (`/hooks/alert`, `/hooks/notify`). Add Access with steps 3 to 10 below for the second lock.
+
+---
+
 ## Setup
 
-You need a domain on Cloudflare and a Zero Trust account (the free plan is enough).
+To do it by hand instead, or to run `cloudflared` on another machine: you need a domain on Cloudflare and a Zero Trust account (the free plan is enough).
 
 1. **Tunnel.** Zero Trust > Networks > Tunnels > Create a tunnel (Cloudflared). Install `cloudflared` on an always-on
    machine on the LAN and run the command it shows. That installs a `cloudflared` service with the

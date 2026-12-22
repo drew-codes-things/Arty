@@ -18,5 +18,6 @@ contextBridge.exposeInMainWorld('arty', {
   onWatchSettings: (callback) => ipcRenderer.on('watch-settings', () => callback()),
   onUpdateNotice: (callback) => ipcRenderer.on('update-notice', (_event, notice) => callback(notice)),
   openReleasePage: () => ipcRenderer.send('update-open'),
+  openPage: (address) => ipcRenderer.send('open-page', address),
   dismissUpdate: (version) => ipcRenderer.send('update-dismiss', version),
 });

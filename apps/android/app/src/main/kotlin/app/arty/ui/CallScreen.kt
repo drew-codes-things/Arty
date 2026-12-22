@@ -2,6 +2,7 @@ package app.arty.ui
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -248,7 +249,7 @@ private fun PhaseLabel(phase: CallPhase, thinkingSince: Long?) {
     var elapsed by remember { mutableLongStateOf(0L) }
     LaunchedEffect(thinkingSince) {
         while (thinkingSince != null) {
-            elapsed = (System.currentTimeMillis() - thinkingSince) / 1000
+            elapsed = (SystemClock.elapsedRealtime() - thinkingSince) / 1000
             delay(500)
         }
     }

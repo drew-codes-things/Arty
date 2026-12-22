@@ -289,7 +289,7 @@ export class ArtyApi {
   async startChat(messages, model, chatId = "", thinking = null, confidence = null, turnId = "", fix = null) {
     const history = messages.map((message) => ({ role: message.role, content: messageContent(message), ...sentTime(message) }));
     if (fix && history.at(-1)?.role === "user") history[history.length - 1] = { ...history.at(-1), fix };
-    const body = { model, messages: history, client: CLIENT_NAME, arty_named_model: true, ...(chatId ? { chat_id: chatId } : {}),
+    const body = { model, messages: history, client: CLIENT_NAME, arty_named_model: true, arty_steps: true, ...(chatId ? { chat_id: chatId } : {}),
       ...(typeof thinking === "boolean" ? { arty_thinking: thinking } : {}),
       ...(Number.isInteger(confidence) ? { arty_confidence: confidence } : {}), ...(turnId ? { turn_id: turnId } : {}) };
     const reply = await this.request("POST", "/v1/chat/jobs", body);
@@ -323,7 +323,7 @@ export class ArtyApi {
     };
   }
 
-  async waitForAnswer(id, { onPartial = () => {}, onPick = () => {}, onWait = () => {}, isCancelled = () => false, sleep = realSleep, now = Date.now } = {}) {
+  async waitForAnswer(id, { onPartial = () => {}, onPick = () => {}, onWait = () => {}, onSteps = () => {}, isCancelled = () => false, sleep = realSleep, now = Date.now } = {}) {
     const started = now();
     while (now() - started < GIVE_UP_MS) {
       if (isCancelled()) return { cancelled: true };
@@ -341,6 +341,7 @@ export class ArtyApi {
       if (job && job.status !== "running") return { failed: true, text: `Arty hit an error: ${job.error}` };
       if (job) onWait(job.wait);
       if (job?.arty) onPick(job.arty);
+      if (job?.arty?.timeline) onSteps(job.arty.timeline);
       if (job?.partial) onPartial(job.partial);
       await sleep(POLL_MS);
     }

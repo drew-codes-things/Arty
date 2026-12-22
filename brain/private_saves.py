@@ -37,7 +37,7 @@ RUNS_WHEN_ASKED = {
     "email_draft": ("email",), "email_send": ("email",), "email_reply": ("email",), "workspace__email_draft_link": ("email",),
     "workspace__gmail_send": ("email",), "workspace__gmail_search": ("check email", "email"), "workspace__gmail_read": ("check email", "email"),
     "workspace__gmail_message": ("check email", "email"),
-    "make_document": ("make file",), "convert_file": ("convert",), "drive_save": ("to the drive",), "drive_share": ("share",),
+    "make_document": ("make file",), "voice_note": ("voice note",), "convert_file": ("convert",), "drive_save": ("to the drive",), "drive_share": ("share",),
     "workspace__drive_upload": ("to the drive",), "homelab__nextcloud_upload": ("to the drive",), "homelab__nextcloud_get": ("get file",),
     "workspace__own_app_request": ("add event", "move event", "cancel event", "to the drive", "share"),
     "research__read_document": ("read document",), "send_file": ("send file",), "send_picture": ("send picture",),

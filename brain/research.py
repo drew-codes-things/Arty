@@ -15,10 +15,13 @@ from concurrent.futures import TimeoutError as PageTimeout
 from datetime import datetime
 from urllib.parse import urlparse
 
+import busy_voice
 import outbound_watch
+import page_problems
 import quick
 import source_check
 import turn_limits
+import turn_trace
 
 PAGES = 4
 PAGE_CHARS = 5000         # enough for the substance of a page; more only slows the model
@@ -197,20 +200,31 @@ def page_text(browser_output: str) -> str:
 
 def read_page(url: str, call_tool, browser: bool = True) -> str:
     """The page's text: from the browser on Arty's desktop, or fetched plainly (quicker, or if the browser can't)."""
-    text, may_browse = "", browser and not turn_limits.test_mark()
+    text, is_doubtful, may_browse = "", False, browser and not turn_limits.test_mark()
     try:
-        text = page_text(call_tool("workspace__browser_open", {"url": url})) if may_browse else ""
+        opened = str(call_tool("workspace__browser_open", {"url": url})) if may_browse else ""
+        page, text = page_problems.BROWSER_PAGE.match(opened), page_text(opened)
+        is_doubtful = bool(page and (page["blocked"] or page["status"]))
+        if text and page and page["status"]:
+            text = f"{page_problems.STATUS_NOTE.format(status=page['status'])}\n\n{text}"
+    except turn_trace.StoppedByTheUser:
+        raise
     except Exception as error:  # the desktop may be off: fall back to a plain fetch
         log.warning("browser couldn't open %s: %s", url, error)
-    if len(text) < MIN_PAGE_CHARS or BOT_CHECK.search(text[:1500]):
+    if is_doubtful or not is_usable(text):
         try:
-            text = call_tool("fetch__fetch", {"url": url, "max_length": PAGE_CHARS})
+            fetched = str(call_tool("fetch__fetch", {"url": url, "max_length": PAGE_CHARS}))
+            is_better = is_usable(fetched) and not (is_usable(text) and page_problems.error_beside(fetched))
+            text = fetched if is_better else text
+        except turn_trace.StoppedByTheUser:
+            raise
         except Exception as error:
             log.warning("couldn't fetch %s: %s", url, error)
-            return ""
-    if len(text) < MIN_PAGE_CHARS or BOT_CHECK.search(text[:1500]):
-        return ""  # a bot check or an empty page: skipped, never got round
-    return text[:PAGE_CHARS]
+    return text[:PAGE_CHARS] if is_usable(text) else ""
+
+
+def is_usable(text: str) -> bool:
+    return len(text) >= MIN_PAGE_CHARS and not BOT_CHECK.search(text[:1500]) and not source_check.UNREAD_PAGE.match(text)
 
 
 VERDICT = re.compile(r"^\W*(WRONG|MISSING|FINE)\b\W*(.*)", re.IGNORECASE | re.DOTALL)
@@ -344,7 +358,7 @@ class PageReader:
 
     def open_ahead(self, index: int):
         if self.browser and index < len(self.urls) and index not in self.ahead:
-            self.ahead[index] = self.opener.submit(outbound_watch.keeping_the_tool(self.open_in_browser), self.urls[index])
+            self.ahead[index] = self.opener.submit(outbound_watch.keeping_the_tool(turn_trace.carried(self.open_in_browser)), self.urls[index])
 
     def text(self, index: int, look_ahead: bool) -> str:
         url = self.urls[index]
@@ -352,7 +366,8 @@ class PageReader:
             return read_page(url, self.call_tool, False)
         self.open_ahead(index)
         try:
-            text = self.ahead.pop(index).result(timeout=PAGE_SECONDS)
+            opening = self.ahead.pop(index)
+            text = turn_trace.ended_by_a_stop(lambda: opening.result(timeout=PAGE_SECONDS))
         except PageTimeout:
             log.warning("the browser took over %s s to open %s; reading the rest without it", PAGE_SECONDS, url)
             self.browser = False
@@ -369,7 +384,8 @@ class PageReader:
 def gather(query: str, call_tool, complete, pages: int, browser: bool,
            quick_complete=None) -> tuple[str, list[str], list[str], str, list[source_check.Source]]:
     quick_complete = quick_complete or complete
-    search = relevant_results(call_tool("research__web_search", {"query": query, "results": SEARCH_RESULTS}), query)
+    with busy_voice.tool("research__web_search") as searching:
+        search = searching.came_back(relevant_results(call_tool("research__web_search", {"query": query, "results": SEARCH_RESULTS}), query))
     sources, notes, verdict, pages_tried, problems = [], [], "", [], {}
     reader = PageReader(result_urls(search), noting_problems(call_tool, problems), browser)
     stops_early = browser and asks_a_plain_fact(query)
@@ -377,7 +393,9 @@ def gather(query: str, call_tool, complete, pages: int, browser: bool,
         for index, url in enumerate(reader.urls):
             if len(sources) >= pages:
                 break
-            text = reader.text(index, look_ahead=len(sources) + 1 < pages)
+            with busy_voice.step(busy_voice.PAGE) as reading:
+                text = reader.text(index, look_ahead=len(sources) + 1 < pages)
+                reading.state = busy_voice.page_state(text, is_cut=len(text) >= PAGE_CHARS)
             pages_tried.append(page_tried(url, text, problems.get(url, "")))
             if not text:
                 continue
@@ -406,8 +424,9 @@ def gather(query: str, call_tool, complete, pages: int, browser: bool,
 def noting_problems(call_tool, problems: dict):
     def call(name: str, arguments: dict, *rest, **named) -> str:
         result = call_tool(name, arguments, *rest, **named)
-        if unread := source_check.UNREAD_PAGE.match(str(result)):
-            problems[str(arguments.get("url") or "")] = unread.group(2)
+        unread = source_check.UNREAD_PAGE.match(str(result))
+        if problem := unread.group(2) if unread else page_problems.problem_in(str(result)):
+            problems[str(arguments.get("url") or "")] = problem
         return result
     return call
 

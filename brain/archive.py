@@ -13,6 +13,7 @@ from pathlib import Path
 import models
 import passed_on
 import persona_state
+import quick_first
 import recall_left_out
 import tryout_places
 import turn_limits
@@ -28,6 +29,7 @@ LED_BY_AN_IMPORT = "(left out: written with words from an imported persona file)
 
 ARCHIVE_READ_BLOCK = 64 * 1024
 CHAT_KEY_CHARS = 16
+SHARED_PLACE = "shared_place"
 CHAT_ID_CHARS = 200
 archive_lock = threading.Lock()
 current_chat = contextvars.ContextVar("archive_current_chat", default="")
@@ -195,6 +197,7 @@ def recall(config, query, limit=5):
 
 
 def archive_turn(config, user_text, answer, tools_used):
+    answer = quick_first.whole(answer)
     if turn_limits.is_private():
         return
     folder = own_folder(config)
@@ -204,6 +207,8 @@ def archive_turn(config, user_text, answer, tools_used):
               "assistant": answer, "tools": tools_used, "model": str(config.get("model") or "")}
     if chat := current_chat.get():
         record["chat"] = chat
+    if config.get(SHARED_PLACE):
+        record[SHARED_PLACE] = True
     with archive_lock, open(folder / f"{now:%Y-%m}.jsonl", "a") as handle:
         handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 

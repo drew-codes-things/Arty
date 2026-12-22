@@ -50,6 +50,7 @@ from process.notice import Noticer
 from process import notifications
 from process import phone_setup
 from process import route
+from process import reply_steps
 from process.asr_func.primer import HearingPrimer
 from process.asr_func.asr_push_to_talk import build_model, transcribe_audio, transcribe_file
 from process.asr_func.listen import Ear, wake_match
@@ -261,6 +262,7 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
         _stream["share"] = 0.0
         stream_id = _stream["id"]
     asked_at = int(time.time())
+    steps = reply_steps.ReplySteps()
 
     def stop_at():
         with _stream_lock:
@@ -313,6 +315,14 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
                 if isinstance(delta, brain.ResultCard):
                     yield _ndjson({"type": "result_card", "card": delta.card})
                     continue
+                if isinstance(delta, brain.StepNews):
+                    if step := steps.take(delta.step):
+                        yield _ndjson({"type": "step", "step": step})
+                    continue
+                if isinstance(delta, brain.RoundSteps):
+                    for step in steps.end_round(delta.timeline):
+                        yield _ndjson({"type": "step", "step": step})
+                    continue
                 if isinstance(delta, brain.TurnNumbers):
                     numbers = delta.report
                     _follow_a_staying_switch(numbers)
@@ -336,12 +346,16 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
             generator.close()
     except brain.BrainError as error:
         print(f"[brain] {error}", flush=True)
-        brain.save_turn(user_text, " ".join(spoken), actions=actions, asked_at=asked_at)
+        timeline = steps.finished()
+        brain.save_turn(user_text, " ".join(spoken), actions=actions, asked_at=asked_at, **_kept_steps(timeline))
+        yield from _timeline_events(timeline)
         yield _ndjson({"type": "error", "message": str(error)})
         return
     except Exception as error:
         print(f"[reply] {type(error).__name__}: {error}", flush=True)
-        brain.save_turn(user_text, " ".join(spoken), actions=actions, asked_at=asked_at)
+        timeline = steps.finished()
+        brain.save_turn(user_text, " ".join(spoken), actions=actions, asked_at=asked_at, **_kept_steps(timeline))
+        yield from _timeline_events(timeline)
         yield _ndjson({"type": "error", "message": REPLY_FAILED})
         return
 
@@ -352,8 +366,19 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
     else:
         heard = " ".join(shown)
     kept = {"rate_text": last_round} if last_round and not interrupted else {}
-    brain.save_turn(user_text, heard, actions=actions, numbers=numbers, asked_at=asked_at, **kept)
+    timeline = steps.finished()
+    brain.save_turn(user_text, heard, actions=actions, numbers=numbers, asked_at=asked_at, **kept, **_kept_steps(timeline))
+    yield from _timeline_events(timeline)
     yield _ndjson({"type": "interrupted" if interrupted else "done", "chunks": index, "reply": heard, "rate_text": last_round})
+
+
+def _kept_steps(timeline):
+    return {"timeline": timeline} if timeline else {}
+
+
+def _timeline_events(timeline):
+    if timeline:
+        yield _ndjson({"type": "timeline", "timeline": timeline})
 
 
 def _heard_before_the_stop(spoken, chunks, share):

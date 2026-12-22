@@ -4,7 +4,9 @@ from datetime import datetime
 from decimal import Decimal
 from urllib.parse import quote, quote_plus, urlsplit
 
+import page_problems
 import prices
+import reply_steps
 import research
 import tool_names
 import tryout_tools
@@ -62,8 +64,11 @@ PAGE_JAVASCRIPT_NOTE = ("This page needs JavaScript to show its content, so a pl
 PAGE_BLOCKED_NOTE = ("Couldn't read {link}: it showed {check} (a check that a person is visiting). Arty never tries to "
                      "get past those. The user can open it themselves.")
 FETCH_JAVASCRIPT_NOTE = "Couldn't read {link}: it needs JavaScript to show its content."
-FETCH_ERROR_NOTE = "Couldn't read {link}: the site answered with error {status}."
+PAGE_UNREAD_NOTE = "Couldn't read {link}: {problem}."
+ALL_IT_SHOWS_NOTE = "\n\nThis is all the page shows:\n"
 FETCH_MORE_NOTE = "\n\n<error>Content truncated. Call the fetch tool with a start_index of {start} to get more content.</error>"
+FETCH_LATER_START_NOTE = "\n\n<error>This is not the start of the page: it begins at character {start} of {total}.</error>"
+FETCH_CUT_SHORT_NOTE = "\n\n<error>The page was very long and only its start was read.</error>"
 
 
 @dataclass
@@ -279,23 +284,34 @@ def read_web_page(url="", question="", fetcher=None, zone=None) -> str:
     try:
         page = fetcher.fetch(url)
     except web_pages.PageRefused as refused:
-        return f"Couldn't read {url}: {refused}."
+        return reply_steps.failed(f"Couldn't read {url}: {refused}.")
     parts = prices.parse(page.html, page.url)
-    check = prices.bot_check(page.html, parts)
-    if check:
-        return PAGE_BLOCKED_NOTE.format(link=page.url, check=check)
-    if prices.needs_javascript(page.html, parts):
-        return PAGE_JAVASCRIPT_NOTE.format(link=page.url)
+    if check := prices.check_in_the_markup(page.html, parts):
+        return reply_steps.failed(PAGE_BLOCKED_NOTE.format(link=page.url, check=check))
     text = parts.text() if page.html.lstrip()[:1] == "<" else page.html
+    unread = why_not_read(page, parts, text, PAGE_JAVASCRIPT_NOTE)
+    if unread and not text.strip():
+        return reply_steps.failed(unread)
     excerpt = research.relevant_excerpt(text.replace("\n", "\n\n"), str(question or ""), PAGE_TEXT_CHARS)
     excerpt = excerpt.replace("\n\n", "\n")[:PAGE_TEXT_CHARS]
+    is_a_part = len(excerpt) < len(re.sub(r"\n+", "\n", text))
     links = prices.page_links(parts, page.url, LINKS_SHOWN)
-    status = f" (the site answered with error {page.status})" if page.status >= ERROR_STATUS else ""
+    status = f" {page_problems.STATUS_NOTE.format(status=page.status)}" if page.status >= ERROR_STATUS else ""
     listing = "\n".join(f"[{number}] {label} -> {link}" for number, (label, link) in enumerate(links, 1))
     body = (f"Title: {parts.title()}\nAddress: {page.url}\n\nPage text:\n{excerpt}"
             + (f"\n\nLinks on the page (read one with read_web_page to follow it):\n{listing}" if listing else ""))
     cut = " The page was very long and only its start was read." if page.cut_short else ""
+    cut += f" Only a part of the page is shown: {len(excerpt)} of {len(text)} characters." if is_a_part else ""
+    if unread:
+        return reply_steps.failed(f"{unread}\n{marked(body)}")
     return f"Read {page.url} at {read_time(page.read_at, zone)}{status}.{cut}\n" + marked(body)
+
+
+def why_not_read(page, parts, text: str, javascript_note: str) -> str:
+    if problem := page_problems.why_unread(parts.title(), text, page.status):
+        return PAGE_UNREAD_NOTE.format(link=page.url, problem=problem)
+    is_a_shell = len(text.strip()) < prices.BARE_TEXT_CHARS and prices.needs_javascript(page.html, parts)
+    return javascript_note.format(link=page.url) if is_a_shell else ""
 
 
 def _whole_number(value, default: int, most: int) -> int:
@@ -313,23 +329,30 @@ def fetch_tool_text(arguments: dict, fetcher=None, budget=None) -> str:
     if kept_inside := tryout_tools.held(FETCH_TOOL, arguments):
         return kept_inside
     tool_names.tell(FETCH_TOOL)
-    fetcher = fetcher or web_pages.Fetcher()
+    with reply_steps.tool(FETCH_TOOL, arguments) as ran:
+        return ran.came_back(fetched_page_text(url, arguments, fetcher or web_pages.Fetcher(), budget))
+
+
+def fetched_page_text(url: str, arguments: dict, fetcher, budget) -> str:
     try:
         page = fetcher.fetch(url, budget=budget)
     except web_pages.PageRefused as refused:
-        return f"Couldn't read {url[:200]}: {refused}."
-    if page.status >= ERROR_STATUS:
-        return FETCH_ERROR_NOTE.format(link=page.url, status=page.status)
+        return reply_steps.failed(f"Couldn't read {url[:200]}: {refused}.")
     parts = prices.parse(page.html, page.url)
-    if check := prices.bot_check(page.html, parts):
-        return PAGE_BLOCKED_NOTE.format(link=page.url, check=check)
-    if prices.needs_javascript(page.html, parts):
-        return FETCH_JAVASCRIPT_NOTE.format(link=page.url)
+    if check := prices.check_in_the_markup(page.html, parts):
+        return reply_steps.failed(PAGE_BLOCKED_NOTE.format(link=page.url, check=check))
     text = parts.text() if page.html.lstrip()[:1] == "<" else page.html
     start = _whole_number(arguments.get("start_index"), 0, len(text))
     end = start + _whole_number(arguments.get("max_length"), FETCH_DEFAULT_CHARS, FETCH_MOST_CHARS)
     more = FETCH_MORE_NOTE.format(start=end) if end < len(text) else ""
-    return f"Contents of {page.url}:\n{text[start:end]}{more}"
+    earlier = FETCH_LATER_START_NOTE.format(start=start, total=len(text)) if start else ""
+    cut = FETCH_CUT_SHORT_NOTE if page.cut_short else ""
+    shown = text[start:end]
+    told = f"{shown}{more}{earlier}{cut}" if shown.strip() else ""
+    if unread := why_not_read(page, parts, text, FETCH_JAVASCRIPT_NOTE):
+        return reply_steps.failed(f"{unread}{ALL_IT_SHOWS_NOTE}{told}" if told else unread)
+    status = f"{page_problems.STATUS_NOTE.format(status=page.status)}\n\n" if told and page.status >= ERROR_STATUS else ""
+    return f"Contents of {page.url}:\n{status}{told}"
 
 
 def with_pinned_fetch(call_tool):

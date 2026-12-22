@@ -158,6 +158,11 @@ class SpeechRoute(Server):
         self.assertAlmostEqual(wav_seconds(data), 1.0, places=2)
         self.assertEqual(voice.spoken, [ENGLISH])
 
+    def test_the_voice_gets_plain_words_and_nothing_is_left_out(self):
+        voice = started(FakeVoice(), self)
+        self.speak({"text": "It's **£3.50** at 14:30 (cash only)."})
+        self.assertEqual(voice.spoken, ["It's 3 pounds 50 at two thirty pm (cash only)."])
+
     def test_it_answers_with_audio_headers(self):
         started(FakeVoice(), self)
         connection = http.client.HTTPConnection(*self.server.server_address, timeout=10)

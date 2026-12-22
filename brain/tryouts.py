@@ -14,6 +14,7 @@ import allow_cards
 import background_tasks
 import connections
 import held_actions
+import jobs
 import person_memory
 import personal
 import scheduler
@@ -40,7 +41,7 @@ TOKEN_BYTES = 4
 HALF_BUILT, BEING_CLEARED = ".new-", ".cleared-"
 LEFTOVER_SECONDS = 600
 OWNER_ONLY_FILE = 0o600
-KEPT_TABLES = ("schedules", "events", "list_items", "notes", "deadlines", "cards")
+KEPT_TABLES = ("schedules", "digest_issues", "events", "list_items", "notes", "deadlines", "cards")
 CHAT_ROUTES = (["v1", "chat", "completions"], ["chat", "completions"], ["v1", "chat", "jobs"])
 TITLE_CHARS = 200
 MOST_NAMED = 20
@@ -115,6 +116,9 @@ def quoted(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+LEFT_OUT = {"schedules": f"WHERE job IS NULL OR NOT json_valid(job) OR json_extract(job, '$.kind') IS NOT '{jobs.CHECK_IN}'"}
+
+
 def copy_database(target: Path) -> None:
     with tryout_places.outside_the_test():
         store.connect().close()
@@ -129,7 +133,7 @@ def copy_database(target: Path) -> None:
             connection.execute(sql if "AUTOINCREMENT" in sql.upper() or kind != "table"
                                else re.sub(r"INTEGER PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT", sql, count=1, flags=re.IGNORECASE))
             if name in KEPT_TABLES:
-                connection.execute(f"INSERT INTO main.{quoted(name)} SELECT * FROM live.{quoted(name)}")
+                connection.execute(f"INSERT INTO main.{quoted(name)} SELECT * FROM live.{quoted(name)} {LEFT_OUT.get(name, '')}")
         connection.execute("DELETE FROM main.sqlite_sequence")
         connection.executemany("INSERT INTO main.sqlite_sequence (name, seq) VALUES (?, ?)",
                                [(name, FIRST_TEST_ROW - 1) for kind, name, _ in parts if kind == "table"])

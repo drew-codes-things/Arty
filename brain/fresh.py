@@ -1,6 +1,8 @@
 import re
 from collections import Counter
 
+import quick_first
+
 REPLIES_TO_READ = 8
 RECENT_REPLIES = 5
 OPENER_WORDS = 3
@@ -39,7 +41,7 @@ def words_of(text: str) -> list[str]:
 
 
 def recent_replies(conversation: list[dict]) -> list[str]:
-    replies = [message_text(m) for m in conversation if m.get("role") == "assistant"]
+    replies = [quick_first.without_a_fixed_line(message_text(m)) for m in conversation if m.get("role") == "assistant"]
     return [reply for reply in replies if reply.strip()][-REPLIES_TO_READ:]
 
 

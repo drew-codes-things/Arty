@@ -1,8 +1,8 @@
 import base64
+import contextvars
 import functools
 import logging
 import mimetypes
-import threading
 import urllib.error
 from contextlib import contextmanager
 
@@ -11,6 +11,8 @@ import media
 import models
 import online_typed
 import passed_on
+import reply_steps
+import step_words
 
 from api_support import ApiError
 from archive import message_text
@@ -28,20 +30,20 @@ def sees_with_the_main(config: dict) -> bool:
             and bool(seeing_model(config["model"])))
 
 
-_turn = threading.local()
+_turn_model: contextvars.ContextVar[str] = contextvars.ContextVar("attachments_turn_model", default="")
 
 
 @contextmanager
 def describing_for_the_turn():
-    earlier = getattr(_turn, "model", "")
+    earlier = _turn_model.get()
     try:
         yield
     finally:
-        _turn.model = earlier
+        _turn_model.set(earlier)
 
 
 def turn_runs_on(model: str) -> None:
-    _turn.model = model
+    _turn_model.set(model)
 
 
 def seeing_model(name: str):
@@ -50,7 +52,7 @@ def seeing_model(name: str):
 
 
 def looker_for_a_picked_model(config: dict):
-    picked = getattr(_turn, "model", "")
+    picked = _turn_model.get()
     if not picked or picked == config.get("model"):
         return None
     if own_eyes := seeing_model(picked):
@@ -82,9 +84,10 @@ def look(images: list[str], prompt: str, keep_alive=0) -> str:
     looker = vision_model()["name"]
     models.make_room(looker, models.vram_budget(config))
     kept = config.get("keep_alive", keep_alive) if looker == config.get("model") else session_keep_alive(looker, keep_alive)
-    raw = connections.http_json(f"{ARTY_ENGINE_URL}/api/chat", body=models.for_runner(config, {
-        "model": looker, "stream": False, "think": False, "options": options, "keep_alive": kept,
-        "messages": [{"role": "user", "content": prompt, "images": images}]}))
+    with reply_steps.step(step_words.LOOKS_AT_PICTURE):
+        raw = connections.http_json(f"{ARTY_ENGINE_URL}/api/chat", body=models.for_runner(config, {
+            "model": looker, "stream": False, "think": False, "options": options, "keep_alive": kept,
+            "messages": [{"role": "user", "content": prompt, "images": images}]}))
     return ((raw or {}).get("message") or {}).get("content", "").strip() or "(the vision model gave no description)"
 
 
@@ -100,9 +103,10 @@ def listen(audio: list[str], prompt: str, keep_alive=0) -> str:
         raise ApiError(400, f"{name or 'no audio model'} isn't an installed model that reports it can listen to audio")
     options = {k: v for k, v in config.get("options", {}).items() if k == "num_predict"}
     models.make_room(name, models.vram_budget(config))
-    raw = connections.http_json(f"{ARTY_ENGINE_URL}/api/chat", body=models.for_runner(config, {
-        "model": name, "stream": False, "think": False, "options": options, "keep_alive": session_keep_alive(name, keep_alive),
-        "messages": [{"role": "user", "content": prompt, "audio": audio}]}))
+    with reply_steps.step(step_words.LISTENS):
+        raw = connections.http_json(f"{ARTY_ENGINE_URL}/api/chat", body=models.for_runner(config, {
+            "model": name, "stream": False, "think": False, "options": options, "keep_alive": session_keep_alive(name, keep_alive),
+            "messages": [{"role": "user", "content": prompt, "audio": audio}]}))
     return ((raw or {}).get("message") or {}).get("content", "").strip() or "(the listening model gave no description)"
 
 

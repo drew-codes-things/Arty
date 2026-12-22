@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const RENDERER = path.join(__dirname, '..', 'renderer');
-const SCRIPTS = ['bridge.js', 'sites.js', 'phones.js', 'questions.js', 'resultcards.js', 'turnstatus.js', 'messagestamp.js', 'presenting.js', 'replymode.js', 'poller.js',
+const SCRIPTS = ['bridge.js', 'sites.js', 'phones.js', 'questions.js', 'resultcards.js', 'turnstatus.js', 'steps.js', 'stepsview.js', 'messagestamp.js', 'presenting.js', 'replymode.js', 'poller.js',
   'holds.js', 'waitnote.js', 'later.js', 'recentmemory.js', 'ratings.js', 'wakewords.js', 'watchsettings.js', 'app.js'];
 
 function matches(element, compound) {
@@ -66,14 +66,15 @@ class FakeElement {
   append(...nodes) { nodes.forEach((node) => { if (typeof node === 'string') this.own += node; else this.children.push(this.adopt(node)); }); }
   prepend(...nodes) { nodes.reverse().forEach((node) => this.children.unshift(this.adopt(node))); }
   replaceChildren(...nodes) { this.children.forEach((child) => { child.parent = null; }); this.children = []; this.own = ''; this.append(...nodes); }
-  before(node) { const parent = this.parent; const at = parent.children.indexOf(this); parent.adopt(node); parent.children.splice(at, 0, node); }
+  before(node) { const parent = this.parent; parent.adopt(node); parent.children.splice(parent.children.indexOf(this), 0, node); }
   after(node) { const parent = this.parent; parent.adopt(node); parent.children.splice(parent.children.indexOf(this) + 1, 0, node); }
   replaceWith(node) { this.before(node); this.remove(); }
   remove() { if (this.parent) { this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null; } }
   setAttribute(name, value) { this.attrs[name] = String(value); }
+  removeAttribute(name) { delete this.attrs[name]; }
   getAttribute(name) { return this.attrs[name] ?? null; }
   addEventListener(type, handler) { (this.listeners[type] ||= []).push(handler); }
-  focus() {}
+  focus() { this.focused = (this.focused ?? 0) + 1; }
   closest() { return null; }
   descendants() { return this.children.flatMap((child) => [child, ...child.descendants()]); }
   querySelectorAll(selector) { return this.descendants().filter((node) => selector.split(',').some((compound) => matches(node, compound.trim()))); }
@@ -93,6 +94,8 @@ function createWorld({ routes = {}, hidden = false, storage = {} } = {}) {
     createElement: (tag) => new FakeElement(tag),
     createElementNS: (_ns, tag) => new FakeElement(tag),
     addEventListener(type, handler) { (documentListeners[type] ||= []).push(handler); },
+    removeEventListener(type, handler) { documentListeners[type] = (documentListeners[type] || []).filter((other) => other !== handler); },
+    press(key) { for (const handler of documentListeners.keydown || []) handler({ key, target: document, preventDefault() {}, stopPropagation() {} }); },
     hasFocus: () => true,
     fire(type) { for (const handler of documentListeners[type] || []) handler({ target: document }); },
   };
@@ -112,6 +115,7 @@ function createWorld({ routes = {}, hidden = false, storage = {} } = {}) {
     localStorage: { getItem: (key) => storage[key] ?? null, setItem: (key, value) => { storage[key] = String(value); } },
     Notification: class { close() {} },
     Audio: class {},
+    performance: { now: () => world.clock },
     setTimeout: (callback, ms) => { timers.push({ callback, ms }); return timers.length; },
     clearTimeout: () => {},
     setInterval: () => 0,
@@ -120,7 +124,7 @@ function createWorld({ routes = {}, hidden = false, storage = {} } = {}) {
   });
   context.window = { addEventListener() {}, arty: { token: () => 't', show() {}, hide() {}, onListen() {}, onLook() {}, onExplain() {}, onTransparency() {}, onConnect() {}, onPhoneCode() {}, onChromeSites() {}, onStarfireLink() {}, onWakeWords() {}, onWatchSettings() {}, onUpdateNotice() {} } };
   context.location = { reload() {} };
-  const world = { document, context, calls, timers, routes: { ...routes }, byId, element: (id) => document.getElementById(id), run: (code) => vm.runInContext(code, context) };
+  const world = { clock: 1000, document, context, calls, timers, routes: { ...routes }, byId, element: (id) => document.getElementById(id), run: (code) => vm.runInContext(code, context) };
   for (const file of SCRIPTS) vm.runInContext(fs.readFileSync(path.join(RENDERER, file), 'utf8'), context, { filename: file });
   return world;
 }

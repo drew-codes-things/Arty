@@ -12,6 +12,7 @@ from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
+import reply_steps
 import secret_scrub
 import turn_limits
 import web_host
@@ -344,7 +345,7 @@ def for_tool(name: str):
 
 
 def keeping_the_tool(work):
-    work = turn_limits.carrying(work)
+    work = reply_steps.carrying(turn_limits.carrying(work))
     name = current_tool.get()
     confined = confined_tools.get()
 
