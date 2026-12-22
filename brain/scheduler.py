@@ -27,6 +27,7 @@ import shopping
 import store
 import style
 import timing
+import turn_limits
 import watchers
 import web_pages
 import weekly_recap
@@ -70,7 +71,7 @@ _style_attempt = {"time": time.time() - STYLE_RETRY_SECONDS + STYLE_STARTUP_GRAC
 
 
 def start_background(work, name: str, *args):
-    threading.Thread(target=engine_guard.run_background, args=(work, *args), name=name, daemon=True).start()
+    threading.Thread(target=engine_guard.run_background, args=(turn_limits.carrying(work), *args), name=name, daemon=True).start()
 
 
 def zone_if_missed(schedule: dict, now: datetime):
@@ -247,6 +248,13 @@ def scheduler_tick(now: datetime):
     guarded("watchers", start_owner_watchers)
     guarded("share links", share_links.sweep)
     guarded("group memory", group_memory.sweep)
+    guarded("tests", lambda: tick_tests(now))
+
+
+def tick_tests(now: datetime):
+    import tryouts
+
+    tryouts.tick(now)
 
 
 def scheduler_loop():

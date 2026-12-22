@@ -10,6 +10,7 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import app_settings
+import tryout_places
 
 SETTINGS_FILE = app_settings.settings_file("OWN_APPS_ENV", "/srv/ai/secrets/own-apps.env")
 TIMEOUT_SECONDS = 30
@@ -83,8 +84,13 @@ def load_settings(values: dict[str, str] | None = None, zone_name: str = "Europe
                             password=values.get("OWN_CALENDAR_PASSWORD", ""), zone=zone)
 
 
+READING_METHODS = ("GET", "HEAD", "PROPFIND", "REPORT")
+
+
 def _request(settings: CalendarSettings, method: str, url: str, body: bytes | None = None,
              headers: dict | None = None) -> tuple[int, dict, bytes]:
+    if method not in READING_METHODS:
+        tryout_places.stay_inside("a change in the calendar app")
     request = urllib.request.Request(url, data=body, method=method)
     if settings.user:
         token = base64.b64encode(f"{settings.user}:{settings.password}".encode()).decode()

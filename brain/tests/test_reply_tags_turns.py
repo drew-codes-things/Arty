@@ -100,7 +100,7 @@ class TaggedTurns(Server):
                       unittest.mock.patch.object(models, "find", return_value=MAIN_MODEL),
                       unittest.mock.patch.object(brain, "archive_turn", side_effect=lambda *args: self.archived.append(args[2])),
                       unittest.mock.patch.object(brain, "extract_memories",
-                                                 side_effect=lambda config, said, answer, prefix=None: self.learned.append(answer)),
+                                                 side_effect=lambda config, said, answer, **_: self.learned.append(answer)),
                       unittest.mock.patch.object(brain, "note_follow_ups", lambda *args, **kwargs: None),
                       unittest.mock.patch.object(revision_plan, "after_reply", lambda *args, **kwargs: None),
                       unittest.mock.patch.object(brain, "threading", THREADS_RIGHT_AWAY),

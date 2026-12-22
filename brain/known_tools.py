@@ -33,6 +33,13 @@ STAYS_AT_HOME = frozenset({
     "system_bluetooth", "system_lock", "system_do_not_disturb", "computer_open", "computer_scroll", "open_url", "chrome_open",
     "chrome_tab", "arty_browser_close",
 })
+CHANGES_NOTHING_KEPT = frozenset({
+    "ask_user", "make_document", "convert_file", "quiz_mark", "send_file", "send_picture", "stop_screen_recording",
+    "workspace__move_mouse", "workspace__scroll", "workspace__window_action", "workspace__browser_play", "todo_write", "stop_command",
+    "desktop_window", "desktop_switch", "system_volume", "system_media", "system_brightness", "computer_scroll", "chrome_tab",
+    "arty_browser_close",
+})
+TELLS_THE_OWNER = frozenset({"notify_user", "desktop_notify"})
 GIVES_ADDRESSES = (
     "fetch__fetch", "read_web_page", "research__web_search", "web_search", "web_fetch", "check_price", "workspace__youtube_info",
     "workspace__youtube_play", "workspace__linkedin_posts", "identify_song", "homelab__proxmox_status", "homelab__service_status",

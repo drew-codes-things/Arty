@@ -6,6 +6,7 @@ import urllib.request
 from dataclasses import dataclass, field
 
 import app_settings
+import tryout_places
 
 SETTINGS_FILE = app_settings.settings_file("OWN_APPS_ENV", "/srv/ai/secrets/own-apps.env")
 TIMEOUT_SECONDS = 30
@@ -64,6 +65,8 @@ def _error_text(raw: bytes) -> str:
 
 
 def call(settings: WebAppSettings, method: str, path: str, payload: dict | None = None, query: dict | None = None):
+    if method != "GET":
+        tryout_places.stay_inside("a change in one of your apps")
     address = settings.url + path + (f"?{urllib.parse.urlencode(query)}" if query else "")
     body = json.dumps(payload).encode() if payload is not None else None
     request = urllib.request.Request(address, data=body, method=method)

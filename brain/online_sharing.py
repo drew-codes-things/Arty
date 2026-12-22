@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 import main_calls
 import models
 import store
+import tryout_places
 import turn_limits
 
 from online_typed import LEADS_BEFORE_TYPED_WORDS, is_an_app_cue, without_context_blocks, words_of
@@ -34,6 +35,7 @@ WRITTEN_AT_HOME = ""
 MOST_REMEMBERED_REPLIES = 20_000
 MOST_PRIVATE_REPLIES = 2_000
 _private_replies: OrderedDict[tuple[str, str], None] = OrderedDict()
+_private_replies_in_tests = tryout_places.KeptInMemory(OrderedDict)
 SCHEMA = """CREATE TABLE IF NOT EXISTS shareable_replies (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   reply TEXT NOT NULL,
@@ -153,7 +155,7 @@ def fingerprint(question: str, reply: str) -> str:
 
 def private_replies() -> list[tuple[str, str]]:
     with store.write_lock:
-        return list(_private_replies)
+        return list(_private_replies_in_tests.here(_private_replies))
 
 
 def is_known_reply(question: str, reply: str, model: str | None) -> bool:
@@ -174,9 +176,10 @@ def is_known_reply(question: str, reply: str, model: str | None) -> bool:
 
 def remember_until_a_restart(written: tuple[str, str]) -> None:
     with store.write_lock:
-        _private_replies[written] = None
-        while len(_private_replies) > MOST_PRIVATE_REPLIES:
-            _private_replies.popitem(last=False)
+        replies = _private_replies_in_tests.here(_private_replies)
+        replies[written] = None
+        while len(replies) > MOST_PRIVATE_REPLIES:
+            replies.popitem(last=False)
 
 
 def remember_reply(answer: str, tools_are_harmless) -> None:

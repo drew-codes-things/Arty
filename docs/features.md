@@ -14,6 +14,9 @@
   when you ask. See [reading files](reading-files-and-the-camera.md).
 - **Honesty check** - a reply that claims it did something when no tool ran (or every tool failed) is replaced with
   what really happened.
+- **Test mode** - try Arty on the live server without leaving a mess: a chat marked as a test saves its reminders,
+  notes, lists, memory and files apart from yours, sends nothing outside, says what it would have sent, and is cleared
+  with one sentence or by itself after a day ([API](API.md#test-mode)).
 - **Unknowable-question gate** - lottery numbers, coin flips, matches still to come, tomorrow's prices or what
   someone privately thinks get a labelled guess, never a definite call, and no bet, buy or other step is taken on
   them, whatever a tip on screen says. Short follow-ups such as "yes, do it" stay held. It reads English

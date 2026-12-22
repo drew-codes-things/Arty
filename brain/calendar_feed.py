@@ -18,6 +18,8 @@ from pathlib import Path
 import secret_scrub
 import store
 import timing
+import tryout_places
+import turn_limits
 
 ENV_FILE = Path(os.environ.get("CALENDAR_ENV", "/srv/ai/secrets/calendar.env"))
 TOOLS_PYTHON = os.environ.get("WHISPER_PYTHON", "/srv/ai/media/venv/bin/python")
@@ -371,17 +373,22 @@ def event_list(days=30) -> dict:
     return {"events": found, "problems": problems}
 
 
+def reminded_file() -> Path:
+    return tryout_places.place(REMINDED_FILE)
+
+
 def due_reminders() -> list[dict]:
     """Events starting in the next REMIND_MINUTES not yet reminded about. Google is checked every few minutes."""
-    candidates = own_events(1)
-    if _google_urls() and time.time() - _last_google_check["time"] >= GOOGLE_CHECK_SECONDS:
+    in_a_test = bool(turn_limits.test_mark())
+    candidates = [event for event in own_events(1) if not in_a_test or tryout_places.is_for_here(event["id"])]
+    if not in_a_test and _google_urls() and time.time() - _last_google_check["time"] >= GOOGLE_CHECK_SECONDS:
         _last_google_check["time"] = time.time()
         try:
             candidates += google_events(1)["events"]
         except (RuntimeError, ValueError) as error:
             log.warning("google calendar reminders skipped: %s", error)
     try:
-        reminded = json.loads(REMINDED_FILE.read_text()) if REMINDED_FILE.exists() else []
+        reminded = json.loads(reminded_file().read_text()) if reminded_file().exists() else []
     except ValueError:
         reminded = []
     now = datetime.now().astimezone()
@@ -398,10 +405,10 @@ def due_reminders() -> list[dict]:
 
 
 def write_reminded(reminded: list[str]) -> None:
-    REMINDED_FILE.parent.mkdir(parents=True, exist_ok=True)
-    temporary = REMINDED_FILE.with_suffix(".tmp")
+    reminded_file().parent.mkdir(parents=True, exist_ok=True)
+    temporary = reminded_file().with_suffix(".tmp")
     temporary.write_text(json.dumps(reminded))
-    os.replace(temporary, REMINDED_FILE)
+    os.replace(temporary, reminded_file())
 
 
 def reminder_text(event: dict) -> str:

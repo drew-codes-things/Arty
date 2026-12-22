@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 import content_rules
 import content_screen
+import persona_state
 import private_text
 import safety
 import screen_review
@@ -551,7 +552,7 @@ def unanswered_verdict(checker: Checker, config: dict, model: str,
 def rules_for(config: dict, request: dict) -> dict:
     model, said, parts, answered, context, starfire_allows_unrestricted = checked_request(request)
     unrestricted = content_rules.is_unrestricted(config, model) and starfire_allows_unrestricted
-    ruled = {**config, "model": model, content_rules.UNRESTRICTED_MODELS: [EVERY_MODEL] if unrestricted else []}
+    ruled = {**config, persona_state.STYLE: "", "model": model, content_rules.UNRESTRICTED_MODELS: [EVERY_MODEL] if unrestricted else []}
     kinds = content_rules.safety_checks(ruled, model)
     earlier = content_screen.earlier_text([context])
     closer_look = {**ruled, content_rules.UNRESTRICTED_MODELS: [EVERY_MODEL]} if request.get("unrestricted") is True else ruled

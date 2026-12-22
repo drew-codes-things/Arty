@@ -10,6 +10,8 @@ import time
 from datetime import datetime
 
 import store
+import tryout_places
+import turn_limits
 
 from sandbox_rules import ToolPolicy
 from tool_places import BRAIN_DATABASE
@@ -220,6 +222,8 @@ def due_deadline_reminders() -> list[str]:
     messages = []
     with store.write_lock, store.connect() as connection:
         for r in connection.execute("SELECT * FROM deadlines WHERE done = 0").fetchall():
+            if not tryout_places.is_for_here(r["id"]):
+                continue
             sent = set(filter(None, r["reminded"].split(",")))
             passed = [(seconds, words) for seconds, words in DEADLINE_WARNINGS if 0 < r["due"] - now <= seconds]
             if passed and str(passed[-1][0]) not in sent:
@@ -346,6 +350,7 @@ _quizzes_lock = threading.Lock()
 
 
 def _quiz_for(client: str) -> dict:
+    client = f"{client or ''}{turn_limits.test_mark()}"
     with _quizzes_lock:
         if (client or "") not in _quizzes and len(_quizzes) >= MAX_QUIZ_CLIENTS:
             del _quizzes[min(_quizzes, key=lambda name: _quizzes[name]["asked"])]

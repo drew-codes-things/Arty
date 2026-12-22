@@ -10,6 +10,7 @@ from pathlib import Path
 import chat_switch
 import connections
 import notify
+import tryout_places
 
 log = logging.getLogger("brain")
 
@@ -48,15 +49,20 @@ UNREADABLE = ("\n\nThe server alerts file can't be read ({error}), so alerts are
               "or the brain restarts.")
 _lock = threading.Lock()
 _kept_in_memory: list[dict] = []
+_kept_in_tests = tryout_places.KeptInMemory(list)
 
 
 class UnreadableState(Exception):
     pass
 
 
+def state_file() -> Path:
+    return tryout_places.place(STATE_FILE)
+
+
 def _read() -> dict:
     try:
-        saved = json.loads(STATE_FILE.read_text())
+        saved = json.loads(state_file().read_text())
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as error:
@@ -75,10 +81,10 @@ def _load() -> dict:
 
 
 def _save(state: dict):
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    temporary = STATE_FILE.with_suffix(".tmp")
+    state_file().parent.mkdir(parents=True, exist_ok=True)
+    temporary = state_file().with_suffix(".tmp")
     temporary.write_text(json.dumps(state))
-    temporary.replace(STATE_FILE)
+    temporary.replace(state_file())
 
 
 def known_mode(value) -> str | None:
@@ -120,12 +126,13 @@ def trimmed(alerts: list[dict]) -> list[dict]:
 def hold(title: str, message: str = "", urgent: bool = False, now: float | None = None, shown: bool = False):
     item = {"time": now or time.time(), "title": title, "message": message[:500], "urgent": bool(urgent), "shown": shown}
     with _lock:
+        kept = _kept_in_tests.here(_kept_in_memory)
         try:
             state = _read()
-            _save({**state, "held": trimmed([*held_alerts(state), *_kept_in_memory, item])})
-            _kept_in_memory.clear()
+            _save({**state, "held": trimmed([*held_alerts(state), *kept, item])})
+            kept.clear()
         except (OSError, UnreadableState) as error:
-            _kept_in_memory[:] = trimmed([*_kept_in_memory, item])
+            kept[:] = trimmed([*kept, item])
             log.warning("couldn't save a server alert, keeping it in memory (%s): %s", error, title)
             return
     log.info("server alert kept%s: %s", "" if shown else " for when it's asked for", title)
@@ -160,7 +167,8 @@ def held_reply(config: dict | None = None) -> str:
             state, problem = _read(), None
         except UnreadableState as error:
             state, problem = {}, error
-        held = [*held_alerts(state), *_kept_in_memory]
+        kept = _kept_in_tests.here(_kept_in_memory)
+        held = [*held_alerts(state), *kept]
         new = [item for item in held if not item.get("shown")]
         listed = listing_order(new)[:MOST_SHOWN]
         for item in listed:
@@ -168,7 +176,7 @@ def held_reply(config: dict | None = None) -> str:
         if listed and not problem:
             try:
                 _save({**state, "held": trimmed(held)})
-                _kept_in_memory.clear()
+                kept.clear()
             except OSError as error:
                 log.warning("couldn't mark server alerts as shown: %s", error)
     unreadable = UNREADABLE.format(error=problem) if problem else ""

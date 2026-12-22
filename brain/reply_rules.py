@@ -596,7 +596,8 @@ UNKNOWABLE_CALL_NOT_RUN = ("Not run: this request rests on something nobody can 
                            "that. Give your best guess, clearly labelled as one, and let the user decide.")
 SIBLING_OF_UNKNOWABLE_NOT_RUN = ("Not run: another call in the same step acted on something nobody can know for certain "
                                  "yet, so nothing in that step was done. Make this call again if it doesn't rest on it.")
-HELD_CALL_RESULTS = (PRIVATE_CALL_NOT_RUN, SIBLING_CALL_NOT_RUN, MADE_UP_MESSAGE_NOT_SENT, SIBLING_OF_MADE_UP_NOT_RUN,
+NOT_SENT_IN_A_TEST = "Test mode: not sent"
+HELD_CALL_RESULTS = (NOT_SENT_IN_A_TEST, PRIVATE_CALL_NOT_RUN, SIBLING_CALL_NOT_RUN, MADE_UP_MESSAGE_NOT_SENT, SIBLING_OF_MADE_UP_NOT_RUN,
                      UNKNOWABLE_CALL_NOT_RUN, SIBLING_OF_UNKNOWABLE_NOT_RUN)
 FAILED_NOTE = ("\n\n(That didn't work. Tell the user plainly that it failed and why, in a sentence; never say it worked "
                "and never make up a result.)")

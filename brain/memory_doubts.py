@@ -10,6 +10,7 @@ from pathlib import Path
 
 import memory_evidence
 import memory_versions
+import tryout_places
 import turn_limits
 from memory_versions import identity
 
@@ -40,7 +41,7 @@ class Clash:
 
 
 def doubts_file() -> Path:
-    return Path(os.environ.get(DOUBTS_FILE_SETTING) or LIVE_DOUBTS_FILE)
+    return tryout_places.place(Path(os.environ.get(DOUBTS_FILE_SETTING) or LIVE_DOUBTS_FILE))
 
 
 def words_of(fact: str) -> list[str]:

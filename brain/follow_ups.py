@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import calendar_feed
+import tryout_places
 
 log = logging.getLogger("brain")
 
@@ -296,9 +297,13 @@ def ask_time(event: Event, now: datetime) -> datetime:
     return outside_quiet_hours(max(after, now + FOLLOW_UP_DELAY))
 
 
+def state_file() -> Path:
+    return tryout_places.place(STATE_FILE)
+
+
 def _load() -> list[dict]:
     try:
-        saved = json.loads(STATE_FILE.read_text())
+        saved = json.loads(state_file().read_text())
     except FileNotFoundError:
         return []
     except (OSError, ValueError) as error:
@@ -308,10 +313,10 @@ def _load() -> list[dict]:
 
 
 def _save(items: list[dict]):
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    temporary = STATE_FILE.with_suffix(".tmp")
+    state_file().parent.mkdir(parents=True, exist_ok=True)
+    temporary = state_file().with_suffix(".tmp")
     temporary.write_text(json.dumps(items[-MAX_KEPT:], indent=1))
-    temporary.replace(STATE_FILE)
+    temporary.replace(state_file())
 
 
 def is_the_same(item: dict, owner: str, kind: str, detail: str) -> bool:

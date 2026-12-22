@@ -2,6 +2,8 @@ import ipaddress
 import re
 import socket
 
+import tryout_places
+
 DEFAULT_PC_NAME = "your PC"
 WOL_PORT = 9
 DEFAULT_BROADCAST = "255.255.255.255"
@@ -48,6 +50,7 @@ def magic_packet(mac) -> bytes:
 
 
 def send_magic_packet(mac, address, port=WOL_PORT):
+    tryout_places.stay_inside("waking a computer")
     packet = magic_packet(mac)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
         sender.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)

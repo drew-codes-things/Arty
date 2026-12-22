@@ -6,6 +6,9 @@ or sent without the user's own tap. Other apps can't, so they get an honest poin
 import json
 import re
 
+import tryout_tools
+import turn_limits
+
 from quick import ASKING
 
 PHONE_CLIENT = "phone"
@@ -223,6 +226,13 @@ def reply(action: dict, client: str) -> str:
     return f"Opening a text to {who} for you to write.\n\n{one_at_a_time}{line}"
 
 
+def in_a_test(said: str, action: dict) -> str:
+    if not turn_limits.test_mark() or not ACTION.search(said):
+        return said
+    details = ", ".join(str(value) for name, value in action.items() if name != "kind" and value)
+    return tryout_tools.told_the_person(f"{action['kind']} on the phone" + (f" ({details})" if details else ""))
+
+
 def without_action(text: str) -> str:
     """The reply as people see it: for the conversation archive, notifications and other apps."""
     return ACTION.sub("\n", text or "").strip()
@@ -251,6 +261,6 @@ def client_for(name: str, features) -> str:
 
 def only_from_code(answer, tools_used) -> str:
     made_by_code = any(str(tool).startswith(ACTION_TOOL_PREFIX) for tool in tools_used or [])
-    if made_by_code or not isinstance(answer, str) or not ACTION.search(answer):
+    if (made_by_code and not turn_limits.test_mark()) or not isinstance(answer, str) or not ACTION.search(answer):
         return answer
     return without_action(answer)

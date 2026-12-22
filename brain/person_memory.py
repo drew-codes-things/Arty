@@ -10,6 +10,7 @@ import memory_evidence
 import memory_facts
 import memory_versions
 import passed_on
+import tryout_places
 from archive import message_text
 
 log = logging.getLogger("brain")
@@ -39,7 +40,7 @@ _lock = threading.Lock()
 
 
 def person_memory_file() -> Path:
-    return Path(os.environ.get(PERSON_MEMORY_FILE_SETTING) or LIVE_PERSON_MEMORY_FILE)
+    return tryout_places.place(Path(os.environ.get(PERSON_MEMORY_FILE_SETTING) or LIVE_PERSON_MEMORY_FILE))
 
 
 def system_texts(messages: list) -> list[str]:

@@ -65,6 +65,7 @@ JSON_LINES_SUFFIX = ".jsonl"
 JSON_SUFFIX = ".json"
 MEMORY_GRAPH = "memory/memory.json"
 STATE_DATABASE = "brain/state/arty.db"
+OPEN_TESTS_FOLDER = "brain/state/tests"
 HASH_CHUNK = 1 << 20
 COMPLAINT_BYTES = 2000
 MIN_KEY_CHARACTERS = 32
@@ -143,7 +144,10 @@ def is_sqlite_side_file(path: Path) -> bool:
 
 
 def should_skip(path: Path, root: Path) -> bool:
-    parts = path.relative_to(root).parts
+    relative = path.relative_to(root)
+    if relative.is_relative_to(OPEN_TESTS_FOLDER):
+        return True
+    parts = relative.parts
     return path.is_symlink() or is_sqlite_side_file(path) or any(is_unfinished_file(Path(part)) for part in parts)
 
 
@@ -158,8 +162,17 @@ def make_private_folders(top: Path, folder: Path) -> None:
         created.chmod(PRIVATE_MODE)
 
 
+def opened_to_read(source: Path) -> sqlite3.Connection:
+    try:
+        return sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+    except sqlite3.OperationalError as error:
+        if not source.exists():
+            raise FileNotFoundError(source) from error
+        raise BackupError(f"the database {source} could not be opened: {error}") from error
+
+
 def copy_database(source: Path, target: Path) -> None:
-    origin = sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+    origin = opened_to_read(source)
     copy = sqlite3.connect(target)
     try:
         origin.backup(copy)

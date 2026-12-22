@@ -12,7 +12,9 @@ from pathlib import Path
 
 import models
 import passed_on
+import persona_state
 import recall_left_out
+import tryout_places
 import turn_limits
 
 from api_support import optional_int
@@ -21,6 +23,7 @@ from reply_rules import NOT_FOR_ME, is_a_refusal, is_only_a_deflection, is_only_
 
 RECENT_CHARS = 300
 RECALL_EXCERPT_CHARS = 400
+LED_BY_AN_IMPORT = "(left out: written with words from an imported persona file)"
 
 
 ARCHIVE_READ_BLOCK = 64 * 1024
@@ -101,8 +104,16 @@ def is_archive_record(record) -> bool:
     return isinstance(record, dict) and all(isinstance(record.get(key), str) for key in ("time", "user", "assistant"))
 
 
+def own_folder(config) -> Path:
+    return tryout_places.chat_folders(Path(config["conversations_dir"]))[0]
+
+
 def archive_records(config):
-    folder = Path(config["conversations_dir"])
+    for folder in tryout_places.chat_folders(Path(config["conversations_dir"])):
+        yield from records_in(folder)
+
+
+def records_in(folder: Path):
     if not folder.exists():
         return
     for path in sorted(folder.glob("*.jsonl"), reverse=True):
@@ -143,15 +154,21 @@ def recent_records(config) -> list[dict]:
     return records
 
 
+def shown_reply(config: dict, record: dict) -> str:
+    tools = record.get("tools")
+    was_led_by_an_import = isinstance(tools, list) and persona_state.IMPORTED_WORDS in tools
+    return LED_BY_AN_IMPORT if was_led_by_an_import and not config.get("persona_style") else record["assistant"]
+
+
 def recent_exchanges(config):
-    lines = [f"[{r['time'][:16].replace('T', ' ')}] User: {r['user'][:RECENT_CHARS]}\n  Arty (you): {r['assistant'][:RECENT_CHARS]}"
+    lines = [f"[{r['time'][:16].replace('T', ' ')}] User: {r['user'][:RECENT_CHARS]}\n  Arty (you): {shown_reply(config, r)[:RECENT_CHARS]}"
              for r in reversed(recent_records(config))]
     return "\n".join(lines)
 
 
 def recent_tools(config) -> list[str]:
     used = [name for record in recent_records(config) if isinstance(record.get("tools"), list) for name in record["tools"]]
-    return [name for name in dict.fromkeys(used) if isinstance(name, str)]
+    return [name for name in dict.fromkeys(used) if isinstance(name, str) and name != persona_state.IMPORTED_WORDS]
 
 
 def recall_records(config, query, limit=5, left_out=recall_left_out.LeftOut()):
@@ -173,14 +190,14 @@ def recall(config, query, limit=5):
     if not re.findall(r"\w{3,}", query or ""):
         return "Give me a few key words to search for."
     found = recall_records(config, query, limit, recall_left_out.left_out())
-    excerpts = [f"[{r['time'][:16].replace('T', ' ')}] User: {r['user'][:RECALL_EXCERPT_CHARS]}\n  Arty (you): {r['assistant'][:RECALL_EXCERPT_CHARS]}" for r in found]
+    excerpts = [f"[{r['time'][:16].replace('T', ' ')}] User: {r['user'][:RECALL_EXCERPT_CHARS]}\n  Arty (you): {shown_reply(config, r)[:RECALL_EXCERPT_CHARS]}" for r in found]
     return "\n\n".join(excerpts) if excerpts else f"No past conversations mention: {query}"
 
 
 def archive_turn(config, user_text, answer, tools_used):
     if turn_limits.is_private():
         return
-    folder = Path(config["conversations_dir"])
+    folder = own_folder(config)
     folder.mkdir(parents=True, exist_ok=True)
     now = datetime.now()
     record = {"time": now.isoformat(timespec="seconds"), "user": passed_on.kept_words(config, user_text),
@@ -231,7 +248,7 @@ def chat_files_with_records(folder: Path, key: str) -> list[tuple[Path, list[str
 
 
 def remove_chat(config, key: str, before_removing=lambda records: None) -> list[dict]:
-    folder = Path(config["conversations_dir"])
+    folder = own_folder(config)
     if not key:
         return []
     with archive_lock:

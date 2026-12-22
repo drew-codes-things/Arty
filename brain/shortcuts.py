@@ -27,6 +27,7 @@ import screen_review
 import shopping
 import said_to_them
 import style
+import tryout_places
 import undo
 import weather
 
@@ -100,7 +101,8 @@ def recap_conversations(config, said: str) -> str:
     day = (datetime.now() - timedelta(days=1 if yesterday else 0)).date().isoformat()
     week_start = (datetime.now() - timedelta(days=7)).isoformat(timespec="seconds")
     turns, left = [], recall_left_out.left_out()
-    for path in sorted(Path(config["conversations_dir"]).glob("*.jsonl"))[-2:]:
+    folders = reversed(tryout_places.chat_folders(Path(config["conversations_dir"])))
+    for path in [path for folder in folders for path in sorted(folder.glob("*.jsonl"))[-2:]]:
         for line in path.read_text().splitlines():
             try:
                 record = json.loads(line)

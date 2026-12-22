@@ -5,6 +5,9 @@ from dataclasses import dataclass
 import allow_cards
 import notify
 import store
+import tryout_places
+import tryout_tools
+import turn_limits
 from email_watch import BULK_DOMAIN, MATTERS, from_a_person
 from job_types import JobFailed, Mailbox, MailboxError, Message, Run
 from steering import task_links
@@ -140,7 +143,16 @@ def validated(arguments: dict) -> list[dict]:
     return changes
 
 
+def shown_change(change: dict) -> str:
+    return f'label "{change["label"]}"' if change["kind"] == LABEL_KIND else "archive an email"
+
+
+def kept_in_a_test(changes: list[dict]) -> str:
+    return tryout_tools.not_sent(APPLY_TOOL, {}, "inbox changes: " + ", ".join(map(shown_change, changes)))
+
+
 def apply_changes(mailbox: Mailbox, changes: list[dict]) -> tuple[int, int]:
+    tryout_places.stay_inside("a change in the mailbox")
     done = failed = 0
     for change in changes:
         try:
@@ -162,6 +174,8 @@ def apply_approved(mailbox: Mailbox | None, arguments: dict) -> str:
         changes = validated(arguments)
     except ValueError as error:
         return f"Nothing was changed: {error}."
+    if turn_limits.test_mark():
+        return kept_in_a_test(changes)
     done, failed = apply_changes(mailbox, changes)
     left = f" {failed} couldn't be done and were left as they were." if failed else ""
     return f"Applied {done} of {len(changes)} inbox changes.{left}"
@@ -212,7 +226,10 @@ def run_tidy(run: Run) -> None:
     rules = run.spec.get("preapproved", [])
     pre_approved = [change for change in fresh if any(covers(rule, change) for rule in rules)]
     needs_allow = [change for change in fresh if change not in pre_approved]
-    if pre_approved:
+    if pre_approved and turn_limits.test_mark():
+        remember(run, pre_approved)
+        run.tell("Inbox tidied", kept_in_a_test([change.as_arguments() for change in pre_approved]), category=notify.EMAIL)
+    elif pre_approved:
         done, failed = apply_changes(mailbox, [change.as_arguments() for change in pre_approved])
         remember(run, pre_approved)
         run.tell("Inbox tidied", summary_of(pre_approved, done, failed), category=notify.EMAIL)

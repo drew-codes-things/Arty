@@ -17,8 +17,11 @@ import models
 import online_replies
 import online_sharing
 import owner
+import persona_state
 import secret_scrub
 import tool_names
+import tryout_memory
+import tryout_tools
 import turn_trace
 import web_host
 
@@ -46,6 +49,9 @@ USER_NAME = owner.configured_name(CONFIG_FILE)
 
 
 def http_json(url, body=None, headers=None, timeout=600):
+    if tryout_memory.takes(url):
+        return tryout_memory.answered(url, body, lambda live: http_json(live, {}, headers, timeout))
+    tryout_tools.stay_inside_the_hub(url, HUB_URL, body)
     if online_replies.takes(url, body):
         return online_replies.answered(body, load_config, lambda chosen: http_json(url, chosen, headers, timeout))
 
@@ -194,6 +200,10 @@ def safety_prompt_file(config: dict) -> str:
 
 
 def load_config():
+    return persona_state.applied_to(own_config())
+
+
+def own_config():
     with open(CONFIG_FILE) as handle:
         config = json.load(handle)
     with open(config["system_prompt_file"]) as handle:
@@ -332,15 +342,17 @@ class ToolHub:
 
         if refused := tool_sandbox.refusal(name, arguments or {}):
             return refused
+        if kept_inside := tryout_tools.held(name, arguments):
+            return kept_inside
         if name == PAGE_FETCH_TOOL:
             import shopping
 
             return tool_sandbox.run_confined(name, lambda: shopping.fetch_tool_text(arguments or {}), str)[:limit]
         tool_names.tell(name)
         try:
-            result = tool_sandbox.run_confined(name, lambda: http_json(route, body=arguments or {},
-                                                                       headers={"Authorization": f"Bearer {HUB_KEY}"},
-                                                                       timeout=900), str)
+            def asked():
+                return http_json(route, body=arguments or {}, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=900)
+            result = asked() if tryout_memory.takes(route) else tool_sandbox.run_confined(name, asked, str)
         except urllib.error.HTTPError as error:
             body = secret_scrub.scrubbed(error.read(TOOL_ERROR_READ_BYTES).decode(errors="replace"))
             return f"{TOOL_ERROR}{error.code}: {body[:TOOL_ERROR_BODY_CHARS]}"

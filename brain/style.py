@@ -14,6 +14,7 @@ import threading
 import time
 from pathlib import Path
 
+import tryout_places
 import turn_limits
 
 STYLE_FILE = Path(os.environ.get("STYLE_FILE", "/srv/ai/brain/state/style.json"))
@@ -289,9 +290,13 @@ def is_learn_request(text: str) -> bool:
     return bool(LEARN_REQUEST.search(text or ""))
 
 
+def style_file() -> Path:
+    return tryout_places.place(STYLE_FILE)
+
+
 def load() -> dict:
     try:
-        return json.loads(STYLE_FILE.read_text())
+        return json.loads(style_file().read_text())
     except (OSError, ValueError):
         return {}
 
@@ -352,10 +357,10 @@ def build(messages: list[str], posts: list[str], complete) -> dict:
         "updated": time.time(),
         "sources": {"messages": len(messages), "posts": len(posts)},
     }
-    STYLE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    temporary = STYLE_FILE.with_suffix(".tmp")
+    style_file().parent.mkdir(parents=True, exist_ok=True)
+    temporary = style_file().with_suffix(".tmp")
     temporary.write_text(json.dumps(style, ensure_ascii=False))
-    temporary.replace(STYLE_FILE)
+    temporary.replace(style_file())
     return style
 
 

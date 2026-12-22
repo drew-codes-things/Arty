@@ -71,6 +71,7 @@ class TurnRecord:
     result_cards: list[dict] = field(default_factory=list)
     result_cards_left_out: int = 0
     heard: str | None = None
+    test: str = ""
     trace: turn_trace.TurnTrace = field(default_factory=turn_trace.TurnTrace)
     changed: threading.Condition = field(default_factory=threading.Condition, repr=False)
 

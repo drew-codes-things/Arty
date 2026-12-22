@@ -409,6 +409,36 @@ def test_a_file_that_vanishes_while_copying_is_skipped(backup, home, tmp_path, k
     assert (destination / "brain" / "state" / "learned.jsonl").exists()
 
 
+def test_an_open_test_is_left_out(backup, home, tmp_path, key):
+    folder = home / "brain" / "state" / "tests" / "check-one~0a1b2c3d"
+    folder.mkdir(parents=True)
+    (folder / "test.json").write_text("{}")
+    (folder / "arty.db").write_bytes(b"half copied")
+    (home / "brain" / "files" / "tests").mkdir()
+    (home / "brain" / "files" / "tests" / "kept.txt").write_text("kept")
+    destination = tmp_path / "restored"
+    restore(backup, make(backup, home, tmp_path, key), key, destination, tmp_path)
+    assert not (destination / "brain" / "state" / "tests").exists()
+    assert (destination / "brain" / "files" / "tests" / "kept.txt").read_text() == "kept"
+
+
+def test_a_database_that_vanishes_while_copying_is_skipped(backup, home, tmp_path, key, monkeypatch):
+    passing = home / "brain" / "state" / "passing.db"
+    sqlite3.connect(passing).close()
+    passing.touch()
+    copy = backup.copy_file
+
+    def vanishing(source, target):
+        if source.name == passing.name:
+            source.unlink()
+        copy(source, target)
+
+    monkeypatch.setattr(backup, "copy_file", vanishing)
+    destination = tmp_path / "restored"
+    restore(backup, make(backup, home, tmp_path, key), key, destination, tmp_path)
+    assert not (destination / "brain" / "state" / "passing.db").exists()
+
+
 def test_a_half_written_conversation_line_is_tolerated_like_the_brain_does(backup, home, tmp_path, key):
     (home / "memory" / "conversations" / "2026-12.jsonl").write_text('{"user": "hi"}\n{"user": "half')
     make(backup, home, tmp_path, key)

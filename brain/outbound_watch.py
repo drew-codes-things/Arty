@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import secret_scrub
+import turn_limits
 import web_host
 
 from sandbox_rules import confined_tools
@@ -343,6 +344,7 @@ def for_tool(name: str):
 
 
 def keeping_the_tool(work):
+    work = turn_limits.carrying(work)
     name = current_tool.get()
     confined = confined_tools.get()
 

@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import memory_recall
+import tryout_places
 
 log = logging.getLogger("brain")
 
@@ -82,7 +83,7 @@ class Outcome:
 
 
 def left_out_file() -> Path:
-    return Path(os.environ.get(LEFT_OUT_FILE_SETTING) or LIVE_LEFT_OUT_FILE)
+    return tryout_places.place(Path(os.environ.get(LEFT_OUT_FILE_SETTING) or LIVE_LEFT_OUT_FILE))
 
 
 def key_file() -> Path:

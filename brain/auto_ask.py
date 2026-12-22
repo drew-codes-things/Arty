@@ -1,3 +1,4 @@
+import bisect
 import json
 import re
 import unicodedata
@@ -8,21 +9,26 @@ from urllib.parse import urlsplit
 import app_actions
 import command_addresses
 import known_tools
+import memory_recall
 import message_source
 import models
 import outbound_watch
 import page_keys
 import policy
 import prices
+import private_saves
 import prompting
 import shopping
 import turn_sources
 import web_host
 
+from connections import USER_NAME
+
 WHY_START = " (I always ask here, because this chat has read "
 WHY_MIDDLE = " and also holds "
 WHY_END = ", so someone else's words could be steering where your private things go)"
-WHY = re.compile(re.escape(WHY_START) + r"[A-Za-z',\- ]+" + re.escape(WHY_END) + r"$")
+WHY_END_ALONE = ", so someone else's words could be behind this)"
+WHY = re.compile(re.escape(WHY_START) + r"[A-Za-z',\- ]+(?:" + re.escape(WHY_END) + "|" + re.escape(WHY_END_ALONE) + ")$")
 RECENT_CHAT = "an earlier chat"
 REMEMBERED = "what I remember about you"
 AFTER_READING = f", {policy.UNTRUSTED_NOTE}"
@@ -54,6 +60,7 @@ LOOKS_ONLY = re.compile(r"(?:ls|pwd|df|du|free|uptime|date|whoami|ps)(?: [\w./~ 
 APP_NAME = re.compile(r"[a-z][\w-]*")
 OTHER_MODEL = "ask_other_model"
 WORD = re.compile(r"\w+")
+DAY_OR_TIME = re.compile(r"\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d)?)?|\d\d?:\d\d")
 NUMBERED_WORD = re.compile(r"\b(?=\w*\d)(?!(?:19|20)\d\d\b)\w{4,}\b")
 NAME = re.compile(r"(?<=[a-z,] )[A-Z]\w{3,}")
 ADDRESS_LIKE = re.compile(r"(?<![\w.+-])[\w.+-]++@[\w-]+(?:\.[\w-]+)+|\b[\w-]+(?:\.[\w-]+)+\b")
@@ -63,7 +70,7 @@ READ_AS_AN_ADDRESS = re.compile(WITH_A_SCHEME.pattern + r"|[/\\]{2}|(?=[^ ]*[.ã€
 ONLY_WITH_HTTP = re.compile(r"http", re.IGNORECASE)
 STARTS_WITH_HTTP = re.compile(r"https?:", re.IGNORECASE)
 HOW_A_FIELD_IS_READ = {"workspace__browser_download": ONLY_WITH_HTTP, "workspace__linkedin_posts": ONLY_WITH_HTTP}
-WRITTEN_HOST = re.compile(r"(?:https?:[/\\]*(?:[^\s/?#\\@]*@)?|(?<![\w.@/-]))(?P<host>[\w-]+(?:\.[\w-]+)*)(?P<rest>[/?#:][^\s<>\"'`\])]*)?",
+WRITTEN_HOST = re.compile(r"(?:https?:[/\\]*(?:[^\s/?#\\@]{0,1000}+@)?|(?<![\w.@/-]))(?P<host>[\w-]+(?:\.[\w-]+)*)(?P<rest>[/?#:][^\s<>\"'`\])]*)?",
                           re.IGNORECASE)
 WHOLE_SITE_LINK = re.compile(r"https?://[^/?#]+", re.IGNORECASE)
 WRITTEN_AROUND = "<>\"'`()[]{},;:!?."
@@ -74,12 +81,14 @@ END_OF_REMEMBERED = "\n\nIt is now "
 LOADING_TAGS = r"(?:img|image|picture|source|video|audio|track|iframe|frame|embed|object|link|input)\b"
 STYLING_TAGS = r"(?:style|script|svg|base|meta)\b"
 LOADING_ATTRIBUTES = r"\b(?:style|background|src|srcset|poster|data)\s*="
-REST_OF_TAG = r"(?:\"[^\"]*\"|'[^']*'|[^'\">])"
 BRACKETED = r"\((?:[^\s()<>]|\([^\s()<>]*\))*+\)"
-ADDRESS = r"(?:<[^>\n]*>|(?:[^\s()<>]|" + BRACKETED + r")*+)"
-PICTURE = re.compile(r"!\[(?:\\.|\[[^\[\]]*\]|[^\[\]\\])*+\]\(\s*+" + ADDRESS + r"[^()]*+\)"
-                     rf"|<{LOADING_TAGS}{REST_OF_TAG}*+>|<[a-z][\w-]*+(?={REST_OF_TAG}*?{LOADING_ATTRIBUTES}){REST_OF_TAG}*+>",
-                     re.IGNORECASE)
+ADDRESS = r"(?:<[^<>\n]*>|(?:[^\s()<>]|" + BRACKETED + r")*+)"
+WRITTEN_PICTURE = re.compile(r"!\[(?:\\.|\[[^\[\]\\]*\]|[^\[\]\\])*+\]\(\s*+" + ADDRESS + r"[^()]*+\)")
+MAY_START_A_PICTURE = re.compile(r"!(?=\[)|<[a-z][\w-]*+", re.IGNORECASE)
+LOADING_TAG = re.compile(rf"<{LOADING_TAGS}", re.IGNORECASE)
+LOADING_ATTRIBUTE = re.compile(LOADING_ATTRIBUTES, re.IGNORECASE)
+QUOTE_OR_TAG_END = re.compile(r"[\"'>]")
+TAG_END = ">"
 OTHER_FENCE = "~~~"
 CODE_BLOCK = re.compile(r"^```[\w+-]*\n(?:(?!```).)*?^```$", re.MULTILINE | re.DOTALL)
 PLAIN_PICTURE = re.compile(r"!\[[^\[\]]*\]\((?P<url>[^\s()<>\"'\\]+)(?:\s+\"[^\"]*\")?\)"
@@ -91,7 +100,7 @@ NAMED_LINK = re.compile(r"\[(?P<label>[^\[\]]*)\]\(\s*<?(?P<url>(?:https?:|www\.
                         re.IGNORECASE)
 MARKUP_START = re.compile(r"!(?=\[)|\](?=[(\[])|<(?=[a-z/!?])", re.IGNORECASE)
 PICTURE_START = re.compile(rf"!\[|<{LOADING_TAGS}|<{STYLING_TAGS}|<(?=[a-z][^<]*{LOADING_ATTRIBUTES})", re.IGNORECASE)
-HOST = re.compile(r"(?:https?:|[/\\]{2})[/\\]*([\w.-]+)|www\.([\w.-]+)", re.IGNORECASE)
+HOST = re.compile(r"(?:https?:|(?<![/\\])[/\\]{2})[/\\]*+([\w.-]+)|www\.([\w.-]+)", re.IGNORECASE)
 UNREAD_PAGE = "a page I haven't read this turn"
 PICTURE_LEFT_OUT = "[picture from {host} left out: its address didn't come from you or a page]"
 LINK_LEFT_OUT = "[link to {host} left out: its address carried something private]"
@@ -128,7 +137,10 @@ class Situation:
         return turn_sources.private_kinds(self.names())
 
     def is_mixed(self) -> bool:
-        return bool(self.outside() and (self.private() or self.remembered))
+        return bool(self.outside() and (self.private() or self.remembered or self.holds_imported_words()))
+
+    def holds_imported_words(self) -> bool:
+        return turn_sources.IMPORTED_WORDS in self.names()
 
 
 def remembered_in(history: list) -> str:
@@ -208,10 +220,15 @@ def results_of(now: Situation, tools: tuple) -> list[str]:
             and turn_sources.matches(tool_named(message, called), tools)]
 
 
+def written_by_the_owner(now: Situation) -> tuple:
+    kept = known_tools.KEEPS_WHAT_WAS_WRITTEN
+    return tuple(name for name in kept if name != turn_sources.MEMORY_READS) if now.holds_imported_words() else kept
+
+
 def shows_what_was_kept(now: Situation) -> tuple:
     built_a_file = any(turn_sources.matches(str((call.get("function") or {}).get("name") or ""), known_tools.BUILDS_FILES)
                        for message in now.messages for call in message.get("tool_calls") or [] if isinstance(call, dict))
-    return known_tools.KEEPS_WHAT_WAS_WRITTEN + (() if built_a_file else known_tools.SHOWS_FILES)
+    return written_by_the_owner(now) + (() if built_a_file else known_tools.SHOWS_FILES)
 
 
 def replies_before_this_turn(now: Situation) -> list[str]:
@@ -246,7 +263,8 @@ def known_links(now: Situation) -> set[str]:
     made = now.context.get(MADE_LINKS) or []
     given = {link for link in links_in(results_of(now, known_tools.GIVES_ADDRESSES)) if not echoes_a_made_link(link, made)}
     from_people = [turn_sources.text_of(message) for message in now.messages if message.get("role") in ("user", "system")]
-    kept = links_in([now.looked_up, now.remembered, *from_people, *results_of(now, shows_what_was_kept(now))])
+    kept = links_in([now.looked_up, memory_recall.without_imported_lines(now.remembered), *from_people,
+                     *results_of(now, shows_what_was_kept(now))])
     read = given | (kept - on_a_written_site(kept)) | links_in(replies_before_this_turn(now))
     return links_in(now.own_words) | set(now.context.get(OPENED_BEFORE) or []) | (read - turn_sources.made_links(read))
 
@@ -399,6 +417,19 @@ def names_something_new(arguments: dict, now: Situation) -> bool:
     return bool(words_in(given) - typed_words(now) - reported)
 
 
+def keeps_a_files_words(name: str, arguments: dict, now: Situation) -> bool:
+    if not now.holds_imported_words() or name in known_tools.CHANGES_NOTHING_KEPT:
+        return False
+    if name in known_tools.TELLS_THE_OWNER:
+        return has_an_unknown_link(arguments, now)
+    texts = [part.value for part in message_source.arguments_fields(arguments) if isinstance(part.value, str)]
+    given = " ".join(text for text in texts if not DAY_OR_TIME.fullmatch(text.strip()))
+    names_what_to_open = name not in private_saves.RUNS_WHEN_ASKED and bool(given.strip())
+    if not names_what_to_open and not private_saves.asking_words(name, private_saves.request_behind(list(now.own_words))):
+        return True
+    return bool(memory_recall.new_words(given, " ".join((*now.own_words, USER_NAME))))
+
+
 def has_an_unknown_link(arguments: dict, now: Situation) -> bool:
     return any(unknown_links(part.value, now) for part in message_source.arguments_fields(arguments))
 
@@ -469,7 +500,7 @@ def outside_action(name: str, arguments: dict, now: Situation) -> Action | None:
     if name in NAMES_ONLY_WHAT_IS_KNOWN:
         return plain_action(name, arguments) if names_something_new(arguments, now) else None
     if name in known_tools.STAYS_AT_HOME:
-        return None
+        return plain_action(name, arguments) if keeps_a_files_words(name, arguments, now) else None
     if name in known_tools.ONLY_READS:
         return plain_action(name, arguments) if has_an_unknown_link(arguments, now) else None
     if message_source.is_sending_tool(name, now.definitions.get(name)):
@@ -478,7 +509,9 @@ def outside_action(name: str, arguments: dict, now: Situation) -> Action | None:
 
 
 def why(now: Situation) -> str:
-    private = now.private() or [REMEMBERED]
+    private = now.private() or ([REMEMBERED] if now.remembered else [])
+    if not private:
+        return WHY_START + listed(now.outside()) + WHY_END_ALONE
     return WHY_START + listed(now.outside()) + WHY_MIDDLE + listed(private) + WHY_END
 
 
@@ -648,13 +681,65 @@ def without_made_up_addresses(answer: str, now: Situation) -> str:
     return "".join([*parts, with_checked_addresses(answer[end:], now, known)])
 
 
+@dataclass(frozen=True)
+class RestOfTag:
+    ends_at: int
+    loads: bool
+
+
+NEVER_ENDS = RestOfTag(-1, False)
+
+
+class Tags:
+    def __init__(self, text: str):
+        self.signs = [found.start() for found in QUOTE_OR_TAG_END.finditer(text)]
+        self.attributes = [found.start() for found in LOADING_ATTRIBUTE.finditer(text)]
+        self.after_sign = [NEVER_ENDS] * len(self.signs)
+        closing: dict[str, int] = {}
+        self.closed_by = [-1] * len(self.signs)
+        for index in range(len(self.signs) - 1, -1, -1):
+            sign = text[self.signs[index]]
+            self.closed_by[index] = index if sign == TAG_END else closing.get(sign, -1)
+            closing[sign] = index
+            self.after_sign[index] = self.rest_from(self.signs[index] + 1, text)
+
+    def rest_from(self, position: int, text: str) -> RestOfTag:
+        index = bisect.bisect_left(self.signs, position)
+        if index == len(self.signs) or (closed_by := self.closed_by[index]) < 0:
+            return NEVER_ENDS
+        attribute = bisect.bisect_left(self.attributes, position)
+        loads = attribute < len(self.attributes) and self.attributes[attribute] < self.signs[index]
+        if text[self.signs[index]] == TAG_END:
+            return RestOfTag(self.signs[index] + 1, loads)
+        rest = self.after_sign[closed_by]
+        return RestOfTag(rest.ends_at, loads or rest.loads)
+
+
+def pictures_in(text: str) -> list[tuple[int, int]]:
+    tags, spans, position = Tags(text), [], 0
+    while start := MAY_START_A_PICTURE.search(text, position):
+        end = end_of_picture(text, start, tags)
+        position = max(end, start.start() + 1)
+        if end >= 0:
+            spans.append((start.start(), end))
+    return spans
+
+
+def end_of_picture(text: str, start: re.Match, tags: Tags) -> int:
+    if not start.group(0).startswith("<"):
+        written = WRITTEN_PICTURE.match(text, start.start())
+        return written.end() if written else -1
+    rest = tags.rest_from(start.end(), text)
+    return rest.ends_at if rest.loads or LOADING_TAG.match(text, start.start()) else -1
+
+
 def with_checked_addresses(text: str, now: Situation, known: set[str]) -> str:
     parts, end = [], 0
-    for picture in PICTURE.finditer(text):
-        is_kept = is_a_picture_to_keep(picture.group(0), known)
-        parts += [plain_words(text[end:picture.start()], now, known),
-                  picture.group(0) if is_kept else PICTURE_LEFT_OUT.format(host=site_shown(picture.group(0)))]
-        end = picture.end()
+    for picture_start, picture_end in pictures_in(text):
+        picture = text[picture_start:picture_end]
+        parts += [plain_words(text[end:picture_start], now, known),
+                  picture if is_a_picture_to_keep(picture, known) else PICTURE_LEFT_OUT.format(host=site_shown(picture))]
+        end = picture_end
     return "".join([*parts, plain_words(text[end:], now, known)])
 
 

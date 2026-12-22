@@ -11,9 +11,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import hub_policies
+import memory_evidence
 import memory_versions
 import passed_on
+import persona_state
 import policy
+import tryout_places
 import turn_limits
 
 from native_tools import NATIVE_TOOLS
@@ -33,6 +36,8 @@ SIGNED_IN_PAGE = "signed_in_page"
 OUTSIDE_COMMAND = "outside_command"
 OTHER_WORDS = "other_words"
 NO_RECORD = "no_record"
+IMPORTED_WORDS = persona_state.IMPORTED_WORDS
+MEMORY_READS = "memory__*"
 INCOMPLETE = "incomplete"
 SERVER_MARK = "__"
 REPLIES, JOBS, LINKS, SITES = "replies", "jobs", "links", "sites"
@@ -74,6 +79,7 @@ OUTSIDE_KINDS = (
                             "read_attached_file", "spreadsheet", "read_image_text", "look_at_attachment",
                             "homelab__nextcloud_*", "computer_read_file", "computer_search")),
     ("words passed on from someone else", (PASSED_ON, OTHER_WORDS)),
+    ("a persona file from someone else", (IMPORTED_WORDS,)),
     ("earlier messages I have no record of", (NO_RECORD,)),
     ("text on a screen", (SHOWN_SCREEN, "workspace__look_at_desktop", "workspace__read_screen_text", "computer_look",
                           "workspace__get_clipboard", "read_clipboard", "workspace__read_terminal")),
@@ -86,11 +92,13 @@ OUTSIDE_KINDS = (
 ANOTHER_TOOL = "what another tool returned"
 NEVER_OUTSIDE = (SIGNED_IN_PAGE, *policy.LOCAL_CLIENT_TOOLS)
 APP_TOOLS = ("computer_*", "desktop_*", "arty_*", "chrome_*", "quiz_*", "open_url", "system_status")
-MARKERS = (ATTACHED, PASSED_ON, SHOWN_SCREEN, OUTSIDE_COMMAND, OTHER_WORDS, NO_RECORD)
+MARKERS = (ATTACHED, PASSED_ON, SHOWN_SCREEN, OUTSIDE_COMMAND, OTHER_WORDS, NO_RECORD, IMPORTED_WORDS)
 NOT_READS = ("", "use_tools", "code_sandbox", "ask_user")
 _lock = threading.Lock()
 _unsaved: dict = {}
 _of_private_turns: dict = {}
+_unsaved_in_tests = tryout_places.KeptInMemory(dict)
+_of_private_turns_in_tests = tryout_places.KeptInMemory(dict)
 
 
 @dataclass(frozen=True)
@@ -200,6 +208,17 @@ def names_for_read(name: str, arguments, context: dict | None = None, rules: dic
 
 def note_read(context: dict, name: str, arguments, rules: dict | None = None) -> None:
     add(context, names_for_read(name, arguments, context, rules))
+    if matches(name, (MEMORY_READS,)) and persona_state.memory_may_hold_imports():
+        note_imported_words(context)
+
+
+def imported_in(context: dict) -> list[str]:
+    return [IMPORTED_WORDS] if IMPORTED_WORDS in touched(context) else []
+
+
+def note_imported_words(context: dict) -> None:
+    add(context, [IMPORTED_WORDS])
+    context["untrusted"] = True
 
 
 def plain(text: str) -> str:
@@ -248,24 +267,34 @@ def asked_last(messages: list) -> str:
 
 
 def file_path() -> Path:
-    return Path(os.environ.get(FILE_SETTING) or LIVE_FILE)
+    return tryout_places.place(Path(os.environ.get(FILE_SETTING) or LIVE_FILE))
 
 
 def saved_file() -> dict | None:
+    path = None
     try:
-        found = json.loads(file_path().read_text(encoding="utf-8"))
+        path = file_path()
+        found = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as error:
-        log.error("couldn't read which earlier replies used outside content (%s): %s", file_path(), error)
+        log.error("couldn't read which earlier replies used outside content (%s): %s", path, error)
         return None
     is_whole = isinstance(found, dict) and all(isinstance(found.get(section, {}), dict) for section in MOST_KEPT)
     return found if is_whole else None
 
 
+def unsaved() -> dict:
+    return _unsaved_in_tests.here(_unsaved)
+
+
+def of_private_turns() -> dict:
+    return _of_private_turns_in_tests.here(_of_private_turns)
+
+
 def stored() -> Record:
-    found = saved_file()
-    sections = {section: {**(found or {}).get(section, {}), **_unsaved.get(section, {})} for section in MOST_KEPT}
+    found, waiting = saved_file(), unsaved()
+    sections = {section: {**(found or {}).get(section, {}), **waiting.get(section, {})} for section in MOST_KEPT}
     return Record(sections, found is None, found is None or found.get(INCOMPLETE) is True)
 
 
@@ -273,19 +302,28 @@ def newest(entries: dict, section: str) -> dict:
     return dict([*entries.items()][-MOST_KEPT[section]:])
 
 
-def known() -> Record:
-    record = stored()
+def with_more(record: Record, more: dict) -> Record:
     sections = {section: dict(entries) for section, entries in record.sections.items()}
-    for section, entries in _of_private_turns.items():
+    for section, entries in more.items():
         for key, names in entries.items():
             sections[section][key] = sorted({*sections[section].get(key, []), *names})
     return Record(sections, record.is_lost, record.is_incomplete)
 
 
+def known() -> Record:
+    record = with_more(stored(), of_private_turns())
+    if not turn_limits.test_mark():
+        return record
+    with tryout_places.outside_the_test():
+        live = known()
+    return Record(with_more(record, live.sections).sections, record.is_lost or live.is_lost, record.is_incomplete or live.is_incomplete)
+
+
 def keep_until_a_restart(section: str, entries: dict[str, list[str]]) -> None:
-    held = _of_private_turns.get(section, {})
+    kept = of_private_turns()
+    held = kept.get(section, {})
     merged = {key: sorted({*held.get(key, []), *names}) for key, names in entries.items()}
-    _of_private_turns[section] = newest({**{key: names for key, names in held.items() if key not in merged}, **merged}, section)
+    kept[section] = newest({**{key: names for key, names in held.items() if key not in merged}, **merged}, section)
 
 
 def keep(section: str, entries: dict[str, list[str]]) -> None:
@@ -306,10 +344,18 @@ def keep(section: str, entries: dict[str, list[str]]) -> None:
         try:
             memory_versions.write_privately(file_path(), json.dumps(
                 {**kept, INCOMPLETE: record.is_incomplete or has_dropped_some}))
-            _unsaved.clear()
+            unsaved().clear()
         except OSError as error:
-            _unsaved[section] = newest({**_unsaved.get(section, {}), **merged}, section)
+            waiting = unsaved()
+            waiting[section] = newest({**waiting.get(section, {}), **merged}, section)
             log.warning("couldn't save which replies used outside content, so it lasts only until a restart: %s", error)
+
+
+def note_marked_facts(reply: str) -> list[str]:
+    context = {}
+    if memory_evidence.SOURCE_WORDS[memory_evidence.IMPORTED] in reply:
+        note_imported_words(context)
+    return imported_in(context)
 
 
 def keep_reply(reply: str, names: list[str], messages: list) -> None:
@@ -354,6 +400,10 @@ def names_in_history(messages: list, typed: list[str] | None = None, needs_every
         record.is_incomplete and any(key not in kept for key in keys)
     unknown = [NO_RECORD] if has_a_gap else []
     return list(dict.fromkeys([*unknown, *(name for key in (*steps, *keys) for name in kept.get(key, []))]))
+
+
+def names_behind(reply: str, messages: list) -> list[str]:
+    return names_in_history([{"role": "user", "content": asked_last(messages)}, {"role": "assistant", "content": reply}])
 
 
 def keep_job(texts, names: list[str]) -> None:

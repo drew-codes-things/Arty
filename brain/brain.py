@@ -87,6 +87,7 @@ import passed_on
 import pc_lease
 import pc_turn
 import person_memory
+import persona_share
 import personal
 import phone
 import phone_link
@@ -94,6 +95,7 @@ import policy
 import private_log
 import private_saves
 import private_text
+import prompting
 import quick
 import ratings
 import fail_cases
@@ -120,6 +122,9 @@ import thinking_choice
 import timetable_task
 import tool_names
 import tool_sandbox
+import tryout_places
+import tryout_tools
+import tryouts
 import turn_compare
 import turn_fixes
 import turn_limits
@@ -173,6 +178,7 @@ __all__ = ["APP_NOTES", "AgentRun", "NOT_A_FACT", "OFFER_SENTENCE", "ARTY_ENGINE
 ALERT_TOKEN = os.environ.get("ALERT_TOKEN", "")  # Uptime Kuma's webhook puts this in its URL
 MAX_BODY_BYTES = 64 * 1024 * 1024  # chat requests can carry full-size photos as base64
 MEMORY_TEXT_ROUTE = ["v1", "memory", "text"]
+PERSONA_ROUTE = persona_share.ROUTE
 SPEECH_ROUTE = speaking_voice.SEGMENTS
 UNKEYED_BODY_BYTES = 4096
 TASK_ACTIONS = ("done", "approve", "deny", "cancel")
@@ -208,6 +214,8 @@ OTHER_ACCOUNT_HEADER = "X-Arty-Other-Account"
 OTHER_ACCOUNT_MARK = "1"
 OTHER_ACCOUNT_REFUSED = "Arty only answers its owner: this request says it comes from another account."
 UNDO_HELD_TOOL = "undo_held"
+TESTS_ROUTE = ["v1", "tests"]
+TEST_TASK_SEGMENTS = 6
 TURN_ID_HEADER = "X-Arty-Turn-Id"
 RESUMABLE_HEADER = "X-Arty-Resumable"
 TURN_OWNER = "owner"
@@ -249,6 +257,7 @@ class Caller(NamedTuple):
     key: str
     chat: str
     owner: str = ""
+    has_main_key: bool = False
 
 
 NO_CALLER = Caller("", "")
@@ -263,13 +272,23 @@ def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on
     early_text_replaced (the app shows the answer in their place) and a false claim among them was taken back.
     client names the calling app when it says ("phone": the Arty phone app, which can open calls and texts)."""
     caller = caller or NO_CALLER
-    with archive.in_chat(caller.chat):
-        answered = answered_turn(messages, requested_model, client_tools, skip_groups, on_text, client, any_installed, agent,
-                                 on_thinking, on_model, early_text_replaced, names_a_model, caller, turn_key, thinking,
-                                 confidence, tag_cues)
-        if answered[3] is None:
-            keep_what_was_read(answered[0], tag_cues, [], messages)
-        return answered
+    with archive.in_chat(caller.chat), tryout_tools.noting_held() as noted:
+        if (cleared := cleared_test_reply(messages, client, caller, bool(client_tools))) is not None:
+            return cleared, [], {}, None
+        answer, *rest = answered_turn(messages, requested_model, client_tools, skip_groups, on_text, client, any_installed, agent,
+                                      on_thinking, on_model, early_text_replaced, names_a_model, caller, turn_key, thinking,
+                                      confidence, tag_cues)
+        shown = tryout_tools.with_held_note(answer, noted)
+        if rest[-1] is None:
+            keep_what_was_read(shown, tag_cues, [] if shown == answer else turn_sources.names_behind(answer, messages), messages)
+        return shown, *rest
+
+
+def cleared_test_reply(messages: list, client: str, caller: Caller, runs_own_tools: bool = False) -> str | None:
+    if not caller.has_main_key or not messages or messages[-1].get("role") != "user" or turn_limits.answers_only() \
+            or person_memory.is_shared_place(messages):
+        return None
+    return tryouts.clear_reply(user_words(message_text(messages[-1]), client).strip(), may_ask=not runs_own_tools)
 
 
 def keep_what_was_read(answer, tag_cues, names, messages):
@@ -376,6 +395,16 @@ def undo_unheard_question(record: turn_records.TurnRecord | None) -> None:
     memory_questions.not_delivered(record.answer or "".join(record.partial), record.heard)
 
 
+def settled_after_a_stop(stopped_key: str) -> int:
+    record = turn_records.records.get(stopped_key)
+    try:
+        with tryout_places.in_test(record.test if record is not None else ""):
+            undo_unheard_question(record)
+            return allow_cards.withdraw_turn(stopped_key)
+    except tryout_places.TestIsGone:
+        return 0
+
+
 def raise_chat_card(answer: str, owner: str, turn_key: str) -> None:
     reason = policy.asked_reason(answer) if isinstance(answer, str) else None
     if reason is not None:
@@ -416,7 +445,7 @@ def turn_owner(authorization: str) -> str:
 
 def caller_identity(authorization: str, request: dict, chat_header: str = "") -> Caller:
     chat_id = request.get("chat_id") or chat_header or ""
-    return Caller(held_actions.key_caller(authorization), archive.chat_key(chat_id), turn_owner(authorization))
+    return Caller(held_actions.key_caller(authorization), archive.chat_key(chat_id), turn_owner(authorization), is_main_key(authorization))
 
 
 class BrainServer(ThreadingHTTPServer):
@@ -669,7 +698,7 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
             archive_turn(config, said, reply, ["recall_conversations"])
             return reply, ["recall_conversations"], {}, None
         if action := phone_action(said, client):
-            reply = phone.reply(action, client)
+            reply = phone.in_a_test(phone.reply(action, client), action)
             archive_turn(config, said, phone.without_action(reply), [f"phone_{action['kind']}"])
             return reply, [f"phone_{action['kind']}"], {}, None
         if told := said_to_them.tell_request(said):
@@ -677,7 +706,7 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
             archive_turn(config, said, reply, [])
             return reply, [], {}, None
         if client in phone.PHONE_CLIENTS and (shot := camera_action(said)):
-            reply = phone.camera_reply(shot, client)
+            reply = phone.in_a_test(phone.camera_reply(shot, client), shot)
             archive_turn(config, said, phone.without_action(reply), ["phone_camera"])
             return reply, ["phone_camera"], {}, None
         if asked := quick.unclear_request(said):
@@ -699,7 +728,7 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
             archive_turn(config, said, reply, ["workspace__gmail_search"])
             return reply, ["workspace__gmail_search"], {}, None
         if keeps_memory and (reply := memory_control.memory_reply(config, said, messages)) is not None:
-            archive_turn(config, said, reply, [MEMORY_CONTROL_TOOL])
+            archive_turn(config, said, reply, [MEMORY_CONTROL_TOOL, *turn_sources.note_marked_facts(reply)])
             return reply, [MEMORY_CONTROL_TOOL], {}, None
         if keeps_memory and private_saves.may_keep(said) and memory_control.lasting_to_save(said):
             if (last_role := messages[-1].get("role")) in ("user", "tool"):
@@ -709,7 +738,7 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
             archive_turn(config, said, reply, ["memory__add_observations"])
             return reply, ["memory__add_observations"], {}, None
         if keeps_memory and (reply := forget_reply(said)) is not None:
-            archive_turn(config, said, reply, ["memory__delete_observations"])
+            archive_turn(config, said, reply, ["memory__delete_observations", *turn_sources.note_marked_facts(reply)])
             return reply, ["memory__delete_observations"], {}, None
         if keeps_memory and (reply := restore_memory_reply(said)) is not None:
             archive_turn(config, said, reply, ["memory__add_observations"])
@@ -752,7 +781,7 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
             answer = tidy_answer(answer)
             archive_turn(config, said, answer, used)
             return answer, used, {}, None
-    if may_act and not turn_limits.is_private() and last_user is not None and not remote_turn \
+    if may_act and not turn_limits.is_private() and not turn_limits.test_mark() and last_user is not None and not remote_turn \
             and not turn_fixes.is_fixed_turn() and (offered := later_offer(config, said, messages, client)):
         return offered
     typed, typed_words = typed_texts(messages), online_typed.in_each_message(messages)
@@ -869,7 +898,7 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
     is_wordless = is_told_by_cues and not answer.strip()
     kept_answer = tag_cues.in_words() if is_wordless else answer
     if user_text:
-        archive_turn(config, user_text, kept_answer, outcome["tools_used"])
+        archive_turn(config, user_text, kept_answer, [*outcome["tools_used"], *turn_sources.imported_in(state["context"])])
         if not turn_fixes.is_fixed_turn() and not turn_limits.learns_nothing():
             keep_what_the_turn_taught(config, state, said, user_text, kept_answer)
     return reply_tags.WORDLESS_TEXT if is_wordless else answer, outcome["tools_used"], outcome["raw"], None
@@ -879,8 +908,9 @@ def keep_what_the_turn_taught(config: dict, state: dict, said: str, user_text: s
     note_follow_ups(config, said)
     note_revision_offer(said, answer)
     if config.get("auto_memory", True) and not memory_control.is_for_now_only(user_text):
-        threading.Thread(target=extract_memories, args=(config, user_text, answer), kwargs={"prefix": state.get("prefix")},
-                         daemon=True).start()
+        typed = said if turn_sources.imported_in(state["context"]) else None
+        threading.Thread(target=turn_limits.carrying(extract_memories), args=(config, user_text, answer),
+                         kwargs={"prefix": state.get("prefix"), "typed": typed}, daemon=True).start()
 
 
 def note_revision_offer(user_text: str, answer: str = ""):
@@ -968,7 +998,7 @@ class ChatJobs:
         if resumed:
             threading.Thread(target=self._follow, args=(job_id, record, messages, limits), daemon=True).start()
             return job_id
-        record.conversation = held_owner(messages, client, caller or NO_CALLER)
+        record.conversation, record.test = held_owner(messages, client, caller or NO_CALLER), limits.test
         record.completion_id, record.completed_at = f"chatcmpl-{uuid.uuid4().hex}", int(now)
         chat = (caller or NO_CALLER).chat
         archive.begin_chat(chat)
@@ -1299,6 +1329,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(403, room.NOT_A_ROOM_PATH)
             body = self.body(room.MAX_ROOM_BODY_BYTES)
             group_chat.refuse_a_speaker(body)
+            tryouts.refuse_here(body)
             messages, limits = valid_messages(body.get("messages")), turn_limits.requested(body)
             with room_gate.turn(room.turn_seconds(messages), room.hourly_allowance()) as turn_time, turn_limits.for_turn(limits):
                 reply = room.room_turn(messages, room_gate.owner, turn_time, body.get("max_tokens"))
@@ -1335,6 +1366,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def dispatch_get(self, segments, query):
+        if segments[:2] == TESTS_ROUTE:
+            self.require_main_key(tryouts.NEEDS_MAIN_KEY)
+            return self.answer_tests("GET", segments)
         if artybox_app.is_character_route(segments):
             return self.artybox_character()
         if artybox_app.is_characters_route(segments):
@@ -1346,6 +1380,9 @@ class Handler(BaseHTTPRequestHandler):
         if segments[:2] == ["v1", "groups"]:
             self.require_main_key(group_chat.NEEDS_BOT_KEY)
             return self.send_answer(*group_chat.answer("GET", segments[2:]))
+        if segments[:2] == PERSONA_ROUTE:
+            self.require_main_key(persona_share.NEEDS_MAIN_KEY)
+            return self.send_answer(*persona_share.answer("GET", segments[2:], None, memory_hub))
         if segments == ["v1", "ratings", "export"]:
             self.require_main_key(ratings.EXPORT_NEEDS_MAIN_KEY)
         if segments[:2] == ["v1", "fail-cases"]:
@@ -1509,7 +1546,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if segments == ["v1", "files"]:
                 return self.upload()
-            self.dispatch_post(segments, self.body())
+            self.dispatch_post(segments, self.body(persona_share.MAX_BODY_BYTES if segments[:2] == PERSONA_ROUTE else MAX_BODY_BYTES))
         except ApiError as error:
             self.send_json(error.status, {"error": {"message": str(error)}})
         except CLIENT_DROPPED_ERRORS:
@@ -1568,7 +1605,25 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("request failed")
             self.send_json(500, {"error": {"message": GENERIC_ERROR}})
 
+    def answer_tests(self, method, segments, request=None):
+        try:
+            if len(segments) == TEST_TASK_SEGMENTS and segments[-1] not in TASK_ACTIONS:
+                raise ApiError(404, "not found")
+            by = self.answer_label(request) if method == "POST" else ""
+            return self.send_json(*tryouts.answer(method, segments[2:], request, by))
+        except ApiError as error:
+            return self.send_json(error.status, {"error": {"message": str(error)}})
+
+    def limits_of(self, request: dict, caller: Caller) -> turn_limits.Limits:
+        own_tools = self.headers.get("X-Arty-Client-Tools", "") == "1" or request.get("arty_client_tools") is True
+        return tryouts.limits_for(request, turn_limits.requested(request), caller.chat,
+                                  is_main_key(self.headers.get("Authorization", "")), own_tools)
+
     def dispatch_delete(self, segments):
+        if segments[:2] == TESTS_ROUTE:
+            if not is_main_key(self.headers.get("Authorization", "")):
+                return self.send_json(403, {"error": {"message": tryouts.NEEDS_MAIN_KEY}})
+            return self.answer_tests("DELETE", segments)
         if segments[:2] == ["v1", "remote"]:
             return self.relay("DELETE", segments, {}, {})
         if segments[:2] == ["v1", "fail-cases"]:
@@ -1773,6 +1828,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(error.status, {"error": {"message": str(error)}})
 
     def dispatch_post(self, segments, request):
+        tryouts.refuse_elsewhere(segments, request)
+        if segments[:2] == PERSONA_ROUTE:
+            self.require_main_key(persona_share.NEEDS_MAIN_KEY)
+            return self.send_answer(*persona_share.answer("POST", segments[2:], request, memory_hub))
         if segments[:2] == ["v1", "groups"]:
             self.require_main_key(group_chat.NEEDS_BOT_KEY)
             return self.send_answer(*group_chat.answer("POST", segments[2:], request))
@@ -1790,6 +1849,9 @@ class Handler(BaseHTTPRequestHandler):
             caller = self.caller(request)
             return self.send_json(*turn_compare.answer("POST", segments[3:], request, lambda turn_id: kept_steps(caller, turn_id),
                                                        caller.key))
+        if segments[:2] == TESTS_ROUTE:
+            self.require_main_key(tryouts.NEEDS_MAIN_KEY)
+            return self.answer_tests("POST", segments, request)
         if segments == SPEECH_ROUTE:
             return self.send_speech(request)
         if segments == ["v1", "watchers"]:
@@ -1857,8 +1919,7 @@ class Handler(BaseHTTPRequestHandler):
             stopped = turn_records.records.stop(stopped_key)
             if heard is not None:
                 turn_records.records.note_heard(stopped_key, heard)
-            undo_unheard_question(turn_records.records.get(stopped_key))
-            withdrawn = allow_cards.withdraw_turn(stopped_key)
+            withdrawn = settled_after_a_stop(stopped_key)
             if stopped is None and not withdrawn:
                 raise ApiError(404, NO_SUCH_TURN)
             withdrawn_cards = {"withdrawn": withdrawn} if withdrawn else {}
@@ -1867,7 +1928,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.mark_turn_trace(segments[3], request)
         if segments == ["v1", "chat", "jobs"]:
             request_id = self.answer_with_request_id()
-            messages, limits = with_a_valid_fix(valid_messages(request.get("messages"))), turn_limits.requested(request)
+            messages = with_a_valid_fix(valid_messages(request.get("messages")))
+            limits = self.limits_of(request, self.caller(request))
             try:
                 # "client": "phone" from the Arty phone app, which can open calls and texts (phone.py).
                 client, caller = calling_client(request), self.caller(request)
@@ -2114,11 +2176,13 @@ class Handler(BaseHTTPRequestHandler):
                              "choices": [{"index": 0, "message": {"role": "assistant", "content": answer}, "finish_reason": "stop"}]})
 
     def limited_chat(self, request):
-        limits, client, caller = turn_limits.requested(request), calling_client(request), self.caller(request)
+        client, caller = calling_client(request), self.caller(request)
+        limits = self.limits_of(request, caller)
         record, resumed = self.claimed_turn(request, caller)
         self.answered_request_id = record.trace.request_id
         if resumed:
             return self.replay_turn(record, bool(request.get("stream")), reply_tags.offered(request) is not None)
+        record.test = limits.test
         with turn_limits.for_turn(limits):
             return self.chat_in_a_slot(request, record, client, caller)
 
@@ -2382,6 +2446,7 @@ def init_storage(config):
     group_memory.init()
     media.init()
     wake_words.init()
+    tryouts.at_start()
 
 
 LOCAL_ADDON = "local_addon"
@@ -2464,6 +2529,7 @@ if __name__ == "__main__":
     connections.call_listeners.append(memory_facts.note_tool_writes)
     connections.call_listeners.append(memory_facts.version_tool_change)
     threading.Thread(target=memory_text.finish_pending_at_start, args=(memory_hub,), name="memory-pending", daemon=True).start()
+    threading.Thread(target=persona_share.finish_loop, args=(memory_hub,), name="persona-pending", daemon=True).start()
     held_actions.holding.report_dropped_after_restart()
     gpu_wait.queue_counters.append(chats_in_progress)
     threading.Thread(target=gpu_wait.refresh_loop, args=(connections.load_config,), name="gpu-busy", daemon=True).start()

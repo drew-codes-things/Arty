@@ -30,6 +30,7 @@ import look_guidance
 import main_calls
 import memory_facts
 import memory_guard
+import memory_recall
 import online_sharing
 import person_memory
 import message_source
@@ -49,6 +50,7 @@ import policy
 import private_check
 import private_saves
 import private_text
+import prompting
 import recall_left_out
 import reply_tags
 import result_cards
@@ -76,7 +78,7 @@ from native_tools import NATIVE_TOOLS, BACKGROUND_ONLY_EXCLUDED
 from reply_rules import (PROMPT_LEAK, FUMBLED_CALL, ACTION_REQUEST, CLAIMED, CLARIFYING, SEARCH_REQUEST, PROMISE,
     TOOL_TALK, DO_REQUEST, PRETEND_TOOLS, TOOL_FAILED, FAILED_NOTE, ANSWERED_ALREADY_CHARS, NOT_ACTIONS, without_app_notes,
     PRIVATE_CALL_NOT_RUN, SIBLING_CALL_NOT_RUN, MADE_UP_MESSAGE_NOT_SENT, SIBLING_OF_MADE_UP_NOT_RUN,
-    HELD_CALL_RESULTS, ACTION_CLAIM, SCHEDULE_REQUEST, OFFERED_A_SCHEDULE,
+    HELD_CALL_RESULTS, NOT_SENT_IN_A_TEST, ACTION_CLAIM, SCHEDULE_REQUEST, OFFERED_A_SCHEDULE,
     SCHEDULE_NOT_ASKED, is_client_refusal, has_a_deflection, is_only_a_deflection, without_deflection, is_plain_identity_question,
     is_needless_coursework_refusal, asks_to_disguise_harm, is_coursework_request, wants_cards_or_quizzes,
     asks_to_write_on_a_given_topic)
@@ -894,6 +896,9 @@ def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
         online_sharing.allow(*run.tag_cues.offer.rules_without_outfits())
     add_turn_notes(with_memories_left_out(config) if asked_for_set_up_itself else config, run, history, messages, looked_up,
                    own_words)
+    remembered = auto_ask.remembered_in(history)
+    if prompting.IMPORTED_STYLE_NOTE in seen or memory_recall.holds_imported_lines(remembered):
+        turn_sources.note_imported_words(context)
     all_tools = content_rules.tools_for_model(config, config["model"], tools_for_turn(config, run, toolless, looked_up))
     request_text = " ".join(message_text(m) for m in messages if m.get("role") == "user")[-2000:]
     rules = config.get("approval", {})
@@ -905,7 +910,8 @@ def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
     web_pages.start_reply(hashlib.sha256(request_text.encode("utf-8", "surrogateescape")).hexdigest())
     context["failed"] = []  # tools that didn't work this turn (see be_honest)
     last_request = newest_request(messages)
-    private = hidden_notes.private_text_for(with_tag_rules(run, with_tool_guide(instructions, all_tools)), all_tools,
+    set_up = prompting.without_the_style(config, instructions)
+    private = hidden_notes.private_text_for(with_tag_rules(run, with_tool_guide(set_up, all_tools)), all_tools,
                                             run.client_texts, hidden_notes.earlier_replies(messages))
     guard_the_draft(run.draft, private)
     shows_thinking = bool(run.agent and run.client_system and run.on_thinking)
@@ -918,11 +924,11 @@ def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
         think=thinking_for(config, agent_sessions.deciding_request(user_texts) if run.agent else last_request),
         shown_thinking=private_text.GuardedStream(run.on_thinking, private) if shows_thinking else None,
         chat_approved=run.chat_approved, private=private,
-        asked_about_set_up=asked_about_set_up, user_requests="\n\n".join(user_texts), private_set_up=instructions,
+        asked_about_set_up=asked_about_set_up, user_requests="\n\n".join(user_texts), private_set_up=set_up,
         approval_key=approval_key, approvals=content_rules.approvals_apply(config, config["model"]),
         read_outside_content=results_read_outside_content(messages, offered_by_the_client, rules, run.background)
         or own_results_read_outside_content(looked_up_names, rules) or policy.carries_a_screen_note(user_messages(messages)))
-    turn.remembered = auto_ask.remembered_in(history)
+    turn.remembered = remembered
     turn.recent_tools = recent_sources(config, turn.remembered)
     turn.revision_offered = (revision_plan.offered_in(texts_from_the_request(history))
                              or revision_plan.declines_an_offer(own_words, reply_before_the_request(messages)))
@@ -976,7 +982,7 @@ def sources_the_chat_began_with(config: dict, run: AgentRun, context: dict, mess
         found.append(turn_sources.PASSED_ON)
     if run.room:
         found.append(turn_sources.OTHER_WORDS)
-    elif context.get("untrusted") and not run.background:
+    elif context.get("untrusted") and not run.background and turn_sources.IMPORTED_WORDS not in turn_sources.touched(context):
         found.append(turn_sources.ATTACHED)
     if policy.carries_a_screen_note(user_messages(messages)):
         found.append(turn_sources.SHOWN_SCREEN)
@@ -1335,7 +1341,8 @@ def finished_without_words(turn: AgentTurn) -> dict:
 
 
 def set_up_for_side_jobs(turn: AgentTurn, messages: list) -> list:
-    system = [message for message in messages[:1] if message.get("role") == "system"]
+    system = [{**message, "content": prompting.with_no_style(turn.config, message["content"])}
+              for message in messages[:1] if message.get("role") == "system"]
     if turn.run.tag_cues is None:
         return system
     return [{**message, "content": turn.run.tag_cues.without_instruction(message["content"])} for message in system]
@@ -2389,6 +2396,8 @@ def run_hub_call(turn: AgentTurn, call: dict, calls: list, name: str, arguments:
 
 def snapshot_before_desktop_work(turn: AgentTurn, name: str):
     task, config = turn.run.task, turn.config
+    if turn_limits.test_mark():
+        return
     if turn.run.background and task and name.startswith("workspace__") and not task.get("snapshot_taken") \
             and config.get("background", {}).get("snapshot_before_desktop_work") and "homelab__snapshot_desktop" in connections.hub.routes:
         log.info("task %s: snapshot before desktop work: %s", task["id"], connections.hub.call("homelab__snapshot_desktop", {"note": f"before task #{task['id']}: {task['title']}"}))
@@ -2401,6 +2410,8 @@ def record_tool_result(turn: AgentTurn, name: str, arguments: dict, result: str,
     if name != "use_tools" and TOOL_FAILED.search(result):
         turn.context["failed"].append((name, result.strip().splitlines()[0][:200] if result.strip() else "no result"))
         result += FAILED_NOTE
+    elif result.startswith(NOT_SENT_IN_A_TEST):
+        turn.context["failed"].append((name, result[:200]))
     turn.add({"role": "tool", "content": result + shown_note, "tool_name": name})
     if own_results_read_outside_content([name], turn.rules):
         turn.read_outside_content = True

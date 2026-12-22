@@ -136,6 +136,10 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   "This week I started ..." and other things that happened still are; "remember that ..."
   is always saved unless it says "just for this chat". The memory page in starfire and the apps can also edit or
   remove any fact.
+- **Persona file**: More, then Persona file in the iPhone web app saves Arty's persona, how it talks and, if you tick the
+  box, its memory as one file, or loads one from someone else. You see everything the file would change before you use
+  it, and Undo puts it back. While someone's style is in use Arty doesn't think first and asks you more often. It needs Arty's own key, not a phone's. Read a file before you share it. More in
+  [API.md](API.md#persona-file).
 - **Memory as text**: on the memory page of the iPhone, desktop and Android apps, "Edit as text" opens everything
   Arty remembers about you as one plain text: a `## Name` line for each name, then one `- fact` line for each fact
   about it. Change, add or delete lines and press Save. A line Arty can't read is pointed out by its number and

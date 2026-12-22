@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 import store
+import tryout_places
 
 log = logging.getLogger("brain.online_budget")
 
@@ -91,7 +92,7 @@ def reserve(choice, most: Usage, zone) -> Reservation | None:
         raise NoPrices(choice.provider)
     held = Reservation(choice.provider, month_of(zone), cost(choice, most))
     try:
-        with store.write_lock, store.connect() as connection:
+        with tryout_places.outside_the_test(), store.write_lock, store.connect() as connection:
             connection.execute(SCHEMA)
             connection.execute("INSERT OR IGNORE INTO online_spend (provider, month) VALUES (?, ?)", (held.provider, held.month))
             taken = connection.execute(RESERVE, {"amount": held.amount, "provider": held.provider, "month": held.month,
@@ -110,7 +111,7 @@ def settle(held: Reservation | None, actual: int) -> None:
     if held is None:
         return
     try:
-        with store.write_lock, store.connect() as connection:
+        with tryout_places.outside_the_test(), store.write_lock, store.connect() as connection:
             connection.execute("UPDATE online_spend SET spent = spent + ? WHERE provider = ? AND month = ?",
                                (actual - held.amount, held.provider, held.month))
     except (sqlite3.Error, OSError) as error:
@@ -124,7 +125,7 @@ def settle_usage(held: Reservation | None, choice, usage: Usage | None) -> None:
 
 
 def spent_this_month(provider: str, zone) -> float:
-    with store.write_lock, store.connect() as connection:
+    with tryout_places.outside_the_test(), store.write_lock, store.connect() as connection:
         connection.execute(SCHEMA)
         row = connection.execute("SELECT spent FROM online_spend WHERE provider = ? AND month = ?",
                                  (provider, month_of(zone))).fetchone()

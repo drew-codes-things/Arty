@@ -7,12 +7,13 @@ import code_sandbox
 import connections
 import main_calls
 import models
+import tryout_tools
 import turn_limits
 
 from archive import message_text
 from message_source import name_parts, sending_verbs_in
 from settings import ARTY_ENGINE_URL
-from reply_rules import TOOL_FAILED, is_client_refusal, NOT_ACTIONS, LOOK_ONLY_TOOLS, HELD_CALL_RESULTS
+from reply_rules import TOOL_FAILED, is_client_refusal, NOT_ACTIONS, LOOK_ONLY_TOOLS, HELD_CALL_RESULTS, NOT_SENT_IN_A_TEST
 from steering import LOOKUP_TOOLS
 from memory_facts import prefix_for
 
@@ -117,6 +118,10 @@ def tools_record(tools_used: list[str], failed: list[tuple[str, str]]) -> str:
 
 def was_held_back(result: str) -> bool:
     return result.lstrip().startswith(HELD_CALL_RESULTS)
+
+
+def was_a_test(failed: list[tuple[str, str]]) -> bool:
+    return any(result.startswith(NOT_SENT_IN_A_TEST) for _, result in failed)
 
 
 def did_not_work(result: str) -> bool:
@@ -296,7 +301,8 @@ def false_claims(answer: str, tools_used: list[str], failed: list[tuple[str, str
         return []
     candidates = [claim for claim in found if isinstance(claim, dict) and isinstance(claim.get("text"), str)
                   and claim["text"].strip() and claim["text"].strip() in answer
-                  and not shows_the_work_it_claims(claim["text"].strip(), answer)]
+                  and not shows_the_work_it_claims(claim["text"].strip(), answer)
+                  and not (was_a_test(failed) and tryout_tools.owns_up_to_the_test(claim["text"]))]
     return [claim for claim in candidates if reports_an_action(request, claim["text"].strip(), model, keep_alive, prefix)]
 
 

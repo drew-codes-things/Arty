@@ -1,5 +1,7 @@
 import logging
 
+import turn_limits
+
 log = logging.getLogger("brain.notify")
 
 EMAIL = "email"
@@ -34,12 +36,22 @@ def is_held(title: str, message: str, urgent: bool, category: str, alert_kind: s
         return False
 
 
+def kept_in_the_test(title: str, message: str, actions: list[dict], urgent: bool, category: str) -> str:
+    import announcements
+    import tryout_tools
+
+    announcements.record_announcement(title, message, actions, urgent, category)
+    return tryout_tools.not_sent("notify_user", {}, f"a notification \"{title}\": {message}")
+
+
 def send(title: str, message: str, actions: list[dict] | None = None, urgent: bool = False, category: str = OTHER,
          alert_kind: str | None = None) -> str:
     """Send to Updates in the phone and desktop apps. actions: [{"label", "url", "callback"}]. Failures are logged,
     never raised, so a notification problem can't break the task that triggered it. `urgent` shows it as an alert."""
     actions = actions or []
     category = known_category(category)
+    if turn_limits.test_mark():
+        return kept_in_the_test(title, message, actions, urgent, category)
     if is_held(title, message, urgent, category, alert_kind, actions):
         return HELD_FOR_QUIET_HOURS
     delivered = False

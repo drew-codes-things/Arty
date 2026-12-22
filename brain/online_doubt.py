@@ -5,6 +5,7 @@ import sqlite3
 
 import honesty
 import store
+import tryout_places
 
 from online_words import is_ordinary_english, names_a_subject
 
@@ -110,7 +111,7 @@ def fingerprint(text: str) -> str:
 
 def keep_home(question: str) -> None:
     try:
-        with store.write_lock, store.connect() as connection:
+        with tryout_places.outside_the_test(), store.write_lock, store.connect() as connection:
             connection.execute(SCHEMA)
             connection.execute("INSERT OR IGNORE INTO questions_kept_home (question) VALUES (?)", (fingerprint(question),))
             connection.execute("DELETE FROM questions_kept_home WHERE id <= (SELECT MAX(id) FROM questions_kept_home) - ?",
@@ -121,7 +122,7 @@ def keep_home(question: str) -> None:
 
 def was_kept_home(texts: list[str]) -> bool:
     try:
-        with store.write_lock, store.connect() as connection:
+        with tryout_places.outside_the_test(), store.write_lock, store.connect() as connection:
             connection.execute(SCHEMA)
             return any(connection.execute("SELECT 1 FROM questions_kept_home WHERE question = ?", (fingerprint(text),)).fetchone()
                        for text in texts)

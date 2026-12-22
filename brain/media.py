@@ -10,6 +10,7 @@ videos get frames taken at scene changes described (with their times) plus their
 ImageMagick for images and ffmpeg for audio and video.
 """
 import base64
+import contextlib
 import hashlib
 import json
 import logging
@@ -26,6 +27,7 @@ import urllib.parse
 from pathlib import Path
 
 import file_reading
+import tryout_places
 from xml_stream import FileReadError
 
 FILES_DIR = Path(os.environ.get("BRAIN_FILES", "/srv/ai/brain/files"))
@@ -106,10 +108,22 @@ def guess_mime(name: str, given: str = "") -> str:
 
 # ---------- storage ----------
 
+def files_folder() -> Path:
+    return tryout_places.files_folder(FILES_DIR)
+
+
 def _folder(file_id: str) -> Path:
     if not FILE_ID.match(file_id or ""):
         raise MediaError("no such file")
-    return FILES_DIR / file_id
+    own = files_folder() / file_id
+    return own if own.exists() else FILES_DIR / file_id
+
+
+def _own_folder(file_id: str) -> Path:
+    found, own = _folder(file_id), files_folder() / file_id
+    if found != own and found.exists():
+        shutil.copytree(found, own)
+    return own
 
 
 def get(file_id: str) -> dict | None:
@@ -142,7 +156,7 @@ def _write_meta(folder: Path, meta: dict):
 
 def _update(file_id: str, **fields):
     with _lock:
-        folder = _folder(file_id)
+        folder = _own_folder(file_id)
         meta = json.loads((folder / "meta.json").read_text())
         meta.update(fields)
         _write_meta(folder, meta)
@@ -166,7 +180,7 @@ def save_bytes(data: bytes, name: str, mime: str, source: str) -> dict:
     existing = get(file_id)
     if existing:
         return _kept_longer(existing)
-    folder = _private_folder(FILES_DIR / file_id, exist_ok=True)
+    folder = _private_folder(files_folder() / file_id, exist_ok=True)
     (folder / "data").write_bytes(data)
     return _finish(folder, name, guess_mime(name, mime), len(data), source)
 
@@ -179,7 +193,7 @@ def save_stream(stream, length: int, name: str, mime: str, source: str) -> dict:
     if length > MAX_UPLOAD_BYTES:
         raise MediaError(f"files can be at most {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
     cleanup()
-    staging = _private_folder(FILES_DIR / f".upload-{secrets.token_hex(8)}")
+    staging = _private_folder(files_folder() / f".upload-{secrets.token_hex(8)}")
     digest = hashlib.sha256()
     remaining = length
     try:
@@ -199,7 +213,7 @@ def save_stream(stream, length: int, name: str, mime: str, source: str) -> dict:
                 _update(file_id, name=safe_name(name))
                 existing["name"] = safe_name(name)
             return _kept_longer(existing)
-        folder = FILES_DIR / file_id
+        folder = files_folder() / file_id
         meta = _new_meta(file_id, name, guess_mime(name, mime), length, source)
         _write_meta(staging, meta)
         try:
@@ -231,7 +245,7 @@ def touch(file_id: str) -> bool:
 def save_path(path: Path, name: str, source: str) -> dict:
     """Moves a file Arty made (e.g. a conversion) into the store."""
     cleanup()
-    folder = _private_folder(FILES_DIR / secrets.token_hex(12))
+    folder = _private_folder(files_folder() / secrets.token_hex(12))
     shutil.move(str(path), folder / "data")
     return _finish(folder, name, guess_mime(name), (folder / "data").stat().st_size, source)
 
@@ -255,11 +269,11 @@ def _make_stored_file_private(folder: Path):
 
 
 def cleanup():
-    if not FILES_DIR.is_dir():
-        FILES_DIR.mkdir(parents=True, exist_ok=True)
+    if not files_folder().is_dir():
+        files_folder().mkdir(parents=True, exist_ok=True)
         return
     cutoff = time.time() - FILE_TTL_SECONDS
-    for folder in FILES_DIR.iterdir():
+    for folder in files_folder().iterdir():
         meta_file = folder / "meta.json"
         try:
             created = json.loads(meta_file.read_text())["created"] if meta_file.exists() else folder.stat().st_mtime
@@ -280,6 +294,16 @@ def link(meta: dict) -> str:
 
 
 def for_download(file_id: str, token: str) -> dict | None:
+    if (found := opened_with(file_id, token)) is not None:
+        return found
+    for mark in tryout_places.open_marks():
+        with tryout_places.in_test(mark), contextlib.suppress(tryout_places.TestIsGone):
+            if (found := opened_with(file_id, token)) is not None:
+                return found
+    return None
+
+
+def opened_with(file_id: str, token: str) -> dict | None:
     meta = get(file_id)
     if meta is None or not secrets.compare_digest(str(token or "").encode(), str(meta["token"]).encode()):
         return None

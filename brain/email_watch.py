@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 import notify
+import tryout_places
 
 STATE_FILE = Path(os.environ.get("EMAIL_WATCH_STATE", "/srv/ai/brain/state/email-watch.json"))
 # Gmail's Primary tab leaves out promotions, social and most automatic updates; recent mail only.
@@ -214,9 +215,13 @@ def unread(call_tool) -> str:
     return f"{count}:\n\n{lines}\n\nAsk \"any important emails?\" for the ones that matter, or ask me to read one."
 
 
+def state_file() -> Path:
+    return tryout_places.place(STATE_FILE)
+
+
 def _state() -> dict:
     try:
-        state = json.loads(STATE_FILE.read_text())
+        state = json.loads(state_file().read_text())
     except (OSError, ValueError):
         return {}
     return state if isinstance(state, dict) else {}
@@ -231,10 +236,10 @@ def _load() -> list[str]:
 def _save(notified: list[str]):
     earlier, now = _state().get("times") or {}, time.time()
     kept = notified[-REMEMBERED:]
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    temporary = STATE_FILE.with_suffix(".tmp")
+    state_file().parent.mkdir(parents=True, exist_ok=True)
+    temporary = state_file().with_suffix(".tmp")
     temporary.write_text(json.dumps({"notified": kept, "times": {key: earlier.get(key, now) for key in kept}}))
-    temporary.replace(STATE_FILE)
+    temporary.replace(state_file())
 
 
 def quiet(settings: dict, now: datetime) -> bool:

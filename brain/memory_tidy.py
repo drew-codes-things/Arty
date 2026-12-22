@@ -8,7 +8,9 @@ from datetime import datetime
 from pathlib import Path
 
 import memory_evidence
+import memory_recall
 import memory_versions
+import tryout_places
 
 ARCHIVE_FILE = Path(os.environ.get("MEMORY_ARCHIVE_FILE", "/srv/ai/memory/archived-facts.jsonl"))
 STATE_FILE = Path(os.environ.get("MEMORY_TIDY_STATE", "/srv/ai/brain/state/memory-tidy.json"))
@@ -95,6 +97,14 @@ def replaced(entity: str, facts: list[str], complete) -> list[tuple[str, str]]:
     return [(checked[old], f"replaced by: {checked[new]}") for old, new in replaced_pairs(reply, len(checked))]
 
 
+def archive_place() -> Path:
+    return tryout_places.place(ARCHIVE_FILE)
+
+
+def state_place() -> Path:
+    return tryout_places.place(STATE_FILE)
+
+
 def append_records(archive_file: Path, records: list[dict]) -> None:
     archive_file.parent.mkdir(parents=True, exist_ok=True)
     with open(archive_file, "a", encoding="utf-8") as handle:
@@ -129,15 +139,21 @@ def tidy_entity(entity: dict, complete, use_model: bool) -> list[tuple[str, str]
     return found
 
 
+def without_imported(entity: dict, is_imported) -> dict:
+    kind = str(entity.get("entityType") or "")
+    return {**entity, "observations": [fact for fact in entity.get("observations") or []
+                                       if not is_imported(entity["name"], str(fact), kind)]}
+
+
 def tidy(call, complete, now: float | None = None, use_model: bool = True,
          archive_file: Path | None = None, state_file: Path | None = None, on_removed=None) -> dict:
     now = time.time() if now is None else now
-    archive_file, state_file = archive_file or ARCHIVE_FILE, state_file or STATE_FILE
+    archive_file, state_file = archive_file or archive_place(), state_file or state_place()
     run = datetime.fromtimestamp(now).isoformat(timespec="seconds")
     save_state(state_file, {**load_state(state_file), "last_run": now})
-    records = []
+    records, is_imported = [], memory_evidence.import_check()
     for entity in entities_of(call("read_graph", {})):
-        for fact, reason in tidy_entity(entity, complete, use_model):
+        for fact, reason in tidy_entity(without_imported(entity, is_imported), complete, use_model):
             records.append({"run": run, "time": run, "entity": entity["name"], "entityType": entity.get("entityType") or "",
                             "fact": fact, "reason": reason})
     if records:
@@ -175,7 +191,7 @@ def last_unrestored_run(records: list[dict]) -> str | None:
 
 def restore_last_run(call, now: float | None = None, archive_file: Path | None = None, state_file: Path | None = None) -> str:
     now = time.time() if now is None else now
-    archive_file = archive_file or ARCHIVE_FILE
+    archive_file = archive_file or archive_place()
     records = archive_lines(archive_file)
     run = last_unrestored_run(records)
     if run is None:
@@ -207,7 +223,7 @@ def due(settings: dict, now: float | None = None, state_file: Path | None = None
     now = time.time() if now is None else now
     if settings.get("enabled", True) is False or datetime.fromtimestamp(now).hour != tidy_hour(settings):
         return False
-    last_run = load_state(state_file or STATE_FILE).get("last_run", 0)
+    last_run = load_state(state_file or state_place()).get("last_run", 0)
     return not isinstance(last_run, (int, float)) or now - last_run >= MIN_HOURS_BETWEEN_RUNS * HOUR_SECONDS
 
 

@@ -193,11 +193,12 @@ def forget_that_reply(said: str, messages: list) -> str | None:
         if not facts:
             return None
         pairs = stored_pairs(graph, facts)
+        marks = memory_evidence.file_marks(pairs)
         outcome = delete_facts(pairs)
         memory_facts.forget_in_history(pairs)
         memory_facts.keep_version(memory_versions.FORGET_SOURCE)
     log.info("forgot %d fact(s) after explaining where they came from", len(pairs))
-    listed = "\n".join(f"- {entity}: {fact}" for entity, fact in pairs)
+    listed = "\n".join(f"- {entity}: {fact}{marks[entity, fact]}" for entity, fact in pairs)
     return memory_facts.forgotten_reply("Done, I won't use these any more, in this chat or any other:", listed, outcome)
 
 
@@ -222,6 +223,7 @@ def change_that_reply(said: str, messages: list) -> str | None:
         if not is_savable(new):
             return CANT_SAVE
         entity, old = stored_pairs(graph, facts)[0]
+        mark = memory_evidence.file_marks([(entity, old)])[entity, old]
         if new == old:
             return ALREADY_SAVED.format(fact=new)
         memory_facts.memory_hub("add_observations", {"observations": [{"entityName": entity, "contents": [new]}]})
@@ -231,7 +233,7 @@ def change_that_reply(said: str, messages: list) -> str | None:
         memory_facts.keep_version(memory_versions.CHAT_SOURCE)
     log.info("changed a fact on request after explaining where it came from")
     partly = "" if outcome.applied else f"\n\n{memory_facts.PARTLY_FORGOTTEN}"
-    return (f"Done. From now on, in every chat and on every device, I'll go by: {new}\nI've stopped using: {old}{partly}"
+    return (f"Done. From now on, in every chat and on every device, I'll go by: {new}\nI've stopped using: {old}{mark}{partly}"
             f"\n\n{memory_facts.HISTORY_NOTE}")
 
 

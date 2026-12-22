@@ -14,6 +14,8 @@ import policy
 import private_saves
 import secret_scrub
 import store
+import tryout_places
+import tryout_tools
 import turn_limits
 import turn_sources
 
@@ -208,6 +210,7 @@ def process_task(task: dict):
         log.info("task %s waiting for the user: %s", task["id"], turn_limits.for_the_log(pending["message"]))
         return
     answer = tidy_answer(trim_offers(outcome["answer"])) or "(Arty finished without writing a report.)"
+    answer = tryout_tools.with_held_note(answer, tryout_tools.held_so_far())
     store.update_task(task["id"], status="done", history=state, result=answer, tools_used=tools_used)
     archive_turn(config, f"[background task #{task['id']}] {task['title']}: {task['instructions'][:500]}", answer, tools_used)
     # A short report ("done", "triggered") is meaningless on its own, e.g. for reminders, so include the job itself.
@@ -236,6 +239,8 @@ def put_back_in_the_queue(task: dict, error: Exception):
 def was_cancelled(task_id: int) -> bool:
     try:
         return (store.get_task(task_id) or {}).get("status") == "cancelled"
+    except tryout_places.TestIsGone:
+        return True
     except Exception:
         log.exception("couldn't read whether task %s was cancelled", task_id)
         return False
@@ -256,7 +261,8 @@ def worker_step() -> bool:
 
 
 def carry_out_claimed(task: dict) -> None:
-    with turn_limits.for_turn(turn_limits.Limits(private=private_saves.is_private_task(task))):
+    limits = turn_limits.current()._replace(private=private_saves.is_private_task(task))
+    with turn_limits.for_turn(limits), tryout_tools.noting_held():
         carry_out(task)
 
 
@@ -279,6 +285,12 @@ def carry_out(task: dict) -> None:
         fail_task(task, error)
 
 
+def tests_worker_step() -> bool:
+    import tryouts
+
+    return tryouts.worker_step()
+
+
 def worker_loop():
     swept = 0.0
     while True:
@@ -286,7 +298,7 @@ def worker_loop():
             if time.monotonic() - swept >= CARD_SWEEP_SECONDS:
                 allow_cards.expire_due()
                 swept = time.monotonic()
-            busy = worker_step()
+            busy = worker_step() or tests_worker_step()
         except Exception:
             log.exception("the task worker hit an error; carrying on")
             busy = False

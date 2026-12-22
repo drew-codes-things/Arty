@@ -215,6 +215,30 @@ export class ArtyApi {
     return this.request("PUT", "/v1/quiet-hours", settings);
   }
 
+  async personaImports() {
+    return this.request("GET", "/v1/persona");
+  }
+
+  async exportPersona(memory) {
+    return this.request("POST", "/v1/persona/export", { memory });
+  }
+
+  async previewPersona(file, memory) {
+    return this.request("POST", "/v1/persona/preview", { file, memory });
+  }
+
+  async importPersona(file, memory, preview) {
+    return this.request("POST", "/v1/persona/import", { file, memory, preview });
+  }
+
+  async undoPersona(id) {
+    return this.request("POST", "/v1/persona/undo", { id });
+  }
+
+  async forgetPersonaMemory() {
+    return this.request("POST", "/v1/persona/forget-memory", {});
+  }
+
   async watchers() {
     return this.request("GET", "/v1/watchers");
   }

@@ -16,6 +16,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import tryout_places
+
 STATE_FILE = Path(os.environ.get("DESKTOP_LOOK_STATE", "/srv/ai/brain/state/desktop-look.json"))
 SCRIPT = "~/.local/bin/arty-style"
 GTK_THEME = "Arc-Dark"
@@ -101,18 +103,22 @@ def user_active():
     _last_user_message["time"] = time.time()
 
 
+def state_file() -> Path:
+    return tryout_places.place(STATE_FILE)
+
+
 def _load() -> dict:
     try:
-        return json.loads(STATE_FILE.read_text())
+        return json.loads(state_file().read_text())
     except (OSError, ValueError):
         return {}
 
 
 def _save(state: dict):
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    temporary = STATE_FILE.with_suffix(".tmp")
+    state_file().parent.mkdir(parents=True, exist_ok=True)
+    temporary = state_file().with_suffix(".tmp")
     temporary.write_text(json.dumps(state))
-    temporary.replace(STATE_FILE)
+    temporary.replace(state_file())
 
 
 def _colour(value: str, fallback: str) -> str:

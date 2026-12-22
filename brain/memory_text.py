@@ -359,7 +359,7 @@ def finished(after: list[dict], before: list[dict], source: str, details: dict |
         log.warning("memory: couldn't keep a version of a %s change: %s", source, error)
         version = None
     memory_evidence.synced(after, taken_at)
-    outcomes = note_learning(before, after)
+    outcomes = [] if source == memory_versions.IMPORT_SOURCE else note_learning(before, after)
     memory_versions.end_change()
     log.info("memory: %s change saved as version %s", source, version["id"] if version else "none")
     return version, outcomes
@@ -396,19 +396,20 @@ def stored_pair(snapshot: list[dict], name: str, fact: str) -> tuple[str, str] |
                  if identity(entity["name"], saved) == wanted), None)
 
 
-def moved_evidence(records: dict, before: list[dict], fact: str) -> dict | None:
+def moved_evidence(records: dict, before: list[dict], staying: set[tuple[str, str]], fact: str) -> dict | None:
     return next((record for entity in before for saved in entity["facts"]
-                 if wording(saved) == wording(fact) and (record := memory_evidence.of(records, entity["name"], saved))), None)
+                 if wording(saved) == wording(fact) and identity(entity["name"], saved) not in staying
+                 and (record := memory_evidence.of(records, entity["name"], saved))), None)
 
 
 def note_written_by_hand(before: list[dict], after: list[dict]) -> None:
     records = memory_evidence.loaded()
-    had = {identity(entity["name"], fact) for entity in before for fact in entity["facts"]}
+    had, staying = ({identity(entity["name"], fact) for entity in snapshot for fact in entity["facts"]} for snapshot in (before, after))
     for entity in after:
         for fact in entity["facts"]:
             if identity(entity["name"], fact) in had or memory_evidence.of(records, entity["name"], fact) or not folded(fact):
                 continue
-            moved = moved_evidence(records, before, fact)
+            moved = moved_evidence(records, before, staying, fact)
             if moved is not None:
                 memory_evidence.keep(entity["name"], fact, moved)
             else:
@@ -434,7 +435,7 @@ def note_confidences(after: list[dict], confidences: dict[tuple[str, str], str])
 
 def text_evidence(before: list[dict], renames: dict[str, str], confidences: dict[tuple[str, str], str]):
     def on_saved(after: list[dict]) -> int:
-        memory_evidence.renamed(renames)
+        memory_evidence.renamed(renames, before)
         note_written_by_hand(before, after)
         return note_confidences(after, confidences)
     return on_saved

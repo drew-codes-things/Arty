@@ -1,5 +1,6 @@
 import contextlib
 import contextvars
+import functools
 from typing import NamedTuple
 
 from api_support import ApiError
@@ -17,6 +18,7 @@ PRIVATE_MARK = "came_from_a_private_turn"
 class Limits(NamedTuple):
     answers_only: bool = False
     private: bool = False
+    test: str = ""
 
 
 UNLIMITED = Limits()
@@ -57,6 +59,22 @@ def answers_only() -> bool:
 
 def is_private() -> bool:
     return _limits.get().private
+
+
+def test_mark() -> str:
+    return _limits.get().test
+
+
+def carrying(work):
+    limits = _limits.get()
+    if not limits.test:
+        return work
+
+    @functools.wraps(work)
+    def carried(*arguments, **named):
+        with for_turn(limits):
+            return work(*arguments, **named)
+    return carried
 
 
 def learns_nothing() -> bool:

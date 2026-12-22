@@ -1,8 +1,8 @@
-const CACHE = "arty-ios-v36";
+const CACHE = "arty-ios-v37";
 const SHELL = [
   "./", "index.html", "app.css", "manifest.webmanifest",
   "js/answerguard.js", "js/api.js", "js/app.js", "js/appupdate.js", "js/artybox.js", "js/authorise.js", "js/branches.js", "js/cardpager.js", "js/chat.js", "js/computers.js", "js/confidence.js", "js/confidencesetting.js", "js/conversations.js", "js/dom.js", "js/heldwatch.js", "js/laterpage.js", "js/links.js", "js/live.js", "js/manage.js", "js/markdown.js", "js/memory.js", "js/memoryedit.js", "js/memorylive.js",
-  "js/memorytext.js", "js/memorytextpage.js", "js/messagestamp.js", "js/notifications.js", "js/outbox.js", "js/phone.js", "js/phonelink.js", "js/qr.js", "js/quiethours.js", "js/remote.js", "js/replymode.js", "js/scanner.js", "js/settings.js", "js/setup.js", "js/setupcode.js", "js/shares.js", "js/snooze.js", "js/tasks.js", "js/turnstatus.js", "js/updates.js", "js/version.js", "js/wakewords.js", "js/watchersettings.js",
+  "js/memorytext.js", "js/memorytextpage.js", "js/messagestamp.js", "js/notifications.js", "js/outbox.js", "js/personafile.js", "js/personafilepage.js", "js/phone.js", "js/phonelink.js", "js/qr.js", "js/quiethours.js", "js/remote.js", "js/replymode.js", "js/scanner.js", "js/settings.js", "js/setup.js", "js/setupcode.js", "js/shares.js", "js/snooze.js", "js/tasks.js", "js/turnstatus.js", "js/updates.js", "js/version.js", "js/wakewords.js", "js/watchersettings.js",
   "fonts/plex_sans_regular.ttf", "fonts/plex_sans_medium.ttf", "fonts/plex_sans_semibold.ttf", "fonts/plex_mono_regular.ttf",
   "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png",
 ];

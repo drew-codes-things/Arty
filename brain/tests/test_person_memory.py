@@ -121,7 +121,7 @@ class SharedChatsAndPassedOnWords(unittest.TestCase):
             config = {**person_memory.turn_config({"auto_memory": True}, notes), "follow_ups": False}
             with self.subTest(shared=is_shared_chat), unittest.mock.patch.object(brain.threading, "Thread") as extracting, \
                     unittest.mock.patch.object(brain, "note_revision_offer"):
-                brain.keep_what_the_turn_taught(config, {}, "I live in Leeds", "I live in Leeds", "Nice.")
+                brain.keep_what_the_turn_taught(config, {"context": {}}, "I live in Leeds", "I live in Leeds", "Nice.")
             self.assertEqual(extracting.called, learned)
 
     def test_no_follow_up_is_kept_from_a_shared_chat(self):

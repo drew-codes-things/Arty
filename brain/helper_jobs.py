@@ -17,6 +17,7 @@ import plain_requests
 import private_saves
 import secret_scrub
 import store
+import turn_limits
 
 log = logging.getLogger("brain.helper_jobs")
 
@@ -147,7 +148,7 @@ class LiveJobs:
     @contextlib.contextmanager
     def listed(self, title: str, is_called_off=never_called_off, shown_after: float = 0.0, is_shown: bool = True):
         job = LiveJob(title, self.clock(), shown_after, is_called_off)
-        if is_shown:
+        if is_shown and not turn_limits.test_mark():
             with self.lock:
                 self.jobs.append(job)
         try:

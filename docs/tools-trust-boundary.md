@@ -124,7 +124,18 @@ What the brain checks whatever the caller says:
     (`brain/command_addresses.py`), or looks up a package with a private word in it. Programs that run another program
     (`flock`, `watch`, `xargs`, `sudo`), commands inside `$(...)` and joined lines are looked through, and a command
     that cannot be read for certain asks: a program named by a variable or a pattern, or orders and hosts that come from
-    a pipe. An address you typed, with nothing private beside it, and ordinary local commands are left to the app.
+    a pipe. For a program that looks names up (`dig`, `host`, `ping`, `ss dst`) every word that is not one of its own
+    switches counts as a name, also one written like a path. A program or command given in an option or a setting
+    (`sort --compress-program`, `rg --pre`, `git -c alias.x='!...'`, `GIT_PAGER`) is judged like any other command, and
+    a program that only reads files asks when it is given a long option nobody has reviewed
+    (`brain/command_options.py`). So does what the shell would spell out in a way the brain does not read: `$'...'`,
+    `$"..."`, a brace list that is part of the program's name, nested or unbalanced braces, `env -S`, and a git setting
+    with an address or a path in it. `brain/shell_text.py` reads the text the way bash does, and asks about anything it
+    cannot follow. `$'...'` passes only as plain text for `echo`, `printf`, `grep`, `tr`, `cut -d`, `sort -t`, `IFS=` and
+    `git commit -m`, and only when the rest of the command just prints, reads files or uses git. A command over 50,000
+    characters asks, and so does a check that fails for any reason or needs too many steps. A program with risky options
+    (`git`, `man`, `rg`, `sort`, `find`, `tar`) also asks when a variable, a `$(...)`, a file pattern or input from `xargs`
+    stands where an option could. An address you typed, with nothing private beside it, and ordinary local commands are left to the app.
   - **Agent turns** (`X-Arty-Agent: 1`) are the one exception: the model gets only the client's own tools, the client did
     all the reading, and it asks its user under its own permission rules, so the brain hands its calls over. A client
     that sends this header without asking anyone has no card at all.

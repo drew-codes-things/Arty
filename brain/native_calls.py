@@ -29,6 +29,7 @@ import shopping
 import store
 import tool_names
 import tool_sandbox
+import tryout_tools
 import turn_limits
 import wake_pc
 import weather
@@ -208,6 +209,8 @@ def weather_for(arguments: dict, home: dict | None) -> str:
 def run_native(name, arguments, config, background, task):
     if refused := tool_sandbox.refusal(name, arguments):
         return refused, None
+    if kept_inside := tryout_tools.held(name, arguments):
+        return kept_inside, None
     tool_names.tell(name)
     result, waiting = tool_sandbox.run_confined(name, lambda: native_tool_result(name, arguments, config, background, task),
                                                 lambda refused: (refused, None))

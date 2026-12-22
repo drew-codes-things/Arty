@@ -9,6 +9,7 @@ from pathlib import Path
 
 import calendar_feed
 import follow_ups
+import tryout_places
 from reply_rules import REMIND_REQUEST
 
 log = logging.getLogger("brain")
@@ -81,9 +82,13 @@ def plan_note(plan: Plan) -> str:
                             hour=STUDY_HOUR, subject=plan.subject)
 
 
+def offers_file() -> Path:
+    return tryout_places.place(OFFERS_FILE)
+
+
 def _offers() -> list[dict]:
     try:
-        saved = json.loads(OFFERS_FILE.read_text())
+        saved = json.loads(offers_file().read_text())
     except FileNotFoundError:
         return []
     except (OSError, ValueError) as error:
@@ -93,10 +98,10 @@ def _offers() -> list[dict]:
 
 
 def _save(offers: list[dict]):
-    OFFERS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    temporary = OFFERS_FILE.with_suffix(".tmp")
+    offers_file().parent.mkdir(parents=True, exist_ok=True)
+    temporary = offers_file().with_suffix(".tmp")
     temporary.write_text(json.dumps(offers[-OFFERS_KEPT:]))
-    temporary.replace(OFFERS_FILE)
+    temporary.replace(offers_file())
 
 
 def is_the_same_exam(item: dict, plan: Plan) -> bool:

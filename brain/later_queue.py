@@ -375,7 +375,7 @@ def after_offer(config: dict, messages: list, client: str, said: str, asked: flo
                 confidence: int | None = None) -> tuple[str, object] | None:
     if not follows_an_offer(messages) or not is_switched_on(config):
         return None
-    if NOW.match(said) or (turn_limits.is_private() and YES.match(said)):
+    if NOW.match(said) or ((turn_limits.is_private() or turn_limits.test_mark()) and YES.match(said)):
         return ANSWER_NOW, messages[:-2]
     if not YES.match(said):
         return None

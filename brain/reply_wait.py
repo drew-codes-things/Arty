@@ -2,6 +2,8 @@ import logging
 import threading
 import time
 
+import turn_limits
+
 log = logging.getLogger("brain")
 
 LONGEST_WAIT_SECONDS = 120
@@ -28,6 +30,8 @@ def deliver_after_the_reply(deliver, *args, name: str = "delivery", start=None, 
     if not is_replying():
         deliver(*args, **kwargs)
         return
+
+    deliver = turn_limits.carrying(deliver)
 
     def wait_then_deliver():
         wait_for_the_reply()

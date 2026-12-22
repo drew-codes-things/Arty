@@ -10,9 +10,11 @@ import secrets
 import sqlite3
 import threading
 import time
+from pathlib import Path
 from typing import Callable
 
 import notify
+import tryout_places
 
 DB_FILE = os.environ.get("BRAIN_DB", "/srv/ai/brain/state/arty.db")
 TASK_STATES = ("queued", "running", "waiting", "done", "failed", "cancelled")
@@ -122,12 +124,23 @@ def keep_to_this_user() -> None:
             os.chmod(path, OWNER_ONLY)
 
 
+def database() -> str:
+    return tryout_places.database() or DB_FILE
+
+
+def connection_to(address: str, **options) -> sqlite3.Connection:
+    connection = sqlite3.connect(address, timeout=30, factory=ClosingConnection, **options)
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
 def connect() -> sqlite3.Connection:
+    if own := tryout_places.database():
+        return connection_to(f"{Path(own).as_uri()}?mode=rw", uri=True)
     os.makedirs(os.path.dirname(DB_FILE), exist_ok=True)
     if DB_FILE not in _wal_files:
         keep_to_this_user()
-    connection = sqlite3.connect(DB_FILE, timeout=30, factory=ClosingConnection)
-    connection.row_factory = sqlite3.Row
+    connection = connection_to(DB_FILE)
     if DB_FILE not in _wal_files:
         connection.execute("PRAGMA journal_mode=WAL")
         _wal_files.add(DB_FILE)

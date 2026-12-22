@@ -9,7 +9,9 @@ import time
 import urllib.error
 from pathlib import Path
 
+import memory_recall
 import recall_left_out
+import tryout_places
 
 log = logging.getLogger("brain")
 
@@ -26,8 +28,9 @@ TIDY_SOURCE = "tidy"
 RESTORE_SOURCE = "restore"
 ROLLBACK_SOURCE = "rollback"
 FOUND_SOURCE = "found"
+IMPORT_SOURCE = "import"
 SOURCES = frozenset({CHAT_SOURCE, TOOL_SOURCE, APP_SOURCE, TEXT_SOURCE, FORGET_SOURCE, TIDY_SOURCE, RESTORE_SOURCE,
-                     ROLLBACK_SOURCE, FOUND_SOURCE})
+                     ROLLBACK_SOURCE, FOUND_SOURCE, IMPORT_SOURCE})
 STORE_TROUBLE = (urllib.error.URLError, TimeoutError, OSError, ValueError)
 PRIVATE_FILE_MODE = 0o600
 PENDING_SUFFIX = ".pending.json"
@@ -40,7 +43,7 @@ _versions_lock = threading.Lock()
 
 
 def versions_file() -> Path:
-    return Path(os.environ.get(VERSIONS_FILE_SETTING) or LIVE_VERSIONS_FILE)
+    return tryout_places.place(Path(os.environ.get(VERSIONS_FILE_SETTING) or LIVE_VERSIONS_FILE))
 
 
 def pending_file() -> Path:
@@ -219,9 +222,14 @@ def seen(snapshot: list[dict]) -> None:
         write_versions(kept(versions))
 
 
+def is_an_emptied_import(left: dict, entity: dict) -> bool:
+    return entity["type"] == memory_recall.IMPORTED_TYPE and bool(entity["facts"]) and not left["facts"]
+
+
 def without_identities(entities: list[dict], identities: set[tuple[str, str]]) -> list[dict]:
-    return [{**entity, "facts": [fact for fact in entity["facts"] if identity(entity["name"], fact) not in identities]}
-            for entity in entities]
+    remaining = [{**entity, "facts": [fact for fact in entity["facts"] if identity(entity["name"], fact) not in identities]}
+                 for entity in entities]
+    return [left for left, entity in zip(remaining, entities) if not is_an_emptied_import(left, entity)]
 
 
 def scrubbed(version: dict, identities: set[tuple[str, str]]) -> dict:
@@ -311,6 +319,15 @@ def forget(forgotten: list[tuple[str, str]], now: float | None = None) -> None:
         scrub_history(identities, now, len(named))
         scrub_pending(identities)
         note_forgotten(linked)
+
+
+def take_out(pairs: list[tuple[str, str]], now: float | None = None) -> None:
+    identities = {identity(name, fact) for name, fact in pairs if wording(fact)}
+    if not identities:
+        return
+    with _versions_lock:
+        scrub_history(identities, now, len(identities))
+        scrub_pending(identities)
 
 
 def forgotten_check():

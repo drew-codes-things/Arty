@@ -14,6 +14,7 @@ import policy
 import speed_log
 import thinking_choice
 import turn_fixes
+import turn_limits
 
 from attachments import is_picture_part
 
@@ -124,6 +125,8 @@ def usage_numbers(raw: dict | None) -> dict:
 
 def turn_report(chosen: dict | None, raw: dict | None, tools_used: list | None) -> dict:
     report = {**(chosen or {}), "steps": len([name for name in tools_used or [] if name not in NOT_STEPS])}
+    if mark := turn_limits.test_mark():
+        report["test"] = mark.partition("~")[0]
     if any(policy.matches(name, policy.UNTRUSTED_READS) for name in tools_used or []):
         report["read_outside"] = True
     if pc_lease.INCOMPLETE_TOOL in (tools_used or []):

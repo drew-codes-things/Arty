@@ -9,7 +9,9 @@ from datetime import datetime
 from pathlib import Path
 
 import look_alikes
+import memory_recall
 import memory_versions
+import tryout_places
 from memory_versions import folded, identity, name_key
 
 log = logging.getLogger("brain")
@@ -29,17 +31,21 @@ TOOL = "tool"
 WEB = "web"
 DOCUMENT = "document"
 OTHER_PERSON = "other_person"
+IMPORTED = "imported"
 HIGH = "high"
 MEDIUM = "medium"
 LOW = "low"
 OWNER_SOURCES = frozenset({OWNER_SAID, OWNER_WROTE, OWNER_CONFIRMED})
 SOURCE_CONFIDENCE = {OWNER_SAID: HIGH, OWNER_WROTE: HIGH, OWNER_CONFIRMED: HIGH, INFERRED: MEDIUM, TOOL: LOW, WEB: LOW,
-                     DOCUMENT: LOW, OTHER_PERSON: LOW}
+                     DOCUMENT: LOW, OTHER_PERSON: LOW, IMPORTED: LOW}
 CONFIDENCE_RANK = {LOW: 0, MEDIUM: 1, HIGH: 2}
 SOURCE_WORDS = {OWNER_SAID: "you said", OWNER_WROTE: "you wrote", OWNER_CONFIRMED: "you confirmed", INFERRED: "I worked it out",
-                TOOL: "from a tool", WEB: "from a web page", DOCUMENT: "from a document", OTHER_PERSON: "from someone else"}
+                TOOL: "from a tool", WEB: "from a web page", DOCUMENT: "from a document", OTHER_PERSON: "from someone else",
+                IMPORTED: "from an imported file"}
 HEARD_WORDS = {OWNER_SAID: "you said", OWNER_WROTE: "you wrote", OWNER_CONFIRMED: "you said", INFERRED: "you mentioned",
-               TOOL: "a tool said", WEB: "a web page said", DOCUMENT: "a document said", OTHER_PERSON: "someone else said"}
+               TOOL: "a tool said", WEB: "a web page said", DOCUMENT: "a document said", OTHER_PERSON: "someone else said",
+               IMPORTED: "an imported file said"}
+FROM_A_FILE = f" ({SOURCE_WORDS[IMPORTED]})"
 CONFIDENCE_WORDS = {HIGH: "sure", MEDIUM: "fairly sure", LOW: "unsure"}
 CONFIDENCE_OF_WORDS = {words: confidence for confidence, words in CONFIDENCE_WORDS.items()}
 TAG = re.compile(rf"\s+\[(?P<source>{'|'.join(SOURCE_WORDS.values())}), (?P<day>\d{{1,2}} [a-z]{{3}} \d{{4}}), "
@@ -68,7 +74,7 @@ _lock = threading.Lock()
 
 
 def evidence_file() -> Path:
-    return Path(os.environ.get(EVIDENCE_FILE_SETTING) or LIVE_EVIDENCE_FILE)
+    return tryout_places.place(Path(os.environ.get(EVIDENCE_FILE_SETTING) or LIVE_EVIDENCE_FILE))
 
 
 def key(name: str, fact: str) -> str:
@@ -98,6 +104,26 @@ def is_record(record) -> bool:
 def valid_records(records) -> dict[str, dict]:
     return {name: record for name, record in records.items() if isinstance(name, str) and is_record(record)} \
         if isinstance(records, dict) else {}
+
+
+class UnreadableEvidence(Exception):
+    pass
+
+
+def written_books() -> tuple[dict[str, dict], dict[str, dict]]:
+    path = evidence_file()
+    try:
+        books = json.loads(path.read_text(encoding="utf-8"))
+        return valid_records(books.get("facts")), valid_records(books.get("retired"))
+    except FileNotFoundError:
+        return {}, {}
+    except (OSError, ValueError, AttributeError) as error:
+        raise UnreadableEvidence(f"the evidence file {path} can't be read") from error
+
+
+def readable_books() -> tuple[dict[str, dict], dict[str, dict]]:
+    with _lock:
+        return written_books()
 
 
 def stored_books() -> tuple[dict[str, dict], dict[str, dict]]:
@@ -213,22 +239,26 @@ def forget(pairs: list[tuple[str, str]]) -> None:
     books_changed(edit)
 
 
-def moved_names(book: dict, moves: dict[str, str]) -> bool:
+def moved_names(book: dict, moves: dict[str, str], unsourced: set[str]) -> bool:
     moving = [stored_key for stored_key in book if stored_key.split(KEY_JOIN, 1)[0] in moves]
     for stored_key in moving:
         name, fact = stored_key.split(KEY_JOIN, 1)
         record = book.pop(stored_key)
-        book.setdefault(KEY_JOIN.join((moves[name], fact)), record)
+        moved = KEY_JOIN.join((moves[name], fact))
+        if moved not in unsourced:
+            book.setdefault(moved, record)
     return bool(moving)
 
 
-def renamed(renames: dict[str, str]) -> None:
+def renamed(renames: dict[str, str], before: list[dict] = ()) -> None:
     moves = {name_key(old): name_key(new) for old, new in renames.items() if name_key(old) != name_key(new)}
     if not moves:
         return
+    held = snapshot_keys(before)
 
     def edit(records: dict, retired: dict) -> bool:
-        live, set_aside = moved_names(records, moves), moved_names(retired, moves)
+        unsourced = held - set(records)
+        live, set_aside = moved_names(records, moves, unsourced), moved_names(retired, moves, unsourced)
         return live or set_aside
     books_changed(edit)
 
@@ -254,6 +284,21 @@ def synced(snapshot: list[dict], taken_at: float | None = None) -> None:
 
 def of(records: dict[str, dict], name: str, fact: str) -> dict | None:
     return records.get(key(name, fact))
+
+
+def is_imported(records: dict[str, dict], name: str, fact: str, kind: str) -> bool:
+    record = of(records, name, fact)
+    return kind == memory_recall.IMPORTED_TYPE if record is None else record["source"] == IMPORTED
+
+
+def file_marks(pairs: list[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    records = loaded()
+    return {pair: FROM_A_FILE if (of(records, *pair) or {}).get("source") == IMPORTED else "" for pair in pairs}
+
+
+def import_check():
+    records = loaded()
+    return lambda name, fact, kind: is_imported(records, name, fact, kind)
 
 
 def is_owner_held(records: dict[str, dict], name: str, fact: str) -> bool:

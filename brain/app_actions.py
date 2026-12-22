@@ -20,6 +20,8 @@ import named_model
 import own_calendar
 import own_drive
 import own_web_apps
+import tryout_places
+import tryout_tools
 import undo
 import web_app_tools
 from own_web_apps import WebAppError
@@ -320,10 +322,12 @@ def _message_number(raw) -> str:
     return number
 
 
-def prepare_gmail_reply(arguments: dict) -> Prepared:
+def prepare_gmail_reply(arguments: dict) -> Prepared | str:
     if not browser_apps.available(browser_apps.SEND_TOOL, browser_apps.MESSAGE_TOOL):
         raise Refused(NO_EMAIL)
     body = _checked_body(arguments.get("body"))
+    if kept_inside := tryout_tools.held("email_reply", arguments):
+        return kept_inside
     facts = browser_apps.message_facts(str(arguments.get("query")), int(arguments.get("number") or 1))
     sender = str(facts.get("email") or "")
     if not ADDRESS.fullmatch(sender):
@@ -335,7 +339,7 @@ def prepare_gmail_reply(arguments: dict) -> Prepared:
     return Prepared(card, lambda: _send_with_gmail_and_record([sender], [], subject, body, label))
 
 
-def prepare_email_reply(arguments: dict, words: str) -> Prepared:
+def prepare_email_reply(arguments: dict, words: str) -> Prepared | str:
     if str(arguments.get("query") or "").strip():
         return prepare_gmail_reply(arguments)
     if arguments.get("message") is None:
@@ -572,9 +576,13 @@ class UnreadableRecord(OSError):
     pass
 
 
+def state_file() -> Path:
+    return tryout_places.place(STATE_FILE)
+
+
 def _read_file_or_refuse() -> dict:
     try:
-        stored = json.loads(STATE_FILE.read_text())
+        stored = json.loads(state_file().read_text())
     except FileNotFoundError:
         return {}
     except ValueError as error:
@@ -606,10 +614,10 @@ def _read_state() -> list[dict]:
 
 
 def _write_file(actions: list[dict], spent: list[dict]):
-    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    temporary = STATE_FILE.with_suffix(".tmp")
+    state_file().parent.mkdir(parents=True, exist_ok=True)
+    temporary = state_file().with_suffix(".tmp")
     temporary.write_text(json.dumps({"actions": actions[-KEPT_ACTIONS:], "spent": spent[-KEPT_SPENT_APPROVALS:]}))
-    os.replace(temporary, STATE_FILE)
+    os.replace(temporary, state_file())
 
 
 def _write_state(actions: list[dict]):
@@ -732,6 +740,8 @@ def prepare(name: str, arguments: dict, user_texts: list[str], config: dict) -> 
 
 
 def carry_out(name: str, prepared: Prepared) -> str:
+    if kept_inside := tryout_tools.held(name, {}, prepared.card):
+        return kept_inside
     try:
         return prepared.carry_out()
     except APP_ERRORS as error:

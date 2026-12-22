@@ -207,7 +207,11 @@ def command_reads_outside(arguments) -> bool:
     command = arguments.get("command") if isinstance(arguments, dict) else None
     if not isinstance(command, str):
         return True
-    return outside_commands.reads_outside(command)
+    try:
+        return outside_commands.reads_outside(command)
+    except Exception:
+        log.exception("could not tell whether a command reads outside, so it counts as if it does")
+        return True
 
 
 def client_result_reads_outside(name: str, arguments, rules: dict | None = None) -> bool:

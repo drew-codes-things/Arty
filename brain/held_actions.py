@@ -170,6 +170,14 @@ class Holding:
             log.info("undid held %s (%s) before it ran", held.tool, held.id)
         return undone, too_late
 
+    def drop_test(self, mark: str) -> list[Held]:
+        with self.lock:
+            dropped = [held for held in self.items.values() if held.limits.test == mark and held.state in CANCELLABLE]
+            for held in dropped:
+                held.state, held.finished = CANCELLED, self.clock()
+                held.cancel.set()
+        return dropped
+
     def listed(self) -> list[Held]:
         now = self.clock()
         with self.lock:
@@ -190,7 +198,8 @@ class Holding:
 
     def write_waiting(self):
         waiting = [{"id": held.id, "tool": held.tool, "kind": held.kind, "summary": held.summary, "created": held.created,
-                    "state": held.state} for held in self.items.values() if held.state in (*CANCELLABLE, RUNNING)]
+                    "state": held.state} for held in self.items.values()
+                   if held.state in (*CANCELLABLE, RUNNING) and not held.limits.test]
         path = self.file()
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -278,7 +287,7 @@ def describe(tool: str, arguments: dict) -> str:
 
 def hold_or_run(tool: str, arguments: dict, run, config: dict, summary: str | None = None) -> str:
     kind, seconds = kind_of(tool), window_seconds(config)
-    if kind is None or not seconds:
+    if kind is None or not seconds or (kind == SEND and turn_limits.test_mark()):
         return run()
     held = holding.hold(tool, kind, summary or describe(tool, arguments), run, seconds)
     return HELD_RESULT.format(summary=held.summary, seconds=f"{seconds:g}", verb="goes" if kind == SEND else "is deleted")

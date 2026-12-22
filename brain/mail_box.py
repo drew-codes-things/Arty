@@ -15,6 +15,7 @@ from email.utils import formataddr, formatdate, make_msgid, parseaddr
 
 import app_settings
 import outbound_watch
+import tryout_places
 from job_types import MailboxError, Message
 
 SETTINGS_FILE = app_settings.settings_file("MAIL_ENV", "/srv/ai/secrets/mail.env")
@@ -221,6 +222,7 @@ def compose(settings: MailSettings, to: list[str], subject: str, body: str, cc: 
 
 
 def send(settings: MailSettings, composed: EmailMessage):
+    tryout_places.stay_inside("an email")
     _refuse_plain_text_off_the_lan(settings.smtp_host, settings.smtp_security)
     try:
         with outbound_watch.watched_session(SMTP_SEND, settings.smtp_host, _sent_size(composed)):
@@ -257,6 +259,7 @@ def _delivered(settings: MailSettings, composed: EmailMessage) -> dict:
 
 
 def save_draft(settings: MailSettings, composed: EmailMessage):
+    tryout_places.stay_inside("an email draft")
     connection = _open_imap(settings)
     try:
         data = composed.as_bytes()
@@ -305,6 +308,7 @@ class TidyMailbox:
         self._change(message_id, lambda connection, uid, gmail: _archive(connection, uid, settings, gmail))
 
     def _change(self, message_id: str, change) -> None:
+        tryout_places.stay_inside("a change in the mailbox")
         validity, uid = _tidy_id_parts(message_id)
         settings = self._settings()
         try:

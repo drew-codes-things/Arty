@@ -24,6 +24,7 @@ import models
 import notify
 import owner
 import recall_left_out
+import tryout_places
 import turn_limits
 
 from environment import HUB_KEY
@@ -41,7 +42,7 @@ FORGOTTEN_KEPT_SECONDS = 24 * 3600
 _learned_lock = threading.Lock()
 edits_lock = connections.MEMORY_WRITES_LOCK
 _forgotten_lock = threading.Lock()
-forgotten_windows: list[tuple[float, float]] = []
+forgotten_windows: list[tuple[float, float, str]] = []
 CHAT_SOURCE = "chat"
 TOOL_SOURCE = "tool"
 APP_SOURCE = "app"
@@ -128,6 +129,7 @@ OWNER said: "%s"
 Answer:""", USER_NAME)
 
 
+FACT_WORDS = "called has is likes lives named owns uses wants works"
 memory_lock = threading.Lock()
 
 
@@ -202,15 +204,19 @@ def version_tool_change(name: str, arguments, result) -> None:
         keep_version(memory_versions.TOOL_SOURCE)
 
 
+def learned_log() -> Path:
+    return tryout_places.place(LEARNED_LOG)
+
+
 def learned_lines() -> list[str]:
-    return LEARNED_LOG.read_text(encoding="utf-8").splitlines() if LEARNED_LOG.exists() else []
+    return learned_log().read_text(encoding="utf-8").splitlines() if learned_log().exists() else []
 
 
 def write_learned(lines: list[str]):
-    LEARNED_LOG.parent.mkdir(parents=True, exist_ok=True)
-    temporary = LEARNED_LOG.with_suffix(".tmp")
+    learned_log().parent.mkdir(parents=True, exist_ok=True)
+    temporary = learned_log().with_suffix(".tmp")
     temporary.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
-    temporary.replace(LEARNED_LOG)
+    temporary.replace(learned_log())
 
 
 def note_learned(about: str, fact: str, now: float | None = None, source: str = CHAT_SOURCE, made_entity: bool = False,
@@ -513,7 +519,7 @@ def note_added_by_the_model(added: list[tuple[str, str]], changes: ModelChanges)
 
 def learned_since(cutoff: float) -> list[str]:
     try:
-        lines = LEARNED_LOG.read_text(encoding="utf-8").splitlines()
+        lines = learned_log().read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
         return []
     except OSError as error:
@@ -553,7 +559,7 @@ def recent_learned(cutoff: float) -> list[dict]:
         with _learned_lock:
             lines = learned_lines()
     except OSError as error:
-        raise UnreadableLearnedLog(f"{LEARNED_LOG} can't be read: {error}") from error
+        raise UnreadableLearnedLog(f"{learned_log()} can't be read: {error}") from error
     return [entry for entry in map(learned_entry, lines) if entry is not None and entry["time"] >= cutoff]
 
 
@@ -674,12 +680,12 @@ def forget_learned(call, entries: list[dict], outcomes: list | None = None) -> t
 def note_forgotten_window(start: float, end: float):
     with _forgotten_lock:
         forgotten_windows[:] = [window for window in forgotten_windows if window[1] >= end - FORGOTTEN_KEPT_SECONDS]
-        forgotten_windows.append((start, end))
+        forgotten_windows.append((start, end, turn_limits.test_mark()))
 
 
 def was_forgotten(moment: float) -> bool:
     with _forgotten_lock:
-        return any(start <= moment <= end for start, end in forgotten_windows)
+        return any(start <= moment <= end and mark == turn_limits.test_mark() for start, end, mark in forgotten_windows)
 
 
 def forget_recent(call, minutes: int, now: float | None = None, outcomes: list | None = None) -> tuple[list[tuple[str, str]], list[str]]:
@@ -783,6 +789,7 @@ def forget_reply(said: str) -> str | None:
         return "I don't have anything saved about that, so there's nothing to forget."
     if len(matches) > MAX_FORGET_MATCHES:
         return f"That matches {len(matches)} things I've saved. Tell me a bit more about which one to forget."
+    marks = memory_evidence.file_marks(matches)
     deletions = {}
     for name, observation in matches:
         deletions.setdefault(name, []).append(observation)
@@ -792,7 +799,7 @@ def forget_reply(said: str) -> str | None:
     keep_version(memory_versions.FORGET_SOURCE)
     outcome = drop_forgotten(matches)
     forget_in_history(matches)
-    forgotten = "\n".join(f"- {observation}" for _, observation in matches)
+    forgotten = "\n".join(f"- {observation}{marks[name, observation]}" for name, observation in matches)
     return forgotten_reply("Done, I've forgotten:", forgotten, outcome)
 
 def memory_hub(route: str, body: dict):
@@ -811,8 +818,16 @@ def prefix_for(model: str, prefix) -> dict:
     return prefix
 
 
+def only_typed(facts: list[dict], typed: str) -> list[dict]:
+    kept = [fact for fact in facts if not memory_recall.new_words(f"{fact.get('about') or ''} {fact.get('fact') or ''}",
+                                                                  f"{typed} {USER_NAME} {FACT_WORDS}")]
+    if len(kept) < len(facts):
+        log.info("left out %d fact(s) that say more than the user typed", len(facts) - len(kept))
+    return kept
+
+
 @engine_guard.background()
-def extract_memories(config, user_text, answer, save=None, prefix=None, asked_at=None):
+def extract_memories(config, user_text, answer, save=None, prefix=None, asked_at=None, typed=None):
     if is_one_off(user_text):
         log.info("a one-off request: nothing from it is saved to memory")
         return
@@ -836,6 +851,7 @@ def extract_memories(config, user_text, answer, save=None, prefix=None, asked_at
                 return
             if isinstance(facts, list) and facts:
                 found = [f for f in facts if isinstance(f, dict)]
+                found = found if typed is None else only_typed(found, typed)
                 if save:
                     save(found)
                 else:
@@ -863,9 +879,10 @@ def without_facts(graph: dict, left_out) -> dict:
 
 def recalled_memories(request: str = "", left_out=frozenset()):
     graph = memory_graph()
-    return "" if graph is None else memory_recall.memory_lines(without_facts(graph, left_out), request, MEMORY_CHARS)
+    return "" if graph is None else memory_recall.memory_lines(without_facts(graph, left_out), request, MEMORY_CHARS,
+                                                                       memory_evidence.import_check())
 
 
 def draft_facts(request: str):
     graph = memory_graph()
-    return "" if graph is None else memory_recall.matching_lines(graph, request, DRAFT_FACTS)
+    return "" if graph is None else memory_recall.matching_lines(graph, request, DRAFT_FACTS, memory_evidence.import_check())

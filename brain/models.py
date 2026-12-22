@@ -18,6 +18,7 @@ import named_model
 import notify
 import online_models
 import pc_lease
+import tryout_places
 from settings import CONFIG_FILE, ARTY_ENGINE_URL
 
 CACHE_SECONDS = 60
@@ -741,6 +742,7 @@ REMOTE_MAIN_REFUSAL = "a remote model can't be my main model, as it runs on some
 
 def switch(name: str, current: str, notify_send) -> str:
     """Make `name` Arty's main model, downloading it first if needed (in the background)."""
+    tryout_places.stay_inside("a new main model")
     name = name.strip().lower()
     if not MODEL_NAME.match(name):
         return f"'{name}' doesn't look like a model name (e.g. qwen2.5:7b)."

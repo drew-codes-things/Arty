@@ -19,6 +19,7 @@ import hidden_notes
 import model_choice
 import native_calls
 import person_memory
+import persona_state
 import private_text
 import room_models
 import room_notes
@@ -371,8 +372,8 @@ def reply_tokens(kind: str, app_most: object = None) -> int:
 
 def room_config(config: dict, kind: str = room_text.CHAT, app_most: object = None) -> dict:
     name = config.get("assistant_name") or DEFAULT_ASSISTANT_NAME
-    return {**config, "persona": STAND_IN_PERSONA.format(name=name), "own_memories": "", "recent_exchanges": 0,
-            "auto_memory": False, "writes_in_owner_voice": False,
+    return {**config, "persona": STAND_IN_PERSONA.format(name=name), persona_state.STYLE: "", "own_memories": "",
+            "recent_exchanges": 0, "auto_memory": False, "writes_in_owner_voice": False,
             "lookups": [rule for rule in config.get("lookups", []) if rule.get("tool") in ROOM_TOOLS],
             "max_tool_rounds": ROOM_TOOL_ROUNDS, "think": False, "example_checks": [],
             "options": {**(config.get("options") or {}), "num_predict": reply_tokens(kind, app_most)},

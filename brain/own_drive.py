@@ -6,6 +6,7 @@ import urllib.request
 from dataclasses import dataclass
 
 import app_settings
+import tryout_places
 
 SETTINGS_FILE = app_settings.settings_file("OWN_APPS_ENV", "/srv/ai/secrets/own-apps.env")
 TIMEOUT_SECONDS = 60
@@ -17,6 +18,7 @@ DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024
 MOST_SAVED_BYTES = 50 * 1024 * 1024
 DAY_SECONDS = 86400
 LONGEST_SHARE_DAYS = 365
+READING_METHODS = ("GET", "HEAD")
 
 
 class DriveAppError(RuntimeError):
@@ -50,12 +52,14 @@ class DirectDrive:
         self._csrf = ""
 
     def _send(self, method: str, path: str, body: bytes | None = None, content_type: str = "application/json"):
+        if method not in READING_METHODS:
+            tryout_places.stay_inside("a change in the drive app")
         request = urllib.request.Request(self.settings.url + path, data=body, method=method)
         if self.settings.user:
             request.add_header(USER_HEADER, self.settings.user)
         if self.settings.proxy_secret:
             request.add_header(PROXY_SECRET_HEADER, self.settings.proxy_secret)
-        if method not in ("GET", "HEAD"):
+        if method not in READING_METHODS:
             request.add_header(CSRF_HEADER, self._csrf_token())
             request.add_header("Content-Type", content_type)
         try:

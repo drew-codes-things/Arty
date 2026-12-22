@@ -227,7 +227,7 @@ def fetch_page(url: str) -> str:
 def fetched_in_time(url: str, fetch) -> str:
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="docs-page")
     try:
-        return str(pool.submit(fetch, url).result(timeout=FETCH_SECONDS))
+        return str(pool.submit(turn_limits.carrying(fetch), url).result(timeout=FETCH_SECONDS))
     except FetchTimeout:
         log.warning("%s took over %s s to fetch; answering from the search results", url, FETCH_SECONDS)
         return ""

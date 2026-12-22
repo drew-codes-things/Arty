@@ -197,9 +197,9 @@ def page_text(browser_output: str) -> str:
 
 def read_page(url: str, call_tool, browser: bool = True) -> str:
     """The page's text: from the browser on Arty's desktop, or fetched plainly (quicker, or if the browser can't)."""
-    text = ""
+    text, may_browse = "", browser and not turn_limits.test_mark()
     try:
-        text = page_text(call_tool("workspace__browser_open", {"url": url})) if browser else ""
+        text = page_text(call_tool("workspace__browser_open", {"url": url})) if may_browse else ""
     except Exception as error:  # the desktop may be off: fall back to a plain fetch
         log.warning("browser couldn't open %s: %s", url, error)
     if len(text) < MIN_PAGE_CHARS or BOT_CHECK.search(text[:1500]):

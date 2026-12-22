@@ -10,6 +10,7 @@ import announcements
 import notify
 import remote_sessions
 import store
+import tryout_places
 import turn_limits
 
 OWNER = "owner"
@@ -58,6 +59,7 @@ _stopped_lock = threading.Lock()
 _stopped_turns: OrderedDict[str, None] = OrderedDict()
 _private_lock = threading.Lock()
 _private_cards: OrderedDict[str, tuple[str, str]] = OrderedDict()
+_private_cards_in_tests = tryout_places.KeptInMemory(OrderedDict)
 
 
 @dataclass(frozen=True)
@@ -110,14 +112,16 @@ def expire_due() -> None:
 
 def keep_private_text(card_id: str, owner: str, text: str) -> None:
     with _private_lock:
-        _private_cards[card_id] = (owner, text)
-        while len(_private_cards) > PRIVATE_CARDS_KEPT:
-            _private_cards.popitem(last=False)
+        cards = _private_cards_in_tests.here(_private_cards)
+        cards[card_id] = (owner, text)
+        while len(cards) > PRIVATE_CARDS_KEPT:
+            cards.popitem(last=False)
 
 
 def newest_chat_card(owner: str, text: str) -> dict | None:
     with _private_lock:
-        private = next((card_id for card_id in reversed(_private_cards) if _private_cards[card_id] == (owner, text)), None)
+        cards = _private_cards_in_tests.here(_private_cards)
+        private = next((card_id for card_id in reversed(cards) if cards[card_id] == (owner, text)), None)
     found = [store.get_allow_card(private) if private else None, store.newest_card_for(owner, CHAT_KIND, text)]
     return max((card for card in found if card), key=lambda card: card["created"], default=None)
 

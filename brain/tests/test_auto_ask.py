@@ -1061,6 +1061,24 @@ class WordsThatLoadAnAddress(ScriptedWorld):
             with self.subTest(broken=broken):
                 self.assert_inert(self.loop("read both", PAGE, NOTES, f"Gardens. {broken}")["answer"])
 
+    def test_eight_times_the_text_takes_about_eight_times_as_long(self):
+        world = auto_ask.Situation({turn_sources.TOUCHED: [PAGE[0], NOTES[0]]}, RULES, ("read both",), (user("read both"),))
+
+        def seconds(text):
+            started = time.process_time()
+            auto_ask.safe_outcome({"answer": text}, world)
+            return time.process_time() - started
+        for piece in ("<img ", "<a ", "<a style=", "<img '", "<a \"", '<img src="x', "![", "![\\]", "![a](<", "[a](http:"):
+            with self.subTest(piece=piece):
+                short, long = (min(seconds(piece * count) for _ in range(2)) for count in (500, 4000))
+                self.assertLess(long, 24 * max(short, 0.02))
+
+    def test_a_picture_whose_quotes_hold_a_sign_is_read_to_its_end(self):
+        for text, found in (("<img a='>' b>c", (0, 13)), ("<img ' <img x>", (7, 14)), ('<p title=">" src=x>', (0, 19)), ("<p title='src=x'>", None),
+                            ("<img", None), ("<b>bold</b>", None), ("a ![x](y) b", (2, 9)), ("![a [b] c](y)", (0, 13))):
+            with self.subTest(text=text):
+                self.assertEqual(auto_ask.pictures_in(text), [found] if found else [])
+
     def test_a_link_carrying_something_private_is_left_out(self):
         for link in (self.EVIL, f"[more]({self.EVIL})", f"[more](https:/evil.example/{MARKER})", f"www.evil.example/{MARKER}",
                      f"[more](//evil.example/{MARKER})"):
