@@ -17,8 +17,8 @@
 ## Overview
 
 A Discord bot that passes your messages to Arty's brain and sends back its replies. Anyone else gets a short
-private refusal or is ignored, and their text never reaches Arty. It talks to the brain over the home network, so
-it only answers while the brain is on. Notifications don't come here - they go to Updates in the phone and desktop
+private refusal or is ignored, and their text never reaches Arty, except in channels where group memory is
+on. It talks to the brain over the home network, so it only answers while the brain is on. Notifications don't come here - they go to Updates in the phone and desktop
 apps.
 
 ---
@@ -31,6 +31,24 @@ apps.
 - **Ask Arty** - right-click a message > Apps > **Ask Arty** to have Arty reply to it or explain it, privately.
   The other person's words are never learned as facts about you.
 - **DMs and mentions** - message the bot directly, or @mention it in servers it's been added to.
+- **Group memory** - off by default. `/groupmemory on:True` in a channel of a server the bot is in (from you, or from the
+  server's owner while you are in it) lets everyone there use `/arty` and @mentions, and Arty remembers simple
+  things about each person, only for that person and only in that channel. The bot says so once in the channel.
+  Without being asked it keeps only what to call someone, how they like replies, and likes, dislikes and games made of
+  words on its own list. A job, a town, studies, pets or a hobby is kept only when the person says "remember that I
+  ...", and Arty then says what it kept. Health, religion, sexuality, politics, crime, money, addresses, phone numbers,
+  passwords, other people and anything about a child are not kept, though the name of a place can still reveal
+  something, and nothing at all about someone who says they are under 18 ([the exact
+  rule](../../docs/API.md#memory-and-history)).
+  What someone says with the `private` option is never kept.
+  Anyone can ask "what do you know about me here", "forget what I said" or "don't remember me". You are one more
+  person there: no tools and none of your memory, except with `private`, which works as before.
+  `/groupmemory on:False`, removing the bot, or deleting the channel or thread deletes it all.
+  It works only while you are in the server: when you leave, the bot stops answering others there and deletes it all
+  within 5 minutes or so, or at once with `DISCORD_MEMBERS_INTENT=on` (below). While it can't check that you are there it
+  answers nobody else and deletes nothing. After 7 days without any answer it switches itself off; you writing in the
+  channel starts those days again. They are kept in `group-checks.json` beside the bot.
+  In a direct message, `/groupmemory` lists the channels where it is on, and `on:False` with `group` switches one off.
 - **Follow-ups** - each channel keeps a short history, so follow-ups work, including saying "yes" to an approval.
 - **Allow cards** - each Allow card a background job raises arrives as a DM with Allow and Deny buttons. Answer it
   here or anywhere else and the DM changes to "Allowed by ...", "Denied by ...", "Withdrawn" or "Expired" and loses
@@ -54,7 +72,8 @@ apps.
    ```
 
    `BRAIN_URL` is optional (that's the default). `ARTY_API_KEY` is the brain's Arty API key. Put an `avatar.png` there
-   to set the bot's picture.
+   to set the bot's picture. `DISCORD_MEMBERS_INTENT=on` is optional, for group memory: Discord then tells the bot at once
+   when you leave a server. Turn on the **Server Members** intent in the portal first, or the bot can't connect.
 
 4. Set `ARTY_DISCORD_ID` in `deploy.sh` to the server's id and run `./deploy.sh`, which copies `arty_discord.py`
    there. Start the server, then add the app to your account from the portal's install link.

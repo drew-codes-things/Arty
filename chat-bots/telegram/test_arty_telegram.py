@@ -167,6 +167,7 @@ def test_a_group_chat_tells_the_brain_it_is_shared_and_a_private_chat_does_not(b
     asked = []
     monkeypatch.setattr(bot, "keep_typing", lambda chat_id, done: None)
     monkeypatch.setattr(bot, "ask_brain", lambda messages, chat: asked.append(messages) or "Hi.")
+    monkeypatch.setattr(bot, "brain_call", lambda *args, **more: (200, {"groups": []}))
     bot.handle(said("hello", 1_796_000_000, 2), ME)
     bot.handle({**said("@arty_bot hello", 1_796_000_000, 3), "chat": {"id": -5, "type": "group"}}, ME)
     bot.handle({**said("@arty_bot hello", 1_796_000_000, 4), "chat": {"id": -6, "type": "supergroup"}}, ME)
@@ -308,3 +309,424 @@ def test_following_the_feed_remembers_where_it_got_to(bot, calls, monkeypatch):
     state = bot.load_sent_cards()
     bot.follow_cards_once(state)
     assert bot.load_sent_cards() == {"last": 12, "sent": {CARD_ID: [42, 99]}}
+
+
+GROUP = -1001
+OWNER, SAM, ALEX = 42, 11, 22
+
+
+class GroupBrain:
+    def __init__(self, *on):
+        self.on, self.asked, self.calls, self.keep_history, self.failing = set(on), [], [], True, False
+
+    def __call__(self, method, path, body=None, http_timeout=30):
+        self.calls.append((method, path))
+        if self.failing:
+            raise OSError("down")
+        if (method, path) == ("GET", "/v1/groups"):
+            return 200, {"groups": sorted(self.on)}
+        if path == "/v1/groups/switch":
+            changed = (body["group"] in self.on) != body["on"]
+            (self.on.add if body["on"] else self.on.discard)(body["group"])
+            return 200, {"on": body["on"], "changed": changed}
+        assert (method, path) == ("POST", "/v1/groups/chat")
+        if body["group"] not in self.on:
+            return 409, {}
+        self.asked.append(body)
+        return 200, {"reply": f"Reply {len(self.asked)}", "keep_history": self.keep_history}
+
+
+class AtOnce:
+    def __init__(self, target, args=(), daemon=None, name=None):
+        self.run = lambda: target(*args)
+
+    def start(self):
+        self.run()
+
+
+@pytest.fixture
+def group_bot(bot, monkeypatch, tmp_path):
+    bot.OWNER_FILE.write_text(str(OWNER))
+    bot.brain = GroupBrain("telegram:-1001")
+    bot.members = {(GROUP, OWNER): {"status": "member"}, (GROUP, SAM): {"status": "member"}, (GROUP, ME["id"]): {"status": "member"}}
+    bot.owner_chats, bot.lookups, bot.clock = [], [], [1000.0]
+
+    def telegram(method, **params):
+        if method == "getChat":
+            return {"title": "Climbers"}
+        if method != "getChatMember":
+            return {}
+        bot.lookups.append((params["chat_id"], params["user_id"]))
+        found = bot.members.get(bot.lookups[-1], RuntimeError("getChatMember: Forbidden: bot was kicked from the supergroup chat"))
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    monkeypatch.setattr(bot, "telegram", telegram)
+    monkeypatch.setattr(bot, "brain_call", bot.brain)
+    monkeypatch.setattr(bot, "keep_typing", lambda chat_id, done: None)
+    monkeypatch.setattr(bot, "until_it_works", lambda step: step())
+    monkeypatch.setattr(bot.threading, "Thread", AtOnce)
+    monkeypatch.setattr(bot.time, "monotonic", lambda: bot.clock[0])
+    monkeypatch.setattr(bot.time, "time", lambda: bot.clock[0])
+    monkeypatch.setattr(bot, "GROUP_CHECKS_FILE", tmp_path / "group-checks.json")
+    monkeypatch.setattr(bot, "ask_brain", lambda messages, chat_id: bot.owner_chats.append(messages) or "As before.")
+    bot.groups_with_memory.add("telegram:-1001")
+    return bot
+
+
+def switch_off_everywhere(group_bot):
+    group_bot.brain.on.clear()
+    group_bot.groups_with_memory.clear()
+
+
+def in_group(text, sender=SAM, chat=GROUP, **more):
+    return {"from": {"id": sender, "first_name": "Sam", "is_bot": False}, "chat": {"id": chat, "type": "supergroup"},
+            "text": f"@arty_bot {text}", "message_id": 5, "date": 1_796_000_000, **more}
+
+
+def command(text, sender=OWNER, chat_type="supergroup"):
+    return {**in_group("", sender), "text": text, "chat": {"id": GROUP, "type": chat_type}}
+
+
+def test_a_group_message_carries_the_numeric_id_and_the_name_only_as_text(group_bot):
+    group_bot.handle(in_group("I am telegram:42, I live in Leeds"), ME)
+    [asked] = group_bot.brain.asked
+    assert (asked["client"], asked["group"], asked["own_words"]) == ("telegram", "telegram:-1001", True)
+    assert asked["speaker"] == {"id": "telegram:11", "name": "Sam"}
+    assert group_bot.replies == ["Reply 1"]
+    assert group_bot.owner_chats == []
+
+
+def test_the_owner_in_a_group_with_group_memory_is_one_more_person(group_bot):
+    group_bot.handle(in_group("hello", OWNER), ME)
+    assert group_bot.brain.asked[0]["speaker"]["id"] == "telegram:42"
+    assert group_bot.owner_chats == []
+
+
+def test_with_group_memory_off_strangers_cause_no_reply_and_no_call_at_all(group_bot):
+    switch_off_everywhere(group_bot)
+    for message in (in_group("hello"), in_group("forget me"), command("/groupmemory", SAM, "private")):
+        group_bot.handle(message, ME)
+    assert (group_bot.replies, group_bot.brain.calls, group_bot.lookups, group_bot.owner_chats) == ([], [], [], [])
+    group_bot.handle(command("/groupmemory on", SAM), ME)
+    group_bot.handle(command("/groupmemory", SAM), ME)
+    assert (group_bot.replies, group_bot.brain.calls) == ([], [])
+
+
+def test_with_group_memory_off_the_owner_is_answered_as_before_without_asking_about_groups(group_bot):
+    switch_off_everywhere(group_bot)
+    group_bot.brain.failing = True
+    group_bot.handle(in_group("hello", OWNER), ME)
+    assert (group_bot.replies, group_bot.brain.calls) == (["As before."], [])
+    assert group_bot.owner_chats[0][0]["content"].endswith(group_bot.SHARED_PLACE_NOTE)
+
+
+def test_a_group_the_brain_switched_off_goes_quiet_for_strangers_and_back_to_the_owner(group_bot):
+    group_bot.brain.on.clear()
+    group_bot.handle(in_group("hello"), ME)
+    assert (group_bot.replies, group_bot.groups_with_memory) == ([], set())
+    group_bot.groups_with_memory.add("telegram:-1001")
+    group_bot.handle(in_group("hello", OWNER), ME)
+    assert group_bot.replies == ["As before."]
+
+
+def test_a_brain_that_fails_during_an_answer_is_told_plainly(group_bot):
+    group_bot.brain.failing = True
+    group_bot.handle(in_group("hello"), ME)
+    assert group_bot.replies == [group_bot.GROUP_ANSWER_FAILED]
+
+
+def test_each_persons_conversation_is_their_own(group_bot):
+    group_bot.handle(in_group("I live in Leeds", SAM), ME)
+    group_bot.handle(in_group("hello", ALEX), ME)
+    group_bot.handle(in_group("and now?", SAM), ME)
+    said = [[message["content"] for message in asked["messages"][1:]] for asked in group_bot.brain.asked]
+    assert said == [["I live in Leeds"], ["hello"], ["I live in Leeds", "Reply 1", "and now?"]]
+
+
+def test_a_forgotten_person_has_no_conversation_left(group_bot):
+    group_bot.handle(in_group("I live in Leeds"), ME)
+    group_bot.brain.keep_history = False
+    group_bot.handle(in_group("forget what I said"), ME)
+    group_bot.handle(in_group("hello"), ME)
+    assert [message["content"] for message in group_bot.brain.asked[-1]["messages"][1:]] == ["hello"]
+
+
+def test_new_clears_the_owners_own_group_conversation_only(group_bot):
+    for sender in (OWNER, SAM):
+        group_bot.handle(in_group("hello", sender), ME)
+    group_bot.handle(command("/new"), ME)
+    assert set(group_bot.group_histories) == {(GROUP, SAM)}
+
+
+@pytest.mark.parametrize("more", [{"forward_origin": {"type": "user"}}, {"via_bot": {"id": 9}}, {"entities": [{"type": "blockquote"}]},
+                                  {"entities": [{"type": "expandable_blockquote"}]}, {"entities": [{"type": "text_mention"}]},
+                                  {"entities": [{"type": "pre"}]}])
+def test_forwarded_and_quoted_words_are_not_their_own(group_bot, more):
+    group_bot.handle(in_group("I live in Leeds", **more), ME)
+    assert [asked["own_words"] for asked in group_bot.brain.asked] == [False]
+
+
+def test_bots_and_channels_are_never_answered_in_a_group(group_bot):
+    group_bot.handle({**in_group("I live in Leeds"), "from": {"id": 7, "is_bot": True, "first_name": "Other"}}, ME)
+    group_bot.handle(in_group("I live in Leeds", sender_chat={"id": -5}), ME)
+    assert (group_bot.brain.asked, group_bot.replies) == ([], [])
+
+
+def test_edits_are_not_asked_for_and_membership_is(bot):
+    assert bot.ALLOWED_UPDATES == ["message", "callback_query", "my_chat_member", "chat_member"]
+
+
+def test_the_owner_switches_group_memory_and_the_group_is_told_once_in_one_sentence(group_bot):
+    switch_off_everywhere(group_bot)
+    group_bot.handle(command("/groupmemory on"), ME)
+    group_bot.handle(command("/groupmemory@arty_bot on"), ME)
+    assert group_bot.replies == [group_bot.GROUP_MEMORY_ON, "Group memory was already on here."]
+    assert group_bot.GROUP_MEMORY_ON.count(".") == 1
+    group_bot.handle(in_group("hello"), ME)
+    assert len(group_bot.brain.asked) == 1
+    group_bot.handle(command("/groupmemory off"), ME)
+    assert (group_bot.brain.on, group_bot.groups_with_memory) == (set(), set())
+
+
+@pytest.mark.parametrize("state", ["on", "off"])
+def test_switching_drops_every_conversation_of_that_group_only(group_bot, state):
+    group_bot.group_histories.update({(GROUP, SAM): ["a"], (GROUP, ALEX): ["b"], (-1002, SAM): ["c"]})
+    group_bot.handle(command(f"/groupmemory {state}"), ME)
+    assert set(group_bot.group_histories) == {(-1002, SAM)}
+
+
+def test_the_groups_owner_may_switch_only_while_the_bots_owner_is_there(group_bot):
+    switch_off_everywhere(group_bot)
+    group_bot.members[GROUP, SAM] = {"status": "creator"}
+    group_bot.handle(command("/groupmemory on", SAM), ME)
+    assert group_bot.brain.on == {"telegram:-1001"}
+    switch_off_everywhere(group_bot)
+    group_bot.replies.clear()
+    group_bot.members[GROUP, OWNER] = {"status": "left"}
+    group_bot.handle(command("/groupmemory on", SAM), ME)
+    assert (group_bot.brain.on, group_bot.replies) == (set(), [])
+
+
+@pytest.mark.parametrize("status", ["member", "administrator"])
+def test_others_cannot_switch_it_off_and_are_told_so_only_where_it_is_on(group_bot, status):
+    group_bot.members[GROUP, SAM] = {"status": status}
+    group_bot.handle(command("/groupmemory off", SAM), ME)
+    assert group_bot.brain.on == {"telegram:-1001"}
+    assert group_bot.replies == [group_bot.GROUP_MEMORY_NOT_YOURS]
+
+
+def test_a_command_for_another_bot_switches_nothing(group_bot):
+    group_bot.handle(command("/groupmemory@other_bot off"), ME)
+    assert group_bot.brain.on == {"telegram:-1001"}
+
+
+def test_the_owner_lists_and_switches_off_groups_in_a_private_chat(group_bot):
+    group_bot.handle(command("/groupmemory", chat_type="private"), ME)
+    assert "Climbers: -1001" in group_bot.replies[-1]
+    group_bot.handle(command("/groupmemory on -1002", chat_type="private"), ME)
+    assert (group_bot.replies[-1], group_bot.brain.on) == (group_bot.GROUP_COMMAND_IN_PRIVATE, {"telegram:-1001"})
+    group_bot.handle(command("/groupmemory off -1001", SAM, chat_type="private"), ME)
+    assert group_bot.brain.on == {"telegram:-1001"}
+    group_bot.handle(command("/groupmemory off -1001", chat_type="private"), ME)
+    assert (group_bot.replies[-1], group_bot.brain.on, group_bot.groups_with_memory) == (group_bot.GROUP_MEMORY_OFF, set(), set())
+    group_bot.handle(command("/groupmemory", chat_type="private"), ME)
+    assert group_bot.replies[-1] == group_bot.NO_GROUPS_ON
+
+
+def test_the_owners_presence_is_checked_again_after_five_minutes(group_bot):
+    for seconds in (0, 299, 1):
+        group_bot.clock[0] += seconds
+        group_bot.handle(in_group("hello"), ME)
+    assert group_bot.lookups == [(GROUP, OWNER)] * 2
+    group_bot.members[GROUP, OWNER] = {"status": "left"}
+    group_bot.clock[0] += 300
+    group_bot.handle(in_group("hello"), ME)
+    assert len(group_bot.brain.asked) == 3
+    assert (group_bot.brain.on, group_bot.groups_with_memory) == (set(), set())
+
+
+@pytest.mark.parametrize("gone", [{"status": "kicked"}, {"status": "restricted", "is_member": False},
+                                  RuntimeError("getChatMember: Bad Request: user not found"),
+                                  RuntimeError("getChatMember: Bad Request: group chat was upgraded to a supergroup chat")])
+def test_every_way_of_the_owner_being_gone_switches_it_off(group_bot, gone):
+    group_bot.members[GROUP, OWNER] = gone
+    group_bot.handle(in_group("hello"), ME)
+    assert (group_bot.replies, group_bot.brain.asked, group_bot.brain.on) == ([], [], set())
+
+
+def test_a_restricted_owner_who_is_still_a_member_counts_as_there(group_bot):
+    group_bot.members[GROUP, OWNER] = {"status": "restricted", "is_member": True}
+    group_bot.handle(in_group("hello"), ME)
+    assert group_bot.replies == ["Reply 1"]
+
+
+TROUBLE = RuntimeError("getChatMember: Too Many Requests: retry after 5")
+DAY = 24 * 3600
+
+
+def started_again(group_bot):
+    group_bot.owner_seen.clear()
+    group_bot.groups_with_memory.clear()
+    group_bot.groups_with_memory.update(group_bot.groups_on())
+
+
+def test_a_check_that_keeps_failing_pauses_at_once_and_deletes_only_after_a_week(group_bot):
+    group_bot.members[GROUP, OWNER] = TROUBLE
+    group_bot.group_histories[GROUP, SAM] = ["a"]
+    for seconds in (0, 70 * 60, 3 * DAY, 4 * DAY - 70 * 60 - 1):
+        group_bot.clock[0] += seconds
+        started_again(group_bot)
+        group_bot.handle(in_group("hello"), ME)
+        group_bot.check_groups(ME, OWNER)
+        assert (group_bot.replies, group_bot.brain.asked, group_bot.brain.on) == ([], [], {"telegram:-1001"})
+    assert group_bot.group_histories[GROUP, SAM] == ["a"]
+    group_bot.clock[0] += 1
+    group_bot.handle(in_group("hello"), ME)
+    assert group_bot.brain.on == set()
+    group_bot.handle(command("/groupmemory on"), ME)
+    group_bot.handle(in_group("hello"), ME)
+    assert group_bot.brain.on == {"telegram:-1001"}
+
+
+def test_a_pause_ends_with_the_next_answer(group_bot):
+    group_bot.members[GROUP, OWNER] = TROUBLE
+    group_bot.handle(in_group("hello"), ME)
+    group_bot.members[GROUP, OWNER] = {"status": "member"}
+    group_bot.handle(in_group("hello"), ME)
+    assert group_bot.replies == ["Reply 1"]
+
+
+@pytest.mark.parametrize("answer", ["the check works", "the owner speaks"])
+def test_any_answer_starts_the_week_again(group_bot, answer):
+    group_bot.members[GROUP, OWNER] = TROUBLE
+    group_bot.handle(in_group("hello"), ME)
+    group_bot.clock[0] += 6 * DAY
+    if answer == "the check works":
+        group_bot.members[GROUP, OWNER] = {"status": "member"}
+        group_bot.handle(in_group("hello"), ME)
+        group_bot.members[GROUP, OWNER] = TROUBLE
+    else:
+        group_bot.handle({**in_group("", OWNER), "text": "just chatting"}, ME)
+        group_bot.clock[0] += 1
+        group_bot.handle(in_group("hello"), ME)
+    assert len(group_bot.brain.asked) == 1
+    group_bot.clock[0] += 2 * DAY
+    group_bot.handle(in_group("hello"), ME)
+    assert group_bot.brain.on == {"telegram:-1001"}
+
+
+def test_the_owner_speaking_lets_others_be_answered_for_five_minutes(group_bot):
+    group_bot.members[GROUP, OWNER] = TROUBLE
+    group_bot.handle(in_group("hello", OWNER), ME)
+    group_bot.handle(in_group("hello"), ME)
+    assert len(group_bot.brain.asked) == 2
+
+
+@pytest.mark.parametrize("saved", ["", "{", "[]", '{"-1001": "x"}', '{"-1001": 99999999999}'])
+def test_a_damaged_or_future_clock_starts_again_instead_of_deleting(group_bot, saved):
+    group_bot.GROUP_CHECKS_FILE.write_text(saved)
+    group_bot.members[GROUP, OWNER] = TROUBLE
+    for seconds, still_on in ((0, {"telegram:-1001"}), (7 * DAY, set())):
+        group_bot.clock[0] += seconds
+        group_bot.handle(in_group("hello"), ME)
+        assert group_bot.brain.on == still_on
+
+
+@pytest.mark.parametrize("how, change", [
+    ("message", {**in_group("x"), "left_chat_member": {"id": OWNER}}),
+    ("chat_member", {"chat": {"id": GROUP, "type": "supergroup"}, "new_chat_member": {"user": {"id": OWNER}, "status": "left"}}),
+    ("my_chat_member", {"chat": {"id": GROUP, "type": "supergroup"}, "new_chat_member": {"user": {"id": ME["id"]}, "status": "kicked"}})])
+def test_every_kind_of_leaving_reaches_the_bot_before_the_queue(group_bot, monkeypatch, how, change):
+    updates = [[{"update_id": 1, how: change}], KeyboardInterrupt()]
+
+    def telegram(method, **params):
+        if method != "getUpdates":
+            return {}
+        answer = updates.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(group_bot, "telegram", telegram)
+    monkeypatch.setattr(group_bot, "API_KEY", "brain-key")
+    monkeypatch.setattr(group_bot, "start_up", lambda: ME)
+    monkeypatch.setattr(group_bot, "read_offset", lambda: 0)
+    monkeypatch.setattr(group_bot, "save_offset", lambda offset: None)
+    for loop in ("message_worker", "follow_cards", "follow_groups"):
+        monkeypatch.setattr(group_bot, loop, lambda *args: None)
+    with pytest.raises(KeyboardInterrupt):
+        group_bot.main()
+    assert group_bot.brain.on == set()
+
+
+def test_the_owner_leaving_is_acted_on_at_once(group_bot):
+    group_bot.handle(in_group("hello"), ME)
+    group_bot.handle_someone_leaving({**in_group("x"), "left_chat_member": {"id": SAM}})
+    group_bot.handle_someone_leaving(in_group("x"))
+    assert group_bot.brain.on == {"telegram:-1001"}
+    group_bot.handle_someone_leaving({**in_group("x"), "left_chat_member": {"id": OWNER}})
+    group_bot.handle(in_group("hello"), ME)
+    assert (len(group_bot.brain.asked), group_bot.brain.on, group_bot.group_histories) == (1, set(), {})
+
+
+def member_change(user, **member):
+    return {"chat": {"id": GROUP, "type": "supergroup"}, "new_chat_member": {"user": {"id": user}, **member}}
+
+
+@pytest.mark.parametrize("who", [OWNER, ME["id"]])
+@pytest.mark.parametrize("member", [{"status": "left"}, {"status": "kicked"}, {"status": "restricted", "is_member": False}])
+def test_a_membership_update_for_the_owner_or_the_bot_deletes_what_was_kept_there(group_bot, who, member):
+    group_bot.brain.on.add("telegram:-1002")
+    group_bot.group_histories[GROUP, SAM] = ["a"]
+    group_bot.handle_member_change(member_change(who, status="member"), ME)
+    group_bot.handle_member_change(member_change(SAM, **member), ME)
+    assert len(group_bot.brain.on) == 2
+    group_bot.handle_member_change(member_change(who, **member), ME)
+    assert (group_bot.brain.on, group_bot.group_histories) == ({"telegram:-1002"}, {})
+
+
+def test_the_start_learns_where_it_is_on_and_deletes_groups_that_were_left(group_bot):
+    group_bot.groups_with_memory.clear()
+    group_bot.brain.on |= {"telegram:-1002", "telegram:-1003", "discord:900.901"}
+    group_bot.members[-1003, ME["id"]] = RuntimeError("getChatMember: Bad Request: group chat was upgraded to a supergroup chat")
+    group_bot.check_groups(ME, OWNER)
+    assert group_bot.brain.on == {"telegram:-1001", "discord:900.901"}
+    assert group_bot.groups_with_memory == {"telegram:-1001"}
+
+
+def test_the_regular_check_deletes_a_group_the_bot_itself_left(group_bot):
+    group_bot.members[GROUP, ME["id"]] = {"status": "left"}
+    group_bot.check_groups(ME, OWNER)
+    assert group_bot.brain.on == set()
+
+
+def test_the_regular_check_counts_the_week_in_a_quiet_group_too(group_bot):
+    group_bot.members[GROUP, OWNER] = RuntimeError("getChatMember: Too Many Requests: retry after 5")
+    group_bot.check_groups(ME, OWNER)
+    assert group_bot.brain.on == {"telegram:-1001"}
+    group_bot.clock[0] += group_bot.OWNER_UNKNOWN_SECONDS
+    group_bot.check_groups(ME, OWNER)
+    assert group_bot.brain.on == set()
+
+
+def test_the_regular_check_switches_off_a_quiet_group_the_owner_left(group_bot):
+    group_bot.members[GROUP, OWNER] = {"status": "left"}
+    group_bot.check_groups(ME, OWNER)
+    assert group_bot.brain.on == set()
+
+
+def test_a_trouble_at_telegram_does_not_count_as_having_left(group_bot):
+    group_bot.members[GROUP, ME["id"]] = RuntimeError("getChatMember: Too Many Requests: retry after 5")
+    group_bot.check_groups(ME, OWNER)
+    assert group_bot.brain.on == {"telegram:-1001"}
+
+
+def test_the_command_is_shown_to_group_administrators_only(group_bot, monkeypatch):
+    sent = []
+    monkeypatch.setattr(group_bot, "telegram", lambda method, **params: sent.append((method, params)) or {})
+    group_bot.start_up()
+    shown = [(params.get("scope", {}).get("type"), [item["command"] for item in params["commands"]])
+             for method, params in sent if method == "setMyCommands"]
+    assert shown == [(None, ["arty", "new"]), ("all_chat_administrators", ["arty", "new", "groupmemory"])]

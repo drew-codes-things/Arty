@@ -16,6 +16,7 @@ import zoneinfo
 import hub_policies
 import native_tools
 import sharing
+import turn_limits
 import web_host
 import web_pages
 
@@ -236,7 +237,7 @@ def refusal(name: str, arguments) -> str | None:
     given = arguments if isinstance(arguments, dict) else {}
     for argument, kind in policy.arguments.items():
         if problem := argument_problem(policy, argument, kind, given.get(argument)):
-            log.warning("tool sandbox refused a %s call: %s", name, problem)
+            log.warning("tool sandbox refused a %s call: %s", name, turn_limits.for_the_log(problem))
             return refused_text(name, problem)
     return None
 

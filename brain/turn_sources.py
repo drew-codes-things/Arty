@@ -1,0 +1,413 @@
+import contextlib
+import contextvars
+import fnmatch
+import hashlib
+import json
+import logging
+import os
+import re
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+
+import hub_policies
+import memory_versions
+import passed_on
+import policy
+import turn_limits
+
+from native_tools import NATIVE_TOOLS
+from reply_rules import without_app_notes
+from steering import parse_arguments
+
+log = logging.getLogger("brain")
+
+FILE_SETTING = "TURN_SOURCES_FILE"
+LIVE_FILE = "/srv/ai/brain/state/turn-sources.json"
+TOUCHED = "touched"
+WEB_PAGE = "read_web_page"
+ATTACHED = "attached_file"
+PASSED_ON = "passed_on_words"
+SHOWN_SCREEN = "shown_screen"
+SIGNED_IN_PAGE = "signed_in_page"
+OUTSIDE_COMMAND = "outside_command"
+OTHER_WORDS = "other_words"
+NO_RECORD = "no_record"
+INCOMPLETE = "incomplete"
+SERVER_MARK = "__"
+REPLIES, JOBS, LINKS, SITES = "replies", "jobs", "links", "sites"
+WHOLE_SITE, CUT_SITE = "site", "cut"
+STARTS_WORK_FOR_LATER = ("start_background_task", "schedule_task")
+INHERITED = "inherited"
+LATER_TEXTS = ("instructions", "reminder_text", "message")
+REMINDER_JOB = "Remind the user: {}"
+MOST_KEPT = {REPLIES: 10000, JOBS: 2000, LINKS: 5000, SITES: 40000}
+OPENING_CHARS = 60
+KEY_CHARS = 24
+MOST_HOST_CHARS = 253
+COMMAND_TOOLS = ("workspace__run_command", "run_command", "computer_run_command")
+OWN_SERVERS = (*hub_policies.ON_DEFAULT, *hub_policies.SERVER_POLICIES)
+PRIVATE_KINDS = (
+    ("your email", ("workspace__gmail_unread", "workspace__gmail_search", "workspace__gmail_read", "workspace__gmail_message",
+                    "email_inbox", "email_read")),
+    ("your memory", ("memory__search_nodes", "memory__read_graph", "memory__open_nodes")),
+    ("your past chats", ("recall_conversations", "week_recap", "list_tasks", "list_scheduled")),
+    ("your files", ("workspace__read_file", "workspace__run_command", "workspace__list_files", "read_attached_file",
+                    "spreadsheet", "read_image_text", "look_at_attachment", "analyse_sound", "identify_song",
+                    "homelab__nextcloud_get", "homelab__nextcloud_search", "homelab__nextcloud_list",
+                    "research__search_library", "research__read_document", "research__git", "computer_read_file",
+                    "computer_search", "computer_find_files", "computer_list_files", "computer_run_command", "read_file",
+                    "list_files", "glob", "grep", "search", "run_command", "command_output", ATTACHED)),
+    ("your calendar", ("calendar_events", "calendar_app_events")),
+    ("your notes and lists", ("note_search", "keep_search", "list_show", "list_add", "list_done", "deadlines_show",
+                              "deadline_done", "tasks_today", "tasks_done", "read_later_list")),
+    ("what is on a screen", ("workspace__look_at_desktop", "workspace__read_screen_text", "workspace__find_on_screen",
+                             "workspace__read_terminal", "workspace__get_clipboard", "workspace__list_windows",
+                             "workspace__active_window", "computer_look", "computer_camera", "read_clipboard",
+                             "desktop_notifications", "desktop_windows", SHOWN_SCREEN)),
+    ("a page you are signed in to", (SIGNED_IN_PAGE, "chrome_*")),
+    ("whatever they showed me", (NO_RECORD,)),
+)
+OUTSIDE_KINDS = (
+    ("an email", ("workspace__gmail_*", "email_inbox", "email_read")),
+    ("a file or document", (ATTACHED, "workspace__read_file", "research__read_document", "research__search_library",
+                            "read_attached_file", "spreadsheet", "read_image_text", "look_at_attachment",
+                            "homelab__nextcloud_*", "computer_read_file", "computer_search")),
+    ("words passed on from someone else", (PASSED_ON, OTHER_WORDS)),
+    ("earlier messages I have no record of", (NO_RECORD,)),
+    ("text on a screen", (SHOWN_SCREEN, "workspace__look_at_desktop", "workspace__read_screen_text", "computer_look",
+                          "workspace__get_clipboard", "read_clipboard", "workspace__read_terminal")),
+    ("the web", (WEB_PAGE, OUTSIDE_COMMAND, "fetch__*", "research__web_search", "check_price", "workspace__browser_*",
+                 "workspace__youtube_*", "workspace__linkedin_posts", "chrome_*", "arty_browser_*", "web_*", "identify_song")),
+    ("saved text that may hold someone else's words", (
+        "note_search", "keep_search", "list_*", "deadline*", "tasks_*", "read_later_list", "calendar_*",
+        "recall_conversations", "week_recap", "quiz_*")),
+)
+ANOTHER_TOOL = "what another tool returned"
+NEVER_OUTSIDE = (SIGNED_IN_PAGE, *policy.LOCAL_CLIENT_TOOLS)
+APP_TOOLS = ("computer_*", "desktop_*", "arty_*", "chrome_*", "quiz_*", "open_url", "system_status")
+MARKERS = (ATTACHED, PASSED_ON, SHOWN_SCREEN, OUTSIDE_COMMAND, OTHER_WORDS, NO_RECORD)
+NOT_READS = ("", "use_tools", "code_sandbox", "ask_user")
+_lock = threading.Lock()
+_unsaved: dict = {}
+_of_private_turns: dict = {}
+
+
+@dataclass(frozen=True)
+class Record:
+    sections: dict
+    is_lost: bool = False
+    is_incomplete: bool = False
+
+
+class Heard:
+    def __init__(self):
+        self.names: list[str] = []
+        self.pieces: list[str] = []
+
+    def listening(self, on_text):
+        if on_text is None:
+            return None
+
+        def heard(piece):
+            self.pieces.append(str(piece))
+            return on_text(piece)
+        return heard
+
+
+_turn: contextvars.ContextVar[Heard | None] = contextvars.ContextVar("turn_sources", default=None)
+
+
+@contextlib.contextmanager
+def for_turn(messages: list):
+    heard = Heard()
+    token = _turn.set(heard)
+    try:
+        yield heard
+    finally:
+        _turn.reset(token)
+        if heard.pieces:
+            keep_reply("".join(heard.pieces), heard.names, messages)
+
+
+def matches(name: str, patterns) -> bool:
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
+
+
+def is_own_tool(name: str) -> bool:
+    return name in NATIVE_TOOLS or matches(name, OWN_SERVERS)
+
+
+def is_known(name: str) -> bool:
+    return (is_own_tool(name) or name in NEVER_OUTSIDE or name in MARKERS or matches(name, APP_TOOLS)
+            or any(matches(name, patterns) for _, patterns in (*PRIVATE_KINDS, *OUTSIDE_KINDS)))
+
+
+def kinds_in(names: list[str], kinds: tuple) -> list[str]:
+    return [words for words, patterns in kinds if any(matches(name, patterns) for name in names)]
+
+
+def outside_names(names: list[str], rules: dict | None) -> list[str]:
+    reads = (*policy.UNTRUSTED_READS, *policy.configured_names(rules, "untrusted_reads", policy.UNTRUSTED_READS), "web_*")
+    return [name for name in names if name not in NEVER_OUTSIDE
+            and (name in MARKERS or matches(name, reads) or not is_known(name))]
+
+
+def outside_kinds(names: list[str], rules: dict | None = None) -> list[str]:
+    outside = outside_names(names, rules)
+    found = kinds_in(outside, OUTSIDE_KINDS)
+    return found or ([ANOTHER_TOOL] if outside else [])
+
+
+def private_kinds(names: list[str]) -> list[str]:
+    found = kinds_in(names, PRIVATE_KINDS)
+    return found or ([ANOTHER_TOOL] if any(not is_known(name) for name in names) else [])
+
+
+def holds_words(name: str) -> bool:
+    return name not in NOT_READS and bool(outside_names([name], None) or private_kinds([name]))
+
+
+def of_known_tools(names: list[str]) -> list[str]:
+    return [name for name in names if is_known(name) and holds_words(name)]
+
+
+def of_tools_used(names) -> list[str]:
+    return [name for name in names if is_known(name) or SERVER_MARK in name]
+
+
+def touched(context: dict) -> list[str]:
+    return list(context.get(TOUCHED) or [])
+
+
+def add(context: dict, names) -> None:
+    held = context.setdefault(TOUCHED, [])
+    held.extend(name for name in dict.fromkeys(names) if name not in held and holds_words(name))
+    if (heard := _turn.get()) is not None:
+        heard.names.extend(name for name in held if name not in heard.names)
+
+
+def names_for_read(name: str, arguments, context: dict | None = None, rules: dict | None = None) -> list[str]:
+    given = arguments if isinstance(arguments, dict) else {}
+    if name != "workspace__browser_open" and policy.address_read(name, given):
+        return [WEB_PAGE]
+    if name in COMMAND_TOOLS and policy.command_reads_outside(given):
+        return [name, OUTSIDE_COMMAND]
+    if name.startswith("workspace__browser_") and policy.is_sensitive_host(context or {}, rules or {}):
+        return [name, SIGNED_IN_PAGE]
+    return [name]
+
+
+def note_read(context: dict, name: str, arguments, rules: dict | None = None) -> None:
+    add(context, names_for_read(name, arguments, context, rules))
+
+
+def plain(text: str) -> str:
+    return " ".join(re.findall(r"\w+", str(text or "").casefold()))
+
+
+def key_of(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:KEY_CHARS]
+
+
+def opening(reply: str) -> str:
+    return plain(reply)[:OPENING_CHARS]
+
+
+def plain_request(asked: str) -> str:
+    return plain(without_app_notes(passed_on.quoted_words(asked) if passed_on.is_quoted(asked) else asked))
+
+
+def reply_key(reply: str, asked: str) -> str:
+    return key_of(f"{plain_request(asked)}\n{opening(reply)}")
+
+
+def keys_to_keep(reply: str, asked: str) -> list[str]:
+    is_telling = len(opening(reply)) == OPENING_CHARS
+    return [reply_key(reply, asked), *([key_of(opening(reply))] if is_telling else [])]
+
+
+def said_between_steps(messages: list) -> str:
+    asked_at = max((index for index, message in enumerate(messages) if message.get("role") == "user"), default=len(messages))
+    return " ".join(text_of(message) for message in messages[asked_at:] if message.get("role") == "assistant")
+
+
+def key_to_find(reply: str, asked: str) -> str:
+    return reply_key(reply, asked) if plain(asked) else key_of(opening(reply))
+
+
+def text_of(message: dict) -> str:
+    content = message.get("content")
+    if isinstance(content, list):
+        return " ".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
+    return str(content or "")
+
+
+def asked_last(messages: list) -> str:
+    return next((text_of(message) for message in reversed(messages) if message.get("role") == "user"), "")
+
+
+def file_path() -> Path:
+    return Path(os.environ.get(FILE_SETTING) or LIVE_FILE)
+
+
+def saved_file() -> dict | None:
+    try:
+        found = json.loads(file_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as error:
+        log.error("couldn't read which earlier replies used outside content (%s): %s", file_path(), error)
+        return None
+    is_whole = isinstance(found, dict) and all(isinstance(found.get(section, {}), dict) for section in MOST_KEPT)
+    return found if is_whole else None
+
+
+def stored() -> Record:
+    found = saved_file()
+    sections = {section: {**(found or {}).get(section, {}), **_unsaved.get(section, {})} for section in MOST_KEPT}
+    return Record(sections, found is None, found is None or found.get(INCOMPLETE) is True)
+
+
+def newest(entries: dict, section: str) -> dict:
+    return dict([*entries.items()][-MOST_KEPT[section]:])
+
+
+def known() -> Record:
+    record = stored()
+    sections = {section: dict(entries) for section, entries in record.sections.items()}
+    for section, entries in _of_private_turns.items():
+        for key, names in entries.items():
+            sections[section][key] = sorted({*sections[section].get(key, []), *names})
+    return Record(sections, record.is_lost, record.is_incomplete)
+
+
+def keep_until_a_restart(section: str, entries: dict[str, list[str]]) -> None:
+    held = _of_private_turns.get(section, {})
+    merged = {key: sorted({*held.get(key, []), *names}) for key, names in entries.items()}
+    _of_private_turns[section] = newest({**{key: names for key, names in held.items() if key not in merged}, **merged}, section)
+
+
+def keep(section: str, entries: dict[str, list[str]]) -> None:
+    if not entries:
+        return
+    if turn_limits.is_private() and section != JOBS:
+        with _lock:
+            return keep_until_a_restart(section, entries)
+    with _lock:
+        record = stored()
+        kept = record.sections
+        merged = {key: sorted({*kept[section].get(key, []), *names}) for key, names in entries.items()}
+        if not record.is_lost and all(kept[section].get(key) == names for key, names in merged.items()):
+            return
+        everything = {**{key: names for key, names in kept[section].items() if key not in merged}, **merged}
+        kept[section] = newest(everything, section)
+        has_dropped_some = len(everything) > MOST_KEPT[section]
+        try:
+            memory_versions.write_privately(file_path(), json.dumps(
+                {**kept, INCOMPLETE: record.is_incomplete or has_dropped_some}))
+            _unsaved.clear()
+        except OSError as error:
+            _unsaved[section] = newest({**_unsaved.get(section, {}), **merged}, section)
+            log.warning("couldn't save which replies used outside content, so it lasts only until a restart: %s", error)
+
+
+def keep_reply(reply: str, names: list[str], messages: list) -> None:
+    asked, before = asked_last(messages), said_between_steps(messages)
+    texts = [text for text in dict.fromkeys((reply, f"{before} {reply}")) if plain(text)]
+    keep(REPLIES, {key: list(names) for text in texts for key in keys_to_keep(text, asked)})
+
+
+def step_key(calls: list, asked: str) -> str:
+    made = [[(call.get("function") or {}).get("name"), parse_arguments((call.get("function") or {}).get("arguments"))] for call in calls]
+    return key_of(json.dumps([plain_request(asked), made], sort_keys=True, default=str))
+
+
+def keep_step(calls: list, names: list[str], messages: list) -> None:
+    keep(REPLIES, {step_key(calls, asked_last(messages)): list(names)})
+
+
+def user_texts(messages: list, typed: list[str] | None) -> list[str]:
+    sent = [text_of(message) for message in messages if message.get("role") == "user"]
+    own = [index for index, text in enumerate(sent) if index == len(sent) - 1 or not passed_on.is_quoted(text)]
+    if typed is None or len(typed) != len(own):
+        return sent
+    given = dict(zip(own, typed))
+    return [given.get(index, text) for index, text in enumerate(sent)]
+
+
+def names_in_history(messages: list, typed: list[str] | None = None, needs_every_entry: bool = False) -> list[str]:
+    asked, keys, steps, texts = "", [], [], iter(user_texts(messages, typed))
+    for message in messages:
+        if message.get("role") == "user":
+            asked = next(texts)
+        elif message.get("role") == "assistant" and message.get("tool_calls"):
+            steps.append(step_key(message["tool_calls"], asked))
+        elif message.get("role") == "assistant" and plain(text_of(message)):
+            keys.append(key_to_find(text_of(message), asked))
+    if not keys and not steps:
+        return []
+    with _lock:
+        record = known()
+    kept = record.sections[REPLIES]
+    has_a_gap = any(key not in kept for key in (*keys, *steps)) if needs_every_entry else \
+        record.is_incomplete and any(key not in kept for key in keys)
+    unknown = [NO_RECORD] if has_a_gap else []
+    return list(dict.fromkeys([*unknown, *(name for key in (*steps, *keys) for name in kept.get(key, []))]))
+
+
+def keep_job(texts, names: list[str]) -> None:
+    keep(JOBS, {key_of(plain(text)): list(names) for text in texts if names and plain(text)})
+
+
+def texts_for_later(arguments: dict) -> list[str]:
+    given = [str(arguments.get(field) or "").strip() for field in LATER_TEXTS]
+    return [text for text in (*given, *(REMINDER_JOB.format(text) for text in given[1:] if text)) if text]
+
+
+def keep_work_for_later(name: str, arguments: dict, context: dict) -> None:
+    if name in STARTS_WORK_FOR_LATER:
+        keep_job(texts_for_later(arguments), touched(context))
+
+
+def job_context(instructions: str) -> dict:
+    names = names_for_job(instructions)
+    return {TOUCHED: names, INHERITED: True} if names else {}
+
+
+def names_for_job(text: str) -> list[str]:
+    with _lock:
+        record = known()
+    return list(record.sections[JOBS].get(key_of(plain(text)), [NO_RECORD] if record.is_lost else []))
+
+
+def site_key(kind: str, host: str) -> str:
+    return key_of(f"{kind}:{host}")
+
+
+def starts_of(host: str) -> list[str]:
+    return [host[:length] for length in range(1, min(len(host), MOST_HOST_CHARS) + 1)]
+
+
+def ends_of(host: str) -> list[str]:
+    labels = host[-MOST_HOST_CHARS:].split(".")
+    return [".".join(labels[index:]) for index in range(1, len(labels) - 1)]
+
+
+def keep_made_links(links, hosts) -> None:
+    keep(LINKS, {key_of(link): [] for link in links})
+    keep(SITES, {key: [] for host in hosts for key in (
+        site_key(WHOLE_SITE, host), *(site_key(CUT_SITE, start) for start in starts_of(host) if "." in start))})
+
+
+def made_hosts(hosts) -> set[str]:
+    with _lock:
+        found = known().sections[SITES]
+    return {host for host in hosts if site_key(CUT_SITE, host) in found
+            or any(site_key(WHOLE_SITE, part) in found for part in (*starts_of(host), *ends_of(host)))}
+
+
+def made_links(links) -> set[str]:
+    with _lock:
+        found = known().sections[LINKS]
+    return {link for link in links if key_of(link) in found}

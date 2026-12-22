@@ -3,6 +3,7 @@ import logging
 import time
 
 import allow_cards
+import auto_ask
 import connections
 import engine_guard
 import held_actions
@@ -10,8 +11,11 @@ import models
 import inbox_tidy
 import notify
 import policy
+import private_saves
 import secret_scrub
 import store
+import turn_limits
+import turn_sources
 
 from native_tools import NATIVE_TOOLS
 from reply_rules import trim_offers, TOOL_FAILED
@@ -122,6 +126,8 @@ def run_approved_calls(state: dict, calls: list, note: str, keep_record) -> None
             keep_record(state)
             return
         policy.remember_tool_result(state.setdefault("context", {}), call["name"], outcome)
+        turn_sources.note_read(state["context"], call["name"], call.get("arguments") or {})
+        turn_sources.keep_work_for_later(call["name"], call.get("arguments") or {}, state["context"])
         tool_result(state, call["name"], APPROVED.format(note=note if index == 0 else "", outcome=outcome))
         keep_record(state)
 
@@ -132,6 +138,7 @@ def apply_decision(state: dict, waiting: dict, decision: str, note: str, keep_re
     if waiting.get("kind") != "approval":
         tool_result(state, call.get("name", "ask_user"), "The user says he has done it" + (f": {note}" if note else ".") + " Carry on.")
     elif decision != "approve":
+        auto_ask.note_refused(state.setdefault("context", {}), waiting.get("message") or "", calls)
         for refused in calls:
             tool_result(state, refused.get("name", "ask_user"), DENIED)
     else:
@@ -163,7 +170,8 @@ def process_task(task: dict):
     if task.get("source") == inbox_tidy.SOURCE:
         return settle_inbox_card(task, task["waiting"] or {})
     config = connections.load_config()
-    state = task["history"] or {"messages": [{"role": "user", "content": f"Background task #{task['id']}: {task['title']}\n\n{task['instructions']}"}]}
+    state = task["history"] or {"messages": [{"role": "user", "content": f"Background task #{task['id']}: {task['title']}\n\n{task['instructions']}"}],
+                                "context": turn_sources.job_context(task["instructions"])}
     waiting = task["waiting"] or {}
     if waiting.get("decision") and waiting.get("applying"):
         state["messages"].append({"role": "tool", "content": INTERRUPTED_DECISION,
@@ -197,7 +205,7 @@ def process_task(task: dict):
             notify.send(f"Arty needs you (task #{task['id']})", f"{task['title']}\n\n{pending['message']}\n\n{on_my_desktop(config)}, "
                         "double-click \"Sign in to websites\", sign in, close that window, then tap Done.", buttons, urgent=True,
                         category=notify.TASKS)
-        log.info("task %s waiting for the user: %s", task["id"], pending["message"])
+        log.info("task %s waiting for the user: %s", task["id"], turn_limits.for_the_log(pending["message"]))
         return
     answer = tidy_answer(trim_offers(outcome["answer"])) or "(Arty finished without writing a report.)"
     store.update_task(task["id"], status="done", history=state, result=answer, tools_used=tools_used)
@@ -243,7 +251,17 @@ def worker_step() -> bool:
         return False
     if task is None:
         return False
-    log.info("task %s started: %s", task["id"], task["title"])
+    carry_out_claimed(task)
+    return True
+
+
+def carry_out_claimed(task: dict) -> None:
+    with turn_limits.for_turn(turn_limits.Limits(private=private_saves.is_private_task(task))):
+        carry_out(task)
+
+
+def carry_out(task: dict) -> None:
+    log.info("task %s started: %s", task["id"], turn_limits.for_the_log(task["title"]))
     try:
         with engine_guard.background(lambda: was_cancelled(task["id"]), task=True):
             process_task(task)
@@ -259,7 +277,6 @@ def worker_step() -> bool:
     except Exception as error:
         log.exception("task %s failed", task["id"])
         fail_task(task, error)
-    return True
 
 
 def worker_loop():

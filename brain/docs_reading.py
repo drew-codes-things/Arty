@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 import local_docs
 import research
 import shopping
+import turn_limits
 
 log = logging.getLogger("brain.docs")
 
@@ -264,7 +265,7 @@ def local_page(question: str, find_local) -> str:
     everything = "\n".join(f"{section.heading}\n{section.text}" for section in sections)
     missing = sorted(name for name in named_things(question) if not names_all(everything, {name}))
     if missing:
-        log.info("the local docs library doesn't name %s; reading the web instead", missing)
+        log.info("the local docs library doesn't name %s; reading the web instead", turn_limits.for_the_log(missing))
         return ""
     log.info("answering from the local docs library: %s", sections[0].url)
     return DOCS_NOTE.format(url=sections[0].url, kind=LOCAL_COPY, excerpt=local_sections_text(sections, question))
@@ -282,7 +283,7 @@ def read_top_page(search_text: str, question: str, fetch=fetch_page, find_local=
         return ""
     missing = sorted(name for name in named_things(question) if not names_all(text, {name}))
     if missing:
-        log.info("%s doesn't name %s; leaving it out", url, missing)
+        log.info("%s doesn't name %s; leaving it out", url, turn_limits.for_the_log(missing))
         unconfirmed = [name for name in missing if not names_all(search_text, {name})]
         return UNCONFIRMED_NOTE.format(url=url, names=" or ".join(unconfirmed)) if unconfirmed else ""
     found = excerpt(text, question)

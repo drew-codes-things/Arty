@@ -20,7 +20,7 @@ SEARCH = "research__web_search"
 
 
 def agent_turn(room_run, allowed, request):
-    run = types.SimpleNamespace(room=room_run, allowed_tools=allowed)
+    run = agent_loop.AgentRun(room=room_run, allowed_tools=allowed)
     return types.SimpleNamespace(run=run, last_request=request)
 
 

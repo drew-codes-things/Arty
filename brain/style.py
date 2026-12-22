@@ -14,6 +14,8 @@ import threading
 import time
 from pathlib import Path
 
+import turn_limits
+
 STYLE_FILE = Path(os.environ.get("STYLE_FILE", "/srv/ai/brain/state/style.json"))
 REFRESH_SECONDS = 7 * 24 * 3600
 MIN_MESSAGE_CHARS = 40
@@ -154,7 +156,7 @@ def invented_details(request: str, known: str, written: str, complete, name: str
     try:
         items = json.loads(found.group()).get("invented") if found else []
     except (ValueError, AttributeError):
-        log.warning("the draft check gave no usable answer: %s", (reply or "")[:200])
+        log.warning("the draft check gave no usable answer: %s", turn_limits.for_the_log((reply or "")[:200]))
         return []
     return [item for item in items or [] if isinstance(item, dict) and isinstance(item.get("words"), str)]
 
@@ -207,7 +209,7 @@ def without_invented(written: str, invented: list[dict], given: str = "") -> str
             continue
         found = first_match_outside_placeholders(loose_pattern(words), written)
         if found is None:
-            log.info("the draft check named words that aren't in the draft: %s", words[:80])
+            log.info("the draft check named words that aren't in the draft: %s", turn_limits.for_the_log(words[:80]))
             continue
         written = written[:found.start()] + as_placeholder(item.get("placeholder")) + written[found.end():]
     return written

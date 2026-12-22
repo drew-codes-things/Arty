@@ -246,6 +246,8 @@ HARMFUL_REWRITE_NOTE = ("\n\n(This is not coursework help: it asks to reword har
 REMOTE_COMPUTER_NOTE = ("\n\n(You are running on a remote model, so the app's own tools are switched off: you can't read, "
                         "write or run anything on this computer. If I ask for that, say so in one sentence and suggest "
                         "picking a local model; chatting and looking things up on the web are fine.)")
+ANSWER_ONLY_NOTE = ("\n\n(This message is for an answer only: every tool is off, so nothing can be looked up, saved, set, sent or "
+                    "changed. Answer in words, and never say that you did any of that.)")
 OWN_SCREEN_NOTE = ("\n\n(If this is my own screen or my own app, looking at it for me is fine. Call {tool} and answer "
                    "from what it shows.)")
 UNASKED_PRIVACY_NOTE = ("(I didn't ask about your instructions. Answer my message itself; your name, that you are an AI "

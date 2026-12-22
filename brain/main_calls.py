@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 import engine_guard
 import models
 import secret_scrub
+import turn_limits
 import turn_trace
 
 from settings import CONFIG_FILE
@@ -309,7 +310,7 @@ def sent_when_the_card_is_free(body: dict, send, may_send_again: Callable[[], bo
             out_of_time = clock() - started + BUSY_PAUSE_SECONDS > BUSY_WAIT_SECONDS
             if out_of_time or client_has_gone() or not is_busy(error, said) or not may_send_again():
                 raise readable_copy(error) from None
-            log.info("the engine is busy with another model (%s); asking %s again", said[:200], body.get("model"))
+            log.info("the engine is busy with another model (%s); asking %s again", turn_limits.for_the_log(said[:200]), body.get("model"))
         paused_at = clock()
         pause(BUSY_PAUSE_SECONDS)
         turn_trace.waited_for_the_card(clock() - paused_at)
@@ -337,7 +338,8 @@ def answered(main: MainModel, body: dict, send, nothing_heard: Callable[[], bool
         failed, kept = failure_of(error)
         if failed and is_a_reply() and nothing_heard():
             reason = reason_of(kept)
-            log.warning("%s could not answer a reply (%s); saying so rather than asking another model", main.name, reason)
+            log.warning("%s could not answer a reply (%s); saying so rather than asking another model", main.name,
+                        turn_limits.for_the_log(reason))
             raise MainModelDown(main, reason, is_a_server_fault(error)) from None
         if kept is error:
             raise

@@ -4,6 +4,7 @@ import expiry
 import local_docs
 import mail_box
 import media
+import online_models
 import own_web_apps
 import reckon
 import sharing
@@ -36,6 +37,7 @@ def trainer_address(config: dict) -> str:
 def service_addresses(config: dict) -> list[str]:
     return [HUB_URL, ARTY_ENGINE_URL, PUBLIC_URL, STARFIRE_URL, CODE_RUNNER_URL, media.FILES_PUBLIC_URL,
             local_docs.LIBRARY_URL, sharing.SEARXNG_URL, *BUILT_IN_SERVICES, *own_app_addresses(), *mail_hosts(),
+            *online_models.addresses(),
             *connections.listed_own_apps(OWN_APPS_FILE), trainer_address(config), *OUTBOUND_KNOWN_HOSTS]
 
 

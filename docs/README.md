@@ -29,6 +29,7 @@ Guides and reference for Arty. Each app and part also has its own README in its 
 | [Arty, Arty CLI and starfire.ai](arty-cli-and-starfire.md) | How the three projects work together and how to link them |
 | [Linking Arty Desktop to starfire Desktop](desktop-starfire-link.md) | Pairing with a 6 digit code, the Allow cards and window screenshots |
 | [Arty's own browser, screen control and quizzes](desktop-control.md) | The browser Arty runs itself, controlling the screen, and quiz help |
+| [Online models](online-models.md) | Adding a model that runs on an online service, its monthly spending limit, and what happens when it or the home model is down |
 | [Email, Starfire Calendar and Starfire Drive](acting-in-your-apps.md) | Sending email, changing your Starfire Calendar app and saving to your Starfire Drive app, each only after your yes |
 | [Reading the web and checking prices](reading-the-web.md) | Reading pages on its own, price checks, and what stays behind an Allow card |
 

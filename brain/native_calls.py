@@ -16,6 +16,7 @@ import media_tools
 import models
 import notify
 import personal
+import private_saves
 import reading_tools
 import reckon
 import research
@@ -26,6 +27,7 @@ import secret_scrub
 import shopping
 import store
 import tool_sandbox
+import turn_limits
 import wake_pc
 import weather
 import weekly_recap
@@ -141,7 +143,7 @@ def look_up_first(config, said: str) -> LookedUp:
             result = research.relevant_results(str(result), said)
         if LOOKUP_FAILED.search(str(result)) or (name == WEB_SEARCH_TOOL and research.found_nothing(result)):
             # Left to the model, a failed check becomes "nothing new": say it couldn't be checked, and why.
-            log.warning("lookup %s didn't work: %s", name, str(result)[:200])
+            log.warning("lookup %s didn't work: %s", name, turn_limits.for_the_log(str(result)[:200]))
             if name == WEB_SEARCH_TOOL and reads_found_pages(config) and (page := top_page_for("", said)):
                 used.append(docs_reading.FETCH_TOOL)
                 results.append(page)
@@ -181,7 +183,7 @@ def top_page_for(search_text: str, said: str) -> str:
     try:
         return docs_reading.read_top_page(search_text, said)
     except Exception as error:
-        log.warning("couldn't read the top page for %r: %r", said[:80], error)
+        log.warning("couldn't read the top page for %r: %r", turn_limits.for_the_log(said[:80]), error)
         return ""
 
 
@@ -226,7 +228,7 @@ def native_tool_result(name, arguments, config, background, task):
         title = str(arguments.get("title") or instructions[:60])
         if declined := declined_reply(config, title, instructions):
             return declined, None
-        created = store.create_task(title, instructions, "chat")
+        created = store.create_task(title, instructions, private_saves.task_source())
         return f"Started background task #{created['id']}. You'll get a notification when it's done.", None
     if name == "schedule_task":
         return create_schedule(arguments, config.get("crisis_help"))[1], None

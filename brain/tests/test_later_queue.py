@@ -130,6 +130,24 @@ class InAChat(ChatCase):
         self.assertEqual(later_queue.claim_next()["message"], passed_on.quoted(f"no rush, {QUESTION}"))
         self.assertEqual([item["message"] for item in self.items()], [f"Someone's message you passed on: no rush, {QUESTION}"])
 
+    def test_a_question_from_a_shared_chat_is_still_shared_when_it_is_answered_later(self):
+        note = {"role": "system", "content": person_memory.SHARED_PLACE_NOTE}
+        at_once = [{"role": "user", "content": f"no rush, {QUESTION}"}]
+        for is_shared in (True, False):
+            notes = [note] if is_shared else []
+            offered = self.offered()[0]
+            for conversation in (at_once, [*offered, {"role": "user", "content": "yes please"}]):
+                with self.subTest(shared=is_shared, turns=len(conversation)):
+                    self.turn([*notes, *conversation])
+                    run_turn = unittest.mock.Mock(return_value=("Alliances.", [], {}, None))
+                    later_queue.answer_one(later_queue.claim_next(), run_turn)
+                    self.assertEqual(person_memory.is_shared_place(run_turn.call_args.args[0]), is_shared)
+
+    def test_the_same_question_asked_in_a_shared_chat_too_waits_as_shared(self):
+        for shared in (False, True, False):
+            later_queue.add({}, QUESTION, [], "android", shared=shared)
+        self.assertEqual(later_queue.claim_next()[later_queue.SHARED_COLUMN], 1)
+
     def test_a_free_gpu_answers_as_usual(self):
         self.busy.busy = None
         self.assertEqual(self.turn([{"role": "user", "content": f"no rush, {QUESTION}"}], answer("Alliances."))[0], "Alliances.")

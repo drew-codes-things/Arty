@@ -16,6 +16,7 @@ import background_tasks  # noqa: E402
 import brain  # noqa: E402
 import policy  # noqa: E402
 import store  # noqa: E402
+import turn_limits  # noqa: E402
 
 REASON = "sending the email to sam@example.com"
 RACES = 20
@@ -92,6 +93,28 @@ class ChatCards(unittest.TestCase):
         self.assertEqual(card_of(first, "plan A")["state"], allow_cards.WITHDRAWN)
         self.assertIsNone(brain.closed_card_reply(asked_then("yes", first="plan B"), "", second))
         self.assertEqual(card_of(second, "plan B")["state"], allow_cards.ALLOWED)
+
+    def test_a_private_chat_s_card_never_writes_down_what_it_asks_and_its_yes_still_counts(self):
+        first = "email Sam the private plan"
+        with turn_limits.for_turn(turn_limits.Limits(private=True)):
+            caller, turn = ask_in_a_turn("turn-private", first=first)
+        cards = store.allow_cards_after(0, owner_of(chat(first), caller))
+        self.assertEqual([card["text"] for card in cards], [allow_cards.PRIVATE_CARD_TEXT])
+        with store._cards_connection() as connection:
+            self.assertNotIn(REASON, [row["text"] for row in connection.execute(
+                "SELECT text FROM allow_cards WHERE turn = ?", (turn,))])
+        with unittest.mock.patch.object(allow_cards, "_private_cards", {}):
+            self.assertEqual(brain.closed_card_reply(asked_then("yes", first=first), "", caller), allow_cards.NO_OPEN_CARD_REPLY)
+        self.assertEqual(brain.closed_card_reply(asked_then("yes", first="another chat"), "", caller), allow_cards.NO_OPEN_CARD_REPLY)
+        self.assertIsNone(brain.closed_card_reply(asked_then("yes", first=first), "", caller))
+        self.assertEqual(store.get_allow_card(cards[0]["id"])["state"], allow_cards.ALLOWED)
+
+    def test_a_yes_to_a_private_card_that_was_withdrawn_does_nothing(self):
+        first = "email Sam the stopped private plan"
+        with turn_limits.for_turn(turn_limits.Limits(private=True)):
+            caller, turn = ask_in_a_turn("turn-private-stopped", first=first)
+        allow_cards.withdraw_turn(turn)
+        self.assertEqual(brain.closed_card_reply(asked_then("yes", first=first), "", caller), allow_cards.WITHDRAWN_REPLY)
 
     def test_an_answer_that_is_not_text_raises_no_card_and_does_not_break_the_turn(self):
         caller = caller_for()

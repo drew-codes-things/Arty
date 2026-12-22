@@ -10,6 +10,7 @@ from pathlib import Path
 
 import memory_evidence
 import memory_versions
+import turn_limits
 from memory_versions import identity
 
 log = logging.getLogger("brain")
@@ -139,16 +140,18 @@ def hold(entity: str, clash: Clash, evidence: dict, now: float | None = None) ->
         if any(held["id"] == doubt["id"] for held in doubts):
             return True
         if len(doubts) >= MOST_WAITING:
-            log.warning("memory: %d questions already wait, so a disagreeing fact about %s is dropped", len(doubts), entity)
+            log.warning("memory: %d questions already wait, so a disagreeing fact about %s is dropped", len(doubts),
+                        turn_limits.for_the_log(entity))
             return False
         if is_from_outside(doubt) and sum(is_from_outside(held) for held in doubts) >= MOST_OUTSIDE_WAITING:
-            log.warning("memory: questions from outside content already wait, so another about %s is dropped", entity)
+            log.warning("memory: questions from outside content already wait, so another about %s is dropped",
+                        turn_limits.for_the_log(entity))
             return False
         doubts.append(doubt)
         return True
     held = changed(edit) is True
     if held:
-        log.info("memory: a fact about %s disagrees with a saved one; held to ask the owner", entity)
+        log.info("memory: a fact about %s disagrees with a saved one; held to ask the owner", turn_limits.for_the_log(entity))
     return held
 
 

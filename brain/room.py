@@ -25,6 +25,7 @@ import room_notes
 import room_safety
 import room_text
 import room_voice
+import turn_limits
 import web_pages
 import window_fit
 
@@ -692,8 +693,12 @@ def wait_for_quiet(turn: RoomTurn) -> bool:
     return False
 
 
+def keeps_notes(turn: RoomTurn) -> bool:
+    return not room_text.has_spoofed_markers(turn.said) and not turn_limits.learns_nothing()
+
+
 def keep_for_later(turn: RoomTurn) -> None:
-    if turn.app.scope and not room_text.has_spoofed_markers(turn.said):
+    if turn.app.scope and keeps_notes(turn):
         room_notes.remember_interrupted(turn.app.scope, room_text.newest_room_message(turn.said), turn.app.names)
 
 
@@ -796,7 +801,7 @@ def hidden_text_removed(config: dict, reply: RoomReply, turn: RoomTurn | None = 
 def is_worth_noting(turn: RoomTurn, reply: RoomReply, guarded: str) -> bool:
     return (turn.app.from_app and bool(turn.app.scope) and not reply.changed and guarded == voiced(turn, reply.answer)
             and not room_text.is_pass(guarded) and guarded != CANNOT_HERE and not is_canned_failure(guarded, turn.kind)
-            and not room_text.has_spoofed_markers(turn.said))
+            and keeps_notes(turn))
 
 
 def given_up_late(turn: RoomTurn, reply: RoomReply) -> RoomReply:
@@ -844,7 +849,7 @@ def answer_for_turn(messages: list, turn: RoomTurn) -> RoomReply:
         kind_declined, reply = declined
         log.info("declined a %s request from the room", kind_declined)
         return RoomReply(reply, [f"safety_{kind_declined}"])
-    if turn.app.from_app and turn.app.scope and not room_text.has_spoofed_markers(turn.said):
+    if turn.app.from_app and turn.app.scope and keeps_notes(turn):
         turn.pad = room_notes.scratchpad_for(turn.app.scope, legacy=turn.app.legacy_scope)
         turn.person_notes = person_memory.room_notes(turn.app.scope, turn.app.names, room_text.newest_room_message(turn.said))
     reply = answer_with_pauses(config, turn)
@@ -890,6 +895,7 @@ def room_turn(messages: list, owner: OwnerActivity | None = None, turn_time: Tur
     app = room_text.app_turn(untrimmed_said(messages))
     turn = RoomTurn(said, conversation, app, owner, turn_time or TurnTime(ROOM_TURN_SECONDS_BY_KIND[app.kind]), app_most,
                     spoken=room_voice.said_in_conversation(conversation, room_text.room_messages, app.me),
+                    works_without_tools=turn_limits.answers_only(),
                     room_messages=sum(1 for message in messages if message.get("role") != "system"))
     try:
         reply = answered_turn(messages, turn)

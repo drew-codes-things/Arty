@@ -29,6 +29,10 @@ PLAIN_APPROVAL = re.compile(rf"\s*(?:{APPROVAL_START})(?:[\s,]+(?:{APPROVAL_MORE
 COMMAND_TOOLS = {"workspace__run_command": "command", "workspace__open_app": "command", "workspace__type_text": "text"}
 PAGE_ACTIONS = {"workspace__browser_click", "workspace__browser_type", "workspace__browser_press", "workspace__browser_upload",
                 "workspace__browser_download"}
+SHOWN_ON_A_USUAL_CARD = {"workspace__browser_click": ("target",), "workspace__browser_type": ("text", "target", "submit"),
+                         "workspace__browser_press": ("keys",), "workspace__browser_upload": ("path",),
+                         "workspace__browser_download": ("target",), "workspace__press_keys": ("keys",),
+                         "workspace__click": ("x", "y")}
 DESKTOP_INPUT = {"workspace__press_keys", "workspace__click"}
 ACTIVATING_KEYS = re.compile(r"\b(enter|return|space|kp_enter)\b", re.IGNORECASE)
 SHOWN_COMMAND_CHARS = 200
@@ -369,6 +373,12 @@ def own_approval_reason(name: str, arguments: dict, context: dict, rules: dict) 
     elif name == "workspace__browser_upload":
         return f"uploading {arguments.get('path')} on {where}"
     return None
+
+
+def shown_fields(name: str) -> tuple[str, ...]:
+    if name in COMMAND_TOOLS:
+        return (COMMAND_TOOLS[name],)
+    return SHOWN_ON_A_USUAL_CARD.get(name, ())
 
 
 def describe_action(name: str, arguments: dict, context: dict) -> str:

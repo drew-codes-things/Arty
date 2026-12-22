@@ -283,8 +283,10 @@ class KnownHostTests(unittest.TestCase):
 
 class LabelTests(WatchCase):
     def test_a_tool_called_by_the_model_is_named_in_the_log(self):
-        turn = unittest.mock.Mock(tool_log=[])
+        turn = unittest.mock.Mock(tool_log=[], recent_tools=(), run=unittest.mock.Mock(looked_up=None),
+                                  context={}, messages=[], all_tools=[], state={"typed": []})
         turn.run.client = "made-up-client"
+        turn.run.client_tools = None
         with unittest.mock.patch.object(agent_loop, "was_offered", return_value=True), \
                 unittest.mock.patch.object(agent_loop, "end_if_the_user_stopped"), \
                 unittest.mock.patch.object(agent_loop.pc_turn, "steps", unittest.mock.Mock(**{"earlier.return_value": None})), \

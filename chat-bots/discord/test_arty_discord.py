@@ -239,3 +239,459 @@ def test_following_the_feed_remembers_where_it_got_to(bot, monkeypatch, tmp_path
     state = bot.load_sent_cards()
     bot.asyncio.run(bot.follow_cards_once(state))
     assert bot.load_sent_cards() == {"last": 12, "sent": {CARD_ID: [5, 99]}}
+
+
+OWNER, SAM, ALEX = 42, 11, 22
+CHANNEL_GROUP = "discord:900.901"
+
+
+def as_written(*args, **kwargs):
+    return lambda function: function
+
+
+class GroupBrain:
+    def __init__(self, *on):
+        self.on, self.asked, self.calls, self.keep_history, self.failures = set(on), [], [], True, 0
+        self.while_asked = lambda: None
+
+    def __call__(self, method, path, body=None, http_timeout=30):
+        self.calls.append((method, path))
+        if self.failures:
+            self.failures -= 1
+            raise OSError("down")
+        if (method, path) == ("GET", "/v1/groups"):
+            return 200, {"groups": sorted(self.on)}
+        if path == "/v1/groups/switch":
+            changed = (body["group"] in self.on) != body["on"]
+            (self.on.add if body["on"] else self.on.discard)(body["group"])
+            return 200, {"on": body["on"], "changed": changed}
+        assert (method, path) == ("POST", "/v1/groups/chat")
+        if body["group"] not in self.on:
+            return 409, {}
+        self.asked.append(body)
+        self.while_asked()
+        return 200, {"reply": f"Reply {len(self.asked)}", "keep_history": self.keep_history}
+
+
+class Typing:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+class DirectChannel:
+    pass
+
+
+class Refused(Exception):
+    def __init__(self, code=0):
+        super().__init__(code)
+        self.code = code
+
+
+class Gone(Refused):
+    pass
+
+
+UNKNOWN_CHANNEL, UNKNOWN_MEMBER = Gone(10003), Gone(10007)
+
+
+@pytest.fixture
+def group_bot(monkeypatch, tmp_path):
+    fake_discord = unittest.mock.MagicMock()
+    fake_discord.DMChannel, fake_discord.HTTPException, fake_discord.NotFound = DirectChannel, Refused, Gone
+    client = fake_discord.Client.return_value
+    client.event = lambda function: function
+    client.user = types.SimpleNamespace(id=1)
+    client.fetch_channel = unittest.mock.AsyncMock(side_effect=UNKNOWN_CHANNEL)
+    commands = fake_discord.app_commands
+    commands.CommandTree.return_value.command = commands.CommandTree.return_value.context_menu = as_written
+    commands.describe = commands.allowed_installs = commands.allowed_contexts = as_written
+    monkeypatch.setitem(sys.modules, "discord", fake_discord)
+    monkeypatch.setitem(sys.modules, "discord.app_commands", commands)
+    monkeypatch.delenv("DISCORD_MEMBERS_INTENT", raising=False)
+    for name, value in (("DISCORD_BOT_TOKEN", "bot-token"), ("DISCORD_OWNER_ID", str(OWNER)), ("ARTY_API_KEY", "brain-key")):
+        monkeypatch.setenv(name, value)
+    sys.modules.pop("arty_discord", None)
+    module = importlib.import_module("arty_discord")
+    module.channels = {901: types.SimpleNamespace(name="climbing"), 902: types.SimpleNamespace(name="books")}
+    module.server = types.SimpleNamespace(id=900, name="Climbers", owner_id=SAM, fetch_member=unittest.mock.AsyncMock(),
+                                          get_channel_or_thread=module.channels.get)
+    client.get_guild = lambda guild_id: module.server if guild_id == 900 else None
+    module.brain, module.clock = GroupBrain(CHANNEL_GROUP), [1000.0]
+    module.groups_with_memory.add(CHANNEL_GROUP)
+    module.owner_chats = []
+    monkeypatch.setattr(module, "brain_call", module.brain)
+    monkeypatch.setattr(module, "ask_brain", lambda messages, channel_key: module.owner_chats.append(messages) or "As before.")
+    monkeypatch.setattr(module, "CARD_RETRY_SECONDS", 0)
+    monkeypatch.setattr(module, "time", types.SimpleNamespace(monotonic=lambda: module.clock[0], time=lambda: module.clock[0]))
+    monkeypatch.setattr(module, "GROUP_CHECKS_FILE", tmp_path / "group-checks.json")
+    yield module
+    sys.modules.pop("arty_discord", None)
+
+
+def run(group_bot, step):
+    async def until_closed():
+        result = await step
+        while group_bot.closing:
+            await group_bot.asyncio.gather(*group_bot.closing)
+        return result
+
+    return group_bot.asyncio.run(until_closed())
+
+
+def switch_off_everywhere(group_bot):
+    group_bot.brain.on.clear()
+    group_bot.groups_with_memory.clear()
+
+
+def person(user_id, name="Sam", bot=False):
+    return types.SimpleNamespace(id=user_id, display_name=name, bot=bot)
+
+
+def written(group_bot, text, author=SAM, **more):
+    channel = types.SimpleNamespace(id=901, typing=Typing, send=unittest.mock.AsyncMock())
+    fields = {"author": person(author), "webhook_id": None, "channel": channel, "guild": group_bot.server,
+              "mentions": [group_bot.client.user], "content": f"<@1> {text}", "message_snapshots": [], "reference": None,
+              "reply": unittest.mock.AsyncMock()}
+    return types.SimpleNamespace(**{**fields, **more})
+
+
+def say(group_bot, text, author=SAM, **more):
+    message = written(group_bot, text, author, **more)
+    run(group_bot, group_bot.on_message(message))
+    return [call.args[0] for call in message.reply.await_args_list]
+
+
+def use_command(group_bot, command, user, *args, in_private=False, **options):
+    interaction = types.SimpleNamespace(user=person(user), guild=None if in_private else group_bot.server, channel_id=901,
+                                        followup=unittest.mock.AsyncMock(), response=unittest.mock.AsyncMock())
+    run(group_bot, command(interaction, *args, **options))
+    return interaction
+
+
+def told(interaction):
+    return [(call.args[0], call.kwargs["ephemeral"]) for call in interaction.followup.send.await_args_list]
+
+
+def test_a_mention_in_a_group_carries_the_numeric_id_and_the_name_only_as_text(group_bot):
+    assert say(group_bot, "I live in Leeds") == ["Reply 1"]
+    [asked] = group_bot.brain.asked
+    assert (asked["client"], asked["group"], asked["own_words"], asked["private"]) == ("discord", CHANNEL_GROUP, True, False)
+    assert asked["speaker"] == {"id": "discord:11", "name": "Sam"}
+
+
+def test_the_owner_in_a_group_with_group_memory_is_one_more_person(group_bot):
+    say(group_bot, "hello", OWNER)
+    use_command(group_bot, group_bot.arty, OWNER, "hello")
+    assert [asked["speaker"]["id"] for asked in group_bot.brain.asked] == ["discord:42"] * 2
+    assert group_bot.owner_chats == []
+
+
+def test_the_owners_private_reply_stays_as_before(group_bot):
+    use_command(group_bot, group_bot.arty, OWNER, "hello", private=True)
+    assert group_bot.brain.asked == []
+    assert len(group_bot.owner_chats) == 1
+
+
+def test_what_someone_says_privately_is_marked_and_left_out_of_the_conversation(group_bot):
+    interaction = use_command(group_bot, group_bot.arty, SAM, "I like tea", private=True)
+    assert told(interaction) == [("Reply 1", True)]
+    assert [asked["private"] for asked in group_bot.brain.asked] == [True]
+    say(group_bot, "hello")
+    assert [message["content"] for message in group_bot.brain.asked[-1]["messages"][1:]] == ["hello"]
+
+
+def test_with_group_memory_off_strangers_cause_no_call_and_no_reply(group_bot):
+    switch_off_everywhere(group_bot)
+    assert say(group_bot, "hello") == []
+    refused = use_command(group_bot, group_bot.arty, SAM, "hello")
+    refused.response.send_message.assert_awaited_once_with(group_bot.NOT_YOURS, ephemeral=True)
+    assert told(use_command(group_bot, group_bot.groupmemory, ALEX, True)) == [(group_bot.GROUP_MEMORY_NOT_YOURS, True)]
+    assert (group_bot.owner_chats, group_bot.brain.calls) == ([], [])
+    group_bot.server.fetch_member.assert_not_awaited()
+
+
+def test_with_group_memory_off_the_owner_is_answered_as_before_even_with_the_group_routes_down(group_bot):
+    switch_off_everywhere(group_bot)
+    group_bot.brain.failures = 99
+    assert say(group_bot, "hello", OWNER) == ["As before."]
+    interaction = use_command(group_bot, group_bot.arty, OWNER, "hello")
+    interaction.response.defer.assert_awaited_once_with(ephemeral=False, thinking=True)
+    assert group_bot.owner_chats[0][0]["content"].endswith(group_bot.SHARED_PLACE_NOTE)
+    assert group_bot.brain.calls == []
+
+
+def test_a_group_the_brain_switched_off_goes_quiet_for_strangers(group_bot):
+    group_bot.brain.on.clear()
+    group_bot.group_histories[CHANNEL_GROUP, ALEX] = ["a"]
+    assert say(group_bot, "hello") == []
+    assert (group_bot.groups_with_memory, group_bot.group_histories) == (set(), {})
+
+
+def test_a_group_the_brain_switched_off_goes_back_to_the_owner(group_bot):
+    group_bot.brain.on.clear()
+    assert say(group_bot, "hello", OWNER) == ["As before."]
+    group_bot.groups_with_memory.add(CHANNEL_GROUP)
+    assert told(use_command(group_bot, group_bot.arty, OWNER, "hello"))[0][0] == "As before."
+    group_bot.groups_with_memory.add(CHANNEL_GROUP)
+    assert told(use_command(group_bot, group_bot.arty, SAM, "hello"))[0][0] == group_bot.NOT_YOURS
+
+
+def test_a_server_the_bot_is_not_in_never_has_group_memory(group_bot):
+    group_bot.groups_with_memory.add("discord:77.901")
+    elsewhere = types.SimpleNamespace(id=77, owner_id=SAM)
+    assert not group_bot.has_group_memory(elsewhere, 901)
+    line, changed = run(group_bot, group_bot.switch_group_memory(elsewhere, 902, person(OWNER), True))
+    assert (line, changed) == (group_bot.GROUP_MEMORY_NOT_YOURS, False)
+
+
+def test_bots_webhooks_and_other_peoples_direct_messages_are_ignored(group_bot):
+    assert say(group_bot, "I live in Leeds", author=SAM, webhook_id=5) == []
+    bot_message = written(group_bot, "I live in Leeds")
+    bot_message.author = person(7, bot=True)
+    run(group_bot, group_bot.on_message(bot_message))
+    assert say(group_bot, "hello", channel=DirectChannel()) == []
+    assert group_bot.brain.asked == []
+
+
+def test_forwarded_words_are_not_their_own(group_bot):
+    say(group_bot, "I live in Leeds", message_snapshots=[object()])
+    assert [asked["own_words"] for asked in group_bot.brain.asked] == [False]
+
+
+def test_each_persons_conversation_is_their_own(group_bot):
+    say(group_bot, "I live in Leeds", SAM)
+    say(group_bot, "hello", ALEX)
+    say(group_bot, "and now?", SAM)
+    said = [[message["content"] for message in asked["messages"][1:]] for asked in group_bot.brain.asked]
+    assert said == [["I live in Leeds"], ["hello"], ["I live in Leeds", "Reply 1", "and now?"]]
+
+
+def test_forgetting_while_an_answer_is_being_written_is_not_undone(group_bot):
+    say(group_bot, "I live in Leeds")
+    group_bot.brain.while_asked = lambda: group_bot.group_histories.pop((CHANNEL_GROUP, SAM), None)
+    say(group_bot, "Any ideas?")
+    assert (CHANNEL_GROUP, SAM) not in group_bot.group_histories
+
+
+def test_a_forgotten_person_has_no_conversation_left(group_bot):
+    say(group_bot, "I live in Leeds")
+    group_bot.brain.keep_history = False
+    say(group_bot, "forget what I said")
+    assert (CHANNEL_GROUP, SAM) not in group_bot.group_histories
+
+
+def test_switching_is_told_once_to_everyone_and_only_owners_may(group_bot):
+    switch_off_everywhere(group_bot)
+    assert told(use_command(group_bot, group_bot.groupmemory, ALEX, True)) == [(group_bot.GROUP_MEMORY_NOT_YOURS, True)]
+    assert group_bot.brain.on == set()
+    assert told(use_command(group_bot, group_bot.groupmemory, SAM, True)) == [(group_bot.SWITCHED, True), (group_bot.GROUP_MEMORY_ON, False)]
+    assert told(use_command(group_bot, group_bot.groupmemory, OWNER, True)) == [("Group memory was already on here.", True)]
+    assert say(group_bot, "hello") == ["Reply 1"]
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_switching_drops_every_conversation_of_that_channel_only(group_bot, on):
+    group_bot.group_histories.update({(CHANNEL_GROUP, SAM): ["a"], (CHANNEL_GROUP, ALEX): ["b"], ("discord:900.902", SAM): ["c"]})
+    use_command(group_bot, group_bot.groupmemory, OWNER, on)
+    assert set(group_bot.group_histories) == {("discord:900.902", SAM)}
+
+
+@pytest.mark.parametrize("trouble", [Gone, Refused, TimeoutError])
+def test_a_server_owner_cannot_switch_it_on_without_the_bots_owner_there(group_bot, trouble):
+    switch_off_everywhere(group_bot)
+    group_bot.server.fetch_member.side_effect = trouble()
+    use_command(group_bot, group_bot.groupmemory, SAM, True)
+    assert group_bot.brain.on == set()
+
+
+def test_the_owner_lists_and_switches_off_groups_in_a_direct_message(group_bot):
+    group_bot.brain.on.add("discord:77.5")
+    [(listed, _)] = told(use_command(group_bot, group_bot.groupmemory, OWNER, in_private=True))
+    assert "Climbers / climbing: 900.901" in listed and ": 77.5" in listed
+    use_command(group_bot, group_bot.groupmemory, SAM, False, "900.901", in_private=True)
+    use_command(group_bot, group_bot.groupmemory, OWNER, True, "900.901", in_private=True)
+    assert len(group_bot.brain.on) == 2
+    assert told(use_command(group_bot, group_bot.groupmemory, OWNER, False, " 900.901 ", in_private=True)) == [(group_bot.GROUP_MEMORY_OFF, True)]
+    assert (group_bot.brain.on, group_bot.groups_with_memory) == ({"discord:77.5"}, set())
+
+
+def test_the_owners_presence_is_checked_again_after_five_minutes(group_bot):
+    for seconds in (0, 299, 1):
+        group_bot.clock[0] += seconds
+        assert len(say(group_bot, "hello")) == 1
+    assert group_bot.server.fetch_member.await_count == 2
+    group_bot.brain.on.add("discord:900.902")
+    group_bot.server.fetch_member.side_effect = UNKNOWN_MEMBER
+    group_bot.clock[0] += 300
+    assert say(group_bot, "hello") == []
+    assert (group_bot.brain.on, group_bot.groups_with_memory) == (set(), set())
+
+
+def test_the_slash_command_checks_the_owners_presence_too(group_bot):
+    group_bot.server.fetch_member.side_effect = UNKNOWN_MEMBER
+    refused = use_command(group_bot, group_bot.arty, SAM, "hello")
+    refused.response.send_message.assert_awaited_once_with(group_bot.NOT_YOURS, ephemeral=True)
+    assert (group_bot.brain.asked, group_bot.brain.on) == ([], set())
+
+
+DAY = 24 * 3600
+
+
+def started_again(group_bot):
+    group_bot.owner_seen.clear()
+    group_bot.groups_with_memory.clear()
+    group_bot.groups_with_memory.update(group_bot.groups_on())
+
+
+def test_a_check_that_keeps_failing_pauses_at_once_and_deletes_only_after_a_week(group_bot):
+    group_bot.server.fetch_member.side_effect = Refused()
+    group_bot.group_histories[CHANNEL_GROUP, SAM] = ["a"]
+    for seconds in (0, 70 * 60, 3 * DAY, 4 * DAY - 70 * 60 - 1):
+        group_bot.clock[0] += seconds
+        started_again(group_bot)
+        assert say(group_bot, "hello") == []
+        run(group_bot, group_bot.check_groups())
+        assert (group_bot.brain.asked, group_bot.brain.on) == ([], {CHANNEL_GROUP})
+    assert group_bot.group_histories[CHANNEL_GROUP, SAM] == ["a"]
+    group_bot.clock[0] += 1
+    assert say(group_bot, "hello") == []
+    assert group_bot.brain.on == set()
+    use_command(group_bot, group_bot.groupmemory, OWNER, True)
+    assert say(group_bot, "hello") == []
+    assert group_bot.brain.on == {CHANNEL_GROUP}
+
+
+@pytest.mark.parametrize("answer", ["the check works", "the owner speaks", "the owner uses the command"])
+def test_any_answer_starts_the_week_again(group_bot, answer):
+    group_bot.server.fetch_member.side_effect = Refused()
+    say(group_bot, "hello")
+    group_bot.clock[0] += 6 * DAY
+    if answer == "the check works":
+        group_bot.server.fetch_member.side_effect = None
+        say(group_bot, "hello")
+        group_bot.server.fetch_member.side_effect = Refused()
+    elif answer == "the owner speaks":
+        say(group_bot, "", OWNER, mentions=[], content="just chatting")
+        say(group_bot, "hello")
+    else:
+        use_command(group_bot, group_bot.arty, OWNER, "hello")
+    assert len(group_bot.brain.asked) == 1
+    group_bot.clock[0] += 2 * DAY
+    assert say(group_bot, "hello") == []
+    assert group_bot.brain.on == {CHANNEL_GROUP}
+
+
+def test_a_not_found_that_is_not_about_the_member_or_channel_deletes_nothing(group_bot):
+    group_bot.server.fetch_member.side_effect = Gone(0)
+    assert say(group_bot, "hello") == []
+    group_bot.server.fetch_member.side_effect = None
+    group_bot.brain.on.add("discord:900.903")
+    group_bot.client.fetch_channel.side_effect = Gone(0)
+    run(group_bot, group_bot.check_groups())
+    assert group_bot.brain.on == {CHANNEL_GROUP, "discord:900.903"}
+
+
+def test_nothing_is_checked_or_deleted_while_the_bot_is_not_connected(group_bot):
+    group_bot.brain.on.add("discord:77.5")
+    group_bot.client.is_ready.return_value = False
+    run(group_bot, group_bot.check_groups())
+    assert group_bot.brain.on == {CHANNEL_GROUP, "discord:77.5"}
+
+
+@pytest.mark.parametrize("saved", ["", "{", "[]", '{"900": "x"}', '{"900": 99999999999}'])
+def test_a_damaged_or_future_clock_starts_again_instead_of_deleting(group_bot, saved):
+    group_bot.GROUP_CHECKS_FILE.write_text(saved)
+    group_bot.server.fetch_member.side_effect = Refused()
+    for seconds, still_on in ((0, {CHANNEL_GROUP}), (7 * DAY, set())):
+        group_bot.clock[0] += seconds
+        say(group_bot, "hello")
+        assert group_bot.brain.on == still_on
+
+
+def test_a_check_that_hangs_counts_as_failing(group_bot, monkeypatch):
+    async def never_answers(user_id):
+        await group_bot.asyncio.sleep(60)
+
+    monkeypatch.setattr(group_bot, "GROUP_CHECK_SECONDS", 0.05)
+    group_bot.server.fetch_member = never_answers
+    assert say(group_bot, "hello") == []
+    assert group_bot.brain.on == {CHANNEL_GROUP}
+
+
+def test_the_owner_leaving_is_acted_on_at_once(group_bot):
+    say(group_bot, "hello")
+    for user, left in ((SAM, set()), (OWNER, {CHANNEL_GROUP})):
+        payload = types.SimpleNamespace(guild_id=900, user=person(user))
+        run(group_bot, group_bot.on_raw_member_remove(payload))
+        assert group_bot.brain.on == {CHANNEL_GROUP} - left
+    assert say(group_bot, "hello") == []
+
+
+def test_leaving_a_server_deletes_what_was_kept_there_even_after_a_failure(group_bot):
+    group_bot.brain.on |= {"discord:900.902", "discord:9001.5", "telegram:-1001"}
+    group_bot.group_histories[CHANNEL_GROUP, SAM] = []
+    group_bot.brain.failures = 2
+    run(group_bot, group_bot.on_guild_remove(group_bot.server))
+    assert group_bot.brain.on == {"discord:9001.5", "telegram:-1001"}
+    assert group_bot.group_histories == {}
+
+
+def test_a_deleted_channel_or_thread_loses_what_was_kept_there(group_bot):
+    group_bot.brain.on |= {"discord:900.902", "discord:900.903"}
+    run(group_bot, group_bot.on_guild_channel_delete(types.SimpleNamespace(id=901, guild=group_bot.server)))
+    assert group_bot.brain.on == {"discord:900.902", "discord:900.903"}
+    run(group_bot, group_bot.on_raw_thread_delete(types.SimpleNamespace(guild_id=900, thread_id=903)))
+    assert group_bot.brain.on == {"discord:900.902"}
+
+
+def test_the_start_learns_where_it_is_on_and_deletes_left_servers_and_deleted_threads(group_bot):
+    group_bot.groups_with_memory.clear()
+    group_bot.brain.on |= {"discord:77.5", "discord:900.903", "telegram:-1001"}
+    run(group_bot, group_bot.check_groups())
+    assert group_bot.brain.on == {CHANNEL_GROUP, "telegram:-1001"}
+    assert group_bot.groups_with_memory == {CHANNEL_GROUP}
+
+
+def test_an_archived_thread_or_a_trouble_at_discord_does_not_count_as_deleted(group_bot):
+    group_bot.brain.on |= {"discord:900.903"}
+    for answer in (None, Refused()):
+        group_bot.client.fetch_channel.side_effect = answer
+        run(group_bot, group_bot.check_groups())
+        assert group_bot.brain.on == {CHANNEL_GROUP, "discord:900.903"}
+
+
+def test_the_regular_check_switches_off_a_quiet_server_the_owner_left(group_bot):
+    group_bot.server.fetch_member.side_effect = UNKNOWN_MEMBER
+    run(group_bot, group_bot.check_groups())
+    assert group_bot.brain.on == set()
+
+
+def test_being_ready_starts_the_regular_check_once(group_bot, monkeypatch):
+    started = []
+
+    async def nothing():
+        started.append(True)
+
+    monkeypatch.setattr(group_bot, "follow_groups", nothing)
+    monkeypatch.setattr(group_bot, "follow_cards", nothing)
+    monkeypatch.setattr(group_bot, "update_avatar", nothing)
+    group_bot.tree.sync = unittest.mock.AsyncMock(return_value=[])
+
+    async def ready_twice():
+        await group_bot.on_ready()
+        await group_bot.on_ready()
+        await group_bot.asyncio.gather(*group_bot.following_cards)
+
+    group_bot.asyncio.run(ready_twice())
+    assert len(started) == 4
+
+
+def test_the_members_intent_is_asked_for_only_when_set(group_bot, monkeypatch):
+    assert group_bot.intents.members is False
+    monkeypatch.setenv("DISCORD_MEMBERS_INTENT", "on")
+    sys.modules.pop("arty_discord")
+    assert importlib.import_module("arty_discord").intents.members is True

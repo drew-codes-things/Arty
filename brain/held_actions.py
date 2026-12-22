@@ -17,6 +17,7 @@ import notify
 import outbound_watch
 import policy
 import secret_scrub
+import turn_limits
 from reply_rules import TOOL_FAILED
 
 log = logging.getLogger("brain")
@@ -80,6 +81,7 @@ class Held:
     caller: str = ""
     started: float | None = None
     turn: str = ""
+    limits: turn_limits.Limits = turn_limits.UNLIMITED
     cancel: threading.Event = field(default_factory=threading.Event, repr=False)
 
     def is_seen_by(self, viewer: str | None) -> bool:
@@ -106,7 +108,7 @@ class Holding:
         holds = _turn_holds.get()
         held = Held(uuid.uuid4().hex[:12], tool, kind, shortened(summary), self.clock(), seconds, outbound_watch.keeping_the_tool(run),
                     owner=holds.owner if holds is not None else "", caller=holds.caller if holds is not None else "",
-                    turn=holds.turn if holds is not None else "")
+                    turn=holds.turn if holds is not None else "", limits=turn_limits.current())
         with self.lock:
             self.items[held.id] = held
             self.write_waiting()
@@ -129,7 +131,8 @@ class Holding:
     def count_down(self, held: Held):
         if held.cancel.wait(max(0.0, held.runs_at - self.clock())):
             return
-        self.run_now(held)
+        with turn_limits.for_turn(held.limits):
+            self.run_now(held)
 
     def run_now(self, held: Held):
         with self.lock:

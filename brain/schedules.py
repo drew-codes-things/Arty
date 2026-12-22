@@ -62,9 +62,11 @@ def on_the_day_asked_for(first: datetime, description: str, now: datetime) -> tu
 
 NOT_SET_AFTER_A_FIX = ("I haven't set that reminder: your message was corrected, so I need your OK first. "
                        "Shall I set it?")
+NOT_SET_WITHOUT_TOOLS = "I haven't set that reminder: this message was sent for an answer only, with my tools off."
 
 
-def ensure_reminder(conversation: list[dict], tools_used: list[str], answer: str, may_set: bool = True) -> str:
+def ensure_reminder(conversation: list[dict], tools_used: list[str], answer: str, may_set: bool = True,
+                    not_set: str = NOT_SET_AFTER_A_FIX) -> str:
     """"Remind me ..." must never end with a reminder that was promised but not set: if the model didn't
     call schedule_task, set it here from the user's own words, or say plainly that it wasn't set."""
     users = [m for m in conversation if m.get("role") == "user"]
@@ -73,7 +75,7 @@ def ensure_reminder(conversation: list[dict], tools_used: list[str], answer: str
         return answer
     parts = reminder_from(request)
     if parts is not None and not may_set:
-        return NOT_SET_AFTER_A_FIX if PROMISE.search(answer) or CLAIMED.search(answer) else answer
+        return not_set if PROMISE.search(answer) or CLAIMED.search(answer) else answer
     if parts is None:
         if PROMISE.search(answer) or CLAIMED.search(answer):
             return "I didn't manage to set that reminder. Tell me what and when, e.g. 'remind me to drink water in 5 minutes'."

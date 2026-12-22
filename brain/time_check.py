@@ -3,6 +3,7 @@ import re
 from dataclasses import dataclass
 
 import deadlines
+import turn_limits
 from timetables import HOURS_ON_A_CLOCK_FACE, MINUTES_IN_DAY, Row, Table, clock, from_hour_and_minute
 
 log = logging.getLogger("brain")
@@ -165,7 +166,7 @@ def checked_sentence(sentence: str, rows: list[Row], allowed: set[int]) -> str:
     for quoted in reversed(candidates):
         fixed = corrected(quoted, citation)
         if fixed is not None:
-            log.info("a quoted time didn't match the timetable row it cites: %s became %s", quoted.text, fixed)
+            log.info("a quoted time didn't match the timetable row it cites: %s became %s", turn_limits.for_the_log(quoted.text), turn_limits.for_the_log(fixed))
             sentence = sentence[:quoted.start] + fixed + sentence[quoted.end:]
     return sentence
 

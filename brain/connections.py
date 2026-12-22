@@ -14,6 +14,8 @@ import engine_guard
 import held_actions
 import main_calls
 import models
+import online_replies
+import online_sharing
 import owner
 import secret_scrub
 import turn_trace
@@ -43,6 +45,9 @@ USER_NAME = owner.configured_name(CONFIG_FILE)
 
 
 def http_json(url, body=None, headers=None, timeout=600):
+    if online_replies.takes(url, body):
+        return online_replies.answered(body, load_config, lambda chosen: http_json(url, chosen, headers, timeout))
+
     def send(chosen):
         return call_defaults.written_again_if_cut_off(chosen, lambda asked: call_defaults.sent_without_tools_if_refused(
             asked, lambda tried: engine_or_plain_json(url, tried, headers, timeout)))
@@ -50,6 +55,7 @@ def http_json(url, body=None, headers=None, timeout=600):
 
 
 def engine_or_plain_json(url, body=None, headers=None, timeout=600):
+    body = online_sharing.on_its_way_out(url, body)
     if body is not None and engine_guard.is_generation(url):
         engine_guard.wait_for_manual_rpc(str(body.get("model") or ""))
     guard = engine_guard.current()
@@ -76,6 +82,9 @@ def plain_json(url, body=None, headers=None, timeout=600):
 
 def stream_chat(body, on_text, timeout=600, on_thinking=None):
     url = f"{ARTY_ENGINE_URL}/api/chat"
+    if online_replies.takes(url, body):
+        return online_replies.answered(body, load_config, lambda chosen: stream_chat(chosen, on_text, timeout, on_thinking),
+                                       on_text)
 
     def send(chosen, hearing):
         return call_defaults.written_again_if_cut_off(chosen, lambda asked: call_defaults.sent_without_tools_if_refused(
@@ -84,8 +93,9 @@ def stream_chat(body, on_text, timeout=600, on_thinking=None):
 
 
 def engine_stream(body, on_text, timeout=600, on_thinking=None):
-    engine_guard.wait_for_manual_rpc(str(body.get("model") or ""))
     url = f"{ARTY_ENGINE_URL}/api/chat"
+    body = online_sharing.on_its_way_out(url, body)
+    engine_guard.wait_for_manual_rpc(str(body.get("model") or ""))
     on_text, on_thinking = turn_trace.timing_tokens(on_text), turn_trace.timing_tokens(on_thinking)
     if (guard := engine_guard.current()) is not None:
         return engine_guard.guarded_call(url, body, guard, timeout, on_text, on_thinking)

@@ -7,6 +7,8 @@ import confidence_check
 import media
 import model_choice
 import models
+import online_models
+import online_replies
 import pc_lease
 import policy
 import speed_log
@@ -134,6 +136,8 @@ def turn_report(chosen: dict | None, raw: dict | None, tools_used: list | None) 
         report[thinking_choice.THINKING_USED_KEY] = bool(raw[thinking_choice.THINKING_USED_KEY])
     if isinstance((raw or {}).get(turn_fixes.REPORT_KEY), dict):
         report[turn_fixes.REPORT_KEY] = raw[turn_fixes.REPORT_KEY]
+    if isinstance((raw or {}).get(online_replies.FALLBACK_KEY), dict):
+        report[online_replies.FALLBACK_KEY] = raw[online_replies.FALLBACK_KEY]
     return report
 
 
@@ -151,5 +155,7 @@ def listing(config: dict) -> dict:
     coder = config.get("coding_model", "") if config.get("route_coding_chats", True) else ""
     picks = [name for name in (main, looker, coder) if name] or [main]
     jobs = [f"pictures and videos on {looker or main}", f"code on {coder or main}", f"everything else on {main} with Arty's tools"]
+    if online := online_models.auto_choice():
+        jobs.insert(len(jobs) - 1, f"hard questions on {online.label}")
     return {"id": AUTO_ID, "name": AUTO_NAME, "description": "Picks the model for each message: " + ", ".join(jobs),
             "roles": list(ROLES), "can_think": None if any(can_think_named(name) for name in picks) else False}

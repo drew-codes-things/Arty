@@ -4,8 +4,7 @@
   group chat or DM, even ones the bot isn't in. A "private" option makes the reply visible only to him.
 - Right-click a message > Apps > "Ask Arty" to have Arty reply to or explain it (private).
 - DMs to the bot, and @mentions in servers where the bot itself was added.
-Anyone else gets a short private refusal (slash command and menu) or is ignored (messages);
-their text never reaches Arty. Each channel keeps a short rolling history so follow-ups,
+Each channel keeps a short rolling history so follow-ups,
 including saying "yes" to an approval, work.
 
 Runs as a PufferPanel server on the home server: settings (bot token, owner, Arty API key) come from
@@ -13,6 +12,7 @@ config.env in its folder, edited in PufferPanel's file manager, and discord.py l
 """
 import asyncio
 import hashlib
+import http.client
 import io
 import json
 import logging
@@ -72,6 +72,7 @@ DISCORD_FILES_PER_MESSAGE = 10
 AVATAR_FILE = HERE / "avatar.png"
 AVATAR_STAMP = HERE / ".avatar.sha256"
 CARDS_FILE = HERE / "sent-cards.json"
+GROUP_CHECKS_FILE = HERE / "group-checks.json"
 CARD_ID = re.compile(r"[0-9a-f]{16}")
 CARD_BUTTON = re.compile(rf"c:({CARD_ID.pattern}):(allow|deny)")
 CARD_WAIT_SECONDS = 50
@@ -93,10 +94,32 @@ DISCORD_NOTE = (
 SHARED_PLACE_NOTE = "This chat is shared: other people can read Arty's replies here."
 OTHER_PERSON_NOTE = "This message passes on words written by someone other than the owner."
 PASSED_ON_FIELD = "passed_on"
+GROUPS_PATH = "/v1/groups"
+GROUP_MEMORY_ON = ("Group memory is on: from now on I remember simple things each person here tells me about themselves, only for them and only in "
+                   "this group, and anyone can say \"what do you know about me here\", \"forget what I said\" or \"don't remember me\".")
+GROUP_MEMORY_OFF = "Group memory is off, and I've deleted everything I kept about people in this group."
+GROUP_MEMORY_SAME = "Group memory was already {state} here."
+GROUP_MEMORY_NOT_YOURS = "Only this group's owner or the person who runs me can switch group memory."
+GROUP_MEMORY_FAILED = "I couldn't switch group memory just now. Try again in a moment."
+GROUP_ANSWER_FAILED = "I couldn't answer just now. Try again in a moment."
+OWNER_CHECK_SECONDS = 300
+OWNER_UNKNOWN_SECONDS = 7 * 24 * 3600
+NO_GROUPS_ON = "Group memory is off everywhere."
+GROUPS_ON_HEADING = "Group memory is on in:"
+GROUP_CHECK_SECONDS = 2
+UNKNOWN_CHANNEL, UNKNOWN_MEMBER = 10003, 10007
+SWITCHED = "Done."
+GROUPS_HELP = "Use on:True or on:False in a channel."
+GROUPS_IN_PRIVATE_HELP = "Use /groupmemory on:False with a group from this list to switch it off there."
+GROUP_ERRORS = (OSError, http.client.HTTPException, ValueError, RuntimeError)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("arty-discord")
 histories: dict[str, list] = defaultdict(list)
+group_histories: dict[tuple[str, int], list] = defaultdict(list)
+groups_with_memory: set[str] = set()
+groups_lock = asyncio.Lock()
+owner_seen: dict[int, float] = {}
 
 
 def as_history(asked: dict, passes_on: bool) -> dict:
@@ -190,6 +213,255 @@ def brain_call(method: str, path: str, body: dict | None = None, http_timeout: i
             return error.code, json.loads(error.read() or b"{}")
         except ValueError:
             return error.code, {}
+
+
+class GroupMemoryIsOff(RuntimeError):
+    pass
+
+
+def groups_on() -> list[str]:
+    status, body = brain_call("GET", GROUPS_PATH)
+    if status == 404:
+        return []
+    if status != 200:
+        raise RuntimeError(f"the brain answered {status} for the list of groups")
+    return [group for group in body.get("groups") or [] if group.startswith(f"{CLIENT_NAME}:")]
+
+
+def switch_group(group: str, on: bool) -> bool:
+    status, body = brain_call("POST", f"{GROUPS_PATH}/switch", {"client": CLIENT_NAME, "group": group, "on": on})
+    if status != 200:
+        raise RuntimeError(f"the brain answered {status} when switching group memory")
+    return bool(body.get("changed"))
+
+
+def ask_in_group(group: str, person: int, name: str, messages: list[dict], own_words: bool, private: bool = False) -> dict:
+    status, body = brain_call("POST", f"{GROUPS_PATH}/chat", {
+        "client": CLIENT_NAME, "group": group, "speaker": {"id": f"{CLIENT_NAME}:{person}", "name": name},
+        "own_words": own_words, "private": private, "messages": messages}, BRAIN_TIMEOUT_SECONDS)
+    if status == 409:
+        raise GroupMemoryIsOff(group)
+    if status != 200:
+        raise RuntimeError(f"the brain answered {status} in a group")
+    return body
+
+
+def switched_line(on: bool, changed: bool) -> str:
+    if not changed:
+        return GROUP_MEMORY_SAME.format(state="on" if on else "off")
+    return GROUP_MEMORY_ON if on else GROUP_MEMORY_OFF
+
+
+def group_of(guild_id: int, channel_id: int | str) -> str:
+    return f"{CLIENT_NAME}:{guild_id}.{channel_id}"
+
+
+def has_group_memory(guild, channel_id: int) -> bool:
+    return guild is not None and client.get_guild(guild.id) is not None and group_of(guild.id, channel_id) in groups_with_memory
+
+
+def groups_without_an_answer() -> dict[str, float]:
+    try:
+        saved = json.loads(GROUP_CHECKS_FILE.read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+    return {key: since for key, since in saved.items() if isinstance(since, (int, float))} if isinstance(saved, dict) else {}
+
+
+def save_groups_without_an_answer(waiting: dict[str, float]) -> None:
+    pending = GROUP_CHECKS_FILE.with_name(GROUP_CHECKS_FILE.name + ".tmp")
+    try:
+        pending.write_text(json.dumps(waiting))
+        os.replace(pending, GROUP_CHECKS_FILE)
+    except OSError as error:
+        log.warning("couldn't keep how long the owner checks have gone unanswered: %s", error)
+
+
+def seconds_without_an_answer(place: int, has_answer: bool) -> float:
+    now = time.time()
+    waiting = groups_without_an_answer()
+    since = min(waiting.get(str(place), now), now)
+    kept = {key: value for key, value in waiting.items() if key != str(place)} | ({} if has_answer else {str(place): since})
+    if kept != waiting:
+        save_groups_without_an_answer(kept)
+    return 0 if has_answer else now - since
+
+
+def note_owner_here(guild_id: int) -> None:
+    owner_seen[guild_id] = time.monotonic()
+    seconds_without_an_answer(guild_id, has_answer=True)
+
+
+async def owner_is_here(guild) -> bool:
+    if guild.id in owner_seen and time.monotonic() - owner_seen[guild.id] < OWNER_CHECK_SECONDS:
+        return True
+    try:
+        await asyncio.wait_for(guild.fetch_member(OWNER_ID), GROUP_CHECK_SECONDS)
+    except (discord.HTTPException, *GROUP_ERRORS) as error:
+        log.warning("couldn't see the owner in a server: %s", error)
+        is_gone = getattr(error, "code", None) == UNKNOWN_MEMBER
+        if is_gone or seconds_without_an_answer(guild.id, has_answer=False) >= OWNER_UNKNOWN_SECONDS:
+            close_groups(is_in_server(guild.id))
+        return False
+    note_owner_here(guild.id)
+    return True
+
+
+def is_in_server(guild_id: int):
+    return lambda group: group.startswith(group_of(guild_id, ""))
+
+
+def note_the_owner(guild, user) -> None:
+    if user.id == OWNER_ID:
+        note_owner_here(guild.id)
+
+
+closing: set = set()
+
+
+def close_groups(is_gone) -> None:
+    gone = {group for group in groups_with_memory if is_gone(group)}
+    groups_with_memory.difference_update(gone)
+    drop_group_histories(is_gone)
+    for guild_id in [guild_id for guild_id in owner_seen if is_gone(group_of(guild_id, ""))]:
+        del owner_seen[guild_id]
+    task = asyncio.ensure_future(forget_groups(is_gone))
+    closing.add(task)
+    task.add_done_callback(closing.discard)
+
+
+async def answer_in_group(guild, channel_id: int, user, prompt: str, own_words: bool, private: bool = False) -> str | None:
+    key = (group_of(guild.id, channel_id), user.id)
+    history = group_histories[key]
+    asked = {"role": "user", "content": prompt}
+    messages = [{"role": "system", "content": DISCORD_NOTE}, *history, asked]
+    try:
+        answered = await asyncio.to_thread(ask_in_group, key[0], user.id, user.display_name, messages, own_words, private)
+        reply = answered["reply"]
+    except GroupMemoryIsOff:
+        groups_with_memory.discard(key[0])
+        drop_group_histories(lambda group: group == key[0])
+        return None
+    except (*GROUP_ERRORS, KeyError) as error:
+        log.error("group request failed: %s", error)
+        return GROUP_ANSWER_FAILED
+    if not answered.get("keep_history"):
+        group_histories.pop(key, None)
+    elif group_histories.get(key) is history and not private:
+        group_histories[key] = trimmed([*history, asked, {"role": "assistant", "content": reply}])
+    return reply
+
+
+async def may_switch(guild, user) -> bool:
+    if user.id == OWNER_ID:
+        return True
+    if user.id != guild.owner_id:
+        return False
+    try:
+        await asyncio.wait_for(guild.fetch_member(OWNER_ID), GROUP_CHECK_SECONDS)
+    except (discord.HTTPException, *GROUP_ERRORS):
+        return False
+    return True
+
+
+def drop_group_histories(is_gone) -> None:
+    for key in [key for key in list(group_histories) if is_gone(key[0])]:
+        group_histories.pop(key, None)
+
+
+async def set_group(group: str, on: bool) -> bool:
+    async with groups_lock:
+        changed = await asyncio.to_thread(switch_group, group, on)
+        (groups_with_memory.add if on else groups_with_memory.discard)(group)
+    guild_id = int(group.partition(":")[2].partition(".")[0])
+    if on or not any(map(is_in_server(guild_id), groups_with_memory)):
+        seconds_without_an_answer(guild_id, has_answer=True)
+    drop_group_histories(lambda known: known == group)
+    return changed
+
+
+async def switch_group_memory(guild, channel_id: int, user, on: bool | None) -> tuple[str, bool]:
+    if guild is None or client.get_guild(guild.id) is None or not await may_switch(guild, user):
+        return GROUP_MEMORY_NOT_YOURS, False
+    if on is None:
+        return GROUPS_HELP, False
+    try:
+        changed = await set_group(group_of(guild.id, channel_id), on)
+    except GROUP_ERRORS as error:
+        log.warning("couldn't switch group memory: %s", error)
+        return GROUP_MEMORY_FAILED, False
+    return switched_line(on, changed), changed
+
+
+def group_title(group: str) -> str:
+    guild_id, channel_id = map(int, group.partition(":")[2].split("."))
+    guild = client.get_guild(guild_id)
+    channel = guild and guild.get_channel_or_thread(channel_id)
+    return f"{guild.name if guild else 'a server I left'} / {channel.name if channel else 'a channel I cannot see'}"
+
+
+async def manage_groups(on: bool | None, group: str) -> str:
+    try:
+        known = await asyncio.to_thread(groups_on)
+        if on is False and f"{CLIENT_NAME}:{group}" in known:
+            return switched_line(False, await set_group(f"{CLIENT_NAME}:{group}", False))
+    except GROUP_ERRORS as error:
+        log.warning("couldn't manage group memory: %s", error)
+        return GROUP_MEMORY_FAILED
+    if not known:
+        return NO_GROUPS_ON
+    lines = [f"{group_title(name)}: {name.partition(':')[2]}" for name in known]
+    return "\n".join([GROUPS_ON_HEADING, *lines, GROUPS_IN_PRIVATE_HELP])
+
+
+async def forget_groups(is_gone) -> None:
+    while True:
+        try:
+            for group in filter(is_gone, await asyncio.to_thread(groups_on)):
+                await set_group(group, False)
+            return
+        except GROUP_ERRORS as error:
+            log.warning("couldn't delete what was kept about people in a left group yet: %s", error)
+            await asyncio.sleep(CARD_RETRY_SECONDS)
+
+
+async def is_deleted(guild, channel_id: int) -> bool:
+    if guild.get_channel_or_thread(channel_id) is not None:
+        return False
+    try:
+        await client.fetch_channel(channel_id)
+    except discord.HTTPException as error:
+        if error.code == UNKNOWN_CHANNEL:
+            return True
+        raise
+    return False
+
+
+async def check_groups() -> None:
+    if not client.is_ready():
+        return
+    async with groups_lock:
+        on = await asyncio.to_thread(groups_on)
+        groups_with_memory.clear()
+        groups_with_memory.update(on)
+    for group in on:
+        guild_id, channel_id = map(int, group.partition(":")[2].split("."))
+        guild = client.get_guild(guild_id)
+        try:
+            if guild is None or (await owner_is_here(guild) and await is_deleted(guild, channel_id)):
+                close_groups(lambda known, gone=group: known == gone)
+        except (discord.HTTPException, *GROUP_ERRORS) as error:
+            log.warning("couldn't check a group with group memory: %s", error)
+
+
+async def follow_groups() -> None:
+    while True:
+        try:
+            await check_groups()
+            await asyncio.sleep(OWNER_CHECK_SECONDS)
+        except GROUP_ERRORS as error:
+            log.warning("couldn't ask where group memory is on: %s", error)
+            await asyncio.sleep(CARD_RETRY_SECONDS)
 
 
 def answer_card(card_id: str, answer: str) -> tuple[str, dict | None]:
@@ -295,6 +567,7 @@ async def handle_card_button(interaction) -> bool:
 
 intents = discord.Intents.default()
 intents.message_content = True
+intents.members = os.environ.get("DISCORD_MEMBERS_INTENT", "").strip().lower() == "on"
 client = discord.Client(intents=intents, allowed_mentions=discord.AllowedMentions.none())
 tree = app_commands.CommandTree(client)
 
@@ -304,15 +577,41 @@ tree = app_commands.CommandTree(client)
 @app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
 async def arty(interaction: discord.Interaction, prompt: str, private: bool = False):
-    if interaction.user.id != OWNER_ID:
+    is_owner = interaction.user.id == OWNER_ID
+    in_group = not (is_owner and private) and has_group_memory(interaction.guild, interaction.channel_id)
+    if in_group:
+        note_the_owner(interaction.guild, interaction.user)
+    if not is_owner and not (in_group and await owner_is_here(interaction.guild)):
         await interaction.response.send_message(NOT_YOURS, ephemeral=True)
         return
     await interaction.response.defer(ephemeral=private, thinking=True)
-    reply = await answer(f"channel-{interaction.channel_id}", prompt, shared=not private)
+    reply = None
+    if in_group:
+        reply = await answer_in_group(interaction.guild, interaction.channel_id, interaction.user, prompt, own_words=True, private=private)
+    if reply is None:
+        reply = await answer(f"channel-{interaction.channel_id}", prompt, shared=not private) if is_owner else NOT_YOURS
     parts, files = await reply_parts(reply)
     for index, part in enumerate(parts):
         last = index == len(parts) - 1
         await interaction.followup.send(part, ephemeral=private, **({"files": files} if last and files else {}))
+
+
+@tree.command(name="groupmemory", description="Remember what each person here says about themselves (server owner only)")
+@app_commands.describe(on="True to switch it on in this channel, False to switch it off and delete what was kept",
+                       group="In a direct message to Arty: the group to switch off, as listed")
+@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=False)
+async def groupmemory(interaction: discord.Interaction, on: bool | None = None, group: str = ""):
+    if interaction.guild is None and interaction.user.id == OWNER_ID:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        for part in chunks(await manage_groups(on, group.strip())):
+            await interaction.followup.send(part, ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    line, changed = await switch_group_memory(interaction.guild, interaction.channel_id, interaction.user, on)
+    await interaction.followup.send(SWITCHED if changed else line, ephemeral=True)
+    if changed:
+        await interaction.followup.send(line, ephemeral=False)
 
 
 @tree.context_menu(name="Ask Arty")
@@ -332,16 +631,28 @@ async def ask_about_message(interaction: discord.Interaction, message: discord.M
 
 @client.event
 async def on_message(message: discord.Message):
-    if message.author.bot or message.author.id != OWNER_ID:
-        return
+    is_owner = message.author.id == OWNER_ID
     is_dm = isinstance(message.channel, discord.DMChannel)
+    if message.author.bot or message.webhook_id or (is_dm and not is_owner):
+        return
+    in_group = not is_dm and has_group_memory(message.guild, message.channel.id)
+    if in_group:
+        note_the_owner(message.guild, message.author)
     if not is_dm and client.user not in message.mentions:
         return
     prompt = re.sub(rf"<@!?{client.user.id}>", "", message.content).strip()
     if not prompt:
         return
+    if not is_owner and not (in_group and await owner_is_here(message.guild)):
+        return
     async with message.channel.typing():
-        reply = await answer(f"channel-{message.channel.id}", prompt, shared=not is_dm, passes_on=passes_on_words(message))
+        reply = None
+        if in_group:
+            reply = await answer_in_group(message.guild, message.channel.id, message.author, prompt, not passes_on_words(message))
+        if reply is None and not is_owner:
+            return
+        if reply is None:
+            reply = await answer(f"channel-{message.channel.id}", prompt, shared=not is_dm, passes_on=passes_on_words(message))
     parts, files = await reply_parts(reply)
     await message.reply(parts[0], mention_author=False, **({"files": files} if len(parts) == 1 and files else {}))
     for index, part in enumerate(parts[1:], start=2):
@@ -374,12 +685,34 @@ async def on_interaction(interaction: discord.Interaction):
 
 
 @client.event
+async def on_guild_remove(guild: discord.Guild):
+    close_groups(is_in_server(guild.id))
+
+
+@client.event
+async def on_raw_member_remove(payload):
+    if payload.user.id == OWNER_ID:
+        close_groups(is_in_server(payload.guild_id))
+
+
+@client.event
+async def on_guild_channel_delete(channel):
+    close_groups(lambda group: group == group_of(channel.guild.id, channel.id))
+
+
+@client.event
+async def on_raw_thread_delete(payload):
+    close_groups(lambda group: group == group_of(payload.guild_id, payload.thread_id))
+
+
+@client.event
 async def on_ready():
     synced = await tree.sync()
     log.info("logged in as %s; %d commands synced; owner %s", client.user, len(synced), OWNER_ID)
     await update_avatar()
     if not following_cards:
         following_cards.append(asyncio.create_task(follow_cards()))
+        following_cards.append(asyncio.create_task(follow_groups()))
 
 
 if __name__ == "__main__":

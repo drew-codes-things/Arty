@@ -70,6 +70,11 @@ def may_offer(config: dict, model: str, tool_name: str) -> bool:
     return any(fnmatch.fnmatchcase(tool_name, pattern) for pattern in remote_tool_patterns(config, model))
 
 
+def is_harmless_tool(config: dict, tool_name: str) -> bool:
+    return not tool_name.startswith(AI_DESKTOP_PREFIX) and any(
+        fnmatch.fnmatchcase(tool_name, pattern) for pattern in listed(config, REMOTE_TOOLS))
+
+
 def tools_for_model(config: dict, model: str, tools: list[dict]) -> list[dict]:
     return [tool for tool in tools if may_offer(config, model, tool["function"]["name"])]
 

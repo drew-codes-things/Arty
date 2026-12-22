@@ -11,7 +11,6 @@ Uses only the Python standard library: the Bot API is plain HTTPS, read with lon
   "t:<task id>:<action>" and are passed to the brain's task API.
 Pairing: until an owner is set, the bot ignores everyone except a user who sends
 /pair <code> with the code from config.env; that user's id is saved to owner.txt.
-Anyone else is ignored and their messages never reach Arty.
 
 Runs as a PufferPanel server on the home server; settings come from config.env in its folder.
 """
@@ -36,6 +35,7 @@ HERE = Path(__file__).resolve().parent
 OWNER_FILE = HERE / "owner.txt"
 OFFSET_FILE = HERE / ".offset"
 CARDS_FILE = HERE / "sent-cards.json"
+GROUP_CHECKS_FILE = HERE / "group-checks.json"
 HISTORY_MESSAGES = 8  # sent with each message: 8 to 12 (see trimmed)
 HISTORY_STEP_MESSAGES = 4
 TELEGRAM_LIMIT = 4096
@@ -47,6 +47,25 @@ SHARED_PLACE_NOTE = "This chat is shared: other people can read Arty's replies h
 OTHER_PERSON_NOTE = "This message passes on words written by someone other than the owner."
 PASSED_ON_FIELD = "passed_on"
 PRIVATE_CHAT = "private"
+GROUPS_PATH = "/v1/groups"
+GROUP_MEMORY_ON = ("Group memory is on: from now on I remember simple things each person here tells me about themselves, only for them and only in "
+                   "this group, and anyone can say \"what do you know about me here\", \"forget what I said\" or \"don't remember me\".")
+GROUP_MEMORY_OFF = "Group memory is off, and I've deleted everything I kept about people in this group."
+GROUP_MEMORY_SAME = "Group memory was already {state} here."
+GROUP_MEMORY_NOT_YOURS = "Only this group's owner or the person who runs me can switch group memory."
+GROUP_MEMORY_FAILED = "I couldn't switch group memory just now. Try again in a moment."
+GROUP_ANSWER_FAILED = "I couldn't answer just now. Try again in a moment."
+OWNER_CHECK_SECONDS = 300
+OWNER_UNKNOWN_SECONDS = 7 * 24 * 3600
+NO_GROUPS_ON = "Group memory is off everywhere."
+GROUPS_ON_HEADING = "Group memory is on in:"
+GROUP_COMMAND = re.compile(r"/groupmemory(?:@(?P<bot>\w+))?(?:\s+(?P<state>on|off))?(?:\s+(?P<group>-\d{1,20}))?", re.IGNORECASE)
+GROUP_COMMAND_HELP = "Send /groupmemory on or /groupmemory off."
+GROUP_COMMAND_IN_PRIVATE = ("Send /groupmemory on in the group itself. Here, /groupmemory lists the groups where it is on, and "
+                            "/groupmemory off with a group's number switches it off there.")
+GONE_STATUSES = ("left", "kicked")
+GONE_ERRORS = ("forbidden", "chat not found", "upgraded to a supergroup", "user not found", "member not found", "participant_id_invalid")
+NOT_OWN_WORDS_ENTITIES = {"blockquote", "expandable_blockquote", "code", "pre", "text_mention"}
 FORWARD_MARKERS = ("forward_origin", "forward_from", "forward_from_chat", "forward_from_message_id", "forward_sender_name",
                    "forward_signature", "forward_date", "is_automatic_forward")
 
@@ -100,6 +119,11 @@ ATTACHMENT_KINDS = [("voice", "voice-note.ogg", "audio/ogg"), ("audio", "audio.m
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
 log = logging.getLogger("arty-telegram")
 histories: dict[int, list] = defaultdict(list)
+group_histories: dict[tuple[int, int], list] = defaultdict(list)
+groups_with_memory: set[str] = set()
+groups_lock = threading.Lock()
+owner_seen: dict[int, float] = {}
+checks_lock = threading.Lock()
 
 
 def as_history(asked: dict, passes_on: bool) -> dict:
@@ -434,6 +458,273 @@ def system_note(chat_type: str, forwarded: bool = False) -> str:
     return "\n\n".join(notes)
 
 
+class GroupMemoryIsOff(RuntimeError):
+    pass
+
+
+def groups_on() -> list[str]:
+    status, body = brain_call("GET", GROUPS_PATH)
+    if status == 404:
+        return []
+    if status != 200:
+        raise RuntimeError(f"the brain answered {status} for the list of groups")
+    return [group for group in body.get("groups") or [] if group.startswith(f"{CLIENT_NAME}:")]
+
+
+def switch_group(group: str, on: bool) -> bool:
+    status, body = brain_call("POST", f"{GROUPS_PATH}/switch", {"client": CLIENT_NAME, "group": group, "on": on})
+    if status != 200:
+        raise RuntimeError(f"the brain answered {status} when switching group memory")
+    return bool(body.get("changed"))
+
+
+def ask_in_group(group: str, person: int, name: str, messages: list[dict], own_words: bool) -> dict:
+    status, body = brain_call("POST", f"{GROUPS_PATH}/chat", {
+        "client": CLIENT_NAME, "group": group, "speaker": {"id": f"{CLIENT_NAME}:{person}", "name": name},
+        "own_words": own_words, "messages": messages}, BRAIN_TIMEOUT_SECONDS)
+    if status == 409:
+        raise GroupMemoryIsOff(group)
+    if status != 200:
+        raise RuntimeError(f"the brain answered {status} in a group")
+    return body
+
+
+def switched_line(on: bool, changed: bool) -> str:
+    if not changed:
+        return GROUP_MEMORY_SAME.format(state="on" if on else "off")
+    return GROUP_MEMORY_ON if on else GROUP_MEMORY_OFF
+
+
+def group_of(chat_id: int) -> str:
+    return f"{CLIENT_NAME}:{chat_id}"
+
+
+def is_member(chat_id: int, user_id: int) -> bool:
+    try:
+        member = telegram("getChatMember", chat_id=chat_id, user_id=user_id)
+    except RuntimeError as error:
+        if any(gone in str(error).lower() for gone in GONE_ERRORS):
+            return False
+        raise
+    return member["status"] not in GONE_STATUSES and member.get("is_member", True)
+
+
+def set_group(chat_id: int, on: bool) -> bool:
+    with groups_lock:
+        changed = switch_group(group_of(chat_id), on)
+        (groups_with_memory.add if on else groups_with_memory.discard)(group_of(chat_id))
+    seconds_without_an_answer(chat_id, has_answer=True)
+    drop_group_histories(chat_id)
+    return changed
+
+
+def groups_without_an_answer() -> dict[str, float]:
+    try:
+        saved = json.loads(GROUP_CHECKS_FILE.read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+    return {key: since for key, since in saved.items() if isinstance(since, (int, float))} if isinstance(saved, dict) else {}
+
+
+def save_groups_without_an_answer(waiting: dict[str, float]) -> None:
+    pending = GROUP_CHECKS_FILE.with_name(GROUP_CHECKS_FILE.name + ".tmp")
+    try:
+        pending.write_text(json.dumps(waiting))
+        os.replace(pending, GROUP_CHECKS_FILE)
+    except OSError as error:
+        log.warning("couldn't keep how long the owner checks have gone unanswered: %s", error)
+
+
+def seconds_without_an_answer(place: int, has_answer: bool) -> float:
+    now = time.time()
+    with checks_lock:
+        waiting = groups_without_an_answer()
+        since = min(waiting.get(str(place), now), now)
+        kept = {key: value for key, value in waiting.items() if key != str(place)} | ({} if has_answer else {str(place): since})
+        if kept != waiting:
+            save_groups_without_an_answer(kept)
+    return 0 if has_answer else now - since
+
+
+def note_owner_here(chat_id: int) -> None:
+    owner_seen[chat_id] = time.monotonic()
+    seconds_without_an_answer(chat_id, has_answer=True)
+
+
+def owner_is_here(chat_id: int, owner: int) -> bool:
+    if chat_id in owner_seen and time.monotonic() - owner_seen[chat_id] < OWNER_CHECK_SECONDS:
+        return True
+    try:
+        is_here = is_member(chat_id, owner)
+    except NETWORK_ERRORS as error:
+        log.warning("couldn't check that the owner is still in a group: %s", error)
+        if seconds_without_an_answer(chat_id, has_answer=False) >= OWNER_UNKNOWN_SECONDS:
+            close_group(chat_id)
+        return False
+    if not is_here:
+        close_group(chat_id)
+        return False
+    note_owner_here(chat_id)
+    return True
+
+
+def close_group(chat_id: int) -> None:
+    owner_seen.pop(chat_id, None)
+    groups_with_memory.discard(group_of(chat_id))
+    drop_group_histories(chat_id)
+    threading.Thread(target=until_it_works, args=(lambda: set_group(chat_id, False),), daemon=True).start()
+
+
+def may_switch(chat_id: int, sender: int, owner: int) -> bool:
+    if sender == owner:
+        return True
+    is_group_owner = telegram("getChatMember", chat_id=chat_id, user_id=sender)["status"] == "creator"
+    return is_group_owner and is_member(chat_id, owner)
+
+
+def switch_group_memory(message: dict, state: str | None, owner: int) -> None:
+    chat_id, sender, reply_to = message["chat"]["id"], message["from"]["id"], message["message_id"]
+    is_known_to_be_on = group_of(chat_id) in groups_with_memory
+    try:
+        if not may_switch(chat_id, sender, owner):
+            if is_known_to_be_on:
+                reply(chat_id, GROUP_MEMORY_NOT_YOURS, reply_to)
+            return
+        line = GROUP_COMMAND_HELP if state is None else switched_line(state.lower() == "on", set_group(chat_id, state.lower() == "on"))
+    except NETWORK_ERRORS as error:
+        log.warning("couldn't switch group memory: %s", error)
+        if sender != owner and not is_known_to_be_on:
+            return
+        line = GROUP_MEMORY_FAILED
+    reply(chat_id, line, reply_to)
+
+
+def group_title(chat_id: int) -> str:
+    try:
+        return telegram("getChat", chat_id=chat_id).get("title") or "a group"
+    except NETWORK_ERRORS:
+        return "a group I can't open"
+
+
+def groups_line() -> str:
+    chat_ids = [int(group.partition(":")[2]) for group in groups_on()]
+    if not chat_ids:
+        return NO_GROUPS_ON
+    return "\n".join([GROUPS_ON_HEADING, *(f"{group_title(chat_id)}: {chat_id}" for chat_id in chat_ids),
+                      "Send /groupmemory off and the number to switch one off."])
+
+
+def manage_groups(chat_id: int, state: str | None, group: str | None) -> None:
+    try:
+        if state is None:
+            line = groups_line()
+        elif state.lower() == "off" and group:
+            line = switched_line(False, set_group(int(group), False))
+        else:
+            line = GROUP_COMMAND_IN_PRIVATE
+    except NETWORK_ERRORS as error:
+        log.warning("couldn't manage group memory: %s", error)
+        line = GROUP_MEMORY_FAILED
+    reply(chat_id, line)
+
+
+def drop_group_histories(chat_id: int) -> None:
+    for key in [key for key in list(group_histories) if key[0] == chat_id]:
+        group_histories.pop(key, None)
+
+
+def is_a_person(message: dict) -> bool:
+    return "from" in message and not message["from"].get("is_bot") and "sender_chat" not in message
+
+
+def is_own_words(message: dict) -> bool:
+    entities = [*(message.get("entities") or []), *(message.get("caption_entities") or [])]
+    return not (is_forwarded(message) or message.get("via_bot")
+                or any(entity.get("type") in NOT_OWN_WORDS_ENTITIES for entity in entities))
+
+
+def answer_in_group(message: dict, prompt: str) -> None:
+    chat_id, sender = message["chat"]["id"], message["from"]
+    key = (chat_id, sender["id"])
+    history = group_histories[key]
+    asked = {"role": "user", "content": prompt}
+    name = " ".join(filter(None, (sender.get("first_name"), sender.get("last_name"))))
+    done = threading.Event()
+    threading.Thread(target=keep_typing, args=(chat_id, done), daemon=True).start()
+    try:
+        answered = ask_in_group(group_of(chat_id), sender["id"], name,
+                                [{"role": "system", "content": TELEGRAM_NOTE}, *history, asked], is_own_words(message))
+        text = answered["reply"]
+    except GroupMemoryIsOff:
+        raise
+    except (*NETWORK_ERRORS, KeyError) as error:
+        log.error("group request failed: %s", error)
+        reply(chat_id, GROUP_ANSWER_FAILED, reply_to=message["message_id"])
+        return
+    finally:
+        done.set()
+    if not answered.get("keep_history"):
+        group_histories.pop(key, None)
+    elif group_histories.get(key) is history:
+        group_histories[key] = trimmed([*history, asked, {"role": "assistant", "content": text}])
+    reply(chat_id, text, reply_to=message["message_id"])
+
+
+def handled_in_group(message: dict, me: dict, owner: int) -> bool:
+    chat_id = message["chat"]["id"]
+    if group_of(chat_id) not in groups_with_memory or not is_a_person(message):
+        return False
+    if message["from"]["id"] == owner:
+        note_owner_here(chat_id)
+    if not (prompt := prompt_for(message, me)):
+        return False
+    if not owner_is_here(chat_id, owner):
+        return True
+    try:
+        answer_in_group(message, prompt)
+    except GroupMemoryIsOff:
+        groups_with_memory.discard(group_of(chat_id))
+        drop_group_histories(chat_id)
+        return False
+    return True
+
+
+def check_groups(me: dict, owner: int | None) -> None:
+    with groups_lock:
+        on = groups_on()
+        groups_with_memory.clear()
+        groups_with_memory.update(on)
+    for chat_id in [int(group.partition(":")[2]) for group in on]:
+        try:
+            if (owner is None or owner_is_here(chat_id, owner)) and not is_member(chat_id, me["id"]):
+                close_group(chat_id)
+        except NETWORK_ERRORS as error:
+            log.warning("couldn't check a group with group memory: %s", error)
+
+
+def follow_groups(me: dict) -> None:
+    while True:
+        until_it_works(lambda: check_groups(me, owner_id()))
+        time.sleep(OWNER_CHECK_SECONDS)
+
+
+def has_left(change: dict) -> bool:
+    member = change["new_chat_member"]
+    return member["status"] in GONE_STATUSES or not member.get("is_member", True)
+
+
+def handle_member_change(change: dict, me: dict) -> None:
+    who = change["new_chat_member"]["user"]["id"]
+    if has_left(change) and who in (me["id"], owner_id()) and change["chat"]["type"] != PRIVATE_CHAT:
+        close_group(change["chat"]["id"])
+
+
+def handle_someone_leaving(message: dict) -> None:
+    left = message.get("left_chat_member")
+    if left and left["id"] == owner_id() and group_of(message["chat"]["id"]) in groups_with_memory:
+        close_group(message["chat"]["id"])
+
+
 def handle(message: dict, me: dict):
     sender = (message.get("from") or {}).get("id")
     chat_id = message["chat"]["id"]
@@ -454,10 +745,20 @@ def handle(message: dict, me: dict):
         log.info("paired with owner %s", sender)
         reply(chat_id, "Paired. I'm Arty, and from now on I only listen to you.")
         return
+    command = GROUP_COMMAND.fullmatch(text)
+    if command and is_a_person(message) and (command["bot"] or me["username"]).lower() == me["username"].lower():
+        if message["chat"]["type"] != PRIVATE_CHAT:
+            switch_group_memory(message, command["state"], owner)
+        elif sender == owner:
+            manage_groups(chat_id, command["state"], command["group"])
+        return
+    if handled_in_group(message, me, owner):
+        return
     if sender != owner:
         return
     if re.match(rf"^/new(@{me['username']})?$", text):
         histories[chat_id].clear()
+        group_histories.pop((chat_id, sender), None)
         reply(chat_id, "Fresh start: I've forgotten this chat's recent messages (my long-term memory stays).")
         return
     if re.match(r"^/start\b", text):
@@ -522,6 +823,7 @@ def message_worker():
 
 
 incoming: queue.Queue = queue.Queue()
+ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member", "chat_member"]
 
 
 def until_it_works(step):
@@ -529,7 +831,7 @@ def until_it_works(step):
         try:
             return step()
         except NETWORK_ERRORS as error:
-            log.warning("can't reach Telegram yet: %s", error)
+            log.warning("not reachable yet: %s", error)
             time.sleep(RETRY_SECONDS)
 
 
@@ -537,6 +839,9 @@ def start_up() -> dict:
     me = telegram("getMe")
     telegram("setMyCommands", commands=[{"command": "arty", "description": "Ask Arty"},
                                         {"command": "new", "description": "Start a fresh conversation"}])
+    telegram("setMyCommands", scope={"type": "all_chat_administrators"},
+             commands=[{"command": "arty", "description": "Ask Arty"}, {"command": "new", "description": "Start a fresh conversation"},
+                       {"command": "groupmemory", "description": "Group memory on or off (group owner)"}])
     return me
 
 
@@ -570,10 +875,11 @@ def main():
     offset = read_offset()
     threading.Thread(target=message_worker, name="messages", daemon=True).start()
     threading.Thread(target=follow_cards, name="allow-cards", daemon=True).start()
+    threading.Thread(target=follow_groups, args=(me,), name="groups", daemon=True).start()
     while True:
         try:
             updates = telegram("getUpdates", http_timeout=POLL_SECONDS + 10, offset=offset,
-                               timeout=POLL_SECONDS, allowed_updates=["message", "callback_query"])
+                               timeout=POLL_SECONDS, allowed_updates=ALLOWED_UPDATES)
         except NETWORK_ERRORS as error:
             log.warning("polling failed: %s", error)
             time.sleep(RETRY_SECONDS)
@@ -583,9 +889,12 @@ def main():
             save_offset(offset)
             try:
                 if "message" in update:
+                    handle_someone_leaving(update["message"])
                     incoming.put((update["message"], me))
                 elif "callback_query" in update:
                     handle_callback(update["callback_query"])  # quick, so straight away
+                elif "my_chat_member" in update or "chat_member" in update:
+                    handle_member_change(update.get("my_chat_member") or update["chat_member"], me)
             except Exception:  # one bad update must never stop the bot
                 log.exception("handling an update failed")
 

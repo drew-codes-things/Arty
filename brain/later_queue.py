@@ -17,12 +17,14 @@ import held_actions
 import memory_tidy
 import notify
 import passed_on
+import person_memory
 import quick
 import schedules
 import secret_scrub
 import server_alerts
 import store
 import style
+import turn_limits
 import weekly_recap
 from api_support import ApiError, list_limit
 import archive
@@ -42,7 +44,9 @@ SWITCH = "later_queue"
 ASKED_COLUMN = "asked"
 CHAT_COLUMN = "chat"
 CONFIDENCE_COLUMN = "confidence"
-ADDED_COLUMNS = {ASKED_COLUMN: "REAL", CONFIDENCE_COLUMN: "INTEGER", CHAT_COLUMN: "TEXT NOT NULL DEFAULT ''"}
+SHARED_COLUMN = "shared"
+ADDED_COLUMNS = {ASKED_COLUMN: "REAL", CONFIDENCE_COLUMN: "INTEGER", CHAT_COLUMN: "TEXT NOT NULL DEFAULT ''",
+                 SHARED_COLUMN: "INTEGER NOT NULL DEFAULT 0"}
 DEFAULT_MOST = 10
 LARGEST_MOST = 50
 DEFAULT_EXPIRE_HOURS = 12
@@ -229,30 +233,30 @@ def stricter_confidence(kept: int | None, asked: int | None) -> int | None:
     return max((value for value in (kept, asked) if value is not None), default=None)
 
 
-def with_stricter_confidence(connection, row, asked: int | None):
-    wanted = stricter_confidence(row[CONFIDENCE_COLUMN], asked)
-    if wanted == row[CONFIDENCE_COLUMN]:
+def with_stricter_rules(connection, row, asked: int | None, shared: bool):
+    wanted = stricter_confidence(row[CONFIDENCE_COLUMN], asked), int(shared or row[SHARED_COLUMN])
+    if wanted == (row[CONFIDENCE_COLUMN], row[SHARED_COLUMN]):
         return row
-    connection.execute(f"UPDATE later SET {CONFIDENCE_COLUMN} = ? WHERE id = ?", (wanted, row["id"]))
+    connection.execute(f"UPDATE later SET {CONFIDENCE_COLUMN} = ?, {SHARED_COLUMN} = ? WHERE id = ?", (*wanted, row["id"]))
     return connection.execute("SELECT * FROM later WHERE id = ?", (row["id"],)).fetchone()
 
 
 def add(config: dict, message: str, context: list[dict], client: str, asked: float | None = None,
-        confidence: int | None = None) -> tuple[dict, bool]:
+        confidence: int | None = None, shared: bool = False) -> tuple[dict, bool]:
     with store.write_lock, store.connect() as connection:
         same = connection.execute("SELECT * FROM later WHERE message = ? AND status IN (?, ?) ORDER BY id LIMIT 1",
                                   (message, WAITING, ANSWERING)).fetchone()
         if same is not None:
             log.info("that message is already waiting to be answered later (%s)", same["id"])
-            return public(with_stricter_confidence(connection, same, confidence)), False
+            return public(with_stricter_rules(connection, same, confidence, shared)), False
         waiting = connection.execute("SELECT COUNT(*) FROM later WHERE status IN (?, ?)", (WAITING, ANSWERING)).fetchone()[0]
         if waiting >= most_waiting(config):
             raise QueueFull(FULL.format(most=most_waiting(config)))
         cursor = connection.execute(
-            f"INSERT INTO later (message, context, client, status, created, {ASKED_COLUMN}, {CONFIDENCE_COLUMN}, {CHAT_COLUMN}) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            f"INSERT INTO later (message, context, client, status, created, {ASKED_COLUMN}, {CONFIDENCE_COLUMN}, {CHAT_COLUMN}, {SHARED_COLUMN}) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (message, json.dumps(context, ensure_ascii=False), client[:32], WAITING, time.time(), asked, confidence,
-             archive.current_chat.get()))
+             archive.current_chat.get(), int(shared)))
         row = connection.execute("SELECT * FROM later WHERE id = ?", (cursor.lastrowid,)).fetchone()
     log.info("queued a message to answer when the GPU is free (%s)", row["id"])
     return public(row), True
@@ -356,7 +360,7 @@ def offer_reply(config: dict, said: str, messages: list, client: str, client_sys
         return OFFER.format(why=why, wait=wait_words(config))
     try:
         add(config, passed_on.kept_words(config, said), conversation_context(messages[:-1]), client,
-            confidence=confidence_check.threshold())
+            confidence=confidence_check.threshold(), shared=person_memory.is_shared_place(messages))
     except QueueFull:
         log.info("the answer-later queue filled up just now, so this message is answered straight away")
         return None
@@ -371,13 +375,13 @@ def after_offer(config: dict, messages: list, client: str, said: str, asked: flo
                 confidence: int | None = None) -> tuple[str, object] | None:
     if not follows_an_offer(messages) or not is_switched_on(config):
         return None
-    if NOW.match(said):
+    if NOW.match(said) or (turn_limits.is_private() and YES.match(said)):
         return ANSWER_NOW, messages[:-2]
     if not YES.match(said):
         return None
     try:
         add(config, user_words(message_text(messages[-3]), client), conversation_context(messages[:-3]), client, asked,
-            confidence)
+            confidence, person_memory.is_shared_place(messages))
     except QueueFull:
         log.info("the answer-later queue filled up after the offer, so the question is answered now")
         return ANSWER_NOW, messages[:-2]
@@ -413,7 +417,8 @@ def answer_one(item: dict, run_turn) -> str:
     if needs_doing(item["message"]):
         log.info("queued message %s asks for something to be done; not run while the user is away", item["id"])
         return delivered(item, NEEDS_DOING, [])
-    messages = [{"role": "system", "content": LATER_NOTE}, *json.loads(item["context"] or "[]"),
+    notes = "\n\n".join([LATER_NOTE, *([person_memory.SHARED_PLACE_NOTE] if item.get(SHARED_COLUMN) else [])])
+    messages = [{"role": "system", "content": notes}, *json.loads(item["context"] or "[]"),
                 {"role": "user", "content": item["message"], date_gap.TIME_FIELD: item.get(ASKED_COLUMN) or item["created"]}]
     try:
         with offers_off(), archive.in_chat(item.get(CHAT_COLUMN) or ""):

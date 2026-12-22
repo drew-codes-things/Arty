@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import content_rules
 import memory_control
+import online_sharing
 import tool_guide
 
 from archive import recent_exchanges
@@ -49,6 +50,11 @@ def system_prompt(config, client_system="", background=False, toolless=False):
     return f"{system}\n\n{PRIVATE_INSTRUCTIONS}"
 
 
+def allow_own_instructions(config: dict) -> None:
+    online_sharing.allow(config.get("persona", ""), with_persona_left_out(config).get("persona", ""), config.get("system_prompt", ""),
+                         content_rules.safety_prompt(config), TOOLLESS_NOTE, BACKGROUND_INSTRUCTIONS, PRIVATE_INSTRUCTIONS)
+
+
 def with_memories_left_out(config: dict) -> dict:
     return {**config, "own_memories": "", "recent_exchanges": 0}
 
@@ -62,6 +68,7 @@ def with_persona_left_out(config: dict) -> dict:
 
 def with_tool_guide(instructions: str, tools: list, first: list[str] = ()) -> str:
     guide = tool_guide.guide(tool_guide.offered_names(tools), first)
+    online_sharing.allow(guide)
     return f"{instructions}\n\n{guide}" if guide else instructions
 
 
@@ -79,7 +86,9 @@ def current_context(config, request: str = ""):
     recent = recent_exchanges(config)
     if recent:
         known += RECENT_HEADING + recent
-    return known + "\n\n" + time_line(config)
+    now = time_line(config)
+    online_sharing.allow(NO_MEMORIES, now)
+    return known + "\n\n" + now
 
 
 def local_zone(config) -> ZoneInfo:

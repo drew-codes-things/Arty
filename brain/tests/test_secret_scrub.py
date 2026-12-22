@@ -283,8 +283,10 @@ class ToolErrors(Remembered):
         self.assertTrue(result.endswith(secret_scrub.MASK))
 
     def ran_through_the_agent_loop(self, carried) -> str:
-        turn = unittest.mock.Mock(tool_log=[])
+        turn = unittest.mock.Mock(tool_log=[], recent_tools=(), run=unittest.mock.Mock(looked_up=None),
+                                  context={}, messages=[], all_tools=[], state={"typed": []})
         turn.run.client = "made-up-client"
+        turn.run.client_tools = None
         recorded = unittest.mock.Mock()
         with unittest.mock.patch.object(agent_loop, "was_offered", return_value=True), \
                 unittest.mock.patch.object(agent_loop, "end_if_the_user_stopped"), \

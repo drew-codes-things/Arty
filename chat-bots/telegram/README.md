@@ -28,12 +28,30 @@ except Allow cards (below).
 - **Private chat** - every message goes to Arty.
 - **Groups** - `/arty <text>`, an @mention, or a reply to one of Arty's messages. Everyone in the group can read the
   reply, so Arty leaves out what it remembers about you there and doesn't use its memory tools.
+- **Group memory** - off by default. `/groupmemory on` in a group (from you, or from the group's owner while you are in
+  it) lets everyone there talk to Arty, and Arty remembers simple things about each person, only for that person
+  and only in that group. The bot says so once in the group.
+  Without being asked it keeps only what to call someone, how they like replies, and likes, dislikes and games made of
+  words on its own list. A job, a town, studies, pets or a hobby is kept only when the person says "remember that I
+  ...", and Arty then says what it kept. Health, religion, sexuality, politics, crime, money, addresses, phone numbers,
+  passwords, other people and anything about a child are not kept, though the name of a place can still reveal
+  something, and nothing at all about someone who says they are under 18 ([the exact
+  rule](../../docs/API.md#memory-and-history)).
+  Anyone can ask "what do you know about me here", "forget what I said" or "don't remember me". You are one more person
+  there: no tools and none of your memory.
+  `/groupmemory off`, or removing the bot, deletes it all. If a group becomes a supergroup, switch it on again.
+  It works only while you are in the group: when you leave, the bot stops answering there and deletes it all, at once
+  when Telegram tells it (for certain when the bot is an administrator), otherwise within 5 minutes or so. While it
+  can't check that you are there it answers nobody else and deletes nothing. After 7 days without any answer it switches
+  itself off; you writing in the group starts those days again. They are kept in `group-checks.json` beside the bot.
+  In your private chat, `/groupmemory` lists the groups where it is on and `/groupmemory off <number>` switches one off.
 - **Forwards** - a message you forward to Arty is someone else's words: Arty can explain or answer it, but never
   saves it as something you said and can't change its memory on its say-so.
 - **Attachments** - photos, voice notes, audio, video and files go to Arty; files it makes come back as Telegram
   files.
 - **Fresh start** - `/new` forgets the current conversation in that chat.
-- **Owner only** - after pairing, everyone else is ignored and their messages never reach Arty.
+- **Owner only** - after pairing, everyone else is ignored and their messages never reach Arty, except in groups where
+  group memory is on.
 - **Allow cards** - each Allow card a background job raises arrives with Allow and Deny buttons. Answer it here or
   anywhere else and the message changes to "Allowed by ...", "Denied by ...", "Withdrawn" or "Expired" and loses its
   buttons. Which cards were sent is kept in `sent-cards.json` beside the bot.

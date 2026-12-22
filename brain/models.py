@@ -16,6 +16,7 @@ from typing import NamedTuple
 
 import named_model
 import notify
+import online_models
 import pc_lease
 from settings import CONFIG_FILE, ARTY_ENGINE_URL
 
@@ -32,6 +33,7 @@ VRAM_BUDGET_MB = 11500
 LOAD_OVERHEAD = 1.2
 UNLOAD_WAIT_SECONDS = 30
 UNLOAD_POLL_SECONDS = 0.5
+ENGINE_PROBE_SECONDS = 5
 STAT_UTIME_FIELD = 11
 STAT_STIME_FIELD = 12
 TCP_TABLES = ("tcp", "tcp6")
@@ -297,6 +299,8 @@ def manual_rpc_activity(alias: str, proc_root=None) -> RunnerActivity | None:
 def _engine(path: str, body: dict | None = None, timeout: int = 30):
     if body is not None and path in ("/api/chat", "/api/generate"):
         import engine_guard
+        import online_sharing
+        body = online_sharing.on_its_way_out(path, body)
         engine_guard.wait_for_manual_rpc(str(body.get("model") or ""))
     data = json.dumps(body).encode() if body is not None else None
     request = urllib.request.Request(f"{ARTY_ENGINE_URL}{path}", data=data, headers={"Content-Type": "application/json"})
@@ -313,6 +317,12 @@ def _parameter_billions(details: dict) -> float:
 
 
 def installed(refresh: bool = False) -> list[dict]:
+    on_the_engine = engine_models(refresh)
+    online = online_models.entries()
+    return [*on_the_engine, *online] if online else on_the_engine
+
+
+def engine_models(refresh: bool = False) -> list[dict]:
     """Installed models: name, size in billions of parameters, and whether they support tools/vision."""
     with _cache_lock:
         if not refresh and time.time() - _cache["at"] < CACHE_SECONDS:
@@ -646,6 +656,14 @@ def _listed_as(listed: list[dict], name: str) -> dict | None:
     return next((model for model in listed if model["name"] == name or model["name"] == f"{name}:latest"), None)
 
 
+def engine_answers() -> bool:
+    try:
+        _engine("/api/tags", timeout=ENGINE_PROBE_SECONDS)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def engine_name_of(name: str) -> str:
     with _cache_lock:
         known = _engine_names.get(name)
@@ -665,6 +683,8 @@ def engine_name_of(name: str) -> str:
 
 
 def find(name: str) -> dict | None:
+    if online := online_models.entry(name):
+        return online
     listed = installed()
     found = _listed_as(listed, name)
     if found or not name or is_remote(name):

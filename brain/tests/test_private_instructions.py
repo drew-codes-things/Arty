@@ -36,6 +36,7 @@ import run_requests  # noqa: E402
 import safety  # noqa: E402
 import steering  # noqa: E402
 import timing  # noqa: E402
+import turn_sources  # noqa: E402
 from test_agent_mode import CONFIG, READ_FILE  # noqa: E402
 from test_review_tonight import FakeEngine, FakeHub, said  # noqa: E402
 from test_round_timings import TimedEngine, answer, offline_turns  # noqa: E402
@@ -796,6 +797,7 @@ class NumberedFileReads(ClientTurns):
         read = {"function": {"name": "read_file", "arguments": {"path": path}}}
         earlier = [{"role": "user", "content": said_text}, {"role": "assistant", "content": "", "tool_calls": [read]},
                    {"role": "tool", "content": shown, "tool_name": "read_file"}]
+        turn_sources.keep_step([read], [], earlier[:1])
         return self.turn(*messages, said_text="go on", system=CLI_SYSTEM, earlier=earlier,
                          client_tools=(READ_FILE, WRITE_FILE, EDIT_TOOL))
 

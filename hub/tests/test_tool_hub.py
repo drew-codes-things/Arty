@@ -529,6 +529,7 @@ class Settings(unittest.TestCase):
     def test_the_shipped_config_loads(self):
         servers = tool_hub.load_servers(REPO / "mcp" / "tool-hub.json")
         self.assertEqual(list(servers), ["memory", "time", "fetch", "sequential-thinking", "workspace", "research", "homelab"])
+        self.assertEqual(servers["sequential-thinking"].env["DISABLE_THOUGHT_LOGGING"], "true")
 
 
 if __name__ == "__main__":

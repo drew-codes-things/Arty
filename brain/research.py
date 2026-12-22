@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 import outbound_watch
 import quick
 import source_check
+import turn_limits
 
 PAGES = 4
 PAGE_CHARS = 5000         # enough for the substance of a page; more only slows the model
@@ -289,9 +290,9 @@ def check_premise(question: str, notes: str, complete) -> tuple[str, str]:
         if not correction:  # "WRONG" and nothing more: ask what (the notes are cached, so it's quick)
             correction = complete(CORRECTION_PROMPT.format(question=question, notes=notes)).strip().split("\n")[0].strip(' "')
         if contradicts_question(correction, question):
-            log.info("question has a false premise: %s", correction[:160])
+            log.info("question has a false premise: %s", turn_limits.for_the_log(correction[:160]))
             return "wrong", correction
-        log.info("ignored a correction that doesn't contradict the question: %s", correction[:160])
+        log.info("ignored a correction that doesn't contradict the question: %s", turn_limits.for_the_log(correction[:160]))
         return "fine", ""
     if verdict == "fine" and SAYS_MISSING.search(rest[:300]):
         verdict = "missing"
@@ -392,7 +393,7 @@ def gather(query: str, call_tool, complete, pages: int, browser: bool,
             if stops_early and len(sources) >= ENOUGH_SOURCES and len(sources) < pages:
                 checked, correction = check_premise(query, "\n\n".join(notes), quick_complete)
                 if checked == "fine":
-                    log.info("%d sources answer %r; not reading more", len(sources), query[:80])
+                    log.info("%d sources answer %r; not reading more", len(sources), turn_limits.for_the_log(query[:80]))
                     verdict = checked
                     break
     finally:
@@ -439,7 +440,7 @@ def run(question: str, call_tool, complete, pages: int = PAGES, browser: bool = 
         notes = [f"[1] (search results)\n{search}"]
     verdict, correction = (verdict, "") if verdict else check_premise(query, "\n\n".join(notes), classify)
     if verdict == "missing" and (subject := subject_of(query, complete)):
-        log.info("nothing answered %r; searching for its subject: %s", query[:80], subject)
+        log.info("nothing answered %r; searching for its subject: %s", turn_limits.for_the_log(query[:80]), turn_limits.for_the_log(subject))
         _, more_sources, more_notes, _, more_tried = gather(subject, call_tool, complete, pages, browser, classify)
         pages_tried += more_tried
         if more_notes:

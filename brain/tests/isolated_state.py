@@ -8,10 +8,13 @@ FOLDER = Path(tempfile.mkdtemp(prefix="arty-test-state-"))
 PATHS = {"RECALL_LEFT_OUT_FILE": FOLDER / "left-out-of-recall.json", "RECALL_KEY_FILE": FOLDER / "secrets" / "recall-left-out.key",
          "LEARNED_LOG": FOLDER / "learned.jsonl", "MEMORY_VERSIONS_FILE": FOLDER / "memory-versions.jsonl",
          "FAIL_CASES_DIR": FOLDER / "fail-cases", "MEMORY_EVIDENCE_FILE": FOLDER / "memory-evidence.json",
-         "MEMORY_DOUBTS_FILE": FOLDER / "memory-doubts.json", "PERSON_MEMORY_FILE": FOLDER / "person-memory.json"}
+         "MEMORY_DOUBTS_FILE": FOLDER / "memory-doubts.json", "PERSON_MEMORY_FILE": FOLDER / "person-memory.json",
+         "TURN_SOURCES_FILE": FOLDER / "turn-sources.json"}
 
 
 def isolate() -> None:
+    FOLDER.mkdir(exist_ok=True)
+    PATHS["TURN_SOURCES_FILE"].write_text("{}")
     for setting, path in PATHS.items():
         os.environ[setting] = str(path)
     if (memory_facts := sys.modules.get("memory_facts")) is not None:

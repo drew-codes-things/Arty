@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from urllib.parse import urlsplit
 
+import turn_limits
 from reply_rules import TOOL_FAILED
 
 log = logging.getLogger("brain.sources")
@@ -659,7 +660,7 @@ def unconfirmed_review(asked: str, answer: str, read: list[Source], sources: lis
         passage = passage_with(nearest.text, sorted(claim_names(answer)) + key_words(answer))
         nearest_part = NEAREST_PAGE.format(url=nearest.url, described=described(nearest), passage=quoted(passage),
                                            version=asked)
-    log.info("a researched answer named version %s but no page read covers it; noted under it", asked)
+    log.info("a researched answer named version %s but no page read covers it; noted under it", turn_limits.for_the_log(asked))
     return Review(UNCONFIRMED, answer, asked, sources=sources, note=UNCONFIRMED_NOTE.format(version=asked) + nearest_part)
 
 
@@ -673,7 +674,8 @@ def out_of_date_review(asked: str, answer: str, newest: Source, read: list[Sourc
     if older is not None:
         note += OLDER_PAGE_LINE.format(old_url=older.url, old_described=described(older),
                                        old_passage=quoted(passage_with(older.text, names)))
-    log.info("a researched answer for version %s named %s, which %s lists as removed; noted under it", asked, names, newest.url)
+    log.info("a researched answer for version %s named %s, which %s lists as removed; noted under it",
+             turn_limits.for_the_log(asked), turn_limits.for_the_log(names), newest.url)
     return Review(OUT_OF_DATE, answer, asked, newest, passage, sources, note)
 
 
@@ -684,18 +686,19 @@ def unbacked_review(asked: str, answer: str, newest: Source, read: list[Source],
                       and any(mentions(source.text, name) for name in names)), None)
     if any(mentions(newest.text, name) for name in names):
         log.info("a researched answer for version %s named %s, which %s mentions without backing; noted under it",
-                 asked, names, newest.url)
+                 turn_limits.for_the_log(asked), turn_limits.for_the_log(names), newest.url)
         passage = passage_with(newest.text, names + [asked])
         note = UNSAID_NOTE.format(version=asked, url=newest.url, described=described(newest),
                                   names=shown_names(names, [answer, newest.text]), passage=quoted(passage))
         return Review(NOT_BACKED, answer, asked, newest, passage, sources, note)
     if elsewhere is None:
-        log.info("a researched answer for version %s named %s, which no page read mentions; noted under it", asked, names)
+        log.info("a researched answer for version %s named %s, which no page read mentions; noted under it",
+                 turn_limits.for_the_log(asked), turn_limits.for_the_log(names))
         note = NO_BACKING_NOTE.format(names=shown_names(names, [answer]), version=asked, url=newest.url,
                                       described=described(newest), passage=quoted(passage))
         return Review(NOT_BACKED, answer, asked, newest, passage, sources, note)
     log.info("a researched answer for version %s named %s, which only another version's page backs; noted under it",
-             asked, names)
+             turn_limits.for_the_log(asked), turn_limits.for_the_log(names))
     note = NOT_BACKED_NOTE.format(names=shown_names(names, [answer]), version=asked, old_url=elsewhere.url,
                                   old_described=described(elsewhere), url=newest.url, described=described(newest),
                                   passage=quoted(passage))

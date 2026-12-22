@@ -28,6 +28,15 @@ WRAPPER_VALUED_OPTIONS = {
     "xargs": frozenset({"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--max-args",
                         "--max-procs", "--max-chars", "--replace", "--max-lines", "--process-slot-var"}),
     "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
+    "flock": frozenset({"-w", "--wait", "--timeout", "-E", "--conflict-exit-code"}),
+    "watch": frozenset({"-n", "--interval", "-q", "--equexit", "-s", "--shotsdir"}),
+    "parallel": frozenset({"-j", "--jobs", "-a", "--arg-file", "-I", "-N", "-n", "-L", "-S", "--sshlogin", "--delay", "--timeout",
+                           "--joblog", "--colsep", "-C", "-d", "--delimiter"}),
+    "chrt": frozenset({"-T", "-P", "-D"}),
+    "taskset": frozenset(),
+    "chroot": frozenset(),
+    "eval": frozenset(),
+    "unbuffer": frozenset(),
     "busybox": frozenset(),
     "toybox": frozenset(),
     "sh": frozenset({"-o", "+o", "-O", "+O"}),
@@ -45,6 +54,7 @@ UV_VALUED_OPTIONS = frozenset({"--with", "--with-editable", "--with-requirements
                                "--extra-index-url", "--find-links", "-f", "--config-file", "--cache-dir"})
 RUNNER_SUBCOMMANDS = {"uv": ("run", UV_VALUED_OPTIONS)}
 WRAPPERS_WITH_A_DURATION = frozenset({"timeout"})
+WRAPPERS_WITH_AN_OPERAND = frozenset({"flock", "chrt", "taskset", "chroot"})
 WINDOWS_SWITCH_WRAPPERS = frozenset({"cmd"})
 GIT_VALUED_OPTIONS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix",
                                 "--exec-path", "--attr-source"})
@@ -124,6 +134,8 @@ def command_start(words: list[str]) -> int:
                                        wrapper in WINDOWS_SWITCH_WRAPPERS)
             if wrapper in WRAPPERS_WITH_A_DURATION and position < len(words) and DURATION.fullmatch(words[position]):
                 position += 1
+            if wrapper in WRAPPERS_WITH_AN_OPERAND:
+                position = skipped_options(words, position + 1, WRAPPER_VALUED_OPTIONS[wrapper])
         elif runner := next((name for name in program_names(word) if name in RUNNER_SUBCOMMANDS), None):
             subcommand, valued = RUNNER_SUBCOMMANDS[runner]
             after = skipped_options(words, position + 1, valued)

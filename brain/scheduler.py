@@ -12,6 +12,7 @@ import desktop_look
 import email_watch
 import engine_guard
 import expiry
+import group_memory
 import inbox_tidy
 import jobs
 import memory_tidy
@@ -243,6 +244,7 @@ def scheduler_tick(now: datetime):
     guarded("quiet hours summary", quiet_hours.deliver_summary)
     guarded("watchers", start_owner_watchers)
     guarded("share links", share_links.sweep)
+    guarded("group memory", group_memory.sweep)
 
 
 def scheduler_loop():

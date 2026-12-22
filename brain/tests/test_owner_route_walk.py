@@ -85,7 +85,8 @@ OPEN_BEFORE_THE_KEY_CHECK = {
 MAIN_KEY_ONLY_ROUTES = (("GET", "/v1/ratings/export"), ("GET", "/v1/phone-link/offers/1"), ("POST", "/v1/rules"),
                         ("POST", "/v1/phone-link/offers"), ("POST", "/v1/devices"), ("POST", "/v1/device/approve"),
                         ("POST", "/v1/devices/1/remote-control"), ("DELETE", "/v1/devices/1"), ("GET", "/v1/outbound"),
-                        ("GET", "/v1/fail-cases"), ("POST", "/v1/fail-cases"), ("DELETE", "/v1/fail-cases/1"))
+                        ("GET", "/v1/fail-cases"), ("POST", "/v1/fail-cases"), ("DELETE", "/v1/fail-cases/1"),
+                        ("GET", "/v1/groups"), ("POST", "/v1/groups"))
 MAIN_KEY_CHECK = "require_main_key"
 
 

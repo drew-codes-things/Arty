@@ -64,7 +64,7 @@ covering how to install it, how to use it, and what it's been run and tested on.
 | [Arty CLI](https://github.com/drew-codes-things/ArtyCode) | Arty in your terminal on Linux and Windows, its own repository (ArtyCode) | Own repository |
 | [ArtyBox](https://github.com/drew-codes-things/ArtyBox) | Talk with Arty through an animated character in your browser, served by the brain at `/artybox/`; its own repository (ArtyBox), built with [`apps/artybox/`](apps/artybox/README.md) | Own repository |
 | [Voice](voice/README.md) | The room mic and speakers hub, and the "Hey Arty" voice assistant | Installed from this repository |
-| [Telegram](chat-bots/telegram/README.md) and [Discord](chat-bots/discord/README.md) bots | Arty in chat apps, owner-only | Installed from this repository |
+| [Telegram](chat-bots/telegram/README.md) and [Discord](chat-bots/discord/README.md) bots | Arty in chat apps, owner-only unless group memory is on in a group | Installed from this repository |
 | [Arty's PC](arty-pc/README.md) | Scripts for Arty's own computer: its browser agent, terminal, document reader and desktop look | Installed from this repository |
 | [Gmail Reader](extensions/gmail/README.md) | Chrome extension that lets Arty's PC read your Gmail | Installed from this repository |
 | `doclib/` and `code-runner/` | The docs library and the sandboxed code runner behind checked coding answers | Installed from this repository |

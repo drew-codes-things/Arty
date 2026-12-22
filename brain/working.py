@@ -5,6 +5,7 @@ from datetime import datetime
 import code_sandbox
 import connections
 import question_kinds
+import turn_limits
 
 log = logging.getLogger("brain.working")
 
@@ -76,12 +77,12 @@ def work_out(text: str, complete=None) -> str:
         try:
             printed, problem = printed_answer(program)
         except code_sandbox.RunnerUnavailable as error:
-            log.warning("couldn't work out %r exactly: %s", question[:80], error)
+            log.warning("couldn't work out %r exactly: %s", turn_limits.for_the_log(question[:80]), error)
             return COULD_NOT_WORK_OUT
         if printed:
-            log.info("worked out %r exactly with a program", question[:80])
+            log.info("worked out %r exactly with a program", turn_limits.for_the_log(question[:80]))
             return WORKED_OUT.format(printed=shown_steps(printed))
-    log.warning("couldn't work out %r exactly: %s", question[:80], problem[:200])
+    log.warning("couldn't work out %r exactly: %s", turn_limits.for_the_log(question[:80]), turn_limits.for_the_log(problem[:200]))
     return COULD_NOT_WORK_OUT
 
 

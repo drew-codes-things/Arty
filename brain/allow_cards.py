@@ -10,6 +10,7 @@ import announcements
 import notify
 import remote_sessions
 import store
+import turn_limits
 
 OWNER = "owner"
 TASK_KIND = "task"
@@ -24,6 +25,8 @@ CARD_ID = re.compile(r"[0-9a-f]{16}")
 TASK_CARD_SECONDS = 30 * 24 * 3600
 CHAT_CARD_SECONDS = 24 * 3600
 STOPPED_TURNS_KEPT = 500
+PRIVATE_CARDS_KEPT = 500
+PRIVATE_CARD_TEXT = "a private chat is waiting for your answer there"
 SURFACES = {"telegram": "Telegram", "discord": "Discord", "iphone": "the iPhone app", "android": "the Android app",
             "desktop": "Arty Desktop", "voice": "voice", "web": "the web page"}
 NOT_AN_ANSWER_SOURCE = ("Only a tap in one of Arty's apps or bots, or a spoken or typed yes, answers an Allow card. A "
@@ -53,6 +56,8 @@ log = logging.getLogger("brain.allow_cards")
 changed = threading.Condition()
 _stopped_lock = threading.Lock()
 _stopped_turns: OrderedDict[str, None] = OrderedDict()
+_private_lock = threading.Lock()
+_private_cards: OrderedDict[str, tuple[str, str]] = OrderedDict()
 
 
 @dataclass(frozen=True)
@@ -103,8 +108,26 @@ def expire_due() -> None:
         announce_closed(card)
 
 
+def keep_private_text(card_id: str, owner: str, text: str) -> None:
+    with _private_lock:
+        _private_cards[card_id] = (owner, text)
+        while len(_private_cards) > PRIVATE_CARDS_KEPT:
+            _private_cards.popitem(last=False)
+
+
+def newest_chat_card(owner: str, text: str) -> dict | None:
+    with _private_lock:
+        private = next((card_id for card_id in reversed(_private_cards) if _private_cards[card_id] == (owner, text)), None)
+    found = [store.get_allow_card(private) if private else None, store.newest_card_for(owner, CHAT_KIND, text)]
+    return max((card for card in found if card), key=lambda card: card["created"], default=None)
+
+
 def raise_chat_card(owner: str, turn: str, text: str) -> str:
-    card = store.add_allow_card(new_card_id(), owner, CHAT_KIND, text, time.time() + CHAT_CARD_SECONDS, turn=turn)
+    card_id, shown = new_card_id(), text
+    if turn_limits.is_private():
+        shown = PRIVATE_CARD_TEXT
+        keep_private_text(card_id, owner, text)
+    card = store.add_allow_card(card_id, owner, CHAT_KIND, shown, time.time() + CHAT_CARD_SECONDS, turn=turn)
     if was_stopped(turn):
         store.withdraw_turn_cards(turn)
     tell_followers()
@@ -198,7 +221,7 @@ def announce_task_withdrawn(task_id: int) -> None:
 
 
 def use_chat_yes(owner: str, reason: str, answer_key: str) -> str | None:
-    card = store.newest_card_for(owner, CHAT_KIND, reason)
+    card = newest_chat_card(owner, reason)
     if card is None:
         return NO_OPEN_CARD_REPLY
     if store.close_allow_card(card["id"], owner, ALLOWED, CHAT_YES_LABEL, answer_key):

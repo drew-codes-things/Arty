@@ -26,6 +26,8 @@ for key, name in (("BRAIN_DB", "arty.db"), ("BRAIN_FILES", "files"), ("CALENDAR_
                   ("EMAIL_WATCH_STATE", "email-watch.json"), ("DESKTOP_LOOK_STATE", "desktop-look.json")):
     os.environ.setdefault(key, os.path.join(_scratch, name))
 
+import growth  # noqa: E402
+
 from test_memory_edits import FakeMemory  # noqa: E402
 from test_review_brain import Server  # noqa: E402
 
@@ -294,6 +296,25 @@ class OneOffOrLasting(MemoryWorld):
                      "From now on, in this chat or any other chat, call me Rob"):
             with self.subTest(said=said):
                 self.assertEqual(self.say([user(said)]), f"Sure, Rob.\n\n{control.saved_note('Wants this from now on: call me Rob')}")
+
+    def test_what_is_wanted_from_now_on_is_read_without_its_edges(self):
+        control = module("memory_control")
+        saved = "Wants this from now on: call me Rob"
+        for said, fact in (("From now on: call me Rob!  \n", saved), ("hey arty, please from now on\n\n,\n call me Rob.", saved),
+                           ("From now on call me Rob , in this chat or any other , ", saved), ("From now on, call me Rob?", ""),
+                           ("From now on call me\n\nRob", "Wants this from now on: call me\n\nRob"), ("From now on.", ""), ("From now on, ", ""),
+                           ("From now on, " + "a" * control.MOST_LASTING_CHARS, "Wants this from now on: " + "a" * control.MOST_LASTING_CHARS),
+                           ("From now on, " + "a" * (control.MOST_LASTING_CHARS + 1), "")):
+            with self.subTest(said=said[:60]):
+                self.assertEqual(control.lasting_to_save(said), fact)
+
+    def test_reading_what_is_wanted_grows_no_faster_than_the_text(self):
+        control = module("memory_control")
+        for name, read in (("saved", control.lasting_to_save), ("scoped", control.is_scoped_instruction)):
+            for before, after in (("", "x"), ("from now on ", ""), ("from now on ", "?")):
+                for piece in ("\n", " ", "\n ", ", ", ",", "a ", "a\n\n", "from now on ", "in this chat or any other "):
+                    with self.subTest(name=name, before=before, after=after, piece=piece):
+                        self.assertIsNone(growth.first_size_that_grows_too_fast(read, piece, before, after))
 
     def test_a_time_word_and_a_comma_before_what_happened_is_still_saved(self):
         for said in ("This week, I started a new job at Acme.", "This week, we moved to a flat in York"):
@@ -612,8 +633,8 @@ class ForgottenFactsStayOutOfRetrieval(MemoryWorld):
         results = {recall_left_out.FORGET_TOOL: "Observations deleted successfully",
                    recall_left_out.ADD_TOOL: f"{connections.TOOL_ERROR}the memory store refused it"}
         turn = types.SimpleNamespace(config={"undo_window": False}, run=types.SimpleNamespace(background=False, task=None),
-                                     context={}, rules={}, approvals=False, chat_approved=None,
-                                     memory_changes=memory_facts.ModelChanges())
+                                     context={}, recent_tools=(), allowed_sends=[], rules={}, approvals=False,
+                                     chat_approved=None, memory_changes=memory_facts.ModelChanges())
         with unittest.mock.patch.object(connections.hub, "call", side_effect=lambda name, arguments: results[name]):
             for call in calls:
                 name = call["function"]["name"]

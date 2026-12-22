@@ -68,7 +68,7 @@ def turn_config(config: dict, messages: list) -> dict:
     if passes_on_other_words(messages):
         config = {**config, "auto_memory": False, "hidden_tools": hidden, PASSED_ON_WORDS: True}
     if is_shared_place(messages):
-        return {**config, "own_memories": "", "recent_exchanges": 0, "hidden_tools": hidden, SHARED_PLACE: True}
+        return {**config, "own_memories": "", "recent_exchanges": 0, "auto_memory": False, "hidden_tools": hidden, SHARED_PLACE: True}
     return config
 
 

@@ -1,6 +1,7 @@
 import logging
 import unicodedata
 
+import group_memory
 import memory_evidence
 import memory_facts
 import memory_versions
@@ -154,6 +155,7 @@ def forget_recent(call, request: dict) -> dict:
         log.warning("memory: %s, so nothing was forgotten", error)
         raise ApiError(503, LEARNED_LOG_TROUBLE) from error
     return memory_facts.with_outcome({"minutes": minutes, "removed": len(removed), "entities_removed": emptied,
+                                      "group_facts_removed": group_memory.forget_recent(minutes),
                                       "facts": [{"entity": name, "fact": fact} for name, fact in removed]}, outcomes)
 
 

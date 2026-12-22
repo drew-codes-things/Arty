@@ -14,6 +14,7 @@ from typing import NamedTuple
 
 import connections
 import engine_guard
+import group_memory
 import memory_doubts
 import memory_evidence
 import memory_recall
@@ -23,6 +24,7 @@ import models
 import notify
 import owner
 import recall_left_out
+import turn_limits
 
 from environment import HUB_KEY
 from settings import HUB_URL, ARTY_ENGINE_URL
@@ -172,7 +174,7 @@ def save_facts(facts, said_mark: str = "", source: str = memory_evidence.INFERRE
             body, route = {"entities": [{"name": about, "entityType": kind, "observations": [fact]}]}, "create_entities"
             entities[about.lower()] = {"name": about, "observations": [fact]}
         connections.http_json(f"{HUB_URL}/memory/{route}", body=body, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=20)
-        log.info("remembered: %s: %s", about, fact)
+        log.info("remembered: %s: %s", turn_limits.for_the_log(about), turn_limits.for_the_log(fact))
         name = existing["name"] if existing else about
         memory_evidence.note([(name, fact)], source, ref=said_mark, fresh=True)
         if clash is not None:
@@ -188,7 +190,7 @@ def replace_said(entity: dict, old: str) -> None:
                           body={"deletions": [{"entityName": entity["name"], "observations": [old]}]})
     entity["observations"] = [fact for fact in entity.get("observations") or [] if fact != old]
     drop_forgotten([(entity["name"], old)], corrected=True)
-    log.info("the owner said something new about %s, so the fact it replaces is gone", entity["name"])
+    log.info("the owner said something new about %s, so the fact it replaces is gone", turn_limits.for_the_log(entity["name"]))
 
 
 def keep_version(source: str, call=None) -> None:
@@ -705,6 +707,7 @@ DEFAULT_FORGET_MINUTES = 10
 MOST_FORGET_MINUTES = 24 * 60
 MINUTES_IN_HOUR = 60
 MEMORY_NOT_ANSWERING = "My memory store isn't answering just now, so I haven't forgotten anything. Try again in a minute."
+FROM_GROUPS = "- What people said about themselves in group chats ({count} saved)"
 LEARNED_LOG_UNREADABLE = ("I couldn't read my list of recently learned things, so I haven't forgotten anything. "
                           "Try again in a minute.")
 
@@ -753,8 +756,10 @@ def forget_window_reply(minutes: int) -> str:
     except (urllib.error.URLError, TimeoutError) as error:
         log.warning("couldn't forget the last %d minutes: the memory store failed: %s", minutes, error)
         return MEMORY_NOT_ANSWERING
+    from_groups = group_memory.forget_recent(minutes)
     lines = [f"- {name}: {fact}" for name, fact in removed]
     lines += [f"- {name}" for name in emptied if all(name != gone for gone, _ in removed)]
+    lines += [FROM_GROUPS.format(count=from_groups)] if from_groups else []
     if not lines:
         return f"I haven't learned anything new in {window_words(minutes)}, so there was nothing to forget."
     outcome = outcomes[-1] if outcomes else recall_left_out.Outcome()

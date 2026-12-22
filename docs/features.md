@@ -43,6 +43,11 @@
   making more of them right.
 - **Safe browsing** - logins, CAPTCHAs and bot checks are reported back to you, never got around.
 - **Everywhere** - desktop app, Android, iPhone and Quest (beta: your own virtual reality AI), voice, Telegram and Discord, all sharing one memory.
+- **Group memory** - off by default in Telegram and Discord groups. Switched on with `/groupmemory`, Arty keeps for
+  each person there, in that group only, what to call them, how they like replies, and everyday likes, dislikes and games
+  from its own list of words. A job, a town, studies, pets or a hobby is kept only when the person says "remember that
+  I ...", and private things are refused. It never mixes in your memory or anyone else's, lets each person see it, have it
+  forgotten or opt out, and stops when you leave the group ([the exact rule](API.md#memory-and-history)).
 - **Works with [starfire.ai](https://github.com/drew-codes-things/starfire.ai)** - add Arty to starfire as an
   OpenAI-compatible provider and chat with it in the browser, next to the plain models on your engine.
   starfire.ai is getting its own update too: a cleaner look with every control styled in both themes, and

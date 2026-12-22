@@ -18,6 +18,7 @@ import research
 import result_cards
 import secret_scrub
 import source_check
+import turn_limits
 import turn_manner
 import unknowable
 
@@ -197,7 +198,7 @@ def search(query: str, seconds: float) -> Found:
     try:
         text = called_search(connections.hub.call, {"query": query, "results": SEARCH_RESULTS}, seconds)
     except Exception as error:
-        log.warning("a fact search failed: %s", secret_scrub.error_text(error))
+        log.warning("a fact search failed: %s", turn_limits.for_the_log(secret_scrub.error_text(error)))
         return Found("", NOT_WORKING)
     if text == SLOW_SEARCH_RESULT:
         return Found("", TOO_SLOW)
@@ -267,7 +268,7 @@ def read_memory(config: dict) -> Memory | None:
     try:
         graph = within(MEMORY_SECONDS, memory_facts.memory_graph, None)
     except Exception as error:
-        log.warning("couldn't read what is private before a fact search: %s", secret_scrub.error_text(error))
+        log.warning("couldn't read what is private before a fact search: %s", turn_limits.for_the_log(secret_scrub.error_text(error)))
         return None
     return None if graph is None else Memory(graph, str(config.get("user_name") or ""))
 

@@ -76,7 +76,7 @@ import store
 counts = {}
 with store.connect() as connection:
     names = [row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
-    for name in ("tasks", "schedules", "later", "events", "approved_devices"):
+    for name in ("tasks", "schedules", "later", "events", "approved_devices", "memory_groups", "group_people", "group_facts"):
         if name in names:
             counts[name] = connection.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0]
 print(json.dumps(counts))

@@ -83,6 +83,58 @@ What the brain checks whatever the caller says:
   drafts, Nextcloud uploads, and starting or scheduling background work. The reason ends "asked for after reading
   outside content", so text in a page or an email can't quietly make Arty act. Reading more is never held back. Both
   lists can be changed in `brain.json`; the defaults are in `brain/policy.py`.
+- **Outside words, private things and an outside change together always ask.** The brain notes each source a turn
+  touches: outside words (a page, an email, a document, a passed-on message) and private things (memory, mail, files,
+  notes, the calendar). Once a chat holds both, every tool asks first unless `brain/known_tools.py` lists it, even when
+  approvals are turned off, the words were typed by you or a list above was emptied. `ONLY_READS` holds the tools that
+  only look things up, `STAYS_AT_HOME` the ones that only touch your own lists, notes, calendar, memory, reminders and
+  downloads; a tool that is new or unknown is in neither, so it asks. A listed tool still asks when it is given a web
+  address nobody gave, a search only when it carries a private number or code, and typing, clicking and key presses on a
+  page when they go beyond your own words or would submit something. The card shows every argument, with a fingerprint
+  for long ones, and ends by saying what was read and what is held. One yes covers exactly that action, once. Code
+  decides this, not the model. It carries over to later messages in the same chat, to background tasks and schedules the
+  turn starts, and through retries; a background step you said no to stays refused.
+  - **An address is read the way the tool that gets it reads it**: without `https://`, starting with `//`, in capitals,
+    with a user name, a port, a number for a host or wide characters, and `javascript:`, `data:` and `file:` too. It opens
+    without a card when you typed exactly that address or named the bare site, or when it is a known address.
+  - **What makes an address known.** Your own words, a page, search or status result, and an address opened before
+    anything private was in the chat. Text from a place the model can write to (lists, notes, memory, the calendar, tasks,
+    mail and drafts, files, documents, recent chats) only counts for sites the model did not write itself while both kinds
+    were in the chat, so a link that a list cut short or stuck to other text stays unknown. A file edited or built by a
+    command in the same chat gives no addresses at all, and neither does any tool not named in `GIVES_ADDRESSES`,
+    `SHOWS_FILES` or `KEEPS_WHAT_WAS_WRITTEN` in `brain/known_tools.py`.
+  - **Keys pressed on a page count as typed text**, one at a time or several in one press (`p+r+e`), read the way the
+    browser reads them (`brain/page_keys.py`). One letter passes as a shortcut; from the second on they must spell your own
+    words, Enter and Space ask after anything else, and pasting in any spelling and a key the browser does not know always
+    ask. Text with more than three signs you did not type asks as well.
+  - **Prices at a site you did not name** ask, because the shop's name goes out in a search.
+  - The last few exchanges shown to the model count too, when one of them read something outside and the action uses an
+    address, number or code from them that you did not type.
+  - Pictures in a reply are left out unless their address came from you, a result or the brain, and so are links that
+    carry a private number, name or code. Cards show such text with its picture and link marks broken, so nothing loads.
+  - Which replies and tasks used outside words is kept as hashes and tool names in `turn-sources.json`
+    (`TURN_SOURCES_FILE`), never as text. A chat with a reply or an app's step that has no entry there (the file is
+    missing or full, the history was edited or cut) counts as holding both kinds, so a risky action in it asks.
+  - **A message you passed on from someone else** counts as outside words for as long as it is in the chat, and nothing in
+    it counts as typed by you, whichever way the bot marked it.
+  - **Arty Desktop** (`"client": "desktop"`) asks on the computer itself before it runs a risky command, types, presses
+    keys, sends a message, or clicks or submits something outward, so the brain leaves those steps to it
+    (`ASKED_BY_THE_DESKTOP_APP`). Everything else it is handed, such as opening a new address, asks here first. A
+    command asks here too when it holds a host name or an address, whatever the program is
+    (`brain/command_addresses.py`), or looks up a package with a private word in it. Programs that run another program
+    (`flock`, `watch`, `xargs`, `sudo`), commands inside `$(...)` and joined lines are looked through, and a command
+    that cannot be read for certain asks: a program named by a variable or a pattern, or orders and hosts that come from
+    a pipe. An address you typed, with nothing private beside it, and ordinary local commands are left to the app.
+  - **Agent turns** (`X-Arty-Agent: 1`) are the one exception: the model gets only the client's own tools, the client did
+    all the reading, and it asks its user under its own permission rules, so the brain hands its calls over. A client
+    that sends this header without asking anyone has no card at all.
+  - **What this does not stop.** A choice between things that are all allowed can still say a little: which of a page's
+    own links is opened, which of your own words are typed, a click on "Next" or "Continue", or a single letter. The app
+    asks once per task before it uses the mouse and keyboard, not for each key, and not at all if you turned that
+    question off. A file name that is also a host name, such as `notes.sh`, counts as a file unless the program is one
+    that goes out. What a script, a build file or a line of program code does is not looked into. Sites the model wrote
+    are kept as hashes, 40,000 entries at most; when that list is full the oldest go.
+  `brain/tests/test_attack_pack.py` tries planted orders against all of this, and a release is not built if it fails.
 - **Email, Starfire Calendar and Starfire Drive actions always ask.** `email_send`, `email_reply`, the `calendar_app_` changes,
   `drive_save`, `drive_share` and `undo_app_action` show the exact recipients, text, time or file and wait for a plain
   yes in the chat, whatever the rules above say. They are refused in background and scheduled jobs, can't be called

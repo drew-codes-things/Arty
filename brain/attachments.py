@@ -9,6 +9,7 @@ from contextlib import contextmanager
 import connections
 import media
 import models
+import online_typed
 import passed_on
 
 from api_support import ApiError
@@ -203,5 +204,5 @@ def to_engine_messages(messages):
                              "tool_name": message.get("tool_name") or names.get(message.get("tool_call_id", ""), "")}
             out.append({**engine_result, "tool_call_id": message["tool_call_id"]} if message.get("tool_call_id") else engine_result)
         else:
-            out.append({**message, "content": message_text(message)})
+            out.append({**online_typed.without_the_mark(message), "content": message_text(message)})
     return out

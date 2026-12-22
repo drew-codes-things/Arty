@@ -13,6 +13,7 @@ from pathlib import Path
 import models
 import passed_on
 import recall_left_out
+import turn_limits
 
 from api_support import optional_int
 from reply_rules import NOT_FOR_ME, is_a_refusal, is_only_a_deflection, is_only_a_quiz_question
@@ -126,10 +127,10 @@ def is_left_out_of_recent(reply: str) -> bool:
     return is_only_a_deflection(reply) or is_a_refusal(reply) or is_only_a_quiz_question(reply)
 
 
-def recent_exchanges(config):
+def recent_records(config) -> list[dict]:
     wanted = int(config.get("recent_exchanges", 6))
     if wanted <= 0:
-        return ""
+        return []
     records, left = [], recall_left_out.left_out()
     for record in replayable_records(config):
         if recall_left_out.is_from_before_a_forget(record, left):
@@ -139,8 +140,18 @@ def recent_exchanges(config):
         records.append(record)
         if len(records) >= wanted:
             break
-    lines = [f"[{r['time'][:16].replace('T', ' ')}] User: {r['user'][:RECENT_CHARS]}\n  Arty (you): {r['assistant'][:RECENT_CHARS]}" for r in reversed(records)]
+    return records
+
+
+def recent_exchanges(config):
+    lines = [f"[{r['time'][:16].replace('T', ' ')}] User: {r['user'][:RECENT_CHARS]}\n  Arty (you): {r['assistant'][:RECENT_CHARS]}"
+             for r in reversed(recent_records(config))]
     return "\n".join(lines)
+
+
+def recent_tools(config) -> list[str]:
+    used = [name for record in recent_records(config) if isinstance(record.get("tools"), list) for name in record["tools"]]
+    return [name for name in dict.fromkeys(used) if isinstance(name, str)]
 
 
 def recall_records(config, query, limit=5, left_out=recall_left_out.LeftOut()):
@@ -167,6 +178,8 @@ def recall(config, query, limit=5):
 
 
 def archive_turn(config, user_text, answer, tools_used):
+    if turn_limits.is_private():
+        return
     folder = Path(config["conversations_dir"])
     folder.mkdir(parents=True, exist_ok=True)
     now = datetime.now()

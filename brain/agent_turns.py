@@ -8,6 +8,7 @@ import desktop_look
 import drafts
 import hidden_notes
 import model_choice
+import online_typed
 import policy
 import safety
 import screen_review
@@ -57,12 +58,12 @@ def agent_reply(config, messages, client_tools, on_text, on_thinking, client="",
             kind, reply = declined
             log.info("declined a %s request from an agent", kind)
             return reply, [f"safety_{kind}"], {}, None
-    typed = typed_texts(messages)
+    typed, typed_words = typed_texts(messages), online_typed.in_each_message(messages)
     messages, attached = expand_attachments(messages)
     conversation = to_engine_messages([m for m in messages if m.get("role") != "system"])
     client_system = "\n".join(message_text(m) for m in messages if m.get("role") == "system").strip()
     state = {"messages": conversation, "context": policy.starting_context(attached), "groups": ["files"] if attached else [],
-             "typed": typed}
+             "typed": typed, "typed_words": typed_words}
     tidy = without_em_dashes if content_rules.is_remote(config["model"]) else as_written
     draft = drafts.Draft(on_text, tidy, never_an_offer) if on_text else None
     connections.hub.refresh()

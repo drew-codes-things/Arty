@@ -50,10 +50,10 @@ SCOPED_TO_SOMETHING = re.compile(
     r"repository|script|code|function|class|module|email|message|draft|answer|reply|essay|post|page|spreadsheet|sheet|task|"
     r"story|letter|list|branch|notebook)s?\b(?!\s*,?\s*(?:or|and) (?:in )?(?:any|every|all) other)", re.IGNORECASE)
 EVERY_CHAT_SCOPE = re.compile(
-    r"\s*,?\s*\b(?:in|for) this (?:chat|conversation) (?:or|and) (?:in )?(?:any|every|all) others?(?: ones?| chats?| conversations?)?"
+    r"(?:(?<!\s)\s*,\s*|(?<!\s)\s+)?\b(?:in|for) this (?:chat|conversation) (?:or|and) (?:in )?(?:any|every|all) others?(?: ones?| chats?| conversations?)?"
     r"\s*,?\s*", re.IGNORECASE)
-FROM_NOW_ON = re.compile(ARTY_START + r"(?:please )?(?:from now on|going forward|in future)\s*[,:]?\s*(?P<what>[^?]+?)[.!]?\s*$",
-                         re.IGNORECASE | re.DOTALL)
+FROM_NOW_ON = re.compile(ARTY_START + r"(?:please )?(?:from now on|going forward|in future)", re.IGNORECASE)
+MOST_LASTING_CHARS = 20_000
 STATEMENT_START = re.compile(r"^(?:i|i'm|i am|my)\b", re.IGNORECASE)
 
 WHY_HEADING = "This is what I have saved that matches what I said:\n"
@@ -239,17 +239,25 @@ def lasting_fact(what: str) -> str:
     return memory_facts.as_fact(what) if STATEMENT_START.match(what) else f"Wants this from now on: {what}"
 
 
-def is_scoped_instruction(said: str) -> bool:
+def wanted_from_now_on(said: str) -> str:
     match = FROM_NOW_ON.match(said or "")
-    return bool(match) and bool(SCOPED_TO_SOMETHING.search(match.group("what")))
+    if not match or "?" in said[match.end():]:
+        return ""
+    what = said[match.end():].strip()
+    what = what[1:].lstrip() if what[:1] in (",", ":") else what
+    return (what[:-1] if what[-1:] in (".", "!") else what).strip(" ,")
+
+
+def is_scoped_instruction(said: str) -> bool:
+    return bool(SCOPED_TO_SOMETHING.search(wanted_from_now_on(said)))
 
 
 def lasting_to_save(said: str) -> str:
     said = EVERY_CHAT_SCOPE.sub(" ", said or "")
-    match = FROM_NOW_ON.match(said)
-    if not match or is_scoped_instruction(said) or memory_facts.SECRET_PATTERN.search(said) or memory_facts.is_one_off(said):
+    what = wanted_from_now_on(said)
+    if not what or len(what) > MOST_LASTING_CHARS or is_scoped_instruction(said) or memory_facts.SECRET_PATTERN.search(said) or memory_facts.is_one_off(said):
         return ""
-    fact = lasting_fact(match.group("what").strip(" ,"))
+    fact = lasting_fact(what)
     return fact if is_savable(fact) else ""
 
 

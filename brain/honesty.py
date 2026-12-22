@@ -7,6 +7,7 @@ import code_sandbox
 import connections
 import main_calls
 import models
+import turn_limits
 
 from archive import message_text
 from message_source import name_parts, sending_verbs_in
@@ -365,7 +366,7 @@ def acted_for_sure(tools_used: list[str], failed: list[tuple[str, str]]) -> bool
 
 
 def be_honest(answer: str, tools_used: list[str], failed: list[tuple[str, str]], already_sent: str = "",
-              request: str = "", model: str = "", keep_alive=None, prefix=None, sandbox_line: str = "") -> str:
+              request: str = "", model: str = "", keep_alive=None, prefix=None, sandbox_line: str = "", logs_words: bool = True) -> str:
     if acted_for_sure(tools_used, failed):
         return answer
     body, sandbox_line = code_sandbox.without_summary(answer, sandbox_line)
@@ -376,7 +377,8 @@ def be_honest(answer: str, tools_used: list[str], failed: list[tuple[str, str]],
     if not claims:
         return answer
     log.warning("reply claimed %d thing(s) the tools didn't do: corrected %s", len(claims),
-                "; ".join(repr(claim["text"].strip()[:120]) for claim in claims))
+                turn_limits.for_the_log("; ".join(repr(claim["text"].strip()[:120]) for claim in claims)) if logs_words
+                else "(words left out)")
     afterwards = []
     for claim in claims:
         text, correction = claim["text"].strip(), str(claim.get("correction") or "").strip()
