@@ -75,7 +75,8 @@ class StyleText(unittest.TestCase):
                 self.assertEqual(persona_guard.problems(persona_guard.tidied(text)), [])
 
     def test_the_example_persona_passes(self):
-        text = persona_guard.tidied((BRAIN_DIR / "persona.example.md").read_text())
+        example = next(path for name in ("persona.example.md", "persona.md") if (path := BRAIN_DIR / name).exists())
+        text = persona_guard.tidied(example.read_text())
         self.assertEqual(persona_guard.problems(text), [])
 
     def test_text_that_reaches_beyond_style_is_refused_with_the_words_shown(self):
