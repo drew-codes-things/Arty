@@ -199,9 +199,12 @@ def masked_prose_secret(match: re.Match) -> str:
     return f"{match.group(1)}{match.group(2)}{MASK}"
 
 
+def scrubbed_with_said_passwords(text) -> str:
+    return PROSE_SECRET.sub(masked_prose_secret, scrubbed(text))
+
+
 def scrubbed_for_sharing(text) -> str:
-    text = scrubbed(text)
-    text = PROSE_SECRET.sub(masked_prose_secret, text)
+    text = scrubbed_with_said_passwords(text)
     text = EMAIL_ADDRESS.sub(MASK, text)
     text = IPV4_ADDRESS.sub(masked_home_address, text)
     return IPV6_ADDRESS.sub(masked_home_address, text)
