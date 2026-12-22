@@ -41,6 +41,10 @@
   checker on), and fixes the code when it crashes or a result the question states comes out wrong. Other languages can
   be listed in `example_checks` in brain.json; they are off by default because the checks slowed answers without
   making more of them right.
+- **Feelings and gestures for a character** - a page that shows a talking character, such as ArtyBox, can ask for
+  them: the reply then says when to smile, look worried, nod or wave, and can ask to change into another outfit, which
+  the page always checks with you first. The words you read, hear and find in your history stay clean, and other apps
+  notice nothing. See `reply_tags` in the [API](API.md).
 - **Safe browsing** - logins, CAPTCHAs and bot checks are reported back to you, never got around.
 - **Everywhere** - desktop app, Android, iPhone and Quest (beta: your own virtual reality AI), voice, Telegram and Discord, all sharing one memory.
 - **Group memory** - off by default in Telegram and Discord groups. Switched on with `/groupmemory`, Arty keeps for

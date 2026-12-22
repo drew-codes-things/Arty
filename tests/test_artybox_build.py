@@ -13,6 +13,7 @@ BUILD = ARTYBOX_APP / "build.sh"
 BUILD_HELPERS = ("site-check.sh", "default-avatars.sha256")
 PINNED_PATH = "avatars/default.vrm"
 PINNED_BYTES = b"the freely licensed default"
+PINNED_CLIP = "animations/wave.vrma"
 RACE_FILES = 200
 RACE_RUNS = 5
 REFUSED = "was not copied"
@@ -92,6 +93,21 @@ class ArtyboxBuildGuardTest(unittest.TestCase):
     def test_a_character_that_is_not_pinned_is_refused(self):
         self.pin_default(PINNED_BYTES).write_bytes(PINNED_BYTES)
         (self.dist / "avatars" / "someone.vrm").write_bytes(b"someone else's character")
+        self.assert_refused()
+
+    def test_a_pinned_animation_is_copied_and_any_other_is_refused(self):
+        self.pins.write_text(f"{hashlib.sha256(PINNED_BYTES).hexdigest()}  {PINNED_CLIP}\n")
+        clip = self.dist / PINNED_CLIP
+        clip.parent.mkdir()
+        clip.write_bytes(PINNED_BYTES)
+        result = self.build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.site / PINNED_CLIP).read_bytes(), PINNED_BYTES)
+        shutil.rmtree(self.site)
+        clip.write_bytes(b"changed")
+        self.assert_refused()
+        clip.write_bytes(PINNED_BYTES)
+        (clip.parent / "bought.vrma").write_bytes(b"someone else's motion")
         self.assert_refused()
 
     def test_a_folder_that_cannot_be_read_stops_the_copy(self):

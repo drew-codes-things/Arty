@@ -13,6 +13,7 @@ import email_watch
 import engine_guard
 import expiry
 import group_memory
+import helper_jobs
 import inbox_tidy
 import jobs
 import memory_tidy
@@ -144,9 +145,10 @@ def run_schedule(schedule: dict, now: datetime):
         return
     if kind := briefing.kind_of(schedule["instructions"]):
         # Built by code from the real data (the model made up placeholder events); in the background.
-        start_background(send_briefing, "briefing", schedule["title"], kind)
+        start_background(run_briefing, "briefing", schedule, kind)
         return
-    created = store.create_task(schedule["title"], schedule["instructions"], "schedule", schedule["id"])
+    created = store.create_task(schedule["title"], schedule["instructions"], "schedule", schedule["id"],
+                                shown_title=schedule.get("shown_title") or "")
     store.update_schedule(schedule["id"], last_task_id=created["id"])
     log.info("schedule %s queued task %s", schedule["id"], created["id"])
 
@@ -257,16 +259,25 @@ def send_weekly_recap():
     weekly_recap.send_weekly_recap()
 
 
-def send_briefing(title: str, kind: str):
-    build_and_send_briefing(title, kind, notify.send)
+def run_briefing(schedule: dict, kind: str):
+    with helper_jobs.running_schedule(jobs.NAMES[jobs.BRIEFING], schedule) as shown:
+        if send_briefing(schedule["title"], kind):
+            shown.outcome = helper_jobs.DONE
 
 
-def build_and_send_briefing(title: str, kind: str, send):
+def send_briefing(title: str, kind: str) -> bool:
+    return build_and_send_briefing(title, kind, notify.send)
+
+
+def build_and_send_briefing(title: str, kind: str, send) -> bool:
+    is_built = False
     try:
         if not connections.hub.routes:
             connections.hub.refresh()
         text = briefing.build(kind, connections.hub.call, complete_without_thinking, connections.load_config().get("weather"))
+        is_built = True
     except Exception as error:  # a broken briefing must still say something, never vanish
         log.exception("%s briefing failed", kind)
         text = f"I couldn't put your {kind} briefing together ({secret_scrub.error_text(error)})."
     send(title, text, category=notify.ARTY)
+    return is_built

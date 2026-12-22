@@ -29,6 +29,7 @@ AVATAR_BYTES = b"glTF" + bytes(range(256)) * 8
 AUTH = {"Authorization": f"Bearer {API_KEY}"}
 CHARACTER = "/v1/artybox/character"
 CHARACTERS = "/v1/artybox/characters"
+CLIP_BYTES = b"glTF starter wave"
 DEFAULT_BYTES = b"glTF bundled default character"
 DISTINCT_KEY = "artybox-distinct-key-7f3c9e1a5b"
 CHUNK_PLUS_SOME = (1 << 20) + 4096
@@ -49,6 +50,11 @@ def make_site_folder() -> Path:
     (root / "assets" / "index-abc.css").write_text("body{margin:0}")
     (root / "portrait.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
     (root / "secret.vrm").write_bytes(b"not served as a site file")
+    (root / "animations").mkdir()
+    (root / "animations" / "wave.vrma").write_bytes(CLIP_BYTES)
+    (root / "animations" / "linked.vrma").symlink_to(root / "secret.vrm")
+    (root / "animations" / "owner.vrm").write_bytes(b"a character in the wrong folder")
+    (root / "loose.vrma").write_bytes(b"a motion in the wrong folder")
     (root.parent / "outside.html").write_text("outside")
     return root
 
@@ -91,6 +97,13 @@ class FindingSiteFiles(unittest.TestCase):
     def test_built_assets_are_found(self):
         self.assertEqual(artybox_app.find(["artybox", "assets", "index-abc.js"], self.root), (self.root / "assets" / "index-abc.js").resolve())
         self.assertEqual(artybox_app.find(["artybox", "portrait.svg"], self.root), (self.root / "portrait.svg").resolve())
+
+    def test_only_a_starter_animation_in_its_own_folder_is_found(self):
+        found = artybox_app.find(["artybox", "animations", "wave.vrma"], self.root)
+        self.assertEqual((found.read_bytes(), artybox_app.content_type(found)), (CLIP_BYTES, artybox_app.AVATAR_CONTENT_TYPE))
+        for segments in (["animations", "linked.vrma"], ["animations", "owner.vrm"], ["loose.vrma"], ["animations", "gone.vrma"],
+                         ["animations", "..", "loose.vrma"], ["animations", "../loose.vrma"], ["animations", "wave.vrma", "x"]):
+            self.assertIsNone(artybox_app.find(["artybox", *segments], self.root), segments)
 
     def test_nothing_outside_the_folder_and_no_character_file_is_served(self):
         for segments in (["artybox", "..", "outside.html"], ["artybox", "secret.vrm"], ["artybox", "missing.js"], ["artybox", "assets"]):

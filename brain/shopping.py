@@ -6,6 +6,7 @@ from urllib.parse import quote, quote_plus, urlsplit
 
 import prices
 import research
+import tool_names
 import web_pages
 
 from sandbox_rules import ADDRESS, PUBLIC_WEB, ToolPolicy
@@ -308,6 +309,7 @@ def fetch_tool_text(arguments: dict, fetcher=None, budget=None) -> str:
     url = str(arguments.get("url") or "").strip()
     if not url:
         return "Couldn't read a page: give its address."
+    tool_names.tell(FETCH_TOOL)
     fetcher = fetcher or web_pages.Fetcher()
     try:
         page = fetcher.fetch(url, budget=budget)

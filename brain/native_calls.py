@@ -10,6 +10,7 @@ import calendar_feed
 import connections
 import docs_reading
 import held_actions
+import helper_jobs
 import job_tools
 import media
 import media_tools
@@ -26,6 +27,7 @@ import sharing
 import secret_scrub
 import shopping
 import store
+import tool_names
 import tool_sandbox
 import turn_limits
 import wake_pc
@@ -206,6 +208,7 @@ def weather_for(arguments: dict, home: dict | None) -> str:
 def run_native(name, arguments, config, background, task):
     if refused := tool_sandbox.refusal(name, arguments):
         return refused, None
+    tool_names.tell(name)
     result, waiting = tool_sandbox.run_confined(name, lambda: native_tool_result(name, arguments, config, background, task),
                                                 lambda refused: (refused, None))
     return held_actions.scrubbed_result(result), waiting
@@ -228,10 +231,12 @@ def native_tool_result(name, arguments, config, background, task):
         title = str(arguments.get("title") or instructions[:60])
         if declined := declined_reply(config, title, instructions):
             return declined, None
-        created = store.create_task(title, instructions, private_saves.task_source())
+        created = store.create_task(title, instructions, private_saves.task_source(),
+                                    shown_title=helper_jobs.title_from_the_request(arguments.get("title"), instructions))
         return f"Started background task #{created['id']}. You'll get a notification when it's done.", None
     if name == "schedule_task":
-        return create_schedule(arguments, config.get("crisis_help"))[1], None
+        wording = helper_jobs.title_from_the_request(arguments.get("title"), str(arguments.get("instructions", "")))
+        return create_schedule(arguments, config.get("crisis_help"), wording)[1], None
     if name == "list_scheduled":
         rows = store.list_schedules()
         if not rows:

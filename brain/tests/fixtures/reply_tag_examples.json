@@ -1,0 +1,147 @@
+[
+ {
+  "written": "[[emotion:happy]] Hi",
+  "shown": "Hi",
+  "effect": "emotion happy 0.6 5s"
+ },
+ {
+  "written": "[[ Emotion : HAPPY , 1 , 2.5S ]] Hi",
+  "shown": "Hi",
+  "effect": "emotion happy 1 2.5s"
+ },
+ {
+  "written": "[[   emotion:happy]] Hi",
+  "shown": "Hi",
+  "effect": "emotion happy 0.6 5s"
+ },
+ {
+  "written": "[[emotion=happy]] Hi",
+  "shown": "Hi",
+  "effect": "emotion happy 0.6 5s"
+ },
+ {
+  "written": "[[emotion:happy 7]] Hi",
+  "shown": "Hi",
+  "effect": "emotion happy 0.6 5s"
+ },
+ {
+  "written": "[[emotion:happy 900s]] Hi",
+  "shown": "Hi",
+  "effect": "emotion happy 0.6 15s"
+ },
+ {
+  "written": "[[gesture:nod]] Hi",
+  "shown": "Hi",
+  "effect": "gesture nod"
+ },
+ {
+  "written": "[[outfit:red-dress]] Hi",
+  "shown": "Hi",
+  "effect": "outfit red-dress"
+ },
+ {
+  "written": "A [[emotion:hapy]] b",
+  "shown": "A b",
+  "effect": "none"
+ },
+ {
+  "written": "A [[emotion:sleepy]] b",
+  "shown": "A b",
+  "effect": "none"
+ },
+ {
+  "written": "A [[emotoin:joyful]] b",
+  "shown": "A b",
+  "effect": "none"
+ },
+ {
+  "written": "A [[emotoin happy]] b",
+  "shown": "A b",
+  "effect": "none"
+ },
+ {
+  "written": "A [[outfit:bad id]] b",
+  "shown": "A b",
+  "effect": "none"
+ },
+ {
+  "written": "A [[emotion:happy] b",
+  "shown": "A b",
+  "effect": "none"
+ },
+ {
+  "written": "A [[emotion:happy [[gesture:nod]]]] b",
+  "shown": "A b",
+  "effect": "none"
+ },
+ {
+  "written": "A [[emo[[gesture:nod]]tion:sad]] b",
+  "shown": "A b",
+  "effect": "gesture nod, emotion sad 0.6 5s"
+ },
+ {
+  "written": "A [[emotion:happy I am glad.\nNext",
+  "shown": "A I am glad.\nNext",
+  "effect": "none"
+ },
+ {
+  "written": "[[emotion:happy]]\n\n    code",
+  "shown": "\n    code",
+  "effect": "emotion happy 0.6 5s"
+ },
+ {
+  "written": "a\n[[gesture:nod]]\n    b",
+  "shown": "a\n    b",
+  "effect": "gesture nod"
+ },
+ {
+  "written": "A [[emotion:happy I am glad.",
+  "shown": "A [[emotion:happy I am glad.",
+  "effect": "none"
+ },
+ {
+  "written": "A [[emotion:happy]",
+  "shown": "A [[emotion:happy]",
+  "effect": "none"
+ },
+ {
+  "written": "A [[emo",
+  "shown": "A [[emo",
+  "effect": "none"
+ },
+ {
+  "written": "if [[",
+  "shown": "if [[",
+  "effect": "none"
+ },
+ {
+  "written": "[outfit: red]",
+  "shown": "[outfit: red]",
+  "effect": "none"
+ },
+ {
+  "written": "[Emotion: happy](https://example.test)",
+  "shown": "[Emotion: happy](https://example.test)",
+  "effect": "none"
+ },
+ {
+  "written": "[[Home page]] [[happy]] [[note:happy]] a[[0]]",
+  "shown": "[[Home page]] [[happy]] [[note:happy]] a[[0]]",
+  "effect": "none"
+ },
+ {
+  "written": "`[[gesture:nod]]`",
+  "shown": "`[[gesture:nod]]`",
+  "effect": "none"
+ },
+ {
+  "written": "```\n[[emotion:happy]]\n```",
+  "shown": "```\n[[emotion:happy]]\n```",
+  "effect": "none"
+ },
+ {
+  "written": "[[emotion:happy 0.8 4s]] It is good to see you. [[emotion:worried]] Did the rain catch you?",
+  "shown": "It is good to see you. Did the rain catch you?",
+  "effect": "emotion happy 0.8 4s, emotion worried 0.6 5s"
+ }
+]

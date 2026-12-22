@@ -314,7 +314,7 @@ def keep(section: str, entries: dict[str, list[str]]) -> None:
 
 def keep_reply(reply: str, names: list[str], messages: list) -> None:
     asked, before = asked_last(messages), said_between_steps(messages)
-    texts = [text for text in dict.fromkeys((reply, f"{before} {reply}")) if plain(text)]
+    texts = dict.fromkeys((reply, f"{before} {reply}"))
     keep(REPLIES, {key: list(names) for text in texts for key in keys_to_keep(text, asked)})
 
 
@@ -343,7 +343,7 @@ def names_in_history(messages: list, typed: list[str] | None = None, needs_every
             asked = next(texts)
         elif message.get("role") == "assistant" and message.get("tool_calls"):
             steps.append(step_key(message["tool_calls"], asked))
-        elif message.get("role") == "assistant" and plain(text_of(message)):
+        elif message.get("role") == "assistant":
             keys.append(key_to_find(text_of(message), asked))
     if not keys and not steps:
         return []

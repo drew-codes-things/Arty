@@ -28,7 +28,7 @@ def reminder_wording(text: str) -> str:
     return (text[:1].upper() + text[1:]) if text else "Your reminder."
 
 
-def create_schedule(arguments, crisis_help: str | None = None) -> tuple[dict | None, str]:
+def create_schedule(arguments, crisis_help: str | None = None, shown_title: str = "") -> tuple[dict | None, str]:
     reminder = str(arguments.get("reminder_text", "") or arguments.get("message", "")).strip() or None
     instructions = str(arguments.get("instructions", "")).strip() or (f"Remind the user: {reminder}" if reminder else "")
     if not instructions:
@@ -44,7 +44,7 @@ def create_schedule(arguments, crisis_help: str | None = None) -> tuple[dict | N
     except ValueError as error:
         return None, f"Couldn't schedule it: {error}"
     title = str(arguments.get("title") or (reminder or instructions)[:60])
-    created = store.create_schedule(title, instructions, cron, description, first.timestamp(), reminder)
+    created = store.create_schedule(title, instructions, cron, description, first.timestamp(), reminder, shown_title=shown_title)
     minutes = max(1, round((first - now).total_seconds() / 60))
     away = f"in {minutes} minutes" if minutes < 120 else f"in about {round(minutes / 60)} hours"
     return created, f"Scheduled #{created['id']} ({description}). First run {away}, at {first:%H:%M on %a %d %b}."

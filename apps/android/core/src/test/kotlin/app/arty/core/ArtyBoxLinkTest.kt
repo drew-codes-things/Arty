@@ -99,6 +99,25 @@ class ArtyBoxLinkTest {
     }
 
     @Test
+    fun theKeyGoesToAGetOfTheJobListAndToNothingNearIt() {
+        val base = "http://192.0.2.7:8081"
+        val jobs = "$base/v1/artybox/jobs"
+        assertEquals(mapOf("Authorization" to "Bearer k-123"), ArtyBoxLink.headersFor(home, homePage, jobs, "GET"))
+        for (method in listOf("POST", "PUT", "DELETE", "OPTIONS", "HEAD", "get")) {
+            assertTrue(ArtyBoxLink.headersFor(home, homePage, jobs, method).isEmpty(), method)
+        }
+        for (other in listOf(
+            "$jobs/", "$jobs/x", "${jobs}x", "$jobs?x=1", "$jobs?", "$jobs#x", "$jobs%2Fx", "$base/v1/artybox//jobs",
+            "$base/V1/artybox/jobs", "$base/v1/artybox%2Fjobs", "$base/v1/artybox/%6Aobs", "$base/v1/artybox/x/../jobs", "$base/v1/artybox/job",
+            "$base/v1/jobs", "$base/v1/tasks", "$base/v1/chat/jobs", "$base/artybox/v1/artybox/jobs",
+            "http://192.0.2.7:9999/v1/artybox/jobs", "https://192.0.2.7:8081/v1/artybox/jobs", "http://192.0.2.7.evil.test:8081/v1/artybox/jobs",
+            "http://u:p@192.0.2.7:8081/v1/artybox/jobs", "http://evil.test/v1/artybox/jobs",
+        )) {
+            assertTrue(ArtyBoxLink.headersFor(home, homePage, other, "GET").isEmpty(), other)
+        }
+    }
+
+    @Test
     fun awayTheAccessTokenGoesToEveryRequestOnTheHostAndTheKeyOnlyToTheApiPaths() {
         assertEquals(ArtyBoxLink.accessHeaders(away), ArtyBoxLink.headersFor(away, awayPage, "https://arty.example.com/artybox/assets/x.js"))
         assertEquals(ArtyBoxLink.accessHeaders(away) + ("Authorization" to "Bearer k-123"), ArtyBoxLink.headersFor(away, awayPage, "https://arty.example.com/v1/chat/completions"))

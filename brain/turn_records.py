@@ -52,6 +52,7 @@ class TurnRecord:
     stopped: bool = False
     last_seen: float = 0.0
     partial: list[str] = field(default_factory=list)
+    cues: list[tuple[int, dict]] = field(default_factory=list)
     steps: list[Step] = field(default_factory=list)
     answer: str = ""
     tools_used: list[str] = field(default_factory=list)
@@ -96,6 +97,14 @@ class TurnRecord:
         with self.changed:
             self.partial.append(text)
             self.changed.notify_all()
+
+    def add_cues(self, cues: list[tuple[int, dict]]) -> None:
+        with self.changed:
+            self.cues.extend(cues)
+
+    def shown_cues(self) -> list[tuple[int, dict]]:
+        with self.changed:
+            return list(self.cues)
 
     def add_result_card(self, card: dict) -> None:
         with self.changed:

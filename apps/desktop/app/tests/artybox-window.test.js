@@ -171,6 +171,24 @@ test('look-alikes of the speech and turn stop paths get no key', () => {
   }
 });
 
+test('the key goes to a GET of the job list and to nothing near it', () => {
+  const { window } = open(HOME_PAGE, KEY);
+  const base = 'http://192.0.2.7:8081';
+  const jobs = `${base}/v1/artybox/jobs`;
+  assert.deepEqual(post(window, jobs, 'GET'), { Accept: '*/*', Authorization: 'Bearer k-1' });
+  for (const method of ['POST', 'PUT', 'DELETE', 'OPTIONS', 'HEAD', 'get', undefined]) {
+    assert.deepEqual(post(window, jobs, method === undefined ? null : method), { Accept: '*/*' }, String(method));
+  }
+  for (const other of [
+    `${jobs}/`, `${jobs}/x`, `${jobs}x`, `${jobs}?x=1`, `${jobs}?`, `${jobs}#x`, `${jobs}%2Fx`, `${base}/v1/artybox//jobs`,
+    `${base}/V1/artybox/jobs`, `${base}/v1/artybox%2Fjobs`, `${base}/v1/artybox/%6Aobs`, `${base}/v1/artybox/job`, `${base}/v1/jobs`, `${base}/v1/tasks`,
+    `${base}/v1/chat/jobs`, `${base}/artybox/v1/artybox/jobs`, 'http://192.0.2.7:8082/v1/artybox/jobs', 'https://192.0.2.7:8081/v1/artybox/jobs',
+    'http://192.0.2.7.evil.test:8081/v1/artybox/jobs', 'http://u:p@192.0.2.7:8081/v1/artybox/jobs', 'http://evil.test/v1/artybox/jobs',
+  ]) {
+    assert.deepEqual(post(window, other, 'GET'), { Accept: '*/*' }, other);
+  }
+});
+
 test('a request that was redirected never carries the key', () => {
   const { window } = open();
   const speech = 'https://arty.example/v1/speech';

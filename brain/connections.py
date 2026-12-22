@@ -18,6 +18,7 @@ import online_replies
 import online_sharing
 import owner
 import secret_scrub
+import tool_names
 import turn_trace
 import web_host
 
@@ -335,6 +336,7 @@ class ToolHub:
             import shopping
 
             return tool_sandbox.run_confined(name, lambda: shopping.fetch_tool_text(arguments or {}), str)[:limit]
+        tool_names.tell(name)
         try:
             result = tool_sandbox.run_confined(name, lambda: http_json(route, body=arguments or {},
                                                                        headers={"Authorization": f"Bearer {HUB_KEY}"},

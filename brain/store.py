@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   updated REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS tasks_status ON tasks(status);
+CREATE INDEX IF NOT EXISTS tasks_finished ON tasks(status, updated);
 CREATE TABLE IF NOT EXISTS announcements (
   id INTEGER PRIMARY KEY,
   kind TEXT NOT NULL,
@@ -137,6 +138,7 @@ def init():
     with write_lock, connect() as connection:
         connection.executescript(SCHEMA)
         connection.executescript(ALLOW_CARDS_SCHEMA)
+        connection.execute("BEGIN IMMEDIATE")
         # Added later: plain reminders store the exact text to send, and need no model when they fire.
         columns = {row["name"] for row in connection.execute("PRAGMA table_info(schedules)")}
         if "message" not in columns:
@@ -145,6 +147,10 @@ def init():
             connection.execute("ALTER TABLE schedules ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
         if "job" not in columns:
             connection.execute("ALTER TABLE schedules ADD COLUMN job TEXT")
+        if "shown_title" not in columns:
+            connection.execute("ALTER TABLE schedules ADD COLUMN shown_title TEXT NOT NULL DEFAULT ''")
+        if "shown_title" not in {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}:
+            connection.execute("ALTER TABLE tasks ADD COLUMN shown_title TEXT NOT NULL DEFAULT ''")
         device_columns = {row["name"] for row in connection.execute("PRAGMA table_info(approved_devices)")}
         if "remote_control" not in device_columns:
             connection.execute("ALTER TABLE approved_devices ADD COLUMN remote_control INTEGER NOT NULL DEFAULT 0")
@@ -173,12 +179,12 @@ def history_to_keep(history: dict | None) -> dict | None:
     return {key: value for key, value in history.items() if key not in REBUILT_EACH_RUN}
 
 
-def create_task(title: str, instructions: str, source: str, schedule_id: int | None = None) -> dict:
+def create_task(title: str, instructions: str, source: str, schedule_id: int | None = None, shown_title: str = "") -> dict:
     now = time.time()
     with write_lock, connect() as connection:
         cursor = connection.execute(
-            "INSERT INTO tasks (title, instructions, source, schedule_id, token, created, updated) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (title[:120], instructions, source, schedule_id, secrets.token_urlsafe(24), now, now),
+            "INSERT INTO tasks (title, instructions, source, schedule_id, token, created, updated, shown_title) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (title[:120], instructions, source, schedule_id, secrets.token_urlsafe(24), now, now, shown_title),
         )
         return get_task(cursor.lastrowid, connection)
 
@@ -197,6 +203,22 @@ def list_tasks(status: str = "", limit: int = 30) -> list[dict]:
         else:
             rows = connection.execute("SELECT * FROM tasks ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
     return [_task(row) for row in rows]
+
+
+HELPER_TASK_COLUMNS = "id, shown_title, source, status, json_extract(waiting, '$.kind') AS waits_for, created"
+HELPER_TASKS_QUERY = " UNION ALL ".join(
+    f"SELECT * FROM (SELECT {HELPER_TASK_COLUMNS} FROM tasks WHERE {condition} AND source != :left_out ORDER BY id DESC LIMIT :limit)"
+    for condition in ("status = 'waiting'", "status = 'running'", "status = 'done' AND updated > :finished_since",
+                      "status = 'failed' AND updated > :finished_since"))
+
+
+def helper_tasks_values(left_out: str, finished_since: float, limit: int) -> dict:
+    return {"left_out": left_out, "finished_since": finished_since, "limit": limit}
+
+
+def helper_tasks(left_out: str, finished_since: float, limit: int) -> list[dict]:
+    with connect() as connection:
+        return [dict(row) for row in connection.execute(HELPER_TASKS_QUERY, helper_tasks_values(left_out, finished_since, limit))]
 
 
 def update_task(task_id: int, **fields):
@@ -294,11 +316,11 @@ def delete_event(event_id: int) -> bool:
 
 
 def create_schedule(title: str, instructions: str, cron: str | None, description: str, next_run: float,
-                    message: str | None = None, job: dict | None = None) -> dict:
+                    message: str | None = None, job: dict | None = None, shown_title: str = "") -> dict:
     with write_lock, connect() as connection:
         cursor = connection.execute(
-            "INSERT INTO schedules (title, instructions, cron, description, next_run, created, message, job) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (title[:120], instructions, cron, description, next_run, time.time(), message, json.dumps(job) if job else None),
+            "INSERT INTO schedules (title, instructions, cron, description, next_run, created, message, job, shown_title) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (title[:120], instructions, cron, description, next_run, time.time(), message, json.dumps(job) if job else None, shown_title),
         )
         return dict(connection.execute("SELECT * FROM schedules WHERE id = ?", (cursor.lastrowid,)).fetchone())
 

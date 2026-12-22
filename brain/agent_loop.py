@@ -22,6 +22,7 @@ import engine_guard
 import example_checks
 import fresh_answer
 import held_actions
+import helper_jobs
 import later_queue
 import hidden_notes
 import known_tools
@@ -33,6 +34,7 @@ import online_sharing
 import person_memory
 import message_source
 import models
+import small_talk
 import thinking_choice
 import outbound_watch
 import passed_on
@@ -48,6 +50,7 @@ import private_check
 import private_saves
 import private_text
 import recall_left_out
+import reply_tags
 import result_cards
 import revision_plan
 import run_requests
@@ -124,6 +127,7 @@ def repair_arguments(name: str, arguments: dict) -> dict:
     return repaired or arguments
 
 
+STARTS_A_JOB = frozenset({"start_background_task", "schedule_task"})
 TOOL_UNLOCKS = {"start_screen_recording": sharing.RECORDING_UNLOCKS}
 NOT_RUN_YET = "Not run: waiting for the user's OK."
 
@@ -336,11 +340,19 @@ def ended_by_a_screen_stop(feed, stopped):
     return fed
 
 
-def engine_reply(body: dict, draft, risky, on_thinking, stopped=None) -> dict:
+def engine_reply(body: dict, draft, risky, on_thinking, stopped=None, tag_cues=None) -> dict:
+    feed = ended_by_a_screen_stop(lambda piece: draft.feed(piece, risky), stopped) if draft else None
+    if tag_cues is None:
+        return written_by_the_engine(body, feed, on_thinking, stopped)
+    tagged = tag_cues.start_round(feed)
+    return tagged.finished(written_by_the_engine(body, tagged.read if draft else None, on_thinking, stopped))
+
+
+def written_by_the_engine(body: dict, feed, on_thinking, stopped) -> dict:
     with main_calls.writing_the_reply():
-        if draft:
-            return connections.stream_chat(body, ended_by_a_screen_stop(lambda piece: draft.feed(piece, risky), stopped),
-                                           timeout=REPLY_SECONDS, on_thinking=ended_by_a_screen_stop(on_thinking, stopped))
+        if feed:
+            return connections.stream_chat(body, feed, timeout=REPLY_SECONDS,
+                                           on_thinking=ended_by_a_screen_stop(on_thinking, stopped))
         return connections.http_json(f"{ARTY_ENGINE_URL}/api/chat", body=body, timeout=REPLY_SECONDS)
 
 
@@ -408,14 +420,15 @@ def without_oldest_turns(messages) -> list | None:
     return messages[:lead] + kept
 
 
-def trimmed_reply(body: dict, config: dict, draft, risky, on_thinking, reason: str, stopped=None) -> dict | None:
+def trimmed_reply(body: dict, config: dict, draft, risky, on_thinking, reason: str, stopped=None,
+                  tag_cues=None) -> dict | None:
     shorter = without_oldest_turns(body.get("messages"))
     if shorter is None:
         return None
     log.warning("a chat did not fit %s's window (%s); sending it again without its oldest %d message(s)",
                 config["model"], turn_limits.for_the_log(reason), len(body["messages"]) - len(shorter))
     try:
-        return engine_reply({**body, "messages": shorter}, draft, risky, on_thinking, stopped)
+        return engine_reply({**body, "messages": shorter}, draft, risky, on_thinking, stopped, tag_cues)
     except (urllib.error.HTTPError, RuntimeError) as error:
         if not WINDOW_OVERFLOW.search(engine_error_text(error)):
             raise
@@ -423,10 +436,10 @@ def trimmed_reply(body: dict, config: dict, draft, risky, on_thinking, reason: s
 
 
 def model_reply(body: dict, config: dict, draft, risky, on_thinking, agent: bool, ran: list[tuple[str, str]],
-                stopped=None) -> dict:
+                stopped=None, tag_cues=None) -> dict:
     thinking_choice.note_call(body.get("think"))
     try:
-        return engine_reply(body, draft, risky, on_thinking, stopped)
+        return engine_reply(body, draft, risky, on_thinking, stopped, tag_cues)
     except main_calls.MainModelDown as down:
         if ran:
             log.warning("%s could not answer after %d tool call(s) ran (%s)", config["model"], len(ran),
@@ -441,7 +454,8 @@ def model_reply(body: dict, config: dict, draft, risky, on_thinking, agent: bool
         if overflowed and agent:
             log.warning("an agent conversation did not fit %s's window: %s", config["model"], turn_limits.for_the_log(reason))
             raise WindowOverflow(config["model"], models.context_tokens(config, config["model"])) from None
-        if overflowed and not ran and (trimmed := trimmed_reply(body, config, draft, risky, on_thinking, reason, stopped)):
+        if overflowed and not ran and (trimmed := trimmed_reply(body, config, draft, risky, on_thinking, reason, stopped,
+                                                                tag_cues)):
             return trimmed
         if overflowed:
             return overflowed_reply(config, reason, ran)
@@ -453,7 +467,7 @@ def model_reply(body: dict, config: dict, draft, risky, on_thinking, agent: bool
             return failed_after_tools_reply(ran, reason)
         log.warning("the engine failed a reply from %s (%s); trying once more", config["model"], logged_reason(error, reason))
     try:
-        return engine_reply(body, draft, risky, on_thinking, stopped)
+        return engine_reply(body, draft, risky, on_thinking, stopped, tag_cues)
     except main_calls.MainModelDown:
         raise
     except (urllib.error.HTTPError, RuntimeError, OSError) as error:
@@ -511,6 +525,7 @@ class AgentRun:
     keeps_tools_after_lookups: bool = False
     keeps_search_after_lookups: bool = False
     answers_only: bool = False
+    tag_cues: reply_tags.TurnCues | None = None
 
 
 @dataclass
@@ -599,6 +614,7 @@ class AgentTurn:
 BACKGROUND_TOOL_ROUNDS = 30
 SCREEN_STOPPED = "screen_stopped"
 STOPPED_BY_THE_USER = "stopped_by_the_user"
+TOLD_BY_CUES = "told_by_cues"
 USER_STOPPED_ANSWER = "Stopped here, as you asked. Nothing more was done after that."
 OUT_OF_TIME_ANSWER = "I ran out of time on this one. Ask me again, perhaps a shorter way."
 TOO_MANY_STEPS_ANSWER = "I stopped after too many tool steps. Tell me how you'd like me to continue."
@@ -844,6 +860,10 @@ def own_instructions(config: dict, run: AgentRun, toolless: bool) -> str:
     return run.client_system
 
 
+def with_tag_rules(run: AgentRun, instructions: str) -> str:
+    return f"{instructions}\n\n{run.tag_cues.offer.private_words()}" if run.tag_cues else instructions
+
+
 def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
     connections.hub.refresh()
     asked_for_client_tools = bool(run.client_tools)
@@ -870,6 +890,8 @@ def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
     looked_up_names = [*looked_up.used, *looked_up.failed]
     own_words = typed_request(state, messages)
     note_what_may_go_online(config, state, looked_up)
+    if run.tag_cues:
+        online_sharing.allow(*run.tag_cues.offer.rules_without_outfits())
     add_turn_notes(with_memories_left_out(config) if asked_for_set_up_itself else config, run, history, messages, looked_up,
                    own_words)
     all_tools = content_rules.tools_for_model(config, config["model"], tools_for_turn(config, run, toolless, looked_up))
@@ -883,8 +905,8 @@ def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
     web_pages.start_reply(hashlib.sha256(request_text.encode("utf-8", "surrogateescape")).hexdigest())
     context["failed"] = []  # tools that didn't work this turn (see be_honest)
     last_request = newest_request(messages)
-    private = hidden_notes.private_text_for(with_tool_guide(instructions, all_tools), all_tools, run.client_texts,
-                                            hidden_notes.earlier_replies(messages))
+    private = hidden_notes.private_text_for(with_tag_rules(run, with_tool_guide(instructions, all_tools)), all_tools,
+                                            run.client_texts, hidden_notes.earlier_replies(messages))
     guard_the_draft(run.draft, private)
     shows_thinking = bool(run.agent and run.client_system and run.on_thinking)
     turn = AgentTurn(
@@ -1256,11 +1278,11 @@ def is_cancelled(task: dict | None) -> bool:
 def agent_round(turn: AgentTurn, round_number: int) -> dict | None:
     tools = offered_tools(turn, round_number)
     body = request_body(turn, tools)
-    turn.state["prefix"] = {"model": body["model"], "messages": [m for m in body["messages"][:1] if m.get("role") == "system"],
+    turn.state["prefix"] = {"model": body["model"], "messages": set_up_for_side_jobs(turn, body["messages"]),
                             "tools": body.get("tools") or []}
     risky = start_draft_round(turn, tools)
     turn.raw = model_reply(body, turn.config, turn.run.draft, risky, turn.shown_thinking, turn.run.agent,
-                           tools_that_ran(turn.messages), turn.run.screen_stopped)
+                           tools_that_ran(turn.messages), turn.run.screen_stopped, turn.run.tag_cues)
     end_if_the_screen_stopped(turn.run.screen_stopped)
     log_model_timings(turn.raw)
     if turn.run.agent:
@@ -1270,13 +1292,17 @@ def agent_round(turn: AgentTurn, round_number: int) -> dict | None:
         turn.keep_groups()
         return turn.outcome("done", answer=message["content"])
     calls = calls_to_act_on(turn, message)
-    if written_calls.looks_swallowed(turn.raw, tools) and turn.replays < written_calls.REPLAY_LIMIT:
+    if written_calls.looks_swallowed(turn.raw, tools) and turn.replays < written_calls.REPLAY_LIMIT \
+            and not is_a_whole_reply_of_cues(turn, body, message):
         recovered = recover_swallowed_calls(turn, body, tools, message, calls)
         if recovered is None:
             return None
         message, calls = recovered
     if not calls:
-        return answer_without_calls(turn, tools, message)
+        outcome = answer_without_calls(turn, tools, message)
+        if outcome is None and turn.run.tag_cues:
+            turn.run.tag_cues.forget_a_wordless_round()
+        return outcome
     return act_on_calls(turn, message, calls)
 
 
@@ -1286,6 +1312,33 @@ def calls_to_act_on(turn: AgentTurn, message: dict) -> list:
         log.warning("the model called %d tool(s) on a turn sent for an answer only; not run", len(calls))
         return []
     return calls
+
+
+def is_told_without_words(turn: AgentTurn, text: str) -> bool:
+    cues = turn.run.tag_cues
+    if cues is None or not cues.is_told_without_words(text):
+        return False
+    return acted_for_sure(turn.tool_log, turn.context.get("failed", [])) \
+        or small_talk.is_only_small_talk(turn.last_request, turn.config.get("tool_groups", {}), cues.asks_for_an_outfit,
+                                         last_words_before_the_request(turn.messages))
+
+
+def is_a_whole_reply_of_cues(turn: AgentTurn, body: dict, message: dict) -> bool:
+    return is_told_without_words(turn, message.get("content") or "") and not body.get("think") \
+        and turn.run.tag_cues.accounts_for(int(turn.raw.get("eval_count") or 0))
+
+
+def finished_without_words(turn: AgentTurn) -> dict:
+    turn.keep_groups()
+    sandbox_line = sandbox_summary(turn)
+    return turn.outcome("done", answer=sandbox_line, sandbox_line=sandbox_line, **{TOLD_BY_CUES: True})
+
+
+def set_up_for_side_jobs(turn: AgentTurn, messages: list) -> list:
+    system = [message for message in messages[:1] if message.get("role") == "system"]
+    if turn.run.tag_cues is None:
+        return system
+    return [{**message, "content": turn.run.tag_cues.without_instruction(message["content"])} for message in system]
 
 
 def offered_tools(turn: AgentTurn, round_number: int) -> list:
@@ -1307,8 +1360,9 @@ def request_body(turn: AgentTurn, tools: list) -> dict:
     config, agent = turn.config, turn.run.agent
     think = thinks_this_round(turn)
     if not (agent and turn.run.client_system):
+        system = with_tool_guide(turn.instructions, tools, policy.shared_tool_names(tools, config))
         turn.history[0] = {"role": "system",
-                           "content": with_tool_guide(turn.instructions, tools, policy.shared_tool_names(tools, config))}
+                           "content": turn.run.tag_cues.with_instruction(system) if turn.run.tag_cues else system}
     options = models.agent_options(config, config["model"], think) if agent else config.get("options", {})
     if turn.answer_from_lookups:
         options = {**options, "temperature": LOOKUP_TEMPERATURE}  # stick to the looked-up facts
@@ -1367,6 +1421,13 @@ def log_model_timings(raw: dict):
              raw.get("eval_count", "?"), raw.get("eval_duration", 0) / 1e9)
 
 
+def without_reply_tags(turn: AgentTurn, text: str) -> str:
+    if turn.run.tag_cues is None or not text:
+        return text
+    turn.run.tag_cues.forget_a_wordless_round()
+    return turn.run.tag_cues.start_round().finished({"message": {"content": text}})["message"]["content"]
+
+
 def recover_swallowed_calls(turn: AgentTurn, body: dict, tools: list, message: dict, calls: list) -> tuple | None:
     turn.replays += 1
     replayed_text = written_reply(body)
@@ -1380,9 +1441,9 @@ def recover_swallowed_calls(turn: AgentTurn, body: dict, tools: list, message: d
     if found:
         missing = [call["function"]["name"] for call, name in zip(found, renamed) if not name]
         log.warning("the model called %s, which it wasn't offered; told it which tools it has", ", ".join(missing))
-        send_back(turn, replayed_text.strip(), written_calls.missing_tool_note(missing, offered))
+        send_back(turn, without_reply_tags(turn, replayed_text).strip(), written_calls.missing_tool_note(missing, offered))
         return None
-    return {**message, "content": written_calls.spoken_text(replayed_text)}, calls
+    return {**message, "content": without_reply_tags(turn, written_calls.spoken_text(replayed_text))}, calls
 
 
 def send_back(turn: AgentTurn, reply: str, note: str):
@@ -1408,6 +1469,8 @@ def answer_without_calls(turn: AgentTurn, tools: list, message: dict) -> dict | 
     if not turn.nudged and tools and answer.count("```") % 2 == 1 and FUMBLED_CALL.search(answer):
         nudge_to_finish_the_call(turn, answer)
         return None
+    if is_told_without_words(turn, answer):
+        return finished_without_words(turn)
     if not answer.strip() and not turn.nudged:
         nudge_after_an_empty_reply(turn)
         return None
@@ -2049,7 +2112,8 @@ def run_tool_call(turn: AgentTurn, call: dict, calls: list) -> dict | None:
     turn.tool_log.append(name)
     step = pc_turn.steps.started(turn.run.steps_key, turn.run.attempt, name, arguments)
     recorded = turn_records.records.step_started(turn.run.steps_key, name, arguments)
-    with outbound_watch.for_tool(name), held_actions.noting_holds() as held_here:
+    with outbound_watch.for_tool(name), held_actions.noting_holds() as held_here, \
+            helper_jobs.asked_with(request_behind_a_job(turn, name)):
         result, outcome = carried_out(turn, call, calls, name, arguments)
     result = held_actions.scrubbed_result(result)
     confirmed = outcome is None and acted({"role": "tool", "tool_name": name, "content": result})
@@ -2108,6 +2172,11 @@ def note_a_desktop_sign_in(turn: AgentTurn, name: str, result: str):
 def reply_before_the_request(messages: list) -> str:
     last_request = max((index for index, message in enumerate(messages) if message.get("role") == "user"), default=0)
     return message_text(next((message for message in reversed(messages[:last_request]) if message.get("role") == "assistant"), {}))
+
+
+def last_words_before_the_request(messages: list) -> str:
+    with_words = [message for message in messages if message.get("role") != "assistant" or not reply_tags.tells_only_cues(message)]
+    return reply_before_the_request(with_words)
 
 
 def asked_to_schedule(turn: AgentTurn) -> bool:
@@ -2186,6 +2255,14 @@ def typed_by_user(turn: AgentTurn) -> list[str]:
     if typed is None:
         typed = [message_text(message) for message in turn.messages if message.get("role") == "user"]
     return [without_app_notes(text) for text in typed]
+
+
+def request_behind_a_job(turn: AgentTurn, name: str) -> str:
+    if name not in STARTS_A_JOB or turn.run.background or turn_limits.is_private():
+        return ""
+    if person_memory.is_shared(turn.config) or person_memory.passes_on_words(turn.config):
+        return ""
+    return helper_jobs.own_request(private_saves.request_behind(typed_by_user(turn)))
 
 
 def own_request(turn: AgentTurn) -> str:

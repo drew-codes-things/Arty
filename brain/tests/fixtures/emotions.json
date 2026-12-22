@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "types": ["emotion", "gesture", "outfit"],
+  "emotions": ["neutral", "happy", "laughing", "sad", "worried", "surprised", "curious", "thinking", "proud", "shy", "annoyed", "calm"],
+  "gestures": ["wave", "nod", "shake", "tilt", "bounce"],
+  "limits": {
+    "defaultStrength": 0.6,
+    "defaultSeconds": 5,
+    "minSeconds": 0.5,
+    "maxSeconds": 15,
+    "maxTagCharacters": 120,
+    "maxCuesPerEvent": 8,
+    "maxCuesPerReply": 40,
+    "maxOutfitsPerReply": 1,
+    "maxOutfitIdsSent": 32
+  }
+}

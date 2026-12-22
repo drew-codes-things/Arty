@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -467,8 +468,12 @@ class ArtyboxShipping(unittest.TestCase):
         pins.write_text("".join(f"{hashlib.sha256(data).hexdigest()}  {path}\n" for path, data in files.items()))
         return pins
 
-    def test_the_repo_pins_name_the_two_bundled_defaults(self):
-        self.assertEqual(sorted(pinned_paths()), ["avatars/default.vrm", "avatars/placeholder.vrm"])
+    def test_the_repo_pins_name_the_two_bundled_defaults_and_the_starter_animations(self):
+        characters = sorted(path for path in pinned_paths() if not path.startswith("animations/"))
+        animations = [path for path in pinned_paths() if path not in characters]
+        self.assertEqual(characters, ["avatars/default.vrm", "avatars/placeholder.vrm"])
+        self.assertEqual(len(animations), 15)
+        self.assertTrue(all(re.fullmatch(r"animations/[a-z-]+\.vrma", path) for path in animations), animations)
         for digest in pinned_paths().values():
             self.assertRegex(digest, r"^[0-9a-f]{64}$")
 

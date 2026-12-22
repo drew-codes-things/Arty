@@ -28,6 +28,7 @@ import online_models  # noqa: E402
 import online_replies  # noqa: E402
 import online_sharing  # noqa: E402
 import prompting  # noqa: E402
+import reply_tags  # noqa: E402
 import turn_limits  # noqa: E402
 
 HOME_NAME = "home:14b"
@@ -136,6 +137,24 @@ class Picked(TurnCase):
                     self.assertEqual((answer, self.hub_calls), ("Found it.", ["research__web_search"]))
                     self.assertIn("research__web_search", used)
                     self.assertIn("Search result.", json.dumps(fake.bodies()[1]["messages"]))
+
+    def test_it_is_told_how_to_show_feelings_but_not_which_outfits_there_are(self):
+        for style in STYLES:
+            for on_text in (None, lambda text: None):
+                with self.subTest(style=style, streamed=on_text is not None):
+                    fake = self.provider(style, Script("[[emotion:happy 0.8]] Otters hold hands."), Script("[[gesture:wave]]"))
+                    cues = reply_tags.TurnCues(reply_tags.Offer(("secret-dress",)))
+                    answer, _, _, _ = self.turn(on_text=on_text, tag_cues=cues)
+                    self.assertEqual((answer, [cue["name"] for _, cue in cues.place(answer, is_last=True)]),
+                                     ("Otters hold hands.", ["happy"]))
+                    sent = json.dumps(fake.bodies()[0])
+                    self.assertIn("[[emotion:NAME STRENGTH]]", sent)
+                    self.assertIn("Copy the tags exactly", sent)
+                    self.assertNotIn("secret-dress", sent)
+                    waved = self.turn("wave at me", on_text=on_text, tag_cues=reply_tags.TurnCues(reply_tags.Offer()))
+                    self.assertEqual(waved[0], reply_tags.WORDLESS_TEXT)
+                    self.assertTrue(online_sharing.earlier_replies_may_go(
+                        [{"role": "user", "content": "wave at me"}, {"role": "assistant", "content": "(waves)"}], NAME))
 
     def test_a_turn_for_words_only_tells_the_online_model_so_and_left_nothing_out(self):
         for style in STYLES:

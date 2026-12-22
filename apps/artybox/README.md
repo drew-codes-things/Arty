@@ -18,8 +18,8 @@ ARTYBOX_SRC=../artybox apps/artybox/build.sh
 
 `ARTYBOX_SRC` defaults to an `artybox` folder next to this repository. The script needs ArtyBox's `node_modules`
 already installed, runs `npm run build` there with base `/artybox/` and `VITE_ARTYBOX_HOSTED=1`, refuses output that
-holds a `.vrma`, `config.local.json` or any `.vrm` other than ArtyBox's two bundled defaults (pinned by path and sha256
-in `apps/artybox/default-avatars.sha256`), and copies `dist` to `apps/artybox/site/` (ignored by git).
+holds a `config.local.json` or any `.vrm` or `.vrma` other than ArtyBox's two bundled default characters and its own
+starter animations (pinned by path and sha256 in `apps/artybox/default-avatars.sha256`), and copies `dist` to `apps/artybox/site/` (ignored by git).
 `ARTY_ARTYBOX_DIR` moves the folder the brain serves from.
 
 ## The character
@@ -51,10 +51,11 @@ list bigger ones as too big for this device. Add-ons stay at 64 MB everywhere.
 The character lives under `/v1/`, not under `/artybox/`, so it has the same login as chat: away from home it needs the
 Cloudflare service token as well as the key. Only the page's static files sit under `/artybox/`, so an Access
 **Bypass** for that path ([docs/cloudflare.md](../../docs/cloudflare.md) step 9) lets the page itself load and opens
-nothing else. Nothing under `/artybox/` serves the character, `/artybox/avatar.vrm` included.
+nothing else. Nothing under `/artybox/` serves the character, `/artybox/avatar.vrm` included. The starter animations are
+ArtyBox's own and public, so `/artybox/animations/<name>.vrma` is served with the page.
 
 `deploy.sh` ships `apps/artybox/site` to the server when it is built and leaves the server copy alone when it is
-not; it refuses a site holding a link, a `.vrma`, `config.local.json` or any `.vrm` other than the pinned defaults
+not; it refuses a site holding a link, a `config.local.json` or any `.vrm` or `.vrma` other than the pinned ones
 (the same check as the build, against `apps/artybox/default-avatars.sha256`). With `ARTYBOX_VRM_FILE` in
 `hosts.env` set to the `.vrm` on the deploying computer, it copies that file to `/srv/ai/artybox/character.vrm`
 (root only, outside the served folder) and points the brain at it with the drop-in
@@ -83,9 +84,10 @@ their history even after a page rewrites them, and follow redirects with the fra
 
 - **Desktop and Android** add the headers themselves. `?native=1` (which carries nothing secret) tells the page that the
   app does this, so it sends no key of its own and never asks for one. The app adds `Authorization` only to
-  `/v1/chat/completions`, `/v1/artybox/character`, `/v1/artybox/characters` and `/v1/artybox/characters/<id>`, and
-  to a `POST` of `/v1/speech` or `/v1/chat/turns/<id>/stop` (a lower-case UUID id, no query), on the brain's exact
-  origin, never to a redirected request, and the Cloudflare Access headers to every request on that origin. The desktop
+  `/v1/chat/completions`, `/v1/artybox/character`, `/v1/artybox/characters` and `/v1/artybox/characters/<id>`, to a
+  `GET` of exactly `/v1/artybox/jobs` (the job helper's list: nothing under it, no query), and to a `POST` of
+  `/v1/speech` or `/v1/chat/turns/<id>/stop` (a lower-case UUID id, no query), on the brain's exact origin, never to a
+  redirected request, and the Cloudflare Access headers to every request on that origin. The desktop
   window stops any redirect or navigation to another origin, denies every
   permission except microphone audio from an https or loopback brain. The Android WebView grants only microphone audio,
   only to the ArtyBox origin and only once the app holds the microphone permission, and turns redirects and impossible
@@ -98,7 +100,7 @@ their history even after a page rewrites them, and follow redirects with the fra
   `partial`, `final` and `error` messages; a final or an error ends that turn. The phone's recogniser can end a turn
   by itself after a pause, even while talk is still held.
 - **iPhone**: the page reads the key and the Cloudflare service token the web app saved in the same origin's storage
-  (`arty.connection`) and keeps them for the session. It sends them as headers on the character and chat requests, the
+  (`arty.connection`) and keeps them for the session. It sends them as headers on the character, chat and job list requests, the
   same way the web app does. An old `#arty=` fragment is removed from the address and ignored.
 
 ### Keeping to the brain that proved itself

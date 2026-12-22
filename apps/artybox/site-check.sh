@@ -1,11 +1,11 @@
 artybox_unpinned_file() {
   local site=$1 pins=$2 found file relative pinned actual
-  found=$(find "$site" \( -type l -o -iname '*.vrma' -o -iname 'config.local.json' \) -print -quit) || return 2
+  found=$(find "$site" \( -type l -o -iname 'config.local.json' \) -print -quit) || return 2
   if [ -n "$found" ]; then
     printf '%s\n' "$found"
     return 0
   fi
-  found=$(find "$site" -iname '*.vrm' -print) || return 2
+  found=$(find "$site" \( -iname '*.vrm' -o -iname '*.vrma' \) -print) || return 2
   [ -n "$found" ] || return 0
   [ -f "$pins" ] || return 2
   while IFS= read -r file; do

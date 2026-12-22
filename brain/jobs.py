@@ -4,6 +4,7 @@ import threading
 from datetime import datetime
 
 import briefing
+import helper_jobs
 import inbox_tidy
 import notify
 import outbound_watch
@@ -280,15 +281,17 @@ def run(schedule: dict, services: Services, now: datetime) -> None:
         context = Run(schedule["id"], schedule["title"], job["spec"], job["state"], services, now,
                       restricted(services.call_tool, job["kind"]))
         stop = False
-        try:
-            with outbound_watch.for_tool(OUTBOUND_LABEL.format(job["kind"])):
-                HANDLERS[job["kind"]](context)
-            record_success(job)
-        except JobFailed as error:
-            stop = record_failure(context, job, secret_scrub.error_text(error))
-        except Exception as error:
-            log.exception("job %s (%s) crashed", schedule["id"], job["kind"])
-            stop = record_failure(context, job, f"unexpected {type(error).__name__}")
+        with helper_jobs.running_schedule(NAMES.get(job["kind"], helper_jobs.SCHEDULED_TITLE), schedule) as shown:
+            try:
+                with outbound_watch.for_tool(OUTBOUND_LABEL.format(job["kind"])):
+                    HANDLERS[job["kind"]](context)
+                record_success(job)
+                shown.outcome = helper_jobs.DONE
+            except JobFailed as error:
+                stop = record_failure(context, job, secret_scrub.error_text(error))
+            except Exception as error:
+                log.exception("job %s (%s) crashed", schedule["id"], job["kind"])
+                stop = record_failure(context, job, f"unexpected {type(error).__name__}")
         if stop:
             job["state"]["stopped"] = True
             store.update_schedule(schedule["id"], enabled=0)

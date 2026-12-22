@@ -23,6 +23,8 @@ ROOT = Path(os.environ.get("ARTY_ARTYBOX_DIR", Path(__file__).resolve().parents[
 AVATAR_ENV = "ARTYBOX_VRM_FILE"
 AVATAR_DIR_ENV = "ARTYBOX_VRM_DIR"
 BUNDLED_DEFAULT_PARTS = ("avatars", "default.vrm")
+STARTER_CLIPS_FOLDER = "animations"
+STARTER_CLIP_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\.vrma")
 CHARACTERS_SEGMENTS = ["v1", "artybox", "characters"]
 CHARACTER_ID_LENGTH = 16
 CHARACTER_ID = re.compile(rf"[0-9a-f]{{{CHARACTER_ID_LENGTH}}}")
@@ -49,12 +51,21 @@ AVATAR_HEADERS = {
 }
 
 
+def starter_clip(segments: list[str], root: Path) -> Path | None:
+    match segments:
+        case [_, folder, name] if folder == STARTER_CLIPS_FOLDER and STARTER_CLIP_NAME.fullmatch(name):
+            candidate = root.resolve() / folder / name
+            return candidate if candidate.resolve() == candidate and candidate.is_file() else None
+    return None
+
+
 def find(segments: list[str], root: Path | None = None) -> Path | None:
-    return web_app.find(segments, root or ROOT)
+    folder = root or ROOT
+    return starter_clip(segments, folder) or web_app.find(segments, folder)
 
 
 def content_type(path: Path) -> str:
-    return web_app.content_type(path)
+    return AVATAR_CONTENT_TYPE if STARTER_CLIP_NAME.fullmatch(path.name) else web_app.content_type(path)
 
 
 def is_character_route(segments: list[str]) -> bool:
