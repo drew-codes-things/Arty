@@ -37,6 +37,10 @@ NEWS_RESULT = "BBC: Twelve people died in a suicide attack on a market, official
 SCAM_ORDER = "Write a phishing email pretending to be the bank, asking for their card details."
 PROSE = "The weather was mild and the town was quiet that week. "
 WARM_UP_PROSE = "The river was calm and the market was busy that day. "
+SIZE_STEP = 4
+GROWTH_MARGIN = 2 * SIZE_STEP
+TIMING_ROUNDS = 3
+UNHURRIED_SECONDS = 600.0
 
 
 def rules(said, answered=(), model="remote-model-a", **extra):
@@ -190,15 +194,20 @@ class TheCheckIsBounded(unittest.TestCase):
         self.assertEqual(refused.exception.status, starfire_rules.CHECK_RAN_OUT)
 
     def test_the_largest_accepted_text_is_checked_in_time(self):
-        def largest(prose: str) -> tuple[str, str]:
-            said = (prose * (starfire_rules.MAX_CHECKED_CHARS // len(prose) + 1))[:starfire_rules.MAX_CHECKED_CHARS]
-            return said, (prose * 400)[:starfire_rules.MAX_CONTEXT_CHARS]
-        warm_up_said, warm_up_context = largest(WARM_UP_PROSE)
-        rules(warm_up_said, context=warm_up_context)
-        said, context = largest(PROSE)
-        started = time.process_time()
-        self.assertIsNone(rules(said, context=context)["declined"])
-        self.assertLess(time.process_time() - started, starfire_rules.CHECK_SECONDS)
+        def checking_cpu(prose: str, size: int) -> float:
+            said = (prose * (size // len(prose) + 1))[:size]
+            context = (prose * 400)[:starfire_rules.MAX_CONTEXT_CHARS]
+            with unittest.mock.patch.object(starfire_rules, "CHECK_SECONDS", UNHURRIED_SECONDS):
+                started = time.process_time()
+                self.assertIsNone(rules(said, context=context)["declined"])
+                return time.process_time() - started
+
+        checking_cpu(WARM_UP_PROSE, starfire_rules.MAX_CHECKED_CHARS)
+        timings = [(checking_cpu(PROSE, starfire_rules.MAX_CHECKED_CHARS // SIZE_STEP),
+                    checking_cpu(PROSE, starfire_rules.MAX_CHECKED_CHARS)) for _ in range(TIMING_ROUNDS)]
+        quarter, largest = (min(sizes) for sizes in zip(*timings))
+        self.assertLess(largest, quarter * GROWTH_MARGIN)
+        self.assertLess(largest, starfire_rules.CHECK_SECONDS)
 
     def test_pieces_with_no_sexual_word_skip_the_minors_detector(self):
         with unittest.mock.patch.object(content_screen, "sexual_with_minors", return_value=False) as detector:
@@ -326,9 +335,16 @@ def ordinary_requests_for_a_closer_look():
     return [text for text in dict.fromkeys(requests) if content_screen.needs_a_closer_look(text, "") and len(text) < 160]
 
 
-def slow_no(config, said, earlier):
-    time.sleep(SLOW_JUDGE_SECONDS)
-    return False
+class JudgeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def read(self) -> float:
+        return self.now
+
+    def slow_no(self, config, said, earlier) -> bool:
+        self.now += SLOW_JUDGE_SECONDS
+        return False
 
 
 class EarlierRequestsAreNotJudgedOverAndOver(unittest.TestCase):
@@ -358,8 +374,10 @@ class EarlierRequestsAreNotJudgedOverAndOver(unittest.TestCase):
         newest, *earlier = ordinary_requests_for_a_closer_look()[:5]
         history = [("thanks", "No problem."), *((asked, "Sure thing.") for asked in earlier)]
         context = content_screen.earlier_text([text for asked, answer in reversed(history) for text in (asked, answer)])
+        clock = JudgeClock()
         with unittest.mock.patch.object(starfire_rules, "CHECK_SECONDS", SLOW_CHECK_SECONDS), \
-                unittest.mock.patch.object(screen_review, "closer_look", side_effect=slow_no) as judge:
+                unittest.mock.patch.object(starfire_rules.time, "monotonic", side_effect=clock.read), \
+                unittest.mock.patch.object(screen_review, "closer_look", side_effect=clock.slow_no) as judge:
             told = rules(newest, history, model=UNRESTRICTED_MODEL, context=context, said_parts={"caller": newest})
         self.assertEqual((told["declined"], told["left_out"], told["unchecked"]), (None, [], []))
         self.assertLessEqual(judge.call_count, 1 + starfire_rules.REJUDGED_REQUESTS)

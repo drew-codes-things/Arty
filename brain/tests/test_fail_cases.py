@@ -84,10 +84,16 @@ def failed_task_history():
     ]}
 
 
+def forget_ratings():
+    with store.write_lock, store.connect() as connection:
+        connection.execute("DELETE FROM ratings")
+
+
 class WithStore(unittest.TestCase):
     def setUp(self):
         store.init()
         ratings.init()
+        self.addCleanup(forget_ratings)
         isolated_state.clear()
         patcher = unittest.mock.patch.object(connections, "load_config", lambda: CONFIG)
         patcher.start()
@@ -691,6 +697,7 @@ class Routes(Server):
     def setUp(self):
         super().setUp()
         ratings.init()
+        self.addCleanup(forget_ratings)
         isolated_state.clear()
         for target, name, value in ((connections, "load_config", lambda: CONFIG),
                                     (fail_cases, "start_thread", lambda work: work()),

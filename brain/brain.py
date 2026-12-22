@@ -48,6 +48,7 @@ import devices
 import drafts
 import email_watch
 import engine_guard
+import fact_check
 import follow_ups
 import revision_plan
 import gpu_wait
@@ -74,6 +75,7 @@ import notify
 import outbound_hosts
 import outbound_watch
 import owner_watchers
+import passed_on
 import pc_lease
 import pc_turn
 import person_memory
@@ -126,7 +128,7 @@ from native_tools import NATIVE_TOOLS, API_CALLABLE_NATIVE
 from reply_rules import (OFFER_SENTENCE, trim_offers, ACTION_REQUEST, REMIND_REQUEST, DO_REQUEST, NOT_FOR_ME,
     VOICE_MODE, user_words, APP_NOTES)
 from schedules import create_schedule, ensure_reminder
-from steering import matches_lookup, parse_arguments
+from steering import parse_arguments
 from connections import complete_text, complete_without_thinking, http_json, load_config
 from replies import tidy_answer, as_written, never_an_offer
 from memory_facts import (remember_reply, forget_reply, restore_memory_reply, extract_memories, memory_hub, SECRET_PATTERN,
@@ -256,7 +258,7 @@ def answered_turn(messages, requested_model, client_tools, skip_groups, on_text,
                   early_text_replaced, names_a_model, caller, turn_key, thinking, confidence):
     messages, fix = turn_fixes.taken_fix(messages, lambda turn_id: kept_steps(caller, turn_id))
     fix = stopped_held_actions(fix, caller)
-    messages, timed = date_gap.taken_times(messages)
+    messages, timed = date_gap.taken_times(passed_on.with_marked_turns_quoted(messages))
     if (undone := undo_held_reply(messages, client, caller)) is not None:
         return undone, [UNDO_HELD_TOOL], {}, None
     if fix is None and (closed := closed_card_reply(messages, client, caller)) is not None:
@@ -606,6 +608,8 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
             log.info("a timetable task was answered from the tables the user gave")
             archive_turn(config, said, picked, [timetable_task.TOOL])
             return picked, [timetable_task.TOOL], {}, None
+    facts = fact_check.for_turn(config, said, messages, lambda text: user_words(text, client),
+                                spoken=fact_check.is_spoken_turn(client, system_text_of(messages)))
     if last_user is not None and not remote_turn and client != later_queue.LATER_CLIENT and not turn_fixes.is_fixed_turn():
         shared = person_memory.is_shared(config)
         keeps_memory = not shared and not person_memory.passes_on_words(config)
@@ -690,14 +694,14 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
                 (reply := style.draft(said, chosen_writer(), config.get("user_name", ""), known=facts_for_draft(config, said))) is not None:
             archive_turn(config, said, reply, ["draft"])
             return reply, ["draft"], {}, None
-        if (not on_routed_model and research.is_quick_question(said) and not research.is_request(said)
-                and not matches_lookup(config, said)):
+        if not on_routed_model and not research.is_request(said) and facts.researches:
             # Recent facts, "best ...", "how do I make ...": read the top pages (no browser) and answer with sources.
             connections.hub.refresh()
-            answer, used = researched_answer(said, quick=True)
-            answer = tidy_answer(answer)
-            archive_turn(config, said, answer, used)
-            return answer, used, {}, None
+            answer, used = researched_answer(said, quick=True, noting=facts.noting)
+            if not facts.gave_up_researching(answer):
+                answer = facts.checked(tidy_answer(answer), used)
+                archive_turn(config, said, answer, used)
+                return answer, used, {}, None
         if research.is_request(said):
             # "Use your desktop to find out ...": fixed steps (search, read pages, note, write), see research.py.
             connections.hub.refresh()
@@ -728,11 +732,13 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
         log.info("voice heard something not meant for Arty; not answering or saving it")
         return NOT_FOR_ME, [], {}, None
     looked_up = LookedUp(*look_up_first(config, said)) if new_message and last_user is not None else NO_LOOKUP
+    if new_message and last_user is not None:
+        looked_up = facts.with_search(looked_up)
     converted = convert_attachment(said, message_text(users[-1])) if attached and new_message and users and last_user is not None else None
     if looked_up[2]:
         archive_turn(config, said, looked_up[2], [])
         return looked_up[2], [], {}, None
-    if len(looked_up[0]) == 1 and "[couldn't be checked" not in looked_up[1] and not DO_REQUEST.search(said) \
+    if len(looked_up[0]) == 1 and not facts.searched and "[couldn't be checked" not in looked_up[1] and not DO_REQUEST.search(said) \
             and not ACTION_REQUEST.search(said):
         result = looked_up[1].rsplit("]\n", 1)[-1].strip()  # the one result, without the notes' heading and "[tool]" label
         if EMPTY_RESULT.search(result) and len(result) < 200:
@@ -748,7 +754,9 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
                                                     client=client, client_system=client_system, client_tools=client_tools,
                                                     skip_groups=skip_groups, draft=draft, looked_up=looked_up,
                                                     client_texts=hidden_notes.known_to_the_client(messages, client_tools),
-                                                    screen_stopped=screen_stopped))
+                                                    screen_stopped=screen_stopped, keeps_off_the_web=facts.keeps_off_the_web,
+                                                    keeps_tools_after_lookups=facts.keeps_tools,
+                                                    keeps_search_after_lookups=facts.keeps_search))
     if outcome["status"] == SCREEN_STOPPED:
         return stopped_chat_reply(config, conversation, client, outcome)
     if outcome.get(STOPPED_BY_THE_USER):
@@ -786,7 +794,10 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
             state.get("prefix"), confidence_check.earlier_exchange(messages))
         if checked != honest:
             outcome["tools_used"].append(confidence_check.HELD_TOOL)
-        honest = checked
+            honest = checked
+        elif new_message:
+            honest = facts.checked(honest, outcome["tools_used"], state["messages"], looked_up.notes,
+                                   draft.everything() if draft and not early_text_replaced else "", state.get("prefix"))
     took_back_early_text = early_text_replaced and honest != answer
     answer = finished_answer(draft, honest) if draft and not took_back_early_text else honest
     # Small models sometimes describe the conversion but drop the link; never lose a file the user asked for.

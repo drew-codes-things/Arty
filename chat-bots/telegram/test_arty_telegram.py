@@ -189,6 +189,7 @@ def test_a_forwarded_message_is_marked_as_someone_elses_words(bot, monkeypatch, 
     bot.handle(said("hello", 1_796_000_000, 3), ME)
     assert bot.OTHER_PERSON_NOTE in asked[0][0]["content"]
     assert bot.OTHER_PERSON_NOTE not in asked[1][0]["content"]
+    assert [bool(sent.get(bot.PASSED_ON_FIELD)) for sent in asked[1]] == [False, True, False, False]
 
 
 @pytest.mark.parametrize("saved", ["", "  \n", "12x", "-5", "\x00\x00"])

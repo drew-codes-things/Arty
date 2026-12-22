@@ -23,6 +23,7 @@ for key, name in (("BRAIN_DB", "arty.db"), ("BRAIN_FILES", "files"), ("STYLE_FIL
 import brain  # noqa: E402,F401
 import connections  # noqa: E402
 import memory_facts  # noqa: E402
+import passed_on  # noqa: E402
 import person_memory  # noqa: E402
 import prompting  # noqa: E402
 import room  # noqa: E402
@@ -130,6 +131,14 @@ class SharedChatsAndPassedOnWords(unittest.TestCase):
                 text = (bots / bot).read_text(encoding="utf-8")
                 self.assertIn(f'SHARED_PLACE_NOTE = "{person_memory.SHARED_PLACE_NOTE}"', text)
                 self.assertIn(f'OTHER_PERSON_NOTE = "{person_memory.OTHER_PERSON_NOTE}"', text)
+                self.assertIn(f'PASSED_ON_FIELD = "{passed_on.PASSED_ON_FIELD}"', text)
+
+    def test_passed_on_words_in_a_shared_chat_turn_off_learning_too(self):
+        notes = f"{person_memory.SHARED_PLACE_NOTE}\n\n{person_memory.OTHER_PERSON_NOTE}"
+        config = person_memory.turn_config({}, [{"role": "system", "content": notes}])
+        self.assertTrue(person_memory.is_shared(config))
+        self.assertTrue(person_memory.passes_on_words(config))
+        self.assertFalse(config["auto_memory"])
 
 
 if __name__ == "__main__":

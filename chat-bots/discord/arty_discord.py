@@ -92,10 +92,15 @@ DISCORD_NOTE = (
 )
 SHARED_PLACE_NOTE = "This chat is shared: other people can read Arty's replies here."
 OTHER_PERSON_NOTE = "This message passes on words written by someone other than the owner."
+PASSED_ON_FIELD = "passed_on"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("arty-discord")
 histories: dict[str, list] = defaultdict(list)
+
+
+def as_history(asked: dict, passes_on: bool) -> dict:
+    return {**asked, PASSED_ON_FIELD: True} if passes_on else asked
 
 
 def trimmed(history: list) -> list:
@@ -134,7 +139,8 @@ async def answer(channel_key: str, prompt: str, shared: bool = False, passes_on:
     except (OSError, KeyError, ValueError) as error:  # OSError covers URLError, timeouts and dropped connections
         log.error("brain request failed: %s", error)
         return f"I couldn't reach my brain just now ({error}). The AI server may be switched off."
-    histories[channel_key] = trimmed(history + [asked, {"role": "assistant", "content": reply, "time": int(time.time())}])
+    answered = {"role": "assistant", "content": reply, "time": int(time.time())}
+    histories[channel_key] = trimmed(history + [as_history(asked, passes_on), answered])
     return reply
 
 

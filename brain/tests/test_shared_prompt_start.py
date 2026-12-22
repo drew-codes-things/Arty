@@ -32,7 +32,7 @@ CONFIG = {**json.loads((BRAIN_DIR / "brain.json").read_text()), "model": MAIN,
           "system_prompt": (BRAIN_DIR / "system-prompt.md").read_text().strip(),
           "safety_prompt": (BRAIN_DIR / "safety-prompt.md").read_text().strip(),
           "persona": "You are Arty, Robin's assistant on the homelab-host.", "own_memories": "Robin likes tea.",
-          "auto_memory": True}
+          "auto_memory": True, "fact_check": False}
 HUB_TOOLS = ("memory__create_entities", "memory__add_observations", "memory__search_nodes", "research__web_search",
              "fetch__fetch")
 FIRST_CHAT = "Give me one short fun fact about otters."

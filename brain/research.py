@@ -82,7 +82,9 @@ SUBJECT_PROMPT = """Question: {question}
 
 What is this question about? Reply with only a short web search for its main subject (2 to 6 words), leaving out
 the details it asks about."""
-NOT_FOUND = ("I couldn't find a reliable answer to that: the sources I found don't cover {query}, so I won't guess. "
+COULD_NOT_SEARCH = "I couldn't research that: "
+NOT_FOUND_START = "I couldn't find a reliable answer to that: "
+NOT_FOUND = (NOT_FOUND_START + "the sources I found don't cover {query}, so I won't guess. "
              "If you know where it's from (a site, a book, a different year or place), tell me and I'll look again.")
 CORRECTION_NOTE = ("The question gets something wrong. {correction} Start your answer by saying so plainly, then "
                    "answer what the user most likely wants to know.\n\n")
@@ -296,6 +298,14 @@ def check_premise(question: str, notes: str, complete) -> tuple[str, str]:
     return verdict, ""
 
 
+def could_not_search(answer: str) -> bool:
+    return answer.startswith(COULD_NOT_SEARCH)
+
+
+def says_not_found(answer: str) -> bool:
+    return answer.startswith(NOT_FOUND_START)
+
+
 def subject_of(question: str, complete) -> str:
     subject = complete(SUBJECT_PROMPT.format(question=question)).strip().splitlines()
     subject = (subject[0] if subject else "").strip(" \"'.?")
@@ -425,7 +435,7 @@ def run(question: str, call_tool, complete, pages: int = PAGES, browser: bool = 
     search, sources, notes, verdict, pages_tried = gather(query, call_tool, complete, pages, browser, classify)
     if not notes:  # nothing readable: answer from the search results themselves
         if found_nothing(search):
-            return f"I couldn't research that: {search}", used
+            return f"{COULD_NOT_SEARCH}{search}", used
         notes = [f"[1] (search results)\n{search}"]
     verdict, correction = (verdict, "") if verdict else check_premise(query, "\n\n".join(notes), classify)
     if verdict == "missing" and (subject := subject_of(query, complete)):

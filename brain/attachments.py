@@ -9,6 +9,7 @@ from contextlib import contextmanager
 import connections
 import media
 import models
+import passed_on
 
 from api_support import ApiError
 from archive import message_text
@@ -141,7 +142,8 @@ def has_new_picture(messages: list[dict]) -> bool:
 
 
 def typed_texts(messages: list[dict]) -> list[str]:
-    return [message_text(message) for message in messages if message.get("role") == "user"]
+    said = [message_text(message) for message in messages if message.get("role") == "user"]
+    return [text for text in said[:-1] if not passed_on.is_quoted(text)] + said[-1:]
 
 
 def expand_attachments(messages: list[dict], look_keep_alive=0) -> tuple[list[dict], bool]:

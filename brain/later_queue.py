@@ -16,6 +16,7 @@ import gpu_wait
 import held_actions
 import memory_tidy
 import notify
+import passed_on
 import quick
 import schedules
 import secret_scrub
@@ -55,6 +56,7 @@ MAX_MESSAGE_CHARS = 4000
 FEWEST_WORDS = 4
 DEFAULT_LISTED = 30
 NOTICE_CHARS = 1500
+NOTICE_QUESTION_CHARS = 200
 WAITING, ANSWERING, DONE, FAILED, CANCELLED, EXPIRED = "waiting", "answering", "done", "failed", "cancelled", "expired"
 STATES = (WAITING, ANSWERING, DONE, FAILED, CANCELLED, EXPIRED)
 OFFER_TOOL, QUEUED_TOOL = "later_offer", "later_queued"
@@ -199,8 +201,8 @@ def conversation_context(messages: list) -> list[dict]:
 
 
 def public(row) -> dict:
-    return {"id": row["id"], "message": row["message"], "status": row["status"], "answer": row["answer"] or None,
-            "tools_used": json.loads(row["tools"] or "[]"), "client": row["client"], "created": row["created"],
+    return {"id": row["id"], "message": passed_on.worded_for_the_owner(row["message"]), "status": row["status"],
+            "answer": row["answer"] or None, "tools_used": json.loads(row["tools"] or "[]"), "client": row["client"], "created": row["created"],
             "finished": row["finished"]}
 
 
@@ -353,7 +355,8 @@ def offer_reply(config: dict, said: str, messages: list, client: str, client_sys
     if not background_ask:
         return OFFER.format(why=why, wait=wait_words(config))
     try:
-        add(config, said, conversation_context(messages[:-1]), client, confidence=confidence_check.threshold())
+        add(config, passed_on.kept_words(config, said), conversation_context(messages[:-1]), client,
+            confidence=confidence_check.threshold())
     except QueueFull:
         log.info("the answer-later queue filled up just now, so this message is answered straight away")
         return None
@@ -401,6 +404,11 @@ def shortened(text: str, most: int) -> str:
     return plain if len(plain) <= most else plain[:most].rstrip() + "..."
 
 
+def asked_words(message: str) -> str:
+    worded = shortened(passed_on.worded_for_the_owner(message), NOTICE_QUESTION_CHARS)
+    return worded if passed_on.is_quoted(message) else f"You asked: {worded}"
+
+
 def answer_one(item: dict, run_turn) -> str:
     if needs_doing(item["message"]):
         log.info("queued message %s asks for something to be done; not run while the user is away", item["id"])
@@ -414,7 +422,7 @@ def answer_one(item: dict, run_turn) -> str:
     except Exception as error:  # noqa: BLE001
         log.exception("couldn't answer queued message %s", item["id"])
         finish(item["id"], FAILED, f"{type(error).__name__}: {secret_scrub.error_text(error)}")
-        notify.send(FAILED_TITLE, f"You asked: {shortened(item['message'], 200)}\n\nIt went wrong while answering, so ask again.",
+        notify.send(FAILED_TITLE, f"{asked_words(item['message'])}\n\nIt went wrong while answering, so ask again.",
                     category=notify.ARTY)
         return FAILED
     if client_calls:
@@ -424,7 +432,7 @@ def answer_one(item: dict, run_turn) -> str:
 
 def delivered(item: dict, answer: str, tools_used: list) -> str:
     finish(item["id"], DONE, answer, tools_used)
-    notify.send(ANSWERED_TITLE, f"You asked: {shortened(item['message'], 200)}\n\n{shortened(answer, NOTICE_CHARS)}",
+    notify.send(ANSWERED_TITLE, f"{asked_words(item['message'])}\n\n{shortened(answer, NOTICE_CHARS)}",
                 category=notify.ARTY)
     log.info("answered queued message %s", item["id"])
     return DONE
@@ -437,7 +445,7 @@ def expire_old(config: dict, now: float | None = None) -> int:
         connection.executemany("UPDATE later SET status = ?, finished = ? WHERE id = ?",
                                [(EXPIRED, time.time(), row["id"]) for row in rows])
     if rows:
-        items = "\n".join(f"- {shortened(row['message'], 200)}" for row in rows)
+        items = "\n".join(f"- {shortened(passed_on.worded_for_the_owner(row['message']), 200)}" for row in rows)
         notify.send(EXPIRED_TITLE, EXPIRED_MESSAGE.format(items=items), category=notify.ARTY)
         log.info("%d queued message(s) expired before the GPU was free", len(rows))
     return len(rows)

@@ -35,7 +35,10 @@ class FakeWindow {
     this.loadResult = Promise.resolve();
     this.webContents = {
       session: {
-        webRequest: { onBeforeSendHeaders: (filter, hook) => this.requestHooks.push({ filter, hook }) },
+        webRequest: {
+          onBeforeSendHeaders: (filter, hook) => this.requestHooks.push({ filter, hook }),
+          onBeforeRedirect: (listener) => { this.redirected = listener; },
+        },
         setPermissionRequestHandler: (handler) => { this.permissionRequest = handler; },
         setPermissionCheckHandler: (handler) => { this.permissionCheck = handler; },
       },
@@ -50,9 +53,9 @@ class FakeWindow {
 }
 FakeWindow.made = [];
 
-function sent(window, url, requestHeaders = { Accept: '*/*' }) {
+function sent(window, url, requestHeaders = { Accept: '*/*' }, extra = {}) {
   let result;
-  window.requestHooks[0].hook({ url, requestHeaders }, (change) => { result = change.requestHeaders; });
+  window.requestHooks[0].hook({ url, requestHeaders, ...extra }, (change) => { result = change.requestHeaders; });
   return result;
 }
 
@@ -130,6 +133,51 @@ test('the key goes to the owner characters list and to a character id from it, a
   ]) {
     assert.deepEqual(sent(window, other), { Accept: '*/*' }, other);
   }
+});
+
+const TURN = '3f2b8c1e-9a4d-4e6f-b1c2-0d9e8f7a6b5c';
+const post = (window, url, method = 'POST') => sent(window, url, { Accept: '*/*' }, { method });
+
+test('the key goes to a POST that speaks a sentence or stops a turn, on the exact brain origin', () => {
+  const { window } = open(HOME_PAGE, KEY);
+  for (const url of ['http://192.0.2.7:8081/v1/speech', `http://192.0.2.7:8081/v1/chat/turns/${TURN}/stop`]) {
+    assert.deepEqual(post(window, url), { Accept: '*/*', Authorization: 'Bearer k-1' }, url);
+    for (const method of ['GET', 'PUT', 'DELETE', 'OPTIONS', 'post', undefined]) {
+      assert.deepEqual(post(window, url, method === undefined ? null : method), { Accept: '*/*' }, `${method} ${url}`);
+    }
+  }
+});
+
+test('look-alikes of the speech and turn stop paths get no key', () => {
+  const { window } = open(HOME_PAGE, KEY);
+  const base = 'http://192.0.2.7:8081';
+  const stop = `/v1/chat/turns/${TURN}/stop`;
+  for (const other of [
+    '/v1/speech/', '/v1/speech/x', '/v1/speechx', '/v1//speech', '/v1/speech?x=1', '/v1/speech?', '/v1/speech#x', '/v1%2Fspeech',
+    '/V1/speech', '/artybox/v1/speech', `${stop}/`, `${stop}/x`, `${stop}?x=1`, `${stop}?`, `${stop}#x`, `${stop}ped`,
+    `/v1/chat/turns/${TURN}`, `/v1/chat/turns/${TURN}/trace`, `/v1/chat/turns/${TURN.toUpperCase()}/stop`,
+    `/v1/chat/turns/${TURN}0/stop`, `/v1/chat/turns/${TURN.slice(1)}/stop`, '/v1/chat/turns//stop', '/v1/chat/turns/abc/stop',
+    `/v1/chat/turns/${TURN}%2Fstop`, `/v1/chat/turns/${TURN}%2F..%2Fx/stop`, `/v1/chat/turns/x/${TURN}/stop`,
+    `/v1/chat/turns/${TURN}.json/stop`, '/v1/chat/turns/../stop', `/v1/chat/turns/${TURN}/../../../memory`,
+    `/v1/chat/turns/${TURN}%00/stop`,
+  ]) {
+    assert.deepEqual(post(window, `${base}${other}`), { Accept: '*/*' }, other);
+  }
+  for (const other of [
+    `http://192.0.2.7:8082${stop}`, `https://192.0.2.7:8081${stop}`, `http://192.0.2.7.evil.test:8081${stop}`,
+    `http://u:p@192.0.2.7:8081${stop}`, 'http://192.0.2.7:8082/v1/speech', 'http://evil.test/v1/speech',
+  ]) {
+    assert.deepEqual(post(window, other), { Accept: '*/*' }, other);
+  }
+});
+
+test('a request that was redirected never carries the key', () => {
+  const { window } = open();
+  const speech = 'https://arty.example/v1/speech';
+  window.redirected({ id: 7, redirectURL: speech });
+  const after = sent(window, speech, { Accept: '*/*', Authorization: 'Bearer k-1' }, { id: 7, method: 'POST' });
+  assert.deepEqual(after, { Accept: '*/*', 'CF-Access-Client-Id': 'id.access', 'CF-Access-Client-Secret': 's' });
+  assert.deepEqual(sent(window, speech, { Accept: '*/*' }, { id: 8, method: 'POST' }), { Accept: '*/*', ...AWAY_HEADERS });
 });
 
 test('the preload hands the page only a frozen desktop flag and no way to reach the app', () => {

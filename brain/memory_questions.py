@@ -38,7 +38,11 @@ POSTPONE_ANSWER = re.compile(r"^\W*(?:(?:ask|tell)(?: me)? )?(?:later|another ti
 POSITIVE_ANSWER = re.compile(r"^\W*(?:(?:yes|yeah|yep|ok|okay)\W+)?(?:(?:it's|its|it is|that's|that is)\s+)?"
                              r"(?P<pick>[\w' .-]+?)(?:\s+(?:is|are)\s+(?:right|correct|true))?(?:\s+now)?(?:\s+please)?\W*$",
                              re.IGNORECASE)
+MOST_ANSWER_CHARS = 400
+QUESTION_MARKS = frozenset("?\uff1f\ufe56\u061f\u037e\u055e\u2e2e\u203d\u2047\u2048\u2049")
 WORD = re.compile(r"[\w']+")
+ORDINAL = re.compile(r"first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d+(?:st|nd|rd|th)")
+PLACE_WORD = "one"
 PICK_FILLER = frozenset({"the", "one"})
 
 
@@ -74,27 +78,49 @@ def pick_words(text: str) -> list[str]:
     return [word for word in WORD.findall(text.casefold()) if word not in PICK_FILLER]
 
 
+def side_by_value(words: list[str], doubt: dict) -> str | None:
+    return next((side for side, value in ((OLD, doubt["old_value"]), (NEW, doubt["new_value"])) if words == pick_words(value)), None)
+
+
+def side_by_place(words: list[str]) -> str | None:
+    if len(words) != 1:
+        return None
+    return OLD if words[0] in OLD_WORDS else NEW if words[0] in NEW_WORDS else None
+
+
+def names_a_place(pick: str) -> bool:
+    return WORD.findall(pick.casefold())[-1] == PLACE_WORD
+
+
+def has_only_ordinals(doubt: dict) -> bool:
+    return all(ORDINAL.fullmatch(" ".join(pick_words(doubt[value]))) for value in ("old_value", "new_value"))
+
+
 def positive_pick(answer: str, doubt: dict) -> str | None:
-    found = POSITIVE_ANSWER.match(answer or "")
+    found = POSITIVE_ANSWER.match(answer)
     if found is None:
         return None
-    words = pick_words(found.group("pick"))
+    pick = found.group("pick")
+    words = pick_words(pick)
     if not words:
         return None
-    for side, value in ((OLD, doubt["old_value"]), (NEW, doubt["new_value"])):
-        if words == pick_words(value):
-            return side
-    if len(words) == 1 and words[0] in OLD_WORDS:
-        return OLD
-    if len(words) == 1 and words[0] in NEW_WORDS:
-        return NEW
-    return None
+    by_value, by_place = side_by_value(words, doubt), side_by_place(words)
+    if by_value is None or by_place is None or by_value == by_place or words[0].isdigit():
+        return by_value or by_place
+    return by_place if names_a_place(pick) and has_only_ordinals(doubt) else None
 
 
-def picked(answer: str, doubt: dict) -> str | None:
-    if BOTH_ANSWER.match(answer or ""):
+def asks_something(answer: str) -> bool:
+    return not QUESTION_MARKS.isdisjoint(answer)
+
+
+def picked(said: str, doubt: dict) -> str | None:
+    answer = (said or "").strip()
+    if len(answer) > MOST_ANSWER_CHARS or asks_something(answer):
+        return None
+    if BOTH_ANSWER.match(answer):
         return BOTH
-    if NEITHER_ANSWER.match(answer or ""):
+    if NEITHER_ANSWER.match(answer):
         return NEITHER
     return positive_pick(answer, doubt)
 

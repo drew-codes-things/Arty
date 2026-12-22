@@ -22,6 +22,7 @@ import auto_choice  # noqa: E402
 import brain  # noqa: E402
 import coding  # noqa: E402
 import connections  # noqa: E402
+import fact_question  # noqa: E402
 import media  # noqa: E402
 import model_choice  # noqa: E402
 import models  # noqa: E402
@@ -236,7 +237,7 @@ class AutoTurns(unittest.TestCase):
     def test_an_auto_chat_still_drafts_and_researches_like_the_main_entry(self):
         with unittest.mock.patch.object(brain, "researched_answer", return_value=("Oslo [1]", ["web_search"])) as research, \
                 unittest.mock.patch.object(brain.research, "is_quick_question", return_value=True), \
-                unittest.mock.patch.object(brain, "matches_lookup", return_value=False):
+                unittest.mock.patch.object(fact_question, "matches_lookup", return_value=False):
             answer, tools_used, _, _ = brain.run_turn(user("what's the best pizza in Oslo?"), "auto")
         research.assert_called_once()
         self.assertEqual(tools_used, ["web_search"])

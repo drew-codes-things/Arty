@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 import models
+import passed_on
 import recall_left_out
 
 from api_support import optional_int
@@ -169,8 +170,8 @@ def archive_turn(config, user_text, answer, tools_used):
     folder = Path(config["conversations_dir"])
     folder.mkdir(parents=True, exist_ok=True)
     now = datetime.now()
-    record = {"time": now.isoformat(timespec="seconds"), "user": user_text, "assistant": answer, "tools": tools_used,
-              "model": str(config.get("model") or "")}
+    record = {"time": now.isoformat(timespec="seconds"), "user": passed_on.kept_words(config, user_text),
+              "assistant": answer, "tools": tools_used, "model": str(config.get("model") or "")}
     if chat := current_chat.get():
         record["chat"] = chat
     with archive_lock, open(folder / f"{now:%Y-%m}.jsonl", "a") as handle:

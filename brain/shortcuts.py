@@ -230,9 +230,9 @@ def judge_answer(config, question: str, expected: str, given: str) -> tuple[bool
         return False, "(I couldn't mark that one properly, so it'll come back soon.)"
 
 
-def researched_answer(said: str, quick: bool) -> tuple[str, list[str]]:
+def researched_answer(said: str, quick: bool, noting=lambda call_tool: call_tool) -> tuple[str, list[str]]:
     if quick:
-        return research.run(said, shopping.with_pinned_fetch(connections.hub.call), complete_without_thinking,
+        return research.run(said, noting(shopping.with_pinned_fetch(connections.hub.call)), complete_without_thinking,
                             pages=research.QUICK_PAGES, browser=False, classify=classify_text)
     return research.run(said, shopping.with_pinned_fetch(connections.hub.call), complete_without_thinking,
                         classify=classify_text)

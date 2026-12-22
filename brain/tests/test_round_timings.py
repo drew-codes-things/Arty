@@ -59,7 +59,7 @@ def asked(text):
 def offline_turns(case):
     folder = tempfile.TemporaryDirectory()
     case.addCleanup(folder.cleanup)
-    config = {**CONFIG, "conversations_dir": folder.name}
+    config = {**CONFIG, "conversations_dir": folder.name, "fact_check": False}
     patches = [
         unittest.mock.patch.object(connections, "load_config", side_effect=lambda: dict(config)),
         unittest.mock.patch.object(connections.hub, "refresh"),

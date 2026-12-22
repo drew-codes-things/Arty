@@ -6,6 +6,7 @@ const ARTYBOX_PATH = '/artybox/';
 const NATIVE_SEARCH = '?native=1';
 const KEYED_PATHS = new Set(['/v1/chat/completions', '/v1/artybox/character', '/v1/artybox/characters']);
 const KEYED_CHARACTER_PATH = /^\/v1\/artybox\/characters\/[0-9a-f]{16}$/;
+const KEYED_POST_PATH = /^\/v1\/(speech|chat\/turns\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/stop)$/;
 const DESKTOP_PRELOAD = path.join(__dirname, 'artybox-preload.js');
 const KEY_HEADER = 'Authorization';
 const ACCESS_HEADERS = ['CF-Access-Client-Id', 'CF-Access-Client-Secret'];
@@ -49,6 +50,10 @@ function isKeyedPath(pathname) {
   return KEYED_PATHS.has(pathname) || KEYED_CHARACTER_PATH.test(pathname);
 }
 
+function isKeyedPost(url, method) {
+  return method === 'POST' && url.href === `${url.origin}${url.pathname}` && KEYED_POST_PATH.test(url.pathname);
+}
+
 function handedHeaders(raw) {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const entries = Object.entries(raw);
@@ -70,13 +75,13 @@ function createBrainAuth({ url, headers, now = Date.now }) {
   const origin = new URL(url).origin;
   let proven = { headers, at: now() };
 
-  function headersFor(requestUrl) {
+  function headersFor(requestUrl, method) {
     if (proven === null || now() - proven.at > PROOF_LIFETIME_MS) return {};
     const target = parseUrl(requestUrl);
     if (target === null || target.origin !== origin) return {};
     const extra = {};
     for (const name of ACCESS_HEADERS) if (proven.headers[name]) extra[name] = proven.headers[name];
-    if (isKeyedPath(target.pathname)) extra[KEY_HEADER] = proven.headers[KEY_HEADER];
+    if (isKeyedPath(target.pathname) || isKeyedPost(target, method)) extra[KEY_HEADER] = proven.headers[KEY_HEADER];
     return extra;
   }
 
@@ -162,8 +167,12 @@ function windowOptions(icon) {
 }
 
 function guardSession(session, auth) {
+  const redirected = new Set();
+  session.webRequest.onBeforeRedirect((details) => redirected.add(details.id));
   session.webRequest.onBeforeSendHeaders({ urls: [`${auth.origin}/*`] }, (details, callback) => {
-    callback({ requestHeaders: { ...details.requestHeaders, ...auth.headersFor(details.url) } });
+    const requestHeaders = { ...details.requestHeaders, ...auth.headersFor(details.url, details.method) };
+    if (redirected.has(details.id)) delete requestHeaders[KEY_HEADER];
+    callback({ requestHeaders });
   });
   session.setPermissionRequestHandler((contents, permission, callback, details) => callback(permissionGranted(auth.origin, permission, details ?? {})));
   session.setPermissionCheckHandler((contents, permission, requestingOrigin, details) =>

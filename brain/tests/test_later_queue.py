@@ -6,6 +6,11 @@ import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import isolated_state  # noqa: E402
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
 for key in ("BRAIN_API_KEY", "MCPO_API_KEY"):
     os.environ.setdefault(key, "test")
 
@@ -19,6 +24,8 @@ import connections  # noqa: E402
 import gpu_wait  # noqa: E402
 import later_queue  # noqa: E402
 import notify  # noqa: E402
+import passed_on  # noqa: E402
+import person_memory  # noqa: E402
 import store  # noqa: E402
 
 API_DOCS = Path(__file__).resolve().parents[2] / "docs" / "API.md"
@@ -116,6 +123,12 @@ class InAChat(ChatCase):
         reply, tools, engine = self.turn([{"role": "user", "content": f"no rush, {QUESTION}"}])
         self.assertTrue(reply.startswith("The GPU is training my own model, so I'll get back to you"), reply)
         self.assertEqual((tools, engine.bodies, len(self.items())), ([later_queue.QUEUED_TOOL], [], 1))
+
+    def test_a_passed_on_question_waits_marked_as_someone_elses(self):
+        note = {"role": "system", "content": person_memory.OTHER_PERSON_NOTE}
+        self.turn([note, {"role": "user", "content": f"no rush, {QUESTION}"}])
+        self.assertEqual(later_queue.claim_next()["message"], passed_on.quoted(f"no rush, {QUESTION}"))
+        self.assertEqual([item["message"] for item in self.items()], [f"Someone's message you passed on: no rush, {QUESTION}"])
 
     def test_a_free_gpu_answers_as_usual(self):
         self.busy.busy = None
@@ -311,6 +324,17 @@ class TheWorker(WithAQueue):
         self.assertIn(f"You asked: {QUESTION}", self.told[0][1])
         self.assertEqual(len(self.items(later_queue.WAITING)), 1)
 
+    def test_the_notice_about_a_passed_on_question_is_worded_plainly(self):
+        self.busy.busy = None
+        failing = unittest.mock.Mock(side_effect=OSError("engine gone"))
+        for run_turn in (self.run_turn, failing):
+            later_queue.add({}, passed_on.quoted(f"no rush\n{QUESTION}"), [], "telegram")
+            with self.assertLogs("brain"):
+                later_queue.step({}, run_turn, lambda: False)
+        self.assertEqual(len(self.told), 2)
+        for notice in self.told:
+            self.assertTrue(notice[1].startswith(f"Someone's message you passed on: no rush {QUESTION}\n\n"), notice[1])
+
     def test_a_failure_is_kept_and_told(self):
         later_queue.add({}, QUESTION, [], "")
         self.busy.busy = None
@@ -326,6 +350,11 @@ class TheWorker(WithAQueue):
         self.assertEqual(len(self.items(later_queue.EXPIRED)), 1)
         self.assertEqual(self.told[0][0], later_queue.EXPIRED_TITLE)
         self.assertIn(QUESTION, self.told[0][1])
+
+    def test_the_expiry_notice_about_a_passed_on_question_is_worded_plainly(self):
+        later_queue.add({}, passed_on.quoted(f"no rush\n{QUESTION}"), [], "telegram")
+        later_queue.expire_old({"later_queue": {"expire_hours": 1}}, now=later_queue.time.time() + 2 * later_queue.HOUR)
+        self.assertIn(f"\n- Someone's message you passed on: no rush {QUESTION}", self.told[0][1])
 
     def test_one_being_answered_at_a_restart_waits_again(self):
         later_queue.add({}, QUESTION, [], "")

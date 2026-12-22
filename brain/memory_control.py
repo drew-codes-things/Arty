@@ -7,6 +7,7 @@ import memory_evidence
 import memory_facts
 import memory_recall
 import memory_versions
+import passed_on
 import recall_left_out
 from archive import archive_records, message_text
 from connections import USER_NAME
@@ -298,8 +299,9 @@ def is_for_now_only(text: str) -> bool:
 def chat_view(messages: list) -> tuple[frozenset, list[str]]:
     notes, explained = [], []
     for position in user_positions(messages):
-        words = chat_only_words(user_text(messages[position]))
-        if not words:
+        said = user_text(messages[position])
+        words = chat_only_words(said)
+        if not words or passed_on.is_quoted(said):
             continue
         notes.append(words)
         reply = explained_before(messages, position)

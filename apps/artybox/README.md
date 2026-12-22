@@ -83,12 +83,13 @@ their history even after a page rewrites them, and follow redirects with the fra
 
 - **Desktop and Android** add the headers themselves. `?native=1` (which carries nothing secret) tells the page that the
   app does this, so it sends no key of its own and never asks for one. The app adds `Authorization` only to
-  `/v1/chat/completions`, `/v1/artybox/character`, `/v1/artybox/characters` and `/v1/artybox/characters/<id>` on the
-  brain's exact origin, and the Cloudflare Access headers to
-  every request on that origin. The desktop window stops any redirect or navigation to another origin, denies every
+  `/v1/chat/completions`, `/v1/artybox/character`, `/v1/artybox/characters` and `/v1/artybox/characters/<id>`, and
+  to a `POST` of `/v1/speech` or `/v1/chat/turns/<id>/stop` (a lower-case UUID id, no query), on the brain's exact
+  origin, never to a redirected request, and the Cloudflare Access headers to every request on that origin. The desktop
+  window stops any redirect or navigation to another origin, denies every
   permission except microphone audio from an https or loopback brain. The Android WebView grants only microphone audio,
   only to the ArtyBox origin and only once the app holds the microphone permission, and turns redirects and impossible
-  statuses into an error page. Android cannot see a POST body in its request hook, so the page hands the chat body to
+  statuses into an error page. Android cannot see a POST body in its request hook, so the page hands each body it posts to
   the app (`ArtyBoxNative.holdBody`) and sends only the returned id in `X-ArtyBox-Body`.
 - **Talking on Android**: when the WebView offers no `SpeechRecognition`, the page uses the app's `ArtyBoxVoice` bridge,
   an androidx.webkit message listener allowed only on the brain's exact origin (scheme, host and port), not a

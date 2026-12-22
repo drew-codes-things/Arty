@@ -5,7 +5,7 @@ import tempfile
 import time
 import unittest
 import unittest.mock
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -31,11 +31,13 @@ import revision_plan  # noqa: E402
 import schedules  # noqa: E402
 
 NOW = datetime(2026, 12, 2, 18, 0)
+TWO_WEEKS_AHEAD = datetime.now() + timedelta(days=14)
+COMING_DAY = f"{TWO_WEEKS_AHEAD.day} {TWO_WEEKS_AHEAD:%B}"
 SHIPPED = json.loads((Path(__file__).resolve().parents[1] / "brain.json").read_text())
 FILE_NOTES = ("(The user attached a document file called notes.pdf, 6 KB, file id f1.)\nWhat's in it: "
               + "The notes cover the causes of the war and the treaties that followed it. " * 90)[:6243]
 FILE_WITH_AN_EXAM = ("(The user attached a document file called plan.pdf, 1 KB, file id f2.)\nWhat's in it: "
-                     "A study plan. My chemistry exam is on 22 December. The rest is a reading list.")
+                     f"A study plan. My chemistry exam is on {COMING_DAY}. The rest is a reading list.")
 TYPED_PADDING = "I spent the afternoon tidying the garage and sorting the old boxes. " * 68
 READING_CPU_SECONDS = 1.0
 OWN_EVENTS = (
@@ -399,12 +401,13 @@ class OnlyTheTypedWordsAreRead(UsingAFreshFile):
                 patch.stop()
 
     def test_an_exam_typed_after_a_long_file_is_noted_and_offered(self):
-        self.chat_with_a_file("My history exam is on 20 December.", FILE_NOTES)
+        self.chat_with_a_file(f"My history exam is on {COMING_DAY}.", FILE_NOTES)
         self.assertEqual([item["detail"] for item in follow_ups._load()], ["history"])
         self.assertEqual(len(revision_plan._offers()), 1)
 
     def test_a_cancel_typed_after_a_file_is_read(self):
-        follow_ups.remember_events("My history exam is on 20 December.", NOW)
+        follow_ups.remember_events(f"My history exam is on {COMING_DAY}.", datetime.now())
+        self.assertEqual(len(follow_ups._load()), 1)
         self.chat_with_a_file("my history exam is cancelled", FILE_NOTES)
         self.assertEqual(follow_ups._load(), [])
 

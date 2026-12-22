@@ -492,6 +492,9 @@ class AgentRun:
     steps_key: str = ""
     attempt: str = ""
     screen_stopped: object = None
+    keeps_off_the_web: bool = False
+    keeps_tools_after_lookups: bool = False
+    keeps_search_after_lookups: bool = False
 
 
 @dataclass
@@ -819,7 +822,7 @@ def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
     messages = state["messages"]
     approval_key = policy.approval_key(messages, message_text) if run.chat_approved else None
     context = state.setdefault("context", {})
-    mark_passed_on_words(config, context)
+    mark_passed_on_words(config, context, messages)
     requested = set(state.setdefault("groups", []))
     model_info = models.find(config["model"])
     toolless = bool(model_info) and not model_info["tools"]
@@ -1041,6 +1044,8 @@ def tools_for_turn(config: dict, run: AgentRun, toolless: bool, looked_up: tuple
         # The calling app does these itself (e.g. the desktop app drives the user's own browser).
         skipped = [pattern for group in run.skip_groups for pattern in config.get("tool_groups", {}).get(group, {}).get("tools", [])]
         all_tools = [t for t in all_tools if not policy.matches(t["function"]["name"], skipped)]
+    if looked_up[0] and run.keeps_search_after_lookups:
+        looked_up = ([name for name in looked_up[0] if name != "research__web_search"], *looked_up[1:])
     if looked_up[0]:
         all_tools = [t for t in all_tools if t["function"]["name"] not in looked_up[0]]  # its result is already in the notes
     return all_tools
@@ -1198,7 +1203,8 @@ def offered_tools(turn: AgentTurn, round_number: int) -> list:
     tools = [tool for tool in tools if tool["function"]["name"] not in turn.withheld]
     if turn.run.client_tools and not turn.toolless:
         tools = tools + [tool for tool in turn.run.client_tools if tool["function"]["name"] in turn.client_names]
-    if turn.answer_from_lookups and (round_number == 0 or turn.code_checked):
+    keeps_tools = turn.run.keeps_tools_after_lookups and not turn.code_checked
+    if turn.answer_from_lookups and not keeps_tools and (round_number == 0 or turn.code_checked):
         tools = []
     if turn.code_rewrites:
         tools = []
@@ -1494,7 +1500,8 @@ def asks_for_a_search(turn: AgentTurn) -> bool:
 
 def should_search_for_the_model(turn: AgentTurn, answer: str) -> bool:
     return bool(turn.is_chat and turn.nudged and turn.used_no_tools() and not turn.searched_for_it
-                and room_may_search(turn) and "research__web_search" in connections.hub.routes
+                and room_may_search(turn) and not turn.run.keeps_off_the_web
+                and "research__web_search" in connections.hub.routes
                 and (CLARIFYING.search(answer) or "web_search" in answer or asks_for_a_search(turn)))
 
 
@@ -2062,15 +2069,16 @@ def paired(turn: AgentTurn, approved: bool = False) -> memory_facts.ModelChanges
     owner_typed = typed_request(state, messages) if has_messages and isinstance(state, dict) else getattr(turn, "last_request", "")
     changes.forget_ask = memory_facts.forget_ask(owner_typed, earlier)
     changes.read_outside = has_read_outside_before_memory(turn)
-    changes.others_words = person_memory.passes_on_words(getattr(turn, "config", None))
+    changes.others_words = (person_memory.passes_on_words(getattr(turn, "config", None))
+                            or has_messages and person_memory.holds_passed_on_words(messages))
     changes.outside_tools = tools_logged(turn)
     changes.said_mark = recall_left_out.message_mark(owner_typed)
     changes.approved = approved
     return changes
 
 
-def mark_passed_on_words(config: dict, context: dict) -> None:
-    if person_memory.passes_on_words(config):
+def mark_passed_on_words(config: dict, context: dict, messages: list = ()) -> None:
+    if person_memory.passes_on_words(config) or person_memory.holds_passed_on_words(messages):
         context["untrusted"] = True
 
 

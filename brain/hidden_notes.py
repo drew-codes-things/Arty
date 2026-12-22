@@ -7,6 +7,7 @@ import desktop_look
 import docs_reading
 import email_watch
 import example_checks
+import fact_check
 import fresh_answer
 import honesty
 import lectures
@@ -51,7 +52,7 @@ NOTE_TEMPLATES = (
     turn_manner.TYPED_NOTE, turn_manner.SPOKEN_NOTE, revision_plan.PLAN_NOTE, date_gap.DATES_NOTE, date_gap.DATES_LINE,
     reply_rules.FAILED_NOTE, docs_reading.DOCS_NOTE,
     docs_reading.UNCONFIRMED_NOTE, sharing.SENT_NOTE, window_fit.LEFT_OUT_ASK, fresh_answer.FRESH_ANSWER,
-    code_check.REWRITE_NOTE, example_checks.REWRITE_NOTE, research.CORRECTION_NOTE,
+    fact_check.FOUND_NOTE, fact_check.NOT_FOUND_NOTE, code_check.REWRITE_NOTE, example_checks.REWRITE_NOTE, research.CORRECTION_NOTE,
     code_sandbox.rewrite_note([]), shown_output.rewrite_note([]), written_calls.missing_tool_note([], []),
 )
 SIDE_PROMPT_TEMPLATES = (
@@ -61,7 +62,7 @@ SIDE_PROMPT_TEMPLATES = (
     style.CHECK_PROMPT, lectures.SECTION_PROMPT, lectures.COMBINE_PROMPT, lectures.CARDS_PROMPT,
     memory_tidy.REPLACED_PROMPT, memory_facts.EXTRACT_PROMPT, email_watch.JUDGE_PROMPT, desktop_look.PICK_PROMPT,
     example_checks.WRITER_PROMPT, private_check.CHECK_PROMPT, private_check.CHECK_SYSTEM, unknowable.UNKNOWABLE_PROMPT,
-    unknowable.UNKNOWABLE_IN_CONTEXT_PROMPT,
+    unknowable.UNKNOWABLE_IN_CONTEXT_PROMPT, fact_check.CHECK_PROMPT,
 )
 TOOL_GUIDE_TEMPLATES = (tool_guide.HEADING, *(rule.template for rule in tool_guide.GUIDE), *tool_guide.BROWSER_CONDUCT)
 

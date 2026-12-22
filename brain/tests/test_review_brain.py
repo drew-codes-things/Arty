@@ -411,6 +411,7 @@ class Quiz(unittest.TestCase):
         personal.init()
         personal.card_add("networking", "Which port does SSH use?", "22")
         personal._quizzes.clear()
+        self.addCleanup(personal._quizzes.clear)
 
     def judge(self, question, expected, given):
         return given.strip() == expected, ""

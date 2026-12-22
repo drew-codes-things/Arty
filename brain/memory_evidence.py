@@ -8,6 +8,7 @@ import unicodedata
 from datetime import datetime
 from pathlib import Path
 
+import look_alikes
 import memory_versions
 from memory_versions import folded, identity, name_key
 
@@ -41,11 +42,25 @@ HEARD_WORDS = {OWNER_SAID: "you said", OWNER_WROTE: "you wrote", OWNER_CONFIRMED
                TOOL: "a tool said", WEB: "a web page said", DOCUMENT: "a document said", OTHER_PERSON: "someone else said"}
 CONFIDENCE_WORDS = {HIGH: "sure", MEDIUM: "fairly sure", LOW: "unsure"}
 CONFIDENCE_OF_WORDS = {words: confidence for confidence, words in CONFIDENCE_WORDS.items()}
-TAG = re.compile(r"\s+\[(?P<source>[a-z' ]{1,30}), (?P<day>\d{1,2} [a-z]{3} \d{4}), (?P<confidence>sure|fairly sure|unsure)\]\s*$",
-                 re.IGNORECASE)
-LOOKS_LIKE_A_TAG = re.compile(r"\s\[[^\[\]]*\b(?:sure|unsure)\s*\]\s*$", re.IGNORECASE)
-FORGED_TAG = re.compile(r"\s*\[[^\[\]]*\b(?:sure|unsure)\b[^\[\]]*\]$", re.IGNORECASE)
-TRAILING_MARKS = re.compile(r"[\s.,;:!?\u2026]+$")
+TAG = re.compile(rf"\s+\[(?P<source>{'|'.join(SOURCE_WORDS.values())}), (?P<day>\d{{1,2}} [a-z]{{3}} \d{{4}}), "
+                 r"(?P<confidence>sure|fairly sure|unsure)\]\s*$", re.IGNORECASE | re.ASCII)
+
+
+def spelled(words: str) -> str:
+    return r"(?<!\w)" + r"\W+".join(re.findall(r"\w+", words.lower())) + r"(?!\w)"
+
+
+ANY_SOURCE = "(?:" + "|".join(spelled(words) for words in SOURCE_WORDS.values()) + ")"
+ANY_CONFIDENCE = "(?:" + "|".join(spelled(words) for words in ("fairly sure", "unsure", "sure")) + ")"
+ANY_DAY = r"(?:\d{1,2}\W*[^\W\d_]{3,9}\W*\d{4}|\d{4}\W\d{1,2}\W\d{1,2}|\d{1,2}\W\d{1,2}\W\d{4})"
+TAG_SIGNALS = tuple(re.compile(signal) for signal in (ANY_SOURCE, ANY_DAY, ANY_CONFIDENCE))
+FEWEST_SIGNALS = 2
+MOST_TAG_LAYERS = 5
+ANY_OPENER = re.compile(r"[\[(]")
+IN_BRACKETS = re.compile(r"\[(?P<inner>[^\[\]]*)\]|\((?P<round>[^()]*)\)")
+ENDS_IN_CONFIDENCE = re.compile(rf"(?:^|[,;:|/-])\s*{ANY_CONFIDENCE}\W*$")
+UNCLOSED_TAG = re.compile(rf"[\[(][^\w\[(]*{ANY_SOURCE}\W+{ANY_DAY}\W+{ANY_CONFIDENCE}")
+SENTENCE_MARKS = frozenset(".,;:!?\u3002\u3001")
 WEB_TOOL_WORDS = ("web", "fetch", "browser", "page", "price", "youtube", "linkedin", "research__git")
 DOCUMENT_TOOL_WORDS = ("file", "document", "attach", "spreadsheet", "library", "nextcloud", "clipboard", "image_text",
                        "gmail", "email", "note_search")
@@ -268,20 +283,80 @@ def split_tag(text: str) -> tuple[str, str | None]:
     return text[:found.start()].rstrip(), CONFIDENCE_OF_WORDS[found.group("confidence").lower()]
 
 
+def is_tag_like(found: re.Match) -> bool:
+    signals = [bool(signal.search(found.group())) for signal in TAG_SIGNALS]
+    if found.group("round") is not None:
+        return all(signals)
+    return sum(signals) >= FEWEST_SIGNALS or bool(ENDS_IN_CONFIDENCE.search(found.group("inner")))
+
+
+def is_wrapping(mark: str) -> bool:
+    return not mark.isalnum() and not mark.isspace() and mark not in SENTENCE_MARKS
+
+
+def with_its_wrapping(letters: str, start: int, end: int) -> tuple[int, int]:
+    while start and is_wrapping(letters[start - 1]) and end < len(letters) and is_wrapping(letters[end]):
+        start, end = start - 1, end + 1
+    if start and letters[start - 1] == look_alikes.OPENER:
+        start -= 1
+    return start, end
+
+
+def tag_like_spans(text: str) -> list[tuple[int, int]]:
+    letters, positions = look_alikes.skeleton(text)
+    found = [tag for tag in IN_BRACKETS.finditer(letters) if is_tag_like(tag)] or UNCLOSED_TAG.finditer(letters)
+    wrapped = [with_its_wrapping(letters, tag.start(), tag.end()) for tag in found]
+    return [(positions[start], positions[end - 1] + 1) for start, end in wrapped]
+
+
 def looks_like_a_broken_tag(text: str) -> bool:
-    return bool(LOOKS_LIKE_A_TAG.search(text))
+    return bool(tag_like_spans(text))
 
 
-def visible(text: str) -> str:
-    folded_text = unicodedata.normalize("NFKC", text)
-    return "".join(character for character in folded_text if unicodedata.category(character) != "Cf")
+def is_unseen(character: str) -> bool:
+    return unicodedata.category(character)[0] in "ZC"
+
+
+def without_unseen_end(text: str) -> str:
+    end = len(text)
+    while end and is_unseen(text[end - 1]):
+        end -= 1
+    return text[:end]
+
+
+def is_only_marks(text: str) -> bool:
+    return all(is_unseen(character) or unicodedata.category(character).startswith("P") for character in text)
+
+
+def joined(pieces: list[str]) -> str:
+    text = without_unseen_end(pieces[0])
+    for position, piece in enumerate(pieces[1:], start=1):
+        if position == len(pieces) - 1 and is_only_marks(piece):
+            break
+        piece = without_unseen_end(piece).lstrip()
+        gap = " " if text and piece and piece[0] not in SENTENCE_MARKS else ""
+        text += gap + piece
+    return text
+
+
+def without_spans(text: str, spans: list[tuple[int, int]]) -> str:
+    starts, ends = zip(*spans)
+    return joined([text[start:end] for start, end in zip((0, *ends), (*starts, len(text)))])
+
+
+def before_any_bracket(text: str) -> str:
+    letters, positions = look_alikes.skeleton(text)
+    opener = ANY_OPENER.search(letters)
+    return without_unseen_end(text[:positions[opener.start()]]) if opener else text
 
 
 def without_tags(text: str) -> str:
-    kept, found_any = visible(text), False
-    while (found := FORGED_TAG.search(TRAILING_MARKS.sub("", kept))) is not None:
-        kept, found_any = TRAILING_MARKS.sub("", kept)[:found.start()].rstrip(), True
-    return kept if found_any else text
+    for _ in range(MOST_TAG_LAYERS):
+        spans = tag_like_spans(text)
+        if not spans:
+            return text
+        text = without_spans(text, spans)
+    return before_any_bracket(text) if tag_like_spans(text) else text
 
 
 def outside_source(tool_names) -> tuple[str, str]:

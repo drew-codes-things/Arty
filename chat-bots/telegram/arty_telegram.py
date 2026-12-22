@@ -45,6 +45,7 @@ TELEGRAM_NOTE = ("You are replying on Telegram. Keep replies short (under 1500 c
                  "and use plain text: no markdown tables or headings.")
 SHARED_PLACE_NOTE = "This chat is shared: other people can read Arty's replies here."
 OTHER_PERSON_NOTE = "This message passes on words written by someone other than the owner."
+PASSED_ON_FIELD = "passed_on"
 PRIVATE_CHAT = "private"
 FORWARD_MARKERS = ("forward_origin", "forward_from", "forward_from_chat", "forward_from_message_id", "forward_sender_name",
                    "forward_signature", "forward_date", "is_automatic_forward")
@@ -99,6 +100,10 @@ ATTACHMENT_KINDS = [("voice", "voice-note.ogg", "audio/ogg"), ("audio", "audio.m
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
 log = logging.getLogger("arty-telegram")
 histories: dict[int, list] = defaultdict(list)
+
+
+def as_history(asked: dict, passes_on: bool) -> dict:
+    return {**asked, PASSED_ON_FIELD: True} if passes_on else asked
 
 
 def trimmed(history: list) -> list:
@@ -488,7 +493,8 @@ def handle(message: dict, me: dict):
         answer = send_made_files(chat_id, answer, reply_to)
     finally:
         thinking.set()
-    histories[chat_id] = trimmed(history + [asked, {"role": "assistant", "content": answer, "time": int(time.time())}])
+    answered = {"role": "assistant", "content": answer, "time": int(time.time())}
+    histories[chat_id] = trimmed(history + [as_history(asked, is_forwarded(message)), answered])
     reply(chat_id, answer, reply_to=reply_to)
 
 

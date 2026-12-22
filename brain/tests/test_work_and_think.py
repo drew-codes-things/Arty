@@ -20,6 +20,7 @@ for key, name in (("BRAIN_DB", "arty.db"), ("BRAIN_FILES", "files"), ("STYLE_FIL
                   ("EMAIL_WATCH_STATE", "email-watch.json"), ("DESKTOP_LOOK_STATE", "desktop-look.json")):
     os.environ.setdefault(key, os.path.join(_scratch, name))
 
+import attachments  # noqa: E402
 import brain  # noqa: E402
 import code_sandbox  # noqa: E402
 import connections  # noqa: E402
@@ -275,7 +276,8 @@ class WorkingOut(unittest.TestCase):
         for patch in patches:
             patch.start()
         self.addCleanup(unittest.mock.patch.stopall)
-        answer, *_ = brain.arty_turn([{"role": "user", "content": REAL_DATE_SUMS[0]}])
+        with attachments.describing_for_the_turn():
+            answer, *_ = brain.arty_turn([{"role": "user", "content": REAL_DATE_SUMS[0]}])
         self.assertEqual(answer, "It's 991 days.")
 
 

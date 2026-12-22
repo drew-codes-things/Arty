@@ -21,7 +21,7 @@ import connections  # noqa: E402
 import weather  # noqa: E402
 
 DAY = date.today()
-HOME = {"place": "Ebbw Vale", "latitude": 51.778, "longitude": -3.207}
+HOME = {"place": "Little Harbour", "latitude": 52.5, "longitude": -1.5}
 EDINBURGH = {"name": "Edinburgh", "country": "United Kingdom", "latitude": 55.95, "longitude": -3.19, "timezone": "Europe/London"}
 
 
@@ -72,15 +72,15 @@ class WeatherForPlaces(unittest.TestCase):
     def test_a_forecast_for_somewhere_else_is_for_that_place(self):
         reply, fake = self.ask("what's the weather in Edinburgh today?")
         self.assertIn("Edinburgh", reply)
-        self.assertNotIn("Ebbw Vale", reply)
+        self.assertNotIn("Little Harbour", reply)
         self.assertIn("latitude=55.95", fake.forecasts[0])
 
     def test_home_is_still_home(self):
-        for question in ("will it rain tomorrow?", "what's the weather in Ebbw Vale?", "is it going to rain in the morning?",
+        for question in ("will it rain tomorrow?", "what's the weather in Little Harbour?", "is it going to rain in the morning?",
                          "will it rain at 3pm?", "what's the forecast for tomorrow?", "is there rain coming today?",
                          "will it snow at Christmas?", "should I take an umbrella for work today?"):
             reply, fake = self.ask(question)
-            self.assertIn("Ebbw Vale", reply, question)
+            self.assertIn("Little Harbour", reply, question)
             self.assertEqual(fake.searches, [], question)
 
     def test_climate_and_there_questions_are_not_answered_with_a_forecast(self):
@@ -143,7 +143,7 @@ class DaysTimesAndPeopleAreNotPlaces(unittest.TestCase):
         for question in self.HOME_FORECASTS:
             reply, fake = self.ask(question)
             self.assertIsNotNone(reply, question)
-            self.assertIn("in Ebbw Vale:", reply, question)
+            self.assertIn("in Little Harbour:", reply, question)
             self.assertEqual(fake.searches, [], question)
 
     def test_a_named_day_gets_that_days_forecast(self):
@@ -161,7 +161,7 @@ class DaysTimesAndPeopleAreNotPlaces(unittest.TestCase):
                 mock.patch.object(connections, "load_config", return_value={"weather": HOME}):
             reply, tool = brain.quick_action("what's the forecast for Saturday")
         self.assertEqual(tool, "weather")
-        self.assertIn("Ebbw Vale", reply)
+        self.assertIn("Little Harbour", reply)
         self.assertEqual(fake.searches, [])
 
     def test_the_home_lookup_runs_for_a_day_or_a_time(self):

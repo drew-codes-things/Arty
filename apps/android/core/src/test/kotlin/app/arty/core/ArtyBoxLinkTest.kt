@@ -11,6 +11,7 @@ class ArtyBoxLinkTest {
     private val away = ArtyConfig("https://arty.example.com", "k-123", "abc.access", "s-456")
     private val homePage = "http://192.0.2.7:8081/artybox/"
     private val awayPage = "https://arty.example.com/artybox/"
+    private val turn = "3f2b8c1e-9a4d-4e6f-b1c2-0d9e8f7a6b5c"
 
     @Test
     fun theBarePageIsOnTheBrainsOwnAddress() {
@@ -60,6 +61,40 @@ class ArtyBoxLinkTest {
             "http://192.0.2.7:8081/v1/artybox/charactersx",
         )) {
             assertTrue(ArtyBoxLink.headersFor(home, homePage, other).isEmpty(), other)
+        }
+    }
+
+    @Test
+    fun theKeyGoesToAPostThatSpeaksASentenceOrStopsATurnAndNothingElse() {
+        val key = mapOf("Authorization" to "Bearer k-123")
+        for (target in listOf("http://192.0.2.7:8081/v1/speech", "http://192.0.2.7:8081/v1/chat/turns/$turn/stop")) {
+            assertEquals(key, ArtyBoxLink.headersFor(home, homePage, target, "POST"), target)
+            for (method in listOf("GET", "PUT", "DELETE", "OPTIONS", "post")) {
+                assertTrue(ArtyBoxLink.headersFor(home, homePage, target, method).isEmpty(), "$method $target")
+            }
+            assertTrue(ArtyBoxLink.headersFor(home, homePage, target).isEmpty(), target)
+        }
+    }
+
+    @Test
+    fun lookAlikesOfTheSpeechAndTurnStopPathsGetNoKey() {
+        val base = "http://192.0.2.7:8081"
+        val stop = "/v1/chat/turns/$turn/stop"
+        val paths = listOf(
+            "/v1/speech/", "/v1/speech/x", "/v1/speechx", "/v1//speech", "/v1/speech?x=1", "/v1/speech?", "/v1/speech#x",
+            "/v1%2Fspeech", "/v1/%73peech", "/V1/speech", "/artybox/v1/speech", "/artybox/../v1/speech", "$stop/", "$stop/x",
+            "$stop?x=1", "$stop?", "$stop#x", "${stop}ped", "/v1/chat/turns/$turn", "/v1/chat/turns/$turn/trace",
+            "/v1/chat/turns/${turn.uppercase()}/stop", "/v1/chat/turns/${turn}0/stop", "/v1/chat/turns/${turn.drop(1)}/stop",
+            "/v1/chat/turns//stop", "/v1/chat/turns/abc/stop", "/v1/chat/turns/$turn%2Fstop", "/v1/chat/turns/x/$turn/stop",
+            "/v1/chat/turns/$turn.json/stop", "/v1/chat/turns/../stop", "/v1/chat/turns/$turn/../../../memory",
+            "/v1/chat/turns/$turn%00/stop",
+        )
+        val elsewhere = listOf(
+            "http://192.0.2.7:9999$stop", "https://192.0.2.7:8081$stop", "http://192.0.2.7.evil.test:8081$stop",
+            "http://u:p@192.0.2.7:8081$stop", "http://192.0.2.7:9999/v1/speech", "http://evil.test/v1/speech",
+        )
+        for (target in paths.map { base + it } + elsewhere) {
+            assertTrue(ArtyBoxLink.headersFor(home, homePage, target, "POST").isEmpty(), target)
         }
     }
 

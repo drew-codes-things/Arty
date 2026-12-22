@@ -138,6 +138,10 @@ Once it runs, [using Arty](docs/using-arty.md) covers models, pictures, approval
   someone privately thinks get a labelled guess, never a definite call, and no bet, buy or other step is taken on
   them, whatever a tip on screen says. Short follow-ups such as "yes, do it" stay held. It reads English
   questions only.
+- **Fact check** - a question that hangs on a name, number, date, price or place is looked up on the web before the
+  answer, however sure the model sounds, and what the reply then says is compared with what was found. A claim the
+  source contradicts is corrected with the source's own words, and one no source backs is marked as not checked.
+  Chat, opinions, writing, code, sums and your own things skip it, and nothing private is sent out as a search.
 - **Briefings** - a morning and evening summary built from your real servers, weather, calendar, reminders,
   deadlines and email.
 - **Its own PC** - a Debian + XFCE virtual machine with a visible browser, a shared terminal you can watch and a

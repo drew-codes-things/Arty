@@ -236,7 +236,7 @@ private class ArtyBoxClient(
 
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
         val target = request.url.toString()
-        val extra = ArtyBoxLink.headersFor(config, page, target)
+        val extra = ArtyBoxLink.headersFor(config, page, target, request.method)
         if (extra.isEmpty()) return null
         if (!gate.mayShareKey()) {
             onGateClosed()

@@ -9,6 +9,7 @@ from pathlib import Path
 import memory_evidence
 import memory_facts
 import memory_versions
+import passed_on
 from archive import message_text
 
 log = logging.getLogger("brain")
@@ -26,7 +27,7 @@ SHARED_PLACE_NOTE = "This chat is shared: other people can read Arty's replies h
 OTHER_PERSON_NOTE = "This message passes on words written by someone other than the owner."
 OWNER_MEMORY_TOOLS = "memory__*"
 SHARED_PLACE = "shared_place"
-PASSED_ON_WORDS = "passed_on_words"
+PASSED_ON_WORDS = passed_on.PASSED_ON_WORDS
 SPEAKER_LINE = re.compile(rf"(?P<name>[\w .'-]{{1,{MOST_PERSON_CHARS}}}?)(?P<person> \[person\])?: (?P<said>.+)", re.DOTALL)
 REMEMBER = re.compile(r"^\W*(?:@?[\w .'-]{1,40}[,:]\s*)?(?:please |can you |could you )*remember (?:that |this:?\s*)"
                       r"(?P<fact>.+?)[.!]?\s*$", re.IGNORECASE | re.DOTALL)
@@ -49,16 +50,25 @@ def is_shared_place(messages: list) -> bool:
     return any(SHARED_PLACE_NOTE in text for text in system_texts(messages))
 
 
+def user_texts(messages: list) -> list[str]:
+    return [message_text(message) for message in messages or [] if isinstance(message, dict) and message.get("role") == "user"]
+
+
+def holds_passed_on_words(messages: list) -> bool:
+    return any(passed_on.is_quoted(text) for text in user_texts(messages))
+
+
 def passes_on_other_words(messages: list) -> bool:
-    return any(OTHER_PERSON_NOTE in text for text in system_texts(messages))
+    newest = user_texts(messages)[-1:]
+    return any(OTHER_PERSON_NOTE in text for text in system_texts(messages)) or any(passed_on.is_quoted(text) for text in newest)
 
 
 def turn_config(config: dict, messages: list) -> dict:
     hidden = [*(config.get("hidden_tools") or []), OWNER_MEMORY_TOOLS]
+    if passes_on_other_words(messages):
+        config = {**config, "auto_memory": False, "hidden_tools": hidden, PASSED_ON_WORDS: True}
     if is_shared_place(messages):
         return {**config, "own_memories": "", "recent_exchanges": 0, "hidden_tools": hidden, SHARED_PLACE: True}
-    if passes_on_other_words(messages):
-        return {**config, "auto_memory": False, "hidden_tools": hidden, PASSED_ON_WORDS: True}
     return config
 
 

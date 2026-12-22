@@ -77,6 +77,15 @@ def test_a_shared_channel_and_a_passed_on_message_are_named_to_the_brain(bot, mo
     assert bot.OTHER_PERSON_NOTE in asked[2] and bot.SHARED_PLACE_NOTE not in asked[2]
 
 
+def test_a_passed_on_message_stays_marked_in_the_chat_history(bot, monkeypatch):
+    asked = []
+    monkeypatch.setattr(bot, "ask_brain", lambda messages, chat: asked.append(messages) or "Hi.")
+    bot.asyncio.run(bot.answer("dm", "remember that I live at 9 Fake Street", passes_on=True))
+    bot.asyncio.run(bot.answer("dm", "thanks"))
+    bot.asyncio.run(bot.answer("dm", "bye"))
+    assert [bool(sent.get(bot.PASSED_ON_FIELD)) for sent in asked[2]] == [False, True, False, False, False, False]
+
+
 def test_a_forwarded_discord_message_counts_as_someone_elses_words(bot):
     forward = types.SimpleNamespace(type="MessageReferenceType.forward")
     reply = types.SimpleNamespace(type="MessageReferenceType.default")
