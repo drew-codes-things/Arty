@@ -483,6 +483,69 @@ class BusyToolServers(unittest.TestCase):
         self.assertEqual(tool_hub.what_went_wrong(group), "TimeoutError; ConnectionError: pipe closed")
 
 
+class ClicksWhateverItIsTold:
+    servers = {"workspace": None}
+
+    def __init__(self):
+        self.calls = []
+
+    def call(self, server, tool, arguments):
+        self.calls.append(arguments)
+        text = tool_hub.TextContent(type="text", text=f"clicked at {arguments['url']}")
+        return unittest.mock.Mock(is_error=False, content=[text])
+
+
+class ClicksBySight(unittest.TestCase):
+    def setUp(self):
+        self.hub = ClicksWhateverItIsTold()
+        server = ThreadingHTTPServer(("127.0.0.1", 0), tool_hub.handler_for(self.hub, KEY))
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def click_by_sight(self, words=("Continue",), agreed=False, secrets=False, key=KEY, element=None, changed=None, at_stake=False, words_mark="w"):
+        click = {"url": "https://sight.example/", "box": [1, 2, 30, 40], "mark": "m", "words_mark": words_mark,
+                 "element": {"kind": "canvas", "label": "", "names": [], "painted": True, "address": "", "site": "sight.example",
+                             "knows_target": True, **(element or {})}}
+        sent = tool_hub.sight_risk.with_approval(key, click, list(words), secrets, agreed, at_stake)
+        return request(self.port, "POST", "/workspace/browser_sight_click", {**sent, **(changed or {})})
+
+    def test_a_click_by_sight_from_a_brain_that_never_asked_is_held(self):
+        click = {"url": "https://sight.example/", "box": [1, 2, 30, 40], "element": {"label": "Pay now"}, "mark": "m"}
+        for approval in ({}, {"approval": {"agreed": True, "words": ["Continue"], "asks_for_secrets": False}}, {"approval": "yes"},
+                         {"approval": {"agreed": True, "words": ["Continue"], "asks_for_secrets": False, "seal": "\u00e9"}}):
+            with self.subTest(approval=approval):
+                self.assertEqual(request(self.port, "POST", "/workspace/browser_sight_click", {**click, **approval}),
+                                 (200, tool_hub.sight_risk.NOT_AGREED))
+
+    def test_the_hub_judges_a_click_by_sight_itself_whatever_the_brain_says(self):
+        held, clicked = (200, tool_hub.sight_risk.NOT_AGREED), (200, "clicked at https://sight.example/")
+        self.assertEqual(self.click_by_sight(), clicked)
+        for risky in ({"words": ["Pay now"]}, {"words": []}, {"words": ["Continue", "Continue 20"]}, {"secrets": True}, {"secrets": None},
+                      {"element": {"names": ["Pay now"]}}, {"element": {"label": "Pay now"}}, {"element": {"site": "elsewhere.example"}},
+                      {"element": {"address": "https://sight.example/buy-now"}}, {"element": {"address": "https://elsewhere.example/"}},
+                      {"element": {"knows_target": False}}, {"element": {"knows_target": None}}, {"element": {"site": ""}},
+                      {"at_stake": True}, {"at_stake": None}, {"at_stake": "false"}, {"words_mark": ""}, {"words_mark": None}):
+            with self.subTest(risky=risky):
+                self.assertEqual(self.click_by_sight(**risky), held)
+                self.assertEqual(self.click_by_sight(**risky, agreed=True), clicked)
+        for changed in ({"box": [5, 5, 9, 9]}, {"url": "https://sight.example/pay"}, {"mark": "other"}):
+            with self.subTest(changed=changed):
+                self.assertEqual(self.click_by_sight(agreed=True, changed=changed), held)
+        self.assertEqual(self.click_by_sight(agreed=True, key="another-made-up-key"), held)
+
+    def test_the_hub_holds_everyday_words_even_when_nothing_is_at_stake(self):
+        for words in ("Start", "OK", "Go back", "Next level"):
+            with self.subTest(words=words):
+                self.assertEqual(self.click_by_sight(words=[words], element={"stands_alone": True}),
+                                 (200, tool_hub.sight_risk.NOT_AGREED))
+
+    def test_the_tool_gets_the_click_without_the_approval(self):
+        self.click_by_sight()
+        self.assertEqual([sorted(call) for call in self.hub.calls], [["box", "element", "mark", "url", "words_mark"]])
+
+
 class KeyOnlyFromThisMachine(unittest.TestCase):
     def setUp(self):
         served = tool_hub.load_servers(REPO / "mcp" / "tool-hub.json")

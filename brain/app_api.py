@@ -10,6 +10,7 @@ import later_queue
 import lectures
 import meetings
 import models
+import openers
 import pc_lease
 import ratings
 import share_links
@@ -114,6 +115,10 @@ def coach_answer(method: str, rest: list[str], query: dict, body) -> tuple[int, 
     return coach_chat.answer(method, rest)
 
 
+def openers_answer(method: str, rest: list[str], query: dict, body) -> tuple[int, object] | None:
+    return openers.answer(method, rest, body)
+
+
 BAD_PC_SESSION = (f"send holder (1 to 100 letters, digits, - or _), state ({', '.join(pc_lease.STATES)}) and, "
                   "unless the state is ended, the model the session runs on")
 NOT_YOUR_SESSION = "that PC model session was started with another key; only that key or Arty's own key can change it"
@@ -148,7 +153,8 @@ def skills_answer(method: str, rest: list[str], query: dict, body) -> tuple[int,
 
 
 ROUTES = {"ratings": ratings_answer, "wait": wait_answer, "later": later_answer, "lectures": lecture_answer, "digests": digests_answer,
-          "check-ins": check_ins_answer, "coach": coach_answer, "shares": share_links.answer, "skills": skills_answer, "meetings": meetings.answer}
+          "check-ins": check_ins_answer, "coach": coach_answer, "openers": openers_answer,
+          "shares": share_links.answer, "skills": skills_answer, "meetings": meetings.answer}
 
 
 def answer(method: str, segments: list[str], query: dict, body,

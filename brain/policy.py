@@ -6,6 +6,7 @@ import logging
 import re
 from urllib.parse import urlparse, urlsplit
 
+import homelab_plan_store
 import installs
 import outside_commands
 import prices
@@ -20,8 +21,12 @@ GUEST_LINE = re.compile(r"^(?P<kind>VM|CT) (?P<vmid>\d+) (?P<name>[^\s(:]*)", re
 ACTION_WORDS = {
     "homelab__start_guest": "start",
     "homelab__restart_guest": "restart",
+    "homelab__stop_guest": "stop",
     "homelab__pufferpanel_power": "{action}",
+    "homelab__media_scan": "start a scan of your media library",
+    "homelab__media_request": "ask your request app, which may approve it at once because its key acts as the app's owner, for",
 }
+NAMES_EVERY_DETAIL = frozenset({"homelab__media_request"})
 APPROVAL_START = (r"yes|yep|yeah|yup|ok|okay|sure|go ahead|go for it|do it|approved?|confirm(?:ed)?|send it|post it|"
                   r"publish it|please do")
 APPROVAL_MORE = APPROVAL_START + r"|please|thanks|thank you|and|now|fine|sounds good|absolutely|definitely"
@@ -48,6 +53,7 @@ UNTRUSTED_READS = ["fetch__*", "research__web_search", "research__read_document"
                    "read_web_page", "check_price", "security_reference", "workspace__look_at_desktop", "workspace__youtube_info", "workspace__youtube_play",
                    "workspace__read_terminal", "workspace__find_on_screen", "workspace__linkedin_posts", "workspace__list_windows",
                    "workspace__active_window", "research__git", "homelab__nextcloud_list", "homelab__pufferpanel_servers",
+                   "homelab__media_new", "homelab__media_playing", "homelab__media_search", "homelab__media_coming_up", "homelab__media_request",
                    "calendar_events", "note_search", "quiz_next", "quiz_progress", "list_show", "list_add", "list_done",
                    "deadlines_show", "deadline_done", "recall_conversations", "list_tasks", "list_scheduled",
                    "week_recap", *web_app_tools.READS]
@@ -327,7 +333,7 @@ def inbox_rule_reason(arguments: dict) -> str | None:
 
 
 NATIVE_APPROVALS = {"always_allow_inbox_change": lambda arguments, config: inbox_rule_reason(arguments),
-                    "wake_pc": wake_pc.approval_reason}
+                    "wake_pc": wake_pc.approval_reason, homelab_plan_store.RUN_TOOL: homelab_plan_store.approval_reason}
 
 
 def native_reason(name: str, arguments: dict, context: dict, rules: dict, config: dict | None = None) -> str | None:
@@ -386,7 +392,9 @@ def shown_fields(name: str) -> tuple[str, ...]:
 
 
 def describe_action(name: str, arguments: dict, context: dict) -> str:
-    if "vmid" in arguments:
+    if name in NAMES_EVERY_DETAIL:
+        target = ""
+    elif "vmid" in arguments:
         vmid = str(arguments["vmid"])
         target = context.get("guests", {}).get(vmid, f"guest {vmid}")
     else:

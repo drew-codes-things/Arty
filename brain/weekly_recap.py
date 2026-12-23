@@ -4,6 +4,8 @@ import time
 from datetime import datetime
 
 import chat_switch
+import crisis
+import crisis_turn
 import memory_facts
 import notify
 import recall_left_out
@@ -46,6 +48,10 @@ TURNED_OFF = "The weekly recap is off. Ask me \"how was my week?\" any time for 
 NOT_ON = "The weekly recap isn't on, so there's nothing to stop."
 
 
+def needed_help(record: dict) -> bool:
+    return crisis_turn.HELP_TOOL in (record.get("tools") or []) or crisis.is_heavy(record["user"])
+
+
 def asked_this_week(config: dict, cutoff: float) -> tuple[list[str], list[str]]:
     asked, failed, left = [], [], recall_left_out.left_out()
     for record in archive_records(config):
@@ -54,7 +60,7 @@ def asked_this_week(config: dict, cutoff: float) -> tuple[list[str], list[str]]:
                 break
         except ValueError:
             continue
-        if record["user"].startswith(NOT_ASKED) or recall_left_out.is_forgotten(record, left):
+        if record["user"].startswith(NOT_ASKED) or recall_left_out.is_forgotten(record, left) or needed_help(record):
             continue
         said = APP_NOTES.sub("", record["user"])[:150]
         asked.append(f"- {record['time'][:10]}: {said}")

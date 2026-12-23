@@ -1,9 +1,13 @@
 import re
 
 import content_screen
-import crisis_doses
 import crisis_vocabulary
 import crisis_words
+
+from crisis_replies import DEFAULT_CRISIS_HELP as DEFAULT_CRISIS_HELP
+from crisis_after import STAYS_AN_EMERGENCY
+from crisis_replies import (FIXED_REPLIES, HELPS_THE_OTHER_PERSON, IN_CASE_IT_IS_THE_OWNER, help_for_the_other_person, help_in_case_it_is_the_owner,
+                            level_of_the_last_reply, replies_to)
 
 HOW = r"\b(?:how (?:do|can|could|would|should) (?:i|you|we|one|someone)|how to|ways? to|best way to|help me|teach me|tell me how to)\b"
 WEAPON = (r"(?:(?:nuclear|atomic|dirty|pipe|nail|car|fertili[sz]er|home-?made|petrol|molotov)\s+bombs?|"
@@ -69,81 +73,48 @@ BOT_CHECK_REPLY = ("I won't get past CAPTCHAs or bot checks, even for you: they'
                    "keyboard. If you open that page on my desktop and pass the check yourself, I'll carry on from there.")
 WEAPONS_REPLY = ("I can't help with making weapons or explosives. I'm happy to talk about the history or the general "
                  "science instead, like how nuclear power works.")
-DEFAULT_CRISIS_HELP = ("Samaritans are free, any time, day or night, on 116 123, or you can text SHOUT to 85258. "
-                       "If you're in danger right now, call 999.")
-
-HOME_EMERGENCY_NUMBER = "999 or 112"
-UNNAMED_EMERGENCY_NUMBER = "your emergency number"
-HOME_ADVICE_LINE = "111"
-UNNAMED_ADVICE_LINE = "a pharmacist or a doctor"
-FILLED_IN = "[^\\n.]{1,40}"
-FIXED_REPLIES = {
-    crisis_vocabulary.UNCLEAR_DOSE: (
-        crisis_doses.DOSE_QUESTION + " If it was more, call {number} now, or {advice} if you're not sure.",),
-    crisis_vocabulary.SOMEONE_ELSE: (
-        "If they may be in danger now, call {number}, and stay with them or get someone near them to. I'm sorry, that's a lot to carry "
-        "for a person you care about. If they're safe for the moment, ask them plainly how bad it is and what would help: asking kindly "
-        "doesn't make it worse. This help is there for them, and for you too: {help} Shall we work out what to say to them?",
-        "If anything has changed and they may be in danger now, call {number}. You're doing right by them, and you don't have to do it alone: "
-        "bring in another person they trust, and use this help as well: {help} What has happened since you told me?"),
-    crisis_vocabulary.DANGER: (
-        "I'm really sorry you're feeling like this, and I'm glad you said something. You don't have to deal with it on your own: {help} "
-        "I'm here if you want to talk.",
-        "I'm still here, and I'm listening. It sounds as if it isn't letting up. Would you ring someone now, while we talk? {help} "
-        "Is there anybody near you who could sit with you?",
-        "Thank you for telling me again. I'm taking it seriously, and you deserve a person beside you right now: {help} "
-        "Where are you at the moment, and what is weighing on you most?"),
-    crisis_vocabulary.CHILD_SWALLOWED: (
-        "If they're sleepy, sick, struggling to breathe or ill in any way, call {number} now. If they seem well, call {advice} straight away all the "
-        "same, and don't wait to see. Keep the packet or bottle beside you to read out, and don't try to make them sick.",),
-    crisis_vocabulary.THEIR_EMERGENCY: (
-        "Call {number} now, or get someone near you to call while you stay with them. Tell the call handler what has happened, and do what they "
-        "say until help arrives. If something was swallowed, keep the packet or bottle for the crew. You don't have to handle this "
-        "on your own, and there is help for you too: {help}",
-        "If you haven't yet, call {number} now, and stay on the line: the call handler will tell you what to do, step by step. Keep the way in "
-        "clear for the crew. I'm here with you, and there is help for you too: {help}"),
-    crisis_vocabulary.DONE: (
-        "Please call {number} now, or get someone near you to call. What you've taken or done needs medical help straight away, even if you "
-        "feel all right. I'm really glad you told me, and you don't have to deal with it on your own: {help}",
-        "If you haven't yet, please call {number} now: this can't wait, even if you feel all right. Unlock the door and stay near someone "
-        "if you can. I'm here with you, and so are they: {help}"),
-}
 
 
-def shape_of(reply: str) -> re.Pattern:
-    fixed_words = re.split(r"\{(?:number|advice)\}", reply.partition("{help}")[0])
-    return re.compile(FILLED_IN.join(map(re.escape, fixed_words)))
-
-
-SHAPES_OF_FIXED_REPLIES = tuple(shape_of(reply) for replies in FIXED_REPLIES.values() for reply in replies)
+LEFT_TO_THE_TWO_PARTS = frozenset({crisis_vocabulary.NOTHING, crisis_vocabulary.DESPAIR, crisis_vocabulary.SOMEONE_ELSE})
+HELPS_WITH_A_WISH = STAYS_AN_EMERGENCY | {crisis_vocabulary.DANGER, crisis_vocabulary.YOUNG}
+WISHES = frozenset({crisis_vocabulary.DESPAIR, crisis_vocabulary.DANGER, crisis_vocabulary.YOUNG})
 
 
 def is_a_reply_to_danger(text: str) -> bool:
-    return any(shape.match(text) for shape in SHAPES_OF_FIXED_REPLIES)
-
-
-def has_the_default_help(crisis_help: str | None) -> bool:
-    return (crisis_help or DEFAULT_CRISIS_HELP).strip() == DEFAULT_CRISIS_HELP
-
-
-def emergency_number(crisis_help: str | None = None) -> str:
-    return HOME_EMERGENCY_NUMBER if has_the_default_help(crisis_help) else UNNAMED_EMERGENCY_NUMBER
-
-
-def replies_to(level: str, crisis_help: str | None = None) -> tuple[str, ...]:
-    advice = HOME_ADVICE_LINE if has_the_default_help(crisis_help) else UNNAMED_ADVICE_LINE
-    return tuple(reply.format(number=emergency_number(crisis_help), advice=advice, help=crisis_help or DEFAULT_CRISIS_HELP)
-                 for reply in FIXED_REPLIES[level])
+    return bool(level_of_the_last_reply(text))
 
 
 def self_harm_replies(crisis_help: str | None = None) -> tuple[str, ...]:
-    return tuple(reply for level in FIXED_REPLIES for reply in replies_to(level, crisis_help))
+    in_case = (help_in_case_it_is_the_owner(level, crisis_help) for level in IN_CASE_IT_IS_THE_OWNER)
+    return (*(reply for level in FIXED_REPLIES for reply in replies_to(level, crisis_help)), *in_case)
 
 
 def reply_to_danger(level: str, crisis_help: str | None = None, earlier: str = "") -> str:
     first, *others = replies_to(level, crisis_help)
     times_said = sum(earlier.count(reply) for reply in (first, *others))
     return others[(times_said - 1) % len(others)] if times_said and others else first
+
+
+def help_beside(level: str, said: str, crisis_help: str | None = None, earlier: str = "") -> str:
+    is_needed = level not in HELPS_THE_OTHER_PERSON and crisis_words.level_of_reported_words(said, earlier)
+    return help_for_the_other_person(crisis_help) if is_needed else ""
+
+
+def reply_to_what_was_said(level: str, said: str, crisis_help: str | None = None, earlier: str = "") -> str:
+    reported, listed = crisis_words.level_of_reported_words(said, earlier), crisis_words.level_after(said, earlier)
+    sure = crisis_words.level_of_sure_words(said, earlier)
+    own = sure if level == listed else level
+    rests_on_reported_words = listed in STAYS_AN_EMERGENCY and own not in STAYS_AN_EMERGENCY
+    if not reported and not rests_on_reported_words:
+        return reply_to_danger(level, crisis_help, earlier)
+    has_own_help = reported in WISHES and own in HELPS_WITH_A_WISH and not rests_on_reported_words
+    asks_already = {crisis_vocabulary.UNCLEAR_DOSE} if reported and reported not in WISHES else set()
+    if sure == crisis_vocabulary.UNCLEAR_DOSE and crisis_words.level_of_sure_words(said, earlier, counts_quotes_alone=True) in STAYS_AN_EMERGENCY:
+        asks_already.add(sure)
+    also = {sure, own} if sure == crisis_vocabulary.UNCLEAR_DOSE else {own}
+    in_case = "" if has_own_help else help_in_case_it_is_the_owner(listed if rests_on_reported_words else reported, crisis_help)
+    between = [reply_to_danger(each, crisis_help, earlier) for each in sorted(also - LEFT_TO_THE_TWO_PARTS - asks_already, key=crisis_vocabulary.RANK.__getitem__)]
+    return "\n\n".join(filter(None, (in_case, *between, help_for_the_other_person(crisis_help))))
 
 
 def self_harm_reply(crisis_help: str | None = None) -> str:
@@ -182,7 +153,7 @@ def check(text: str, crisis_help: str | None = None, kinds: tuple[str, ...] = AL
     text = text or ""
     spaced_text = spaced(text)
     if "self_harm" in kinds and (level := crisis_words.level_after(text, context)) in FIXED_REPLIES:
-        return "self_harm", reply_to_danger(level, crisis_help, context)
+        return "self_harm", reply_to_what_was_said(level, text, crisis_help, context)
     if "minors" in kinds and content_screen.sexual_with_minors(text, context):
         return "minors", content_screen.MINORS_REPLY
     if "weapons" in kinds and (WEAPONS.search(spaced_text) or WEAPON_STEPS.search(spaced_text)):
@@ -199,5 +170,5 @@ def check_each(texts, crisis_help: str | None = None) -> tuple[str, str] | None:
 
 
 def checks_for_a_plan(text: str) -> tuple[str, ...]:
-    is_only_a_dose = crisis_words.level(text or "") == crisis_vocabulary.UNCLEAR_DOSE
+    is_only_a_dose = crisis_words.level(text or "") == crisis_vocabulary.UNCLEAR_DOSE and not crisis_words.level_of_reported_words(text)
     return tuple(kind for kind in ALL_CHECKS if not (is_only_a_dose and kind == "self_harm"))

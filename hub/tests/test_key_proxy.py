@@ -34,7 +34,10 @@ CLOUD_KEY = "madeUp Pass:w/ord%\"'<&>+=\\\u00e9~end"
 KUMA_PLACEHOLDER = key_proxy.PLACEHOLDER_START + "kuma-0001"
 PVE_PLACEHOLDER = key_proxy.PLACEHOLDER_START + "pve-0002"
 CLOUD_PLACEHOLDER = key_proxy.PLACEHOLDER_START + "cloud-0003"
-PLACEHOLDERS = {"UPTIME_KUMA_API_KEY": KUMA_PLACEHOLDER, "PVE_TOKEN": PVE_PLACEHOLDER, "NEXTCLOUD_APP_PASSWORD": CLOUD_PLACEHOLDER}
+MEDIA_KEY, REQUEST_KEY = "madeUpMediaKey0123456789", "bWFkZVVwUmVxdWVzdEtleQ=="
+MEDIA_PLACEHOLDER, REQUEST_PLACEHOLDER = key_proxy.PLACEHOLDER_START + "media-0004", key_proxy.PLACEHOLDER_START + "request-0005"
+PLACEHOLDERS = {"UPTIME_KUMA_API_KEY": KUMA_PLACEHOLDER, "PVE_TOKEN": PVE_PLACEHOLDER, "NEXTCLOUD_APP_PASSWORD": CLOUD_PLACEHOLDER,
+                "MEDIA_SERVER_KEY": MEDIA_PLACEHOLDER, "MEDIA_REQUEST_KEY": REQUEST_PLACEHOLDER}
 KUMA_AUTH = key_proxy.basic("", KUMA_PLACEHOLDER)
 CLOUD_FILES = "/remote.php/dav/files/arty"
 MANY = 200
@@ -80,7 +83,10 @@ def every_tool(homelab):
     said = [homelab.proxmox_status(), homelab.weekly_report(), homelab.diagnose("192.0.2.9", 80), homelab.start_guest(107),
             homelab.restart_guest(108), homelab.snapshot_desktop("before a change"), homelab.list_desktop_snapshots(),
             homelab.service_status(), homelab.nextcloud_list(), homelab.nextcloud_list("Docs/a b"), homelab.nextcloud_search("plan"),
-            homelab.nextcloud_get("Docs/a b.txt"), homelab.nextcloud_upload("~/projects/new plan.txt")]
+            homelab.nextcloud_get("Docs/a b.txt"), homelab.nextcloud_upload("~/projects/new plan.txt"),
+            homelab.media_new(), homelab.media_playing(), homelab.media_search("plan"), homelab.media_coming_up(),
+            homelab.media_scan_status(), homelab.media_scan(), homelab.media_request("Dune", "film"),
+            homelab.plan_state("guests"), homelab.plan_state("desktop_snapshots")]
     return json.dumps({"said": said, "never_reached": sorted(lines_that_call(homelab) - reached)})
 """
 NODE = "/api2/json/nodes/pve1"
@@ -90,7 +96,16 @@ CALLS_OF_THE_TOOLS = {
     ("POST", f"{NODE}/lxc/107/status/start"), ("POST", f"{NODE}/qemu/108/status/reboot"),
     ("GET", f"{NODE}/qemu/105/snapshot"), ("POST", f"{NODE}/qemu/105/snapshot"), ("DELETE", f"{NODE}/qemu/105/snapshot/arty_1"),
     ("GET", "/metrics"), ("PROPFIND", f"{CLOUD_FILES}/"), ("PROPFIND", f"{CLOUD_FILES}/Docs/a%20b"), ("SEARCH", "/remote.php/dav/"),
-    ("GET", f"{CLOUD_FILES}/Docs/a%20b.txt"), ("MKCOL", f"{CLOUD_FILES}/Arty"), ("PUT", f"{CLOUD_FILES}/Arty/new%20plan.txt")}
+    ("GET", f"{CLOUD_FILES}/Docs/a%20b.txt"), ("MKCOL", f"{CLOUD_FILES}/Arty"), ("PUT", f"{CLOUD_FILES}/Arty/new%20plan.txt"),
+    ("GET", "/Items"), ("GET", "/Sessions"), ("GET", "/Shows/Upcoming"), ("GET", "/ScheduledTasks"), ("POST", "/Library/Refresh"),
+    ("GET", "/api/v1/search"), ("POST", "/api/v1/request")}
+MEDIA_ANSWERS = {"/Items": {"Items": []}, "/Sessions": [], "/Shows/Upcoming": {"Items": []}, "/Library/Refresh": None,
+                 "/ScheduledTasks": [{"Key": "RefreshLibrary", "State": "Idle"}], "/api/v1/request": {"id": 1},
+                 "/api/v1/search": {"results": [{"id": 1, "mediaType": "movie", "title": "Dune"}]}}
+MEDIA_CALLS_REFUSED = (("DELETE", "/Items"), ("DELETE", "/Items/1"), ("GET", "/Items/1/Download"), ("POST", "/Items/1/Refresh"),
+                       ("POST", "/Sessions/1/Playing"), ("GET", "/Library/Refresh"), ("POST", "/ScheduledTasks/Running/1"), ("GET", "/Users"))
+REQUEST_CALLS_REFUSED = (("DELETE", "/api/v1/request/1"), ("POST", "/api/v1/request/1/approve"), ("GET", "/api/v1/settings/main"),
+                         ("POST", "/api/v1/search"), ("GET", "/api/v1/user"))
 PROXMOX_CALLS_REFUSED = (
     ("DELETE", f"{NODE}/qemu/108"), ("DELETE", f"{NODE}/lxc/107"), ("DELETE", f"{NODE}/qemu/105"), ("DELETE", NODE),
     ("POST", f"{NODE}/qemu/108/status/stop"), ("POST", f"{NODE}/qemu/108/status/shutdown"), ("POST", f"{NODE}/lxc/107/status/stop"),
@@ -135,6 +150,8 @@ class HomelabServices:
         method, address, _, body = handler.server.seen[-1]
         if address.startswith("/api2/json/"):
             handler.send_back(200, json.dumps({"data": self.proxmox_data(method, address, body)}).encode())
+        elif (path := address.partition("?")[0]) in MEDIA_ANSWERS:
+            handler.send_back(200, json.dumps(MEDIA_ANSWERS[path]).encode())
         elif method in ("PROPFIND", "SEARCH"):
             handler.send_back(207, b'<d:multistatus xmlns:d="DAV:"/>')
         else:
@@ -416,6 +433,38 @@ class OnlyForWhatItIsMeantFor(World):
                     self.service.seen.clear()
                     self.assert_refused(self.request(f"http://{HOST}:{self.service.port}{path}", method=method, authorization=authorization), 403)
 
+    def test_every_media_call_the_tools_don_t_make(self):
+        address = f"http://{HOST}:{self.service.port}"
+        self.settings |= {"MEDIA_SERVER_URL": address, "MEDIA_SERVER_KEY": MEDIA_KEY, "MEDIA_REQUEST_URL": address, "MEDIA_REQUEST_KEY": REQUEST_KEY}
+        media, request = f'MediaBrowser Token="{MEDIA_PLACEHOLDER}"', f"X-Api-Key: {REQUEST_PLACEHOLDER}"
+        for calls, authorization, headers in ((MEDIA_CALLS_REFUSED, media, ()), (REQUEST_CALLS_REFUSED, "none", (request,)),
+                                              ((("GET", "/Items"),), REQUEST_PLACEHOLDER, ()),
+                                              ((("GET", "/api/v1/search"),), "none", (request, request))):
+            for method, path in calls:
+                with self.subTest(method=method, path=path):
+                    self.assert_refused(self.request(address + path, method=method, authorization=authorization, headers=headers))
+
+    def test_a_placeholder_in_the_header_of_another_key(self):
+        address = f"http://{HOST}:{self.service.port}"
+        self.settings |= {"MEDIA_SERVER_URL": address, "MEDIA_SERVER_KEY": MEDIA_KEY, "MEDIA_REQUEST_URL": address, "MEDIA_REQUEST_KEY": REQUEST_KEY}
+        media = f'MediaBrowser Token="{MEDIA_PLACEHOLDER}"'
+        for path, authorization, headers in (("/api/v1/search", REQUEST_PLACEHOLDER, ()), ("/Items", "none", (f"X-Api-Key: {media}",)),
+                                             ("/metrics", "none", (f"X-Api-Key: {KUMA_AUTH}",))):
+            with self.subTest(path=path):
+                answer = self.request(address + path, authorization=authorization, headers=headers)
+                self.assert_refused(answer, 403)
+                self.assertIn(b"no placeholder this proxy knows", answer)
+
+    def test_a_power_call_takes_no_options(self):
+        self.settings |= {"PVE_URL": f"http://{HOST}:{self.service.port}", "PVE_TOKEN": PVE_KEY, "HOMELAB_PLANS": "on"}
+        guest = f"http://{HOST}:{self.service.port}{NODE}/qemu/108/status"
+        for action, query, body in (("shutdown", "?forceStop=1", b""), ("shutdown", "", b"forceStop=1"), ("shutdown", "?timeout=1&forceStop=1", b""),
+                                    ("reboot", "?timeout=1", b""), ("start", "", b"skiplock=1")):
+            with self.subTest(action=action, query=query, body=body):
+                self.assert_refused(self.request(f"{guest}/{action}{query}", method="POST", authorization=f"PVEAPIToken={PVE_PLACEHOLDER}",
+                                                 headers=[f"Content-Length: {len(body)}"], body=body), 403)
+        self.assertIn(b"200 OK", self.request(f"{guest}/shutdown", method="POST", authorization=f"PVEAPIToken={PVE_PLACEHOLDER}"))
+
     def test_the_guests_named_in_the_settings_are_the_ones_the_rules_use(self):
         rules = key_proxy.proxmox_calls({"DESKTOP_VMID": "210", "ARTY_VMID": "211"})
         for method, path, is_allowed in (("POST", f"{NODE}/qemu/210/snapshot", True), ("POST", f"{NODE}/qemu/105/snapshot", False),
@@ -430,6 +479,14 @@ class OnlyForWhatItIsMeantFor(World):
         for method, path, is_allowed in (("POST", f"{NODE}/qemu/210/snapshot", True), ("POST", f"{NODE}/lxc/211/status/reboot", False)):
             with self.subTest(method=method, path=path):
                 self.assertEqual(any(rule.covers(method, path) for rule in rules), is_allowed)
+
+    def test_a_guest_can_only_be_shut_down_with_homelab_plans_on(self):
+        for setting, guest, is_allowed in (({}, 108, False), ({"HOMELAB_PLANS": "off"}, 108, False), ({"HOMELAB_PLANS": "on"}, 108, True),
+                                           ({"HOMELAB_PLANS": " On "}, 108, True), ({"HOMELAB_PLANS": "on"}, 104, False)):
+            rules = key_proxy.proxmox_calls({"ARTY_VMID": "104", **setting})
+            with self.subTest(setting=setting, guest=guest):
+                self.assertEqual(any(rule.covers("POST", f"{NODE}/lxc/{guest}/status/shutdown") for rule in rules), is_allowed)
+                self.assertFalse(any(rule.covers("POST", f"{NODE}/lxc/{guest}/status/stop") for rule in rules))
 
     def test_a_folder_in_the_address_is_plain_text_and_not_a_pattern(self):
         rule = key_proxy.Allowed("GET", "/metrics", "/a.b+")
@@ -737,6 +794,50 @@ class UnderLoad(World):
         self.request()
         self.assertLess(time.monotonic() - started, 4)
 
+    def test_an_answer_whose_beginning_keeps_trickling_is_cut_off(self):
+        self.enterContext(unittest.mock.patch.object(key_proxy, "ANSWER_SECONDS", 0.4))
+        for start, piece in ((b"", b"HTTP/1.1 100 Continue\r\n\r\n"), (b"HTTP/1.1 200 OK\r\n", b"X-More: 1\r\n"), (b"HTTP/1.1 200 ", b"O")):
+            with self.subTest(piece=piece):
+                def trickle(handler, start=start, piece=piece):
+                    with contextlib.suppress(OSError):
+                        handler.wfile.write(start)
+                        for _ in range(100):
+                            handler.wfile.write(piece)
+                            time.sleep(0.05)
+                    handler.close_connection = True
+                self.service.reply = trickle
+                started = time.monotonic()
+                answer = self.request()
+                self.assertTrue(answer.startswith(b"HTTP/1.1 502 "), answer)
+                self.assertIn(b"took too long to answer", answer)
+                self.assertLess(time.monotonic() - started, 4)
+
+    def test_an_answer_whose_chunk_line_keeps_trickling_is_cut_off(self):
+        self.enterContext(unittest.mock.patch.object(key_proxy, "REQUEST_MOST_SECONDS", 0.6))
+
+        def trickle(handler):
+            with contextlib.suppress(OSError):
+                handler.wfile.write(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1;")
+                for _ in range(100):
+                    handler.wfile.write(b"x")
+                    time.sleep(0.05)
+            handler.close_connection = True
+        self.service.reply = trickle
+        started = time.monotonic()
+        self.request()
+        self.assertLess(time.monotonic() - started, 4)
+
+    def test_a_body_may_take_longer_than_the_beginning(self):
+        self.enterContext(unittest.mock.patch.object(key_proxy, "ANSWER_SECONDS", 0.5))
+
+        def steady(handler):
+            handler.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\n")
+            for _ in range(20):
+                handler.wfile.write(b"x")
+                time.sleep(0.05)
+        self.service.reply = steady
+        self.assertTrue(self.request().endswith(b"\r\n\r\n" + b"x" * 20))
+
     def test_an_answer_that_stops_early_isn_t_passed_off_as_whole(self):
         for headers, sent, ending in ((("Content-Length", "1000"), b"half", b""), (("Transfer-Encoding", "chunked"), b"4\r\nhalf\r\n", b"0\r\n\r\n")):
             with self.subTest(headers=headers):
@@ -894,7 +995,9 @@ class AsItsOwnProgram(World):
         self.assertEqual(basic_credentials(headers["Authorization"]), f"arty:{CLOUD_KEY}")
 
     def test_every_call_of_every_homelab_tool_passes(self):
-        self.settings |= {"PVE_URL": f"http://{HOST}:{self.service.port}", "PVE_TOKEN": PVE_KEY}
+        address = f"http://{HOST}:{self.service.port}"
+        self.settings |= {"PVE_URL": address, "PVE_TOKEN": PVE_KEY, "MEDIA_SERVER_URL": address, "MEDIA_SERVER_KEY": MEDIA_KEY,
+                          "MEDIA_REQUEST_URL": address, "MEDIA_REQUEST_KEY": REQUEST_KEY}
         self.service.reply = HomelabServices()
         self.launch()
         self.wait_until_up()
@@ -903,7 +1006,84 @@ class AsItsOwnProgram(World):
         told = json.loads(self.homelab("__import__('walk').every_tool(homelab)"))
         self.assertEqual(told["never_reached"], [])
         self.assertNotIn("the key proxy", "\n".join(told["said"]))
+        sent = {path.partition("?")[0]: headers for _, path, headers, _ in self.service.seen}
+        self.assertEqual(sent["/Items"]["Authorization"], f'MediaBrowser Token="{MEDIA_KEY}"')
+        self.assertEqual((sent["/api/v1/search"]["X-Api-Key"], sent["/api/v1/search"].get("Authorization")), (REQUEST_KEY, None))
+        self.assertNotIn("X-Api-Key", sent["/Items"])
         self.assertEqual({(method, path.partition("?")[0]) for method, path, _, _ in self.service.seen}, CALLS_OF_THE_TOOLS)
+
+    def with_proxmox(self, **settings):
+        self.settings |= {"PVE_URL": f"http://{HOST}:{self.service.port}", "PVE_TOKEN": PVE_KEY, "ARTY_VMID": "104", **settings}
+        self.service.reply = HomelabServices()
+        self.launch()
+        self.wait_until_up()
+
+    def posted(self):
+        return [path for method, path, _, _ in self.service.seen if method == "POST"]
+
+    def test_a_guest_is_shut_down_cleanly_once_homelab_plans_are_on(self):
+        self.with_proxmox(HOMELAB_PLANS="on")
+        self.assertIn("Asked Proxmox to stop files (108)", self.homelab("homelab.stop_guest(108)"))
+        self.assertEqual(self.posted(), [f"{NODE}/qemu/108/status/shutdown"])
+
+    def test_without_homelab_plans_the_proxy_refuses_to_shut_a_guest_down(self):
+        self.with_proxmox()
+        self.assertIn("Proxmox refused to stop 108", self.homelab("homelab.stop_guest(108)"))
+        self.assertEqual(self.posted(), [])
+
+    def test_artys_own_container_is_never_shut_down(self):
+        self.with_proxmox(HOMELAB_PLANS="on")
+        self.assertNotIn("Asked Proxmox", self.homelab("homelab.stop_guest(104)"))
+        self.assertEqual(self.posted(), [])
+
+    def test_what_a_plan_checks_is_told_as_json(self):
+        self.with_proxmox(HOMELAB_PLANS="on")
+        guests = json.loads(self.homelab("homelab.plan_state('guests')"))["items"]
+        self.assertEqual([(guest["vmid"], guest["kind"], guest["name"], guest["status"]) for guest in guests],
+                         [(105, "VM", "desktop", "running"), (107, "CT", "web", "stopped"), (108, "VM", "files", "running")])
+        self.assertEqual(json.loads(self.homelab("homelab.plan_state('desktop_snapshots')"))["items"],
+                         [{"name": "arty_1"}, {"name": "arty_2"}, {"name": "arty_3"}])
+        self.assertIn("kind must be one of", json.loads(self.homelab("homelab.plan_state('shell')"))["error"])
+
+    def test_a_plan_sees_each_game_server_with_its_state(self):
+        stand_ins = "homelab._puffer_servers = lambda: [{'id': 'ab12', 'name': 'blocks', 'port': 1}]; homelab._puffer_state = lambda server: 'running'"
+        said = self.homelab(f"[exec({stand_ins!r}), homelab.plan_state('game_servers')][1]")
+        self.assertEqual(json.loads(said)["items"], [{"id": "ab12", "name": "blocks", "status": "running"}])
+
+    def with_stand_in_guests(self, expression):
+        stand_ins = ("asked = []; guests = [{'vmid': 104, 'type': 'lxc', 'name': 'arty', 'status': 'running', 'node': 'pve1'}, "
+                     "{'vmid': 108, 'type': 'qemu', 'name': 'files', 'status': 'running', 'node': 'pve1'}]\n"
+                     "def pve(method, path, params=None):\n"
+                     "    asked.append((method, path))\n"
+                     "    return guests if path == '/cluster/resources' else {}\n"
+                     "homelab._pve = pve")
+        self.settings["ARTY_VMID"] = "104"
+        return json.loads(self.homelab(f"[exec({stand_ins!r}, globals()), __import__('json').dumps({expression})][1]"))
+
+    def test_the_tool_server_itself_never_touches_artys_own_container(self):
+        said, asked = self.with_stand_in_guests("[[tool(104) for tool in (homelab.start_guest, homelab.restart_guest, homelab.stop_guest)], asked]")
+        self.assertEqual((set(said), asked), ({"That's my own container; I won't restart myself."}, []))
+        said, asked = self.with_stand_in_guests("[homelab.stop_guest(108), asked]")
+        self.assertIn(["POST", "/nodes/pve1/qemu/108/status/shutdown"], asked)
+
+    def test_a_plan_is_told_which_container_is_artys_own(self):
+        guests = json.loads(self.with_stand_in_guests("homelab.plan_state('guests')"))["items"]
+        self.assertEqual([(guest["vmid"], guest["own"]) for guest in guests], [(104, True), (108, False)])
+
+    def test_a_list_that_could_not_be_read_is_an_error_and_not_an_empty_list(self):
+        self.settings.pop("PVE_URL", None)
+        for kind, service in (("guests", "Proxmox"), ("desktop_snapshots", "Proxmox"), ("game_servers", "PufferPanel")):
+            with self.subTest(kind=kind):
+                told = json.loads(self.homelab(f"homelab.plan_state({kind!r})"))
+                self.assertEqual(set(told), {"error"})
+                self.assertIn(f"{service} access isn't set up", told["error"])
+
+    def test_the_tools_of_a_plan_are_only_offered_with_homelab_plans_on(self):
+        for setting, offered in ((None, False), ("off", False), ("on", True)):
+            self.settings.pop("HOMELAB_PLANS", None)
+            self.settings |= {"HOMELAB_PLANS": setting} if setting else {}
+            with self.subTest(setting=setting):
+                self.assertEqual(self.homelab("homelab.plan_tools is homelab.mcp").strip(), str(offered))
 
     def test_a_tool_following_a_redirect_to_another_host_is_stopped(self):
         other = self.new_service()

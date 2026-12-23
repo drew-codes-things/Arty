@@ -3,6 +3,7 @@ import re
 from dataclasses import dataclass
 
 import allow_cards
+import mail_sorter
 import notify
 import store
 import tryout_places
@@ -130,6 +131,11 @@ def covers(rule: dict, change: Change) -> bool:
     return address.rpartition("@")[2] == sender[1:] if sender.startswith("@") else address == sender
 
 
+def is_kept_in_the_inbox(change: Change, rules: list[dict], waiting: frozenset) -> bool:
+    return (change.kind == ARCHIVE_KIND and mail_sorter.mail_key(change.address, change.subject) in waiting
+            and not any(covers(rule, change) for rule in rules))
+
+
 def validated(arguments: dict) -> list[dict]:
     changes = arguments.get("changes")
     if not isinstance(changes, list) or not changes or len(changes) > MAX_CHANGES:
@@ -222,8 +228,10 @@ def run_tidy(run: Run) -> None:
     except MailboxError as error:
         raise JobFailed(f"couldn't read the inbox ({plain(error, 100)})") from error
     seen = set(run.state.get("suggested", []))
-    fresh = [change for change in suggest(messages) if change.key not in seen][:MAX_CHANGES]
     rules = run.spec.get("preapproved", [])
+    waiting = mail_sorter.hints()
+    fresh = [change for change in suggest(messages) if change.key not in seen
+             and not is_kept_in_the_inbox(change, rules, waiting)][:MAX_CHANGES]
     pre_approved = [change for change in fresh if any(covers(rule, change) for rule in rules)]
     needs_allow = [change for change in fresh if change not in pre_approved]
     if pre_approved and turn_limits.test_mark():

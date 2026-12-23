@@ -77,17 +77,20 @@ def vision_model(wanted: str = ""):
     return model
 
 
-def look(images: list[str], prompt: str, keep_alive=0) -> str:
+def look(images: list[str], prompt: str, keep_alive=0, answers_json: bool = False, seconds: float | None = None) -> str:
     """Asks the vision model about base64 images."""
     config = connections.load_config()
     options = {k: v for k, v in config.get("options", {}).items() if k == "num_predict"}
+    shape = {"format": "json"} if answers_json else {}
+    options = {**options, "temperature": 0} if answers_json else options
+    patience = {"timeout": seconds} if seconds is not None else {}
     looker = vision_model()["name"]
     models.make_room(looker, models.vram_budget(config))
     kept = config.get("keep_alive", keep_alive) if looker == config.get("model") else session_keep_alive(looker, keep_alive)
     with reply_steps.step(step_words.LOOKS_AT_PICTURE):
         raw = connections.http_json(f"{ARTY_ENGINE_URL}/api/chat", body=models.for_runner(config, {
             "model": looker, "stream": False, "think": False, "options": options, "keep_alive": kept,
-            "messages": [{"role": "user", "content": prompt, "images": images}]}))
+            "messages": [{"role": "user", "content": prompt, "images": images}], **shape}), **patience)
     return ((raw or {}).get("message") or {}).get("content", "").strip() or "(the vision model gave no description)"
 
 

@@ -68,7 +68,7 @@ SAVE_WORDS = {
 }
 CARRIES_THE_MARK = ("carrying(", "copy_context().run", "keeping_the_tool(", "limits)", "self._run,", "start_thread")
 THREADS_THAT_NEED_NO_MARK = {
-    "alerts.py": 1, "brain.py": 9, "engine_guard.py": 1, "fail_cases.py": 1, "held_actions.py": 1, "keepalive.py": 1, "model_choice.py": 3,
+    "alerts.py": 1, "brain.py": 9, "crisis_meaning.py": 1, "engine_guard.py": 1, "fail_cases.py": 1, "held_actions.py": 1, "keepalive.py": 1, "model_choice.py": 3,
     "model_check_up.py": 1, "models.py": 1, "online_calls.py": 1, "pc_turn.py": 1, "picture_service.py": 1, "reply_wait.py": 1, "scheduler.py": 1,
     "speaking_voice.py": 1, "turn_compare.py": 1}
 
@@ -247,7 +247,7 @@ class NothingStaysBehind(TryoutTurns):
         self.assertEqual(self.live_snapshot(), before)
 
     def test_every_state_file_goes_through_the_tests_own_place(self):
-        stays_live = {"expiry.py", "fail_cases.py", "held_actions.py", "made_moves.py", "owner_watchers.py", "outbound_watch.py", "persona_state.py", "quiet_hours.py",
+        stays_live = {"crisis_meaning.py", "expiry.py", "fail_cases.py", "held_actions.py", "made_moves.py", "owner_watchers.py", "outbound_watch.py", "persona_state.py", "quiet_hours.py",
                       "room_notes.py", "store.py", "unread_time.py"}
         missing = [path.name for path in BRAIN.glob("*.py") if path.name not in stays_live
                    and re.search(r"/srv/ai/(?:brain/state|memory)/[\w.-]+", path.read_text()) and "tryout_places.place(" not in path.read_text()]

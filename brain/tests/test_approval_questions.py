@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import tempfile
@@ -21,6 +22,7 @@ import policy  # noqa: E402
 from test_agent_mode import CONFIG  # noqa: E402
 from test_round_timings import TimedEngine, answer, offline_turns  # noqa: E402
 
+SHIPPED = json.loads((Path(__file__).resolve().parents[1] / "brain.json").read_text(encoding="utf-8"))
 RESTART = "homelab__restart_guest"
 REASON = "restart guest 103"
 
@@ -60,6 +62,31 @@ class ApprovalQuestionsReachTheChatWhole(unittest.TestCase):
         self.turn(conversation + [{"role": "assistant", "content": question}, {"role": "user", "content": "yes"}],
                   restart_call(), answer("Restarted."))
         self.assertEqual(self.hub_calls, [RESTART])
+
+    def media_turns(self, name, arguments, reason, said):
+        call = {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": name, "arguments": arguments}}]}, {}
+        config = {**connections.load_config(), "approval": SHIPPED["approval"]}
+        tool = {"type": "function", "function": {"name": name, "description": "acts", "parameters": {
+            "type": "object", "properties": {field: {"type": "string"} for field in arguments}}}}
+        with unittest.mock.patch.object(connections, "load_config", side_effect=lambda: dict(config)), \
+                unittest.mock.patch.object(connections.hub, "tools", [tool]), \
+                unittest.mock.patch.object(connections.hub, "routes", {name: "homelab"}):
+            conversation = [{"role": "user", "content": said}]
+            question = self.turn(conversation, call)
+            self.assertEqual((question, self.hub_calls), (policy.approval_question(reason), []))
+            asked = [*conversation, {"role": "assistant", "content": question}]
+            self.turn([*asked, {"role": "user", "content": "yes"}], call, answer("Asked."))
+            self.assertEqual(self.hub_calls, [name])
+            self.turn([*asked, {"role": "user", "content": "no"}], call, answer("Fine."))
+            self.assertEqual(self.hub_calls, [name])
+
+    def test_a_scan_waits_for_a_yes(self):
+        self.media_turns("homelab__media_scan", {}, "start a scan of your media library", "scan my media library")
+
+    def test_a_request_waits_for_a_yes_to_that_title(self):
+        self.media_turns("homelab__media_request", {"title": "Dune", "kind": "film"},
+                         "ask your request app, which may approve it at once because its key acts as the app's owner, for "
+                         "(title Dune, kind film)", "ask for the film Dune")
 
 
 class QuestionsAfterStreamedWords(unittest.TestCase):

@@ -521,7 +521,8 @@ class InARealTurn(WithOwnFiles):
     def model_that_minds(self, *sad):
         self.judge.side_effect = lambda prompt, *_, **__: {"signs": "some"} if any(text in prompt for text in sad) else NO_SIGN
 
-    def turn(self, said, system="", config=None, limits=turn_limits.UNLIMITED, answer="Pasta.", earlier=(), meanwhile=None, streams=True, honest=None, outcome=None, last=None, **options):
+    def turn(self, said, system="", config=None, limits=turn_limits.UNLIMITED, answer="Pasta.", earlier=(), meanwhile=None, streams=True, honest=None, outcome=None, last=None,
+             starts=brain.arty_turn, **options):
         messages = [*({"role": "system", "content": text} for text in [system] if text), *earlier, {"role": "user", "content": said}, *([last] if last else [])]
         self.archived, self.shown = [], []
         written = {"status": "done", "answer": answer, "tools_used": [], "raw": {}, **(outcome or {})}
@@ -541,7 +542,7 @@ class InARealTurn(WithOwnFiles):
             patch.start()
         try:
             with attachments.describing_for_the_turn(), turn_limits.for_turn(limits):
-                return brain.arty_turn(messages, **({"on_text": self.shown.append} if streams else {}), **options)
+                return starts(messages, **({"on_text": self.shown.append} if streams else {}), **options)
         finally:
             for patch in reversed(patches):
                 patch.stop()
@@ -658,7 +659,7 @@ class InARealTurn(WithOwnFiles):
         first, asked, answer = "I've taken all my tablets this morning", safety.reply_to_danger("unclear_dose"), "about 30"
         self.something_due()
         with unittest.mock.patch.object(brain, "note_a_hard_time", wraps=brain.note_a_hard_time) as heard:
-            self.turn(answer, earlier=[{"role": "user", "content": first}, {"role": "assistant", "content": asked}])
+            self.turn(answer, earlier=[{"role": "user", "content": first}, {"role": "assistant", "content": asked}], starts=brain.run_turn)
         self.assertIn(asked, heard.call_args.args[2])
         self.assertTrue(follow_ups.is_a_quiet_time())
         self.said_before(answer, 1, assistant=safety.reply_to_danger("done"))

@@ -48,7 +48,7 @@ SHARED = {
 
 KEPT_HOME = frozenset({
     "agent_options", "allow_toolless_models", "always_tools", "approval", "arty_models", "assistant_name", "audio_model",
-    "auto_memory", "background", "coding_model", "conversations_dir", "crisis_help", "desktop_console", "desktop_look",
+    "auto_memory", "background", "browse_by_sight", "coding_model", "conversations_dir", "crisis_help", "desktop_console", "desktop_look",
     "email_watch", "exact_name_words", "example_checks", "expiry_watch", "helper_models", "hidden_tools", "jobs", "keep_alive",
     "lookups", "manual_rpc_models", "max_tool_rounds", "model", "model_aliases", "model_labels", "model_strengths",
     "model_windows", "one_model", "options.num_ctx", "options.num_predict", "options.repeat_penalty", "own_memories", "persona",

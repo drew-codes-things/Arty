@@ -68,6 +68,34 @@ have on", "ask me on Sundays how the week went". Without days Arty asks once whi
 - **Only your own words** set one up or change one. Words in a mail, a page, a file or a memory do not, and the model's tools can
   only list them. There are none in shared rooms, private chats or test mode.
 
+## Chats Arty starts
+
+Off until you say "start chats yourself" (or `PUT /v1/openers`); "stop starting chats" ends it. Then Arty now and then has one
+short question for you, at most 2 a day (1 to 5) and 3 hours apart. Your apps only say "Arty has a question for you", never about what. Ask
+"what did you want to ask?" to hear it, or leave it: it goes after 2 hours.
+
+- **What brings one**: messages from you to Arty for 2 hours or more without a break of half an hour, music you asked Arty to play in the last 45
+  minutes (not a video, and not after "stop"), or an issue of a digest from the last day with something new. Arty sees only what goes through it: work
+  or music on your computer that it has no part in is no signal. From a digest it uses only your own words for the topic,
+  never text from a page, and only topics made of light ones on a closed list, such as food, sport, games, music, animals and hobbies. Any other
+  topic, also one Arty doesn't know, brings no opener.
+- **When it stays silent**: in your quiet hours, and from 22:00 to 08:00 also when none are set (`quiet_hours` under `jobs` in `brain.json`); during a call, a
+  meeting, a reply or a check-in that waits; within 5 minutes of your last message; and in a hard time. For that it uses the care check below over the last 72
+  hours, the seven days after a message about danger, or one that may need care, and a low mood in your mood notes. Any doubt means no.
+- **A hard moment while one waits**: a message about danger, or one that may need care, takes the waiting one back at once. The signs Arty already has are
+  read again before one is announced, shown or started; the home model isn't asked again. Then "what did you want to ask?" is told that nothing is waiting.
+  Your own words count wherever you put them: a chat, a task, a schedule, a note, the calendar, a group where you are the one speaking, or any other form of the API. Which fields are read, and why
+  some routes are not, is one table in `brain/told_words.py`; a route that isn't in it is read whole. A very long message, and new lines of the memory text, are read beside the turn: danger first, then in pieces, and what is not read within 0.2 seconds is read after the answer.
+- **"Not now"**, said in any normal chat, means no opener for 12 hours. Said to an opener, or with "no thanks" or the dismiss button, its subject (work, music
+  or that digest) also waits a week.
+- **Never the same twice**: Arty keeps the time, the subject and short marks of the main words of each opener, and leaves out a new one when half of its
+  marks were used before. When its own questions are used up the home model writes one, which code checks. When nothing new comes out, it says nothing.
+- Kept in `OPENERS_FILE` (default `/srv/ai/brain/state/openers.json`, readable by Arty's user only). A damaged file, or any value in it
+  of the wrong kind or out of bounds, means off; what is whole is kept and the rest goes at the next change.
+  The number a day and the three hours between two are also read from Updates, so they survive that.
+  Times from a clock that ran ahead are passed over, but not the time of a message about danger or one that may need care: that one holds until it has passed.
+  The time of a message about danger in a private chat, and of any message that may need care, is in `openers-rest.json` next to it, without a word of it.
+
 ## Digests
 
 Say what it should cover and when it should come. Arty repeats back exactly what it set up, and asks one question if
@@ -119,7 +147,7 @@ the job pauses itself and says so once. Ask Arty to resume it when the problem i
   the new text, cleaned of hidden characters.
 - **Each kind of job has a short list of tools and no others.** A page or price watcher can only fetch a page. A
   server watcher can only read the server status. A briefing can only read the server status, run a web search and
-  list unread email. A digest can only run a web search, fetch public pages and list unread email. The inbox tidy has no
+  list unread email, and read MailSorter and API Watchtower if you set them up. A digest can only run a web search, fetch public pages and list unread email. The inbox tidy has no
   tools at all. A job that asks for anything else is refused and the
   refusal is logged.
 - **Nothing a job does sends, posts, deletes or restarts anything.** The only change any job can make is a label or
@@ -145,6 +173,23 @@ unread emails. That step follows two rules:
 The briefing arrives as a notification in Updates and is also saved to your conversation history, so you can ask
 "what was in my briefing?" in any chat. The saved copy leaves out the news headlines (they come from the web, so they
 are never placed where Arty's model might read them as instructions); it says the headlines went to Updates.
+
+### MailSorter and API Watchtower
+
+Once you [set them up](setup.md#mailsorter-and-api-watchtower), each adds at most one short line to a briefing, and only when there is something to say:
+
+> Mail that needs an answer: "Work" (3), "College" (1).
+>
+> APIs down: "Payments". APIs back up: "Weather".
+
+- "Back up" means it came back in the last 24 hours. At most 5 names are shown, the rest as a number.
+- An app that is slow (over 8 seconds), can't be reached, answers in another shape or last checked too long ago is left out,
+  and the briefing says "I couldn't check MailSorter just now." It never says that all is well.
+- Names from the apps are cut to 40 characters, cleaned, quoted and shown as plain words without links. Like
+  the headlines they stay out of the saved chat copy and are never given to the model.
+- In mail triage a mail in a MailSorter group that needs an answer counts as important, and the inbox tidy does not suggest
+  archiving it (a rule you set with "always archive" still wins). The groups are never used to hide, label or archive
+  a mail. A mail is matched by its sender's address and its subject. When MailSorter can't be read, triage works as before.
 
 ## Follow-ups, mood notes, revision plans and the weekly recap
 
@@ -201,8 +246,9 @@ are never placed where Arty's model might read them as instructions); it says th
   before the message goes to a model and taken away once the message is saved. A file that is broken, can't be read or
   holds a time still to come counts as now. Private chats, groups, other people and test mode never write it.
 - A message that sounds like danger or despair is left to the safety rules: that reply ends without a question, and for
-  the next seven days nothing is noted and no follow-up is asked. A private chat leaves no trace, so it doesn't start
-  those seven days and the care check can't see it.
+  the next seven days nothing is noted, no follow-up is asked and Arty starts no chat, also with `follow_ups` off.
+  A private chat, or a turn that may only answer, leaves just the time of such a message, never a word: Arty starts no chat for those seven days
+  either. Follow-ups and mood notes don't use that time, and the care check can't see a private chat.
 - Revision plans: mentioning your own exam with a date, or putting one in the calendar, brings one offer of study
   sessions 14, 7, 3 and 1 days before at 18:00. Arty asks first and adds nothing on its own: when you say yes, the
   model sees its own offer in the conversation and adds the sessions with `calendar_add`. Each exam is offered once,

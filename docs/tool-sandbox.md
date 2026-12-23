@@ -28,6 +28,8 @@ This page is made from the code (`python3 tool_sandbox.py` in `brain/`), and a t
 | `deadline_done` | none | the brain database | none | none | none |
 | `deadlines_show` | none | the brain database | none | none | none |
 | `fetch__fetch` | the own apps list | none | any public web address | none | `url` (address) |
+| `homelab_plan_make` | none | the brain database | the tool hub | none | none |
+| `homelab_plan_run` | none | the brain database, the quiet hours file | the tool hub | none | none |
 | `list_add` | none | the brain database | none | none | none |
 | `list_clear` | none | the brain database | none | none | none |
 | `list_done` | none | the brain database | none | none | none |

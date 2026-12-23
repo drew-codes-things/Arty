@@ -22,13 +22,16 @@ KUMA_KEY = "uk1_madeUpKumaKey0123456789"
 PVE_KEY = "ai@pve!arty=0a1b2c3d-made-4up5-key6-0123456789ab"
 CLOUD_KEY = "madeUp-Cloud-Password-77"
 GAME_SECRET = "madeUpGameSecret0123"
+MEDIA_KEY, REQUEST_KEY = "madeUpMediaKey0123456789", "madeUpRequestKey0123456789"
 OLD_KEY = "madeUpForgottenKey4567"
 HOMELAB_ENV = (f"PVE_URL=https://192.0.2.1:8006\nPVE_TOKEN={PVE_KEY}\nUPTIME_KUMA_URL=http://192.0.2.5:3001\n"
                f"UPTIME_KUMA_API_KEY={KUMA_KEY}\nNEXTCLOUD_URL=https://cloud.example.org\nNEXTCLOUD_USER=arty\n"
-               f"NEXTCLOUD_APP_PASSWORD={CLOUD_KEY}\nPUFFERPANEL_CLIENT_SECRET={GAME_SECRET}\nOLD_TOKEN={OLD_KEY}\n")
+               f"NEXTCLOUD_APP_PASSWORD={CLOUD_KEY}\nPUFFERPANEL_CLIENT_SECRET={GAME_SECRET}\nOLD_TOKEN={OLD_KEY}\n"
+               f"MEDIA_SERVER_URL=https://192.0.2.7:8920\nMEDIA_SERVER_KEY={MEDIA_KEY}\n"
+               f"MEDIA_REQUEST_URL=https://ask.example.org\nMEDIA_REQUEST_KEY={REQUEST_KEY}\n")
 PLAIN_HTTP = "KEY_PROXY_PLAIN_HTTP=http://192.0.2.5:3001\n"
 READ_BY_THE_TOOLS = re.compile(r'environ\.get\("([A-Z_]+)"')
-NOT_FOR_THE_TOOL = {"PVE_TOKEN", "UPTIME_KUMA_API_KEY", "NEXTCLOUD_APP_PASSWORD"}
+NOT_FOR_THE_TOOL = {"PVE_TOKEN", "UPTIME_KUMA_API_KEY", "NEXTCLOUD_APP_PASSWORD", "MEDIA_SERVER_KEY", "MEDIA_REQUEST_KEY"}
 HELD_BY_THE_PROXY = {"PVE_CA"}
 READ_BEFORE_THE_FILE = {"HOMELAB_ENV", "WORKSPACE_ENV", "WORKSPACE_USER", "WORKSPACE_KEY", "WORKSPACE_KNOWN_HOSTS",
                         "WORKSPACE_CONTROL_DIR", "WORKSPACE_HOST_ALIAS", "ARTY_ENGINE_KEY"}
@@ -120,7 +123,7 @@ class SwitchingOn(Machine):
         settings = key_proxy.settings_in(tool_file.read_text())
         for name in NOT_FOR_THE_TOOL:
             self.assertTrue(settings[name].startswith(key_proxy.PLACEHOLDER_START), name)
-        self.assertEqual(len({settings[name] for name in NOT_FOR_THE_TOOL}), 3)
+        self.assertEqual(len({settings[name] for name in NOT_FOR_THE_TOOL}), 5)
         for key in (KUMA_KEY, PVE_KEY, CLOUD_KEY, OLD_KEY):
             self.assertNotIn(key, tool_file.read_text())
         self.assertEqual((settings["PVE_URL"], settings["WORKSPACE_HOST"]), ("https://192.0.2.1:8006", "192.0.2.14"))

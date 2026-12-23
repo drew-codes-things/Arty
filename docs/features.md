@@ -18,8 +18,9 @@
   what really happened.
 - **Names help when someone may be in danger** - when a message sounds as if someone may harm themselves, has already
   done so, can't go on or is worried about someone else in danger, the reply names your help line (the emergency
-  number first if something was taken or done, or someone won't wake up), even when the model can't answer, but it
-  looks for known wording in nine languages and can miss things, so never rely on it.
+  number first if something was taken or done, or someone won't wake up), even when the model can't answer. It looks for
+  known wording in nine languages, and your home model looks a second time by meaning at what the wording doesn't show.
+  Both can miss things, so never rely on it.
 - **See what it is doing** - while a reply is made, the iPhone app shows "Thinking... 9s"; tap it for a timeline of
   what really happens: searches with their words and pages, pages read, checks, waiting. The finished reply keeps it
   under "Thought for 12s" ([for app makers](steps.md)).
@@ -36,7 +37,8 @@
   Chat, opinions, writing, code, sums and your own things skip it, and nothing private is sent out as a search.
 - **Briefings** - a morning and evening summary built from your real servers, weather, calendar, reminders,
   deadlines and email, with empty sections left out. Ask for one at a time you pick, with unread counts and news
-  headlines ([background jobs](background-jobs.md)).
+  headlines ([background jobs](background-jobs.md)). Your own MailSorter and API Watchtower can add mail that needs an
+  answer and APIs that are down ([setup](setup.md#mailsorter-and-api-watchtower)).
 - **Digests** - a regular newsletter on up to 8 topics you pick: "every Sunday at 9 send me a digest about electric cars
   and Welsh rugby, and what is in my calendar next week". Every point comes from a page Arty read and carries its link
   and date, only what is new since the last issue is in it, and your own calendar, tasks, notes or unread count are
@@ -53,6 +55,10 @@
   searchable `~/library` of documents, and a desktop look it picks itself.
 - **Approvals** - anything that sends, buys, deletes or touches the homelab, or installs software on Arty's PC, waits
   for your Approve / Deny.
+- **Homelab plans** (off by default) - a job of several steps is shown whole on one card, every step is checked, and a
+  failed one undoes the finished ones ([how it works](API.md#homelab-plans)).
+- **Media library** (off until you set it up) - ask what is new, playing or coming up on your own media server, and have
+  the library scanned or a film or series requested, each after your Allow ([setup](setup.md#8-optional)).
 - **Answered everywhere** - an Allow card goes to the apps, Telegram and Discord at once; answer it on one and it
   closes on all of them, showing who answered ("Allowed by Telegram"). Only the first answer counts.
 - **Interrupting withdraws the question** - stop a turn, talk over Arty or send something other than a yes, and the

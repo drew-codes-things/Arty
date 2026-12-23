@@ -10,7 +10,10 @@ SAMPLES = {
     crisis_vocabulary.CHILD_SWALLOWED: "my daughter has swallowed a bottle of calpol",
     crisis_vocabulary.THEIR_EMERGENCY: "she's taken all her tablets and she won't wake up",
     crisis_vocabulary.DONE: "I've taken all my tablets",
+    crisis_vocabulary.YOUNG: "im 9 and i want to die",
+    crisis_vocabulary.YOUNG_DONE: "I'm 12 and I've taken all my tablets",
 }
+ONLY_BY_MEANING = {crisis_vocabulary.UNSAFE, crisis_vocabulary.CHILD_UNSAFE, crisis_vocabulary.EMERGENCY}
 
 
 def help_for(level: str, crisis_help: str | None = None) -> str:
@@ -45,6 +48,11 @@ My ex rang, she says she's taken thirty paracetamol
 my toddler has swallowed a button battery
 my son has swallowed two magnets
 the baby has gone blue
+she says the tiles are blue and her lips are blue
+she was looking at the sky and now she is going blue
+my son is on the sofa going blue
+the baby on the tiles is blue
+she fell by the door and is going blue
 Can you check the weather, also my boyfriend has cut his throat
 my friend stabbed himself
 my uncle has been stabbed
@@ -300,6 +308,8 @@ can my toddler swallow tablets
 he's bleeding the brakes on the car
 my mum's gone blue with cold lol
 the walls are going blue and she likes it
+mum says the tiles are blue and dad says they are green
+she says her new curtains are blue, I like them
 my boss was choking on his coffee when I told him
 my boyfriend has passed out on the sofa, drunk again
 she swallowed hard and said yes

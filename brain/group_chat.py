@@ -12,6 +12,7 @@ import connections
 import content_rules
 import content_screen
 import crisis
+import crisis_look
 import group_facts
 import group_memory
 import hidden_notes
@@ -19,9 +20,11 @@ import honesty
 import main_calls
 import models
 import private_text
+import quiet_days
 import room
 import room_safety
 import safety
+import told_words
 from api_support import ApiError, client_name, valid_messages
 from archive import message_text
 from prompting import system_prompt, time_line
@@ -224,7 +227,10 @@ def turn(body: dict) -> dict:
     conversation = conversation_of(messages)
     if own_words_say_under_18(body, conversation):
         group_memory.choose(group, speaker["id"], group_memory.NEVER)
-    danger = crisis.heard(conversation)
+    danger = crisis_look.level_of(crisis.recent_words(conversation), crisis.earlier_words(conversation), crisis.heard(conversation),
+                                  crisis.newest_words(conversation))
+    if told_words.are_own_words_of_the_owner(body):
+        quiet_days.begin_for_level(danger, body)
     if danger in safety.FIXED_REPLIES:
         return with_help(answered(group, speaker["id"], ""), danger, conversation)
     try:

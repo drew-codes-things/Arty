@@ -4,6 +4,7 @@ import contextlib
 import hmac
 import html
 import http.client
+import io
 import json
 import logging
 import logging.handlers
@@ -70,7 +71,8 @@ LONGEST_BASE64_END = 3
 LONGEST_BASE32_END = 7
 SENT_ON = frozenset({"accept", "content-type", "depth", "user-agent"})
 PASSED_BACK = frozenset({"content-type", "etag", "last-modified", "location"})
-SINGLE_HEADERS = frozenset({"authorization", "content-length", "host"})
+AUTHORIZATION, API_KEY = "authorization", "x-api-key"
+SINGLE_HEADERS = frozenset({AUTHORIZATION, API_KEY, "content-length", "host"})
 
 Beginning = tuple[bytes, bytes]
 
@@ -99,6 +101,7 @@ class Allowed:
     method: str
     shape: str
     base: str = ""
+    takes_options: bool = True
 
     def covers(self, method: str, path: str) -> bool:
         return method == self.method and re.fullmatch(re.escape(self.base) + self.shape, path) is not None
@@ -125,6 +128,7 @@ class Key:
     secrets: re.Pattern[bytes] = field(repr=False)
     longest_secret: int = field(repr=False)
     ca_file: str | None = None
+    header_name: str = AUTHORIZATION
 
 
 @dataclass
@@ -174,11 +178,24 @@ def nextcloud_header(settings: dict[str, str], key: str) -> str:
     return basic(settings.get("NEXTCLOUD_USER", ""), key)
 
 
+def media_server_header(settings: dict[str, str], key: str) -> str:
+    return f'MediaBrowser Token="{key}"'
+
+
+def request_app_header(settings: dict[str, str], key: str) -> str:
+    return key
+
+
 def guest_number(settings: dict[str, str], name: str) -> str:
     text = settings.get(name, GUEST_NUMBERS[name])
     if not re.fullmatch(r"[0-9]{1,9}", text):
         raise SettingsError(f"{name} must be the number of a guest")
     return str(int(text))
+
+
+def power_calls(settings: dict[str, str]) -> str:
+    has_plans = settings.get("HOMELAB_PLANS", "").strip().lower() == "on"
+    return "(?:start|reboot|shutdown)" if has_plans else "(?:start|reboot)"
 
 
 def proxmox_calls(settings: dict[str, str]) -> tuple[Allowed, ...]:
@@ -187,7 +204,7 @@ def proxmox_calls(settings: dict[str, str]) -> tuple[Allowed, ...]:
     snapshots = f"{node}/qemu/{desktop}/snapshot"
     return (Allowed("GET", "/api2/json/cluster/resources"), Allowed("GET", f"{node}/(?:network|tasks)"),
             Allowed("GET", f"{node}/(?:lxc|qemu)/[0-9]+/config"),
-            Allowed("POST", f"{node}/(?:lxc|qemu)/(?!{own_container}/)[1-9][0-9]*/status/(?:start|reboot)"),
+            Allowed("POST", f"{node}/(?:lxc|qemu)/(?!{own_container}/)[1-9][0-9]*/status/{power_calls(settings)}", takes_options=False),
             Allowed("GET", snapshots), Allowed("POST", snapshots), Allowed("DELETE", f"{snapshots}/{ARTY_SNAPSHOT}"))
 
 
@@ -201,6 +218,14 @@ def nextcloud_calls(settings: dict[str, str]) -> tuple[Allowed, ...]:
             Allowed("MKCOL", files + UPLOAD_FOLDER), Allowed("PUT", f"{files}{UPLOAD_FOLDER}/[^/]+"))
 
 
+def media_server_calls(settings: dict[str, str]) -> tuple[Allowed, ...]:
+    return (Allowed("GET", "/(?:Items|Sessions|Shows/Upcoming|ScheduledTasks)"), Allowed("POST", "/Library/Refresh"))
+
+
+def request_app_calls(settings: dict[str, str]) -> tuple[Allowed, ...]:
+    return (Allowed("GET", "/api/v1/search"), Allowed("POST", "/api/v1/request"))
+
+
 @dataclass(frozen=True)
 class KeyKind:
     name: str
@@ -210,12 +235,15 @@ class KeyKind:
     allowed: Callable[[dict[str, str]], tuple[Allowed, ...]]
     other_settings: tuple[str, ...] = ()
     uses_own_ca: bool = False
+    header_name: str = AUTHORIZATION
 
 
 KEY_KINDS = (
     KeyKind("PVE_TOKEN", HOMELAB, "PVE_URL", proxmox_header, proxmox_calls, uses_own_ca=True),
     KeyKind("UPTIME_KUMA_API_KEY", HOMELAB, "UPTIME_KUMA_URL", kuma_header, kuma_calls),
     KeyKind("NEXTCLOUD_APP_PASSWORD", HOMELAB, "NEXTCLOUD_URL", nextcloud_header, nextcloud_calls, ("NEXTCLOUD_USER",)),
+    KeyKind("MEDIA_SERVER_KEY", HOMELAB, "MEDIA_SERVER_URL", media_server_header, media_server_calls),
+    KeyKind("MEDIA_REQUEST_KEY", HOMELAB, "MEDIA_REQUEST_URL", request_app_header, request_app_calls, header_name=API_KEY),
 )
 
 
@@ -331,14 +359,14 @@ def made_key(kind: KeyKind, settings: dict[str, str], placeholder: str, ca_file:
     allowed = tuple(replace(rule, base=base) for rule in kind.allowed(settings))
     pattern, longest = secret_pattern(value, real_header)
     return Key(kind.name, kind.tool, origin, allowed, kind.header(settings, placeholder), real_header, pattern, longest,
-               str(ca_file) if kind.uses_own_ca else None)
+               str(ca_file) if kind.uses_own_ca else None, kind.header_name)
 
 
 def made_keys(settings: dict[str, str], placeholders: dict[str, str], ca_file: Path | None) -> list[Key]:
     keys = [made_key(kind, settings, placeholders.get(kind.name, ""), ca_file)
             for kind in KEY_KINDS if is_in_use(kind, settings)]
     if not keys:
-        raise SettingsError("homelab.env has no Proxmox, Uptime Kuma or Nextcloud key with its address, so there is nothing to hold")
+        raise SettingsError("homelab.env has no Proxmox, Uptime Kuma, Nextcloud, media server or request app key with its address, so there is nothing to hold")
     return keys
 
 
@@ -433,16 +461,18 @@ def same_text(first: str, second: str) -> bool:
 
 
 def key_for(keys: list[Key], tool: str, asked: Asked) -> Key:
-    presented = asked.headers.get("authorization", "")
-    key = next((key for key in keys if same_text(key.placeholder_header, presented)), None)
+    key = next((key for key in keys if same_text(key.placeholder_header, asked.headers.get(key.header_name, ""))), None)
     if key is None:
         raise Refused("the request carries no placeholder this proxy knows")
     if key.tool != tool:
         raise Refused("that placeholder belongs to another tool")
     if key.origin != asked.origin:
         raise Refused(f"{key.name} isn't meant for that address")
-    if not any(rule.covers(asked.method, asked.path) for rule in key.allowed):
+    rule = next((rule for rule in key.allowed if rule.covers(asked.method, asked.path)), None)
+    if rule is None:
         raise Refused(f"{key.name} isn't meant for that method and path")
+    if not rule.takes_options and (asked.query or asked.body_bytes):
+        raise Refused(f"{key.name} takes no options for that path")
     return key
 
 
@@ -487,7 +517,7 @@ def upstream_connection(key: Key) -> http.client.HTTPConnection:
 def send_on(upstream: http.client.HTTPConnection, key: Key, asked: Asked, parts) -> None:
     target = asked.path + (f"?{asked.query}" if asked.query else "")
     upstream.putrequest(asked.method, target, skip_accept_encoding=True)
-    upstream.putheader("Authorization", key.real_header)
+    upstream.putheader(key.header_name.title(), key.real_header)
     upstream.putheader("Accept-Encoding", "identity")
     upstream.putheader("Connection", "close")
     for name in SENT_ON & asked.headers.keys():
@@ -498,6 +528,34 @@ def send_on(upstream: http.client.HTTPConnection, key: Key, asked: Asked, parts)
     upstream.sock.settimeout(ANSWER_SECONDS)
     for part in parts:
         upstream.send(part)
+
+
+class AnswerReads(io.RawIOBase):
+    def __init__(self, upstream: socket.socket, deadline: float):
+        self.upstream, self.deadline = upstream, deadline
+        self.incoming = upstream.makefile("rb", buffering=0)
+
+    def makefile(self, mode: str) -> io.BufferedReader:
+        return io.BufferedReader(self)
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int | None:
+        self.upstream.settimeout(min(ANSWER_SECONDS, seconds_left(self.deadline)))
+        return self.incoming.readinto(buffer)
+
+    def close(self) -> None:
+        self.incoming.close()
+        super().close()
+
+
+def answer_begun(upstream: http.client.HTTPConnection, deadline: float) -> http.client.HTTPResponse:
+    reads = AnswerReads(upstream.sock, min(deadline, time.monotonic() + ANSWER_SECONDS))
+    upstream.response_class = lambda connection, **options: http.client.HTTPResponse(reads, **options)
+    response = upstream.getresponse()
+    reads.deadline = deadline
+    return response
 
 
 def refuse_a_packed_answer(response: http.client.HTTPResponse) -> None:
@@ -598,18 +656,18 @@ class ProxyHandler(socketserver.BaseRequestHandler):
         entry.sent_bytes = asked.body_bytes
         key = key_for(self.server.keys, entry.tool, asked)
         with contextlib.closing(upstream_connection(key)) as upstream:
-            response = self.answer_from(upstream, key, asked, body_parts(self.request, early, asked.body_bytes, deadline))
+            response = self.answer_from(upstream, key, asked, body_parts(self.request, early, asked.body_bytes, deadline), deadline)
             entry.status = str(response.status)
             self.give_back(entry, key, response, deadline)
 
-    def answer_from(self, upstream: http.client.HTTPConnection, key: Key, asked: Asked, parts) -> http.client.HTTPResponse:
+    def answer_from(self, upstream: http.client.HTTPConnection, key: Key, asked: Asked, parts, deadline: float) -> http.client.HTTPResponse:
         try:
             upstream.connect()
         except OSError as error:
             raise UpstreamFailed(f"couldn't reach {key.origin} ({type(error).__name__})") from None
         send_on(upstream, key, asked, parts)
         try:
-            response = upstream.getresponse()
+            response = answer_begun(upstream, deadline)
         except TimeoutError:
             raise UpstreamFailed(f"{key.origin} took too long to answer") from None
         refuse_a_packed_answer(response)

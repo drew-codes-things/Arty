@@ -12,10 +12,14 @@ KEEPS_NOTHING = frozenset({
     "research__web_search", "research__search_library",
     "homelab__proxmox_status", "homelab__service_status", "homelab__diagnose", "homelab__weekly_report",
     "homelab__pufferpanel_servers", "homelab__list_desktop_snapshots", "homelab__nextcloud_list", "homelab__nextcloud_search",
+    "homelab__media_new", "homelab__media_playing", "homelab__media_search",
+    "homelab__media_coming_up", "homelab__media_scan_status",
+    "homelab__plan_state",
     "workspace__read_terminal", "workspace__list_files", "workspace__read_file", "workspace__look_at_desktop",
     "workspace__read_screen_text", "workspace__find_on_screen", "workspace__screen_size", "workspace__active_window",
     "workspace__list_windows", "workspace__get_clipboard", "workspace__scroll", "workspace__move_mouse",
-    "workspace__browser_read", "workspace__browser_back", "workspace__browser_scroll", "workspace__gmail_unread",
+    "workspace__browser_read", "workspace__browser_back", "workspace__browser_scroll", "workspace__browser_sight_look", "workspace__browser_sight_point",
+    "workspace__gmail_unread",
     "recall_conversations", "list_scheduled", "list_tasks", "list_models", "list_jobs", "calendar_events", "calendar_app_events",
     "weather", "week_recap", "list_show", "note_search", "deadlines_show", "quiz_next", "quiz_progress", "calculate", "date_maths",
     "date_facts", "place_time", "clock_maths", "convert_units", "convert_currency", "currency_facts", "work_out", "security_reference",
@@ -49,11 +53,14 @@ RUNS_WHEN_ASKED = {
     "workspace__open_app": ("computer",), "workspace__window_action": ("computer",), "workspace__set_clipboard": ("clipboard",),
     "workspace__click": ("computer", "browser"), "workspace__type_text": ("computer", "browser"),
     "workspace__press_keys": ("computer", "browser"), "workspace__browser_open": ("browser",), "workspace__browser_click": ("browser",),
+    "workspace__browser_sight_click": ("browser",),
     "workspace__browser_type": ("browser",), "workspace__browser_press": ("browser",), "workspace__browser_upload": ("browser",),
     "workspace__browser_download": ("browser",), "workspace__browser_play": ("play",), "workspace__youtube_play": ("play",),
     "workspace__youtube_info": ("video",), "workspace__linkedin_posts": ("linkedin",), "research__git": ("repo",), "research__reindex_library": ("reindex",),
-    "homelab__start_guest": ("server power",), "homelab__restart_guest": ("server power",), "homelab__pufferpanel_power": ("server power",),
-    "homelab__snapshot_desktop": ("snapshot",)}
+    "homelab__start_guest": ("server power",), "homelab__restart_guest": ("server power",), "homelab__stop_guest": ("server power",),
+    "homelab__pufferpanel_power": ("server power",),
+    "homelab__snapshot_desktop": ("snapshot",), "homelab_plan_make": ("server power",), "homelab_plan_run": ("server power",),
+    "homelab__media_scan": ("scan library",), "homelab__media_request": ("request title",)}
 MEMORY_DELETES = frozenset(name for name, kinds in RUNS_WHEN_ASKED.items() if "forget" in kinds)
 TASK_SOURCE = "private chat"
 TITLE_CHARS = 60

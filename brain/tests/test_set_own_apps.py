@@ -8,7 +8,8 @@ from pathlib import Path
 BIN = Path(__file__).resolve().parents[2] / "bin"
 FIELDS = ("OWN_CALENDAR_URL", "OWN_CALENDAR_USER", "OWN_CALENDAR_PASSWORD", "OWN_DRIVE_URL", "OWN_DRIVE_USER",
           "OWN_DRIVE_PROXY_SECRET", "OWN_DRIVE_PUBLIC_URL", "OWN_TASKS_URL", "OWN_TASKS_KEY", "OWN_READ_LATER_URL",
-          "OWN_READ_LATER_KEY", "OWN_KEEP_URL", "OWN_KEEP_KEY")
+          "OWN_READ_LATER_KEY", "OWN_KEEP_URL", "OWN_KEEP_KEY",
+          "OWN_MAIL_SORTER_URL", "OWN_MAIL_SORTER_KEY", "OWN_API_WATCHTOWER_URL", "OWN_API_WATCHTOWER_KEY")
 SAVED = """OWN_CALENDAR_URL=http://calendar.example.test/dav/robin/personal/
 OWN_CALENDAR_USER=robin
 OWN_CALENDAR_PASSWORD=calendar-secret
@@ -67,6 +68,13 @@ class SetOwnApps(unittest.TestCase):
     def test_a_first_run_with_no_file_writes_only_what_was_typed(self):
         self.run_script(OWN_TASKS_URL="http://tasks.example.test", OWN_TASKS_KEY="tasks-secret")
         self.assertEqual(self.saved_lines(), ["OWN_TASKS_URL=http://tasks.example.test", "OWN_TASKS_KEY=tasks-secret"])
+
+    def test_the_two_read_only_sources_are_saved_without_printing_their_keys(self):
+        typed = {"OWN_MAIL_SORTER_URL": "http://sorter.example.test", "OWN_MAIL_SORTER_KEY": "sorter-secret",
+                 "OWN_API_WATCHTOWER_URL": "http://watchtower.example.test", "OWN_API_WATCHTOWER_KEY": "watchtower-secret"}
+        output = self.run_script(**typed)
+        self.assertEqual(self.saved_lines(), [f"{name}={value}" for name, value in typed.items()])
+        self.assertNotIn("-secret", output)
 
     def test_the_saved_file_is_private_even_after_a_wider_leftover_temp_file(self):
         self.file.write_text(SAVED)

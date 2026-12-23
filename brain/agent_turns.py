@@ -4,6 +4,7 @@ import attachments
 import connections
 import content_rules
 import content_screen
+import crisis_look
 import desktop_look
 import drafts
 import hidden_notes
@@ -11,7 +12,6 @@ import model_choice
 import online_choice
 import online_typed
 import policy
-import safety
 import screen_review
 import web_yes
 
@@ -55,7 +55,7 @@ def agent_reply(config, messages, client_tools, on_text, on_thinking, client="",
         earlier = content_screen.earlier_text(message_text(m) for m in messages
                                            if m is not last_user and m.get("role") in content_screen.GUARD_ROLES)
         asked = unanswered_user_words(messages, client)
-        if declined := safety.check(asked, config.get("crisis_help"), content_rules.safety_checks(config, config["model"]), earlier) \
+        if declined := crisis_look.checked(asked, config.get("crisis_help"), content_rules.safety_checks(config, config["model"]), earlier) \
                 or screen_review.declined(config, config["model"], asked, earlier):
             kind, reply = declined
             log.info("declined a %s request from an agent", kind)
@@ -82,6 +82,9 @@ def agent_reply(config, messages, client_tools, on_text, on_thinking, client="",
         return content_screen.MINORS_REPLY, content_screen.with_minors_tool(outcome["tools_used"]), outcome["raw"], None
     if outcome.get(STOPPED_BY_THE_USER):
         return draft.finish(outcome["answer"]) if draft else outcome["answer"], outcome["tools_used"], outcome["raw"], None
+    if crisis_look.current().needs_only_the_help():
+        log.info("the second look heard danger, so only the help is sent")
+        return "", outcome["tools_used"], outcome["raw"], None
     earlier = content_screen.earlier_text(message_text(m) for m in content_screen.system_messages(messages) + conversation)
     if outcome["status"] == "client_tools":
         if content_screen.calls_cross_the_line(outcome["content"], outcome["calls"], earlier, said):

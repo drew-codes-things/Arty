@@ -41,6 +41,9 @@ RUNS_FOR_REAL = frozenset({
     "research__web_search", "research__read_document", "research__git",
     "homelab__proxmox_status", "homelab__service_status", "homelab__diagnose", "homelab__weekly_report",
     "homelab__pufferpanel_servers", "homelab__list_desktop_snapshots", "homelab__nextcloud_list", "homelab__nextcloud_search",
+    "homelab__media_new", "homelab__media_playing", "homelab__media_search",
+    "homelab__media_coming_up", "homelab__media_scan_status",
+    "homelab__plan_state", "homelab_plan_make",
     "workspace__read_terminal", "workspace__list_files", "workspace__read_file", "workspace__look_at_desktop",
     "workspace__read_screen_text", "workspace__find_on_screen", "workspace__screen_size", "workspace__active_window",
     "workspace__list_windows", "workspace__get_clipboard", "workspace__browser_read",
@@ -61,13 +64,14 @@ HELD_BACK = frozenset({
     "workspace__gmail_read", "workspace__gmail_message", "workspace__linkedin_posts", "workspace__youtube_info",
     "workspace__browser_open", "workspace__browser_back", "workspace__browser_scroll", "workspace__scroll",
     "undo_app_action", "tasks_add", "tasks_done", "read_later_add", "keep_add",
-    "homelab__nextcloud_upload", "homelab__nextcloud_get", "homelab__start_guest", "homelab__restart_guest",
-    "homelab__pufferpanel_power", "homelab__snapshot_desktop", "wake_pc", "switch_model", "research__reindex_library",
+    "homelab__nextcloud_upload", "homelab__nextcloud_get", "homelab__start_guest", "homelab__restart_guest", "homelab__stop_guest", "homelab_plan_run",
+    "homelab__pufferpanel_power", "homelab__snapshot_desktop", "homelab__media_scan", "homelab__media_request", "wake_pc", "switch_model", "research__reindex_library",
     "send_screen_recording", "start_screen_recording", "stop_screen_recording",
     "workspace__run_command", "workspace__write_file", "workspace__edit_file", "workspace__open_app", "workspace__window_action",
     "workspace__set_clipboard", "workspace__click", "workspace__move_mouse", "workspace__type_text", "workspace__press_keys",
     "workspace__browser_click", "workspace__browser_type", "workspace__browser_press", "workspace__browser_upload",
-    "workspace__browser_download", "workspace__browser_play", "workspace__youtube_play"})
+    "workspace__browser_download", "workspace__browser_play", "workspace__youtube_play",
+    "workspace__browser_sight_look", "workspace__browser_sight_point", "workspace__browser_sight_click"})
 ONLY_READS_WHEN = {
     "research__git": lambda arguments: str(arguments.get("action")) in GIT_READS,
     "research__read_document": lambda arguments: SCHEME not in str(arguments.get("path_or_url") or ""),

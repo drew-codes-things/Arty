@@ -1,5 +1,9 @@
+import contextlib
+import contextvars
 import http.client
 import json
+import socket
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -15,11 +19,20 @@ MOST_ERROR_CHARS = 200
 TASKS = "TASKS"
 READ_LATER = "READ_LATER"
 KEEP = "KEEP"
-APP_NAMES = {TASKS: "Starfire Tasks", READ_LATER: "Starfire Read Later", KEEP: "Starfire Notes"}
+MAIL_SORTER = "MAIL_SORTER"
+API_WATCHTOWER = "API_WATCHTOWER"
+APP_NAMES = {TASKS: "Starfire Tasks", READ_LATER: "Starfire Read Later", KEEP: "Starfire Notes",
+             MAIL_SORTER: "MailSorter", API_WATCHTOWER: "API Watchtower"}
 
 
 class WebAppError(RuntimeError):
     pass
+
+
+class AnsweredWithAnError(WebAppError):
+    def __init__(self, name: str, status: int, details: str):
+        super().__init__(f"the {name} app answered {status}: {details}")
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -33,13 +46,61 @@ class WebAppSettings:
         return APP_NAMES[self.app]
 
 
+class Deadline:
+    def __init__(self, seconds: float):
+        self.is_over = False
+        self._link = None
+        self._timer = threading.Timer(seconds, contextvars.copy_context().run, args=(self.hang_up,))
+        self._timer.daemon = True
+
+    def __enter__(self):
+        self._timer.start()
+        return self
+
+    def __exit__(self, *_):
+        self._timer.cancel()
+
+    def hold(self, link: socket.socket) -> None:
+        self._link = link
+        if self.is_over:
+            self.hang_up()
+
+    def hang_up(self) -> None:
+        self.is_over = True
+        if self._link is not None:
+            with contextlib.suppress(OSError):
+                self._link.shutdown(socket.SHUT_RDWR)
+
+
+class _HeldByTheDeadline:
+    def do_open(self, http_class, req, **settings):
+        def line(host, **more):
+            made = http_class(host, **more)
+            connect = made.connect
+
+            def connect_and_hold():
+                connect()
+                req.deadline.hold(made.sock)
+            made.connect = connect_and_hold
+            return made
+        return super().do_open(line, req, **settings)
+
+
+class _Http(_HeldByTheDeadline, urllib.request.HTTPHandler):
+    pass
+
+
+class _Https(_HeldByTheDeadline, urllib.request.HTTPSHandler):
+    pass
+
+
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
 
 def _make_opener() -> urllib.request.OpenerDirector:
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirects)
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _Http, _Https, _NoRedirects)
 
 
 _OPENER = _make_opener()
@@ -60,11 +121,21 @@ def load_settings(app: str, values: dict[str, str] | None = None) -> WebAppSetti
 def _error_text(raw: bytes) -> str:
     try:
         return str(json.loads(raw).get("error", ""))[:MOST_ERROR_CHARS]
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         return "no details"
 
 
-def call(settings: WebAppSettings, method: str, path: str, payload: dict | None = None, query: dict | None = None):
+def _whole_answer(settings: WebAppSettings, request: urllib.request.Request, seconds: float) -> bytes:
+    try:
+        with _OPENER.open(request, timeout=seconds) as response:
+            return response.read(MOST_ANSWER_BYTES + 1)
+    except urllib.error.HTTPError as error:
+        with error:
+            raise AnsweredWithAnError(settings.name, error.code, _error_text(error.read(MOST_ANSWER_BYTES))) from None
+
+
+def call(settings: WebAppSettings, method: str, path: str, payload: dict | None = None, query: dict | None = None,
+         seconds: float = TIMEOUT_SECONDS):
     if method != "GET":
         tryout_places.stay_inside("a change in one of your apps")
     address = settings.url + path + (f"?{urllib.parse.urlencode(query)}" if query else "")
@@ -74,15 +145,15 @@ def call(settings: WebAppSettings, method: str, path: str, payload: dict | None 
     if body is not None:
         request.add_header("Content-Type", "application/json")
     try:
-        with _OPENER.open(request, timeout=TIMEOUT_SECONDS) as response:
-            raw = response.read(MOST_ANSWER_BYTES + 1)
-    except urllib.error.HTTPError as error:
-        raise WebAppError(f"the {settings.name} app answered {error.code}: {_error_text(error.read(MOST_ANSWER_BYTES))}") from None
-    except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
+        with Deadline(seconds) as request.deadline:
+            raw = _whole_answer(settings, request, seconds)
+    except (OSError, http.client.HTTPException, ValueError) as error:
         raise WebAppError(f"couldn't reach the {settings.name} app ({type(error).__name__})") from None
+    if request.deadline.is_over:
+        raise WebAppError(f"no whole answer from the {settings.name} app within {seconds} seconds")
     if len(raw) > MOST_ANSWER_BYTES:
         raise WebAppError(f"the {settings.name} app sent back far more than expected")
     try:
         return json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise WebAppError(f"the {settings.name} app sent back something that isn't JSON") from None

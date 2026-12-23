@@ -14,6 +14,7 @@ from typing import NamedTuple
 
 import coach_store
 import connections
+import crisis_known
 import crisis_words
 import engine_guard
 import group_memory
@@ -854,7 +855,7 @@ def only_typed(facts: list[dict], typed: str) -> list[dict]:
 
 @engine_guard.background()
 def extract_memories(config, user_text, answer, save=None, prefix=None, asked_at=None, typed=None):
-    if crisis_words.level(user_text):
+    if crisis_known.is_known(user_text) or crisis_words.level(user_text):
         log.info("words about danger or despair: nothing from them is saved to memory")
         return
     if is_one_off(user_text):

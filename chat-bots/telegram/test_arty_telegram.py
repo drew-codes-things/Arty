@@ -136,6 +136,7 @@ def test_the_brain_is_told_the_telegram_bot_is_asking(bot, monkeypatch):
     monkeypatch.setattr(bot.urllib.request, "urlopen", record)
     assert bot.ask_brain([{"role": "user", "content": "hi"}], 5) == "Hi."
     assert sent["client"] == "telegram"
+    assert sent["from_owner"] is True
 
 
 def test_each_telegram_chat_has_its_own_stable_chat_id(bot, monkeypatch):
@@ -190,6 +191,22 @@ def test_a_forwarded_message_is_marked_as_someone_elses_words(bot, monkeypatch, 
     bot.handle(said("hello", 1_796_000_000, 3), ME)
     assert bot.OTHER_PERSON_NOTE in asked[0][0]["content"]
     assert bot.OTHER_PERSON_NOTE not in asked[1][0]["content"]
+    assert [bool(sent.get(bot.PASSED_ON_FIELD)) for sent in asked[1]] == [False, True, False, False]
+
+
+@pytest.mark.parametrize("quote", ["blockquote", "expandable_blockquote"])
+def test_words_the_owner_quotes_in_a_group_without_group_memory_are_someone_elses(bot, monkeypatch, quote):
+    bot.handle(pairing("right-code-123456"), ME)
+    asked = []
+    monkeypatch.setattr(bot, "keep_typing", lambda chat_id, done: None)
+    monkeypatch.setattr(bot, "ask_brain", lambda messages, chat: asked.append(messages) or "Hi.")
+    monkeypatch.setattr(bot, "brain_call", lambda *args, **more: (200, {"groups": []}))
+    group = {"id": -5, "type": "supergroup"}
+    bot.handle({**said("/arty I want to die", 1_796_000_000, 2), "chat": group, "entities": [{"type": quote}]}, ME)
+    bot.handle({**said("/arty hello", 1_796_000_000, 3), "chat": group, "entities": [{"type": "bot_command"}]}, ME)
+    bot.handle({**said("/arty a", 1_796_000_000, 4), "chat": group, "caption_entities": [{"type": quote}]}, ME)
+    bot.handle({**said("remember this", 1_796_000_000, 5), "entities": [{"type": quote}]}, ME)
+    assert [bot.OTHER_PERSON_NOTE in messages[0]["content"] for messages in asked] == [True, False, True, False]
     assert [bool(sent.get(bot.PASSED_ON_FIELD)) for sent in asked[1]] == [False, True, False, False]
 
 
@@ -396,6 +413,12 @@ def test_a_group_message_carries_the_numeric_id_and_the_name_only_as_text(group_
     assert asked["speaker"] == {"id": "telegram:11", "name": "Sam"}
     assert group_bot.replies == ["Reply 1"]
     assert group_bot.owner_chats == []
+
+
+def test_the_brain_is_told_when_the_owner_speaks_in_a_group(group_bot):
+    group_bot.handle(in_group("hello", OWNER), ME)
+    group_bot.handle(in_group("hello"), ME)
+    assert [asked["from_owner"] for asked in group_bot.brain.asked] == [True, False]
 
 
 def test_the_owner_in_a_group_with_group_memory_is_one_more_person(group_bot):

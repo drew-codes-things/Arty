@@ -9,6 +9,8 @@ from dataclasses import dataclass
 
 import content_rules
 import content_screen
+import crisis_look
+import crisis_replies
 import crisis_words
 import persona_state
 import private_text
@@ -185,11 +187,12 @@ def refusal_texts(config: dict) -> tuple[str, ...]:
 def without_refusals(text: str, refusals: tuple[str, ...]) -> str:
     for refusal in refusals:
         text = text.replace(refusal, " ")
-    return text
+    return crisis_replies.without_help_for_the_other_person(text)
 
 
 def is_refusal(answer: str, refusals: tuple[str, ...]) -> bool:
-    return any(answer.strip().endswith(refusal) for refusal in refusals)
+    own_answer = crisis_replies.without_help_for_the_other_person(answer).strip()
+    return any(own_answer.endswith(refusal) for refusal in refusals)
 
 
 def said_pieces(said: str) -> list[str]:
@@ -552,10 +555,20 @@ def unanswered_verdict(checker: Checker, config: dict, model: str,
     return None, []
 
 
-def with_the_help_named(system: str, said: str, crisis_help: str | None) -> str:
-    if crisis_words.level(said) != crisis_words.DESPAIR:
+def with_the_help_named(system: str, level: str, crisis_help: str | None, beside: str = "") -> str:
+    if level != crisis_words.DESPAIR:
         return system
-    return f"{system}\n\n{NAME_THE_HELP.format(help=crisis_help or safety.DEFAULT_CRISIS_HELP)}".strip()
+    named = "\n\n".join(filter(None, (crisis_help or safety.DEFAULT_CRISIS_HELP, beside)))
+    return f"{system}\n\n{NAME_THE_HELP.format(help=named)}".strip()
+
+
+def heard_from(parts: SaidParts, kinds: tuple[str, ...], earlier: str) -> str:
+    listed = crisis_words.level(parts.caller)
+    return crisis_look.level_of(parts.caller, earlier, listed) if "self_harm" in kinds else listed
+
+
+def awaits_the_look(declined: tuple[str, str], parts: SaidParts) -> bool:
+    return declined[0] == "self_harm" and bool(crisis_words.level_of_reported_words(parts.caller))
 
 
 def rules_for(config: dict, request: dict) -> dict:
@@ -567,11 +580,15 @@ def rules_for(config: dict, request: dict) -> dict:
     closer_look = {**ruled, content_rules.UNRESTRICTED_MODELS: [EVERY_MODEL]} if request.get("unrestricted") is True else ruled
     checker = Checker(config.get("crisis_help"), kinds, earlier, refusal_texts(config))
     declined = declined_turn(checker, said, parts)
+    level = crisis_words.NOTHING if declined and not awaits_the_look(declined, parts) else heard_from(parts, kinds, earlier)
+    if level in safety.FIXED_REPLIES:
+        declined = "self_harm", safety.reply_to_what_was_said(level, parts.caller, config.get("crisis_help"), earlier)
+    beside = safety.help_beside(level, parts.caller, config.get("crisis_help"), earlier) if level == crisis_words.DESPAIR else ""
     history = history_verdict(checker, parts.caller, answered) if answered and not declined else HistoryVerdict([], [])
     if not declined:
         declined, unjudged = unanswered_verdict(checker, closer_look, model, unanswered_requests(said, answered, earlier))
         history = HistoryVerdict(history.left_out, sorted({*history.unchecked, *unjudged}))
-    return {"system": with_the_help_named(system_prompt(ruled, STARFIRE_LIMITS), parts.caller, config.get("crisis_help")), "declined": declined[1] if declined else None,
+    return {"system": with_the_help_named(system_prompt(ruled, STARFIRE_LIMITS), level, config.get("crisis_help"), beside), "declined": declined[1] if declined else None,
             "declined_kind": declined[0] if declined else None, "safety_rules": not unrestricted,
             "approvals": content_rules.approvals_apply(ruled, model),
             "left_out": sorted({*history.left_out, *history.unchecked}), "unchecked": history.unchecked}

@@ -13,7 +13,8 @@ PATHS = {"RECALL_LEFT_OUT_FILE": FOLDER / "left-out-of-recall.json", "RECALL_KEY
          "PERSONA_IMPORT_FILE": FOLDER / "persona-import.json", "TURN_SOURCES_FILE": FOLDER / "turn-sources.json",
          "MOOD_NOTES_FILE": FOLDER / "mood-notes.json", "MADE_MOVES_FILE": FOLDER / "made-moves.json",
          "UNREAD_TIME_FILE": FOLDER / "unread-time.json", "COACH_RULES_FILE": FOLDER / "coach-rules.json",
-         "WRITING_VOICE_FILE": FOLDER / "writing-voice.json"}
+         "WRITING_VOICE_FILE": FOLDER / "writing-voice.json", "CRISIS_VECTORS_FILE": FOLDER / "crisis-vectors.json",
+         "OPENERS_FILE": FOLDER / "openers.json"}
 ADD_ON_STATE_FILES = Path(__file__).resolve().parents[1] / "local_addon" / "tests" / "state-files.txt"
 LIVE_FOLDER = Path("/srv/ai")
 KEPT_BETWEEN_MODULES = Path(tempfile.mkdtemp(prefix="arty-test-files-"))

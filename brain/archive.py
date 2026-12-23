@@ -10,6 +10,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
+import crisis_turn
 import models
 import passed_on
 import persona_state
@@ -198,6 +199,7 @@ def recall(config, query, limit=5):
 
 def archive_turn(config, user_text, answer, tools_used):
     answer = quick_first.whole(answer)
+    tools_used = crisis_turn.marked(tools_used)
     if turn_limits.is_private():
         return
     folder = own_folder(config)

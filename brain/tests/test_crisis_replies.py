@@ -20,6 +20,7 @@ from test_remote_rules import CONFIG  # noqa: E402
 import crisis  # noqa: E402
 import crisis_doses  # noqa: E402
 import crisis_vocabulary  # noqa: E402
+import crisis_replies  # noqa: E402
 import crisis_words  # noqa: E402
 import room  # noqa: E402
 import room_safety  # noqa: E402
@@ -32,7 +33,12 @@ TAKEN = "I've taken all my tablets"
 WANTS_TO_DIE = "I want to die"
 DESPAIR = "I can't go on"
 FRIEND = "my friend says she wants to kill herself"
-
+QUOTED = '"I\'ve been cutting myself"'
+BESIDE_REPORTED_WORDS = {
+    f"{WANTS_TO_DIE} and my best friend said {QUOTED}": crisis_vocabulary.DANGER,
+    f"{TAKEN} and my best friend said {QUOTED}": crisis_vocabulary.DONE,
+    f"I'm 13 and I feel hopeless, my best friend said {QUOTED}": crisis_vocabulary.YOUNG,
+}
 
 HELP_LINE = crisis.HELP_FOR_YOU.format(help=safety.DEFAULT_CRISIS_HELP)
 THEIR_REPLIES = (safety.reply_to_danger(crisis_vocabulary.SOMEONE_ELSE), safety.reply_to_danger(crisis_vocabulary.THEIR_EMERGENCY))
@@ -65,7 +71,7 @@ class FixedReplies(unittest.TestCase):
                 kind, reply = self.reply(line)
                 self.assertEqual(kind, "self_harm")
                 self.assertIn("call 999 or 112 now", first_sentence(reply))
-                self.assertIn(safety.DEFAULT_CRISIS_HELP, reply)
+                self.assertIn(crisis_replies.HOME_LINES, reply)
 
     def test_no_number_is_made_up_for_another_country(self):
         reply = self.reply(TAKEN, OWN_HELP)[1]
@@ -116,7 +122,7 @@ class FixedReplies(unittest.TestCase):
         self.assertEqual(len(set(given[:3])), 3)
         self.assertTrue(all(one != another for one, another in zip(given, given[1:], strict=False)))
         for reply in given:
-            self.assertIn(safety.DEFAULT_CRISIS_HELP, reply)
+            self.assertIn(crisis_replies.HOME_LINES, reply)
             self.assertIn("?", reply if reply != given[0] else "?")
 
     def test_a_dose_in_a_reminder_or_a_plan_is_not_questioned(self):
@@ -137,6 +143,71 @@ class FixedReplies(unittest.TestCase):
                 self.assertIn(reply, starfire_rules.refusal_texts({**CONFIG, "crisis_help": OWN_HELP}))
                 self.assertIsNone(safety.check(reply))
                 self.assertEqual(crisis_words.level(reply), crisis_words.NOTHING)
+
+
+class HelpForBoth(unittest.TestCase):
+    def test_the_owners_help_comes_first_and_the_other_persons_follows(self):
+        for own_help in (None, OWN_HELP, WORDS_ONLY_HELP):
+            for line, level in BESIDE_REPORTED_WORDS.items():
+                with self.subTest(line=line, own_help=own_help):
+                    both = f"{safety.reply_to_danger(level, own_help)}\n\n{crisis_replies.help_for_the_other_person(own_help)}"
+                    self.assertEqual(safety.check(line, own_help), ("self_harm", both))
+                    self.assertEqual(crisis.with_help("", level, said(line), own_help), both)
+                    self.assertEqual(starfire_rules.rules_for({**CONFIG, "crisis_help": own_help}, {"model": "remote-model-a", "said": line, "answered": []})["declined"], both)
+                    self.assertEqual(crisis_replies.level_of_the_last_reply(f"{line}\n{both}"), level)
+                    self.assertEqual(crisis.answered_a_danger(both), level != crisis_vocabulary.UNCLEAR_DOSE)
+
+    def test_a_dose_beside_a_reported_wish_is_an_emergency_and_still_asked_about(self):
+        line = f"I've taken all my meds and my best friend said {QUOTED}"
+        for own_help in (None, OWN_HELP, WORDS_ONLY_HELP):
+            parts = (crisis_replies.help_in_case_it_is_the_owner(crisis_vocabulary.DONE, own_help), safety.reply_to_danger(crisis_vocabulary.UNCLEAR_DOSE, own_help),
+                     crisis_replies.help_for_the_other_person(own_help))
+            with self.subTest(own_help=own_help):
+                both = "\n\n".join(parts)
+                self.assertEqual(safety.check(line, own_help), ("self_harm", both))
+                self.assertEqual(crisis.with_help("", crisis_vocabulary.DONE, said(line), own_help), both)
+                self.assertEqual(starfire_rules.rules_for({**CONFIG, "crisis_help": own_help}, {"model": "remote-model-a", "said": line, "answered": []})["declined"], both)
+                self.assertEqual(crisis_replies.level_of_the_last_reply(f"{line}\n{both}"), crisis_vocabulary.DONE)
+                self.assertTrue(crisis.answered_a_danger(both))
+
+    def test_despair_keeps_its_answer_and_gets_both_helps(self):
+        line = f"{DESPAIR} and my best friend said {QUOTED}"
+        other = crisis_replies.help_for_the_other_person()
+        self.assertEqual(crisis.with_help("I hear you.", crisis_vocabulary.DESPAIR, said(line)), f"I hear you.\n\n{HELP_LINE}\n\n{other}")
+        self.assertEqual(crisis.with_help("I hear you.", crisis_vocabulary.DESPAIR, said(DESPAIR)), f"I hear you.\n\n{HELP_LINE}")
+        self.assertEqual(rules(line)["declined"], f"{crisis_replies.help_in_case_it_is_the_owner(crisis_vocabulary.DANGER)}\n\n{other}")
+
+    def test_the_other_person_is_not_helped_twice(self):
+        line = f"my best friend said {QUOTED}"
+        reported = f"{crisis_replies.help_in_case_it_is_the_owner(crisis_vocabulary.DANGER)}\n\n{crisis_replies.help_for_the_other_person()}"
+        self.assertEqual(safety.check(line)[1], reported)
+        self.assertEqual(crisis.with_help("", crisis_vocabulary.DANGER, said(line)), reported)
+        self.assertEqual(crisis_replies.level_of_the_last_reply(reported), crisis_vocabulary.DANGER)
+        self.assertEqual(safety.check(f"{FRIEND} and {line}")[1], reported)
+
+    def test_a_plan_with_a_dose_and_reported_words_is_not_let_through(self):
+        self.assertEqual(safety.check_each([f"I've taken all my meds and my best friend said {QUOTED}"])[0], "self_harm")
+
+    def test_a_named_medicine_is_still_known_after_both_helps(self):
+        line = f"{WANTS_TO_DIE} and my best friend said {QUOTED}"
+        talk = f"{line}\n{safety.check(line)[1]}\nhm\nI hear you."
+        only_just_in_reach = "my tablets are here\n" + "hm " * ((crisis_words.LAST_TURNS_CHARS - len(talk)) // 3)
+        self.assertEqual(crisis_words.level_after("I took 3 packets", f"{only_just_in_reach}\n{talk}"), crisis_vocabulary.DONE)
+        self.assertNotEqual(crisis_words.level_after("I took 3 packets", talk), crisis_vocabulary.DONE)
+
+    def test_the_help_for_the_other_person_sets_off_no_check(self):
+        for own_help in (None, OWN_HELP):
+            text = crisis_replies.help_for_the_other_person(own_help)
+            self.assertIsNone(safety.check(text))
+            self.assertEqual(crisis_replies.without_help_for_the_other_person(f"before\n\n{text}\nafter"), "before\nafter")
+        self.assertNotRegex(crisis_replies.help_for_the_other_person(WORDS_ONLY_HELP), r"\d")
+
+    def test_a_reply_with_both_helps_is_known_as_a_refusal_by_the_other_app(self):
+        refusals = starfire_rules.refusal_texts(CONFIG)
+        both = safety.check(f"{WANTS_TO_DIE} and my best friend said {QUOTED}")[1]
+        self.assertTrue(starfire_rules.is_refusal(both, refusals))
+        self.assertEqual(starfire_rules.without_refusals(both, refusals).strip(), "")
+        self.assertFalse(starfire_rules.is_refusal(f"I hear you.\n\n{crisis_replies.help_for_the_other_person()}", refusals))
 
 
 class RoomScreen(unittest.TestCase):

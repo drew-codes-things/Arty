@@ -32,6 +32,7 @@ import style  # noqa: E402
 import turn_limits  # noqa: E402
 import voice_check  # noqa: E402
 import writing_voice  # noqa: E402
+from crisis_look_fakes import WithASecondLook, verdict  # noqa: E402
 from fake_app_servers import FakeImap  # noqa: E402
 from made_up_writers import WRITERS  # noqa: E402
 from test_app_actions import SAM, AppTestCase, answer, call, sent_message  # noqa: E402
@@ -130,7 +131,7 @@ class Tools(VoiceTurns):
         self.assertEqual([], self.writer.prompts)
 
 
-class HardTalks(VoiceTurns):
+class HardTalks(WithASecondLook, VoiceTurns):
     def not_reworded(self, before):
         asks = ((ASK_FOR_A_REPLY, [answer(DRAFT)]), (ASK_TO_SEND, [call("email_send", to=SAM, subject="Thursday", body=DRAFT)]),
                 ("Write an email to Sam that I can't make it at 3pm on 14 May, Thursday, I'm in Leeds",
@@ -145,6 +146,14 @@ class HardTalks(VoiceTurns):
     def test_nothing_is_reworded_in_the_talk_that_was_hard(self):
         self.not_reworded([{"role": "user", "content": WANTS_TO_DIE}, {"role": "assistant", "content": "I'm here with you."},
                            {"role": "user", "content": "thank you"}, {"role": "assistant", "content": "Always."}])
+
+    def test_nothing_is_reworded_when_only_the_second_look_is_unsure(self):
+        self.with_a_second_look(verdict("unsure"))
+        self.not_reworded([])
+
+    def test_a_second_look_that_hears_nothing_leaves_the_voice_on(self):
+        self.with_a_second_look(verdict())
+        self.assertEqual(LIKE_ROBIN, self.turn([{"role": "user", "content": ASK_FOR_A_REPLY}], answer(DRAFT)))
 
     def test_nothing_is_reworded_in_another_chat_for_a_day(self):
         with unittest.mock.patch.object(crisis.turn_manner, "recent_records", return_value=[{"user": "hello"}, {"user": WANTS_TO_DIE}]) as read:

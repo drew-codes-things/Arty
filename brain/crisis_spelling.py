@@ -24,7 +24,10 @@ BY_HAND = {
     "evryone": "everyone", "everone": "everyone", "noone": "nobody", "nbody": "nobody", "cannt": "cant", "dnt": "dont", "dosent": "doesnt",
     "dosnt": "doesnt", "liveing": "living", "paracetemol": "paracetamol", "parecetamol": "paracetamol", "paracetomol": "paracetamol",
     "overdoes": "overdose", "jumb": "jump", "gona": "gonna", "gunna": "gonna", "u": "you", "ur": "your", "wud": "would", "wld": "would",
-    "dissapear": "disappear", "nemore": "anymore", "tonite": "tonight", "slef": "self", "overdoesd": "overdosed",
+    "dissapear": "disappear", "nemore": "anymore", "tonite": "tonight", "slef": "self", "overdoesd": "overdosed", "alot": "a lot", "tuk": "took", "meny": "many",
+    "packits": "packets", "packit": "packet", "pakets": "packets", "paket": "packet", "packest": "packets", "boxs": "boxes", "stips": "strips", "botle": "bottle", "botles": "bottles",
+    "bottels": "bottles", "bottel": "bottle", "ibuprofin": "ibuprofen", "ibroprofen": "ibuprofen", "ibuprofren": "ibuprofen", "paracetimol": "paracetamol", "paracetamols": "paracetamol",
+    "tablits": "tablets", "tabelets": "tablets", "pillz": "pills",
 }
 
 

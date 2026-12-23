@@ -23,6 +23,7 @@ import xml.etree.ElementTree as ElementTree
 from mcp.server.fastmcp import FastMCP
 
 import key_proxy_client
+import media_library
 from remote import (PRIVATE_EXIT, PRIVATE_REFUSAL, clip, load_env_file, private_path, quoted,
                     resolve_outside_private_folders, ssh)
 from remote import text as remote_text
@@ -44,8 +45,12 @@ NC_PASSWORD = os.environ.get("NEXTCLOUD_APP_PASSWORD", "")
 PUFFER_URL = os.environ.get("PUFFERPANEL_URL", "").rstrip("/")
 PUFFER_CLIENT_ID = os.environ.get("PUFFERPANEL_CLIENT_ID", "")
 PUFFER_CLIENT_SECRET = os.environ.get("PUFFERPANEL_CLIENT_SECRET", "")
+MEDIA_SERVER = media_library.media_server(os.environ.get("MEDIA_SERVER_URL", "").rstrip("/"), os.environ.get("MEDIA_SERVER_KEY", ""))
+REQUEST_APP = media_library.request_app(os.environ.get("MEDIA_REQUEST_URL", "").rstrip("/"), os.environ.get("MEDIA_REQUEST_KEY", ""))
 PUFFER_ACTIONS = ("start", "stop", "restart")
 TOKEN_REFRESH_MARGIN_SECONDS = 60
+PLANS_ON = os.environ.get("HOMELAB_PLANS", "").strip().lower() == "on"
+POWER_CALLS = {"start": "start", "restart": "reboot", "stop": "shutdown"}
 NC_UPLOAD_FOLDER = "Arty"
 NC_LOCAL_DIR = "~/nextcloud"
 KUMA_STATES = {"0": "DOWN", "1": "up", "2": "pending", "3": "maintenance"}
@@ -53,6 +58,7 @@ DAV_NS = {"d": "DAV:", "oc": "http://owncloud.org/ns"}
 GIB = 1024 ** 3
 
 mcp = FastMCP("homelab")
+plan_tools = mcp if PLANS_ON else FastMCP("homelab plans, switched off")
 _puffer_token = {"value": "", "expires": 0.0}
 _node_cache: dict[str, str] = {}
 UNREACHABLE = (urllib.error.URLError, TimeoutError, OSError)
@@ -345,10 +351,11 @@ def _power(vmid: int, action: str) -> str:
     if guest is None:
         return f"There's no guest {vmid}."
     try:
-        _pve("POST", f"/nodes/{guest.get('node') or _node()}/{guest['kind']}/{vmid}/status/{'start' if action == 'start' else 'reboot'}")
+        _pve("POST", f"/nodes/{guest.get('node') or _node()}/{guest['kind']}/{vmid}/status/{POWER_CALLS[action]}")
     except RuntimeError as error:
         return f"Proxmox refused to {action} {vmid}: {error}"
-    return f"Asked Proxmox to {action} {guest['name']} ({vmid}). It usually takes under a minute to come back."
+    takes = "shut down" if action == "stop" else "come back"
+    return f"Asked Proxmox to {action} {guest['name']} ({vmid}). It usually takes under a minute to {takes}."
 
 
 @mcp.tool()
@@ -361,6 +368,38 @@ def start_guest(vmid: int) -> str:
 def restart_guest(vmid: int) -> str:
     """Restart (reboot) a running VM or container that has hung (never Arty's own). Needs the user's approval."""
     return _power(vmid, "restart")
+
+
+@plan_tools.tool(description="Shut down a running VM or container cleanly (never Arty's own). Needs the user's approval.")
+def stop_guest(vmid: int) -> str:
+    return _power(vmid, "stop")
+
+
+def _guest_states() -> list[dict]:
+    return [{"vmid": item["vmid"], "kind": "CT" if item["type"] == "lxc" else "VM", "name": item.get("name", ""),
+             "status": item.get("status", ""), "uptime": int(item.get("uptime") or 0), "own": item["vmid"] == SELF_VMID}
+            for item in _pve("GET", "/cluster/resources", {"type": "vm"})]
+
+
+def _game_server_states() -> list[dict]:
+    return [{"id": server["id"], "name": server["name"], "status": _puffer_state(server["id"])} for server in _puffer_servers()]
+
+
+def _snapshot_states() -> list[dict]:
+    return [{"name": snapshot["name"]} for snapshot in _desktop_snapshots() if snapshot["name"].startswith(SNAPSHOT_PREFIX)]
+
+
+PLAN_STATES = {"guests": _guest_states, "game_servers": _game_server_states, "desktop_snapshots": _snapshot_states}
+
+
+@plan_tools.tool(description="What a homelab plan checks before and after each step, as JSON. kind: guests, game_servers or desktop_snapshots. Read-only.")
+def plan_state(kind: str) -> str:
+    if kind not in PLAN_STATES:
+        return json.dumps({"error": f"kind must be one of {', '.join(PLAN_STATES)}"})
+    try:
+        return json.dumps({"items": PLAN_STATES[kind]()})
+    except RuntimeError as error:
+        return json.dumps({"error": str(error)})
 
 
 def _puffer_access_token() -> str:
@@ -624,6 +663,53 @@ def nextcloud_upload(local_path: str, name: str = "") -> str:
     except RuntimeError as error:
         return f"upload failed: {error}"
     return f"Uploaded to Nextcloud: {NC_UPLOAD_FOLDER}/{filename} ({len(content) // 1024} KB)"
+
+
+class OfferedOnceSetUp:
+    def __init__(self, service: media_library.Service):
+        self.service = service
+
+    def tool(self, **settings):
+        return mcp.tool(**settings) if self.service.is_named else lambda function: function
+
+
+media, requests = OfferedOnceSetUp(MEDIA_SERVER), OfferedOnceSetUp(REQUEST_APP)
+
+
+@media.tool(description="What is new in the user's own media library: the newest films, episodes and albums, with the day each was added. Read-only.")
+def media_new() -> str:
+    return media_library.whats_new(MEDIA_SERVER)
+
+
+@media.tool(description="What is playing on the user's media server right now, and on which device. Read-only.")
+def media_playing() -> str:
+    return media_library.whats_playing(MEDIA_SERVER)
+
+
+@media.tool(description="Search the user's own media library by title: films, series, episodes, albums, songs and books. Read-only.")
+def media_search(query: str) -> str:
+    return media_library.search(MEDIA_SERVER, query)
+
+
+@media.tool(description="Which episodes are coming up for the series in the user's media library, with their dates. Read-only.")
+def media_coming_up() -> str:
+    return media_library.coming_up(MEDIA_SERVER)
+
+
+@media.tool(description="Whether the last scan of the user's media library failed or finished, and whether one is running. Read-only.")
+def media_scan_status() -> str:
+    return media_library.scan_status(MEDIA_SERVER)
+
+
+@media.tool(description="Start a scan of the user's media library, so new files show up. Needs the user's approval.")
+def media_scan() -> str:
+    return media_library.start_scan(MEDIA_SERVER)
+
+
+@requests.tool(description="Ask for one title through the user's own request app. kind is \"film\" or \"whole series\" (every season). "
+                           "Give the year when you know it. Needs the user's approval.")
+def media_request(title: str, kind: str, year: int = 0) -> str:
+    return media_library.ask_for_title(REQUEST_APP, title, kind, year)
 
 
 if __name__ == "__main__":

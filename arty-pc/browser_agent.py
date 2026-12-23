@@ -25,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
+import page_sight
 import web_host
 
 PROFILE = os.path.expanduser("~/.browser-profile")
@@ -74,7 +75,7 @@ LIST_ELEMENTS_JS = """
 """
 
 
-CHALLENGE_FRAMES = ("challenges.cloudflare.com", "recaptcha", "hcaptcha.com", "arkoselabs", "funcaptcha", "captcha-delivery", "perimeterx")
+CHALLENGE_FRAMES = page_sight.CHECK_ADDRESSES
 CHALLENGE_PHRASES = (
     "just a moment", "verify you are human", "verify you're human", "are you a robot", "not a robot",
     "unusual traffic", "security check", "security verification", "quick security check", "complete the captcha",
@@ -121,7 +122,9 @@ CARD_FIELD_JS = """
 (pattern) => Array.from(document.querySelectorAll('input, iframe')).some(el => {
   const box = el.getBoundingClientRect();
   if (box.width <= 2 || box.height <= 2 || getComputedStyle(el).visibility === 'hidden') return false;
-  const described = [el.getAttribute('autocomplete'), el.getAttribute('name'), el.id, el.getAttribute('src'), el.getAttribute('title')].filter(Boolean).join(' ');
+  const pointedAt = ['aria-labelledby', 'aria-describedby'].flatMap(kind => (el.getAttribute(kind) || '').split(/\\s+/)).map(id => id && document.getElementById(id));
+  const said = [...Array.from(el.labels || []), ...pointedAt].filter(Boolean).map(node => node.textContent);
+  const described = ['autocomplete', 'name', 'id', 'src', 'title', 'placeholder', 'aria-label', 'aria-description'].map(kind => el.getAttribute(kind)).concat(said).filter(Boolean).join(' ');
   return new RegExp(pattern, 'i').test(described);
 })
 """
@@ -223,6 +226,11 @@ STEP_MAX_CHARS = 120
 PERSONAL_STEP = re.compile(r"@|\d{4,}")
 NO_CACHE_URLS = ("checkout", "payment", "/pay/", "/pay?", "billing", "/cart", "/basket", "/wallet", "/donate")
 SECRET_FIELD_PATTERN = r"password|cc-|card.?number|cardnumber|cvc|cvv|security.?code|expiry|iban|stripe|braintree|adyen|checkout"
+CARD_WORDS = (r"(?:credit|debit|bank|payment).?card|name on (?:the )?card|card (?:holder|no\b)|kartennummer|kreditkarte|karteninhaber|kaartnummer|"
+              r"kortnummer|num[eé]ro de (?:la )?carte|carte (?:bancaire|de cr[eé]dit)|n[uú]mero d[eoa] (?:la )?(?:tarjeta|cart[aã]o)|"
+              r"tarjeta de cr[eé]dito|cart[aã]o de cr[eé]dito|numero (?:della |di )?carta|carta di credito|numer karty|номер карты|カード番号|卡号|卡號")
+CODE_WORDS = (r"one.?time.?(?:code|pass|pin)|(?<![a-z])(?:t?otp|2fa|mfa)(?![a-z])|pass.?code|two.?factor|"
+              r"(?:verification|verify|sms|authentication|authenticator|auth|login|log.?in|sign.?in|access|confirmation).?code")
 
 OWN_APPS_FILE = "/etc/arty/own-apps.json"
 DRIVE = "drive"
@@ -370,7 +378,7 @@ def blocked_reason(page, title, text):
     Only visible challenge frames count: many sites embed an invisible reCAPTCHA on every page."""
     url = page.url.lower()
     if looks_like_bot_check(page, url, title, text):
-        return "bot check (CAPTCHA or human verification)"
+        return page_sight.HUMAN_CHECK
     if looks_like_login_wall(page, url):
         return "login required"
     return None
@@ -455,7 +463,7 @@ def on_sign_in_page(url: str) -> bool:
 
 
 def may_hold_secrets(page) -> bool:
-    return (page_may_show(page, VISIBLE_PASSWORD_JS) or page_may_show(page, CARD_FIELD_JS, SECRET_FIELD_PATTERN)
+    return (page_may_show(page, VISIBLE_PASSWORD_JS) or page_may_show(page, CARD_FIELD_JS, f"{SECRET_FIELD_PATTERN}|{CARD_WORDS}|{CODE_WORDS}")
             or page_may_show(page, VISIBLE_CHALLENGE_JS, list(CHALLENGE_FRAMES)))
 
 
@@ -804,6 +812,8 @@ class Browser:
         self.block_own_apps()
         if action not in NAVIGATING_ACTIONS:
             self.refuse_own_app(page.url)
+        if action in page_sight.ACTIONS:
+            return self.by_sight(page, action, args)
         if action == "open":
             url = args["url"]
             if not url.startswith(("http://", "https://")):
@@ -864,6 +874,38 @@ class Browser:
             return self.snapshot(page)
         raise ValueError(f"unknown action {action}")
 
+    def by_sight(self, page, action, args):
+        title = page.title()
+        reason = blocked_reason(page, title, page.inner_text("body"))
+        if reason:
+            return {"title": title, "url": page.url, "blocked": reason}
+        try:
+            return self.what_sight_says(page, title, action, args)
+        except page_sight.NeedsAPerson as needed:
+            return {"title": title, "url": page.url, "blocked": str(needed)}
+
+    def what_sight_says(self, page, title, action, args):
+        if action == page_sight.LOOK:
+            if self.is_in_the_structure(page, str(args["target"]).strip()):
+                return {"title": title, "url": page.url, "in_structure": True}
+            return page_sight.look(page)
+        if action == page_sight.POINT:
+            return {**page_sight.point(page, args), "asks_for_secrets": any(may_hold_secrets(frame) for frame in page_sight.frames_apart(page))}
+        changed = page_sight.click(page, args)
+        return {**self.page_after_a_click(page), "changed": changed}
+
+    def is_in_the_structure(self, page, target):
+        found = self.search(page, target)
+        return bool(found.count()) and found.is_visible()
+
+    def page_after_a_click(self, clicked):
+        try:
+            page = self.page()
+            accept_cookies(page)
+            return self.snapshot(page, with_text=False)
+        except PlaywrightError as error:
+            print(f"could not read the page after a click by sight: {type(error).__name__}", flush=True)
+            return {"title": "", "url": clicked.url}
 
     def play_media(self, page):
         page.wait_for_load_state("domcontentloaded")

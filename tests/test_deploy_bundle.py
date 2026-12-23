@@ -66,6 +66,7 @@ class DeployBundle(unittest.TestCase):
         self.assertIn("hub/tool_hub.py", members)
         self.assertIn("hub/web_host.py", members)
         self.assertIn("hub/secret_scrub.py", members)
+        self.assertIn("hub/sight_risk.py", members)
         self.assertIn("hub/public_proxy.py", members)
         self.assertIn("mcp/tool-hub.json", members)
         self.assertIn("services/tool-hub.service", members)
@@ -81,7 +82,7 @@ class DeployBundle(unittest.TestCase):
     def test_every_file_the_brain_reads_at_start_up_is_shipped(self):
         self.assertEqual(self.run_result.returncode, 0, self.run_result.stderr)
         members = set(self.bundle_members())
-        for name in ("brain/brain.json", "brain/system-prompt.md", "brain/safety-prompt.md", "brain/persona.md"):
+        for name in ("brain/brain.json", "brain/system-prompt.md", "brain/safety-prompt.md", "brain/persona.md", "brain/crisis-examples.txt"):
             with self.subTest(name=name):
                 self.assertIn(name, members)
 
@@ -245,6 +246,7 @@ class OwnAppAddresses(unittest.TestCase):
     def test_the_desktop_agent_gets_the_shared_address_check(self):
         self.assertEqual(self.run_result.returncode, 0, self.run_result.stderr)
         self.assertIn("192.0.2.9:.local/browser-agent/web_host.py", (self.logs / "scp.log").read_text())
+        self.assertIn("192.0.2.9:.local/browser-agent/page_sight.py", (self.logs / "scp.log").read_text())
 
     def test_the_cookie_check_asks_about_every_own_app_host(self):
         self.assertEqual(self.run_result.returncode, 0, self.run_result.stderr)

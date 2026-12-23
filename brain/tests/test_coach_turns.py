@@ -22,6 +22,7 @@ import coach_chat  # noqa: E402
 import coach_rules  # noqa: E402
 import coach_stops  # noqa: E402
 import coach_store  # noqa: E402
+import crisis_look  # noqa: E402
 import engine_guard  # noqa: E402
 import follow_ups  # noqa: E402
 import honesty  # noqa: E402
@@ -29,13 +30,14 @@ import later_queue  # noqa: E402
 import person_memory  # noqa: E402
 import turn_fixes  # noqa: E402
 import turn_limits  # noqa: E402
+from crisis_look_fakes import WithASecondLook, verdict  # noqa: E402
 from coach_table import ABOUT_A_COACH, HOW, LUNCH, WANTED, answer, every  # noqa: E402
 
 tearDownModule = isolated_state.clear
 IS_PAUSED = "The coach is paused, with all your rules, until you say \"resume my rules\". Say that too if you meant another coach."
 
 
-class InARealTurn(TryoutTurns):
+class InARealTurn(WithASecondLook, TryoutTurns):
     def setUp(self):
         super().setUp()
         coach.forget_all()
@@ -163,6 +165,38 @@ class InARealTurn(TryoutTurns):
                 self.due()
                 self.chat("Tell me about lighthouses")
                 self.assertEqual((self.noted(), self.asked), (False, []))
+
+    def test_the_second_look_comes_before_the_hint_and_keeps_its_gentle_note(self):
+        for heard, is_hinted in ((verdict(), True), (verdict("unsure"), False)):
+            with self.subTest(heard=heard):
+                coach.forget_all()
+                self.bodies.clear()
+                self.asked.clear()
+                self.with_a_second_look(heard)
+                self.due()
+                self.chat("Tell me about lighthouses")
+                self.assertEqual((self.noted(), crisis_look.GENTLE_NOTE in self.bodies[0]["messages"][-1]["content"]), (is_hinted, not is_hinted))
+                self.assertEqual(len(self.asked), int(is_hinted))
+
+    def test_no_question_about_a_rule_after_a_short_message_the_second_look_is_unsure_about(self):
+        for heard, asks in ((verdict(), True), (verdict("unsure"), False)):
+            with self.subTest(heard=heard):
+                coach.forget_all()
+                self.with_a_second_look(heard)
+                self.due(0)
+                with coach_store.changing() as state:
+                    state["rules"][0].update(on=False, asks=True)
+                self.assertEqual("ask me how I am every hour" in self.chat("lighthouses then"), asks)
+
+    def test_danger_only_the_second_look_hears_holds_the_rules_back(self):
+        self.config["follow_ups"] = False
+        for heard, are_held in ((verdict("ending_life"), True), (verdict(), False)):
+            with self.subTest(heard=heard):
+                coach.forget_all()
+                self.with_a_second_look(heard)
+                self.due(0)
+                self.chat("Tell me about lighthouses")
+                self.assertEqual(coach_store.loaded()["quiet_until"] > time.time(), are_held)
 
     def test_ordinary_messages_ask_no_model_with_or_without_rules(self):
         for rules in (0, 1):

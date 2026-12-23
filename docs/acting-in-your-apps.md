@@ -157,6 +157,8 @@ Per app, on the machine that runs it (the key is made once and never printed bac
 | `OWN_READ_LATER_URL`, `OWN_READ_LATER_KEY` | Starfire Read Later app address and its `AGENT_KEY` |
 | `OWN_KEEP_URL`, `OWN_KEEP_KEY` | Starfire Notes app address and its `AGENT_KEY` |
 
+The same file holds the settings of [MailSorter and API Watchtower](setup.md#mailsorter-and-api-watchtower), which Arty only reads.
+
 The address must be `https`, or `http` on this machine or the home network. The key is sent in clear text over plain `http` on the server's internal network, so it is only as safe as that network: the firewall rule and the app's address check are what protect it (a Proxmox firewall with IP and MAC filtering on the containers also stops address spoofing). The key must be plain ASCII without spaces. The brain never follows a redirect from these apps, so the key cannot be sent anywhere else. Arty's page reader and browser still refuse these apps' sites, so list them in `OWN_APP_ADDRESSES` as before.
 
 ### Known Gaps

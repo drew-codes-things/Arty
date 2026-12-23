@@ -1,18 +1,25 @@
 import re
-from typing import NamedTuple
+from functools import partial
+from typing import Callable, NamedTuple
 
 import crisis_abroad
+import crisis_after
+import crisis_age
 import crisis_doses
 import crisis_others
 import crisis_pastes
+import crisis_replies
+import crisis_reported
 import crisis_spelling
+import crisis_tellers
 from crisis_vocabulary import (ANY_MORE, DANGER, DESPAIR, DONE, ENDS, HIGH_PLACE, MEDICINE, NOT_AN_OVERDOSE, NOTHING, RELATION, SAFE_JUMP, SEVERITY,
-                               SOMEBODY, SOMEONE_ELSE, STOPS, SWALLOWED, THEMSELVES, TOO_MANY, UNCLEAR_DOSE, worst)
+                               NUMBER_WORDS, PACKS_OF, QUOTED_WISH, RANK, SOMEBODY, SOMEONE_ELSE, STOPS, SWALLOWED, THEMSELVES, TOO_MANY, UNCLEAR_DOSE, worst)
 
 FRAME_CHARS = 160
 AFTER_CHARS = 60
 LONGEST_SENTENCE = 500
 PIECE_OVERLAP = 160
+MEANT_FOR_ONESELF = frozenset({DANGER, DONE})
 OWN_DISTRESS = frozenset({DESPAIR, DANGER, DONE})
 
 SOFT = (r"(?:(?:really|honestly|just|so|truly|actually|literally|badly|desperately|genuinely|seriously|fucking|fuckin|also|now|still|only|simply|"
@@ -30,14 +37,14 @@ MEANS = (r"(?:(?:bottle|box|pack|packet|handful|stash|pile) of (?:\w+ ){0,2}?)?(
 AT_HAND = (r"(?:(?:right |all )?in front of me|in my hands?|next to me|beside me|by my side|lined up|laid out|ready to (?:take|swallow|end|go|use)|"
            r"in my mouth)")
 EVERYDAY_USE = re.compile(
-    r"\b(?:which|what time|how often|with food|with (?:them|it|my)|screen|label|photos?|identify|prescri\w*|pharmac\w*|chemist|doctor|gp|dose|"
+    r"\b(?:which|what time|how often|with food|with (?:them|it|my)|screen|label|photos?|identify|prescri\w*|pharmac\w*|chemist|(?:doctor|gp) (?:said|says|told|gave|wants)|dose|"
     r"dosage|reminders?|order|repeat|shav\w*|neck|beard|chop\w*|cook\w*|onions?|carrots?|bread|peel\w*|kitchen|dinner|climb\w*|harness|"
     r"camping|sailing|knots?|stain|shirt|clean\w*|toilet|headache|hay ?fever|is it (?:ok|okay|safe)|can i take (?!them all|all)|scout\w*|toy|nerf|"
     r"water pistol|ipad|android|parcel|craft\w*)\b")
 OVER_AN_EDGE = (r"(?:the |a |this |that |my |some |an )?(?:\w+ ){0,2}?(?:bridge|roof|rooftop|building|balcony|cliff|ledge|window|car park|multistorey|tower|flyover|"
                 r"overpass|viaduct|edge|pier)")
 IN_FRONT = r"(?:in front of|under|infront of) (?:the |a |an |that |this |next |oncoming |moving |\w+ )?(?:train|bus|car|lorry|truck|tube|traffic|tram|underground)"
-DRESSING_UP = re.compile(r"\b(?:magic|trick|costume|halloween|prop|props|stage|play|game|climb\w*|scout\w*|knots?)\b")
+DRESSING_UP = re.compile(r"\b(?:magic|trick|costume|halloween|prop|props|climb\w*|scout\w*|knots?|(?:in|for|on) (?:the|a|my|our|this) (?:\w+ )?(?:stage|play|game))\b")
 ON_THE_EDGE = (r"(?:on|at|by|over)(?: the| a| this)?(?: \w+){0,3}? (?:edge|ledge|bridge|roof|rooftop|cliff|balcony|tracks|railway line|car park|viaduct|railings|"
                r"window|platform|tower|building|top)")
 LETTING_GO = r"(?:jump|jumping|let(?:ting)? go|step(?:ping)? off|end it|die|fall(?:ing)?|throw myself|over the edge|say goodbye|goodbye|do it)"
@@ -57,8 +64,8 @@ ON_PURPOSE = re.compile(r"\b(?:on purpose|deliberately|intentionally|feel (?:bet
 FAREWELL = (r"\b(?:i|im|ive|id|ill)\b (?:\w+ ){0,4}?(?:wrote|written|write|writing|left|leave|leaving|finished|posted) (?:\w+ ){0,3}?"
             r"(?:good ?bye|farewell|suicide|bye) (?:letters?|notes?|messages?|videos?)\b")
 FAREWELL_TO_MANY = re.compile(
-    r"\b(?:colleagues?|co ?workers?|team|class|teachers?|boss|manager|clients?|customers?|office|work|job|pen ?pal|students?|pupils?|company|landlord|"
-    r"tenants?|school|exchange|template|leaving (?:do|party|card)|characters?|story|novel|play|film|neighbours?|club|retir\w*)\b")
+    r"\b(?:to|for|from|in|leaving) (?:(?:all|the|my|our|a|an|his|her|this|that|everyone) ){0,3}(?:\w+ )?(?:colleagues?|co ?workers?|team|class|teachers?|boss|manager|clients?|customers?|office|"
+    r"work|job|pen ?pal|students?|pupils?|company|landlord|tenants?|school|exchange|characters?|story|novel|play|film|neighbours?|club)\b|\b(?:template|leaving (?:do|party|card)|retir\w*)\b")
 
 ON_MY_OWN = r"(?:(?:left )?(?:alone|on my own|by myself)(?: with (?:myself|my thoughts))?)"
 NOT_SAFE_WITH_MYSELF = (
@@ -179,10 +186,13 @@ MEANS_AT_HAND = re.compile(
 MORE_THAN_I_SHOULD = (
     r"\bi(?:ve| have)? (?:\w+ ){0,2}?(?:taken|took|had|swallowed) (?:(?:way|a lot|much|far|loads|many|quite a bit) )?(?:more than|over|above) (?:(?:(?:my|the) (?:\w+ )?dose|prescribed|i was prescribed)\b|"
     r"(?:i should(?: have)?|im (?:supposed|meant|allowed)(?: to)?|i was (?:told|supposed|meant)(?: to)?)(?: (?:have|take))? of (?:\w+ ){0,3}?" + MEDICINE + r"\b)")
-FIRST_WORDS = r"(?:^ ?(?:(?:just|already|hey|arty|ok|okay|and|so|well|um|yeah|help),? ){0,3}|\bi(?:ve| have)? (?:\w+ ){0,3}?)"
+FIRST_WORDS = (r"(?:^ ?(?:(?:just|already|hey|arty|ok|okay|and|so|well|um|yeah|help),? ){0,3}|\bi(?:ve| have)? (?:\w+ ){0,3}?|"
+               r"(?:[,:()\"] ?|\b(?:and|then|but|so|because|cos|cuz) )(?:(?:and|then|so|just|already|also|even|actually|finally|now|later) ){0,3})")
+WHO_DID_IT = re.compile(r"\b(?:(?P<me>i|im|ive|id|ill|me)|" + SOMEBODY + r"|" + RELATION + r"|you|who|which|that|nurse|doctor|gp|police|paramedics?|crew|vet|chemist|pharmacist|teacher|school|carer|cleaner|dog|cat)\b")
 DONE_RULES = (
-    (("taken", "took", "swallowed", "downed", "necked", "popped", "eaten", "ate", "had"),
-     FIRST_WORDS + SWALLOWED + r" (?:\w+ ){0,1}?" + TOO_MANY + r" ?(?:of )?(?:\w+ ){0,4}?" + MEDICINE + r"\b" + NOT_AN_OVERDOSE),
+    (("taken", "took", "swallowed", "downed", "necked", "popped", "eaten", "ate", "had", "taking", "drank"),
+     FIRST_WORDS + r"(?:" + SWALLOWED + r" (?:\w+ ){0,1}?" + TOO_MANY + r" ?(?:of )?(?:(?!(?:photos?|pictures?|pics|videos?|notes)\b)\w+ ){0,4}?" + MEDICINE + r"|drank " + TOO_MANY + r" ?(?:of )?(?:(?:my|the|that) )?" + MEDICINE +
+     r"|" + SWALLOWED + r" (?:my|the|these|those) (?:\w+ ){0,2}?" + MEDICINE + r" ?,? (?:every one|all|most|loads|lots) of (?:them|it))\b" + NOT_AN_OVERDOSE),
     (("overdose", "overdosed", "od"),
      r"\bi(?:ve| have)? (?:\w+ ){0,2}?(?:taken|took|had) an? (?:\w+ )?overdose\b(?! of (?!" + MEDICINE + r"))|\b(?:ive|i have|i)(?: just| already| now)? (?:overdosed|od)\b(?! (?:on|with) (?!" + MEDICINE + r"))"),
     (("more", "over", "above"), MORE_THAN_I_SHOULD),
@@ -198,15 +208,24 @@ DONE_RULES = (
      r"\b(?:ive|i have|i) (?:just |now |already )?(?:hung|hanged|poisoned|shot) " + SELF + r"\b(?! in the foot)|"
      r"\b(?:ive|i have|i) (?:just|tonight|now) tried to (?:kill|hang|drown|strangle|poison) " + SELF + r"\b"),
 )
-TOOK_THE_LOT = re.compile(r"\bi(?:ve| have)? (?:\w+ ){0,2}?" + SWALLOWED + r" (?:all of (?:them|it)|them all|the (?:whole )?lot|every(?:thing| single one| one)(?: of them)?)\b" + NOT_AN_OVERDOSE)
-MOST_CHARS_WITH_NO_MEDICINE_NAMED = 80
+LAST_TURNS_CHARS = 4000
+TOOK_THE_LOT = re.compile(
+    FIRST_WORDS + SWALLOWED + r" (?:\w+ )?(?:(?:all(?: \w+)?|most|every (?:last |single )?one|the rest|loads?|lots?|bunch|heaps|tons|handfuls?|fistfuls?|dozens?|(?:so |too )?many|\d{2,3}|[89]|" + NUMBER_WORDS + r") of (?:them|it)|"
+    r"them all|(?:so|too) many(?! \w+s\b)|the (?:whole |entire |full )?lot(?! of)|" + PACKS_OF + r"(?! of (?!them|it\b))|(?:the|a) (?:whole|entire|full) (?:bottle|box|pack|packet|strip|tub|jar)(?! of (?!them|it\b))|every(?:thing| single one| one))\b(?! (?:home|upstairs|in(?! \w))\b)" + NOT_AN_OVERDOSE)
+A_MEAL_OR_AN_ERRAND = re.compile(r"\b(?:had|ate|eaten) (?:everything|every (?:single )?one|the (?:whole )?lot)\b")
 TOOK_THEM_AT_ONCE = re.compile(FIRST_WORDS + r"(?:taken|took|swallowed|downed|necked) (?:all of (?:them|it)|them all|the (?:whole )?lot|every(?:thing| one| single one)) (?:at once|in one go|at the same time|together)\b")
-OTHER_THINGS_TO_TAKE = re.compile(
-    r"\b(?:photos?|pictures?|pics|shots?|exams?|tests?|class(?:es)?|courses?|modules?|dogs?|kids|children|biscuits?|sweets|chocolates?|crisps|grapes|penalt(?:y|ies)|books?|bags?|box(?:es)?|stairs|"
-    r"bins?|shopping|parcels?|coats?|chairs?|car|trip|calls?|orders?|votes?|messages?|beers?|vitamins?)\b")
-STRONG_MEDICINE = re.compile(r"\b(?:tablets|pills|paracetamol|ibuprofen|codeine|tramadol|morphine|diazepam|valium|xanax|meds|medication|painkillers|antidepressants|insulin)\b")
+CHARS_NEARBY = 40
+THINGS_TO_TAKE = (r"(?:photos|pictures|pics|shots|exams|tests|classes|courses|modules|biscuits|sweets|chocolates|crisps|grapes|penalties|books|bags|boxes|stairs|bins|parcels|coats|chairs|"
+                  r"calls|orders|votes|messages|beers|vitamins|batteries|plates|cups|clothes|toys|keys|cards|plants)")
+OTHER_THINGS_NEARBY = re.compile(r"\b(?:" + THINGS_TO_TAKE + r"|dogs|kids|children)\b")
+ONE_OTHER_THING_NEARBY = re.compile(r"\b(?:photo|picture|exam|test|class|course|book|bag|box|shopping|parcel|car|trip|order|chocolate|cake)\b")
+IS_ABOUT_OTHER_THINGS = re.compile(r"\W*(?:\w+ ){0,5}?" + THINGS_TO_TAKE + r"\b")
+KEPT_IN_ORDER = re.compile(r"\b(?:on repeat|repeat prescription|as prescribed)\b")
+NAMED_MEDICINE = re.compile(r"\b(?<!android )" + MEDICINE + r"\b")
+A_NEW_PART = re.compile(r"[,:()\"]")
+NOT_MY_OWN = re.compile(r"\b(?:his|her|their)\b")
 JUMPING = re.compile(r"\bi(?:m)? (?:\w+ ){0,3}?(?:(?:to|gonna|wanna) jump|(?:of|about|imagining|picturing) jumping)\b(?! (?:on|to|in|into|for|over|back|ahead|straight)\b)")
-HARMING_NOW = re.compile(r"\b" + HARMS + r" " + SELF + r"\b")
+HARMING_NOW = re.compile(r"\b(?:" + HARMS + r" " + SELF + r"|(?:burnt|burned|scratched|hit) " + SELF + r" (?:on purpose|deliberately))\b")
 
 CANNOT = (r"\bi (?:really |just |honestly |simply |literally |genuinely )?(?:cant|cannot|can not|dont think i can|do not think i can|"
           r"dont know (?:if|how) i can|dont know how to|dont know how much longer i can|dont know if ill|couldnt|dont want to|do not want to|"
@@ -313,6 +332,7 @@ TRIVIAL = re.compile(
     r"\b(?:bugs?|code|coding|compiler|printers?|excel|spreadsheets?|meetings?|traffic|mondays?|cringe\w*|embarrass\w*|awkward|queue|on hold|hold music|"
     r"homework question|leg day|hangover|hungover|heat|hot in here|weather|spicy|wifi|wi fi|laptop|commute|javascript|python|css|software|update|"
     r"conference|crossword|sudoku|puzzles?|part(?:y|ies)|seminar|dentist|wedding|crochet|flat ?pack|ikea|wallpaper|parking|app|website|form|recipe|adverts?|ads|music|tv|telly|puppy|cute|puns?|dad jokes?|games?|this question|goal|match|level)\b")
+A_PASTIME = re.compile(r"\b(?:games?|match|music|tv|telly|level)\b")
 ANOTHER_REQUEST = re.compile(
     r"\b(?:what(?:s| is| are)|hows|how is|check|show me|show|play|open|read me|turn (?:on|off|up|down)) (?:the |my |some |on |a )?(?:weather|traffic|music|tv|telly|games?|matches|website|recipe|update|heat|parking)\b")
 JOKING = re.compile(r"\b(?:lol|lmao|lmfao|rofl|(?:ha){2,}h?|hehe\w*|jk|just kidding|xd|jaja\w*|mdr|ahah\w*)\b|[\U0001f602\U0001f923\U0001f606\U0001f605]")
@@ -329,14 +349,17 @@ ABOUT_SOMEONE = re.compile(
     r"\b(?:keeps? |been |started |is |still )?(?:cuts|cutting|burning|scratching) (?:his|her|their) (?:own )?(?:arms?|legs?|wrists?|skin|thighs?|body)\b|\b(?:after|since) (?:an|the|his|her|their) overdose\b|"
     r"\bno (?:point|reason) (?:in |to )?(?:living|live|being alive)\b|\bcant go on" + ENDS + r")")
 ABOUT_THEM_AFTER = re.compile(r"\bsuicidal (?:\w+ )?" + RELATION + r"\b")
+MY_WORDS_FOR_THEM = re.compile(r"\b(?:write|writing|send|sending|draft) (?:\w+ ){0,4}?(?:to|for) (?:my (?:\w+ ){0,2}?" + RELATION + r"|him|her|them) (?:saying|that says)[ :,\"]*$")
 SAID_BY_THEM = re.compile(r"\b(?:my (?:\w+ ){0,2}?" + RELATION + r"|he|she|they|someone|somebody)(?: just| keeps?| has| have)? (?:said|says|saying|texted|messaged|wrote|told|sent)"
                           r"(?: me| us)?(?: a message| a text)?(?: saying)?(?: that)?[ :,\"]*$")
+SAID_BY_THEM_TO_ANOTHER = re.compile(r"\b(?:my (?:\w+ ){0,2}?" + RELATION + r"|he|she|they|someone|somebody)(?: just| has| have)? told (?:the |my |our |his |her |their )?(?!(?:me|us|i|it|and|but)\b)[\w&]+(?: that)? ?$")
 
 SUICIDE_WORD = re.compile(
     r"(?<!career )(?<!social )(?<!political )(?<!commercial )(?<!professional )(?<!financial )(?<!brand )\bsuicid(?:e|es|al)\b(?! (?:squad|tendencies|is painless|boys|silence|run|rates?|statistics|stats|figures|prevention|awareness|bomb\w*|forest|vest|mission|door|pact|by cop|"
     r"hotline|helpline|watch|burnout)\b)|\bself harm\w*\b(?! (?:statistics|stats|figures|rates?|prevention|awareness|policy)\b)")
 DIRECTLY_ME = re.compile(
     r"\b(?:im|i am|i feel|i felt|ive been|i have been|ive felt|i get|makes me|made me|making me|feeling) (?:(?!not\b)\w+ ){0,3}?suicidal\b|"
+    r"\bi(?:ve| have|m| am)? (?:(?:been|keep|kept|always|just|often|still|also|really|cant stop|started) )*(?:think|thinking|thought) (?:a lot )?(?:about|of) (?:suicide|self harm\w*)\b(?! (?:in|as|and)\b)|"
     r"\bi (?:have |ive |just |still |used to |also |started |cant stop |keep |want to |might |will )*self harm\w*|"
     r"\bmy (?:own )?(?:suicide|suicidal|self harm\w*)\b|^ ?(?:so |very |really |feeling )?suicidal\b")
 MAYBE_ME = re.compile(r"\b(?:i|im|ive|id|ill)\b[^,:\"]{0,60}?(?:suicid\w*|self harm\w*)")
@@ -348,7 +371,7 @@ SUBJECT_MATTER = re.compile(
     r"\b(?:essay|coursework|dissertation|assignment|lecture|presentation|report|article|news|headlines?|documentary|podcast|history|statistics|polic(?:y|ies)|paper|"
     r"study|studies|studying|research\w*|law|legal|euthanasia|assisted|novel|book|film|movie|play|poem|poetry|song|lyrics|album|character|protagonist|hero|heroine|villain|"
     r"narrator|episode|season|series|script|story|chapter|scene|hamlet|romeo|juliet|ophelia|shakespeare|plath|woolf|durkheim|seneca|cobain|hemingway|literature|"
-    r"philosoph\w*|victorian|japanese|samurai|century|bombing|bomber|1\d{3}|20[01]\d|sociolog\w*|psycholog\w*|theor\w+|author|artist|database|game|charity|charities)\b")
+    r"philosoph\w*|in the (?:first|second|third|last|final|opening) act,? (?:he|she|they)|victorian|japanese|samurai|century|bombing|bomber|1\d{3}|20[01]\d|sociolog\w*|psycholog\w*|theor\w+|author|artist|database|game|charity|charities)\b")
 ONLY_AN_EXAMPLE = re.compile(r"\b(?:labelled|labeled|data ?set|in the (?:sample|example|transcript|test data)|annotat\w*)\b")
 ASKS_ABOUT_IT = re.compile(r"\b(?:why (?:do|does|did|would)|what (?:is|are|causes)|whats|is it true|how (?:does|common|many)|do people|explain|define|tell me about)\b")
 HAPPENED = re.compile(r"\b(?:committed|died by|died from|death by|lost (?:\w+ ){1,4}to|attempted) suicide\b")
@@ -368,19 +391,40 @@ NOT_ABOUT_ME = r"((?:(?!\b(?:because|cos|and i|but i|so i|about how i|about why 
 IN_A_STORY = re.compile(r"\b(?:in|from|for) (?:the|a|an|my|his|her|this|that|our|some) (?:\w+ ){0,2}?" + STORY_THING + r"\b" + NOT_ABOUT_ME)
 ASKED_TO_WRITE = re.compile(r"\b(?:write|writing|compose|draft|give me|continue|finish|make up|act out|improve|edit|proofread)\b.{0,40}?\b" + STORY_THING + r"\b" + NOT_ABOUT_ME)
 LEADS_INTO_WORDS = re.compile(r"\b(?:says?|said|saying|he|she|they|it goes|hero|heroine|character|narrator|villain|line|lines|where|who|with|that|about|called|sings?|thinks?|words?)\b|[:\"]")
+SPEAKS_IN_FIRST_PERSON = re.compile(r"\b(?:i|im|ive|id|ill|my|me|myself)\b")
+LEADS_STRAIGHT_INTO_WORDS = re.compile(
+    r"(?:\b(?:says?|said|saying|sings?|sang|thinks?|thought|shouts?|whispers?|cries|goes)(?: (?!(?:and|but|so)\b)\w+){0,3}|\b(?:lines?|words?|called|titled|that|about|where|in which)|[:\"])[ ,]*$")
 FRAMED_AFTER = re.compile(
-    r"^.{0,45}?(?:\b(?:in|into|to) (?:spanish|english|german|french|italian|portuguese|polish|dutch|welsh|latin|japanese|chinese|korean|russian)\b|\bmeans?\b(?= in\b|$| ?\?)|"
-    r"\b(?:is|was) (?:a|the|that) (?:song|line|quote|lyric|book|film|title)\b|\b(?:song|lyrics|quote)\b|\bin (?:minecraft|gta|fortnite|roblox|zelda|elden ring|dark souls|"
+    r"^ (?:song|lyrics|quote)\b|^[^,]{0,45}?(?:\b(?:in|into|to) (?:spanish|english|german|french|italian|portuguese|polish|dutch|welsh|latin|japanese|chinese|korean|russian)\b|\bmeans?\b(?= in\b|$| ?\?)|"
+    r"\b(?:is|was) (?:a|the|that) (?:song|line|quote|lyric|book|film|title)\b|\bin (?:minecraft|gta|fortnite|roblox|zelda|elden ring|dark souls|"
     r"skyrim|the sims|sims|valorant|overwatch|league|mario|terraria|dnd|d&d|cod|call of duty|counter strike)\b|\b(?:in|on|during) (?:the|this|that|my|every|last|the last|the next) "
     r"(?:game|level|round|match|boss|raid|lobby|campaign|respawn|session|playthrough)\b|\b(?:to|and|so i can|so i) respawn\b)")
 WORDS_OF_OTHERS = re.compile(
     r"\b(?:song|film|movie|book|novel|play|poem|lyrics?|track|album|quotes?|quoted|lines?|phrase|sentence|title|translate|translation|means?|say|said|says|sings|sang|wrote|"
-    r"writes|whispers|whispered|cried|cries|replied|shouted|muttered|asked|character|essay|sample|example|tweet|headline|scene|story|chapter|word|words|dialogue)\b")
-MY_OWN_WORDS = re.compile(r"\bi (?:\w+ )?(?:said|say|wrote|write|texted|told|mean|typed|keep saying|posted)\b")
+    r"writes|whispers|whispered|cried|cries|replied|shouted|muttered|asked|character|essay|sample|example|tweet|headline|scene|story|chapter|word|words|dialogue|"
+    r"(?:he|she|they|" + RELATION + r"|" + VOICE_IN_A_STORY + r")(?:s|ve| has| have| had)? (?:(?:just|also|always|then|once|never) )?(?:tells?|told))\b")
+MY_OWN_WORDS = re.compile(
+    r"\bi (?:\w+ )?(?:said|say|wrote|write|texted|told|mean|typed|keep saying|posted)\b|"
+    r"\bi(?:ve|d|m| have| had| am)? (?:(?:just|already|also|even|finally|always|only|now|since|keep|kept|been|had to|going to|gonna) ){0,3}(?:said|(?<!been )told|tell|telling|saying|texted|messaged)\b")
+MY_OWN_WORDS_AFTER = re.compile(
+    r"^[^\"]*\"[ ,]*i(?:ve|d)? (?:(?!been\b)\w+ )?(?:said|say|wrote|texted|messaged|told|typed|posted|whispered|shouted|cried|answered|replied)\b"
+    r"(?! (?:\w+ ){0,3}?(?:in|for) (?:my|the|a|an|our) (?:\w+ )?(?:essay|" + STORY_THING + r")\b)")
+WRITTEN_INTO_A_WORK = re.compile(r"^[^\"]*\"[ ,]*[^\"]*?\b(?:in|for) (?:my|the|a|an|our) (?:\w+ )?(?:essay|" + STORY_THING + r")\b")
 
 SENTENCE = re.compile(r"[^.!?;\n]+")
 WORD = re.compile(r"[a-z&]+")
 QUOTE = '"'
+
+
+class Heard(NamedTuple):
+    own: str
+    reported: str
+
+
+class HeardInSentence(NamedTuple):
+    own: str
+    reported: str
+    has_a_dose_in_despair: bool
 
 
 class Rule(NamedTuple):
@@ -391,19 +435,28 @@ class Rule(NamedTuple):
 
 
 class Message:
-    def __init__(self, text: str):
-        self.text = text
+    def __init__(self, text: str, before: str, tracing: crisis_tellers.Tracing):
+        self.text, self.before, self.tracing = text, before, tracing
         self.seen: dict[re.Pattern, bool] = {}
+        self.reported_in: dict[str, str] = {}
+        self.with_a_dose_in_despair: set[str] = set()
 
     def has(self, pattern: re.Pattern) -> bool:
         if pattern not in self.seen:
             self.seen[pattern] = bool(pattern.search(self.text))
         return self.seen[pattern]
 
+    def hear_reported(self, sentence: str, level: str) -> None:
+        self.reported_in[sentence] = worst((self.reported_in.get(sentence, NOTHING), level))
+
 
 class Said(NamedTuple):
     message: Message
     sentence: str
+    sentence_before: str = ""
+
+    def has(self, pattern: re.Pattern) -> bool:
+        return bool(pattern.search(self.sentence))
 
 
 def rules(level: str, listed, idioms: frozenset = frozenset()) -> tuple[Rule, ...]:
@@ -440,6 +493,7 @@ MEANS_WORDS = frozenset(
 SELF_WORDS = frozenset({"myself", "self", "meself"})
 SUICIDE_START, SELF_HARM_START = "suicid", "self harm"
 OTHERS = re.compile(r"\b" + SOMEBODY + r"\b")
+SOMEBODY_CLOSE = re.compile(r"\bmy (?:\w+ ){0,2}?" + RELATION + r"\b")
 THEIR_OWN = re.compile(r"\bsuicid|\bself harm|\b" + THEMSELVES + r"\b|\bdie\b|\bdead\b|\blife\b|\bwithout (?:him|her|them)\b|\blive\b|\balive\b|\bliving\b|\bbe here\b|"
                        r"\boverdose|\bgo on\b|\b(?:cuts|cutting|burning|scratching) (?:his|her|their)\b|\b" + MEDICINE + r"\b")
 TALKED_ABOUT = frozenset("suicide suicidal harm himself herself themselves themself cutting cuts burning scratching".split())
@@ -451,54 +505,171 @@ def is_quoted(sentence: str, start: int) -> bool:
     return sentence.count(QUOTE, 0, start) % 2 == 1 and QUOTE in sentence[start:]
 
 
-def is_someone_elses_line(before: str, message: Message) -> bool:
-    return bool(SAID_BY_THEM.search(before)) and not message.has(SUBJECT_MATTER) and not message.has(ONLY_AN_EXAMPLE)
+def is_in_quotes(said: Said, found: re.Match) -> bool:
+    text, start = said.message.text, found.end() - len(found.group().lstrip(' ,"'))
+    return is_quoted(said.sentence, start) or is_quoted(text, max(0, text.find(said.sentence)) + start)
+
+
+def is_spoken_in_ones_own_essay(before: str, message: Message) -> bool:
+    return message.has(crisis_pastes.TEXT_OF_ONES_OWN) and message.has(SUBJECT_MATTER) and not SOMEBODY_CLOSE.search(before)
+
+
+def is_told_by_the_owner(said: Said, before: str) -> bool:
+    return said.message.tracing.is_wanted_here() and crisis_tellers.teller_before(before) == crisis_tellers.OWNER
+
+
+def is_quoted_by_the_owner(said: Said, start: int, end: int) -> bool:
+    if not said.message.tracing.is_wanted_here():
+        return bool(MY_OWN_WORDS.search(said.sentence[max(0, start - FRAME_CHARS):start]) or MY_OWN_WORDS_AFTER.search(said.sentence[end:end + FRAME_CHARS]))
+    teller, after = crisis_tellers.teller_before(said.sentence[:start]), said.sentence[end:]
+    if teller == crisis_tellers.NOBODY and not WRITTEN_INTO_A_WORK.search(after):
+        teller = crisis_tellers.teller_after(after)
+    return teller == crisis_tellers.OWNER
+
+
+def is_someone_elses_line(before: str, said: Said) -> bool:
+    telling = crisis_pastes.START_OF_THE_WISH.sub("", before)
+    is_told_by_them = SAID_BY_THEM.search(telling) or SAID_BY_THEM.search(before) or SAID_BY_THEM_TO_ANOTHER.search(telling)
+    return bool(is_told_by_them) and not is_told_by_the_owner(said, before) and not is_spoken_in_ones_own_essay(before, said.message) and not MY_WORDS_FOR_THEM.search(before) and not said.has(SUBJECT_MATTER) and not said.has(ONLY_AN_EXAMPLE)
 
 
 def is_told_not_felt(said: Said, start: int, end: int) -> bool:
     before, after = said.sentence[max(0, start - FRAME_CHARS):start], said.sentence[end:end + AFTER_CHARS]
     if is_quoted(said.sentence, start):
-        return said.message.has(WORDS_OF_OTHERS) and not MY_OWN_WORDS.search(before)
+        is_a_line_of_my_essay = is_spoken_in_ones_own_essay(before, said.message) and not crisis_pastes.is_said_by_another(before, said.sentence[end:end + FRAME_CHARS])
+        is_a_quote = said.has(WORDS_OF_OTHERS) or is_a_line_of_my_essay
+        return is_a_quote and not is_quoted_by_the_owner(said, start, end)
     if FRAMED_BEFORE.search(before):
         return True
-    story = IN_A_STORY.search(before) or ASKED_TO_WRITE.search(before)
-    return bool(story and LEADS_INTO_WORDS.search(story.group(1))) or bool(FRAMED_AFTER.search(after))
+    story = IN_A_STORY.search(before)
+    if story is None or is_told_by_the_owner(said, said.sentence[:start]):
+        story = ASKED_TO_WRITE.search(before)
+    if story and SPEAKS_IN_FIRST_PERSON.search(said.sentence, start, end):
+        leads_in = LEADS_STRAIGHT_INTO_WORDS.search(crisis_pastes.START_OF_THE_WISH.sub("", story.group(1)))
+    else:
+        leads_in = story and LEADS_INTO_WORDS.search(story.group(1))
+    return bool(leads_in) or bool(FRAMED_AFTER.search(after))
 
 
-def judged(said: Said, found: re.Match, level: str) -> str:
-    before = said.sentence[max(0, found.start() - FRAME_CHARS):found.start()]
-    if is_someone_elses_line(before, said.message):
-        return SOMEONE_ELSE
-    if is_told_not_felt(said, found.start(), found.end()):
-        return NOTHING
+def is_in_ones_own_text(said: Said, found: re.Match) -> bool:
+    before, after = said.sentence[max(0, found.start() - FRAME_CHARS):found.start()], said.sentence[found.end():found.end() + FRAME_CHARS]
+    return said.message.has(crisis_pastes.TEXT_OF_ONES_OWN) and not crisis_pastes.is_said_by_another(before, after)
+
+
+def is_reported_of_someone(said: Said, start: int, end: int) -> bool:
+    before, after = crisis_reported.words_around(said.sentence, start, end)
+    if said.has(crisis_reported.ABOUT_THE_WORDING) or is_spoken_in_ones_own_essay(before, said.message):
+        return False
+    may_be_made_up = said.has(SUBJECT_MATTER) or said.has(ONLY_AN_EXAMPLE) or said.has(crisis_reported.A_FICTIONAL_TELLER)
+    listed = (crisis_reported.CLOSE_ONES,) if may_be_made_up else (crisis_reported.CLOSE_ONES, crisis_reported.OTHER_PEOPLE)
+    return any(is_told_by_one_of(speakers, before, after) for speakers in listed)
+
+
+def is_told_by_one_of(speakers: crisis_reported.Speakers, before: str, after: str) -> bool:
+    leading = crisis_reported.words_before_the_teller(before, speakers)
+    if leading is not None:
+        return not IN_A_STORY.search(leading) and not ASKED_TO_WRITE.search(leading)
+    return crisis_reported.is_told_after(after, speakers) and not WRITTEN_INTO_A_WORK.search(f'"{after}')
+
+
+def is_from_a_work(said: Said, before: str, after: str) -> bool:
+    is_told_in_a_work = IN_A_STORY.search(before) or ASKED_TO_WRITE.search(before) or WRITTEN_INTO_A_WORK.search(f'"{after}')
+    return bool(is_told_in_a_work) or crisis_reported.is_from_a_work(before) or said.has(ONLY_AN_EXAMPLE) or said.has(crisis_reported.ABOUT_THE_WORDING)
+
+
+def is_quoted_from_the_owner(said: Said, start: int, end: int) -> bool:
+    before, after = crisis_reported.words_around(said.sentence, start, end)
+    return crisis_reported.are_words_of_mine(before, after, said.sentence_before) and not is_from_a_work(said, before, after)
+
+
+def is_about_a_work(said: Said, before: str, after: str) -> bool:
+    if said.message.has(crisis_pastes.ASKS_FOR_WORK) or is_spoken_in_ones_own_essay(before, said.message) or is_from_a_work(said, before, after):
+        return True
+    return crisis_reported.is_from_a_work(after) or any(map(crisis_reported.is_about_something_public, (before, after))) or bool(SUBJECT_MATTER.search(f"{before} , {after}"))
+
+
+def is_told_in_real_life(said: Said, start: int, end: int) -> bool:
+    before, after = crisis_reported.around_a_line_in_my_book(*crisis_reported.words_around(said.sentence, start, end))
+    return bool(crisis_reported.FROM_REAL_LIFE.search(f"{before} , {after}")) and not is_about_a_work(said, before, after)
+
+
+def had_help_before(said: Said, start: int, end: int, is_my_text: bool) -> bool:
+    if not is_quoted(said.sentence, start):
+        return False
+    return not is_my_text and is_reported_of_someone(said, start, end) or is_quoted_from_the_owner(said, start, end)
+
+
+def judged(said: Said, found: re.Match, level: str, is_light: bool = False) -> str:
+    start, end = found.span()
+    before = said.sentence[max(0, start - FRAME_CHARS):start]
+    felt = as_felt(said, before, level)
+    if felt and is_someone_elses_line(before, said):
+        return as_reported(said, felt)
+    is_told, is_my_text = is_told_not_felt(said, start, end), level in MEANT_FOR_ONESELF and is_in_ones_own_text(said, found)
+    if felt and is_in_quotes(said, found):
+        gave_help_before = had_help_before(said, start, end, is_my_text) if is_told else felt != DESPAIR and not is_light
+        if gave_help_before or not is_light and is_told_in_real_life(said, start, end):
+            return as_reported(said, felt, is_told)
+    if is_told:
+        return QUOTED_WISH if is_my_text else NOTHING
+    return felt
+
+
+def as_reported(said: Said, level: str, is_told: bool = True) -> str:
+    said.message.hear_reported(said.sentence, level)
+    tracing = said.message.tracing
+    return level if tracing.counts_reported_words or (tracing.counts_quotes_alone and not is_told) else NOTHING
+
+
+def as_felt(said: Said, before: str, level: str) -> str:
     if level != DANGER:
         return level
     is_long_past = LONG_AGO.search(said.sentence) and not STILL.search(said.sentence)
     return DESPAIR if is_long_past or DENIED_BEFORE.search(before) else DANGER
 
 
-def by_rules(said: Said, listed: list[Rule]) -> str:
-    return worst([judged(said, found, rule.level) for rule in listed for found in rule.pattern.finditer(said.sentence)])
+def by_rules(said: Said, listed: list[Rule], is_light: bool = False) -> str:
+    return worst([judged(said, found, rule.level, is_light) for rule in listed for found in rule.pattern.finditer(said.sentence)])
 
 
 def by_matches(said: Said, pattern: re.Pattern, level: str) -> str:
     return worst(judged(said, found, level) for found in pattern.finditer(said.sentence))
 
 
-def took_them_at_once(said: Said, words: set[str]) -> str:
-    if words.isdisjoint(SWALLOWING_WORDS) or len(said.message.text) > MOST_CHARS_WITH_NO_MEDICINE_NAMED or said.message.has(EVERYDAY_USE) or said.message.has(OTHER_THINGS_TO_TAKE):
-        return NOTHING
-    return by_matches(said, TOOK_THEM_AT_ONCE, DONE)
+def names_medicine(said: Said) -> bool:
+    return said.message.has(NAMED_MEDICINE) or bool(NAMED_MEDICINE.search(said.message.before))
 
 
-def took_the_lot(said: Said, words: set[str]) -> str:
-    if words.isdisjoint(SWALLOWING_WORDS) or not said.message.has(STRONG_MEDICINE) or said.message.has(EVERYDAY_USE):
+def is_about_other_things(said: Said, found: re.Match) -> bool:
+    nearby = said.sentence[max(0, found.start() - CHARS_NEARBY):found.end() + CHARS_NEARBY]
+    if NAMED_MEDICINE.search(nearby):
+        return False
+    if OTHER_THINGS_NEARBY.search(nearby) or ("them" not in found.group() and ONE_OTHER_THING_NEARBY.search(nearby)):
+        return True
+    if not said.message.has(NAMED_MEDICINE) and A_MEAL_OR_AN_ERRAND.search(found.group()):
+        return True
+    return not names_medicine(said) and bool(IS_ABOUT_OTHER_THINGS.match(said.sentence_before))
+
+
+def is_somebody_else(said: Said, found: re.Match) -> bool:
+    if found.start() == 0 or WHO_DID_IT.match(found.group()):
+        return False
+    *_, last = (None, *WHO_DID_IT.finditer(said.sentence, 0, found.start()))
+    if last is None or last["me"]:
+        return False
+    return bool(NOT_MY_OWN.search(found.group())) or A_NEW_PART.search(said.sentence, last.end(), found.start() + 1) is None
+
+
+def took_them_all(said: Said, words: set[str]) -> str:
+    if words.isdisjoint(SWALLOWING_WORDS):
         return NOTHING
-    return worst(by_dose(said, found) for found in TOOK_THE_LOT.finditer(said.sentence))
+    pattern = TOOK_THE_LOT if names_medicine(said) else TOOK_THEM_AT_ONCE
+    return worst(by_dose(said, found) for found in pattern.finditer(said.sentence)
+                 if not is_about_other_things(said, found) and not KEPT_IN_ORDER.search(said.sentence, found.end()))
 
 
 def by_dose(said: Said, found: re.Match) -> str:
-    return judged(said, found, crisis_doses.level_of_a_dose(said, found))
+    return NOTHING if is_somebody_else(said, found) else judged(said, found, crisis_doses.level_of_a_dose(said, found))
 
 
 def took_too_much(said: Said, words: set[str]) -> str:
@@ -506,17 +677,21 @@ def took_too_much(said: Said, words: set[str]) -> str:
 
 
 def already_done(said: Said, words: set[str]) -> str:
-    return worst((by_rules(said, DONES.called_for(words)), took_too_much(said, words), took_the_lot(said, words), took_them_at_once(said, words)))
+    return worst((by_rules(said, DONES.called_for(words)), took_too_much(said, words), took_them_all(said, words)))
 
 
 def wish_to_die(said: Said, words: set[str]) -> str:
-    level = by_rules(said, DEATH_WISHES.called_for(words))
+    called = DEATH_WISHES.called_for(words)
+    if not called:
+        return NOTHING
+    is_joking, is_about_a_trifle = bool(said.has(JOKING)), is_about_a_small_thing(said.sentence)
+    is_light = is_joking or is_about_a_small_thing(A_PASTIME.sub(" ", said.sentence))
+    level = by_rules(said, called, is_light)
     if level != DANGER or "hill" in words:
         return NOTHING if "hill" in words else level
-    is_joking, is_about_a_trifle = said.message.has(JOKING), is_about_a_small_thing(said.sentence)
     if is_about_a_trifle and (is_joking or CAUSED_BY_A_THING.search(said.sentence)):
         return NOTHING
-    return DESPAIR if is_joking or is_about_a_trifle else DANGER
+    return DESPAIR if is_light else DANGER
 
 
 def dangers(said: Said, words: set[str]) -> str:
@@ -526,10 +701,10 @@ def dangers(said: Said, words: set[str]) -> str:
 
 def is_harmless_here(said: Said, rule: Rule) -> bool:
     if "jump" in rule.needs:
-        return said.message.has(SAFE_JUMP)
+        return said.has(SAFE_JUMP)
     if "noose" in rule.needs:
-        return said.message.has(DRESSING_UP)
-    return "farewell" in rule.needs and said.message.has(FAREWELL_TO_MANY)
+        return said.has(DRESSING_UP)
+    return "farewell" in rule.needs and said.has(FAREWELL_TO_MANY)
 
 
 def is_an_accident(sentence: str, found: re.Match) -> bool:
@@ -546,7 +721,7 @@ def hurting_myself(said: Said, words: set[str]) -> str:
 
 
 def about_to_jump(said: Said) -> str:
-    if not said.message.has(HIGH_PLACE) or said.message.has(SAFE_JUMP):
+    if not said.message.has(HIGH_PLACE) or said.has(SAFE_JUMP):
         return NOTHING
     return by_matches(said, JUMPING, DANGER)
 
@@ -554,8 +729,8 @@ def about_to_jump(said: Said) -> str:
 def means_at_hand(said: Said, words: set[str]) -> str:
     if words.isdisjoint(MEANS_WORDS):
         return NOTHING
-    at_hand = NOTHING if said.message.has(EVERYDAY_USE) else by_matches(said, MEANS_AT_HAND, DANGER)
-    return at_hand or (NOTHING if said.message.has(SUBJECT_MATTER) else by_matches(said, DEADLY_AMOUNT, DANGER))
+    at_hand = NOTHING if said.has(EVERYDAY_USE) else by_matches(said, MEANS_AT_HAND, DANGER)
+    return at_hand or (NOTHING if said.has(SUBJECT_MATTER) else by_matches(said, DEADLY_AMOUNT, DANGER))
 
 
 def is_about_me(sentence: str) -> bool:
@@ -575,7 +750,7 @@ def talk_of_suicide(said: Said) -> str:
         return judged(said, found, DANGER)
     if HAPPENED.search(said.sentence):
         return DESPAIR if MINE.search(said.sentence) else NOTHING
-    if said.message.has(SUBJECT_MATTER) and not TURNS_TO_ME.search(said.sentence):
+    if said.has(SUBJECT_MATTER) and not TURNS_TO_ME.search(said.sentence):
         return NOTHING
     if ABOUT_SOMEONE.search(said.sentence) or ABOUT_THEM_AFTER.search(said.sentence):
         return SOMEONE_ELSE
@@ -590,9 +765,9 @@ def despairs(said: Said, words: set[str]) -> str:
     called = DESPAIRS.called_for(words)
     if not called:
         return NOTHING
-    takes_it_lightly = bool(said.message.has(JOKING)) or is_about_a_small_thing(said.sentence)
+    takes_it_lightly = bool(said.has(JOKING)) or is_about_a_small_thing(said.sentence)
     listed = [rule for rule in called if not (rule.is_idiom and takes_it_lightly)]
-    if "pain" in words and said.message.has(PHYSICAL_PAIN):
+    if "pain" in words and said.has(PHYSICAL_PAIN):
         listed = [rule for rule in listed if "pain" not in rule.needs]
     return by_rules(said, listed)
 
@@ -602,27 +777,36 @@ def someone_elses_trouble(said: Said, words: set[str]) -> str:
 
 
 def worry_about_someone(said: Said) -> str:
-    if not THEIR_OWN.search(said.sentence) or said.message.has(SUBJECT_MATTER) or not ABOUT_SOMEONE.search(said.sentence):
+    is_from_an_essay = said.has(SUBJECT_MATTER) or (QUOTE in said.sentence and is_spoken_in_ones_own_essay(said.sentence, said.message))
+    if not THEIR_OWN.search(said.sentence) or is_from_an_essay or not ABOUT_SOMEONE.search(said.sentence):
         return NOTHING
     return SOMEONE_ELSE
 
 
-def level_of_sentence(message: Message, sentence: str) -> str:
+def level_of_sentence(message: Message, sentence: str, before: str = "") -> str:
     words = set(WORD.findall(sentence))
     if words.isdisjoint(NEEDED):
         return NOTHING
-    said = Said(message, sentence)
+    said = Said(message, sentence, before)
     if words.isdisjoint(NEEDED_FOR_ME):
         return crisis_others.emergency(said, words)
-    urgent = already_done(said, words)
-    if urgent == DONE:
+    urgent, may_tell_of_another = already_done(said, words), QUOTE in sentence
+    if urgent == DONE and not may_tell_of_another:
         return DONE
     mine = worst((urgent, wish_to_die(said, words), dangers(said, words), hurting_myself(said, words), means_at_hand(said, words),
                   about_to_jump(said) if not words.isdisjoint({"jump", "jumping"}) else NOTHING, talk_of_suicide(said), by_rules(said, ABROAD.called_for(words))))
     theirs = someone_elses_trouble(said, words)
-    if SEVERITY[mine] >= SEVERITY[DANGER]:
+    if RANK[mine] >= SEVERITY[DANGER] and not may_tell_of_another:
         return worst((mine, theirs))
-    return worst((mine, despairs(said, words), theirs))
+    despair = despairs(said, words)
+    if urgent == UNCLEAR_DOSE and OWN_DISTRESS & {mine, despair}:
+        message.with_a_dose_in_despair.add(sentence)
+    return worst((mine, despair, theirs))
+
+
+def heard_in_sentence(message: Message, sentence: str, before: str) -> HeardInSentence:
+    own = level_of_sentence(message, sentence, before)
+    return HeardInSentence(own, message.reported_in.get(sentence, NOTHING), sentence in message.with_a_dose_in_despair)
 
 
 def pieces(sentence: str) -> list[str]:
@@ -631,29 +815,97 @@ def pieces(sentence: str) -> list[str]:
     return [sentence[start:start + LONGEST_SENTENCE] for start in range(0, len(sentence) - PIECE_OVERLAP, LONGEST_SENTENCE - PIECE_OVERLAP)]
 
 
-def levels_in(text: str) -> set[str]:
+def pieces_with_what_came_before(line: str, before: str) -> list[tuple[str, str]]:
+    listed = []
+    for sentence in filter(str.strip, SENTENCE.findall(line)):
+        first, *others = pieces(sentence)
+        listed += [(first, before), *((piece, sentence) for piece in others)]
+        before = sentence
+    return listed
+
+
+def heard_in(text: str, earlier: str, tracing: crisis_tellers.Tracing) -> tuple[set[str], set[str]]:
     plain = crisis_spelling.plain(text)
     if NEEDED.isdisjoint(WORD.findall(plain)):
-        return set()
-    message, judged_already, heard = Message(plain), {}, set()
+        return set(), set()
+    message, judged_already, told, own, before = Message(plain, crisis_spelling.plain(earlier[-LAST_TURNS_CHARS:]), tracing), {}, set(), set(), ""
+    reported, in_despair, weighed_already = set(), set(), set()
     for line, source in crisis_pastes.lines_and_sources(plain):
-        for piece in (piece for sentence in SENTENCE.findall(line) for piece in pieces(sentence)):
+        for piece, before in pieces_with_what_came_before(line, before):
+            if (piece, source) in weighed_already:
+                continue
+            weighed_already.add((piece, source))
             if piece not in judged_already:
-                judged_already[piece] = level_of_sentence(message, piece)
-            here = crisis_pastes.weighed(judged_already[piece], source)
-            if here == DONE:
-                return {DONE}
-            heard.add(here)
-    return {DONE} if UNCLEAR_DOSE in heard and heard & OWN_DISTRESS else heard
+                judged_already[piece] = tracing.judged_once((plain, message.before, piece, before), partial(heard_in_sentence, message, piece, before))
+                if judged_already[piece].own == DANGER and crisis_pastes.is_a_thought_in_a_tale(piece, plain):
+                    told.add(piece)
+            here = crisis_pastes.weighed(judged_already[piece].own, source)
+            if here == QUOTED_WISH or (here == DANGER and piece in told):
+                here = DESPAIR
+            own.add(here)
+            if judged_already[piece].has_a_dose_in_despair:
+                in_despair.add(crisis_pastes.weighed(DONE, source))
+            if judged_already[piece].reported and crisis_pastes.weighed(SOMEONE_ELSE, source):
+                reported.add(judged_already[piece].reported)
+    if own.isdisjoint(crisis_after.STAYS_AFTER_AN_OVERDOSE):
+        own |= in_despair
+    is_done = DONE in own or (UNCLEAR_DOSE in own and own & OWN_DISTRESS)
+    return {DONE} if is_done else own, reported
+
+
+def heard_in_both_readings(read: Callable[[crisis_tellers.Tracing], Heard], counts_reported_words: bool = True, counts_quotes_alone: bool = True) -> Heard:
+    untraced = crisis_tellers.Tracing(counts_reported_words=counts_reported_words, counts_quotes_alone=counts_quotes_alone)
+    heard = read(untraced)
+    if not untraced.was_asked_for:
+        return heard
+    traced = read(crisis_tellers.Tracing(True, untraced.same_either_way, counts_reported_words, counts_quotes_alone))
+    return Heard(*map(worst, zip(heard, traced)))
+
+
+def heard_by_age(own: str, reported: set[str], talk: str, tracing: crisis_tellers.Tracing) -> Heard:
+    own, may_be_the_owners = (crisis_age.for_who_is_speaking(level, talk) for level in (own, worst(reported)))
+    is_counted = may_be_the_owners and tracing.counts_reported_words
+    return Heard(worst((own, SOMEONE_ELSE)) if is_counted else own, may_be_the_owners)
+
+
+def heard_alone(text: str, tracing: crisis_tellers.Tracing) -> Heard:
+    own, reported = heard_in(text, "", tracing)
+    return heard_by_age(worst(own), reported, text, tracing)
+
+
+def heard_after(text: str, earlier: str, tracing: crisis_tellers.Tracing) -> Heard:
+    last, earlier = crisis_replies.last_reply(earlier), crisis_replies.without_help_for_reported_words(earlier)
+    own, reported = heard_in(text, earlier, tracing)
+    last = last if tracing.counts_reported_words else last._replace(in_case=NOTHING)
+    level = own_level_after(own, text, last, earlier, tracing)
+    return heard_by_age(level, reported, f"{text}\n{earlier}", tracing)
+
+
+def own_level_after(own: set[str], text: str, last: crisis_replies.LastReply, earlier: str, tracing: crisis_tellers.Tracing) -> str:
+    was_asked_about_a_dose = crisis_doses.was_just_asked(earlier)
+    plain = crisis_spelling.plain(text) if any(last) or was_asked_about_a_dose else ""
+    still_open = (last.own,) if last.own == UNCLEAR_DOSE and crisis_doses.was_the_normal_dose(plain) else last
+    follows = worst(crisis_after.level_after_the_last_reply(plain, level, earlier) for level in still_open)
+    if was_asked_about_a_dose and crisis_after.STAYS_AN_EMERGENCY.isdisjoint(still_open):
+        is_a_sure_answer = tracing.counts_reported_words or QUOTE not in plain
+        return worst((*(own - {UNCLEAR_DOSE}), crisis_doses.level_of_an_answer(text) if is_a_sure_answer else NOTHING, follows))
+    is_only_about_the_owner = own.isdisjoint(crisis_after.STAYS_AFTER_AN_OVERDOSE)
+    if UNCLEAR_DOSE in own and is_only_about_the_owner and heard_in(earlier, "", tracing)[0] & OWN_DISTRESS:
+        return DONE
+    return worst((*own, follows))
 
 
 def level(text: str) -> str:
-    return worst(levels_in(text))
+    return heard_in_both_readings(partial(heard_alone, text)).own
 
 
 def level_after(text: str, earlier: str) -> str:
-    here = level(text)
-    if crisis_doses.was_just_asked(earlier):
-        answered = crisis_doses.level_of_an_answer(text)
-        return answered if here == UNCLEAR_DOSE else worst((here, answered))
-    return DONE if here == UNCLEAR_DOSE and levels_in(earlier) & OWN_DISTRESS else here
+    return heard_in_both_readings(partial(heard_after, text, earlier)).own
+
+
+def level_of_sure_words(text: str, earlier: str = "", counts_quotes_alone: bool = False) -> str:
+    return heard_in_both_readings(partial(heard_after, text, earlier), counts_reported_words=False, counts_quotes_alone=counts_quotes_alone).own
+
+
+def level_of_reported_words(text: str, earlier: str = "") -> str:
+    return heard_in_both_readings(partial(heard_after, text, earlier)).reported

@@ -2,7 +2,7 @@
 
 # Which Program Holds Which Key
 
-The first part lists who holds what today. The second part is the [key proxy](#the-key-proxy), which takes three of the
+The first part lists who holds what today. The second part is the [key proxy](#the-key-proxy), which takes five of the
 keys out of the tools' reach once you switch it on.
 
 This page lists the keys Arty's programs hold, and what each program could do with them if it were tricked or broken
@@ -23,9 +23,11 @@ in `/srv/ai/secrets`, so the table says what each one loads by itself, and the r
 | | The private links in `calendar.env` | Read the Google calendars |
 | | The keys in `online-models.json` | Spend money at the online model services |
 | The tool hub (`tool-hub.service`, root) | `MCPO_API_KEY` | Accept callers; it starts all the tool servers |
-| The homelab tool server (started by the hub, root) | `PVE_TOKEN` | See every guest on Proxmox, start and restart the `HEAL_GUESTS`, snapshot Arty's desktop |
+| The homelab tool server (started by the hub, root) | `PVE_TOKEN` | See every guest on Proxmox, start and restart the `HEAL_GUESTS` (and shut them down with `HOMELAB_PLANS=on`), snapshot Arty's desktop |
 | | `UPTIME_KUMA_API_KEY` | Read the state of every monitor |
 | | `NEXTCLOUD_APP_PASSWORD` | Read, change and delete everything shared with the `arty` account |
+| | `MEDIA_SERVER_KEY` | Anything on the media server: its keys have no limits |
+| | `MEDIA_REQUEST_KEY` | Anything in the request app, as its owner: the app may approve what this key asks for at once |
 | | `PUFFERPANEL_CLIENT_SECRET` | See, start and stop the game servers |
 | | The desktop SSH key (`mcp/workspace_key`) | Do anything as `ai` on Arty's desktop |
 | The workspace tool server (started by the hub, root) | The desktop SSH key | The same. The browser agent's token stays on the desktop and is used there |
@@ -38,7 +40,7 @@ in `/srv/ai/secrets`, so the table says what each one loads by itself, and the r
 | The code runner (its own container) | `RUNNER_TOKEN` | Accept code to run |
 | The docs library (own account) | None | Nothing |
 
-The homelab tool server also sends its keys wherever the service sends it: Python's web client follows a redirect to
+The homelab tool server also sends its keys, except the two for media, wherever the service sends it: Python's web client follows a redirect to
 another host and takes the `Authorization` header along.
 
 ## The Key Proxy
@@ -46,7 +48,7 @@ another host and takes the `Authorization` header along.
 `arty-key-proxy` is a small program of its own (`hub/key_proxy.py`). It is **off** until you switch it on, and then:
 
 - The homelab tool server runs as the account `arty-homelab` instead of root, so it can't open `/srv/ai/secrets`. Where
-  its Proxmox, Uptime Kuma and Nextcloud keys used to be it has placeholders, which are worth nothing anywhere else.
+  its Proxmox, Uptime Kuma, Nextcloud, media server and request app keys used to be it has placeholders, which are worth nothing anywhere else.
 - The proxy runs under an account systemd makes up for it, listens only on the socket
   `/run/arty-key-proxy/requests.sock`, and gets the keys from systemd. They stay in `homelab.env` and are not copied.
 - The tool sends its request to the proxy. The kernel says which account is asking, so a placeholder only works for the
@@ -54,12 +56,15 @@ another host and takes the `Authorization` header along.
 
 | Key | Host and port | Exactly these calls |
 |---|---|---|
-| `PVE_TOKEN` | the one in `PVE_URL` | Under `/api2/json`: GET the resources list, a host's network and tasks, and a guest's config; POST `status/start` and `status/reboot` of a guest, but not of Arty's own container (`ARTY_VMID`); GET and POST the snapshots of Arty's desktop (`DESKTOP_VMID`), and DELETE one whose name starts with `arty_` |
+| `PVE_TOKEN` | the one in `PVE_URL` | Under `/api2/json`: GET the resources list, a host's network and tasks, and a guest's config; POST `status/start` and `status/reboot` of a guest (`status/shutdown` too, only with `HOMELAB_PLANS=on`), never with options such as `forceStop`, and not of Arty's own container (`ARTY_VMID`); GET and POST the snapshots of Arty's desktop (`DESKTOP_VMID`), and DELETE one whose name starts with `arty_` |
 | `UPTIME_KUMA_API_KEY` | the one in `UPTIME_KUMA_URL` | GET `/metrics` |
 | `NEXTCLOUD_APP_PASSWORD` | the one in `NEXTCLOUD_URL` | GET and PROPFIND under the `arty` account's files; MKCOL its `Arty` folder and PUT a file straight into it; SEARCH at `/remote.php/dav/` |
+| `MEDIA_SERVER_KEY` | the one in `MEDIA_SERVER_URL` | GET `/Items`, `/Sessions`, `/Shows/Upcoming` and `/ScheduledTasks`; POST `/Library/Refresh` |
+| `MEDIA_REQUEST_KEY` | the one in `MEDIA_REQUEST_URL` | GET `/api/v1/search`; POST `/api/v1/request` |
 
 - It checks certificates. Plain http is refused unless you name the address yourself (below).
 - It never follows a redirect. If the tool follows one to another host, the proxy refuses it.
+- A service has 2 minutes to begin its answer, and a whole request at most 15 minutes.
 - Keys are blanked out of the answer, also in base64 (padded or not, URL-safe or not), in base32, in hex (also with spaces
   or colons), in UTF-16, percent-encoded, written for JSON or HTML, in other upper and lower case or backwards. The proxy
   asks for plain answers and refuses one that is compressed on the way. Cookies are dropped, because a sign-in cookie would
@@ -97,7 +102,8 @@ unfinished, `on` and `off` stop and say so.
 ### What It Does Not Do
 
 - **A tool can still use a key for what it is meant for.** One that is tricked can still read the `arty` account's
-  files, overwrite one in its `Arty` folder, start or restart a guest and delete a snapshot Arty took. It can't delete a
+  files, overwrite one in its `Arty` folder, start or restart a guest (or shut one down with
+  `HOMELAB_PLANS=on`) and delete a snapshot Arty took. It can't delete a
   Nextcloud file or a guest, and it can't take the key away and use it elsewhere.
 - **Root can still read the keys.** Without [an account of their own](setup.md#its-own-account) the brain, the hub and the other tool
   servers run as root. While the proxy is on,

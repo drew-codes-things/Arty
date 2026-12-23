@@ -610,7 +610,8 @@ def remember_events(text: str, now: datetime | None = None, may_add: bool = True
 def keep_quiet_for_days(now: datetime | None = None):
     until = ((now or datetime.now()) + timedelta(days=QUIET_DAYS)).timestamp()
     with _lock:
-        _save([*(item for item in _load() if QUIET_UNTIL not in item), {QUIET_UNTIL: until, "asked": True}])
+        items = _load()
+        _save([*(item for item in items if QUIET_UNTIL not in item), {QUIET_UNTIL: max(until, quiet_until(items)), "asked": True}])
 
 
 def is_a_quiet_time(now: datetime | None = None) -> bool:

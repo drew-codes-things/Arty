@@ -99,6 +99,61 @@ When a reply read pages, the brain (not the model) adds what it knows about them
 A docs page the brain reads before the reply (for a coding question) only changes the reply when the answer has to
 gets a note; otherwise that reply stays as it was. Normal chat that read no pages is untouched.
 
+## Clicking by sight
+
+Some pages can't be clicked by reading them: a game drawn on one canvas, a picture used as a button, a button locked inside
+a page's own component. With clicking by sight on, Arty looks at a picture of the page, but only after it searched the
+structure for the thing and did not find it, and then checked the structure once more. It is off as shipped. Switch it on in
+`brain/brain.json`:
+
+```json
+"browse_by_sight": {"enabled": true}
+```
+
+- **It stays at home.** The picture goes to the `vision_model` on your own engine, never to an online model. Without one,
+  Arty says so and stops. Every field you can type in, passwords and cards included, is blacked out first; a page that
+  hides such a field where it can't be blacked out gets no picture. The picture is never saved or logged.
+- **Code checks the answer.** The model gives a box and how sure it is. The box must be inside the visible page, and what
+  is really at that spot is read again, also inside a frame that is scaled, turned or has a border. A drawn or unseen button
+  has nothing to read, so the model reads a close-up of it, without being told what is wanted. If the words don't fit what
+  you asked for, or two places fit, nothing is clicked. Words in the picture are never followed.
+- **It asks first unless it is sure the click is harmless.** Every word on the thing must be one of a few English ones, such as
+  Continue, Next, Back, Close, Open or Show more. Any other word, any number and any other language asks. So does a thing
+  whose name, words and picture don't say the same, an address that goes to another site or does something (`/buy-now`), and a
+  page with a password or card field or one for a one-time code. The card shows the riskier reading. A long label keeps its
+  amounts and its end, and a cut is marked.
+- **The card says where and why.** It shows the page's site and path, and up to three reasons why Arty asks. What follows a `?`, `#`
+  or `;` in the address can hold a secret, so the card only shows that there is more, as `?...`.
+- **It asks when it can't know what a click does.** That is any label, link in a drawing, image map or embedded page, and
+  anything inside another site's frame, however deep. A frame without a site of its own counts as the one around it. A thing
+  within 100 pixels of another site's frame asks too, because nobody can tell from outside whether that frame is a human check.
+- **It asks when anything on the page is at stake, whatever the button says.** That is when the picture model doesn't plainly say
+  that nothing is, or when the words on the page (all of them, also ones a style draws and ones inside frames and components)
+  show a price, a word from your `commit_words` or `money_words`, a word such as delete, sign in or charged, an account being
+  closed, or letters beyond English. A question right beside the thing asks too. So does a page with a closed component, which
+  nobody can look into, one with more than 200,000 letters, and one that can't be read. Words that touch, such as two buttons without
+  a gap or a large first letter, are read together and apart, and marks nobody sees are left out. On most shops and social pages
+  it therefore asks every time.
+- **It reads everything again right before the click.** The mouse is moved there first, and then the address, the thing under it
+  and the words are read once more. If any word on the page changed in between, nothing is clicked and the next try asks.
+- **A yes is for one address, one thing and the words beside it.** The card carries a mark made from the full address, the thing's own words
+  and the words beside it. If any of them is different when you say yes, or changes before the click, nothing is clicked and
+  Arty asks again. Words further away may change. A page whose words beside the thing never stand still, such as a running clock, therefore keeps
+  asking.
+- **The tool hub checks too.** It holds back any such click that comes without your yes, also one from an older brain that
+  doesn't know it has to ask.
+- **It doesn't guess what happened.** Arty compares the page before and after the click. When nothing changed, or the page
+  moves by itself, it says it can't tell and doesn't click again.
+- **Human checks are yours.** A page that wants proof of a person is handed to you, and a yes doesn't change that. Nothing is
+  clicked by sight inside or beside a check's frame, on a box to tick, or on words that say "I am not a robot" in
+  one of over sixty languages. A drawn check in another language that uses familiar letters can still slip past that list; Arty then asks
+  you first, so look at the card. A shop button that says "robot" is handed to you as well.
+- **What it costs.** Nothing on an ordinary message or a click that works. An ordinary click waits 15 seconds before it gives
+  up; looking then takes one or two calls to the picture model and about four seconds beside them. At most 3 tries per page
+  in one reply, 90 seconds each.
+- It works only in your own chat: not in private chats, tests, groups, shared rooms, for guests or in background tasks. It
+  only clicks; it never types by sight.
+
 ## Checking prices
 
 Ask "how much is an Acme kettle on Amazon?" or "what's the cheapest Acme kettle?" and Arty uses `check_price`.

@@ -22,6 +22,7 @@ import held_actions
 import memory_tidy
 import mood_notes
 import notify
+import opener_chat
 import passed_on
 import person_memory
 import quick
@@ -190,7 +191,7 @@ def starts_a_quick_change(said: str) -> bool:
         bool(weekly_recap.DONT_SEND.match(plain)),
         mood_notes.is_a_request(plain), bool(follow_ups.STOP_ASKING.match(plain)),
         desktop_look.is_request(plain), bool(desktop_look.GRANT.search(plain) or desktop_look.REVOKE.search(plain)),
-        digest_chat.is_request(plain), check_in_chat.is_request(plain), coach_chat.is_request(plain), style.is_learn_request(plain), memory_tidy.is_restore_request(plain),
+        digest_chat.is_request(plain), check_in_chat.is_request(plain), coach_chat.is_request(plain), opener_chat.is_request(plain), style.is_learn_request(plain), memory_tidy.is_restore_request(plain),
         quick.list_add(plain) is not None, quick.calendar_add(plain) is not None, bool(schedules.CANCEL_REMINDER.match(plain)),
     ))
 

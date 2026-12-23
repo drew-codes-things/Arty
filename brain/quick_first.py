@@ -53,7 +53,21 @@ NOTE = ("(Your reply is spoken aloud while you write it. If you need a tool, cal
         "you got ready, so never write any yourself. When you are told to answer a message with exact words, write only those.)")
 SAID_NOTE = "(You have just said this aloud: \"{said}\" Carry on from there and do not say it again.)"
 
+PETS = r"(?:dogs?|puppy|cats?|kitten|rabbit|hamster|guinea pig|horse|pony|pet)"
+LOVED_ONES = (rf"(?:mum|mom|dad|nan|gran|grandma|granny|grandad|grandpa|son|daughter|baby|brother|sister|wife|husband|partner|uncle|aunt(?:ie)?|cousin|"
+              rf"friend|{PETS})")
+WHOSE = r"(?:my|our|his|her|their|the)"
+APOSTROPHE = r"['\u2019]"
+GRIEF = (rf"(?:was|were|be|been|being|got) put (?:down|to sleep)|put(?:ting)? (?:him|her|them|{WHOSE} (?:\w+ )?{PETS}) (?:down|to sleep)|"
+         rf"(?:had|have|having|get|getting) (?:him|her|them|{WHOSE} (?:\w+ )?{PETS}) put (?:down|to sleep)|"
+         rf"cremat\w*|(?:his|her|their|{PETS}{APOSTROPHE}s) ashes|eulog\w*|obituar\w*|widow\w*|burials?|coffins?|run over|no longer with us|"
+         rf"(?:he|she) (?:didn{APOSTROPHE}?t|did not) make it|(?:lost|goodbye to) (?:{WHOSE} )?(?:\w+ )?{LOVED_ONES}|"
+         rf"{LOVED_ONES}(?:{APOSTROPHE}s| is| has) gone")
+HEALTH_NEWS = (rf"biops\w*|chemo\w*|radiotherap\w*|hospices?|palliative|terminally|terminal (?:illness|diagnosis)|dementia|alzheimer\w*|"
+               r"parkinson\w*|leuka?emia|lymphoma|remission|prognosis|surgery|surgeons?|mammograms?|mris?|x-?rays?|(?:ct|brain|body) scans?|"
+               rf"intensive care|life support|(?:blood|scan|biopsy|hospital) (?:tests?|results?)|{WHOSE} operation|turn for the worse|clinics?")
 NEEDS_CARE = re.compile(
+    rf"\b(?:{GRIEF}|{HEALTH_NEWS})\b|"
     r"\b(?:died|dies|dying|dead|deaths?|funerals?|grie(?:f|v\w+)|mourn\w*|bereave\w*|passed away|miscarr\w*|stillb\w*|lost my|"
     r"suicid\w*|self[- ]harm\w*|abus\w*|assault\w*|rap(?:ed?|ist)|attack(?:ed|ing)?|stalk\w*|threat\w*|violen\w*|"
     r"side effects?|want to die|wake up|left me|meds?|lost (?:him|her)|noose|bleach|cyanide|"

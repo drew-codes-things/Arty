@@ -68,6 +68,12 @@ ask_setting OWN_READ_LATER_URL "Read Later app address Arty can reach"
 ask_secret OWN_READ_LATER_KEY "Read Later app key"
 ask_setting OWN_KEEP_URL "Notes app address Arty can reach"
 ask_secret OWN_KEEP_KEY "Notes app key"
+echo
+echo "MailSorter and API Watchtower: Arty only reads them, for its briefings and mail triage (see docs/setup.md)."
+ask_setting OWN_MAIL_SORTER_URL "MailSorter address Arty can reach"
+ask_secret OWN_MAIL_SORTER_KEY "MailSorter key"
+ask_setting OWN_API_WATCHTOWER_URL "API Watchtower address Arty can reach"
+ask_secret OWN_API_WATCHTOWER_KEY "API Watchtower key"
 
 if [ ! -s "$CHANGES" ]; then
   echo "Nothing changed."

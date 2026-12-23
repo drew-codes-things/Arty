@@ -13,6 +13,7 @@ import connections
 import docs_reading
 import gpu_queue
 import held_actions
+import homelab_plans
 import helper_jobs
 import job_tools
 import media
@@ -319,6 +320,8 @@ def native_tool_result(name, arguments, config, background, task):
         return shopping.TOOLS[name][0](arguments, zone=local_zone(config)), None
     if name in voice_notes.TOOLS:
         return voice_notes.TOOLS[name][0](arguments, config), None
+    if name in homelab_plans.TOOLS:
+        return homelab_plans.TOOLS[name][0](arguments, config), None
     if name in wake_pc.TOOLS:
         return wake_pc.TOOLS[name][0](arguments, config), None
     if name == "weather":

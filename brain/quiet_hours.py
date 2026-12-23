@@ -27,6 +27,8 @@ URGENT_ALERTS = (
     {"id": "urgent_watcher", "label": "A watcher you marked urgent starts failing"},
 )
 ON_TIME_CATEGORIES = frozenset({notify.REMINDERS})
+HOMELAB_PLAN = "homelab_plan"
+TOLD_IN_FULL = frozenset({HOMELAB_PLAN})
 MESSAGE_CHARS = 4000
 SUMMARY_TITLE = "While you were away: {count} held"
 SUMMARY_HEAD = "These came in during your quiet hours:"
@@ -206,7 +208,11 @@ def delivered(result) -> bool:
     return result != notify.NOT_DELIVERED
 
 
-def send_with_buttons(item: dict, send) -> bool:
+def goes_out_on_its_own(item: dict) -> bool:
+    return bool(item.get("actions")) or item.get("alert_kind") in TOLD_IN_FULL
+
+
+def send_on_its_own(item: dict, send) -> bool:
     return delivered(send(item["title"], item["message"], item["actions"], urgent=item.get("urgent", False),
                           category=item["category"], alert_kind=item.get("alert_kind")))
 
@@ -226,10 +232,9 @@ def deliver_summary(send=notify.send, now: datetime | None = None) -> bool:
             return False
     done: set[str] = set()
     try:
-        with_buttons = [item for item in held if item.get("actions")]
-        plain = [item for item in held if not item.get("actions")]
-        for item in with_buttons:
-            if not send_with_buttons(item, send):
+        plain = [item for item in held if not goes_out_on_its_own(item)]
+        for item in filter(goes_out_on_its_own, held):
+            if not send_on_its_own(item, send):
                 return False
             done.add(item.get("id"))
         if plain:

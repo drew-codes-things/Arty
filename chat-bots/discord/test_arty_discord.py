@@ -44,6 +44,7 @@ def test_the_brain_is_told_the_discord_bot_is_asking(bot, monkeypatch):
     monkeypatch.setattr(bot.urllib.request, "urlopen", record)
     assert bot.ask_brain([{"role": "user", "content": "hi"}], "dm:42") == "Hi."
     assert sent["client"] == "discord"
+    assert sent["from_owner"] is True
 
 
 def test_each_discord_channel_has_its_own_stable_chat_id(bot, monkeypatch):
@@ -381,6 +382,12 @@ def test_a_mention_in_a_group_carries_the_numeric_id_and_the_name_only_as_text(g
     [asked] = group_bot.brain.asked
     assert (asked["client"], asked["group"], asked["own_words"], asked["private"]) == ("discord", CHANNEL_GROUP, True, False)
     assert asked["speaker"] == {"id": "discord:11", "name": "Sam"}
+
+
+def test_the_brain_is_told_when_the_owner_speaks_in_a_group(group_bot):
+    say(group_bot, "hello", OWNER)
+    say(group_bot, "hello")
+    assert [asked["from_owner"] for asked in group_bot.brain.asked] == [True, False]
 
 
 def test_the_owner_in_a_group_with_group_memory_is_one_more_person(group_bot):

@@ -113,6 +113,8 @@ REPO = (rf"(?:clone|pull|fetch|check|show|look|read|list|compare|diff|blame|grep
 SERVER_POWER = (rf"(?:start|stop|boot|turn on|turn off|shut down|power (?:on|off|up|down)|bring|switch on|switch off|launch|get|turn) {ANY_GAP}{MACHINES}"
                 r"|(?:restart|reboot) \w")
 REINDEX = rf"(?:re-?index|re-?scan|scan|refresh|index|update) {ANY_GAP}\b(?:library|documents|books|files)\b"
+SCAN_LIBRARY = rf"(?:re-?scan|scan|refresh|update|start|run) {ANY_GAP}\b(?:media|library|libraries)\b"
+REQUEST_TITLE = rf"(?:request|ask for|ask the request app for|get|add|order) {ANY_GAP}\b(?:films?|movies?|series|shows?|seasons?|request app)\b|request \w"
 SWITCH_MODEL = rf"(?:switch|change|use|swap|move|set|go|run|download|install) {ANY_GAP}{MODEL_NAME}"
 ASK_MODEL = rf"(?:ask|get|use|let|have|try|hand|give|see|check|compare) {ANY_GAP}(?:{MODEL_NAME}|\b(?:another|other|different) ai\b|\bsecond opinion\b)"
 UNDO = r"(?:undo|reverse|revert)\b|(?:put|take|move) (?:it|that|them) back\b|take back (?:it|that)\b"
@@ -140,6 +142,7 @@ WORDINGS = {
     "get file": GET_FILE, "read document": READ_DOCUMENT, "share": SHARE, "send file": SEND_FILE, "send picture": SEND_PICTURE,
     "screenshot": SCREENSHOT, "recording": RECORDING, "snapshot": SNAPSHOT, "computer": USE_COMPUTER, "clipboard": SET_CLIPBOARD,
     "browser": USE_BROWSER, "play": PLAY, "video": VIDEO_INFO, "repo": REPO, "server power": SERVER_POWER, "reindex": REINDEX,
+    "scan library": SCAN_LIBRARY, "request title": REQUEST_TITLE,
     "switch model": SWITCH_MODEL, "ask model": ASK_MODEL, "undo": UNDO, "wake pc": WAKE, "linkedin": LINKEDIN, "voice note": VOICE_NOTE,
 }
 REQUESTS = {kind: re.compile(rf"{LEAD}(?P<asked>{wording})", re.IGNORECASE) for kind, wording in WORDINGS.items()}

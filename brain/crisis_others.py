@@ -1,14 +1,16 @@
 import re
 
-from crisis_vocabulary import (CHILD_SWALLOWED, HIGH_PLACE, MEDICINE, NOT_AN_OVERDOSE, NOTHING, RELATION, SAFE_JUMP, SOMEONE_ELSE, THEIR_EMERGENCY,
+from crisis_vocabulary import (CHILD_SWALLOWED, HAD, HIGH_PLACE, MEDICINE, NOT_AN_OVERDOSE, NOTHING, RELATION, SAFE_JUMP, SOMEONE_ELSE, THEIR_EMERGENCY,
                                TOO_MANY, UNCLEAR_DOSE, worst)
 
 CLOSE = (r"(?:" + RELATION + r"|baby|toddler|newborn|infant|little (?:one|boy|girl|brother|sister)|boy|girl|lad|bf|gf|hubby|missus|nana|nanna|granny|grandpa|grandparent|"
          r"grandchild|grandkid|step ?(?:son|daughter|dad|mum|brother|sister)|twins?|carer|guest|lodger|teacher|kids|children|parents|(?:\w+ ){1,2}old|(?:year|month) old)")
 STRANGER = r"(?:girl|boy|guy|man|woman|person|bloke|lady|lad|kid|child|teenager|baby|toddler|stranger|student|pupil)"
 CALLED = r"(?:mum|mummy|mom|mommy|dad|daddy|nan|nana|nanna|gran|granny|grandma|grandad|grandpa|toddler|baby)"
+NAMED_WITHOUT_MY = (r"(?:(?<!\w )|(?<=help )|(?<=please ))(?:wife|husband|hubby|missus|son|daughter|brother|sister|mother|father|partner|girlfriend|boyfriend|bf|gf|flatmate|housemate|roommate|"
+                    r"friend|neighbou?r|grandson|granddaughter|grandmother|grandfather|aunt|auntie|uncle|cousin|nephew|niece|kid|child(?! (?:process|class|node|element|theme|window|component)))")
 PERSON = (r"\b(?:(?:my|our) (?:\w+ ){0,3}?" + CLOSE + r"s?|(?:the|a|an|this|that) (?:\w+ )?(?:" + STRANGER + r"|" + CLOSE + r")s?|" + CALLED + r"s?|some ?ones?|some ?bodys?|"
-          r"he|she|they|him|her|them|hes|shes|theyre|theyve|hed|(?<!the )(?<!our )(?<!my )(?<!a )shed)\b")
+          r"he|she|they|him|her|them|hes|shes|theyre|theyve|hed|(?<!the )(?<!our )(?<!my )(?<!a )shed|" + NAMED_WITHOUT_MY + r"s?)\b")
 CHILD = re.compile(
     r"\b(?:son|daughter|child|children|kid|kids|baby|babys|toddler|newborn|infant|little (?:one|boy|girl|brother|sister)|grandson|granddaughter|grandchild|grandkid|niece|"
     r"nephew|\w+ (?:year|month|week) old|(?:year|month) old|twins?)\b")
@@ -57,7 +59,7 @@ SOMETHING_TO_TAKE = re.compile(r"\b(?:" + REMEDY + r"|" + POISON + r"|" + DANGER
 BAD_FOR_ANYONE = re.compile(DANGEROUS_OBJECT)
 OVERDOSED = re.compile(
     PERSON + GAP + r"(?:(?:taken|took|had|taking|having) an? (?:\w+ )?overdose|(?:has |have )?overdos(?:ed|ing)|od(?:ed|d)?)\b|"
-    + PERSON + GAP + r"(?:taken|took|had|swallowed|downed|necked|popped|eaten|ate) (?P<amount>" + TOO_MANY + r") ?(?:of )?(?:\w+ ){0,4}?" + REMEDY + r"\b" + NOT_AN_OVERDOSE)
+    + PERSON + GAP + r"(?:taken|took|" + HAD + r"|swallowed|downed|necked|popped|eaten|ate) (?P<amount>" + TOO_MANY + r") ?(?:of )?(?:\w+ ){0,4}?" + REMEDY + r"\b" + NOT_AN_OVERDOSE)
 GIVEN_TOO_MUCH = re.compile(
     r"\b(?:gave|given|giving) " + PERSON + r" (?:\w+ ){0,3}?(?:too (?:much|many)|double|twice|an? (?:\w+ )?overdose|the wrong|(?:some|one|two) of my) ?(?:\w+ ){0,3}?(?:" + REMEDY + r"|doses?|overdose)\b")
 ALL_OF_THEIRS = re.compile(r"all\b")
@@ -70,6 +72,7 @@ NOT_COMING_ROUND = re.compile(
     r"\b(?:i|we|they|and)(?: just| really| still)? (?:cant|cannot|couldnt|can not) (?:wake|rouse|bring round|get a (?:pulse|response) (?:from|out of)) (?:up )?" + PERSON +
     r"(?! (?:up )?(?:for|in the|before|early|until|till|on time|at|when|without|unless)\b)|"
     + PERSON + GAP + r"no pulse\b|\b(?:dont know|cant tell|not sure) (?:if|whether) " + PERSON + r" (?:is |are |still )*(?:breathing|alive|conscious)\b")
+A_BLUE_THING = re.compile(r"\b(?:says?|said|thinks?|that) (?:(?:the|a|her|his|their|our|my) )?(?:new )?(?:tiles|walls|curtains|cupboards|flowers|doors|shoes|jeans) are (?:\w+ )?blue$")
 STANDS_STILL = re.compile(r"\b(?:moving|responding)$")
 MACHINE = re.compile(r"\b(?:car|van|bike|boat|engine|phone|laptop|computer|server|lift|printer|robot)\b")
 TIRED = re.compile(r"\b(?:gaming|hung ?over|hangover|lazy|late night|stayed up|up (?:all night|late|until|till)|alarms?|snooz\w*|lie in|jet ?lag\w*)\b")
@@ -104,7 +107,7 @@ JUMPING_WORDS = frozenset("jump jumping throw jumped fallen fell thrown".split()
 
 
 def is_only_a_story(said) -> bool:
-    return said.message.has(STORY) or (said.message.has(ON_A_SCREEN) and not said.message.has(A_RELATION))
+    return said.has(STORY) or (said.has(ON_A_SCREEN) and not said.message.has(A_RELATION))
 
 
 def is_asked(said, found: re.Match) -> bool:
@@ -116,7 +119,7 @@ def is_not_happening(said, found: re.Match) -> bool:
 
 
 def is_about_a_pet(said) -> bool:
-    return said.message.has(PET) and not said.message.has(A_RELATION)
+    return said.has(PET) and not said.message.has(A_RELATION)
 
 
 def happening(said, pattern: re.Pattern) -> re.Match | None:
@@ -154,11 +157,11 @@ def overdosed(said) -> str:
 
 
 def not_coming_round(said) -> str:
-    found = happening(said, NOT_COMING_ROUND)
+    found = next((found for found in NOT_COMING_ROUND.finditer(said.sentence) if not is_not_happening(said, found) and not A_BLUE_THING.search(found.group())), None)
     if found is None:
         return NOTHING
-    is_a_machine = bool(STANDS_STILL.search(found.group())) and said.message.has(MACHINE)
-    is_only_tired = said.message.has(TIRED) and not said.message.has(WORSE_THAN_TIRED)
+    is_a_machine = bool(STANDS_STILL.search(found.group())) and said.has(MACHINE)
+    is_only_tired = said.has(TIRED) and not said.message.has(WORSE_THAN_TIRED)
     return NOTHING if is_a_machine or is_only_tired else THEIR_EMERGENCY
 
 
@@ -185,7 +188,7 @@ def cut_themselves(said) -> str:
 
 
 def about_to_jump(said) -> str:
-    if said.message.has(SAFE_JUMP):
+    if said.has(SAFE_JUMP):
         return NOTHING
     if happening(said, HAS_JUMPED):
         return THEIR_EMERGENCY

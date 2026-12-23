@@ -94,7 +94,8 @@ class TurnRecord:
 
     def stopped_text(self) -> str:
         with self.changed:
-            return "".join(self.partial[:self.texts_before_stop]) or self.help_text
+            said, help_text = "".join(self.partial[:self.texts_before_stop]), self.help_text or self.trace.help_text
+        return said if not help_text or help_text in said else f"{said.rstrip()}\n\n{help_text}" if said.strip() else help_text
 
     def shown_text(self) -> str:
         with self.changed:

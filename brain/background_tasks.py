@@ -8,6 +8,7 @@ import connections
 import engine_guard
 import gpu_queue
 import held_actions
+import homelab_plans
 import models
 import inbox_tidy
 import later_queue
@@ -159,7 +160,7 @@ def apply_decision(state: dict, waiting: dict, decision: str, note: str, keep_re
     else:
         still_needed, recheck_note = fix_still_needed(waiting)
         if still_needed:
-            with voice_notes.asked_in(state["messages"]):
+            with voice_notes.asked_in(state["messages"]), homelab_plans.on_a_yes_to(auto_ask.action_on(waiting.get("message"))):
                 run_approved_calls(state, calls, recheck_note, keep_record)
         else:
             tool_result(state, call.get("name", "ask_user"), recheck_note, **{SAID_BY_ARTY: STOPPED_BY_A_RECHECK})
@@ -348,6 +349,7 @@ def report_after_a_restart() -> None:
     while store.damaged_copies:
         notify.send(DAMAGED_TITLE, DAMAGED.format(path=store.damaged_copies.pop()), category=notify.TASKS)
     report_interrupted_tasks()
+    homelab_plans.report_interrupted()
 
 
 def report_interrupted_tasks(why: str = INTERRUPTED) -> None:
@@ -389,6 +391,7 @@ def worker_loop():
                 allow_cards.expire_due()
                 close_what_was_left_running()
                 pc_jobs.sweep_or_log()
+                homelab_plans.expire_due()
                 swept = time.monotonic()
             busy = line_step() or tests_worker_step()
         except Exception:
@@ -408,6 +411,7 @@ def cancel_task(task: dict) -> tuple[int, str]:
     if not store.cancel_task(task["id"], allow_cards.not_run_history(task, allow_cards.WITHDRAWN_RESULT)):
         current = store.get_task(task["id"]) or task
         return 409, f"Task is already {current['status']}."
+    schedules.guarded("homelab plans of a cancelled task", lambda: homelab_plans.tell_after_a_cancel(task["history"]))
     voice_notes.withdraw(task)
     allow_cards.announce_task_withdrawn(task["id"])
     return 200, "Task cancelled."

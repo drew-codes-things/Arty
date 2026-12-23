@@ -43,6 +43,8 @@ NAMED_READS = frozenset({
     "list_models", "list_tasks", "look_at_attachment", "quiz_progress", "read_attached_file", "read_image_text",
     "spreadsheet", "tasks_today", "keep_search", "read_later_list", "week_recap", "homelab__diagnose", "homelab__list_desktop_snapshots", "homelab__nextcloud_get",
     "homelab__nextcloud_list", "homelab__nextcloud_search", "homelab__proxmox_status", "homelab__pufferpanel_servers", "homelab__service_status",
+    "homelab__media_new", "homelab__media_playing", "homelab__media_search",
+    "homelab__media_coming_up", "homelab__media_scan_status", "homelab__plan_state",
     "homelab__weekly_report", "workspace__active_window", "workspace__browser_read", "workspace__find_on_screen",
     "workspace__get_clipboard", "workspace__gmail_message", "workspace__gmail_read", "workspace__gmail_search",
     "workspace__gmail_unread", "workspace__linkedin_posts", "workspace__list_files", "workspace__list_windows",

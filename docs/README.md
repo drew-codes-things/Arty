@@ -42,7 +42,7 @@ Guides and reference for Arty. Each app and part also has its own README in its 
 | [The Arty API](API.md) | Every route the apps and your own code can call |
 | [Showing the steps of a reply](steps.md) | What an app does to show Arty's timeline while it thinks and after |
 | [Who can run Arty's tools](tools-trust-boundary.md) | Which routes need a key, and what the checks do and do not cover |
-| [Which program holds which key](keys.md) | Every key, what its holder could do with it, and the key proxy that keeps three of them out of the tools' reach |
+| [Which program holds which key](keys.md) | Every key, what its holder could do with it, and the key proxy that keeps five of them out of the tools' reach |
 | [What each tool may touch](tool-sandbox.md) | The folders, web addresses and programs each tool is allowed, and how the brain enforces them |
 
 ## Release notes

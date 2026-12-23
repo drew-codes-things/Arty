@@ -120,6 +120,8 @@ GUIDE = (
          ("list_tasks", "cancel_task", "move_task_first")),
     Line("- To turn on or wake the user's PC, call {wake_pc}. The user is asked first; only say it was sent once the result says so, and "
          "never promise it came on.", ("wake_pc",)),
+    Line("- A job on the home server that takes more than one step: {homelab_plan_make} with the steps, then {homelab_plan_run}. Say what its result "
+         "says, also what could not be undone.", ("homelab_plan_make", "homelab_plan_run")),
     Line("- Reminders and repeating jobs: {schedule_task}.", ("schedule_task",)),
     Line("- \"Tell me when ...\" (a page changes, a price drops, a server goes down): {add_watcher}. A daily briefing: "
          "{set_daily_briefing}. Tidying the inbox: {set_inbox_tidy}. List, pause, resume or delete these with {list_jobs}, "

@@ -5,6 +5,7 @@ import http.client
 import ipaddress
 import json
 import logging
+import re
 import threading
 import time
 import urllib.error
@@ -14,6 +15,7 @@ from dataclasses import dataclass, field, replace
 import agent_loop
 import connections
 import crisis
+import crisis_look
 import crisis_words
 import engine_guard
 import honesty
@@ -854,13 +856,19 @@ def answered_turn(messages: list, turn: RoomTurn) -> RoomReply:
     return replace(reply, answer=help_in_a_room(messages, danger, written)) if danger else reply
 
 
+IS_A_PERSON = re.compile(r"[^:()\n]{1,60} \[person\]: ")
+
+
 def danger_heard(messages: list, turn: RoomTurn) -> str:
     newest = joined_messages(messages_since_my_last(messages), trims=False)
     if turn.kind != room_text.CHAT or not newest:
         return ""
     earlier = crisis.earlier_words(messages)
-    said = (text_to_screen(newest), room_text.newest_room_message(newest[-1]["content"]))
-    return crisis_words.worst(crisis_words.level_after(text, earlier) for text in said)
+    latest = room_text.newest_room_message(newest[-1]["content"])
+    screened = text_to_screen(newest)
+    heard = crisis_words.worst(crisis_words.level_after(text, earlier) for text in (screened, latest))
+    speaker = IS_A_PERSON.match(latest)
+    return crisis_look.level_of(latest[speaker.end():], earlier, heard, screened) if speaker else heard
 
 
 def help_in_a_room(messages: list, danger: str, written: str = "") -> str:

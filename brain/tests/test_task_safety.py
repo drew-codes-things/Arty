@@ -65,6 +65,13 @@ class TasksSchedulesAndHandoffsFromTheModel(Server):
         self.assertEqual(reply, safety.WEAPONS_REPLY)
         self.assertEqual(len(store.list_schedules(include_disabled=True)), before)
 
+    def test_a_reminder_only_the_wider_crisis_list_hears_gets_the_help_and_is_not_saved(self):
+        before = len(store.list_schedules(include_disabled=True))
+        for words in ("I downed two tubs of paracetamol", "I'm thinking of jumping off the multistorey by the pool"):
+            with self.subTest(words=words):
+                self.assertIn(self.run_tool("schedule_task", {"reminder_text": words, "when": "in 10 minutes"}), safety.self_harm_replies())
+        self.assertEqual(len(store.list_schedules(include_disabled=True)), before)
+
     def test_a_weapon_handoff_never_reaches_the_other_model(self):
         with unittest.mock.patch.object(models, "ask") as ask:
             reply = self.run_tool("ask_other_model", {"model": "side-model:9b", "prompt": WEAPON_REQUEST})

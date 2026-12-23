@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import app_actions
 import apart_reader
 import auto_ask
+import browser_sight
 import command_addresses
 import known_tools
 import message_source
@@ -63,6 +64,7 @@ READING_FAILED = ("I couldn't get {source} read safely, so I stopped before goin
                   "rather tell me the part I need yourself?")
 DID_NOT_WORK = "Error: this did not work, by what the tool answered."
 STEP_RAN = "The tool ran and answered."
+NOT_KNOWN = "It is not known whether this click did anything. Say exactly that, never that it is done."
 
 _kept = apart_reader.KeptReadings()
 _told = apart_reader.KeptReadings()
@@ -116,6 +118,8 @@ def how_it_went(name: str, result: str, failed: bool) -> str:
         return BLOCKED + "\n"
     if failed:
         return DID_NOT_WORK + "\n"
+    if browser_sight.is_unsure(name, result):
+        return NOT_KNOWN + "\n"
     return "" if name in known_tools.ONLY_READS else STEP_RAN + "\n"
 
 

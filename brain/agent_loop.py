@@ -12,12 +12,14 @@ import apart_reader
 import app_actions
 import auto_ask
 import browser_apps
+import browser_sight
 import busy_voice
 import code_check
 import code_sandbox
 import coding
 import connections
 import content_rules
+import crisis_look
 import date_gap
 import docs_reading
 import drafts
@@ -28,6 +30,7 @@ import held_actions
 import helper_jobs
 import later_queue
 import hidden_notes
+import homelab_plans
 import known_tools
 import look_guidance
 import made_moves
@@ -828,6 +831,9 @@ def run_rounds(config, state, run: AgentRun) -> dict:
         return stopped_by_the_screen(turn)
     except UserStopped:
         return stopped_by_the_user(turn)
+    except crisis_look.DangerHeard:
+        turn.keep_groups()
+        return turn.outcome("done", answer="")
 
 
 def move_of(turn: AgentTurn) -> turn_moves.Plan:
@@ -1481,7 +1487,7 @@ def manner_notes(config: dict, run: AgentRun, request: str, messages: list, writ
 
 
 def hidden_tools(config: dict) -> list[str]:
-    return [*(config.get("hidden_tools") or []), *sorted(browser_apps.TOOLS)]
+    return [*(config.get("hidden_tools") or []), *sorted(browser_apps.TOOLS | browser_sight.TOOLS)]
 
 
 def tools_in_groups(config: dict, groups: tuple) -> list[str]:
@@ -1492,7 +1498,8 @@ def tools_for_turn(config: dict, run: AgentRun, toolless: bool) -> list:
     connected = app_actions.connected_apps()
     native = [models.handoff_tool(config, definition) if name == "ask_other_model" else definition
               for name, definition in NATIVE_TOOLS.items()
-              if not (run.background and name in BACKGROUND_ONLY_EXCLUDED) and app_actions.is_offered(name, connected)]
+              if not (run.background and name in BACKGROUND_ONLY_EXCLUDED) and app_actions.is_offered(name, connected)
+              and homelab_plans.is_offered(name)]
     leaves_tools_to_the_app = run.agent and not content_rules.is_remote(config["model"])
     all_tools = [] if toolless or leaves_tools_to_the_app else connections.hub.tools + native
     hidden = hidden_tools(config)
@@ -1708,7 +1715,9 @@ def agent_round(turn: AgentTurn, round_number: int) -> dict | None:
     usable = offered_tools(turn, round_number)
     body = request_body(turn, shown_tools(turn, usable))
     turn.state["prefix"] = prefix_for_side_jobs(turn, body)
-    if round_number == 0 and turn.run.hint and (hint := turn.run.hint(turn.state["prefix"])):
+    if not (turn.run.background or turn.run.room):
+        body = crisis_look.before_the_answer(body, turn.state["prefix"])
+    if round_number == 0 and turn.run.hint and not crisis_look.current().is_gentle and (hint := turn.run.hint(turn.state["prefix"])):
         steer(turn, f"\n\n{hint}")
         body = request_body(turn, shown_tools(turn, usable))
     tools = [tool for tool in body.get("tools") or [] if tool["function"]["name"] not in turn.only_shown]
@@ -2389,12 +2398,16 @@ def situation(turn: AgentTurn) -> auto_ask.Situation:
                               asked_by_the_app, looked_up_notes(turn), turn.recent_tools, reading_yes=turn.reading_yes)
 
 
-def owners_reading_yes(turn: AgentTurn) -> web_yes.WebYes:
+def is_for_the_owner_alone(turn: AgentTurn) -> bool:
     run, config = turn.run, turn.config
     is_not_the_owner_alone = run.background or run.room or person_memory.is_shared(config) or person_memory.passes_on_words(config)
     has_unmarked_words = turn_sources.PASSED_ON in turn_sources.touched(turn.context) \
         and not person_memory.holds_passed_on_words(turn.messages)
-    if is_not_the_owner_alone or has_unmarked_words or turn_fixes.is_fixed_turn():
+    return not (is_not_the_owner_alone or has_unmarked_words or turn_fixes.is_fixed_turn())
+
+
+def owners_reading_yes(turn: AgentTurn) -> web_yes.WebYes:
+    if not is_for_the_owner_alone(turn):
         return web_yes.NO_YES
     return web_yes.given_in(turn.messages, turn.state.get("typed_words"), message_text)
 
@@ -2433,7 +2446,8 @@ def is_asked_for_under_only_an_import(turn: AgentTurn, name: str) -> bool:
 def native_hold(turn: AgentTurn, name: str, arguments: dict) -> str | None:
     usual = None if is_asked_for_under_only_an_import(turn, name) else \
         policy.native_reason(name, arguments, turn.context, turn.rules, turn.config)
-    return usual if name in app_actions.ASKS_FIRST else with_auto_ask(turn, name, arguments, usual)
+    refuses_by_itself = name == homelab_plans.RUN_TOOL and usual is None
+    return usual if name in app_actions.ASKS_FIRST or refuses_by_itself else with_auto_ask(turn, name, arguments, usual)
 
 
 def is_asked_here(turn: AgentTurn, reason: str) -> bool:
@@ -2825,7 +2839,8 @@ def carried_out(turn: AgentTurn, call: dict, calls: list, name: str, arguments: 
     if name in NATIVE_TOOLS and held and is_asked_here(turn, held) and (done_before := spent_already(turn, held)):
         return None, done_before
     if name in NATIVE_TOOLS:
-        result, outcome = run_native_call(turn, name, arguments)
+        with homelab_plans.on_a_yes_to(auto_ask.action_on(held) if held and is_asked_here(turn, held) else None):
+            result, outcome = run_native_call(turn, name, arguments)
         if outcome is None:
             policy.remember_tool_result(turn.context, name, result, turn.rules)
         return result, outcome
@@ -3074,8 +3089,46 @@ def approved_call(turn: AgentTurn, reason: str | None) -> bool:
     return bool(reason) and bool(turn.approvals)
 
 
+def may_browse_by_sight(turn: AgentTurn) -> bool:
+    if not browser_sight.is_on(turn.config) or not turn.is_chat or not turn.approvals or not is_for_the_owner_alone(turn):
+        return False
+    if turn_limits.is_private() or turn_limits.answers_only() or turn_limits.test_mark() or models.is_remote(turn.config["model"]):
+        return False
+    return all(tool in connections.hub.routes for tool in browser_sight.TOOLS)
+
+
+def click_by_sight(turn: AgentTurn, call: dict, calls: list, arguments: dict, approved: str | None = None) -> tuple[str | None, dict | None]:
+    spot = browser_sight.find(arguments, turn.context, turn.run.deadline)
+    if not isinstance(spot, browser_sight.Spot):
+        return spot, None
+    name = browser_sight.CLICK_TOOL
+    reason = with_auto_ask(turn, name, {"target": spot.says}, browser_sight.why_ask(spot, turn.context, turn.rules, approved))
+    if reason and holds_for_approval(turn, reason):
+        return None, wait_for_approval(turn, reason, call, calls)
+    if reason and (done_before := spent_already(turn, reason)):
+        return None, done_before
+    if reason:
+        turn.chat_approved = None
+    end_if_the_user_stopped(turn.run)
+    pressed = browser_sight.press(spot, turn.context, is_agreed=bool(reason))
+    if pressed.was_clicked is not False:
+        turn.clicks = max(turn.clicks, CLICK_WENT_THROUGH if pressed.was_clicked else CLICK_NOT_KNOWN)
+        if not pressed.is_sure:
+            turn.context["failed"].append((name, pressed.text))
+    return pressed.text, None
+
+
 def run_hub_call(turn: AgentTurn, call: dict, calls: list, name: str, arguments: dict) -> tuple[str | None, dict | None]:
     know_the_page(name, turn.context)
+    sees_pages = name.startswith("workspace__browser_") and may_browse_by_sight(turn)
+    clicks_by_sight = sees_pages and name == browser_sight.CLICK_TOOL
+    approved = auto_ask.action_on(turn.chat_approved) if clicks_by_sight else None
+    if browser_sight.was_agreed(approved, arguments, turn.context):
+        result, outcome = click_by_sight(turn, call, calls, arguments, approved=approved)
+        if result is not None:
+            policy.remember_tool_result(turn.context, name, result, turn.rules)
+        if result is not None or outcome is not None:
+            return result, outcome
     reason = with_auto_ask(turn, name, arguments, policy.approval_reason(name, arguments, turn.context, turn.rules))
     if reason and holds_for_approval(turn, reason):
         # Ask in Arty's own words rather than handing the model an instruction it might echo.
@@ -3092,6 +3145,13 @@ def run_hub_call(turn: AgentTurn, call: dict, calls: list, name: str, arguments:
                                      turn.config))
     if name == voice_check.LINK_TOOL and not connections.is_tool_failure(result):
         app_actions.note_written(str(arguments.get("body") or ""))
+    if clicks_by_sight and browser_sight.NOT_FOUND.match(result):
+        seen, outcome = click_by_sight(turn, call, calls, arguments)
+        if outcome is not None:
+            return None, outcome
+        result = seen or result
+    if sees_pages:
+        result = browser_sight.with_hint(name, result)
     policy.remember_tool_result(turn.context, name, result, turn.rules)
     if reason:
         turn.chat_approved = None

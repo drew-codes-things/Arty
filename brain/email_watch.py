@@ -16,6 +16,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import mail_sorter
 import notify
 import tryout_places
 
@@ -143,10 +144,11 @@ def shortened(text: str) -> str:
     return cut.rsplit(" ", 1)[0] + "…"
 
 
-def judge(emails: list[dict], complete) -> list[dict]:
+def judge(emails: list[dict], complete, waiting: frozenset = frozenset()) -> list[dict]:
     """The important ones, each with a "summary", in the order they came."""
     if not emails:
         return []
+    hinted = {index for index, e in enumerate(emails) if mail_sorter.mail_key(e["email"], e["subject"]) in waiting}
     emails = [{**e, "subject": clean(e["subject"]), "preview": clean(e["preview"])} for e in emails]
     listed = "\n".join(f"{number}. From: {e['sender']} <{e['email']}> ({'a person' if from_a_person(e) else 'an automatic sender'}). "
                        f"Subject: {e['subject']}. Starts: {e['preview']}" for number, e in enumerate(emails, 1))
@@ -158,7 +160,7 @@ def judge(emails: list[dict], complete) -> list[dict]:
             summaries[index] = shortened(summary)
     for index, email in enumerate(emails):
         text = f"{email['subject']} {email['preview']}"
-        matters = bool(MATTERS.search(text))
+        matters = index in hinted or bool(MATTERS.search(text))
         if not from_a_person(email) and not matters:
             # A small model calls most automatic mail important: job alerts, offers, "your credit score is ready".
             summaries.pop(index, None)
@@ -192,7 +194,7 @@ def answer(call_tool, complete) -> str:
         return f"I couldn't check your email just now: {problem}."
     if not emails:
         return "You've no unread emails in your Primary inbox from the last few days."
-    important = judge(emails, complete)
+    important = judge(emails, complete, mail_sorter.hints())
     others = len(emails) - len(important)
     rest = f"\n\nThe other {others} unread look like newsletters or notifications." if others and important else ""
     if not important:
@@ -271,7 +273,7 @@ def check_new(call_tool, complete, send):
         new = [email for email in emails if not already_sent(email, notified)]
         if not new:
             return
-        important = judge(new, complete)
+        important = judge(new, complete, mail_sorter.hints())
         # Everything looked at is remembered, so an unimportant email isn't judged again every half hour.
         _save(notified + [key(email) for email in new])
         if important:

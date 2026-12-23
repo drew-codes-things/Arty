@@ -24,6 +24,7 @@ import media
 import memory_tidy
 import mood_notes
 import notify
+import openers
 import owner_watchers
 import quiet_hours
 import reply_wait
@@ -205,6 +206,16 @@ def run_check_in(schedule: dict, now: datetime):
     guarded(f"check-in {schedule['id']}", lambda: check_in_run.fire(schedule, job_services(notify.send), now))
 
 
+def run_opener(now: datetime):
+    guarded("opener", lambda: openers.look(job_services(notify.send), connections.load_config(), now))
+
+
+def start_opener(now: datetime):
+    openers.expire(now)
+    if openers.due(now):
+        start_background(run_opener, "opener", now)
+
+
 def start_style_refresh():
     if style.due() and time.time() - _style_attempt["time"] > STYLE_RETRY_SECONDS and gpu_queue.upkeep.may_start("style"):
         # Weekly: relearn how the user writes, from what they've written since (in the background).
@@ -263,6 +274,7 @@ def scheduler_tick(now: datetime):
     for schedule in due_schedules_now(now):
         guarded(f"schedule {schedule['id']}", lambda schedule=schedule: run_schedule(schedule, now))
     guarded("check-ins", lambda: check_in_run.sweep(now, start_background))
+    guarded("openers", lambda: start_opener(now))
     guarded("calendar or deadline reminders", send_calendar_and_deadline_reminders)
     guarded("style refresh", start_style_refresh)
     guarded("email watch", start_email_watch)

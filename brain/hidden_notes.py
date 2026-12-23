@@ -18,6 +18,7 @@ import meetings
 import memory_facts
 import memory_tidy
 import mood_notes
+import opener_words
 import private_check
 import prompting
 import quick_first
@@ -72,7 +73,7 @@ SIDE_PROMPT_TEMPLATES = (
     research.PAGE_PROMPT, research.PREMISE_PROMPT, research.CORRECTION_PROMPT, research.SUBJECT_PROMPT,
     research.ANSWER_PROMPT, shortcuts.RECAP_PROMPT, shortcuts.QUIZ_JUDGE_PROMPT, style.PROFILE_PROMPT, style.DRAFT_PROMPT,
     style.CHECK_PROMPT, lectures.SECTION_PROMPT, lectures.COMBINE_PROMPT, lectures.CARDS_PROMPT,
-    meetings.SUMMARY_PROMPT, meetings.COMBINE_PROMPT, meetings.ACTION_ITEMS_PROMPT, check_in_words.QUESTION_PROMPT,
+    meetings.SUMMARY_PROMPT, meetings.COMBINE_PROMPT, meetings.ACTION_ITEMS_PROMPT, check_in_words.QUESTION_PROMPT, opener_words.PROMPT,
     memory_tidy.REPLACED_PROMPT, memory_facts.EXTRACT_PROMPT, email_watch.JUDGE_PROMPT, desktop_look.PICK_PROMPT,
     example_checks.WRITER_PROMPT, private_check.CHECK_PROMPT, private_check.CHECK_SYSTEM, unknowable.UNKNOWABLE_PROMPT,
     unknowable.UNKNOWABLE_IN_CONTEXT_PROMPT, coach_words.READ_PROMPT, fact_check.CHECK_PROMPT, made_moves.MAKE_PROMPT, voice_check.REWRITE_PROMPT,

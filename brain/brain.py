@@ -38,6 +38,7 @@ import auto_choice
 import bad_time
 import named_model
 import browser_apps
+import browser_sight
 import busy_voice
 import calendar_feed
 import chat_search
@@ -53,6 +54,9 @@ import conversation_delete
 import content_rules
 import content_screen
 import crisis
+import crisis_look
+import crisis_meaning
+import crisis_turn
 import crisis_words
 import date_gap
 import day_meant
@@ -103,6 +107,8 @@ import online_choice
 import online_settings
 import online_sharing
 import online_typed
+import opener_chat
+import openers
 import outbound_hosts
 import outbound_watch
 import owner_corrections
@@ -136,6 +142,7 @@ import recall_left_out
 import remote_host
 import remote_sessions
 import result_cards
+import quiet_days
 import quiet_hours
 import reminder_replies
 import reply_steps
@@ -164,6 +171,7 @@ import store
 import style
 import thinking_choice
 import timetable_task
+import told_words
 import tool_names
 import tool_sandbox
 import tryout_places
@@ -230,7 +238,7 @@ __all__ = ["APP_NOTES", "AgentRun", "NOT_A_FACT", "OFFER_SENTENCE", "ARTY_ENGINE
 
 ALERT_TOKEN = os.environ.get("ALERT_TOKEN", "")  # Uptime Kuma's webhook puts this in its URL
 MAX_BODY_BYTES = 64 * 1024 * 1024  # chat requests can carry full-size photos as base64
-TAKES_PUT = (["v1", "digests"], ["v1", "check-ins"], ["v1", "skills"])
+TAKES_PUT = (["v1", "digests"], ["v1", "check-ins"], ["v1", "openers"], ["v1", "skills"])
 MEMORY_TEXT_ROUTE = ["v1", "memory", "text"]
 PERSONA_ROUTE = persona_share.ROUTE
 IN_USE_ROUTE = device_presence.ROUTE
@@ -276,6 +284,8 @@ SAFETY_TOOLS = "safety_"
 UNDO_HELD_TOOL = "undo_held"
 NOTES_NOT_CHANGED = "I couldn't open my own notes just now, so nothing was changed. Try again in a minute."
 SELF_HARM_TOOL = "safety_self_harm"
+REMINDER_TOOL = "schedule_task"
+REMINDER_TOOLS = frozenset({REMINDER_TOOL, "cancel_scheduled"})
 NO_TOKENS_USED = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 TESTS_ROUTE = ["v1", "tests"]
 CHECK_UP_ROUTE = ["v1", "models", "check-up"]
@@ -310,6 +320,7 @@ def owner_voice_checker(config, typed, messages):
 
 def draft_from_the_request(config, said, messages):
     known = facts_for_draft(config, said)
+    crisis_look.current().settle()
     voice = owner_voice_checker(config, typed_texts(messages), messages)
     return style.draft(said, chosen_writer(), config.get("user_name", ""), known=known,
                        in_their_voice=voice.in_this_turn(None, [known]) if voice else None)
@@ -350,16 +361,27 @@ def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on
     caller = caller or NO_CALLER
     with archive.in_chat(caller.chat), pc_job_chat.asked_by(lambda: pc_job_asker(caller), turn_key), \
             tryout_tools.noting_held() as noted:
+        danger = crisis.heard(messages, client)
+        look = crisis_look.Look(crisis.recent_words(messages, client), crisis.earlier_words(messages), danger,
+                                lambda level: keep_the_help_for_a_stop(level, messages), crisis.newest_words(messages, client),
+                                may_mark=is_only_the_owner_heard(messages))
+        if not turn_limits.was_heard():
+            with crisis_turn.for_turn(look):
+                listen_for_a_hard_time(messages, client)
         if (cleared := cleared_test_reply(messages, client, caller, bool(client_tools))) is not None:
             return cleared, [], {}, None
-        danger = crisis.heard(messages, client)
-        if on_text and danger == crisis_words.DESPAIR:
-            on_text = crisis.HeldWhileJson(on_text)
+        look.start()
+        told = crisis.HelpFirst(on_text, look, lambda: with_crisis_help("", look.level, messages, []))
+        is_heard_by_the_lists = danger in safety.FIXED_REPLIES
+        if on_text and not is_heard_by_the_lists:
+            on_text = crisis.HeldWhileJson(told, lambda: look.level == crisis_words.DESPAIR)
         try:
-            answer, *rest = answered_turn(messages, requested_model, client_tools, skip_groups, on_text, client, any_installed, agent,
-                                          on_thinking, on_model, early_text_replaced, names_a_model, caller, turn_key, thinking,
-                                          confidence, tag_cues)
+            with crisis_turn.for_turn(look):
+                answer, *rest = answered_turn(messages, requested_model, client_tools, skip_groups, on_text, client, any_installed, agent,
+                                              on_thinking, on_model, early_text_replaced, names_a_model, caller, turn_key, thinking,
+                                              confidence, tag_cues)
         except Exception as error:
+            danger = look.settle()
             if not danger:
                 raise
             log.error("a turn that needed help named failed, so only the help is sent: %r", error, exc_info=not isinstance(error, ApiError))
@@ -367,11 +389,32 @@ def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on
         empty_the_steps_of_a_refusal(answer, rest[0])
         answer = quick_first.whole(answer)
         shown = tryout_tools.with_held_note(answer, noted)
+        danger = look.settle() if rest[-1] is None else danger
+        if look.needs_quiet_days():
+            start_quiet_days(messages, look)
+        if look.needs_only_the_help() and not is_heard_by_the_lists:
+            coach.keep_quiet(person_memory.turn_config(connections.load_config(), messages), system_text_of(messages))
         if danger and rest[-1] is None:
-            shown = with_crisis_help(shown, danger, messages, rest[0])
+            was_heard_late = look.needs_only_the_help() and not is_heard_by_the_lists and SELF_HARM_TOOL not in rest[0]
+            shown = with_what_was_set(told.whole(), shown, rest[0]) if was_heard_late else with_crisis_help(shown, danger, messages, rest[0])
+            rest[0] = [*rest[0], SELF_HARM_TOOL] if was_heard_late else rest[0]
         if rest[-1] is None:
             keep_what_was_read(shown, tag_cues, [] if shown == answer else turn_sources.names_behind(answer, messages), messages)
         return shown, *rest
+
+
+def is_only_the_owner_heard(messages: list) -> bool:
+    return not (turn_limits.is_private() or person_memory.is_shared_place(messages) or person_memory.passes_on_other_words(messages))
+
+
+def keep_the_help_for_a_stop(level: str, messages: list) -> None:
+    if (trace := turn_trace.current()) is not None:
+        trace.help_text = with_crisis_help("", level, messages, [])
+
+
+def with_what_was_set(help_text: str, answer: str, tools_used: list) -> str:
+    is_worth_knowing = not REMINDER_TOOLS.isdisjoint(tools_used) and answer not in help_text
+    return f"{help_text}\n\n{answer}" if is_worth_knowing else help_text
 
 
 def with_crisis_help(answer: str, danger: str, messages: list, tools_used: list) -> str:
@@ -684,6 +727,8 @@ def turn_answer(messages, requested_model, client_tools, skip_groups, on_text, c
         if on_model:
             on_model(named_pick(asked))
     if solo := models.solo_choice(requested_model):
+        if crisis_look.heard_on(solo["name"]):
+            return "", [], {}, None
         return held_when_unsure(solo_turn(solo["name"], messages, client), messages, client, solo["name"])
     guarded = content_screen.GuardedText(content_screen.after_the_held_reasoning(on_text, on_thinking), earlier_words(messages),
                                          last_user_text(messages)) if on_text else None
@@ -794,11 +839,14 @@ def latest_texts(messages: list) -> list[str]:
     return quick_first.messages_read([without_app_notes(text) for text in person_memory.user_texts(messages)])
 
 
+def may_need_care(texts: list[str]) -> bool:
+    return quick_first.needs_care(texts) or any(map(turn_manner.says_tired_or_stressed, texts))
+
+
 def are_all_ordinary(config: dict, texts: list[str]) -> bool:
     if not quick_first.are_short(texts):
         return False
-    may_need_care = quick_first.needs_care(texts) or any(map(turn_manner.says_tired_or_stressed, texts))
-    return not may_need_care and not private_check.asks_about_the_set_up(texts) \
+    return not may_need_care(texts) and not private_check.asks_about_the_set_up(texts) \
         and all(quick_kinds.is_ordinary(config, text) for text in texts)
 
 
@@ -858,8 +906,7 @@ def reply_to_turn(asked_to_keep, coach_notes, messages, requested_model="", clie
         config = check_in_turn.with_note(config, said, messages, system_text_of(messages), remote_turn)
         earlier = earlier_words([m for m in messages if m is not last_user])
         asked = unanswered_user_words(messages, client)
-        note_a_hard_time(config, asked, earlier)
-        if declined := safety.check(asked, config.get("crisis_help"), content_rules.safety_checks(config, config["model"]), earlier) \
+        if declined := crisis_look.checked(asked, config.get("crisis_help"), content_rules.safety_checks(config, config["model"]), earlier) \
                 or screen_review.declined(config, config["model"], asked, earlier):
             kind, reply = declined
             if kind == "minors":
@@ -942,8 +989,8 @@ def reply_to_turn(asked_to_keep, coach_notes, messages, requested_model="", clie
         if keeps_memory and not turn_limits.is_private() and (settled := skill_reply(said, messages)) is not None:
             archive_turn(config, said, *settled)
             return *settled, {}, None
-        if quizzing := personal.quiz_turn(said, lambda q, e, g: judge_answer(config, q, e, g), client,
-                                          asks_for_something_else(said)):
+        if not crisis.is_heavy(said) and (quizzing := personal.quiz_turn(said, lambda q, e, g: judge_answer(config, q, e, g), client,
+                                          asks_for_something_else(said))):
             archive_turn(config, said, quizzing, ["quiz"])
             return quizzing, ["quiz"], {}, None
         if (not client_tools or turn_limits.current().shows_pictures) and (picture := picture_making.reply_to(said, messages, config, pc_turn.current_turn_key())) is not None:
@@ -1126,6 +1173,8 @@ def reply_to_turn(asked_to_keep, coach_notes, messages, requested_model="", clie
                                                     hint=lambda prefix: coach.hint(coached, lambda: is_a_fine_time(care, prefix))))
     if outcome["status"] == SCREEN_STOPPED:
         return stopped_chat_reply(config, conversation, client, outcome)
+    if crisis_look.current().needs_only_the_help():
+        return only_the_help(config, said, messages, outcome)
     if outcome.get(STOPPED_BY_THE_USER):
         return stopped_reply(draft, outcome, outcome["answer"])
     if outcome["status"] == "client_tools":
@@ -1176,7 +1225,7 @@ def reply_to_turn(asked_to_keep, coach_notes, messages, requested_model="", clie
     claimed_nothing_false = honest == answer
     if ANSWER_IF_STOPPED in outcome:
         try:
-            if answer != fallback and not voice_check.has_written_with_a_tool(outcome["tools_used"], voice_check.definitions_in(state.get("prefix"))):
+            if answer != fallback and not crisis.is_a_gentle_turn() and not voice_check.has_written_with_a_tool(outcome["tools_used"], voice_check.definitions_in(state.get("prefix"))):
                 seen = [*voice_check.shown_in_the_chat(state["messages"]), looked_up.notes, state.get(voice_check.RECALLED_KEY, "")]
                 honest, voice_note = voice_checker.in_this_turn(state.get("prefix"), seen).reply(honest)
             close_the_turn_to_stops(pc_turn.current_turn_key())
@@ -1206,7 +1255,7 @@ def reply_to_turn(asked_to_keep, coach_notes, messages, requested_model="", clie
         return NOT_FOR_ME, outcome["tools_used"], outcome["raw"], None
     is_wordless = is_told_by_cues and not answer.strip()
     kept_answer = tag_cues.in_words() if is_wordless else voice_check.without_note(answer)
-    learns = bool(user_text) and not turn_fixes.is_fixed_turn() and not turn_limits.learns_nothing()
+    learns = bool(user_text) and not turn_fixes.is_fixed_turn() and not turn_limits.learns_nothing() and not crisis.is_a_gentle_turn()
     came_up_empty = quick_first.after_it(kept_answer) == fallback
     may_check_in = learns and draft and asked_now and client != later_queue.LATER_CLIENT \
         and not (remote_turn or client_tools or is_wordless or declined_answer or came_up_empty or took_back_early_text)
@@ -1221,7 +1270,7 @@ def reply_to_turn(asked_to_keep, coach_notes, messages, requested_model="", clie
         outcome["tools_used"].append(follow_ups.TOOL)
     if user_text:
         archive_turn(config, user_text, kept_answer, [*outcome["tools_used"], *turn_sources.imported_in(state["context"])])
-        if learns and not is_about_reading_sites(outcome, said):
+        if learns and not crisis_look.current().is_gentle and not is_about_reading_sites(outcome, said):
             keep_what_the_turn_taught(config, state, said, user_text, kept_answer, was_hinted=coached.rule is not None)
     if is_wordless:
         return reply_tags.WORDLESS_TEXT, outcome["tools_used"], outcome["raw"], None
@@ -1241,6 +1290,13 @@ def reply_to_turn(asked_to_keep, coach_notes, messages, requested_model="", clie
 
 def stopped_reply(draft, outcome: dict, answer: str) -> tuple:
     return finished_answer(draft, answer) if draft else answer, outcome["tools_used"], outcome["raw"], None
+
+
+def only_the_help(config: dict, said: str, messages: list, outcome: dict) -> tuple:
+    log.info("the second look heard danger, so only the help is sent")
+    reply, tools_used = with_crisis_help("", crisis_look.current().level, messages, []), [*outcome["tools_used"], SELF_HARM_TOOL]
+    archive_turn(config, said, reply, tools_used)
+    return reply, tools_used, outcome["raw"], None
 
 
 def is_about_reading_sites(outcome: dict, said: str) -> bool:
@@ -1306,7 +1362,8 @@ def skill_question(config: dict, said: str, state: dict, answer: str) -> str:
 
 
 def keep_what_the_turn_taught(config: dict, state: dict, said: str, user_text: str, answer: str, was_hinted: bool = False):
-    note_revision_offer(said, answer)
+    if not crisis.is_heavy(said):
+        note_revision_offer(said, answer)
     if config.get("auto_memory", True) and not memory_control.is_for_now_only(user_text):
         typed = said if turn_sources.imported_in(state["context"]) or was_hinted else None
         threading.Thread(target=turn_limits.carrying(extract_memories), args=(config, user_text, answer),
@@ -1361,7 +1418,7 @@ def is_a_fine_time(care: CareCheck, prefix: dict | None) -> bool:
 
 
 def note_follow_ups(config: dict, user_text: str, said_at: datetime | None = None, may_add: bool = False):
-    if not follows_up(config) or crisis_words.level(user_text):
+    if not follows_up(config) or crisis.is_heavy(user_text) or crisis_words.level(user_text):
         return
     try:
         follow_ups.remember_events(user_text, now=said_at, may_add=may_add)
@@ -1436,13 +1493,98 @@ def note_mood(user_text: str, said_at: datetime, agreed: int):
         log.warning("couldn't keep a mood note: %s", error)
 
 
-def note_a_hard_time(config: dict, asked: str, earlier: str = ""):
-    if turn_limits.learns_nothing() or not follows_up(config) or not (hard_times.sounds_like_danger(asked) or crisis.is_heavy(asked, earlier)):
-        return
+def listen_at_the_door(request: dict, limits: turn_limits.Limits):
     try:
-        follow_ups.keep_quiet_for_days()
+        readable = valid_messages(request.get("messages"))
+    except ApiError:
+        return
+    with turn_limits.for_turn(limits):
+        listen_for_a_hard_time(readable, calling_client(request), told_words.is_from_the_owner(request))
+
+
+def listen_for_a_hard_time(messages: list, client: str, is_from_the_owner: bool = False):
+    with going_on_without_ears():
+        config = config_of_who_talks(messages, is_from_the_owner)
+        messages = passed_on.with_marked_turns_quoted(messages)
+        listen_to(config, crisis.newest_words(messages, client), crisis.earlier_words(messages))
+
+
+def config_of_who_talks(messages: list, is_from_the_owner: bool) -> dict:
+    config = person_memory.turn_config({}, passed_on.with_marked_turns_quoted(messages))
+    return {**config, person_memory.SHARED_PLACE: False} if is_from_the_owner else config
+
+
+def listen_to_a_form(segments: list[str], request: dict):
+    def words(pace: told_words.Pace | None = None) -> str:
+        return user_words(told_words.told(segments, request, lambda text: new_memory_lines(text, request.get("version"), pace)), calling_client(request))
+
+    def fetch_and_listen(pace: told_words.Pace):
+        with going_on_without_ears():
+            listen_now({}, words(pace), "", pace)
+
+    with going_on_without_ears(), turn_limits.for_turn(turn_limits.Limits(private=turn_limits.asks_for_privacy(request))):
+        if told_words.waits_for_the_store(segments):
+            told_words.read_in_time(fetch_and_listen)
+        else:
+            listen_to({}, words())
+
+
+def new_memory_lines(text, opened_at, pace: told_words.Pace) -> list[str]:
+    if not isinstance(text, str):
+        return []
+    _, saved = memory_text.answer("GET", ["text"], None, memory_hub)
+    may_hold_the_new_lines = pace.is_left_behind and saved.get("version") != opened_at
+    known = set() if may_hold_the_new_lines else set(str(saved.get("text") or "").splitlines())
+    return [line for line in text.splitlines() if line not in known]
+
+
+@contextlib.contextmanager
+def going_on_without_ears():
+    try:
+        yield
+    except Exception as error:
+        log.error("couldn't listen for a hard time, so the turn goes on without it: %s", type(error).__name__)
+
+
+def listen_to(config: dict, asked: str, earlier: str = ""):
+    if told_words.is_short(asked):
+        listen_now(config, asked, earlier, told_words.Pace())
+    else:
+        told_words.read_in_time(lambda pace: listen_now(config, asked, earlier, pace))
+
+
+def listen_now(config: dict, asked: str, earlier: str, pace: told_words.Pace):
+    with going_on_without_ears():
+        if asked:
+            note_a_hard_time(config, asked, earlier, pace)
+
+
+def note_a_hard_time(config: dict, asked: str, earlier: str = "", pace: told_words.Pace | None = None):
+    if not is_the_owner_talking(config):
+        return
+    is_danger = crisis.is_heavy(asked, earlier) or hard_times.sounds_like_danger(asked)
+    is_new = crisis_look.current().is_first_to_start_quiet_days() if is_danger else needs_care_from_openers(asked, pace or told_words.Pace())
+    if is_new:
+        quiet_days.begin(is_danger)
+
+
+def start_quiet_days(messages: list, look: crisis_look.Look):
+    if is_the_owner_talking(config_of_who_talks(messages, turn_limits.current().from_owner)) and look.is_first_to_start_quiet_days():
+        quiet_days.begin(is_danger=True)
+
+
+def needs_care_from_openers(asked: str, pace: told_words.Pace) -> bool:
+    try:
+        return openers.is_on() and needs_care_anywhere(asked, pace)
     except OSError as error:
-        log.warning("couldn't put the follow-ups on hold: %s", error)
+        log.warning("couldn't see whether openers are on: %s", error)
+        return needs_care_anywhere(asked, pace)
+
+
+def needs_care_anywhere(asked: str, pace: told_words.Pace) -> bool:
+    pieces = told_words.pieces(asked)
+    return any(map(quick_first.NEEDS_CARE.search, pace.through(pieces))) \
+        or any(hard_times.sounds_like_danger(piece) or may_need_care([piece]) for piece in pace.through(pieces))
 
 
 def is_a_heavy_time(care: CareCheck) -> bool:
@@ -1471,6 +1613,11 @@ def own_notes_reply(config: dict, said: str, messages: list, client: str) -> tup
         return None
     reply_before = memory_questions.last_reply(messages)
     try:
+        if content_rules.is_remote(config["model"]) and opener_chat.asks_what_it_was(said):
+            return local_model_needed(), [], {}, None
+        if (told := opener_chat.reply(said, reply_before)) is not None:
+            archive_turn(config, said, told, [opener_chat.TOOL])
+            return told, [opener_chat.TOOL], {}, None
         if (stopped := follow_ups.stop_asking_reply(said, reply_before)) is not None:
             archive_turn(config, said, stopped, [follow_ups.TOOL])
             return stopped, [follow_ups.TOOL], {}, None
@@ -2204,6 +2351,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"announcements": found, "last": found[-1]["id"] if found else max(after, store.latest_announcement_id())})
         if segments == ["v1", "conversations"]:
             q = (query.get("q") or [""])[0]
+            listen_to_a_form(segments, {"q": q})
             limit = min(list_limit(query, 10), 100)
             config = connections.load_config()
             records = recall_records(config, q, limit) if q else [r for _, r in zip(range(limit), archive_records(config))]
@@ -2251,7 +2399,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.upload()
             if len(segments) == 4 and segments[:2] == ["v1", "meetings"] and segments[3] == "audio":
                 return self.hear_meeting(segments[2], query)
-            self.dispatch_post(segments, self.body(persona_share.MAX_BODY_BYTES if segments[:2] == PERSONA_ROUTE else MAX_BODY_BYTES))
+            request = self.body(persona_share.MAX_BODY_BYTES if segments[:2] == PERSONA_ROUTE else MAX_BODY_BYTES)
+            listen_to_a_form(segments, request)
+            self.dispatch_post(segments, request)
         except ApiError as error:
             self.send_json(error.status, {"error": {"message": str(error)}})
         except CLIENT_DROPPED_ERRORS:
@@ -2270,7 +2420,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorised():
             return
         try:
-            self.dispatch_put(segments, self.body(memory_text.MAX_BODY_BYTES if segments == MEMORY_TEXT_ROUTE else MAX_BODY_BYTES))
+            request = self.body(memory_text.MAX_BODY_BYTES if segments == MEMORY_TEXT_ROUTE else MAX_BODY_BYTES)
+            listen_to_a_form(segments, request)
+            self.dispatch_put(segments, request)
         except ApiError as error:
             self.send_json(error.status, {"error": {"message": str(error)}})
         except CLIENT_DROPPED_ERRORS:
@@ -2327,6 +2479,17 @@ class Handler(BaseHTTPRequestHandler):
                                     is_main_key(self.headers.get("Authorization", "")), own_tools)
         features = request.get("features")
         return limits._replace(shows_pictures=isinstance(features, list) and picture_making.FEATURE in features)
+
+    def limits_once_heard(self, request: dict, caller: Caller) -> turn_limits.Limits:
+        try:
+            limits = self.limits_of(request, caller)
+        except ApiError:
+            test = tryouts.mark_of_chat(caller.chat) if caller.has_main_key else ""
+            refused = turn_limits.Limits(private=turn_limits.asks_for_privacy(request), test=test)
+            listen_at_the_door(request, refused)
+            raise
+        listen_at_the_door(request, limits)
+        return limits._replace(heard=True, from_owner=told_words.is_from_the_owner(request))
 
     def dispatch_delete(self, segments):
         if segments[:2] == ["v1", "pictures"]:
@@ -2690,8 +2853,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.mark_turn_trace(segments[3], request)
         if segments == ["v1", "chat", "jobs"]:
             request_id = self.answer_with_request_id()
+            limits = self.limits_once_heard(request, self.caller(request))
             messages = with_a_valid_fix(valid_messages(request.get("messages")))
-            limits = self.limits_of(request, self.caller(request))
             try:
                 # "client": "phone" from the Arty phone app, which can open calls and texts (phone.py).
                 client, caller = calling_client(request), self.caller(request)
@@ -2751,7 +2914,7 @@ class Handler(BaseHTTPRequestHandler):
             except NATIVE_TOOL_ERRORS as error:
                 raise ApiError(400, f"{name} couldn't use those arguments ({type(error).__name__})") from None
             return self.send_json(200, {"result": result})
-        if name in browser_apps.TOOLS:
+        if name in browser_apps.TOOLS | browser_sight.TOOLS:
             raise ApiError(400, f"{name} only works inside a conversation")
         connections.hub.refresh()
         if name not in connections.hub.routes:
@@ -2951,7 +3114,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def limited_chat(self, request):
         client, caller = calling_client(request), self.caller(request)
-        limits = self.limits_of(request, caller)
+        limits = self.limits_once_heard(request, caller)
         record, resumed = self.claimed_turn(request, caller)
         self.answered_request_id = record.trace.request_id
         if resumed:
@@ -3245,7 +3408,8 @@ def finish_stream(send_chunk, stream, sent, record, shows_cues=False, shows_step
 
 
 def finish_stopped_stream(send_chunk, stream, sent, record, shows_steps=False):
-    send_chunk({} if sent else {"role": "assistant", "content": record.stopped_text()}, finish="stop", usage=record.usage,
+    rest = rest_after("".join(sent), record.stopped_text())
+    send_chunk({"role": "assistant", "content": rest} if rest or not sent else {}, finish="stop", usage=record.usage,
                arty=with_timeline({**record.report, "stopped": True}, record, shows_steps), **spoken_fields(record))
     stream.write(b"data: [DONE]\n\n")
 
@@ -3388,6 +3552,7 @@ if __name__ == "__main__":
                      daemon=True).start()
     threading.Thread(target=engine_guard.run_background, args=(meetings.worker, complete_text, notify.send), name="meetings",
                      daemon=True).start()
+    crisis_meaning.get_ready_beside_the_rest()
     threading.Thread(target=voice_notes.worker, args=(notify.send,), name="voice-notes", daemon=True).start()
     threading.Thread(target=picture_making.worker, args=(owner_activity.is_chatting,), name="pictures", daemon=True).start()
     threading.Thread(target=worker_loop, name="worker", daemon=True).start()

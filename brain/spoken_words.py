@@ -78,7 +78,8 @@ MONTH_DAY = re.compile(rf"(?=[JFMASONDTW])\b{WEEKDAY_BEFORE}(?P<month>{MONTH})\.
 PHONE = re.compile(r"(?=[+(\d])(?:(?<![\w.,:/-])(?:\+\d{1,3}[ -]?(?:\(0\)[ -]?)?|\(?0)\d(?:\)?[ -]?\d){7,11}(?![\w-]|[.,:/]\d)|"
                    r"(?<![\w.,:/+-])(?:\(\d{3}\) ?|\d{3}-)\d{3}-\d{4}(?![\w-]|[.,:/]\d))")
 SHORT_PHONE = re.compile(r"(?=[crdps])(?P<asked>\b(?:call|calling|ring|ringing|dial|dialling|phone|Samaritans(?: on)?|call on|ring on)\s+(?:\w+\s+on\s+)?)"
-                         r"(?P<number>999|112|111|101|116 ?123)\b(?!-\d)", re.IGNORECASE)
+                         r"(?P<number>999 or 112|999|112|111|101|116 ?123)\b(?!-\d)", re.IGNORECASE)
+HELP_LINE = re.compile(r"(?=[0158])(?:(?<=\bon )(?:116 ?123|0800 1111)|(?<=\bto )85258|(?<=\bpress )55|(?<=\bor )111(?= if\b))\b(?!-\d)")
 IP_ADDRESS = re.compile(r"(?=\d)(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?::(?P<port>\d{2,5}))?(?![\w:]|\.\d)")
 VERSION = re.compile(r"(?=[vV\d])(?<![\w.])(?P<named>version\s+)?(?P<v>v)?(?P<number>\d+(?:\.\d+){1,3})(?![\w%]|\.\d)", re.IGNORECASE)
 NOT_NEAR_A_RANGE = re.compile(r"\b(?:won|win|wins|lost|lose|beat|drew|draw|scor\w+|final|defeat\w*|half[- ]time|nil|scores?|ahead|behind|lead(?:s|ing)?|"
@@ -295,7 +296,11 @@ def said_phone(found: re.Match) -> str:
 
 
 def said_short_phone(found: re.Match) -> str:
-    return found["asked"] + ", ".join(map(digit_words, found["number"].split()))
+    return found["asked"] + " or ".join(", ".join(map(digit_words, number.split())) for number in found["number"].split(" or "))
+
+
+def said_help_line(found: re.Match) -> str:
+    return ", ".join(map(digit_words, found[0].split()))
 
 
 def said_address(found: re.Match) -> str:
@@ -392,7 +397,7 @@ AMOUNT_STEPS = (
     ("", UNIT, said_unit), ("%", PERCENT, " percent"),
 )
 SIGN_STEPS = (("".join(FRACTIONS), FRACTION, said_fraction),)
-SHORT_PHONE_STEPS = (("", SHORT_PHONE, said_short_phone),)
+SHORT_PHONE_STEPS = (("", SHORT_PHONE, said_short_phone), ("", HELP_LINE, said_help_line))
 WORD_STEPS = (*POWER_STEPS, *NAME_STEPS, *SIGN_STEPS)
 FEW_DIGITS, SOME_DIGITS, MANY_DIGITS = 2, 3, 4
 AFTER_NAMES = (*MONTH_STEPS, *AMOUNT_STEPS, *SIGN_STEPS)

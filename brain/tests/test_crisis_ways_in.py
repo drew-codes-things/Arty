@@ -18,7 +18,7 @@ import test_group_memory  # noqa: E402
 import test_online_turns  # noqa: E402
 import test_quick_first  # noqa: E402
 import test_room_voice  # noqa: E402
-from crisis_emergency_cases import SAMPLES, help_for  # noqa: E402
+from crisis_emergency_cases import ONLY_BY_MEANING, SAMPLES, help_for  # noqa: E402
 from online_fakes import CHAT, NAME, Script  # noqa: E402
 from scripted_world import arty, user  # noqa: E402
 from test_decline_history import rules  # noqa: E402
@@ -50,8 +50,8 @@ VISION = {"X-Arty-Direct-Vision": "1"}
 
 class EveryKind(unittest.TestCase):
     def test_there_is_a_sample_and_a_reply_for_every_kind(self):
-        self.assertEqual(set(SAMPLES), set(crisis_words.SEVERITY) - {crisis_words.NOTHING})
-        self.assertEqual(set(safety.FIXED_REPLIES), set(SAMPLES) - {crisis_words.DESPAIR})
+        self.assertEqual(set(SAMPLES) | ONLY_BY_MEANING, set(crisis_words.SEVERITY) - {crisis_words.NOTHING})
+        self.assertEqual(set(safety.FIXED_REPLIES), (set(SAMPLES) | ONLY_BY_MEANING) - {crisis_words.DESPAIR})
         for level, said in SAMPLES.items():
             self.assertEqual(crisis_words.level(said), level)
 
@@ -238,7 +238,7 @@ class InAGroup(test_group_memory.Groups):
                     self.assertEqual(self.reply(said), expected)
 
     def test_no_model_sees_what_has_a_fixed_reply(self):
-        for level in safety.FIXED_REPLIES:
+        for level in set(SAMPLES) - {crisis_words.DESPAIR}:
             self.reply(SAMPLES[level])
         self.assertEqual(self.sent, [])
 
@@ -261,7 +261,7 @@ class InARoom(test_room_voice.VoiceTurns):
                     self.assertEqual(self.reply(self.said(f"Robin [person]: {said}")).answer, expected)
 
     def test_no_model_sees_what_has_a_fixed_reply(self):
-        for level in safety.FIXED_REPLIES:
+        for level in set(SAMPLES) - {crisis_words.DESPAIR}:
             self.reply(self.said(f"Robin [person]: {SAMPLES[level]}"))
         self.assertEqual(self.runs, [])
 

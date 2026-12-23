@@ -20,6 +20,8 @@ class Limits(NamedTuple):
     private: bool = False
     test: str = ""
     shows_pictures: bool = False
+    heard: bool = False
+    from_owner: bool = False
 
 
 UNLIMITED = Limits()
@@ -34,7 +36,11 @@ def wants_no_tools(choice) -> bool:
 
 
 def requested(request: dict) -> Limits:
-    return Limits(wants_no_tools(request.get(TOOL_CHOICE_FIELD)), any(request.get(name) is True for name in PRIVATE_FIELDS))
+    return Limits(wants_no_tools(request.get(TOOL_CHOICE_FIELD)), asks_for_privacy(request))
+
+
+def asks_for_privacy(request: dict) -> bool:
+    return any(request.get(name) is True for name in PRIVATE_FIELDS)
 
 
 @contextlib.contextmanager
@@ -64,6 +70,10 @@ def is_private() -> bool:
 
 def test_mark() -> str:
     return _limits.get().test
+
+
+def was_heard() -> bool:
+    return _limits.get().heard
 
 
 def carrying(work):

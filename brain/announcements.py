@@ -9,6 +9,7 @@ import store
 
 announced = threading.Condition()
 CHECK_IN_BUTTON = re.compile(r"c:(?P<id>\d{1,9}):(?P<action>[a-z]+)")
+OPENER_BUTTON = re.compile(r"o:(?P<action>[a-z]+)")
 ANNOUNCEMENT_WAIT_SECONDS = 55  # under Cloudflare's 100 s request limit
 
 
@@ -16,6 +17,9 @@ def record_announcement(title, message, actions, urgent, category=notify.OTHER):
     """notify.send listener: keeps a copy of each notification for the desktop and phone apps."""
     if buttons := [found for action in actions if (found := CHECK_IN_BUTTON.fullmatch(str(action.get("callback", ""))))]:
         store.add_check_in_announcement(int(buttons[0]["id"]), title, message, [found["action"] for found in buttons], category)
+        return tell_the_apps()
+    if steps := [found["action"] for action in actions if (found := OPENER_BUTTON.fullmatch(str(action.get("callback", ""))))]:
+        store.add_announcement(store.OPENER_KIND, title, message, actions=steps, category=category)
         return tell_the_apps()
     task_ids = {int(a["callback"].split(":")[1]) for a in actions if str(a.get("callback", "")).startswith("t:")}
     kind = "approval" if task_ids else "reminder" if title.startswith(("⏰", "📅")) else "alert" if urgent else "message"

@@ -3,6 +3,7 @@ import json
 import re
 import socketserver
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -357,6 +358,30 @@ class FakeDrive(_Running):
                 self.answer(204)
 
         super().__init__(ThreadingHTTPServer((LOOPBACK, 0), Handler))
+
+    @property
+    def url(self) -> str:
+        return f"http://{LOOPBACK}:{self.port}"
+
+
+class FakeRawApp(_Running):
+    def __init__(self, start: bytes, dripped: bytes = b"", drips: int = 0, pause: float = 0.02):
+        self.hung_up = threading.Event()
+        outer = self
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):
+                while self.rfile.readline() not in (b"\r\n", b""):
+                    pass
+                try:
+                    self.wfile.write(start)
+                    for _ in range(drips):
+                        self.wfile.write(dripped)
+                        time.sleep(pause)
+                except OSError:
+                    outer.hung_up.set()
+
+        super().__init__(_TCPServer((LOOPBACK, 0), Handler))
 
     @property
     def url(self) -> str:

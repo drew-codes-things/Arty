@@ -32,7 +32,7 @@ Any OpenAI client library works: set `base_url` to `http://192.0.2.13:8081/v1` a
 - `tool_choice` (optional, on chats, chat jobs and room chats, streamed or not): `"none"` makes this turn an answer in words only. The model is offered no tools (Arty's own, the connections' or the ones the request lists) and a call it writes anyway is not run or sent back; no shortcut, lookup, research, fact check, web search or code check runs for the message; nothing is remembered or learned from it; no reminder, task or answer for later is made; and it doesn't answer, undo or close anything that is waiting for the person. The safety rules, the honesty check and the reading of attached files stay as they are. A words-only turn is still kept in the chat history like any other, so an app sending text that isn't the person's own should send `"private": true` with it.
   Missing, `null`, empty or `"auto"`: the model decides, as always. `"required"`, `"any"` and a named tool (an object of type `function`, `tool` or `custom`) are accepted but **not enforced**: they behave like `"auto"`, so the reply may come without a tool call, or with a call to another tool. An object whose `type` is `none`, `auto`, `required` or `any` means the same as that word. Any other value is a 400, `allowed_tools` too, because Arty can't keep a turn to a list of tools. A `fix` on the message stops no held send or delete while `tool_choice` is `"none"`.
   A finished turn sent again with the same turn id within the hour is replayed, whatever `tool_choice` the resend carries.
-- `private` or `incognito` (optional, `true`, on chats and chat jobs): the turn is left out of the chat history, so later chats, recall and the weekly recap never see it, and Arty learns nothing from it by itself. On such a turn the model may use a tool unasked only when the tool is on Arty's own list of tools that keep nothing (reading, searching, calculating, looking at its screen and so on; the list is in `brain/private_saves.py`). Every other tool, also one from a new connection or with a name Arty doesn't know, runs only when the person's own message plainly asks for that kind of thing: "remember that ..." or "new note: ..." for memory and notes, "stick eggs on my list" for a list, "remind me at 8" for a reminder, "save this to a file" for a file. Asking for one kind doesn't allow another. Something is taken out of memory only when the message asks to forget it. A "yes" counts for the request just before it. Otherwise the call isn't run and the model is told nothing was done or saved. The wording is matched in English, so a request put another way can be refused; asking again in plain words works.
+- `private` or `incognito` (optional, `true`, on chats and chat jobs): the turn is left out of the chat history, so later chats, recall and the weekly recap never see it, and Arty learns nothing from it by itself. One thing is kept: the time of a message about danger, or of one that may need care while openers are on, without a word of it, so that Arty [starts no chat](background-jobs.md#chats-arty-starts) for seven days. On such a turn the model may use a tool unasked only when the tool is on Arty's own list of tools that keep nothing (reading, searching, calculating, looking at its screen and so on; the list is in `brain/private_saves.py`). Every other tool, also one from a new connection or with a name Arty doesn't know, runs only when the person's own message plainly asks for that kind of thing: "remember that ..." or "new note: ..." for memory and notes, "stick eggs on my list" for a list, "remind me at 8" for a reminder, "save this to a file" for a file. Asking for one kind doesn't allow another. Something is taken out of memory only when the message asks to forget it. A "yes" counts for the request just before it. Otherwise the call isn't run and the model is told nothing was done or saved. The wording is matched in English, so a request put another way can be refused; asking again in plain words works.
   Words that are marked as someone else's don't count as asking: text in quotation marks, in a code block, on a line starting with `>`, a message sent with `passed_on`, and everything after a line such as "they wrote:". Known limit: pasted text with no such mark can't be told from the person's own words, so "save this" in it counts.
   A reminder, scheduled job or background task the person asks for in a private turn keeps only the sentence that asked for it and the time, not the rest of the message or anything the model added. It stays in the list of jobs or tasks. A background task started this way may only use tools that keep nothing, and its result isn't put in the chat history; a scheduled job runs later as an ordinary job. Other things the person asks for (a note, a file, an email) are kept where such things are kept.
   Shortcuts the person types ("remember that ...", "forget ...", "change that to ...", "add milk to my list") still work, unless `tool_choice` is `"none"` too. A private turn is never offered or queued for later: a "yes" to an earlier offer is answered straight away. The tools an app sends with the request are run by that app, so the app decides what they keep.
@@ -399,7 +399,7 @@ Each run becomes a background task. A one-off schedule that only comes due more 
   - `GET /v1/groups`: `{"groups": [...], "never_remembered": [{"group", "person"}]}`, the groups where it is on and the people who said they are under 18. `GET /v1/groups/export`: every kept fact as JSON Lines, `{"group", "person", "fact", "created", "last_used"}`.
   - `POST /v1/groups/switch` `{"client", "group", "on"}`: `{"on", "changed"}`. Off deletes every fact of the group; the bots also call it when they or their owner are gone from a group.
   - `POST /v1/groups/allow` `{"client", "group", "person"}`: `{"allowed"}`, true when that person was marked as under 18 there and no longer is.
-  - `POST /v1/groups/chat` `{"client", "group", "speaker": {"id", "name"}, "messages", "own_words", "private"}`: `{"reply", "keep_history"}`; 409 when group memory is off there. `messages` holds that one person's conversation. Only the last message is learned from, and only with `"own_words": true`, which the bots leave false for forwarded and quoted messages. With `"private": true` (Discord's private replies) nothing is learned. When `keep_history` is false the bot drops what it holds of that person's conversation.
+  - `POST /v1/groups/chat` `{"client", "group", "speaker": {"id", "name"}, "messages", "own_words", "from_owner", "private"}`: `{"reply", "keep_history"}`; 409 when group memory is off there. `messages` holds that one person's conversation. Only the last message is learned from, and only with `"own_words": true`, which the bots leave false for forwarded and quoted messages. With `"private": true` (Discord's private replies) nothing is learned. When `keep_history` is false the bot drops what it holds of that person's conversation. `from_owner` is true when the bot's owner is the one speaking: a hard time in their own words then rests the openers, and other people's words never do. The bots send it on the ordinary chat routes too, for the owner's messages in a shared chat.
   - `forget-recent` above, and "forget everything from the last hour" in your own chat, also delete group facts first said in that time; the answer carries only their number (`group_facts_removed`).
 - Keys: the memory text and history routes take the same keys as the memory calls above (the main key, the app key or any approved device key); a missing, wrong or revoked key is 401, a room key is refused and a request marked as from another account is 403.
 
@@ -731,7 +731,7 @@ A read-only link to one finished result, for someone without a key. The brain co
 
 ## Announcements (what Arty tells you)
 
-- `GET /v1/announcements?after=<id>&wait=<seconds>`: everything Arty has notified you about since `after` (reminders, briefings, task results, approvals, Uptime Kuma alerts), oldest first, as `{"announcements": [{id, kind, category, title, message, task_id, actions, check_in, created}], "last": <id>}`. With `wait` (up to 55 s) it waits for one to arrive. Call with `after=0&wait=0` first to learn `last`, then follow from there. `kind` is `reminder`, `approval` (with `task_id` and `actions`, e.g. `approve`/`deny`), `answered` (an Allow card for `task_id` was answered, withdrawn or expired; see [Allow cards](#allow-cards)), `check_in` (see [Check-ins](#check-ins)), `alert` or `message`. `category` is one of the `POST /v1/notify` categories, set by whatever sent it (announcements from before categories are `other`); older apps ignore it.
+- `GET /v1/announcements?after=<id>&wait=<seconds>`: everything Arty has notified you about since `after` (reminders, briefings, task results, approvals, Uptime Kuma alerts), oldest first, as `{"announcements": [{id, kind, category, title, message, task_id, actions, check_in, created}], "last": <id>}`. With `wait` (up to 55 s) it waits for one to arrive. Call with `after=0&wait=0` first to learn `last`, then follow from there. `kind` is `reminder`, `approval` (with `task_id` and `actions`, e.g. `approve`/`deny`), `answered` (an Allow card for `task_id` was answered, withdrawn or expired; see [Allow cards](#allow-cards)), `check_in` (see [Check-ins](#check-ins)), `opener` (see [Chats Arty starts](#chats-arty-starts)), `alert` or `message`. `category` is one of the `POST /v1/notify` categories, set by whatever sent it (announcements from before categories are `other`); older apps ignore it.
 - `POST /hooks/alert?token=<ALERT_TOKEN>`: Uptime Kuma's webhook (secret in brain.env). Recorded in the feed only.
 - `POST /hooks/notify?token=<ALERT_TOKEN>` `{title, message, urgent}`: alerts from the homelab (the Proxmox host's `arty-notify`, its notification target "arty", the security watch), shown as alerts.
 - Both hooks above are server alerts, which are held by default: kept (the newest 100, urgent ones too) and never pushed. Ask "any server problems?" or "server alerts" in any chat to see the new ones: urgent ones first, then the newest, ten at a time ("show more server alerts" for the rest). Alerts delivered live are kept too, already marked as seen. At most 100 are kept: seen ones are dropped first, then unseen ordinary ones, and unseen urgent ones last. If the state file cannot be read, new alerts are kept in memory (and the reply says the file cannot be read) until it is fixed or the brain restarts. Say "turn server alerts on" to get them as they happen, and "turn server alerts off" to hold them again; set `"server_alerts": "on"` or `"held"` in `brain.json` to fix it there, and the brain.json value wins over chat. They are kept in `SERVER_ALERTS_STATE` (default `/srv/ai/brain/state/server-alerts.json`). While they are held, a service going down starts no self-heal offer either.
@@ -767,7 +767,7 @@ Fields of a provider:
 
 Both belong to the owner: they need a key (an unkeyed call gets 401) and are kept on the brain, so every app shows the same settings.
 
-**Quiet hours.** While they apply, notifications are held and sent as one summary ("While you were away: N held", category `arty`) on the first scheduler tick after they end. Switching quiet hours off releases what was held the same way. The urgent alerts below are never held. Held items are kept in `QUIET_HOURS_STATE` (default `/srv/ai/brain/state/quiet-hours.json`, newest 200). If that file cannot be read, nothing is held back.
+**Quiet hours.** While they apply, notifications are held and sent as one summary ("While you were away: N held", category `arty`) on the first scheduler tick after they end. The summary cuts each one to a line; one with buttons, and one about a [homelab plan](#homelab-plans), is sent whole on its own instead. Switching quiet hours off releases what was held the same way. The urgent alerts below are never held. Held items are kept in `QUIET_HOURS_STATE` (default `/srv/ai/brain/state/quiet-hours.json`, newest 200). If that file cannot be read, nothing is held back.
 
 | Call | Answer |
 |---|---|
@@ -915,6 +915,22 @@ All of them answer 503 when the rules can't be read or changed.
 - The rules are in the persona export with memory as `coach_rules`; a file that is brought in never makes any. "Forget the last hour" in chat deletes no rule: it names the ones made in that time and says how to delete them. `POST /v1/memory/forget-recent` deletes them, also those that are set aside, and counts them in `coach_rules_removed`, which is `null` when the rules couldn't be changed.
 - They are kept in `COACH_RULES_FILE` (default `/srv/ai/brain/state/coach-rules.json`), which goes when the last rule is deleted. It never holds chat messages (only a short fingerprint of the one a reminder answered) or a rule that waits for a yes.
 
+## Chats Arty starts
+
+An opener is one short question Arty starts a chat with, without a set time: after a long stretch of messages, after it put music on, or when a digest has something new. Off until the owner switches it on, here or in chat ("start chats yourself", "stop starting chats"). Same keys as check-ins; there is no model tool for it.
+
+| Call | Answer |
+|---|---|
+| `GET /v1/openers` | `{"enabled", "a_day", "most_a_day": 5, "said_today", "not_now_until", "waiting"}`. `not_now_until` is Unix time or null. `waiting` is null or `{"id", "title", "until"}`, and never says what it is about |
+| `PUT /v1/openers` | `{"enabled"?, "a_day"?}`: `a_day` is 1 to 5, default 2. 200 with the same answer, 400 with the reason. Switching off takes a waiting opener away |
+| `POST /v1/openers/{id}/start` | `{"alone": true}`; 200 `{"id", "chat_id", "opening"}`. `alone` is needed: `true` only while the screen is unlocked, is not shared or recorded and nobody else hears it. With `false` it is 409, no words are given and the opener still waits. 409 too when it was opened, dismissed or has expired, and when it was taken back because of a hard time |
+| `POST /v1/openers/{id}/dismiss` | 200 with the settings answer: that subject waits at least 7 days. 409 when it no longer waits |
+| `POST /v1/openers/not-now` | 200 with the settings answer: no opener for 12 hours, and the subject of a waiting one waits 7 days |
+
+There is one announcement of kind `opener` with `actions` `["start", "dismiss"]`. Its title and message are always the same ("Arty has a question for you"), so they are safe on a locked or shared screen. Unanswered, it expires after 2 hours. A message that needs care takes it back at once, whichever model it was meant for: the announcement loses its `actions`, and no opener comes for seven days. After `start` the app goes on as with a check-in: a new chat with `chat_id`, `opening` as Arty's message, sent along as an `assistant` message with the answer.
+
+When it stays silent and how it avoids repeats: [background jobs](background-jobs.md#chats-arty-starts).
+
 ## Calendar
 
 - Arty has its own calendar (the `events` table): tell it "put the dentist in for Tuesday 3pm" from any app. Tools: `calendar_add` (title, when, duration_minutes, location, notes), `calendar_events` (days), `calendar_change` and `calendar_remove` (by the #number calendar_events shows). Times like "Tuesday 3pm", "25 Dec 14:00", "24/12" (all day), "tomorrow 18:00", "every Monday 6pm" (repeats). Also callable with `POST /v1/tools/<name>`.
@@ -994,6 +1010,34 @@ run. Arty Desktop does the same with its own Allow cards: Stop withdraws every o
 model as not run (not as a no), the card says it was withdrawn, and a late press is refused.
 
 Held for approval: clicking post/send/connect/apply/delete-style buttons, submitting forms, downloading, or pressing Enter or Space (in the browser or on the desktop, and desktop clicks) while a social, mail, shopping or code-hosting site is open (list in `brain.json` > `approval`), any buy/pay/checkout button anywhere, and shell commands that push code, SSH out, POST data or send mail. Typed text is checked like a command only on lines that look like one. Reading and browsing never are.
+
+### Homelab plans
+
+Off until `HOMELAB_PLANS=on` is set ([setup](setup.md)). Two tools: `homelab_plan_make` saves a plan of 2 to 8 steps and
+changes nothing, `homelab_plan_run` `{"plan": 7}` asks for a yes and carries it out. A step is one of a fixed list, never a command:
+
+| Action | Check | Undo |
+|---|---|---|
+| `start_guest`, `stop_guest` | Proxmox says it is running, or stopped | the other one |
+| `restart_guest` | it runs again and its uptime started over | none |
+| `start_game_server`, `stop_game_server` | PufferPanel says it is running, or stopped | the other one |
+| `snapshot_desktop` | a new snapshot is listed | none |
+
+- **The card** shows every step with what it changes, its check and its undo. It is never cut: a plan longer than 1500
+  characters is not made. The yes counts for exactly that text; a run that was not approved with it is refused.
+- **Steps without an undo** are marked on the card and ask again on their own just before they run.
+- **Running**: the steps run in order, each only when the server is still in the state the plan expected. A check waits up to
+  3 minutes. The first step that fails its check ends the plan, and the finished steps are undone, last one first, each
+  checked too. A server that is already as it was before the plan is left alone. The answer names what could not be undone
+  and why, how to put that back by hand, and what was not started.
+- **Stopping it**: stopping the turn, or cancelling the background task, ends the plan before its next step and undoes it in
+  the same way. A plan that waits for its second yes ends too, but is not undone. A notification says what was done, what
+  was not and how to put it back, also when the plan had already finished.
+- **Once**: a plan runs out after 24 hours, runs once, and only one plan runs at a time. After a restart of the brain a plan
+  that was running or waiting for its second yes is marked interrupted, never carried on or undone, and a notification says
+  what is in place, what may be half done, what was put back or not started, and how to put the rest back by hand.
+  A second yes that never comes ends the plan in the same way.
+- Plans are only made and run in the owner's own chats, not in shared, private or test ones.
 
 ## Undo window for sends and deletes
 

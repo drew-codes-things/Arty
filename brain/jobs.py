@@ -255,9 +255,7 @@ def run_briefing(run: Run) -> None:
     note = [f"I left the AI model out of the email check because {skipped[0]}."] if skipped else []
     text = briefing.joined(parts) + "".join(f"\n\n{line}" for line in note)
     run.services.send(run.title, text, category=notify.ARTY)
-    seen_in_chat = briefing.joined(parts, briefing.UNTRUSTED_PARTS) + ("\n\n(News headlines were sent to Updates.)" if any(
-        name in briefing.UNTRUSTED_PARTS for name, _ in parts) else "")
-    run.services.record_chat("[daily briefing]", seen_in_chat)
+    run.services.record_chat("[daily briefing]", briefing.for_the_chat(parts))
 
 
 HANDLERS = {WATCH_PAGE: watchers.check_page, WATCH_PRICE: watchers.check_price, WATCH_SERVER: watchers.check_server,

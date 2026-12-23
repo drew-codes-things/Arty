@@ -29,7 +29,7 @@ Everything to install the brain and connect your devices, in order. The short ve
 - **A Debian 13 VM with XFCE for Arty's own PC** - its browser, Gmail window, terminal and document library.
 - **SSH from the machine you deploy from** to the Proxmox host as root (the SSH host name in `PROXMOX`, `proxmox` by
   default) and to Arty's PC (`DESKTOP`, `ai@<its address>`).
-- Optional: Uptime Kuma, Nextcloud and PufferPanel for the homelab tools, a Cloudflare tunnel for the phone apps away
+- Optional: Uptime Kuma, Nextcloud, PufferPanel and a media server for the homelab tools, a Cloudflare tunnel for the phone apps away
   from home, and a USB mic and speakers on the host for the voice assistant.
 
 ---
@@ -276,8 +276,27 @@ from Arty Desktop's tray menu > **Link a phone…**, or type the details in
   real input reaches can be missed that way, and now and then a correct script whose library rejects every made-up
   value is failed. Put an example input in the question when you want the whole script checked.
 - Homelab tools: put the keys in `/srv/ai/secrets/homelab.env` (Uptime Kuma: `UPTIME_KUMA_API_KEY`, created under
-  Settings > API Keys) and run `systemctl restart tool-hub brain`. To keep the Proxmox, Uptime Kuma and Nextcloud keys
+  Settings > API Keys) and run `systemctl restart tool-hub brain`. To keep every key but PufferPanel's
   out of the tools' reach, run `arty-key-proxy on` on the brain's container ([how it works](keys.md#the-key-proxy)).
+- Media library (off until you set it up): for a Jellyfin server on your home network, make an API key in its dashboard and
+  put `MEDIA_SERVER_URL` and `MEDIA_SERVER_KEY` in `/srv/ai/secrets/homelab.env`. Arty can then say what is new, playing or
+  coming up, search the library and say whether the last scan failed. It can also start a library scan, after your Allow. For an
+  Overseerr or Jellyseerr request app, add `MEDIA_REQUEST_URL` and `MEDIA_REQUEST_KEY`: Arty can then ask it for one film or a
+  whole series, after an Allow card with the title. The key acts as the app's owner, so the app may approve the request at once:
+  your Allow can be the last question before it starts. What your request app does with a request, such as downloading it, is up to
+  its own settings. Restart with `systemctl restart tool-hub brain`.
+  - Such a key can do anything on its server. No tool of Arty's deletes, downloads or plays anything, and
+    [`arty-key-proxy`](keys.md#the-key-proxy) holds the key to exactly the calls these tools make.
+  - Each key goes only to its own address, and a redirect is refused. Arty never shows the address or the key. Prefer `https`:
+    over plain `http` anyone on the way can read the key. A certificate your brain's container doesn't trust is refused.
+  - One call to either server takes at most 20 seconds and reads at most 4 MB.
+  - Titles and descriptions are cut, cleaned and treated as someone else's words. Who is watching is never shown.
+- Homelab plans (off by default): for jobs of more than one step Arty can write a plan, show all of it on one Allow card,
+  check every step and undo the finished ones when a check fails ([how it works](API.md#homelab-plans)). To switch them on,
+  put `HOMELAB_PLANS=on` in `/srv/ai/secrets/homelab.env` and run `systemctl restart tool-hub brain`; with the key proxy on,
+  run `arty-key-proxy on` again so it lets a clean shutdown through. This also gives Arty a tool to shut one guest down,
+  which asks first every time. The Proxmox token must be allowed to start and stop the guests (`HEAL_GUESTS`); Proxmox
+  refuses the others, and Arty's own container is never touched.
 - Backups: `arty-backup` makes an encrypted, timestamped copy of everything Arty remembers and proves it by restoring it.
   See [Backups](#backups) below.
 
@@ -526,6 +545,9 @@ is not set (Proxmox, Uptime Kuma, Nextcloud, PufferPanel, Arty's PC) simply says
 | `UPTIME_KUMA_URL`, `UPTIME_KUMA_API_KEY` | `/srv/ai/secrets/homelab.env` | Server status |
 | `NEXTCLOUD_URL` | `/srv/ai/secrets/homelab.env` | Nextcloud |
 | `PUFFERPANEL_URL`, `PUFFERPANEL_CLIENT_ID`, `PUFFERPANEL_CLIENT_SECRET` | `/srv/ai/secrets/homelab.env` | Game servers |
+| `MEDIA_SERVER_URL`, `MEDIA_SERVER_KEY` | `/srv/ai/secrets/homelab.env` | Optional: your media library (see [Optional](#8-optional)); its tools don't exist until this is set |
+| `MEDIA_REQUEST_URL`, `MEDIA_REQUEST_KEY` | `/srv/ai/secrets/homelab.env` | Optional: your own request app for films and series |
+| `HOMELAB_PLANS` | `/srv/ai/secrets/homelab.env` | Optional: `on` lets Arty make [homelab plans](API.md#homelab-plans) and shut guests down, always after your yes; off when empty |
 | `KEY_PROXY_PLAIN_HTTP` | `/srv/ai/secrets/homelab.env` | Optional: comma-separated plain http addresses the [key proxy](keys.md#the-key-proxy) may send a key to |
 | `CALENDAR_TIMEZONE` | `/srv/ai/secrets/brain.env` | Your calendar's time zone |
 | `ARTY_VOICE_CHECKER_URL` | `/srv/ai/secrets/brain.env` | Optional: your own service that helps compare drafts with your writing voice (see [Writing voice](API.md#writing-voice)); off when empty |
@@ -542,3 +564,40 @@ is not set (Proxmox, Uptime Kuma, Nextcloud, PufferPanel, Arty's PC) simply says
 | `BRAIN_URL` | each chat bot's environment | The brain ([chat-bots/](../chat-bots/)) |
 
 Restart with `systemctl restart tool-hub brain` after changing them.
+
+### MailSorter and API Watchtower
+
+Two of your own web apps Arty can read for its briefings and mail triage. Both are off until each has an address and a
+key; run `bin/set-own-apps`, or add the lines to `/srv/ai/secrets/own-apps.env` (no restart needed):
+
+| Setting | Meaning |
+|---|---|
+| `OWN_MAIL_SORTER_URL`, `OWN_MAIL_SORTER_KEY` | MailSorter's address and a key for Arty |
+| `OWN_API_WATCHTOWER_URL`, `OWN_API_WATCHTOWER_KEY` | API Watchtower's address and a key for Arty |
+
+The rules for the address and the key are those of [your other apps](acting-in-your-apps.md#setting-it-up). Arty sends one
+`GET` with `Authorization: Bearer <key>` and nothing else, so it can't move, delete or answer mail through them. Give it a
+key that can only read. Each app needs one address that answers in exactly this shape. A missing or extra field, another
+type, a time without its time zone, more than 500 groups or APIs or a name over 200 characters refuses the whole answer.
+
+MailSorter, `GET /api/v1/groups`. `from` is the bare email address, and `mails` lists what is in the group now. `checkedAt`
+is when the mail was last sorted, at most 24 hours ago:
+
+```json
+{"checkedAt": "2026-12-23T07:25:00+00:00",
+ "groups": [{"name": "Work", "needsAnswer": true, "mails": [{"from": "sam@example.org", "subject": "Rota for January"}]},
+            {"name": "Offers", "needsAnswer": false, "mails": []}]}
+```
+
+API Watchtower, `GET /api/v1/status`. `status` is `up` or `down`, `changedAt` is when it last went from one to the other
+(`null` if never), and `checkedAt` is the last round of checks, at most 3 hours ago:
+
+```json
+{"checkedAt": "2026-12-23T07:25:00+00:00",
+ "apis": [{"name": "Payments", "status": "down", "changedAt": "2026-12-23T05:10:00+00:00"},
+          {"name": "Weather", "status": "up", "changedAt": "2026-12-22T21:40:00+00:00"},
+          {"name": "Maps", "status": "up", "changedAt": null}]}
+```
+
+The field names live in `brain/mail_sorter.py` and `brain/api_watchtower.py`, one small file per app. What Arty does with
+the answers is in [Background jobs](background-jobs.md#mailsorter-and-api-watchtower).

@@ -12,10 +12,13 @@ import unicodedata
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import api_watchtower
 import calendar_feed
 import email_watch
+import mail_sorter
 import store
 import weather
+from own_web_apps import WebAppError
 
 PREFIX = "BRIEFING:"
 KINDS = ("morning", "evening")
@@ -31,7 +34,11 @@ MAX_HEADLINES = 5
 HEADLINE_CHARS = 120
 SEARCH_TITLE = re.compile(r"^\d+\.\s+(?P<title>\S.*?)(?:\s+\(\d{4}-\d{2}-\d{2}\))?\s*$")
 SEARCH_FAILED = re.compile(r"^(search is unavailable|no results for|unknown tool|tool error|tool unavailable|blocked)", re.IGNORECASE)
-UNTRUSTED_PARTS = ("news",)
+UNTRUSTED_PARTS = {"mail_groups": "mail groups", "apis": "API names", "news": "news headlines"}
+MOST_NAMES = 5
+MOST_NAME_CHARS = 40
+UNNAMED = "no name"
+MARKS_IN_A_NAME = " ,;()&'+-"
 
 log = logging.getLogger("brain.briefing")
 
@@ -97,12 +104,12 @@ def reminders(day: date, zone: ZoneInfo | None) -> list[str]:
             if s.get("message") and s.get("next_run") and datetime.fromtimestamp(s["next_run"], zone).date() == day]
 
 
-def email(call_tool, complete) -> tuple[list[str], list[str]]:
+def email(call_tool, complete, waiting: frozenset = frozenset()) -> tuple[list[str], list[str]]:
     """(the important unread emails, problems checking)."""
     emails, problem = email_watch.fetch(call_tool)
     if problem:
         return [], [f"I couldn't check your email ({problem})."]
-    important = email_watch.judge(emails, complete)
+    important = email_watch.judge(emails, complete, waiting)
     return (email_watch.bullets(important, bold=False).splitlines() if important else []), []
 
 
@@ -143,19 +150,62 @@ def unread_count(call_tool) -> tuple[list[str], list[str]]:
     return [f"Unread email: {count}."], []
 
 
+def without_link_marks(text: str) -> str:
+    return "".join(character if character in MARKS_IN_A_NAME or unicodedata.category(character)[0] in "LMN" else " "
+                   for character in text)
+
+
+def outside_name(name: str) -> str:
+    cleaned = email_watch.clean(without_link_marks(plain_headline(name)))
+    return f'"{cleaned[:MOST_NAME_CHARS].strip() or UNNAMED}"'
+
+
+def listed(shown: list[str], total: int) -> str:
+    more = total - len(shown)
+    return ", ".join(shown) + (f" and {more} more" if more > 0 else "")
+
+
+def groups_told(waiting: mail_sorter.Waiting) -> tuple[frozenset, str]:
+    shown = [f"{outside_name(name)} ({count})" for name, count in waiting.counts[:MOST_NAMES]]
+    return waiting.mails, f"Mail that needs an answer: {listed(shown, len(waiting.counts))}." if shown else ""
+
+
+def mail_groups(now: float) -> tuple[frozenset, str, list[str]]:
+    try:
+        return *mail_sorter.waiting(now, groups_told), []
+    except WebAppError:
+        return frozenset(), "", ["I couldn't check MailSorter just now."]
+
+
+def changes_told(changes: api_watchtower.Changes) -> str:
+    return " ".join(f"{label}: {listed([outside_name(name) for name in names[:MOST_NAMES]], len(names))}."
+                    for label, names in (("APIs down", changes.down), ("APIs back up", changes.back)) if names)
+
+
+def api_changes(now: float) -> tuple[str, list[str]]:
+    try:
+        return api_watchtower.changes(now, changes_told), []
+    except WebAppError:
+        return "", ["I couldn't check API Watchtower just now."]
+
+
 def compose(kind: str, call_tool, complete, place: dict | None = None, now: float | None = None,
             extras: frozenset = frozenset(), news_query: str = NEWS_QUERY, zone: ZoneInfo | None = None) -> list[tuple[str, str]]:
     now = time.time() if now is None else now
     today = datetime.fromtimestamp(now, zone).date()
     day = today if kind == "morning" else today + timedelta(days=1)
     events, problems = calendar(day, today, zone)
-    important, email_problems = email(call_tool, complete) if kind == "morning" else ([], [])
+    waiting, groups_line, groups_problems = mail_groups(now)
+    apis_line, apis_problems = api_changes(now)
+    important, email_problems = email(call_tool, complete, waiting) if kind == "morning" else ([], [])
     unread, unread_problems = unread_count(call_tool) if "unread" in extras else ([], [])
     news, news_problems = headlines(call_tool, news_query) if "news" in extras else ([], [])
     parts = [
         ("greeting", "Good morning. Here's your day." if kind == "morning" else "Good evening. Here's tomorrow."),
         ("summary", " ".join(servers(call_tool) + weather_line(kind, place, zone) + unread + problems + email_problems
-                             + unread_problems + news_problems)),
+                             + unread_problems + news_problems + groups_problems + apis_problems)),
+        ("mail_groups", groups_line),
+        ("apis", apis_line),
         ("calendar", section("Calendar:", events)),
         ("reminders", section("Reminders:", reminders(day, zone))),
         ("deadlines", section("Deadlines coming up:", deadlines(DEADLINE_DAYS[kind], now, zone))),
@@ -166,8 +216,14 @@ def compose(kind: str, call_tool, complete, place: dict | None = None, now: floa
     return [(name, text) for name, text in parts if text]
 
 
-def joined(parts: list[tuple[str, str]], leave_out: tuple[str, ...] = ()) -> str:
-    return "\n\n".join(text for name, text in parts if name not in leave_out)
+def joined(parts: list[tuple[str, str]]) -> str:
+    return "\n\n".join(text for _, text in parts)
+
+
+def for_the_chat(parts: list[tuple[str, str]]) -> str:
+    kept = joined([(name, text) for name, text in parts if name not in UNTRUSTED_PARTS])
+    left_out = ", ".join(UNTRUSTED_PARTS[name] for name, _ in parts if name in UNTRUSTED_PARTS)
+    return kept + (f"\n\n({left_out[:1].upper()}{left_out[1:]} were sent to Updates.)" if left_out else "")
 
 
 def build(kind: str, call_tool, complete, place: dict | None = None, now: float | None = None, zone: ZoneInfo | None = None) -> str:

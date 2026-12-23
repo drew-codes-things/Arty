@@ -422,6 +422,7 @@ def finish_running_task(task_id: int, status: str, result: str) -> bool:
 
 ANNOUNCEMENTS_KEPT = 500
 CHECK_IN_KIND = "check_in"
+OPENER_KIND = "opener"
 
 
 def add_announcement(kind: str, title: str, message: str, task_id: int | None = None, actions: list[str] | None = None,
@@ -457,6 +458,16 @@ def reword_check_in(check_in_id: int, title: str, message: str, is_over: bool = 
     with write_lock, connect() as connection:
         connection.execute("UPDATE announcements SET title = ?, message = ?, actions = CASE WHEN ? THEN NULL ELSE actions END WHERE check_in = ?",
                            (title, message, int(is_over), check_in_id))
+
+
+def close_announcements(kind: str, title: str, message: str) -> None:
+    with write_lock, connect() as connection:
+        connection.execute("UPDATE announcements SET title = ?, message = ?, actions = NULL WHERE kind = ? AND actions IS NOT NULL", (title, message, kind))
+
+
+def announcement_times(kind: str) -> list[float]:
+    with connect() as connection:
+        return [row["created"] for row in connection.execute("SELECT created FROM announcements WHERE kind = ?", (kind,)).fetchall()]
 
 
 def list_announcements(after: int = 0, limit: int = 50) -> list[dict]:

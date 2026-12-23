@@ -20,6 +20,7 @@ for name, place in (("BRAIN_DB", "arty.db"), ("BRAIN_FILES", "files")):
 
 import brain  # noqa: E402,F401
 import connections  # noqa: E402
+import crisis_meaning  # noqa: E402
 import engine_guard  # noqa: E402
 import engine_key  # noqa: E402
 import models  # noqa: E402
@@ -58,7 +59,7 @@ class Recorder(http.server.BaseHTTPRequestHandler):
 class Engine(unittest.TestCase):
     def setUp(self):
         self.engine = self.started()
-        for module in (connections, engine_guard, models, engine_key):
+        for module in (connections, crisis_meaning, engine_guard, models, engine_key):
             patch = unittest.mock.patch.object(module, "ARTY_ENGINE_URL", self.engine.url)
             patch.start()
             self.addCleanup(patch.stop)
@@ -114,6 +115,11 @@ class Engine(unittest.TestCase):
         call = engine_guard.EngineCall("https://engine.example.org/api/chat", 5)
         self.assertIsInstance(call.connection, http.client.HTTPSConnection)
         self.assertEqual(call.connection.port, 443)
+
+    def test_the_second_look_by_meaning_sends_the_key(self):
+        with self.assertRaises(KeyError):
+            crisis_meaning.meanings_of(["hello"], 5)
+        self.assertEqual(self.engine.seen, [("/api/embed", f"Bearer {KEY}")])
 
     def test_no_module_opens_its_own_way_to_the_engine(self):
         opens = [path.name for path in sorted(BRAIN_FOLDER.glob("*.py"))

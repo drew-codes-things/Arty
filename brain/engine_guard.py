@@ -182,6 +182,10 @@ def is_cancelled(work) -> bool:
     return isinstance(work, BackgroundWork) and bool(work.is_cancelled) and bool(work.is_cancelled())
 
 
+def is_this_work_cancelled() -> bool:
+    return is_cancelled(_housekeeping.get())
+
+
 def wait_for_manual_rpc(model: str = "") -> None:
     work = _housekeeping.get()
     if not work:

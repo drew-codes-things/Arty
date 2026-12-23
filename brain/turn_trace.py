@@ -73,6 +73,7 @@ class TurnTrace:
         self.card_wait_ms = 0
         self.waited_for_a_card = False
         self.stopped = False
+        self.help_text = ""
         self.has_spoken_first = False
         self.hang_ups: list = []
 

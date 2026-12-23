@@ -152,8 +152,8 @@ if [ "${#artybox_characters[@]}" -gt 0 ]; then
   [ -z "$artybox_characters_manifest" ] || cp -- "$artybox_characters_manifest" "$own_apps_folder/artybox-characters/artybox-addons.json"
   artybox_parts+=(artybox-characters)
 fi
-tar czf "$bundle" --exclude=services/arty-desktop-egress.service --exclude='mcp/test_*.py' brain/*.py brain/persona.md brain/system-prompt.md brain/safety-prompt.md brain/brain.json \
-  mcp/*.py mcp/tool-hub.json hub/tool_hub.py hub/web_host.py hub/secret_scrub.py hub/public_proxy.py hub/key_proxy.py hub/tool_account.py "$PINNED_DESKTOP_KEY" bin/ai-pull bin/ai-models bin/ai-use bin/ai-toolless bin/ai-engine-lib bin/arty-backup bin/arty-remote-access bin/arty-key-proxy bin/arty-own-account bin/arty-settings-file services/own-account/*.conf services/*.service \
+tar czf "$bundle" --exclude=services/arty-desktop-egress.service --exclude='mcp/test_*.py' brain/*.py brain/persona.md brain/system-prompt.md brain/safety-prompt.md brain/brain.json brain/crisis-examples.txt \
+  mcp/*.py mcp/tool-hub.json hub/tool_hub.py hub/web_host.py hub/secret_scrub.py hub/sight_risk.py hub/public_proxy.py hub/key_proxy.py hub/tool_account.py "$PINNED_DESKTOP_KEY" bin/ai-pull bin/ai-models bin/ai-use bin/ai-toolless bin/ai-engine-lib bin/arty-backup bin/arty-remote-access bin/arty-key-proxy bin/arty-own-account bin/arty-settings-file services/own-account/*.conf services/*.service \
   services/*.timer services/*.socket doclib/*.py doclib/retrieval_set.json \
   apps/ios/index.html apps/ios/app.css apps/ios/sw.js apps/ios/manifest.webmanifest apps/ios/js/*.js apps/ios/js/vendor/*.js \
   apps/ios/fonts/*.ttf apps/ios/icons/*.png -C "$own_apps_folder" own-apps.json home-owned-extra.txt own-account-add-on.conf "${artybox_parts[@]}"
@@ -209,7 +209,7 @@ mkdir -p /srv/ai/brain/state
 install -d -m 700 /srv/ai/backups
 install -m 644 deploy/mcp/* /srv/ai/mcp/
 install -d /srv/ai/hub
-install -m 644 deploy/hub/tool_hub.py deploy/hub/web_host.py deploy/hub/secret_scrub.py deploy/hub/public_proxy.py deploy/hub/key_proxy.py deploy/hub/tool_account.py /srv/ai/hub/
+install -m 644 deploy/hub/tool_hub.py deploy/hub/web_host.py deploy/hub/secret_scrub.py deploy/hub/sight_risk.py deploy/hub/public_proxy.py deploy/hub/key_proxy.py deploy/hub/tool_account.py /srv/ai/hub/
 install -m 644 deploy/desktop_known_hosts /srv/ai/mcp/workspace_known_hosts
 install -m 755 deploy/bin/* /usr/local/bin/
 chmod 644 /usr/local/bin/ai-engine-lib
@@ -283,6 +283,7 @@ systemctl is-active tool-hub brain docs-library
 rm -rf /srv/ai/apps/ios.old /srv/ai/apps/artybox/site.old
 [ ! -d /srv/ai/apps/beta/ios ] || echo "the old copy at /srv/ai/apps/beta/ios was left in place: delete it once the new one is checked"'
 REMOTE
+scp -q arty-pc/page_sight.py "$DESKTOP:.local/browser-agent/page_sight.py"
 scp -q arty-pc/browser_agent.py "$DESKTOP:.local/browser-agent/browser_agent.py"
 scp -q arty-pc/web_host.py "$DESKTOP:.local/browser-agent/web_host.py"
 doc2text_upload=$(ssh "$DESKTOP" mktemp)

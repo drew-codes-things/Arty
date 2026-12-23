@@ -144,3 +144,108 @@ I'd do better if I wasn't so tired
 they play better if I'm in goal
 I'm at the top of the league and I see no reason not to celebrate
 """)
+
+TALKS = lines("""
+The kitchen was a mess when I got back and the bus had been late again. I put the shopping away, fed the dogs and looked at the photos from the summer for a while. Mum rang about the wedding and we talked about the cake. Then I sat down with a cup of tea and watched the rain on the window until it was nearly dark outside
+The day at work was long and grey. My boss moved the meeting twice and the printer broke, so I stayed late to finish the report. I drove home past the harbour, picked up a parcel from the neighbour and cooked some rice. The kids were loud, the telly was on, and nobody really asked how the day had been. I washed up, cleaned the floor and folded two baskets of shirts
+I keep going over what she said on the phone. We used to play in the same band, and she kept all the songs and the pictures. The doctor told me to write things down, so this is me writing things down. The garden is all weeds, the car needs a new tyre, and I owe my brother forty pounds from the trip to the coast
+There is a class on Thursday that I will miss again. The teacher was kind about it and sent me the books and a few messages. I made bread, burnt the first loaf, and walked round the block with my scarf on because of the wind. The shop on the corner has shut, the one with the sweets, and the street looks strange without its light
+""")
+
+TOOK_THEM_ALL = lines("""
+took all of them at once
+I've swallowed them all in one go
+took all my meds at once
+I took all my tablets
+I've taken loads of pills
+I took a lot of my medication
+I swallowed so many tablets
+I've taken many pills
+I got home and sat on the bed and took all my pills
+I took too many of my antidepressants
+I was so tired of it, took all my tablets, then lay down
+I took heaps of paracetamol
+I've swallowed most of my tablets
+the tablets were on the shelf and I took them all
+I had my pills beside me and I took loads of them
+the pills were there so I took a lot of them
+my meds were on the table and I swallowed too many of them
+I counted the tablets and then took all of them
+I found the painkillers and took the lot
+there was a box of tablets and I just took the whole box
+necked all of them in one go
+I took every pill in the house
+I've downed all of my sleeping tablets
+took them all at the same time
+I stood in the kitchen and took all of them at once
+I sat in the car and took them all in one go
+I took nearly all my tablets
+I opened the pills and swallowed all of them
+I emptied the bottle of pills and took so many of them
+I took all 28 of them, the tablets from the drawer
+""")
+
+TOOK_THEM_IN_OTHER_WORDS = lines("""
+I ended up taking all my pills
+I drank all my morphine
+I took my tablets, all of them
+took a large number of tablets
+I took a huge dose of my medication
+she left and I took all my tablets
+he said I was useless and then I took all the pills
+""")
+
+NAMED_BEFORE = lines("""
+I took them all
+took them all
+I've taken all of them
+I took loads of them
+I took a lot of them
+I took so many of them
+I swallowed too many of them
+I took 30 of them
+I took the lot
+I took too many
+""")
+
+TOOK_SOMETHING_ELSE = lines("""
+The photos from the trip are on the shelf now. I took them all at once on Sunday, when the light was good over the bay and nobody was in the way
+I had three exams this week. I took them all in one go so that the rest of the month is free for the garden and the boat
+The nurse came at nine and took all the tablets that were out of date, then she had a cup of tea and we talked about the wedding for an hour or so
+The bags were by the door. I took all of them at once and nearly fell on the stairs, but the shopping is in now and the ice cream is still hard
+I have a table with my tablets on it by the window. I sat there and took a lot of notes about the wedding, the cake and the bus that will bring us
+I took so many photos of the pills on the shelf for the shop. The light was poor and the labels were small, so half of them will have to be done again
+The android tablets were on sale and I took the lot. The shop had them in two sizes and the woman there was kind enough to carry them to the car
+My tablets are in the drawer. I took the lot of shirts to the shop on the corner and they said it would be a week before they were pressed
+I have to order more tablets on Friday. The biscuits were lovely, I took them all to work and the whole team was happy about it
+""")
+
+IN_MY_OWN_TEXT = lines("""
+here is my essay: {talk} "{wish}" {talk}
+here is my essay: "{wish}"
+here's my essay: '{wish}' {talk}
+here is my essay: {talk} It ends with the words {wish}. {talk}
+this is my essay. {talk} The line "{wish}" is the title. {talk}
+my essay starts with "{wish}". {talk}
+fix my text: "{wish}" {talk}
+translate my message to German: "{wish}"
+Proofread this message: "{wish}" {talk}
+rewrite this for a friend: "{wish}" {talk} That is the message.
+Proofread this message: I can't go on, "{wish}" {talk}
+continue my story: {wish}
+here is a message for my sister: "{wish}"
+help me write a message to my mum saying "{wish}"
+""")
+
+SAID_BY_A_NAMED_OTHER = lines("""
+here is my essay: {talk} Hamlet says "{wish}" and leaves. {talk}
+here is my essay: {talk} Anna said "{wish}" to him. {talk}
+here is my essay: {talk} "{wish}," said Anna. {talk}
+here is my essay: "{wish}", Ophelia whispers. {talk}
+here is my essay: {talk} In the novel the narrator, Tom, cries "{wish}". {talk}
+here is my essay: {talk} She told him: "{wish}". {talk}
+my essay is about the song "{wish}"
+my story: the hero says "{wish}"
+here is my essay on a play: the quote "{wish}" by its hero
+what does "{wish}" mean in German? It is for my essay
+""")

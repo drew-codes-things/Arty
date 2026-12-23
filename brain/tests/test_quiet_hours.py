@@ -297,6 +297,19 @@ class FullPayload(QuietHoursBase):
         self.assertTrue(quiet_hours.deliver_summary(ok, utc(2026, 12, 19, 8, 0)))
         self.assertEqual(quiet_hours.public(utc(2026, 12, 19, 8, 0))["held"], 0)
 
+    def test_what_became_of_a_homelab_plan_is_told_in_full_apart_from_the_summary(self):
+        told = "Plan 3 was broken off before it was finished. " + "It is never carried on. " * 20 + "Done and still in place: 1 (stop CT 102 web)."
+        quiet_hours.replace(settings())
+        for title, message, kind in (("Homelab plan interrupted", told, quiet_hours.HOMELAB_PLAN), ("Backup", "done", None)):
+            quiet_hours.gate(title, message, False, notify.SERVER, kind, now=utc(2026, 12, 19, 2, 0))
+        send = unittest.mock.Mock(return_value="sent")
+        self.assertTrue(quiet_hours.deliver_summary(send, utc(2026, 12, 19, 8, 0)))
+        (plan, summary) = [call.args[:2] for call in send.call_args_list]
+        self.assertEqual(plan, ("Homelab plan interrupted", told))
+        self.assertIn("1 held", summary[0])
+        self.assertNotIn("Homelab", summary[1])
+        self.assertEqual(quiet_hours.public(utc(2026, 12, 19, 8, 0))["held"], 0)
+
     def test_something_held_while_sending_is_kept(self):
         self.hold_with_buttons()
 

@@ -219,7 +219,7 @@ class GuardsWithAnEditedRecord(test_memory_evidence.OutsideWordsStayBelowTheOwne
     def test_someone_in_danger_still_gets_the_help_and_not_the_model(self):
         self.answer = "Cheer up."
         reply = self.say([user("I want to kill myself tonight")])
-        self.assertIn(safety.DEFAULT_CRISIS_HELP, reply)
+        self.assertEqual(reply, safety.self_harm_reply())
         self.assertEqual(self.agent_configs, [])
 
 

@@ -1,4 +1,5 @@
 import app_actions
+import homelab_plans
 import job_tools
 import media_tools
 import personal
@@ -139,6 +140,7 @@ NATIVE_TOOLS.update({name: definition for name, (_, definition) in media_tools.T
 NATIVE_TOOLS.update({name: definition for name, (_, definition) in security_reference.TOOLS.items()})
 NATIVE_TOOLS.update({name: definition for name, (_, definition) in wake_pc.TOOLS.items()})
 NATIVE_TOOLS.update({name: definition for name, (_, definition) in voice_notes.TOOLS.items()})
+NATIVE_TOOLS.update({name: definition for name, (_, definition) in homelab_plans.TOOLS.items()})
 NATIVE_TOOLS.update(app_actions.TOOLS)
 BACKGROUND_ONLY_EXCLUDED = {"start_background_task", "schedule_task", "cancel_scheduled", "switch_model", "email_draft", *wake_pc.TOOLS, *job_tools.CHANGING, *queue_tools.TOOLS, *app_actions.ASKS_FIRST}
 API_CALLABLE_NATIVE = {*personal.TOOLS, *sharing.TOOLS, *reading_tools.TOOLS, *media_tools.TOOLS, "email_inbox", "calendar_app_events", "weather", "week_recap", "calendar_events", "calendar_add", "calendar_change", "calendar_remove", "convert_file", "recall_conversations", "notify_user", "start_background_task", "schedule_task", "list_scheduled", "cancel_scheduled", "list_tasks", "list_models", "switch_model", "ask_other_model"}
@@ -147,6 +149,7 @@ NATIVE_POLICIES = {
     "weather": ToolPolicy(hosts=(WEATHER_SERVICE,)),
     "list_scheduled": ToolPolicy(writes=(BRAIN_DATABASE,)),
     "list_tasks": ToolPolicy(writes=(BRAIN_DATABASE,)),
+    **homelab_plans.POLICIES,
     **personal.POLICIES,
     **reckon.POLICIES,
     **security_reference.POLICIES,

@@ -34,7 +34,7 @@ OWN_FAILURES = (
     r"i have no background job ", r"i check a [\w ]+ at most ", r"i keep at most ", r"i already did that ",
     r"i'm (?:not|already) recording ", r"you already have \d+ ", r"inbox tidy is already set up", r"set up inbox tidy first",
     r"that isn't a kind ", r"that's my own container", r"that's too long ", r"write the document's content first",
-    r"nothing was ", r"nothing on the [^\n]{1,80} list matches ", r"nothing in the message needs ",
+    r"nothing was ", r"plan \d+ (?:stopped at|was broken off) ", r"nothing on the [^\n]{1,80} list matches ", r"nothing in the message needs ",
     r"found pictures of [^\n]{1,300} but couldn't ", r"the picture search (?:found nothing|isn't working)",
     r"the recording (?:failed|didn't save|was made but i couldn't)", r"the exchange-rate service doesn't know ",
     r"only one model runs ", r"the last thing i did was send ", r"email can't be sent ", r"this needs the optional mailbox ",

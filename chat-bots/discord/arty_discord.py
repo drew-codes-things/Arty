@@ -134,7 +134,8 @@ def trimmed(history: list) -> list:
 
 
 def ask_brain(messages: list[dict], channel_key: str) -> str:
-    body = json.dumps({"model": "Arty", "messages": messages, "client": CLIENT_NAME, "chat_id": f"{CLIENT_NAME}-{channel_key}"}).encode()
+    body = json.dumps({"model": "Arty", "messages": messages, "client": CLIENT_NAME, "chat_id": f"{CLIENT_NAME}-{channel_key}",
+                       "from_owner": True}).encode()
     request = urllib.request.Request(BRAIN_URL, data=body, headers={"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"})
     with urllib.request.urlopen(request, timeout=BRAIN_TIMEOUT_SECONDS) as response:
         return json.loads(response.read())["choices"][0]["message"]["content"].strip() or "(no reply)"
@@ -238,7 +239,7 @@ def switch_group(group: str, on: bool) -> bool:
 def ask_in_group(group: str, person: int, name: str, messages: list[dict], own_words: bool, private: bool = False) -> dict:
     status, body = brain_call("POST", f"{GROUPS_PATH}/chat", {
         "client": CLIENT_NAME, "group": group, "speaker": {"id": f"{CLIENT_NAME}:{person}", "name": name},
-        "own_words": own_words, "private": private, "messages": messages}, BRAIN_TIMEOUT_SECONDS)
+        "from_owner": person == OWNER_ID, "own_words": own_words, "private": private, "messages": messages}, BRAIN_TIMEOUT_SECONDS)
     if status == 409:
         raise GroupMemoryIsOff(group)
     if status != 200:

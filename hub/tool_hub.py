@@ -23,6 +23,7 @@ from mcp.types.jsonrpc import CONNECTION_CLOSED
 
 import public_proxy
 import secret_scrub
+import sight_risk
 import tool_account
 import web_host
 
@@ -52,6 +53,7 @@ MCP_ERROR_STATUS = {METHOD_NOT_FOUND: 404, INVALID_PARAMS: 422}
 LOCAL_DEFINITIONS = ("$defs", "definitions")
 WEB_READING_TOOLS = {("fetch", "fetch"): "url", ("research", "read_document"): "path_or_url"}
 WEB_SCHEMES = ("http://", "https://")
+CLICK_BY_SIGHT = ("workspace", "browser_sight_click")
 OWN_APP_REFUSAL = "{host} is one of the user's own apps behind the starfire sign-in, so the tools never read it"
 PUBLIC_PROXY_MARK = "{public_proxy}"
 ENGINE_URL = "http://127.0.0.1:11438"
@@ -518,6 +520,13 @@ def fetch_refusal(server: str, tool: str, arguments: dict, own_apps: Path | None
     return OWN_APP_REFUSAL.format(host=host_of(url)) if is_own_app else ""
 
 
+def sight_refusal(server: str, tool: str, arguments: dict, key: str) -> str:
+    if (server, tool) != CLICK_BY_SIGHT:
+        return ""
+    approval = arguments.pop(sight_risk.APPROVAL, None)
+    return sight_risk.refusal(key, arguments, approval)
+
+
 def error_body(message: str) -> dict:
     return {"detail": message}
 
@@ -590,6 +599,9 @@ def handler_for(hub: Hub, key: str, own_apps: Path | None = None):
             if refusal := fetch_refusal(server, tool, arguments, own_apps):
                 log.info("refused %s/%s: %s", server, tool, refusal)
                 return 403, error_body(refusal)
+            if refusal := sight_refusal(server, tool, arguments, key):
+                log.info("held %s/%s until the user agrees", server, tool)
+                return 200, refusal
             log.info("calling %s/%s", server, tool)
             try:
                 return result_response(hub.call(server, tool, arguments))

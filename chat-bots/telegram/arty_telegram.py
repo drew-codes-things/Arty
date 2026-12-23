@@ -65,7 +65,8 @@ GROUP_COMMAND_IN_PRIVATE = ("Send /groupmemory on in the group itself. Here, /gr
                             "/groupmemory off with a group's number switches it off there.")
 GONE_STATUSES = ("left", "kicked")
 GONE_ERRORS = ("forbidden", "chat not found", "upgraded to a supergroup", "user not found", "member not found", "participant_id_invalid")
-NOT_OWN_WORDS_ENTITIES = {"blockquote", "expandable_blockquote", "code", "pre", "text_mention"}
+QUOTE_ENTITIES = {"blockquote", "expandable_blockquote"}
+NOT_OWN_WORDS_ENTITIES = QUOTE_ENTITIES | {"code", "pre", "text_mention"}
 FORWARD_MARKERS = ("forward_origin", "forward_from", "forward_from_chat", "forward_from_message_id", "forward_sender_name",
                    "forward_signature", "forward_date", "is_automatic_forward")
 
@@ -151,7 +152,8 @@ def telegram(method: str, http_timeout: int = 30, **params):
 
 
 def ask_brain(messages: list[dict], chat_id: int) -> str:
-    body = json.dumps({"model": "Arty", "messages": messages, "client": CLIENT_NAME, "chat_id": f"{CLIENT_NAME}-{chat_id}"}).encode()
+    body = json.dumps({"model": "Arty", "messages": messages, "client": CLIENT_NAME, "chat_id": f"{CLIENT_NAME}-{chat_id}",
+                       "from_owner": True}).encode()
     request = urllib.request.Request(BRAIN_URL, data=body, headers={"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"})
     try:
         with urllib.request.urlopen(request, timeout=BRAIN_TIMEOUT_SECONDS) as response:
@@ -453,6 +455,16 @@ def is_forwarded(message: dict) -> bool:
     return any(message.get(marker) for marker in FORWARD_MARKERS)
 
 
+def has_entity(message: dict, kinds: set[str]) -> bool:
+    entities = [*(message.get("entities") or []), *(message.get("caption_entities") or [])]
+    return any(entity.get("type") in kinds for entity in entities)
+
+
+def passes_on_words(message: dict) -> bool:
+    is_in_a_group = message["chat"].get("type") != PRIVATE_CHAT
+    return is_forwarded(message) or (is_in_a_group and has_entity(message, QUOTE_ENTITIES))
+
+
 def system_note(chat_type: str, forwarded: bool = False) -> str:
     notes = [TELEGRAM_NOTE, *([] if chat_type == PRIVATE_CHAT else [SHARED_PLACE_NOTE]), *([OTHER_PERSON_NOTE] if forwarded else [])]
     return "\n\n".join(notes)
@@ -481,7 +493,7 @@ def switch_group(group: str, on: bool) -> bool:
 def ask_in_group(group: str, person: int, name: str, messages: list[dict], own_words: bool) -> dict:
     status, body = brain_call("POST", f"{GROUPS_PATH}/chat", {
         "client": CLIENT_NAME, "group": group, "speaker": {"id": f"{CLIENT_NAME}:{person}", "name": name},
-        "own_words": own_words, "messages": messages}, BRAIN_TIMEOUT_SECONDS)
+        "from_owner": person == owner_id(), "own_words": own_words, "messages": messages}, BRAIN_TIMEOUT_SECONDS)
     if status == 409:
         raise GroupMemoryIsOff(group)
     if status != 200:
@@ -638,9 +650,7 @@ def is_a_person(message: dict) -> bool:
 
 
 def is_own_words(message: dict) -> bool:
-    entities = [*(message.get("entities") or []), *(message.get("caption_entities") or [])]
-    return not (is_forwarded(message) or message.get("via_bot")
-                or any(entity.get("type") in NOT_OWN_WORDS_ENTITIES for entity in entities))
+    return not (is_forwarded(message) or message.get("via_bot") or has_entity(message, NOT_OWN_WORDS_ENTITIES))
 
 
 def answer_in_group(message: dict, prompt: str) -> None:
@@ -790,12 +800,12 @@ def handle(message: dict, me: dict):
     thinking = threading.Event()
     threading.Thread(target=keep_typing, args=(chat_id, thinking), daemon=True).start()
     try:
-        answer = ask_brain([{"role": "system", "content": system_note(message["chat"].get("type", ""), is_forwarded(message))}, *history, asked], chat_id)
+        answer = ask_brain([{"role": "system", "content": system_note(message["chat"].get("type", ""), passes_on_words(message))}, *history, asked], chat_id)
         answer = send_made_files(chat_id, answer, reply_to)
     finally:
         thinking.set()
     answered = {"role": "assistant", "content": answer, "time": int(time.time())}
-    histories[chat_id] = trimmed(history + [as_history(asked, is_forwarded(message)), answered])
+    histories[chat_id] = trimmed(history + [as_history(asked, passes_on_words(message)), answered])
     reply(chat_id, answer, reply_to=reply_to)
 
 

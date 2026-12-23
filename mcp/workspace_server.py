@@ -1509,6 +1509,10 @@ def _browser(action: str, **arguments) -> str:
         return clip(output)
     if "error" in page:
         return f"browser error: {page['error']}"
+    return _page_text(page)
+
+
+def _page_text(page: dict) -> str:
     parts = [PAGE_IS_DATA, f"{page.get('title', '')} | {page.get('url', '')}"]
     if page.get("blocked"):
         parts.insert(0, (
@@ -1879,6 +1883,36 @@ def browser_upload(target: str, path: str) -> str:
     if private_path(path):
         return PRIVATE_REFUSAL
     return _browser("upload", target=target, path=expand(path))
+
+
+ONLY_FOR_SIGHT = "Used inside Arty's own clicking by sight, which checks and asks first; not a tool to call yourself. "
+SIGHT_SECONDS = 60
+
+
+def _sight(action: str, **arguments) -> str:
+    answer = _agent_json(action, SIGHT_SECONDS, **arguments)
+    if isinstance(answer, str):
+        return answer
+    if "changed" in answer:
+        return json.dumps({"changed": answer["changed"], "page": _page_text(answer)}, ensure_ascii=False)
+    return _page_text(answer) if answer.get("blocked") else json.dumps(answer, ensure_ascii=False)
+
+
+@tool(description=ONLY_FOR_SIGHT + "A picture of the visible page with every field to type in blacked out, unless the "
+                       "wanted thing (target) is in the page's structure after all. Answers JSON.")
+def browser_sight_look(target: str) -> str:
+    return _sight("sight_look", target=target)
+
+
+@tool(description=ONLY_FOR_SIGHT + "What the page has at a box of pixels (left, top, right, bottom). Answers JSON.")
+def browser_sight_point(url: str, box: list[int]) -> str:
+    return _sight("sight_point", url=url, box=box)
+
+
+@tool(description=ONLY_FOR_SIGHT + "Click the middle of a box if the page and what is there are still as "
+                       "browser_sight_point said (element, mark and words_mark). Answers JSON: what changed, and the page.")
+def browser_sight_click(url: str, box: list[int], element: dict, mark: str, words_mark: str) -> str:
+    return _sight("sight_click", url=url, box=box, element=element, mark=mark, words_mark=words_mark)
 
 
 if __name__ == "__main__":

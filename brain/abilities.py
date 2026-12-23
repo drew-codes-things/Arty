@@ -29,6 +29,7 @@ FOR_THE_USER = {
     "tasks": "reminders and scheduled jobs, sent to Updates in the phone and desktop apps",
     "homelab": "your homelab: server status and IPs, websites up or down, diagnosing and restarting servers (with your OK)",
     "nextcloud": "your Nextcloud: list, search, fetch and upload files",
+    "media": "your media library: what is new, playing or coming up, search it, scan it or ask for a title (with your OK)",
     "browser": "a web browser on my desktop: open sites, click, type, download, and read your LinkedIn posts",
     "screen": "my desktop: look at the screen, click, type and open apps",
     "computer": "a Linux computer of my own: run commands, read and write files, write and test code",

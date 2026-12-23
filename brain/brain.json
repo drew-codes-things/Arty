@@ -337,8 +337,27 @@
         "homelab__diagnose",
         "homelab__start_guest",
         "homelab__restart_guest",
+        "homelab__stop_guest",
         "homelab__pufferpanel_servers",
-        "homelab__pufferpanel_power"
+        "homelab__pufferpanel_power",
+        "homelab_plan_make",
+        "homelab_plan_run"
+      ]
+    },
+    "media": {
+      "description": "the user's own media library: what is new, playing or coming up, search it, whether a scan failed, start a scan, ask for a title",
+      "keywords": [
+        "media server",
+        "media library",
+        "library scan",
+        "film",
+        "movie",
+        "tv show",
+        "series",
+        "episode"
+      ],
+      "tools": [
+        "homelab__media_*"
       ]
     },
     "nextcloud": {
@@ -1091,7 +1110,10 @@
     "always": [
       "homelab__start_guest",
       "homelab__restart_guest",
+      "homelab__stop_guest",
       "homelab__pufferpanel_power",
+      "homelab__media_scan",
+      "homelab__media_request",
       "workspace__own_app_request",
       "workspace__drive_upload",
       "workspace__gmail_send"
