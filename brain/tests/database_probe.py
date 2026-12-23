@@ -12,7 +12,7 @@ from pathlib import Path
 STORE, SETTING = "store", "BRAIN_DB"
 NOT_SET = "the live database"
 TESTS = Path(__file__).resolve().parent
-SOURCES = tuple(Path(folder).resolve() for folder in os.environ["PYTHONPATH"].split(os.pathsep))
+SOURCES = tuple(Path(folder).resolve() for folder in os.environ.get("PYTHONPATH", os.pathsep.join((str(TESTS), str(TESTS.parent)))).split(os.pathsep))
 NAMES_A_LIVE_DATABASE = re.compile(r"""\b(?:DB_FILE|BRAIN_DB)["']?\]?\s*[=,][^\n]*?["'](?P<database>/srv/[^"']*)""")
 REPOINTS_THE_DATABASE = re.compile(r"\bDB_FILE\s*=(?!=)|setattr\([^\n]*DB_FILE")
 STATE_SETTING = re.compile(r'environ\.get\("(?P<setting>\w+)", "/srv/ai/brain/state/')

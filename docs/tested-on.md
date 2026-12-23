@@ -64,7 +64,7 @@ A full run of 17 test questions passed 16; everything left over passed when re-t
 ### Running the tests
 
 ```bash
-cd brain && python3 -m unittest discover -s tests
+python3 brain/tests/run_each_alone.py brain/tests --at-once 2   # each file in a process of its own
 (cd hub && /opt/ai-hub/bin/python -m unittest discover -s tests)   # needs mcp 2
 python3 -m pytest -q mcp voice/tests tests arty-pc chat-bots   # needs pytest, mcp, aiohttp, bcrypt, numpy, webrtcvad-wheels
 (cd code-runner && RUNNER_URL=http://<runner address>:8790 RUNNER_TOKEN=<the token> python3 -m unittest discover -s tests)   # live tests skip without RUNNER_URL
