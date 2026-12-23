@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlparse
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from doclib import secret_scrub  # noqa: E402
 from doclib.search import is_coding_question, library_summary, read, search  # noqa: E402
 
 log = logging.getLogger("doclib.server")
@@ -170,4 +171,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    secret_scrub.guard_logging()
+    secret_scrub.guard_output()
     sys.exit(main())

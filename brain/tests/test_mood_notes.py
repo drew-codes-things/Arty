@@ -52,6 +52,7 @@ import persona_file  # noqa: E402
 import quick_first  # noqa: E402
 import ratings  # noqa: E402
 import revision_plan  # noqa: E402
+import store  # noqa: E402
 import safety  # noqa: E402
 import scheduler  # noqa: E402
 import turn_limits  # noqa: E402

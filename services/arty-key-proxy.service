@@ -2,6 +2,7 @@
 Description=Arty's key proxy: holds the homelab keys and puts them into the tool's requests (off until arty-key-proxy on)
 After=network-online.target
 Wants=network-online.target
+Wants=arty-homelab-tools.socket
 
 [Service]
 LoadCredential=keys.env:/srv/ai/secrets/homelab.env

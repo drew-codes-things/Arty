@@ -96,6 +96,11 @@ class Secrets(Server):
             self.request("POST", "/hooks/alert?token=very-secret-value", body={})
         self.assertFalse(any("very-secret-value" in line for line in logged.output))
 
+    def test_a_pc_id_in_a_link_is_not_written_to_the_log(self):
+        line = brain.logged_request_line("GET /v1/pc/jobs/next?name=desk&pc_id=Ab12cd34ef56gh78ij90 HTTP/1.1")
+        self.assertNotIn("Ab12cd34ef56gh78ij90", line)
+        self.assertIn("name=desk", line)
+
 
 class BadInput(Server):
     def test_a_negative_limit_is_refused(self):

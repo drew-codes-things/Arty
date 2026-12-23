@@ -112,7 +112,7 @@ settings, emptying the Bin or deleting for good. Uploads through the browser are
 ### Optional: Settings Files Instead of the Browser
 
 The older way still works. It is used only when the brain has no desktop tools at all, and for the tools that need
-it. Nothing else does. Each file is stored on the brain's container, readable only by root.
+it. Nothing else does. Each file is stored on the brain's container, readable only by root and the brain.
 
 - `bin/set-mail` saves `/srv/ai/secrets/mail.env` (IMAP and SMTP with an app password). It adds `email_inbox`,
   `email_read`, `email_draft`, the inbox tidy (see [Background jobs](background-jobs.md)) and saved contacts

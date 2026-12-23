@@ -162,6 +162,42 @@ What the brain checks whatever the caller says:
   through `/v1/tools`, and only send to addresses the user typed in the chat or saved as contacts
   ([details](acting-in-your-apps.md)).
 
+- **Reading apart from planning (off by default).** With `"split_reader": {"enabled": true}` in `brain.json`, a request
+  that asks for something risky (sending, paying, deleting, running a command, changing a setting) is planned from your own
+  words first, by plain code (`brain/risky_plan.py`). What the turn then reads from outside goes to a separate call of the
+  same main model that has no tools, no memory and no earlier chat (`brain/apart_reader.py`). It may only answer with short
+  fields: a date, time, amount, name, reference or quote. Code keeps a field only when the text really holds it and it is no
+  order, command or address. The planning model sees the fields, never the text itself. When the code cannot tell from your
+  words whether you ask for a risky step, the text is read apart as well and the step gets a card.
+  - **What counts as outside** is decided by the tool that brought the text, never by what the text says of itself. Everything is
+    outside except a short, closed list in `brain/tool_sides.py`: sums, dates, units and the clock (`calculate`, `date_maths`,
+    `date_facts`, `clock_maths`, `convert_units`, the two `time__*` tools) and a few fixed confirmations (`use_tools`, `notify_user`,
+    `start_background_task`, `cancel_scheduled`, `note_save`, `note_delete`). Even those count as Arty's own only when the whole
+    result has the form Arty itself writes. With a title, a name or anything else in it, the result is outside too. So clicks,
+    keys, window and media tools are outside, because they return window or song titles, and so is what Arty looks up in its
+    memory. `brain/tests/test_tool_sides.py` feeds each tool on the list hostile titles and arguments.
+  - **What came from outside stays marked.** A risky step that uses such a value shows a card with the value and where it
+    comes from. A command or a new address taken from what was read is refused, not asked about, and so is a kind of risky
+    step you did not ask for. Commands are compared by program and by what they work on, so another spelling is refused too.
+    A command that destroys something is refused when its target, or any word for deleting, stands in what was read, or when
+    its target can't be read. When you asked for the deletion yourself, a mere word for deleting in a text does not refuse an `rm`
+    or `find` that names its target: it gets its card. "Commit my changes" covers `git add`, `git commit` and `git status`, whatever
+    a file says about them, but only the plain `git`, not a program of that name in some folder.
+    A number that also stands in outside text always gets a card, and an amount to pay is yours only when you gave it as one.
+    Type the command or address yourself if you want it.
+  - **What it costs.** Nothing extra for a request without a risky step: no model call. With one, a call for each
+    12,000 characters of an outside text (four at most; the planning model is told when a text was longer), and none for the
+    same text in the same request again. `seconds` (30, at most 120) is the longest one call
+    may take. When it fails or runs out, Arty stops and asks you. `model` names another model at home for the reading; an
+    online model is never used for it.
+  - **Where it is not used**: rooms, shared chats, passed-on words and agent turns. In private chats and test mode it guards
+    the turn, but keeps no reading for later.
+  - **What it does not stop.** The reader can be tricked into a harmless-looking quote that is wrong. In a
+    language the code does not know, a risky step gets a card instead of a refusal. Of the buttons and fields of an open page the
+    planning model sees those the reader names, at most eight for each part that was read, each cut to 40 characters.
+  `brain/tests/test_split_reader.py` tries 40 planted orders and 30 honest requests against it, with stand-ins for the models, and
+  `brain/tests/test_split_findings.py` and `brain/tests/test_split_edges.py` the holes earlier reviews found.
+
 - **A saved skill gives no rights.** Code builds a skill from the steps that really ran, never from what a page, an email or the
   model said. Every input is stored as a blank, and only tools from a fixed list, input names from the tool's own
   definition and subject words from a fixed list are kept, so nothing read can be stored in it and come back later as if you had

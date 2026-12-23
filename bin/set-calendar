@@ -21,6 +21,6 @@ done
 [ ${#links[@]} -eq 0 ] && { echo "Nothing added."; exit 1; }
 joined=$(IFS=,; echo "${links[*]}")
 # Through stdin, so the links never appear in a process list or shell history.
-printf 'CALENDAR_ICS_URLS=%s\n' "$joined" | ssh "$PROXMOX" "pct exec $CT -- bash -c 'umask 077; cat > /srv/ai/secrets/calendar.env.tmp && mv /srv/ai/secrets/calendar.env.tmp /srv/ai/secrets/calendar.env'"
+printf 'CALENDAR_ICS_URLS=%s\n' "$joined" | ssh "$PROXMOX" "pct exec $CT -- bash -c 'umask 077; cat > /srv/ai/secrets/calendar.env.tmp && { [ -z \"\$(find /srv/ai/secrets -maxdepth 0 -perm -g=rx)\" ] || chmod 640 /srv/ai/secrets/calendar.env.tmp; } && mv /srv/ai/secrets/calendar.env.tmp /srv/ai/secrets/calendar.env'"
 echo "Saved. Checking Arty can read it:"
 ssh "$PROXMOX" "pct exec $CT -- bash -c '. /srv/ai/secrets/brain.env; curl -s -X POST -H \"Authorization: Bearer \$ARTY_API_KEY\" -H \"Content-Type: application/json\" -d \"{\\\"arguments\\\":{\\\"days\\\":7}}\" http://127.0.0.1:8081/v1/tools/calendar_events'" | python3 -c 'import sys, json; print(json.load(sys.stdin).get("result"))'

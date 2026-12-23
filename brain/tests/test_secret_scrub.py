@@ -1,6 +1,8 @@
+import base64
 import io
 import json
 import logging
+import re
 import sys
 import tempfile
 import threading
@@ -51,6 +53,18 @@ SCRUB_SECONDS = 1.0
 ADVERSARIAL_BYTES = 64 * 1024
 ADVERSARIAL_UNITS = ("eyJ-", "token:", "a_token:", "-----BEGIN PRIVATE KEY-----", '"token": "x', "bearer a", "Bearer: aB",
                      "cookie a=b ", "a://b:", "x://", "a_", '"a_', "token=", "secret: '")
+PATTERN_SECONDS = 0.2
+PATTERN_SIZES = (10_000, 100_000)
+AWKWARD_KINDS = (*ADVERSARIAL_UNITS, "\\", '\\"', "\\\\'", '\\"token\\":', '\\"token\\": \\"x', "a", "A", "0", "aA0", "a-", "-", "--", "--a-", "--token ",
+                 "-u ", "-u a:", " ", "\t", "\r", "\n", '"', "'", '"token"', '"token" , ', "'token', 'x", "token='", "password: ", "password is ", "basic aB",
+                 "authorization:", "http://a:b", "@", "a@", "a@a.", "a@a-", ".", "1.", "1:", "::", "%", "%3D", "%20", "%3Dtoken", "/", "/shared/", "/arty-files/a",
+                 "/bot1", "/services/T", "/private-a", "eyJaaaaaaaa.", "M.", "123456:", "sk-", "cfast_", "PVEAPIToken=", "--token=", "SG.", "tskey-a", "-----BEGIN ", "-----END ", "+", "=", ";", ",", "?a=",
+                 "!", ")", "]", "\u00e9", "\u00a0", "aA0\n", "private-", "x-")
+OPENINGS = {"PROSE_SECRET": "password: ", "QUOTED_FIELD": '"token": "', "COLON_FIELD": "token: '", "URL_PASSWORD": "a://", "AUTH_SCHEME": "bearer ",
+            "HEADER_VALUE": "cookie", "ASSIGNED_FIELD": "token=", "OPTION_VALUE": "--token ", "ESCAPED_QUOTED_FIELD": '\\"token\\": '}
+USED_FROM_THE_START = {"WHOLE_WORDS": "match", "LOWER_THEN_UPPER": "match", "HOST_NAME": "fullmatch", "SECRET_NAME": "search", "KEY_LINE": "fullmatch",
+                       "KEY_START": "search", "KEY_END": "search"}
+KEY_LINES = ("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7madeup0123456", "bWFkZXVwa2V5Ym9keQ0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ", "c2hvcnQ=")
 
 
 class Remembered(unittest.TestCase):
@@ -126,6 +140,93 @@ class Shapes(Remembered):
                 masked = secret_scrub.scrubbed(text)
                 self.assertNotIn(secret, masked)
                 self.assertIn(secret_scrub.MASK, masked)
+
+    def test_an_option_with_its_value_joined_on_is_masked(self):
+        for text in ("curl --token=madeUpValue1", "login --password=madeUpValue1 now", "run -token=madeUpValue1", '--api-key="madeUpValue1"',
+                     "--service-password=madeUpValue1"):
+            for scrub in (secret_scrub.scrubbed, secret_scrub.scrubbed_for_log):
+                shown = scrub(text)
+                self.assertNotIn("madeUpValue1", shown, text)
+                self.assertIn("=", shown)
+        for text in ("--max-tokens=512", "--key-file=/etc/arty.key", "--tokenizer=plain", "a--b=c"):
+            self.assertEqual(secret_scrub.scrubbed_for_log(text), text)
+
+    def test_a_quoted_value_of_more_words_is_masked_whole(self):
+        for text in ("login --password='two madeUpWords'", 'login --password="two madeUpWords" now', "PASSWORD='two madeUpWords'", "token=\"it's madeUpWords\""):
+            for scrub in (secret_scrub.scrubbed, secret_scrub.scrubbed_for_log):
+                shown = scrub(text)
+                self.assertNotIn("madeUpWords", shown, text)
+                self.assertNotIn("two", shown, text)
+        for text in ("login --password 'two madeUpWords'", 'login --password "two madeUpWords" now'):
+            shown = secret_scrub.scrubbed_for_log(text)
+            self.assertNotIn("madeUpWords", shown, text)
+            self.assertNotIn("two", shown, text)
+
+    def test_an_escaped_quote_does_not_end_a_quoted_value(self):
+        for text in (r'PASSWORD="a\"b madeUpTail" next', r"PASSWORD='a\'b madeUpTail' next", r'password: "a\"b madeUpTail" next', r'PASSWORD="a\"b madeUpTail',
+                     r'{"password": "a\"b madeUpTail", "x": 1} next', r'"Authorization": "a\"b madeUpTail", next', r'--token="a\\\"b madeUpTail" next'):
+            for scrub in (secret_scrub.scrubbed, secret_scrub.scrubbed_for_log):
+                with self.subTest(text=text, scrub=scrub.__name__):
+                    shown = scrub(text)
+                    self.assertNotIn("madeUpTail", shown)
+                    self.assertEqual("next" in text, "next" in shown)
+        for text in (r'--password "a\"b madeUpTail" next', r'("password", "a\"b madeUpTail") next'):
+            shown = secret_scrub.scrubbed_for_log(text)
+            self.assertNotIn("madeUpTail", shown)
+            self.assertIn("next", shown)
+
+    def test_an_escaped_backslash_does_not_keep_a_quoted_value_open(self):
+        self.assertEqual(secret_scrub.scrubbed(r'PASSWORD="madeUp\\" and "ordinary words"'), 'PASSWORD="[hidden]" and "ordinary words"')
+
+    def test_a_quoted_value_that_is_never_closed_is_masked_to_the_end_of_the_line(self):
+        for value in ('ab cd madeUpTail', r'ab\"cd madeUpTail', "ab 'cd madeUpTail", "ab cd madeUpTail\\", "ab " * 400 + "madeUpTail"):
+            for start in ('password: "', '{"password": "', 'PASSWORD="'):
+                for scrub in (secret_scrub.scrubbed, secret_scrub.scrubbed_for_log):
+                    with self.subTest(start=start, value=value[-24:], scrub=scrub.__name__):
+                        self.assertEqual(scrub(f"{start}{value}\nnext line"), f"{start}[hidden]\nnext line")
+            for start in ('("password", "', *(() if '\\"' in value else (r'{\"password\": \"',))):
+                with self.subTest(start=start, value=value[-24:]):
+                    self.assertEqual(secret_scrub.scrubbed_for_log(f"{start}{value}\nnext line"), f"{start}[hidden]\nnext line")
+
+    def test_a_long_or_escaped_quoted_value_is_masked_up_to_its_own_end(self):
+        for value in (r'ab\"cd madeUpTail', r"ab cd madeUpTail\\", "ab " * 400 + "madeUpTail", "ab\rcd madeUpTail"):
+            for start in ('password: "', '{"password": "', 'PASSWORD="'):
+                for scrub in (secret_scrub.scrubbed, secret_scrub.scrubbed_for_log):
+                    with self.subTest(start=start, value=value[-24:], scrub=scrub.__name__):
+                        self.assertEqual(scrub(f'{start}{value}", "x": 1'), f'{start}[hidden]", "x": 1')
+        for value in (r'ab\\\"cd madeUpTail', "ab'cd madeUpTail", "ab " * 400 + "madeUpTail"):
+            with self.subTest(value=value[-24:]):
+                self.assertEqual(secret_scrub.scrubbed_for_log(rf'{{\"password\": \"{value}\", \"x\": 1}}'), r'{\"password\": \"[hidden]\", \"x\": 1}')
+
+    def test_an_empty_quoted_value_hides_nothing_after_it(self):
+        for text in ('{"password": "", "x": "ordinary words"}', 'password: "" and ordinary words'):
+            self.assertEqual(secret_scrub.scrubbed_for_log(text), text)
+
+    def test_a_tunnel_token_without_any_name_beside_it_is_masked(self):
+        for size in (60, 61, 62):
+            token = base64.b64encode(f'{{"a":"{"0f" * 16}","t":"{"m" * size}"}}'.encode()).decode()
+            for scrub in (secret_scrub.scrubbed, secret_scrub.scrubbed_for_log):
+                self.assertEqual(scrub(f"started with {token} today"), "started with [hidden] today")
+                self.assertEqual(scrub(token.rstrip("=")), "[hidden]")
+
+    def test_service_tokens_with_a_shape_of_their_own_are_masked(self):
+        cloud, uuid = "cfast_" + "madeUp0123456789" * 3, "0a1b2c3d-1111-2222-3333-444455556666"
+        for scrub in (secret_scrub.scrubbed, secret_scrub.scrubbed_for_log):
+            self.assertEqual(scrub(f"signed in with {cloud} today"), "signed in with [hidden] today")
+            for text in (f"sent PVEAPIToken=arty@pve!made-up={uuid} to it", f"-H 'PVEAPIToken=arty@pve!made-up={uuid}'",
+                         f"Authorization: PVEAPIToken=arty@pve!made-up={uuid}"):
+                self.assertNotIn(uuid, scrub(text), text)
+        for ending in ("made-Up-0123456789-made-Up", "made_Up_0123456789_made_Up"):
+            for scrub in (secret_scrub.scrubbed, secret_scrub.scrubbed_for_log):
+                self.assertEqual(scrub(f"signed in with cfast_{ending} today"), "signed in with [hidden] today")
+        self.assertEqual(secret_scrub.scrubbed("cfast_mode is on"), "cfast_mode is on")
+
+    def test_the_end_of_a_key_on_the_line_of_its_last_part_is_masked_and_the_rest_is_kept(self):
+        out = io.StringIO()
+        guarded = secret_scrub.ScrubbedOutput(out)
+        guarded.write(f"-----BEGIN PRIVATE KEY-----\n{KEY_LINES[0]}\nbWFkZXVwbGFzdA==-----END PRIVATE KEY----- and then this\nordinary\n")
+        self.assertEqual(out.getvalue().splitlines()[-2:], ["[hidden] and then this", "ordinary"])
+        self.assertNotIn("bWFkZXVwbGFzdA", out.getvalue())
 
     def test_a_value_with_spaces_is_remembered_with_and_without_them(self):
         secret_scrub.remember_named({"GMAIL_APP_PASSWORD": "abcd efgh ijkl mnop"})
@@ -210,6 +311,124 @@ class Speed(unittest.TestCase):
             with self.subTest(unit=unit):
                 self.assertQuick((unit * (ADVERSARIAL_BYTES // len(unit) + 1))[:ADVERSARIAL_BYTES])
 
+    def seconds(self, pattern_name, text) -> float:
+        pattern = getattr(secret_scrub, pattern_name)
+        way = USED_FROM_THE_START.get(pattern_name)
+        run = getattr(pattern, way) if way else (lambda found: pattern.sub("", found))
+        started = time.thread_time()
+        run(text)
+        return time.thread_time() - started
+
+    def test_no_pattern_is_slow_on_a_long_run_of_anything(self):
+        names = [name for name, value in vars(secret_scrub).items() if isinstance(value, re.Pattern)]
+        self.assertGreater(len(names), 20)
+        for name in names:
+            for unit in AWKWARD_KINDS:
+                with self.subTest(pattern=name, unit=unit):
+                    for size in PATTERN_SIZES:
+                        text = f"{(OPENINGS.get(name, '') + unit * (size // len(unit) + 1))[:size]}a"
+                        took = self.seconds(name, text)
+                        self.assertLess(took if took < PATTERN_SECONDS else self.seconds(name, text), PATTERN_SECONDS, size)
+
+    def test_a_request_line_full_of_backslashes_does_not_hold_the_log_up(self):
+        started = time.thread_time()
+        secret_scrub.scrubbed_for_log("GET /" + "\\" * 32_000)
+        self.assertLess(time.thread_time() - started, PATTERN_SECONDS)
+
+
+class PrintedKeys(Remembered):
+    def printed(self, text, **options) -> str:
+        stream = io.StringIO()
+        output = secret_scrub.ScrubbedOutput(stream)
+        for line in text.splitlines():
+            print(line, file=output, **options)
+        return stream.getvalue()
+
+    def key(self, start="", kind="PRIVATE KEY") -> str:
+        return "".join(f"{start}{line}\n" for line in (f"-----BEGIN {kind}-----", *KEY_LINES, f"-----END {kind}-----"))
+
+    def assertNoKey(self, text):
+        for line in KEY_LINES:
+            self.assertNotIn(line, text)
+
+    def test_the_body_of_a_printed_key_is_masked(self):
+        for start in ("", "    ", "> "):
+            for kind in ("PRIVATE KEY", "OPENSSH PRIVATE KEY", "RSA PRIVATE KEY"):
+                with self.subTest(start=start, kind=kind):
+                    shown = self.printed(f"before\n{self.key(start, kind)}after\n")
+                    self.assertNoKey(shown)
+                    self.assertTrue(shown.startswith("before\n") and shown.endswith("\nafter\n"), shown)
+
+    def test_a_key_printed_piece_by_piece_is_masked(self):
+        self.assertNoKey(self.printed(self.key(), flush=True))
+        stream = io.StringIO()
+        output = secret_scrub.ScrubbedOutput(stream)
+        for piece in (f"-----BEGIN PRIVATE KEY-----\n{KEY_LINES[0][:30]}", f"{KEY_LINES[0][30:]}\n{KEY_LINES[1]}\n"):
+            output.write(piece)
+            output.flush()
+        self.assertNotIn(KEY_LINES[0][:30], stream.getvalue())
+        self.assertNotIn(KEY_LINES[0][30:], stream.getvalue())
+        self.assertNotIn(KEY_LINES[1], stream.getvalue())
+
+    def test_a_key_with_headers_and_no_end_is_masked_until_ordinary_text(self):
+        cut = f"-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00FF\n\n{KEY_LINES[2]}\nworker 3 restarted\nnext\n"
+        shown = self.printed(cut)
+        self.assertNotIn(KEY_LINES[2], shown)
+        self.assertTrue(shown.endswith("worker 3 restarted\nnext\n"), shown)
+
+    def test_a_line_that_only_mentions_a_key_hides_nothing_after_it(self):
+        self.assertEqual(self.printed("expected a -----BEGIN PRIVATE KEY----- header\ndone\n"), f"expected a {secret_scrub.MASK}\ndone\n")
+
+    def test_a_body_line_without_its_start_is_masked_in_a_log(self):
+        self.assertEqual(secret_scrub.scrubbed_for_log(f"INFO {KEY_LINES[1]}"), f"INFO {secret_scrub.MASK}")
+        checksum = "0123456789abcdef" * 4
+        self.assertEqual(secret_scrub.scrubbed_for_log(f"sha256 {checksum}"), f"sha256 {checksum}")
+
+    def test_the_mark_at_the_end_of_a_said_password_stays(self):
+        for text, shown in (("passphrase: madeup77.", "passphrase: [hidden]."), ("the password is madeup77!)", "the password is [hidden]!)"),
+                            ("password is ...", "password is [hidden].."), ("passcode: a.b, then", "passcode: [hidden], then")):
+            self.assertEqual(secret_scrub.scrubbed_with_said_passwords(text), shown)
+
+
+class LoggedByAnyHandler(Remembered):
+    def test_a_handler_added_after_the_guard_is_scrubbed_too(self):
+        earlier, streams = logging.Handler.format, (sys.stdout, sys.stderr)
+        try:
+            secret_scrub.guard_output()
+            stream = io.StringIO()
+            logger = logging.Logger("later")
+            logger.addHandler(logging.StreamHandler(stream))
+            logger.error(CARRIED)
+        finally:
+            logging.Handler.format = earlier
+            sys.stdout, sys.stderr = streams
+        self.assertHidden(stream.getvalue())
+
+    def test_two_threads_never_mix_half_lines(self):
+        class Slow(io.StringIO):
+            def write(self, text):
+                time.sleep(0.0005)
+                return super().write(text)
+
+        stream = Slow()
+        output = secret_scrub.ScrubbedOutput(stream)
+        earlier = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)
+        self.addCleanup(sys.setswitchinterval, earlier)
+
+        def speak(name):
+            for _ in range(200):
+                output.write(name * 40)
+                output.write("\n")
+
+        with unittest.mock.patch.object(output, "checked", side_effect=lambda text: (time.sleep(0.0002), text)[1]):
+            speakers = [threading.Thread(target=speak, args=(name,)) for name in "ab"]
+            for speaker in speakers:
+                speaker.start()
+            for speaker in speakers:
+                speaker.join()
+        self.assertEqual(len(stream.getvalue().replace("\n", "")), 2 * 200 * 40)
+
 
 class Logs(Remembered):
     def logged(self, write) -> str:
@@ -283,7 +502,7 @@ class ToolErrors(Remembered):
         self.assertTrue(result.endswith(secret_scrub.MASK))
 
     def ran_through_the_agent_loop(self, carried) -> str:
-        turn = unittest.mock.Mock(tool_log=[], recent_tools=(), run=unittest.mock.Mock(looked_up=None),
+        turn = unittest.mock.Mock(tool_log=[], recent_tools=(), split=None, run=unittest.mock.Mock(looked_up=None),
                                   context={}, messages=[], all_tools=[], state={"typed": []}, calls_made=agent_loop.repeated_calls.CallsMade())
         turn.run.client = "made-up-client"
         turn.run.client_tools = None

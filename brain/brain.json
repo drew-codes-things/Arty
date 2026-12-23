@@ -1245,6 +1245,11 @@
     ]
   },
   "side_job_seconds_scale": 3,
+  "split_reader": {
+    "enabled": false,
+    "seconds": 30,
+    "model": ""
+  },
   "helper_models": [
     "qwen2.5-vl-7b-q4km:latest"
   ],

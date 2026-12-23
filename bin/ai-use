@@ -1,13 +1,14 @@
 #!/bin/sh
 set -eu
 . "$(dirname "$0")/ai-engine-lib"
-CONFIG=${BRAIN_CONFIG:-/srv/ai/brain/brain.json}
+CONFIG=$(brain_settings_file)
+settings=$(read_brain_settings)
 
 show_model() {
   engine_call POST /api/show 60 "$(jq -cn --arg model "$1" '{model: $model}')"
 }
 
-current=$(jq -r .model "$CONFIG")
+current=$(printf '%s' "$settings" | jq -r .model)
 
 if [ $# -ne 1 ]; then
   echo "Usage: ai-use <model>"
@@ -21,8 +22,8 @@ if [ "$model" = "$current" ]; then
   echo "Arty already uses $model."
   exit 0
 fi
-allowed=$(jq -r '(.arty_models // []) | join(", ")' "$CONFIG")
-if [ -n "$allowed" ] && ! jq -e --arg model "$model" '(.arty_models // []) | index($model) != null or index($model | sub(":latest$"; "")) != null' "$CONFIG" >/dev/null; then
+allowed=$(printf '%s' "$settings" | jq -r '(.arty_models // []) | join(", ")')
+if [ -n "$allowed" ] && ! printf '%s' "$settings" | jq -e --arg model "$model" '(.arty_models // []) | index($model) != null or index($model | sub(":latest$"; "")) != null' >/dev/null; then
   echo "Not switching: $model isn't one of Arty's models ($allowed)."
   echo "To use it, add it to arty_models in $CONFIG first."
   exit 1
@@ -47,7 +48,7 @@ fi
 
 capabilities=$(printf '%s' "$reply" | jq -r '(.capabilities // [])[]')
 if ! echo "$capabilities" | grep -qx tools; then
-  if [ "$(jq -r '.allow_toolless_models // false' "$CONFIG")" != true ]; then
+  if [ "$(printf '%s' "$settings" | jq -r '.allow_toolless_models // false')" != true ]; then
     echo "Not switching: $model can't use tools, so Arty would lose memory saving, its computer and the browser."
     echo "Pick a model that can use tools, or allow it anyway with: ai-toolless on"
     exit 1
@@ -55,10 +56,9 @@ if ! echo "$capabilities" | grep -qx tools; then
   echo "Note: $model can't use tools; Arty will chat with its persona and memory only."
 fi
 
-updated=$(mktemp)
-jq --arg model "$model" '.model = $model' "$CONFIG" > "$updated"
-install -m 644 "$updated" "$CONFIG"
-rm -f "$updated"
+updated=$(read_brain_settings | jq --arg model "$model" '.model = $model')
+[ -n "$updated" ] || { echo "Not switching: $CONFIG can't be read." >&2; exit 1; }
+printf '%s\n' "$updated" | save_brain_settings
 echo "Arty now uses $model (from your next message). Previous model: $current"
 if echo "$capabilities" | grep -qx vision; then
   echo "$model can also see images."

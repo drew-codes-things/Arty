@@ -20,7 +20,7 @@ RUNNER_CT = "111"
 BRAIN_CT = "104"
 BRAIN_PID = "4242"
 SECRETS = "srv/ai/secrets/brain.env"
-BUNDLED = ("runner.py", "languages.py", "checks.py", "parse.ps1", "setup.sh", "code-runner.service")
+BUNDLED = ("runner.py", "secret_scrub.py", "languages.py", "checks.py", "parse.ps1", "setup.sh", "code-runner.service")
 CONTAINER_FOLDERS = ("srv/ai/secrets", "etc/systemd/system", "opt", "root", f"proc/{BRAIN_PID}")
 FAKE_PCT = r"""#!/bin/bash
 set -euo pipefail

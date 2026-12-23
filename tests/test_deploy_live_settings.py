@@ -54,6 +54,8 @@ def run_settings_block(folder: Path, live, shipped: dict, without_jq: bool = Fal
         (folder / "live" / "brain.json").write_text(live if isinstance(live, str) else json.dumps(live))
     (folder / "deploy" / "brain" / "brain.json").write_text(json.dumps(shipped))
     (folder / "deploy" / EXTRA_HOME_OWNED).write_text(extra_home_owned)
+    (folder / "deploy" / "bin").mkdir()
+    shutil.copy(DEPLOY.parent / "bin" / "arty-settings-file", folder / "deploy" / "bin")
     block = SETTINGS_BLOCK.search(DEPLOY.read_text()).group(1)
     block = "\n".join(line for line in block.splitlines() if "own-apps.json" not in line)
     script = block.replace(LIVE_FOLDER, str(folder / "live"))

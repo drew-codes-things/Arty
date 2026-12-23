@@ -37,6 +37,7 @@ NOT_AN_ANSWER_SOURCE = ("Only a tap in one of Arty's apps or bots, or a spoken o
 MAIN_KEY_LABEL = "Arty's own key"
 NOTIFICATION_LINK_LABEL = "a notification link"
 CHAT_YES_LABEL = "a yes in the chat"
+CHAT_YES_ON_A_DEVICE = CHAT_YES_LABEL + " on {device}"
 CLOSED_TITLE = "Allow card answered"
 CLOSED_LINES = {ALLOWED: "Allowed by {who}", DENIED: "Denied by {who}", WITHDRAWN: "Withdrawn", EXPIRED: "Expired"}
 NO_SUCH_CARD = "There's no such Allow card. It may be for another account, or too old to answer."
@@ -86,12 +87,13 @@ def tell_followers() -> None:
         changed.notify_all()
 
 
-def hold_task_on_card(task_id: int, waiting: dict, **task_fields) -> str:
+def hold_task_on_card(task_id: int, waiting: dict, only_while: str = "", **task_fields) -> str:
     card_id = new_card_id()
     held = {**task_fields, "waiting": {**waiting, "card": card_id}}
-    store.add_task_card(card_id, OWNER, TASK_KIND, str(waiting.get("message", "")), time.time() + TASK_CARD_SECONDS, task_id, held)
+    card = store.add_task_card(card_id, OWNER, TASK_KIND, str(waiting.get("message", "")), time.time() + TASK_CARD_SECONDS, task_id, held,
+                               only_while)
     tell_followers()
-    return card_id
+    return card_id if card is not None else ""
 
 
 def not_run_history(task: dict, result: str) -> dict | None:
@@ -235,11 +237,11 @@ def announce_task_withdrawn(task_id: int) -> None:
         tell_followers()
 
 
-def use_chat_yes(owner: str, reason: str, answer_key: str) -> str | None:
+def use_chat_yes(owner: str, reason: str, answer_key: str, by: str = CHAT_YES_LABEL) -> str | None:
     card = newest_chat_card(owner, reason)
     if card is None:
         return NO_OPEN_CARD_REPLY
-    if store.close_allow_card(card["id"], owner, ALLOWED, CHAT_YES_LABEL, answer_key):
+    if store.close_allow_card(card["id"], owner, ALLOWED, by, answer_key):
         tell_followers()
         return None
     card = store.get_allow_card(card["id"])

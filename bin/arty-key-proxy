@@ -68,7 +68,8 @@ class Setup:
     root: Path = ARTY_ROOT
     units_folder: Path = Path("/etc/systemd/system")
     socket_path: Path = Path(key_proxy.LISTEN_SOCKET)
-    lock_file: Path = Path("/run/arty-key-proxy.lock")
+    lock_file: Path = Path("/run/arty-account-and-keys.lock")
+    unfinished_account: Path = Path("/var/backups/arty-own-account/now/unfinished")
     tool_python: Path = Path("/opt/ai-mcp/bin/python")
     run: Callable[[list[str]], bool] = run_program
     ids: Callable[[str], tuple[int, int] | None] = account_ids
@@ -97,7 +98,7 @@ def one_at_a_time(setup: Setup):
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise SwitchError(f"another {COMMAND} is running; wait for it to finish. Nothing was changed.") from None
+            raise SwitchError(f"another {COMMAND} or arty-own-account is running; wait for it to finish. Nothing was changed.") from None
         yield
 
 
@@ -211,8 +212,24 @@ def wait_for_the_proxy(setup: Setup) -> None:
 
 def hub_switch_text(setup: Setup) -> bytes:
     return (f"[Unit]\nWants={UNIT}\nAfter={UNIT}\n\n"
-            f"[Service]\nEnvironment=ARTY_KEY_PROXY=on\nTemporaryFileSystem={setup.keys_file.parent}:ro,mode=0700\n"
+            f"[Service]\nEnvironment=ARTY_KEY_PROXY=on\nTemporaryFileSystem={setup.keys_file.parent}:ro,mode=0711\n"
             f"BindReadOnlyPaths=-{setup.desktop_settings}\n").encode()
+
+
+def show_keys_to_the_hub(setup: Setup, is_shown: bool) -> None:
+    if not setup.keys_file.exists():
+        return
+    hub_group = setup.keys_file.parent.stat().st_gid
+    is_for_a_group = is_shown and hub_group != os.getegid()
+    group = hub_group if is_for_a_group else os.getegid()
+    if setup.keys_file.stat().st_gid != group:
+        os.chown(setup.keys_file, -1, group)
+    setup.keys_file.chmod(GROUP_FILE if is_for_a_group else PRIVATE_FILE)
+
+
+def refuse_while_the_account_changes(setup: Setup) -> None:
+    if setup.unfinished_account.exists():
+        raise SwitchError("arty-own-account is unfinished: run it with --undo or --apply first. Nothing was changed.")
 
 
 def start_everything(setup: Setup) -> None:
@@ -222,6 +239,7 @@ def start_everything(setup: Setup) -> None:
     wait_for_the_proxy(setup)
     setup.hub_switch.parent.mkdir(mode=OPEN_FOLDER, exist_ok=True)
     write_whole(setup.hub_switch, hub_switch_text(setup), OPEN_FILE)
+    show_keys_to_the_hub(setup, False)
     must_run(setup, ["systemctl", "daemon-reload"])
     must_run(setup, ["systemctl", "restart", HUB_UNIT])
 
@@ -271,6 +289,7 @@ def remove_folder(setup: Setup) -> None:
 def steps_back(setup: Setup) -> list[tuple[str, Callable[[], None]]]:
     commands = (["systemctl", "daemon-reload"], ["systemctl", "restart", HUB_UNIT], ["systemctl", "disable", "--now", UNIT])
     return [(f"removing {setup.hub_switch}", partial(setup.hub_switch.unlink, missing_ok=True)),
+            (f"opening {setup.keys_file}", partial(show_keys_to_the_hub, setup, True)),
             *((" ".join(words), partial(must_run, setup, words)) for words in commands),
             ("removing leftovers", partial(remove_leftovers, setup)),
             *((f"removing {setup.folder / name}", partial((setup.folder / name).unlink, missing_ok=True)) for name in COPIES),
@@ -340,6 +359,7 @@ def main(argv: list[str], setup: Setup | None = None) -> int:
         if action == "status":
             return 0 if show_status(setup) else 1
         with one_at_a_time(setup):
+            refuse_while_the_account_changes(setup)
             if action == "on":
                 switch_on(setup)
             else:

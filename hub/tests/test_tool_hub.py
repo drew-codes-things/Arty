@@ -30,6 +30,8 @@ KEY_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7madeup"
 CHILD_SECONDS = 20
 NOISY_CHILD = ("import sys\nfor i in range(20000):\n    sys.stderr.write('line %d padding padding padding\\n' % i)\n"
                "    sys.stderr.flush()\nprint('child finished')")
+ENGINE_KEY = "made-up-engine-key-0123456789"
+REMOTE_ENGINE = "http://192.0.2.20:11438"
 
 
 class BreaksAfterOneLine:
@@ -525,6 +527,24 @@ class Settings(unittest.TestCase):
                 config.write_text(json.dumps(bad))
                 with self.assertRaises(ValueError, msg=json.dumps(bad)):
                     tool_hub.load_servers(config)
+
+    def test_the_engine_address_and_key_reach_only_the_servers_that_name_them(self):
+        servers = tool_hub.load_servers(REPO / "mcp" / "tool-hub.json")
+        given = tool_hub.with_the_engine(servers, {"ARTY_ENGINE_KEY": ENGINE_KEY})
+        self.assertEqual(given["research"].env, {"ARTY_ENGINE_URL": tool_hub.ENGINE_URL, "ARTY_ENGINE_KEY": ENGINE_KEY})
+        self.assertEqual(given["workspace"].env["ARTY_ENGINE_KEY"], ENGINE_KEY)
+        self.assertEqual([name for name, server in given.items() if ENGINE_KEY in str(server.env)], ["workspace", "research"])
+        elsewhere = tool_hub.with_the_engine(servers, {"ARTY_ENGINE_URL": REMOTE_ENGINE, "ARTY_ENGINE_KEY": ENGINE_KEY})
+        self.assertEqual(elsewhere["research"].env["ARTY_ENGINE_URL"], REMOTE_ENGINE)
+
+    def test_without_a_key_the_servers_get_an_empty_one(self):
+        servers = tool_hub.load_servers(REPO / "mcp" / "tool-hub.json")
+        self.assertEqual(tool_hub.with_the_engine(servers, {})["research"].env["ARTY_ENGINE_KEY"], "")
+
+    def test_an_engine_on_another_machine_without_a_key_stops_the_hub(self):
+        servers = tool_hub.load_servers(REPO / "mcp" / "tool-hub.json")
+        with self.assertRaisesRegex(ValueError, "ARTY_ENGINE_KEY"):
+            tool_hub.with_the_engine(servers, {"ARTY_ENGINE_URL": REMOTE_ENGINE})
 
     def test_the_shipped_config_loads(self):
         servers = tool_hub.load_servers(REPO / "mcp" / "tool-hub.json")

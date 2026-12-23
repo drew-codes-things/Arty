@@ -54,7 +54,7 @@ KEPT_HOME = frozenset({
     "model_windows", "one_model", "options.num_ctx", "options.num_predict", "options.repeat_penalty", "own_memories", "persona",
     "persona_file", "persona_style", "reads_found_pages", "recent_exchanges", "remote_desktop_tools", "remote_tools", "room",
     "route_coding_chats", "route_picture_chats", "safety_prompt", "safety_prompt_file", "side_job_seconds_scale",
-    "solo_models", "starter_deck", "system_prompt", "system_prompt_file", "time_zone", "time_zone_label", "tool_budget",
+    "solo_models", "split_reader", "starter_deck", "system_prompt", "system_prompt_file", "time_zone", "time_zone_label", "tool_budget",
     "tool_budget_by_size", "tool_groups", "unrestricted_approvals", "unrestricted_models", "user_name", "vision_model",
     "vram_budget_mb", "wake_pc", "watchers", "weather", "writes_in_owner_voice",
 })

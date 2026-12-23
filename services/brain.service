@@ -7,6 +7,7 @@ Wants=tool-hub.service
 EnvironmentFile=/srv/ai/secrets/mcpo.env
 EnvironmentFile=/srv/ai/secrets/brain.env
 EnvironmentFile=-/srv/ai/secrets/notify.env
+EnvironmentFile=-/srv/ai/secrets/engine.env
 # Listens on the home network for the Arty API and phone-notification buttons; every
 # endpoint except /health and the per-task /hooks links needs an API key.
 Environment=BRAIN_HOST=0.0.0.0

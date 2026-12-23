@@ -61,7 +61,7 @@ HOST_FACTS_FILE=${11}
 BACKUP_JOB=${12}
 
 set_secret() {
-  pct exec $CT -- bash -c 'f=/srv/ai/secrets/$1; k=$2; v=$(cat); umask 077; touch "$f"; grep -v "^$k=" "$f" > "$f.tmp" || true; printf "%s=%s\n" "$k" "$v" >> "$f.tmp"; mv "$f.tmp" "$f"; chmod 600 "$f"' _ "$1" "$2"
+  pct exec $CT -- bash -c 'f=/srv/ai/secrets/$1; k=$2; v=$(cat); umask 077; touch "$f"; grep -v "^$k=" "$f" > "$f.tmp" || true; printf "%s=%s\n" "$k" "$v" >> "$f.tmp"; m=600; [ -z "$(find /srv/ai/secrets -maxdepth 0 -perm -g=rx)" ] || m=640; chmod $m "$f.tmp"; mv "$f.tmp" "$f"' _ "$1" "$2"
 }
 has_secret() {
   pct exec $CT -- grep -q "^$2=" "/srv/ai/secrets/$1" 2>/dev/null
@@ -164,16 +164,25 @@ INNER
 echo "== CT $CT: the embedding model for the document library (through ArtyEngine)"
 pct exec $CT -- env EMBEDDING_PULL_SECONDS="${EMBEDDING_PULL_SECONDS:-1800}" EMBEDDING_SOURCE="${EMBEDDING_SOURCE:-}" bash -s <<'INNER' || echo "   WARNING: the embedding model step failed; the rest goes on. Later, on CT $CT: ai-pull nomic-embed-text"
 set -uo pipefail
-engine=${ARTY_ENGINE_URL:-http://127.0.0.1:11438}
+engine_settings=${ARTY_ENGINE_ENV:-/srv/ai/secrets/engine.env}
+engine_setting() {
+  [ ! -r "$engine_settings" ] || sed -n "s/^$1=//p" "$engine_settings" | tail -n 1
+}
+engine=${ARTY_ENGINE_URL:-$(engine_setting ARTY_ENGINE_URL)}
+engine=${engine:-http://127.0.0.1:11438}
+engine_key=$(engine_setting ARTY_ENGINE_KEY)
+ask_engine() {
+  { [ -z "$engine_key" ] || printf 'Authorization: Bearer %s\n' "$engine_key"; } | curl -H @- "$@"
+}
 model=nomic-embed-text
 pull_seconds=${EMBEDDING_PULL_SECONDS:-1800}
 source=${EMBEDDING_SOURCE:-}
 later="once that is sorted, run on this container: ai-pull $model"
-if ! curl -fsS --max-time 5 "$engine/api/version" >/dev/null; then
+if ! ask_engine -fsS --max-time 5 "$engine/api/version" >/dev/null; then
   echo "   skipped: ArtyEngine isn't answering at $engine (install it first, README step 1); $later"
   exit 0
 fi
-if ! listed=$(curl -fsS --max-time 30 "$engine/api/tags"); then
+if ! listed=$(ask_engine -fsS --max-time 30 "$engine/api/tags"); then
   echo "   skipped: the engine couldn't list its models; $later"
   exit 0
 fi
@@ -181,7 +190,7 @@ if printf '%s' "$listed" | jq -e --arg model "$model" '.models[]? | select(.name
   echo "   $model is already installed"
   exit 0
 fi
-if ! reply=$(curl -sS --max-time "$pull_seconds" -w '\n%{http_code}' -H 'Content-Type: application/json' \
+if ! reply=$(ask_engine -sS --max-time "$pull_seconds" -w '\n%{http_code}' -H 'Content-Type: application/json' \
     -d "$(jq -cn --arg model "$model" --arg source "$source" '{model: $model} + (if $source == "" then {} else {source: $source} end) + {stream: false}')" "$engine/api/pull"); then
   echo "   skipped: the download didn't finish within $pull_seconds s or the engine stopped answering; the engine may still be downloading it, so wait for it to finish (ai-models lists it), or if it never appears, $later"
   exit 0

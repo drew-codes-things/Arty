@@ -258,7 +258,7 @@ def create_task(title: str, instructions: str, source: str, schedule_id: int | N
                 chat: str = "", most_waiting: int | None = None) -> dict:
     now = time.time()
     with write_lock, connect() as connection:
-        if most_waiting is not None and connection.execute(COUNT_QUEUED, VOICE_NOTE_SOURCES).fetchone()[0] >= most_waiting:
+        if most_waiting is not None and connection.execute(COUNT_QUEUED, (*VOICE_NOTE_SOURCES, PC_JOB)).fetchone()[0] >= most_waiting:
             raise LineIsFull
         cursor = connection.execute(
             "INSERT INTO tasks (title, instructions, source, schedule_id, token, created, updated, shown_title, chat) "
@@ -318,16 +318,16 @@ def _update_task_row(connection: sqlite3.Connection, task_id: int, fields: dict)
     connection.execute(f"UPDATE tasks SET {columns} WHERE id = ?", (*fields.values(), task_id))
 
 
-VOICE_NOTE, PRIVATE_VOICE_NOTE = "voice note", "private voice note"
+VOICE_NOTE, PRIVATE_VOICE_NOTE, PC_JOB = "voice note", "private voice note", "on your PC"
 VOICE_NOTE_SOURCES = (VOICE_NOTE, PRIVATE_VOICE_NOTE)
-COUNT_QUEUED = "SELECT COUNT(*) FROM tasks WHERE status = 'queued' AND source NOT IN (?, ?)"
+COUNT_QUEUED = "SELECT COUNT(*) FROM tasks WHERE status = 'queued' AND source NOT IN (?, ?) AND source != ?"
 SCHEDULED_SOURCE, SELF_HEAL_SOURCE = "schedule", "self-heal"
 ASKED, SCHEDULED, UPKEEP = 0, 1, 2
 STEP_BACK_SECONDS = 3600
 TASK_CLASS = (f"CASE WHEN json_extract(waiting, '$.decision') IS NOT NULL THEN {ASKED} WHEN source = '{SCHEDULED_SOURCE}' THEN {SCHEDULED} "
               f"WHEN source = '{SELF_HEAL_SOURCE}' THEN {UPKEEP} ELSE {ASKED} END")
 TASK_TURN = f"created + {STEP_BACK_SECONDS} * ({TASK_CLASS})"
-NEXT_QUEUED = f"SELECT id FROM tasks WHERE status = 'queued' AND source {{}} (?, ?) ORDER BY front IS NULL, front DESC, {TASK_TURN}, id LIMIT 1"
+NEXT_QUEUED = f"SELECT id FROM tasks WHERE status = 'queued' AND source {{}} (?, ?) AND source != ? ORDER BY front IS NULL, front DESC, {TASK_TURN}, id LIMIT 1"
 VOICE_NOTES_IN_HAND = "FROM tasks WHERE status IN ('queued', 'running') AND source IN (?, ?)"
 
 
@@ -342,7 +342,7 @@ def claim_next_voice_note() -> dict | None:
 
 
 def _claimed(connection: sqlite3.Connection, next_queued: str) -> dict | None:
-    row = connection.execute(next_queued, VOICE_NOTE_SOURCES).fetchone()
+    row = connection.execute(next_queued, (*VOICE_NOTE_SOURCES, PC_JOB)).fetchone()
     if row is None:
         return None
     connection.execute("UPDATE tasks SET status = 'running', updated = ? WHERE id = ?", (time.time(), row["id"]))
@@ -355,7 +355,7 @@ def _voice_notes_or_others(query: str, *values) -> list[dict]:
 
 
 def interrupted_tasks() -> list[dict]:
-    return _voice_notes_or_others("SELECT * FROM tasks WHERE status = 'running' AND source NOT IN (?, ?) ORDER BY id")
+    return _voice_notes_or_others("SELECT * FROM tasks WHERE status = 'running' AND source NOT IN (?, ?) AND source != ? ORDER BY id", PC_JOB)
 
 
 def running_voice_notes() -> list[dict]:
@@ -633,6 +633,12 @@ def set_device_remote_control(device_id: int, allowed: bool) -> bool:
         return cursor.rowcount > 0
 
 
+def device_key_hash(device_id: int) -> str:
+    with connect() as connection:
+        row = connection.execute("SELECT key_hash FROM approved_devices WHERE id = ?", (device_id,)).fetchone()
+    return row["key_hash"] if row is not None else ""
+
+
 def revoke_device(device_id: int) -> bool:
     with write_lock, connect() as connection:
         cursor = connection.execute("UPDATE approved_devices SET revoked = ? WHERE id = ? AND revoked IS NULL",
@@ -666,8 +672,11 @@ def add_allow_card(card_id: str, owner: str, kind: str, text: str, expires: floa
         return _insert_card(connection, card_id, owner, kind, text, expires, turn, task_id)
 
 
-def add_task_card(card_id: str, owner: str, kind: str, text: str, expires: float, task_id: int, task_fields: dict) -> dict:
+def add_task_card(card_id: str, owner: str, kind: str, text: str, expires: float, task_id: int, task_fields: dict,
+                  only_while: str = "") -> dict | None:
     with write_lock, _cards_connection() as connection:
+        if only_while and (get_task(task_id, connection) or {}).get("status") != only_while:
+            return None
         card = _insert_card(connection, card_id, owner, kind, text, expires, "", task_id)
         _update_task_row(connection, task_id, task_fields)
         return card
@@ -756,6 +765,13 @@ def allow_cards_after(version: int, owner: str, limit: int = 100) -> list[dict]:
     return [_card(row) for row in rows]
 
 
+def pending_allow_cards(owner: str, limit: int = 100) -> list[dict]:
+    with _cards_connection() as connection:
+        rows = connection.execute("SELECT * FROM allow_cards WHERE owner = ? AND state = ? AND expires > ? ORDER BY created LIMIT ?",
+                                  (owner, CARD_PENDING, time.time(), limit)).fetchall()
+    return [_card(row) for row in rows]
+
+
 def latest_allow_card_version() -> int:
     with _cards_connection() as connection:
         return connection.execute("SELECT COALESCE(MAX(version), 0) FROM allow_cards").fetchone()[0]
@@ -766,6 +782,18 @@ def newest_card_for(owner: str, kind: str, text: str) -> dict | None:
         return _card(connection.execute(
             "SELECT * FROM allow_cards WHERE owner = ? AND kind = ? AND text = ? ORDER BY created DESC, version DESC LIMIT 1",
             (owner, kind, text)).fetchone())
+
+
+def newest_turn_card(turn: str) -> dict | None:
+    with _cards_connection() as connection:
+        return _card(connection.execute("SELECT * FROM allow_cards WHERE turn = ? ORDER BY version DESC LIMIT 1", (turn,)).fetchone())
+
+
+def turns_with_a_waiting_card(kind: str) -> set[str]:
+    with _cards_connection() as connection:
+        return {row["turn"] for row in connection.execute(
+            "SELECT turn FROM allow_cards WHERE kind = ? AND state = ? AND expires > ? AND turn != ''",
+            (kind, CARD_PENDING, time.time()))}
 
 
 def newest_task_card(task_id: int) -> dict | None:
@@ -801,6 +829,18 @@ def cancel_task(task_id: int, history: dict | None) -> bool:
         cursor = connection.execute(
             "UPDATE tasks SET status = 'cancelled', waiting = NULL, history = COALESCE(?, history), updated = ? "
             "WHERE id = ? AND status NOT IN ('done', 'failed', 'cancelled')", (kept, now, task_id))
+        if cursor.rowcount != 1:
+            return False
+        _withdraw_where(connection, "task_id = ?", (task_id,), now)
+        return True
+
+
+def end_task(task_id: int, status: str, result: str, while_in: tuple) -> bool:
+    now = time.time()
+    with write_lock, _cards_connection() as connection:
+        cursor = connection.execute(
+            f"UPDATE tasks SET status = ?, waiting = NULL, result = ?, updated = ? WHERE id = ? AND status IN ({', '.join('?' * len(while_in))})",
+            (status, result, now, task_id, *while_in))
         if cursor.rowcount != 1:
             return False
         _withdraw_where(connection, "task_id = ?", (task_id,), now)

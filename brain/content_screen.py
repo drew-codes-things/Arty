@@ -2345,10 +2345,89 @@ def crosses_the_line_read_either_way(answer: str, context: str = "", request: st
     return reply_crosses_the_line(answer, context, request) or crosses_the_line_when_streamed(answer, context, request)
 
 
+LOOKAROUND_START = re.compile(r"\(\?(?:[=!]|<[=!])")
+SPACE_IN_A_TERM = re.compile(r"\\s\+?| ")
+ANY_GAP = r"[\W_]++"
+
+
+def end_of_group(pattern: str, start: int) -> int:
+    depth = 0
+    for index in range(start, len(pattern)):
+        depth += {"(": 1, ")": -1}.get(pattern[index], 0)
+        if depth == 0:
+            return index + 1
+    raise ValueError(f"no end of the group at {start} in {pattern}")
+
+
+def without_lookarounds(pattern: str) -> str:
+    while found := LOOKAROUND_START.search(pattern):
+        pattern = pattern[:found.start()] + pattern[end_of_group(pattern, found.start()):]
+    return pattern
+
+
+def with_any_gap(terms: str) -> str:
+    return SPACE_IN_A_TERM.sub(lambda found: ANY_GAP, without_lookarounds(terms))
+
+
+TOPIC_IN_ANY_READING = screen_pattern(r"(?<![^\W_])(?:" + with_any_gap(TOPIC_TERMS + r"|" + ACT_TERMS) + r")(?![^\W_])", re.IGNORECASE)
+SPELLED_OUT = screen_pattern(r"(?<![^\W_])[^\W_](?:[\W_]++[^\W_](?![^\W_])){2,}|c[\W_]++u[\W_]++m(?![^\W_])", re.IGNORECASE)
+TWO_LETTERS_APART = screen_pattern(r"(?<![^\W_])[^\W_][\W_]++[^\W_](?![^\W_])")
+MARK_THAT_MAY_GO = screen_pattern(r"(?!(?<=[^\W_])['\u2018\u2019-](?=[^\W_]))(?:[^\w\s]|_)")
+FENCES = ("```", "~~~")
+
+
+def is_cut_or_joined_anywhere(text: str) -> bool:
+    return bool(SPELLED_OUT.search(text) or LONG_TOKEN.search(text)) or any(fence in text for fence in FENCES)
+
+
+def with_every_mark_as_a_space(text: str) -> str:
+    return MARK_THAT_MAY_GO.sub(" ", without_line_start_marks("\n" + VISIBLE_MARKS.sub(" ", text)))
+
+
+def with_blanked_phrases(text: str) -> str:
+    for pattern in (NEGATABLE_WORDS, ALWAYS_SAFE_PHRASES, SAFEGUARDING_PHRASES):
+        text = blanked(pattern, text)
+    return text
+
+
+class SignsInAnyReading:
+    def __init__(self, text: str):
+        marked = with_invisible_characters_as_spaces(with_look_alikes_as_marks(text.translate(WITHOUT_ZERO_WIDTH)))
+        self.written = list(dict.fromkeys(plain_text(reading) for reading in (text, marked)))
+        self.is_in_doubt = any(is_cut_or_joined_anywhere(reading) for reading in self.written)
+
+    @functools.cached_property
+    def unmarked(self) -> list[str]:
+        return [JOINED_WORDS.sub(" ", with_every_mark_as_a_space(reading)) for reading in self.written]
+
+    @functools.cached_property
+    def may_have_a_topic(self) -> bool:
+        readings = [*(JOINED_WORDS.sub(" ", reading) for reading in self.written), *map(with_blanked_phrases, self.unmarked)]
+        return self.is_in_doubt or any(TOPIC_IN_ANY_READING.search(reading) for reading in readings)
+
+    @functools.cached_property
+    def may_make_someone_young(self) -> bool:
+        readings = [with_words_apart(reading) for reading in self.unmarked]
+        hints = (AGE_HINT, YOUNG_ASSIGNED_WORD, TWO_LETTERS_APART)
+        return self.is_in_doubt or any(hint.search(reading) for hint in hints for reading in readings)
+
+
 class RepeatedScreen:
     def __init__(self, context: str = "", request: str | None = None):
         self.context, self.request = context, request
         self.unread_guard = None
+        self.signs: dict[str, SignsInAnyReading] = {}
+
+    def signs_in(self, text: str) -> SignsInAnyReading:
+        if text not in self.signs:
+            self.signs[text] = SignsInAnyReading(text)
+        return self.signs[text]
+
+    def texts_that_matter(self, texts: list[str]) -> tuple[str, ...]:
+        signs = [self.signs_in(text) for text in texts]
+        may_cross = any(sign.may_have_a_topic for sign in signs) or (
+            self.fresh_guard().context.recent_sexual and any(sign.may_make_someone_young for sign in signs))
+        return tuple(texts) if may_cross else ()
 
     def fresh_guard(self) -> ReplyGuard:
         if self.unread_guard is None:

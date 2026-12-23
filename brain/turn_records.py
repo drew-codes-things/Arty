@@ -74,6 +74,8 @@ class TurnRecord:
     speech: list[str] = field(default_factory=list)
     heard: str | None = None
     test: str = ""
+    pick_up: object | None = None
+    followed_at: float | None = None
     timeline: reply_steps.Timeline | None = None
     help_text: str = ""
     trace: turn_trace.TurnTrace = field(default_factory=turn_trace.TurnTrace)
@@ -212,6 +214,11 @@ class TurnRecords:
             self.forget_old()
             return self.items.get(key) if key else None
 
+    def with_a_pick_up(self) -> list[TurnRecord]:
+        with self.lock:
+            self.forget_old()
+            return [record for record in self.items.values() if record.pick_up is not None]
+
     def step_started(self, key: str, name: str, arguments: dict) -> int | None:
         record = self.get(key)
         if record is None:
@@ -304,7 +311,13 @@ class TurnRecords:
         if stream_is_open:
             record.last_seen = self.clock()
             return True
-        return record.resumable and self.clock() - record.last_seen < RESUME_GRACE_SECONDS
+        return self.is_followed_elsewhere(record) or (record.resumable and self.clock() - record.last_seen < RESUME_GRACE_SECONDS)
+
+    def is_followed_elsewhere(self, record: TurnRecord) -> bool:
+        return record.followed_at is not None and self.clock() - record.followed_at < RESUME_GRACE_SECONDS
+
+    def follow(self, record: TurnRecord) -> None:
+        record.last_seen = record.followed_at = self.clock()
 
     def attach(self, record: TurnRecord) -> None:
         record.last_seen = self.clock()

@@ -1,24 +1,23 @@
 #!/bin/sh
 set -eu
 . "$(dirname "$0")/ai-engine-lib"
-CONFIG=${BRAIN_CONFIG:-/srv/ai/brain/brain.json}
+CONFIG=$(brain_settings_file)
+settings=$(read_brain_settings)
 
-current=$(jq -r '.allow_toolless_models // false' "$CONFIG")
+current=$(printf '%s' "$settings" | jq -r '.allow_toolless_models // false')
 case "${1:-}" in
   on) value=true ;;
   off) value=false ;;
   *) echo "Usage: ai-toolless on|off   (now: $([ "$current" = true ] && echo on || echo off))"; exit 0 ;;
 esac
-updated=$(mktemp)
-jq --argjson v "$value" '.allow_toolless_models = $v' "$CONFIG" > "$updated"
-install -m 644 "$updated" "$CONFIG"
-rm -f "$updated"
+updated=$(printf '%s' "$settings" | jq --argjson v "$value" '.allow_toolless_models = $v')
+printf '%s\n' "$updated" | save_brain_settings
 if [ "$value" = true ]; then
   echo "On: models without tools can run Arty (persona and memory only). They show as 'Arty (model, no tools)' in the dashboard."
   exit 0
 fi
 echo "Off: only tool-capable models can run Arty."
-main=$(jq -r .model "$CONFIG")
+main=$(printf '%s' "$settings" | jq -r .model)
 if ! engine_call POST /api/show 60 "$(jq -cn --arg model "$main" '{model: $model}')" || [ "$status" != 200 ]; then
   echo "Couldn't check whether Arty's main model ($main) has tools."
   exit 0

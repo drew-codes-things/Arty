@@ -1,0 +1,2007 @@
+#!/usr/bin/env -S python3 -IB
+import argparse
+import base64
+import contextlib
+import errno
+import fcntl
+import functools
+import json
+import logging
+import os
+import re
+import shlex
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from types import ModuleType
+
+ROOT = Path(os.environ.get("ARTY_OWN_ACCOUNT_ROOT", "/"))
+HEALTH_SECONDS = float(os.environ.get("ARTY_OWN_ACCOUNT_SECONDS", "120"))
+SECONDS_BETWEEN_LOOKS = 1.0
+GOOD_LOOKS_NEEDED = 3
+ANSWER_SECONDS = 10
+COMMAND_SECONDS = 180
+ACCOUNT, DOCS_ACCOUNT, TOOLS_ACCOUNT = "arty", "arty-docs", "arty-homelab"
+SYSTEM_IDS_END = 1000
+NO_LOGIN = "/usr/sbin/nologin"
+NO_LOGIN_SHELLS = frozenset({NO_LOGIN, "/sbin/nologin", "/bin/false", "/usr/bin/false"})
+BRAIN, HUB, DOCS = "brain.service", "tool-hub.service", "docs-library.service"
+TIMERS = ("arty-backup.timer", "docs-library-refresh.timer")
+JOBS = ("arty-backup.service", "docs-library-refresh.service")
+GATED_UNITS = (BRAIN, HUB, DOCS, *JOBS)
+TOOLS_SOCKET, TOOLS_ASKED_FOR = "arty-homelab-tools.socket", "arty-homelab-tools@*.service"
+KEY_PROXY = "arty-key-proxy.service"
+CONVERTED_UNITS = (*GATED_UNITS, TOOLS_SOCKET)
+ONLY_IF_THEY_RAN = (KEY_PROXY, *TIMERS, DOCS)
+STOPPED_BY_UNDO = (*TIMERS, *GATED_UNITS, TOOLS_SOCKET, KEY_PROXY)
+UNIT_FOLDER = "etc/systemd/system"
+SHIPPED_DROP_INS = "usr/local/share/arty/own-account"
+DROP_IN_NAME = "90-own-account.conf"
+GATE_NAME = "10-own-account-unfinished.conf"
+ADD_ON_LIST = "srv/ai/brain/local_addon/own-account.json"
+ADD_ON_DROP_IN = f"{UNIT_FOLDER}/{BRAIN}.d/91-own-account-add-on.conf"
+ADD_ON_PARTS, ADD_ON_FOLDER_PARTS = frozenset({"folders", "settings"}), frozenset({"path", "kind"})
+ADD_ON_STORES = re.compile(r"/srv/ai/[a-z0-9]+(?:-[a-z0-9]+)*-models")
+ADD_ON_TEXTS = re.compile(r"/srv/ai/brain/local_addon/[a-z0-9]+(?:-[a-z0-9]+)*-models")
+ADD_ON_SETTING = re.compile(r"[a-z][a-z0-9_]{0,63}")
+WRITABLE_BY_OTHERS = 0o022
+RECORDS = "var/backups/arty-own-account"
+NOW = f"{RECORDS}/now"
+BEING_MADE = f"{NOW}.new"
+UNFINISHED = f"{NOW}/unfinished"
+UNDONE_START = "undone-"
+PATHS_IN_A_RECORD = ("tops", "owners", "folders", "add_on_folders", "links", "access_lists")
+RECORD_NAME, RESERVED_NAME, UNFINISHED_NAME, LOG_NAME = "record.json", "record.json.new", "unfinished", "log"
+STOPPED_STATES = frozenset({"inactive", "failed", "unknown"})
+LOCK = "run/arty-account-and-keys.lock"
+LOCK_SECONDS = 10.0
+SECONDS_BETWEEN_TRIES = 0.2
+KIB = 1024
+SMALLEST_RECORD_ROOM = 64 * KIB
+ROOM_FOR_ONE_NAME = 64
+LONGEST_WRITTEN_CHARACTER = 6
+SMALLEST_FREE_ROOM = KIB * KIB
+BYTES_IN_A_BLOCK = 512
+STDIN, STDOUT, STDERR = 0, 1, 2
+OUTPUT_SECONDS = 2.0
+STOPPING_SIGNALS = frozenset({signal.SIGINT, signal.SIGTERM, signal.SIGQUIT})
+TERMINAL_SIGNALS = (signal.SIGHUP, signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU)
+NOTHING_RUNNING = {"running": [], "tool_servers": []}
+KEY_PROXY_SWITCH = f"{UNIT_FOLDER}/{HUB}.d/key-proxy.conf"
+SETTINGS_LINK = "srv/ai/brain/brain.json"
+SETTINGS_FILE = "srv/ai/brain/live-settings/brain.json"
+SETTINGS_LINK_TEXT = "live-settings/brain.json"
+SETTINGS_FOR_ROOT = f"{SETTINGS_LINK}.for-root"
+MOST_SETTINGS_BYTES = 4 * KIB * KIB
+HUB_CONFIG = "srv/ai/mcp/tool-hub.json"
+HUB_KEY_FILE = "srv/ai/secrets/mcpo.env"
+ONLINE_MODELS, ONLINE_MODELS_COPY = "srv/ai/secrets/online-models.json", "srv/ai/secrets/brain/online-models.json"
+RECALL_KEY, RECALL_KEY_MOVED = "srv/ai/secrets/recall-left-out.key", "srv/ai/secrets/brain/recall-left-out.key"
+HOMELAB_KEYS = "srv/ai/secrets/homelab.env"
+MOVES = ((SETTINGS_LINK, SETTINGS_FILE), (RECALL_KEY, RECALL_KEY_MOVED))
+KEPT_APART = ("srv/ai/brain/live-settings", "srv/ai/secrets/brain")
+SET_ASIDE_MARK = ".set-aside-"
+ENVIRONMENT_FILES = ("srv/ai/secrets/brain.env", "srv/ai/secrets/notify.env", "srv/ai/secrets/mcpo.env", "srv/ai/secrets/engine.env")
+WRITTEN_PATH_SETTING = re.compile(r"\w+_(?:STATE|LOG|DB|SHARES|FILES|FILE|DIR)|CALENDAR_REMINDED")
+ONLY_READ_SETTINGS = frozenset({"ARTYBOX_VRM_FILE", "ARTYBOX_VRM_DIR", "BRAIN_OWN_APPS_FILE", "HOST_FACTS_FILE"})
+FIXED_SETTINGS = {
+    "BRAIN_CONFIG": f"/{SETTINGS_FILE}",
+    "ONLINE_MODELS_FILE": "/srv/ai/secrets/brain/online-models.json",
+    "RECALL_KEY_FILE": "/srv/ai/secrets/brain/recall-left-out.key",
+    "BRAIN_GPU_LOCK": "/run/arty/gpu-lock",
+}
+WRITTEN_FOLDERS_IN_CONFIG = ("conversations_dir",)
+MUST_BE_READABLE = (
+    "srv/ai/brain/*.py", "srv/ai/brain/*.md", "srv/ai/brain/own-apps.json", "srv/ai/brain/local_addon/*.py", "srv/ai/hub/*.py", "srv/ai/mcp/*.py",
+    "srv/ai/mcp/tool-hub.json", "srv/ai/mcp/workspace_known_hosts", "srv/ai/doclib/*.py", "srv/ai/apps/ios/index.html",
+    "srv/ai/media/venv/bin/python", "opt/ai-hub/bin/python", "opt/ai-mcp/bin/python", "usr/local/bin/mcp-server-*",
+)
+NOT_IN_THE_LIST = 2
+MOUNTS = Path("/proc/self/mountinfo")
+MOUNT_PLACE = 4
+ESCAPED_IN_MOUNTS = re.compile(r"\\([0-7]{3})")
+ROOT_OWNER = (0, 0)
+SPECIAL_BITS = stat.S_ISUID | stat.S_ISGID
+ORDINARY_BITS, OWNER_BITS = 0o777, 0o700
+PROCESSES = Path("/proc")
+ENDED_STATES = ("Z", "X")
+CONTROL_GROUPS = Path("/sys/fs/cgroup")
+CONTROL_GROUP = "ControlGroup"
+SECONDS_TO_END = 10.0
+QUIET_LOOKS_NEEDED = 3
+SECONDS_BETWEEN_LOOKS_AT_PROCESSES = 0.05
+ACCESS_LISTS = ("system.posix_acl_access", "system.posix_acl_default")
+JOURNAL_ENDING, JOURNAL_NAMES_ANOTHER_FILE = "-journal", bytes.fromhex("d9d505f920a163d7")
+NAME_OF_A_SECRET = re.compile(r"key|token|secret|pass|pwd|auth|cred|cookie|session|login|user|account|mail|sign|sig|cert|private|header|bearer|"
+                              r"url|uri|link|feed|hook|dsn|address|pin|otp|seed|salt|phrase|code", re.IGNORECASE)
+NAME_OF_A_MODEL = re.compile(r"(?:\w+_)?model")
+PLAIN_WORDS = re.compile(r"[a-z]{1,15}(?:[ _.-][a-z]{1,15}){0,2}")
+PLAIN_PLACE = re.compile(r"(?:/[a-z]{1,15}(?:[_.-][a-z]{1,15}){0,3})+")
+PLAIN_MODEL = re.compile(r"[a-z0-9]{1,12}(?:[._:/-][a-z0-9]{1,12}){0,8}")
+MOST_DIGITS_SHOWN = 7
+ENGINE_SETTINGS = ("ARTY_ENGINE_URL", "ARTY_ENGINE_KEY")
+ENGINE_CHECK = "import sys; sys.path.insert(0, sys.argv[1]); import engine_key; engine_key.refuse_an_open_engine()"
+ONLY_FROM_SOURCE = ("-I", "-B", "-X", "pycache_prefix=/dev/null")
+PROGRAM_FOLDERS = ("srv/ai/media/venv", "opt/ai-hub", "opt/ai-mcp")
+CODE_ENDING = ".py"
+OTHERS_MAY_ENTER, OTHERS_MAY_READ = 0o001, 0o004
+RECORD_FOLDER_MODE, RECORD_FILE_MODE = 0o700, 0o600
+ORDINARY_UMASK = 0o022
+MOST_SHOWN_OF_A_VALUE = 120
+MOST_SHOWN_DIFFERENCES = 40
+MOST_NAMES_SHOWN, MOST_NAMES_LOGGED = 8, 1000
+MOST_SHOWN_OF_AN_ERROR = 300
+SCRUBBER = "srv/ai/brain/secret_scrub.py"
+HIDDEN_LINE = f"a line is hidden, as /{SCRUBBER} can't be used to look for secrets in it: run this as root, after deploy.sh"
+
+log = logging.getLogger("arty-own-account")
+
+
+class Failed(Exception):
+    pass
+
+
+class Stopped(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Bits:
+    added: int
+    removed: int
+
+    def on(self, mode: int) -> int:
+        return (mode | self.added) & ~self.removed
+
+
+@dataclass(frozen=True)
+class Tree:
+    path: str
+    user: str
+    group: str
+    folders: Bits
+    files: Bits
+    is_made: bool = False
+
+    def mode_for(self, mode: int) -> int:
+        bits = self.folders if stat.S_ISDIR(mode) else self.files
+        return bits.on(stat.S_IMODE(mode))
+
+
+def own(path: str, is_made: bool = False) -> Tree:
+    return Tree(path, ACCOUNT, ACCOUNT, Bits(0o700, 0o077), Bits(0o600, 0o077), is_made)
+
+
+def shown_to(path: str, new_files_follow_the_group: bool = False) -> Tree:
+    folders = Bits(0o2750 if new_files_follow_the_group else 0o750, 0o027)
+    return Tree(path, "root", ACCOUNT, folders, Bits(0o640, 0o027))
+
+
+def closed(path: str) -> Tree:
+    return Tree(path, "root", "root", Bits(0o700, 0o077), Bits(0o600, 0o077))
+
+
+TREES = (
+    own("srv/ai/brain/state", is_made=True),
+    own("srv/ai/brain/files", is_made=True),
+    own("srv/ai/brain/shares", is_made=True),
+    own("srv/ai/brain/live-settings", is_made=True),
+    own("srv/ai/memory", is_made=True),
+    own("srv/ai/mcp/ssh-control", is_made=True),
+    Tree("srv/ai/media/models", ACCOUNT, ACCOUNT, Bits(0o755, 0o022), Bits(0o644, 0o022)),
+    shown_to("srv/ai/secrets", new_files_follow_the_group=True),
+    own("srv/ai/secrets/brain", is_made=True),
+    closed("srv/ai/secrets/remote-access"),
+    closed(ONLINE_MODELS),
+    shown_to("srv/ai/mcp/workspace_key"),
+    shown_to("srv/ai/artybox"),
+    Tree("srv/ai/docs-library", DOCS_ACCOUNT, DOCS_ACCOUNT, Bits(0o755, 0o022), Bits(0o644, 0o022), is_made=True),
+)
+MADE_FOR_THE_UNITS = (own("var/cache/arty"), Tree("run/arty", ACCOUNT, ACCOUNT, Bits(0o755, 0o022), Bits(0o644, 0o022)))
+ADD_ON_KINDS = {"own": own, "shown": shown_to, "closed": closed}
+ADD_ON_PLACES = {"own": (ADD_ON_STORES,), "shown": (ADD_ON_STORES, ADD_ON_TEXTS), "closed": (ADD_ON_STORES, ADD_ON_TEXTS)}
+
+
+@dataclass(frozen=True)
+class Layout:
+    listed_folders: frozenset[str]
+    add_on_folders: dict[str, str]
+    add_on_settings: tuple[str, ...]
+
+    @functools.cached_property
+    def add_on_trees(self) -> tuple[Tree, ...]:
+        return tuple(ADD_ON_KINDS[kind](path) for path, kind in self.add_on_folders.items())
+
+    @functools.cached_property
+    def trees(self) -> tuple[Tree, ...]:
+        return (*TREES, *self.add_on_trees)
+
+    @functools.cached_property
+    def written_trees(self) -> tuple[Tree, ...]:
+        return tuple(tree for tree in (*self.trees, *MADE_FOR_THE_UNITS) if tree.user != "root")
+
+    @functools.cached_property
+    def paths(self) -> frozenset[str]:
+        return frozenset(tree.path for tree in self.trees)
+
+    @functools.cached_property
+    def writable(self) -> tuple[str, ...]:
+        return tuple(f"/{tree.path}" for tree in self.trees if tree.user == ACCOUNT)
+
+    @functools.cached_property
+    def add_on_drop_in(self) -> str:
+        written = [f"-/{tree.path}" for tree in self.add_on_trees if tree.user == ACCOUNT]
+        return f"[Service]\nReadWritePaths={' '.join(written)}\n" if written else ""
+
+
+@dataclass(frozen=True)
+class Change:
+    path: str
+    tree: Tree
+    mode: int
+
+
+@dataclass
+class Plan:
+    problems: list[str] = field(default_factory=list)
+    accounts: list[str] = field(default_factory=list)
+    folders: list[Tree] = field(default_factory=list)
+    moves: list[tuple[str, str]] = field(default_factory=list)
+    is_copy_missing: bool = False
+    changes: list[Change] = field(default_factory=list)
+    link_is_missing: bool = False
+    drop_ins: list[str] = field(default_factory=list)
+    is_add_on_drop_in_stale: bool = False
+    links: dict[str, str] = field(default_factory=dict)
+    access_lists: dict[str, dict[str, str]] = field(default_factory=dict)
+    left_alone: list[str] = field(default_factory=list)
+
+    def is_empty(self) -> bool:
+        return not (self.accounts or self.folders or self.moves or self.changes or self.link_is_missing or self.is_copy_missing or self.drop_ins)
+
+
+def write_quietly(descriptor: int, text: str) -> None:
+    left = text.encode(errors="backslashreplace")
+    with contextlib.suppress(OSError):
+        while left:
+            left = left[os.write(descriptor, left):]
+
+
+@functools.cache
+def scrubber() -> ModuleType:
+    refuse_what_others_can_change(SCRUBBER)
+    module = ModuleType("secret_scrub")
+    exec(compile(text_of_a_plain_file(SCRUBBER), f"/{SCRUBBER}", "exec"), module.__dict__)
+    module.remember_environment()
+    return module
+
+
+def scrubbed(text: str) -> str:
+    try:
+        return scrubber().scrubbed_for_log(text)
+    except Exception:  # noqa: BLE001
+        return HIDDEN_LINE
+
+
+def one_plain_line(text: str) -> str:
+    return "".join(character if character.isprintable() else ascii(character)[1:-1] for character in scrubbed(text))
+
+
+class Options(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        super().error(one_plain_line(message))
+
+
+class Terminal(logging.Handler):
+    def __init__(self):
+        super().__init__(logging.INFO)
+        self.is_stuck = False
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if self.is_stuck:
+            return
+        descriptor = STDERR if record.levelno >= logging.ERROR else STDOUT
+        writer = threading.Thread(target=write_quietly, args=(descriptor, f"{one_plain_line(record.getMessage())}\n"), daemon=True)
+        try:
+            writer.start()
+        except RuntimeError:
+            return
+        writer.join(OUTPUT_SECONDS)
+        self.is_stuck = writer.is_alive()
+
+
+class PrivateLog(logging.Handler):
+    def __init__(self, path: Path):
+        super().__init__(logging.DEBUG)
+        self.descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, RECORD_FILE_MODE)
+        os.fchmod(self.descriptor, RECORD_FILE_MODE)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        write_quietly(self.descriptor, f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ} [{os.getpid()}] {one_plain_line(record.getMessage())}\n")
+
+    def close(self) -> None:
+        os.close(self.descriptor)
+        super().close()
+
+
+@contextlib.contextmanager
+def told_through(handler: logging.Handler):
+    log.addHandler(handler)
+    try:
+        yield
+    finally:
+        log.removeHandler(handler)
+        handler.close()
+
+
+def fill_missing_standard_files() -> None:
+    for descriptor in (STDIN, STDOUT, STDERR):
+        try:
+            os.fstat(descriptor)
+        except OSError:
+            os.open(os.devnull, os.O_RDWR)
+
+
+@contextlib.contextmanager
+def signals_kept_for_later():
+    before = {name: signal.signal(name, signal.SIG_IGN) for name in TERMINAL_SIGNALS}
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOPPING_SIGNALS)
+    try:
+        yield
+    finally:
+        while signal.sigtimedwait(STOPPING_SIGNALS - mask, 0):
+            pass
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        for name, handler in before.items():
+            signal.signal(name, handler)
+
+
+def stop_if_asked() -> None:
+    asked = signal.sigpending() & STOPPING_SIGNALS
+    if asked:
+        raise Stopped(f"stopped by {', '.join(sorted(signal.Signals(number).name for number in asked))}")
+
+
+def at(path: str) -> Path:
+    return ROOT / path
+
+
+def owner_of(details: os.stat_result) -> tuple[int, int]:
+    return details.st_uid, details.st_gid
+
+
+def command(*words: str) -> subprocess.CompletedProcess:
+    return subprocess.run(words, capture_output=True, text=True, timeout=COMMAND_SECONDS, stdin=subprocess.DEVNULL, close_fds=False)
+
+
+def must(*words: str) -> None:
+    done = command(*words)
+    if done.returncode != 0:
+        raise Failed(f"{' '.join(words)} ended with {done.returncode}: {scrubbed(done.stderr.strip())[:MOST_SHOWN_OF_AN_ERROR]}")
+
+
+def state_of(unit: str) -> str:
+    return command("systemctl", "is-active", unit).stdout.strip()
+
+
+def is_active(unit: str) -> bool:
+    return state_of(unit) == "active"
+
+
+def is_busy(unit: str) -> bool:
+    return state_of(unit) in ("active", "activating", "deactivating")
+
+
+def account_line(name: str) -> list[str] | None:
+    done = command("getent", "passwd", name)
+    if done.returncode not in (0, NOT_IN_THE_LIST):
+        raise Failed(f"the account {name} can't be looked up: getent ended with {done.returncode}")
+    return done.stdout.strip().split(":") if done.returncode == 0 else None
+
+
+def ids_of(name: str) -> tuple[int, int] | None:
+    if name == "root":
+        return ROOT_OWNER
+    line = account_line(name)
+    return (int(line[2]), int(line[3])) if line else None
+
+
+def owner_for(tree: Tree) -> tuple[int, int] | None:
+    user, group = ids_of(tree.user), ids_of(tree.group)
+    return (user[0], group[1]) if user and group else None
+
+
+def new_owner(tree: Tree) -> tuple[int, int]:
+    owner = owner_for(tree)
+    if owner is None:
+        raise Failed(f"the account for {tree.path} can't be found")
+    return owner
+
+
+def as_a_path(written: str) -> str:
+    return ESCAPED_IN_MOUNTS.sub(lambda found: chr(int(found.group(1), 8)), written)
+
+
+def mounted_folders() -> frozenset[str]:
+    try:
+        lines = os.fsdecode(MOUNTS.read_bytes()).split("\n")
+    except OSError as error:
+        raise Failed(f"{MOUNTS} can't be read, so it isn't clear which folders are mounts: {error}") from None
+    return frozenset(as_a_path(line.split(" ")[MOUNT_PLACE]) for line in lines if line)
+
+
+def details_of(path: str) -> os.stat_result | None:
+    try:
+        return at(path).lstat()
+    except FileNotFoundError:
+        return None
+
+
+def is_set_aside(path: str) -> bool:
+    return any(path.startswith(f"{tree}{SET_ASIDE_MARK}") for tree in layout().paths)
+
+
+def why_not_for_an_add_on(place: str, kind: str, others: Iterable[str]) -> str:
+    if not any(places.fullmatch(place) for places in ADD_ON_PLACES[kind]):
+        return f"is not a place where an add-on may have a folder that is {kind}"
+    path = place.lstrip("/")
+    if path in others:
+        return "is in the list twice"
+    link = link_on_the_way(path)
+    if link:
+        return f"can't be used: {link} is a link, and this script never follows one"
+    details = details_of(path)
+    return "" if details is None or stat.S_ISDIR(details.st_mode) else "is not a folder"
+
+
+def others_can_change(path: str) -> bool:
+    details = at(path).lstat()
+    return owner_of(details)[0] != ROOT_OWNER[0] or bool(details.st_mode & WRITABLE_BY_OTHERS)
+
+
+def refuse_what_others_can_change(path: str) -> None:
+    for part in (path, *map(str, Path(path).parents)):
+        if at(part).is_symlink() or others_can_change(part):
+            raise Failed(f"/{part} is a link or can be changed by someone who is not root, so no code is run from /{path}")
+
+
+def bad_list(why: str) -> Failed:
+    return Failed(f"/{ADD_ON_LIST} {why}, so nothing was changed: put that file right first")
+
+
+def add_on_folders_in(entries_listed: object) -> dict[str, str]:
+    if not isinstance(entries_listed, list):
+        raise bad_list("has folders that are not a list")
+    found: dict[str, str] = {}
+    for entry in entries_listed:
+        if not isinstance(entry, dict) or entry.keys() != ADD_ON_FOLDER_PARTS or not all(isinstance(value, str) for value in entry.values()):
+            raise bad_list("has a folder that is not just a path and a kind")
+        shown = repr(entry["path"])[:MOST_SHOWN_OF_A_VALUE]
+        if entry["kind"] not in ADD_ON_KINDS:
+            raise bad_list(f"has an unknown kind for {shown}: use {', '.join(ADD_ON_KINDS)}")
+        why = why_not_for_an_add_on(entry["path"], entry["kind"], found)
+        if why:
+            raise bad_list(f"names {shown}, which {why}")
+        found[entry["path"].lstrip("/")] = entry["kind"]
+    return found
+
+
+def add_on_settings_in(names: object) -> tuple[str, ...]:
+    if not isinstance(names, list) or not all(isinstance(name, str) and ADD_ON_SETTING.fullmatch(name) for name in names):
+        raise bad_list("has settings that are not a list of plain names")
+    return tuple(names)
+
+
+def without_repeated_names(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise bad_list("names the same part twice in one group")
+    return found
+
+
+def add_on_list() -> dict:
+    if not os.path.lexists(at(ADD_ON_LIST)):
+        return {}
+    link = link_on_the_way(ADD_ON_LIST)
+    if link:
+        raise bad_list(f"can't be used, as {link} is a link")
+    if others_can_change(ADD_ON_LIST):
+        raise bad_list("can be changed by someone who is not root")
+    try:
+        listed = json.loads(text_of_a_plain_file(ADD_ON_LIST), object_pairs_hook=without_repeated_names)
+    except (OSError, ValueError, RecursionError):
+        raise bad_list("can't be read as a list of folders") from None
+    if not isinstance(listed, dict) or listed.keys() - ADD_ON_PARTS:
+        raise bad_list("holds something else than folders and settings")
+    return listed
+
+
+@functools.cache
+def layout() -> Layout:
+    listed = add_on_list()
+    folders, settings = add_on_folders_in(listed.get("folders", [])), add_on_settings_in(listed.get("settings", []))
+    recorded = record_in(at(NOW)).get("add_on_folders", {}) if at(NOW).exists() else {}
+    for path in folders.keys() & recorded.keys():
+        if folders[path] != recorded[path]:
+            raise bad_list(f"calls /{path} {folders[path]}, but it was {recorded[path]} when the brain got its own account, and only --undo can end that")
+    return Layout(frozenset(folders), {**recorded, **folders}, settings)
+
+
+def trees_now() -> tuple[Tree, ...]:
+    trees = layout().trees
+    return (*trees, closed(HOMELAB_KEYS)) if is_key_proxy_on() and at(HOMELAB_KEYS).exists() else trees
+
+
+def is_a_mount(path: str, mounts: frozenset[str]) -> bool:
+    return str(at(path)) in mounts
+
+
+def entries(top: str, plan: Plan, mounts: frozenset[str]):
+    waiting = [(top, at(top).lstat())]
+    while waiting:
+        path, details = waiting.pop()
+        yield path, details
+        if not stat.S_ISDIR(details.st_mode):
+            continue
+        for name in sorted(os.listdir(at(path)), reverse=True):
+            inner = f"{path}/{name}"
+            try:
+                found = None if inner in layout().paths or is_set_aside(inner) else details_of(inner)
+            except OSError as error:
+                if error.errno != errno.ENAMETOOLONG:
+                    raise
+                plan.left_alone.append(f"{path} is too deep to name what is in it")
+                continue
+            if found is None:
+                continue
+            if stat.S_ISLNK(found.st_mode):
+                plan.links[inner] = os.readlink(at(inner))
+            elif found.st_dev != details.st_dev or is_a_mount(inner, mounts):
+                plan.left_alone.append(f"{inner} is another disk or a mount")
+            elif stat.S_ISDIR(found.st_mode) or stat.S_ISREG(found.st_mode):
+                waiting.append((inner, found))
+            else:
+                plan.left_alone.append(f"{inner} is not a file or a folder")
+
+
+def access_lists_of(path: Path) -> dict[str, str]:
+    try:
+        there = {*ACCESS_LISTS} & {*os.listxattr(path, follow_symlinks=False)}
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ENOTSUP):
+            return {}
+        raise
+    return {name: base64.b64encode(os.getxattr(path, name, follow_symlinks=False)).decode() for name in sorted(there)}
+
+
+def link_on_the_way(path: str) -> str | None:
+    so_far = ""
+    for part in path.split("/"):
+        so_far = f"{so_far}/{part}".lstrip("/")
+        if at(so_far).is_symlink():
+            return so_far
+    return None
+
+
+def plan_accounts(plan: Plan) -> None:
+    for name in (ACCOUNT, DOCS_ACCOUNT):
+        line = account_line(name)
+        if line is None:
+            plan.accounts.append(name)
+        elif int(line[2]) == 0 or int(line[2]) >= SYSTEM_IDS_END or line[6] not in NO_LOGIN_SHELLS:
+            plan.problems.append(f"{name} is an account someone can login with, so it can't be the service's own account")
+
+
+def plan_moves(plan: Plan) -> None:
+    for source, target in MOVES:
+        if at(source).is_symlink():
+            if source != SETTINGS_LINK or os.readlink(at(source)) != SETTINGS_LINK_TEXT:
+                plan.problems.append(f"{source} is a link that this script did not make")
+        elif at(target).is_symlink():
+            plan.problems.append(f"{target} is a link")
+        elif at(source).exists() and at(target).exists():
+            plan.problems.append(f"{source} and {target} both exist: keep the right one and move the other away")
+        elif at(source).exists():
+            plan.moves.append((source, target))
+    plan.link_is_missing = not at(SETTINGS_LINK).is_symlink()
+    plan.is_copy_missing = at(ONLINE_MODELS).exists() and not os.path.lexists(at(ONLINE_MODELS_COPY))
+
+
+def mounts_in(path: str, mounts: frozenset[str]) -> list[str]:
+    top = str(at(path))
+    return sorted(str(Path(mount).relative_to(ROOT)) for mount in mounts if mount == top or mount.startswith(f"{top}/"))
+
+
+def plan_trees(plan: Plan) -> None:
+    mounts = mounted_folders()
+    moved = dict(plan.moves)
+    trees = {tree.path: tree for tree in trees_now()}
+    for tree in trees.values():
+        link = link_on_the_way(tree.path)
+        if link:
+            plan.problems.append(f"{link} is a link, and this script never follows one")
+            continue
+        if not at(tree.path).exists():
+            if tree.is_made:
+                plan.folders.append(tree)
+            continue
+        if tree in layout().written_trees:
+            plan.problems.extend(f"{mount} is a mount, and --undo has to rebuild {tree.path}: unmount it or mount it elsewhere"
+                                 for mount in mounts_in(tree.path, mounts))
+        for path, details in entries(tree.path, plan, mounts):
+            if path in trees and path != tree.path:
+                continue
+            if not stat.S_ISDIR(details.st_mode) and details.st_nlink > 1:
+                plan.problems.append(f"{path} has a second name outside or inside these folders, so changing its owner would change that too: copy it first")
+            access_lists = access_lists_of(at(path))
+            if access_lists:
+                plan.access_lists[path] = access_lists
+            keeper = trees[str(Path(moved[path]).parent)] if path in moved else tree
+            plan_change(plan, path, details, keeper)
+    if (SETTINGS_LINK, SETTINGS_FILE) in plan.moves:
+        plan_change(plan, SETTINGS_LINK, at(SETTINGS_LINK).lstat(), trees[str(Path(SETTINGS_FILE).parent)])
+
+
+def plan_change(plan: Plan, path: str, details: os.stat_result, tree: Tree) -> None:
+    mode = tree.mode_for(details.st_mode)
+    if owner_of(details) != owner_for(tree) or stat.S_IMODE(details.st_mode) != mode:
+        plan.changes.append(Change(path, tree, mode))
+
+
+def drop_in(unit: str) -> str:
+    return f"{UNIT_FOLDER}/{unit}.d/{DROP_IN_NAME}"
+
+
+def plan_drop_ins(plan: Plan) -> None:
+    for unit in CONVERTED_UNITS:
+        shipped = at(f"{SHIPPED_DROP_INS}/{unit}.conf")
+        if not shipped.is_file() or not at(f"{UNIT_FOLDER}/{unit}").is_file():
+            plan.problems.append(f"{unit} or its drop-in in /{SHIPPED_DROP_INS} is missing: run deploy.sh first")
+        elif not at(drop_in(unit)).is_file() or at(drop_in(unit)).read_bytes() != shipped.read_bytes():
+            plan.drop_ins.append(unit)
+    plan.is_add_on_drop_in_stale = add_on_drop_in_now() != layout().add_on_drop_in
+    if plan.is_add_on_drop_in_stale and at(drop_in(BRAIN)).is_file():
+        plan.problems.append(f"/{ADD_ON_DROP_IN} is not what /{ADD_ON_LIST} asks for, as only one of the two deploys has run: "
+                             "run deploy.sh and then the add-on's own deploy.sh first")
+
+
+def look_at_the_record(plan: Plan) -> None:
+    if at(NOW).exists():
+        try:
+            refuse_folders_no_list_names(record_in(at(NOW)))
+        except Failed as error:
+            plan.problems.append(str(error))
+
+
+def add_on_drop_in_now() -> str:
+    return at(ADD_ON_DROP_IN).read_text() if at(ADD_ON_DROP_IN).is_file() else ""
+
+
+def settings_in(path: Path) -> dict[str, str]:
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        return {}
+    named = (line.strip().removeprefix("Environment=").partition("=") for line in lines if not line.lstrip().startswith("#"))
+    return {name.strip().strip("\"'"): value.strip().strip("\"'") for name, separator, value in named if separator}
+
+
+def is_writable_place(value: str) -> bool:
+    place = os.path.normpath(value)
+    return any(place == folder or place.startswith(f"{folder}/") for folder in layout().writable)
+
+
+def look_at_path_settings(plan: Plan) -> None:
+    drop_ins = [path for unit in (BRAIN, HUB) for path in sorted(at(f"{UNIT_FOLDER}/{unit}.d").glob("*.conf")) if path.name != DROP_IN_NAME]
+    for path in (*map(at, ENVIRONMENT_FILES), *drop_ins):
+        for name, value in settings_in(path).items():
+            where = f"{name} in /{path.relative_to(ROOT)}"
+            if name in FIXED_SETTINGS:
+                if value != FIXED_SETTINGS[name]:
+                    plan.problems.append(f"{where} would win over the new place: remove that line")
+            elif WRITTEN_PATH_SETTING.fullmatch(name) and name not in ONLY_READ_SETTINGS and value.startswith("/") and not is_writable_place(value):
+                if not value.startswith("/srv/ai/secrets/"):
+                    plan.problems.append(f"{where} names a place the account may not write: remove that line or move it under /srv/ai/brain/state")
+
+
+def settings_of_unit(unit: str) -> dict[str, str]:
+    files, found = [], {}
+    drop_ins = sorted(at(f"{UNIT_FOLDER}/{unit}.d").glob("*.conf"))
+    for path in (path for path in (at(f"{UNIT_FOLDER}/{unit}"), *drop_ins) if path.is_file()):
+        for line in path.read_text().splitlines():
+            name, _, value = line.strip().partition("=")
+            if name == "Environment":
+                found.update(setting.partition("=")[::2] for setting in shlex.split(value))
+            elif name == "EnvironmentFile":
+                files.append(value.lstrip("-/"))
+    for file in files:
+        found.update(settings_in(at(file)))
+    return found
+
+
+def look_at_the_engine(plan: Plan) -> None:
+    code = at("srv/ai/brain")
+    if not (code / "engine_key.py").is_file():
+        return
+    engines = {unit: {name: value for name, value in settings_of_unit(unit).items() if name in ENGINE_SETTINGS} for unit in (BRAIN, HUB)}
+    if not any(engines.values()):
+        return
+    try:
+        for path in sorted(code.glob(f"*{CODE_ENDING}")):
+            refuse_what_others_can_change(str(path.relative_to(ROOT)))
+    except Failed as error:
+        plan.problems.append(str(error))
+        return
+    for unit, engine in engines.items():
+        if not engine:
+            continue
+        done = subprocess.run([sys.executable, *ONLY_FROM_SOURCE, "-c", ENGINE_CHECK, str(code)], env=engine, capture_output=True, text=True, timeout=COMMAND_SECONDS,
+                              stdin=subprocess.DEVNULL)
+        if done.returncode != 0:
+            plan.problems.append(f"{unit} would not start again: {(done.stderr.strip().splitlines() or ['its engine settings were refused'])[-1]}")
+
+
+def text_of_a_plain_file(path: str) -> str:
+    descriptor = os.open(at(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(descriptor, "rb") as handle:
+        details = os.fstat(descriptor)
+        if not stat.S_ISREG(details.st_mode) or details.st_nlink != 1 or details.st_size > MOST_SETTINGS_BYTES:
+            raise OSError(f"{path} is not a plain file of an ordinary size")
+        return handle.read(MOST_SETTINGS_BYTES).decode()
+
+
+def settings_from(path: str) -> dict:
+    try:
+        config = json.loads(text_of_a_plain_file(path))
+    except (OSError, ValueError, RecursionError):
+        config = None
+    if not isinstance(config, dict):
+        raise Failed(f"{path} can't be read as settings")
+    return config
+
+
+def current_settings() -> dict:
+    return settings_from(SETTINGS_FILE if os.path.lexists(at(SETTINGS_FILE)) else SETTINGS_LINK)
+
+
+def look_at_the_config(plan: Plan) -> None:
+    try:
+        config = current_settings()
+    except Failed as error:
+        plan.problems.append(str(error))
+        return
+    jobs = config.get("jobs") or {}
+    if not isinstance(jobs, dict):
+        plan.problems.append("jobs in brain.json is not a group of settings")
+        return
+    lock = jobs.get("gpu_lock")
+    if isinstance(lock, str) and lock.startswith("/root/"):
+        plan.problems.append(f"jobs.gpu_lock in brain.json is in root's home, which the account can't see: use {FIXED_SETTINGS['BRAIN_GPU_LOCK']}, "
+                             "in the program that takes the lock too")
+    for name in (*WRITTEN_FOLDERS_IN_CONFIG, *layout().add_on_settings):
+        if isinstance(config.get(name), str) and not is_writable_place(config[name]):
+            plan.problems.append(f"{name} in brain.json names a place the account may not write")
+
+
+def closed_parts(path: Path) -> dict[Path, str]:
+    closed = {}
+    for way in {path, Path(os.path.realpath(path))}:
+        if not way.is_relative_to(ROOT):
+            continue
+        for folder in way.parents:
+            is_listed = folder == way.parent and way.suffix == CODE_ENDING
+            needed = OTHERS_MAY_READ | OTHERS_MAY_ENTER if is_listed else OTHERS_MAY_ENTER
+            if folder.is_relative_to(ROOT) and folder != ROOT and folder.stat().st_mode & needed != needed:
+                closed[folder] = "rx" if is_listed else "x"
+        if not way.stat().st_mode & OTHERS_MAY_READ:
+            closed[way] = "r"
+    return closed
+
+
+def program_folder_of(name: str) -> str | None:
+    return next((folder for folder in PROGRAM_FOLDERS if name == folder or name.startswith(f"{folder}/")), None)
+
+
+def look_at_the_code(plan: Plan) -> None:
+    rights: dict[str, set[str]] = {}
+    for path in (path for pattern in MUST_BE_READABLE for path in ROOT.glob(pattern) if path.exists()):
+        for part, right in closed_parts(path).items():
+            name = str(part.relative_to(ROOT))
+            rights.setdefault(program_folder_of(name) or name, set()).add(right)
+    commands: dict[str, list[str]] = {}
+    for name in sorted(rights):
+        option = "-R o+rX" if name in PROGRAM_FOLDERS else f"o+{max(rights[name], key=len)}"
+        commands.setdefault(option, []).append(shlex.quote(f"/{name}"))
+    if commands:
+        exact = " && ".join(f"chmod {option} {' '.join(names)}" for option, names in commands.items())
+        plan.problems.append(f"the code can't be read by other accounts. Run exactly this, and nothing wider, as the keys are in folders beside it: {exact}")
+
+
+def made_plan() -> Plan:
+    plan = Plan()
+    plan_accounts(plan)
+    plan_moves(plan)
+    plan_trees(plan)
+    plan_drop_ins(plan)
+    look_at_the_record(plan)
+    look_at_path_settings(plan)
+    look_at_the_config(plan)
+    look_at_the_engine(plan)
+    look_at_the_code(plan)
+    return plan
+
+
+def show_some(title: str, names: list[str]) -> None:
+    if names:
+        log.info(f"{title}: {', '.join(names[:MOST_NAMES_SHOWN])}{', ...' if len(names) > MOST_NAMES_SHOWN else ''}")
+
+
+def show_plan(plan: Plan) -> None:
+    for name in plan.accounts:
+        log.info(f"make the system account {name} (no login, no home)")
+    for tree in plan.folders:
+        log.info(f"make {tree.path}")
+    for source, target in plan.moves:
+        log.info(f"move {source} to {target}")
+    if plan.is_copy_missing:
+        log.info(f"copy {ONLINE_MODELS} to {ONLINE_MODELS_COPY}, and keep the first for root alone")
+    if plan.link_is_missing:
+        log.info(f"make {SETTINGS_LINK} a link to {SETTINGS_LINK_TEXT}")
+    for tree in trees_now():
+        count = sum(change.tree == tree for change in plan.changes)
+        if count:
+            log.info(f"{tree.path}: {count} files and folders to {tree.user}:{tree.group}, "
+                     f"folders {tree.folders.on(0):o}, files {tree.files.on(0):o}")
+    for unit in plan.drop_ins:
+        log.info(f"install {drop_in(unit)}")
+    if plan.is_add_on_drop_in_stale:
+        log.info(f"{'install' if layout().add_on_drop_in else 'take out'} {ADD_ON_DROP_IN}")
+    if plan.links:
+        log.info(f"{len(plan.links)} links in these folders are left as they are and never followed")
+    show_some("left as they are", plan.left_alone)
+    for problem in plan.problems:
+        log.info(f"PROBLEM: {problem}")
+
+
+def answers(url: str, key: str = "") -> bool:
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}"} if key else {})
+    try:
+        with urllib.request.urlopen(request, timeout=ANSWER_SECONDS) as response:
+            return response.status == 200
+    except (OSError, ValueError):
+        return False
+
+
+def brain_answers() -> bool:
+    port = settings_in(at(ENVIRONMENT_FILES[0])).get("BRAIN_PORT") or "8081"
+    return answers(f"http://127.0.0.1:{port}/health")
+
+
+def answering_tool_servers() -> set[str]:
+    found = re.search(r"--port (\d+)", at(f"{UNIT_FOLDER}/{HUB}").read_text())
+    key = settings_in(at(HUB_KEY_FILE)).get("MCPO_API_KEY", "")
+    try:
+        names = json.loads(at(HUB_CONFIG).read_text())["mcpServers"]
+    except (OSError, ValueError, KeyError):
+        return set()
+    return {name for name in names if found and answers(f"http://127.0.0.1:{found.group(1)}/{name}/openapi.json", key)}
+
+
+def runs_as(unit: str) -> str:
+    return command("systemctl", "show", "-p", "User", "--value", unit).stdout.strip()
+
+
+def what_is_wrong(record: dict, account: str | None) -> str:
+    if DOCS in record["running"] and not is_active(DOCS):
+        return f"{DOCS} is not running"
+    for unit in (HUB, BRAIN):
+        if not is_active(unit):
+            return f"{unit} is not running"
+        if account and runs_as(unit) != account:
+            return f"{unit} does not run as {account}"
+    if not brain_answers():
+        return "the brain's /health does not answer"
+    lost = set(record["tool_servers"]) - answering_tool_servers()
+    return f"these tool servers no longer answer: {', '.join(sorted(lost))}" if lost else ""
+
+
+def wait_until_healthy(record: dict, account: str | None) -> None:
+    deadline = time.monotonic() + HEALTH_SECONDS
+    good_looks = 0
+    while good_looks < GOOD_LOOKS_NEEDED:
+        wrong = what_is_wrong(record, account)
+        good_looks = 0 if wrong else good_looks + 1
+        if account:
+            stop_if_asked()
+        if wrong and time.monotonic() > deadline:
+            raise Failed(wrong)
+        time.sleep(SECONDS_BETWEEN_LOOKS)
+
+
+def flush_folder(folder: Path) -> None:
+    descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def write_whole(path: str, content: bytes, mode: int) -> None:
+    target = at(path)
+    temporary = target.with_name(f".{target.name}.new")
+    temporary.unlink(missing_ok=True)
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, RECORD_FILE_MODE)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fchmod(descriptor, mode)
+            os.fsync(descriptor)
+        os.replace(temporary, target)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
+    flush_folder(target.parent)
+
+
+def save_record(folder: Path, record: dict) -> None:
+    text = json.dumps(record).encode()
+    descriptor = os.open(folder / RESERVED_NAME, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, RECORD_FILE_MODE)
+    with os.fdopen(descriptor, "wb") as handle:
+        handle.write(text)
+        handle.flush()
+        os.ftruncate(handle.fileno(), len(text))
+        os.fsync(handle.fileno())
+    os.replace(folder / RESERVED_NAME, folder / RECORD_NAME)
+    flush_folder(folder)
+
+
+def reserve_room(folder: Path, size: int) -> None:
+    descriptor = os.open(folder / RESERVED_NAME, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, RECORD_FILE_MODE)
+    try:
+        os.posix_fallocate(descriptor, 0, size)
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def mark_unfinished(folder: Path) -> None:
+    descriptor = os.open(folder / UNFINISHED_NAME, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, RECORD_FILE_MODE)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+    flush_folder(folder)
+
+
+def mark_finished(folder: Path) -> None:
+    (folder / UNFINISHED_NAME).unlink(missing_ok=True)
+    flush_folder(folder)
+
+
+def is_unfinished() -> bool:
+    return os.path.lexists(at(UNFINISHED))
+
+
+def record_in(folder: Path) -> dict:
+    try:
+        return json.loads((folder / RECORD_NAME).read_text())
+    except (OSError, ValueError) as error:
+        raise Failed(f"the record in {folder} can't be read: {error}") from None
+
+
+def undone_but_not_started() -> list[Path]:
+    return [path.parent for path in sorted(at(RECORDS).glob(f"{UNDONE_START}*/{UNFINISHED_NAME}"))]
+
+
+def merged(record: dict, later: dict) -> dict:
+    together = {**later, **record}
+    for name, value in later.items():
+        if isinstance(value, dict):
+            together[name] = {**value, **record.get(name, {})}
+        elif isinstance(value, list):
+            together[name] = [*record.get(name, []), *(item for item in value if item not in record.get(name, []))]
+    return together
+
+
+def room_for_the_record(plan: Plan) -> int:
+    kept = at(NOW) / RECORD_NAME
+    names = [*(change.path for change in plan.changes), *plan.links, *plan.links.values()]
+    room_for_names = sum(len(name) * LONGEST_WRITTEN_CHARACTER + ROOM_FOR_ONE_NAME for name in names)
+    return SMALLEST_RECORD_ROOM + room_for_names + (kept.stat().st_size if kept.exists() else 0)
+
+
+def free_room(folder: Path) -> int:
+    disk = os.statvfs(folder)
+    return disk.f_bavail * disk.f_frsize
+
+
+def too_little_room_to_copy() -> list[str]:
+    largest, mounts = {}, mounted_folders()
+    for tree in layout().written_trees:
+        if link_on_the_way(tree.path) or not at(tree.path).exists():
+            continue
+        sizes = (details.st_blocks * BYTES_IN_A_BLOCK for _, details in entries(tree.path, Plan(), mounts) if stat.S_ISREG(details.st_mode))
+        disk = at(tree.path).stat().st_dev
+        largest[disk] = max(largest.get(disk, (0, "")), (max(sizes, default=0) + SMALLEST_FREE_ROOM, tree.path))
+    return [f"there is too little room on the disk of /{path} to copy its largest file, which going back needs: free {needed // KIB} KiB first"
+            for needed, path in largest.values() if free_room(at(path)) < needed]
+
+
+def look_at_the_room(plan: Plan) -> None:
+    plan.problems.extend(too_little_room_to_copy())
+    for place, needed in ((RECORDS, room_for_the_record(plan) + SMALLEST_FREE_ROOM), (UNIT_FOLDER, SMALLEST_FREE_ROOM), ("srv/ai", SMALLEST_FREE_ROOM)):
+        there = next(folder for folder in (at(place), *at(place).parents) if folder.exists())
+        if free_room(there) < needed:
+            plan.problems.append(f"there is too little room on the disk of /{place}: free {needed // KIB} KiB first")
+
+
+def opened_record(plan: Plan) -> dict:
+    is_new = not at(NOW).exists()
+    folder = at(BEING_MADE if is_new else NOW)
+    now = {"running": [unit for unit in ONLY_IF_THEY_RAN if is_active(unit)], "add_on_folders": layout().add_on_folders}
+    record = {"name": datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ"), "has_run": False, **now, **what_was_there(Plan()),
+              "tops": {}, "links": {}, "access_lists": {}} if is_new else merged(record_in(folder), now)
+    record["tool_servers"] = sorted(answering_tool_servers())
+    try:
+        if is_new:
+            shutil.rmtree(folder, ignore_errors=True)
+            folder.mkdir(mode=RECORD_FOLDER_MODE)
+        save_record(folder, record)
+        reserve_room(folder, room_for_the_record(plan))
+        mark_unfinished(folder)
+        if is_new:
+            os.rename(folder, at(NOW))
+            flush_folder(at(RECORDS))
+    except OSError as error:
+        shutil.rmtree(at(BEING_MADE), ignore_errors=True)
+        raise Failed(f"nothing was changed: the record of how things were can't be kept in /{RECORDS} ({error.strerror or error})") from None
+    return record
+
+
+def gate(unit: str) -> str:
+    return f"{UNIT_FOLDER}/{unit}.d/{GATE_NAME}"
+
+
+def close_the_gate() -> None:
+    for unit in GATED_UNITS:
+        at(gate(unit)).parent.mkdir(exist_ok=True)
+        write_whole(gate(unit), f"[Unit]\nRequiresMountsFor=/{RECORDS}\nAssertPathExists=!/{UNFINISHED}\n".encode(), 0o644)
+    must("systemctl", "daemon-reload")
+
+
+def take_out_the_gate() -> None:
+    for unit in GATED_UNITS:
+        at(gate(unit)).unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            at(gate(unit)).parent.rmdir()
+    must("systemctl", "daemon-reload")
+
+
+def owner_and_mode_of(path: str) -> list[int]:
+    details = at(path).lstat()
+    return [*owner_of(details), stat.S_IMODE(details.st_mode)]
+
+
+def what_was_there(plan: Plan) -> dict:
+    services = the_services()
+
+    def is_from_before(path: str) -> bool:
+        return os.path.lexists(at(path)) and not services.made(at(path).lstat())
+
+    owners = {change.path: owner_and_mode_of(change.path) for change in plan.changes if is_from_before(change.path)}
+    return {"accounts": plan.accounts, "folders": [tree.path for tree in plan.folders], "owners": owners, "drop_ins": dict.fromkeys(plan.drop_ins)}
+
+
+def what_only_the_first_run_can_know(plan: Plan) -> dict:
+    tops = [tree.path for tree in (*layout().trees, *MADE_FOR_THE_UNITS) if os.path.lexists(at(tree.path))]
+    drop_ins = {unit: at(drop_in(unit)).read_text() if at(drop_in(unit)).is_file() else None for unit in plan.drop_ins}
+    return {"tops": {path: owner_and_mode_of(path) for path in tops}, "links": plan.links, "access_lists": plan.access_lists, "drop_ins": drop_ins}
+
+
+def plan_with_everything_stopped() -> Plan:
+    plan = made_plan()
+    if plan.problems:
+        raise Failed("; ".join(plan.problems))
+    return plan
+
+
+def give(path: Path, uid: int, gid: int, mode: int, access_lists: dict[str, str] | None = None) -> None:
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        if owner_of(os.fstat(descriptor)) != (uid, gid):
+            os.fchown(descriptor, uid, gid)
+        if access_lists is not None:
+            for name in {*ACCESS_LISTS} & {*os.listxattr(descriptor)}:
+                os.removexattr(descriptor, name)
+        os.fchmod(descriptor, mode)
+        for name, value in (access_lists or {}).items():
+            os.setxattr(descriptor, name, base64.b64decode(value))
+    finally:
+        os.close(descriptor)
+
+
+def refuse_while_a_job_runs() -> None:
+    for job in JOBS:
+        if is_busy(job):
+            raise Failed(f"{job} is running: try again when it is done")
+
+
+def stop_timers(record: dict) -> None:
+    running = [unit for unit in TIMERS if unit in record["running"]]
+    if running:
+        must("systemctl", "stop", *running)
+    refuse_while_a_job_runs()
+
+
+def stop_services(record: dict) -> None:
+    must("systemctl", "stop", BRAIN, HUB, *[unit for unit in (DOCS,) if unit in record["running"]])
+
+
+def start(unit: str) -> None:
+    command("systemctl", "reset-failed", unit)
+    must("systemctl", "start", unit)
+
+
+def reload_the_units() -> None:
+    must("systemctl", "daemon-reload")
+    command("systemctl", "try-restart", KEY_PROXY)
+
+
+def is_key_proxy_on() -> bool:
+    return at(KEY_PROXY_SWITCH).exists()
+
+
+def units_that_ran(record: dict) -> list[str]:
+    return [unit for unit in record["running"] if unit != KEY_PROXY or is_key_proxy_on()]
+
+
+def units_to_start(record: dict) -> list[str]:
+    return [HUB, BRAIN, *units_that_ran(record)]
+
+
+def start_services(record: dict) -> None:
+    reload_the_units()
+    for unit in units_to_start(record):
+        start(unit)
+
+
+def make_accounts(plan: Plan) -> None:
+    for name in plan.accounts:
+        must("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", "/nonexistent", "--shell", NO_LOGIN, name)
+
+
+def make_folders(plan: Plan) -> None:
+    for tree in plan.folders:
+        at(tree.path).mkdir(mode=0o700, parents=False)
+        give(at(tree.path), *new_owner(tree), tree.folders.on(0))
+
+
+def move_files(plan: Plan) -> None:
+    if (SETTINGS_LINK, SETTINGS_FILE) in plan.moves:
+        write_whole(SETTINGS_FOR_ROOT, text_of_a_plain_file(SETTINGS_LINK).encode(), RECORD_FILE_MODE)
+    for source, target in plan.moves:
+        os.rename(at(source), at(target))
+    if plan.is_copy_missing:
+        account = ids_of(ACCOUNT)
+        write_whole(ONLINE_MODELS_COPY, text_of_a_plain_file(ONLINE_MODELS).encode(), RECORD_FILE_MODE)
+        give(at(ONLINE_MODELS_COPY), *account, RECORD_FILE_MODE)
+
+
+def change_owners(plan: Plan) -> None:
+    moved = dict(plan.moves)
+    for change in plan.changes:
+        stop_if_asked()
+        give(at(moved.get(change.path, change.path)), *new_owner(change.tree), change.mode)
+
+
+def link_settings(plan: Plan) -> None:
+    if plan.link_is_missing:
+        os.symlink(SETTINGS_LINK_TEXT, at(SETTINGS_LINK))
+
+
+def install_add_on_drop_in() -> None:
+    if not layout().add_on_drop_in:
+        at(ADD_ON_DROP_IN).unlink(missing_ok=True)
+        return
+    at(ADD_ON_DROP_IN).parent.mkdir(exist_ok=True)
+    write_whole(ADD_ON_DROP_IN, layout().add_on_drop_in.encode(), 0o644)
+
+
+def install_drop_ins(plan: Plan) -> None:
+    if plan.is_add_on_drop_in_stale:
+        install_add_on_drop_in()
+    for unit in plan.drop_ins:
+        at(drop_in(unit)).parent.mkdir(exist_ok=True)
+        write_whole(drop_in(unit), at(f"{SHIPPED_DROP_INS}/{unit}.conf").read_bytes(), 0o644)
+
+
+def take_out_drop_ins(record: dict) -> None:
+    at(ADD_ON_DROP_IN).unlink(missing_ok=True)
+    installed = {path.parent.name.removesuffix(".d") for path in at(UNIT_FOLDER).glob(f"*.d/{DROP_IN_NAME}")}
+    for unit in sorted(installed | set(record["drop_ins"])):
+        earlier = record["drop_ins"].get(unit)
+        if earlier is not None:
+            write_whole(drop_in(unit), earlier.encode(), 0o644)
+            continue
+        at(drop_in(unit)).unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            at(drop_in(unit)).parent.rmdir()
+        if unit not in record["drop_ins"]:
+            log.info(f"took out the drop-in of {unit}, which came after the change")
+
+
+def is_locked_down(record: dict) -> bool:
+    texts = {unit: at(drop_in(unit)).read_text() if at(drop_in(unit)).is_file() else None for unit in CONVERTED_UNITS}
+    return record["has_run"] and all(text not in (None, record["drop_ins"].get(unit)) for unit, text in texts.items())
+
+
+@dataclass(frozen=True)
+class Services:
+    users: frozenset[int]
+    groups: frozenset[int]
+
+    def made(self, details: os.stat_result) -> bool:
+        user, group = owner_of(details)
+        return user in self.users or group in self.groups
+
+    def owner_without_them(self, details: os.stat_result, first: tuple[int, int]) -> tuple[int, int]:
+        user, group = owner_of(details)
+        return first[0] if user in self.users else user, first[1] if group in self.groups else group
+
+
+def the_services() -> Services:
+    found = [ids for ids in (ids_of(ACCOUNT), ids_of(DOCS_ACCOUNT)) if ids]
+    return Services(frozenset(user for user, _ in found), frozenset(group for _, group in found))
+
+
+def status_in(folder: Path) -> dict[str, str]:
+    try:
+        return dict(line.partition(":")[::2] for line in (folder / "status").read_text(errors="replace").splitlines())
+    except OSError:
+        return {}
+
+
+def is_at_work(status: dict[str, str]) -> bool:
+    return bool(status) and not status.get("State", "").strip().startswith(ENDED_STATES)
+
+
+def belongs_to(process: Path, users: frozenset[int]) -> bool:
+    status = status_in(process)
+    if not users & {int(user) for user in status.get("Uid", "").split()}:
+        return False
+    return is_at_work(status) or any(is_at_work(status_in(thread)) for thread in process.glob("task/[0-9]*"))
+
+
+def processes_of(users: frozenset[int]) -> list[Path]:
+    return [process for process in PROCESSES.glob("[0-9]*") if belongs_to(process, users)]
+
+
+def users_to_end() -> frozenset[int]:
+    tools = ids_of(TOOLS_ACCOUNT)
+    return the_services().users | ({tools[0]} if tools else set())
+
+
+def control_groups_of(units: list[str]) -> list[Path]:
+    shown = command("systemctl", "show", "-p", CONTROL_GROUP, *units)
+    if shown.returncode != 0:
+        raise Failed(f"systemd does not say which processes belong to {', '.join(units)}, so no file was changed")
+    names = [line.removeprefix(f"{CONTROL_GROUP}=").strip("/") for line in shown.stdout.splitlines()]
+    return [CONTROL_GROUPS / name for name in names if name]
+
+
+def holds_a_process(group: Path) -> bool:
+    try:
+        return "populated 1" in (group / "cgroup.events").read_text().splitlines()
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ENODEV):
+            return False
+        raise
+
+
+def end_control_group(group: Path) -> None:
+    with contextlib.suppress(OSError):
+        (group / "cgroup.kill").write_text("1")
+
+
+def end_process(process: Path, users: frozenset[int]) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        descriptor = os.pidfd_open(int(process.name))
+        try:
+            if belongs_to(process, users):
+                signal.pidfd_send_signal(descriptor, signal.SIGKILL)
+        finally:
+            os.close(descriptor)
+
+
+def end_every_process(groups: tuple[Path, ...] = ()) -> None:
+    users, quiet_looks, deadline = users_to_end(), 0, time.monotonic() + SECONDS_TO_END
+    while quiet_looks < QUIET_LOOKS_NEEDED:
+        left, full = processes_of(users), [group for group in groups if holds_a_process(group)]
+        quiet_looks = 0 if left or full else quiet_looks + 1
+        for process in left:
+            end_process(process, users)
+        for group in full:
+            end_control_group(group)
+        if (left or full) and time.monotonic() > deadline:
+            names = ", ".join(each.name for each in (*left, *full)[:MOST_NAMES_SHOWN])
+            who = f"{len(left)} processes of the brain's own accounts" if left else f"{len(full)} units"
+            raise Failed(f"{who} do not end ({names}), so no file was changed")
+        time.sleep(SECONDS_BETWEEN_LOOKS_AT_PROCESSES)
+
+
+def stop_units(units: tuple[str, ...]) -> tuple[Path, ...]:
+    groups = control_groups_of([*units]) if units else []
+    for words in (("stop",), ("kill", "--signal=SIGKILL")):
+        for unit in units:
+            with contextlib.suppress(subprocess.SubprocessError):
+                command("systemctl", *words, unit)
+    running = [unit for unit in units if state_of(unit) not in STOPPED_STATES]
+    if running:
+        raise Failed(f"{', '.join(running)} did not stop, so no file and no unit was changed")
+    return tuple(groups)
+
+
+def tools_asked_for() -> tuple[str, ...]:
+    listed = command("systemctl", "list-units", "--all", "--plain", "--no-legend", "--full", TOOLS_ASKED_FOR)
+    if listed.returncode != 0:
+        raise Failed(f"systemd does not say which homelab tools run, so no file was changed: {scrubbed(listed.stderr.strip())[:MOST_SHOWN_OF_AN_ERROR]}")
+    return tuple(line.split()[0] for line in listed.stdout.splitlines() if line.strip())
+
+
+def stop_everything() -> None:
+    groups = stop_units(STOPPED_BY_UNDO)
+    end_every_process((*groups, *stop_units(tools_asked_for())))
+
+
+def is_a_file(path: str) -> bool:
+    details = details_of(path)
+    return details is not None and stat.S_ISREG(details.st_mode)
+
+
+def must_rebuild(record: dict) -> bool:
+    return record["has_run"] or bool(record["owners"] and ACCOUNT not in record["accounts"])
+
+
+@dataclass(frozen=True)
+class WayBack:
+    record: dict
+    services: Services
+
+    def must_rebuild(self) -> bool:
+        return must_rebuild(self.record)
+
+    def first(self, path: str) -> list[int] | None:
+        known = self.record["owners"].get(path) or self.record["tops"].get(path)
+        return known if known and known[0] not in self.services.users and known[1] not in self.services.groups else None
+
+    def is_expected(self, path: str, tree: Tree, user: int) -> bool:
+        return user in {0, *self.services.users, *(known[0] for known in (self.first(path), self.first(tree.path)) if known)}
+
+    def why_not_plain(self, path: str, place: Path, tree: Tree, details: os.stat_result) -> str:
+        if stat.S_ISLNK(details.st_mode):
+            return f"is a link to {os.readlink(place)}"
+        if stat.S_ISDIR(details.st_mode):
+            return ""
+        if not stat.S_ISREG(details.st_mode):
+            return "is not a file or a folder"
+        if details.st_nlink != 1:
+            return "has a second name"
+        if not self.is_expected(path, tree, owner_of(details)[0]):
+            return "belongs to someone else"
+        return "is a database journal that names another file" if names_another_file(place) else ""
+
+    def give_back(self, path: str, place: Path, tree: Tree, details: os.stat_result) -> None:
+        known = self.first(path)
+        top = self.first(tree.path) or ROOT_OWNER
+        kept_bits = OWNER_BITS if tree not in layout().written_trees and self.services.made(details) else ORDINARY_BITS
+        *owner, mode = known or (*self.services.owner_without_them(details, tuple(top[:2])), stat.S_IMODE(details.st_mode) & kept_bits)
+        if stat.S_ISREG(details.st_mode) and tree in layout().written_trees:
+            mode &= ~SPECIAL_BITS
+        give(place, *owner, mode, self.record["access_lists"].get(path, {}))
+
+    def take_back(self, path: str, place: Path, tree: Tree, details: os.stat_result) -> None:
+        copy = at(f"{aside_of(tree.path, self.record)}.copy")
+        try:
+            copy_as_a_new_file(place, copy, details)
+            self.give_back(path, copy, tree, details)
+            os.rename(copy, at(path))
+        except OSError:
+            copy.unlink(missing_ok=True)
+            raise
+        flush_folder(at(path).parent)
+        place.unlink()
+
+
+def refuse_without_room_to_go_back(record: dict) -> None:
+    if must_rebuild(record) and (problems := too_little_room_to_copy()):
+        raise Failed(f"{'; '.join(problems)}. No file was changed")
+
+
+def is_in(path: str, folders: Iterable[str]) -> bool:
+    return any(path == folder or path.startswith(f"{folder}/") for folder in folders)
+
+
+def recorded_paths(record: dict) -> set[str]:
+    return {path for part in PATHS_IN_A_RECORD for path in record.get(part, ())}
+
+
+def refuse_folders_no_list_names(record: dict) -> None:
+    known = {*(tree.path for tree in (*TREES, *MADE_FOR_THE_UNITS)), *(source for source, _ in MOVES), *layout().listed_folders}
+    unknown: list[str] = []
+    for path in sorted(recorded_paths(record)):
+        if not is_in(path, known) and not is_in(path, unknown):
+            unknown.append(path)
+    if unknown:
+        raise Failed(f"{', '.join(unknown[:MOST_NAMES_SHOWN])} was given to the brain's own account, but /{ADD_ON_LIST} does not name it, "
+                     "so no file was changed: put that list back first, by running the add-on's own deploy.sh again or by restoring the file from a backup "
+                     "as root's with mode 644, and then run this again")
+
+
+def look_before_going_back(back: WayBack) -> None:
+    refuse_folders_no_list_names(back.record)
+    mounts = mounted_folders()
+    mounted = [mount for tree in layout().written_trees if at(tree.path).exists() for mount in mounts_in(tree.path, mounts)]
+    if mounted:
+        raise Failed(f"{', '.join(mounted)} is a mount in a folder that has to be rebuilt, so no file was changed: unmount it")
+    refuse_without_room_to_go_back(back.record)
+    if not is_a_file(SETTINGS_LINK):
+        try:
+            settings_from(SETTINGS_FOR_ROOT)
+        except Failed as error:
+            raise Failed(f"{error}, so the brain has no settings that only root could change, and no file was changed: put the right ones "
+                         f"at /{SETTINGS_FOR_ROOT}") from None
+
+
+def names_another_file(place: Path) -> bool:
+    if not place.name.endswith(JOURNAL_ENDING):
+        return False
+    with open(os.open(place, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC), "rb") as handle:
+        handle.seek(max(os.fstat(handle.fileno()).st_size - len(JOURNAL_NAMES_ANOTHER_FILE), 0))
+        return handle.read() == JOURNAL_NAMES_ANOTHER_FILE
+
+
+def written_parts(descriptor: int, size: int):
+    end = 0
+    while end < size:
+        try:
+            start = os.lseek(descriptor, end, os.SEEK_DATA)
+        except OSError as error:
+            if error.errno == errno.ENXIO:
+                return
+            raise
+        end = os.lseek(descriptor, start, os.SEEK_HOLE)
+        yield start, end
+
+
+def copy_content(source: int, target: int, size: int) -> None:
+    os.fsync(source)
+    for start, end in written_parts(source, size):
+        os.lseek(target, start, os.SEEK_SET)
+        while start < end:
+            sent = os.sendfile(target, source, start, end - start)
+            if not sent:
+                raise Failed("a file became shorter while it was copied")
+            start += sent
+    os.ftruncate(target, size)
+
+
+def copy_as_a_new_file(place: Path, target: Path, expected: os.stat_result) -> None:
+    source = os.open(place, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        details = os.fstat(source)
+        if not stat.S_ISREG(details.st_mode) or details.st_nlink != 1 or not os.path.samestat(details, expected):
+            raise Failed(f"{place} is not the plain file it was a moment ago")
+        target.unlink(missing_ok=True)
+        copy = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, RECORD_FILE_MODE)
+        try:
+            copy_content(source, copy, details.st_size)
+            os.utime(copy, ns=(details.st_atime_ns, details.st_mtime_ns))
+            os.fsync(copy)
+        finally:
+            os.close(copy)
+    finally:
+        os.close(source)
+
+
+def aside_of(path: str, record: dict) -> str:
+    return f"{path}{SET_ASIDE_MARK}{record['name']}"
+
+
+def set_aside(path: str, record: dict) -> Path:
+    aside = at(aside_of(path, record))
+    if not os.path.lexists(aside) and os.path.lexists(at(path)):
+        os.rename(at(path), aside)
+    if os.path.lexists(aside):
+        give(aside, *ROOT_OWNER, RECORD_FOLDER_MODE, {})
+    return aside
+
+
+def show_set_aside(aside: Path, reasons: list[str]) -> None:
+    show_some(f"not taken back, and set aside in /{aside.relative_to(ROOT)}, where nothing reads it, for you to look at", reasons)
+    for reason in reasons[MOST_NAMES_SHOWN:MOST_NAMES_LOGGED]:
+        log.debug("not taken back: %s", reason)
+
+
+def put_settings_back(back: WayBack) -> None:
+    if not is_a_file(SETTINGS_LINK):
+        *owner, mode = back.first(SETTINGS_LINK) or (*ROOT_OWNER, 0o644)
+        give(at(SETTINGS_FOR_ROOT), *owner, mode, back.record["access_lists"].get(SETTINGS_LINK, {}))
+        os.replace(at(SETTINGS_FOR_ROOT), at(SETTINGS_LINK))
+    at(SETTINGS_FOR_ROOT).unlink(missing_ok=True)
+
+
+def each_setting(config: dict) -> dict[str, object]:
+    found = {}
+    for name, value in config.items():
+        found.update({f"{name}.{inner}": part for inner, part in value.items()} if isinstance(value, dict) and value else {name: value})
+    return found
+
+
+def is_harmless(name: str, value: object) -> bool:
+    if NAME_OF_A_SECRET.search(name):
+        return False
+    if isinstance(value, str):
+        shapes = (PLAIN_WORDS, PLAIN_PLACE, *((PLAIN_MODEL,) if NAME_OF_A_MODEL.fullmatch(name) else ()))
+        return not value or any(shape.fullmatch(value) for shape in shapes)
+    return value is None or (isinstance(value, (int, float)) and len(str(value)) <= MOST_DIGITS_SHOWN)
+
+
+def in_words(name: str, settings: dict[str, object], may_show: bool) -> str:
+    if name not in settings:
+        return "nothing"
+    value = settings[name]
+    return scrubbed(repr(value))[:MOST_SHOWN_OF_A_VALUE] if may_show and is_harmless(name, value) else "a value that is not shown"
+
+
+def show_differences(path: str, aside: Path) -> bool:
+    may_show = path == SETTINGS_LINK
+    name = str(aside.relative_to(ROOT))
+    try:
+        account = settings_from(name)
+    except Failed as error:
+        log.info(f"the account's settings were not used: {error}")
+        return True
+    owner = settings_from(path) if is_a_file(path) else {}
+    first, later = each_setting(owner), each_setting(account)
+    different = sorted(each for each in {**first, **later} if each not in first or each not in later or first[each] != later[each])
+    if not different:
+        return False
+    log.info(f"root's brain uses /{path} as root last wrote it. The account's own file is /{name}. To take over one of its {len(different)} differences, "
+             f"check it and write it in /{path} by hand:")
+    for each in different[:MOST_SHOWN_DIFFERENCES]:
+        log.info(f"  {scrubbed(each)[:MOST_SHOWN_OF_A_VALUE]} differs: root has {in_words(each, first, may_show)}, the account had {in_words(each, later, may_show)}")
+    if len(different) > MOST_SHOWN_DIFFERENCES:
+        log.info(f"  and {len(different) - MOST_SHOWN_DIFFERENCES} more")
+    return True
+
+
+def take_back_what_was_kept_apart(back: WayBack) -> None:
+    trees = {tree.path: tree for tree in TREES}
+    for folder in KEPT_APART:
+        aside = set_aside(folder, back.record)
+        if not aside.exists():
+            continue
+        key = aside / Path(RECALL_KEY_MOVED).name
+        if folder == str(Path(RECALL_KEY_MOVED).parent) and os.path.lexists(key) and not os.path.lexists(at(RECALL_KEY)):
+            details = key.lstat()
+            is_a_small_file = stat.S_ISREG(details.st_mode) and details.st_size <= MOST_SETTINGS_BYTES
+            if is_a_small_file and not back.why_not_plain(RECALL_KEY, key, trees[folder], details):
+                back.take_back(RECALL_KEY, key, trees[folder], details)
+        for path, copy in ((SETTINGS_LINK, SETTINGS_FILE), (ONLINE_MODELS, ONLINE_MODELS_COPY)):
+            left = aside / Path(copy).name
+            if folder == str(Path(copy).parent) and os.path.lexists(left) and not show_differences(path, left):
+                left.unlink()
+        show_set_aside(aside, sorted(os.listdir(aside)))
+        with contextlib.suppress(OSError):
+            aside.rmdir()
+
+
+def give_one_back(back: WayBack, path: str, tree: Tree, details: os.stat_result) -> None:
+    has_one_name = stat.S_ISDIR(details.st_mode) or details.st_nlink == 1
+    if back.services.made(details) or (path in back.record["owners"] and has_one_name and owner_of(details)[0] == back.record["owners"][path][0]):
+        back.give_back(path, at(path), tree, details)
+    elif path in back.record["owners"]:
+        log.info("%s belongs to someone else now and is left as it is", path)
+
+
+def give_owners_back(back: WayBack) -> None:
+    for tree in trees_now() if not back.must_rebuild() else (tree for tree in trees_now() if tree not in layout().written_trees):
+        if link_on_the_way(tree.path) or not at(tree.path).exists():
+            continue
+        for path, details in entries(tree.path, Plan(), mounted_folders()):
+            give_one_back(back, path, tree, details)
+
+
+def move_what_is_plain(back: WayBack, tree: Tree, aside: Path) -> list[str]:
+    reasons, waiting, folders = [], [""], []
+    while waiting:
+        inside = waiting.pop()
+        folders.append(aside / inside)
+        for name in sorted(os.listdir(aside / inside)):
+            inner = f"{inside}/{name}".lstrip("/")
+            path, place = f"{tree.path}/{inner}", aside / inner
+            try:
+                details = place.lstat()
+                is_from_root = stat.S_ISLNK(details.st_mode) and back.record["links"].get(path) == os.readlink(place)
+                why = "" if is_from_root else back.why_not_plain(path, place, tree, details)
+            except OSError as error:
+                if error.errno != errno.ENAMETOOLONG:
+                    raise
+                why = "is too deep to name"
+            if why:
+                reasons.append(f"{path} {why}")
+            elif stat.S_ISLNK(details.st_mode):
+                with contextlib.suppress(FileExistsError):
+                    os.symlink(os.readlink(place), at(path))
+                place.unlink()
+            elif stat.S_ISDIR(details.st_mode):
+                at(path).mkdir(mode=0o700, exist_ok=True)
+                back.give_back(path, at(path), tree, details)
+                waiting.append(inner)
+            else:
+                back.take_back(path, place, tree, details)
+    for folder in reversed(folders):
+        with contextlib.suppress(OSError):
+            folder.rmdir()
+    return reasons
+
+
+def rebuild_folders(back: WayBack) -> None:
+    for tree in layout().written_trees if back.must_rebuild() else ():
+        if tree.path in KEPT_APART:
+            continue
+        aside = set_aside(tree.path, back.record)
+        if not aside.exists():
+            continue
+        at(tree.path).mkdir(mode=0o700, exist_ok=True)
+        show_set_aside(aside, move_what_is_plain(back, tree, aside))
+        *owner, mode = back.first(tree.path) or (*ROOT_OWNER, tree.folders.on(0))
+        give(at(tree.path), *owner, mode, back.record["access_lists"].get(tree.path, {}))
+
+
+def take_out_folders(back: WayBack) -> None:
+    for path in (*reversed(back.record["folders"]), *(tree.path for tree in MADE_FOR_THE_UNITS if tree.path not in back.record["tops"])):
+        with contextlib.suppress(OSError):
+            at(path).rmdir()
+
+
+STEPS_BACK = (put_settings_back, take_back_what_was_kept_apart, give_owners_back, rebuild_folders, take_out_folders)
+
+
+def what_is_left_of_the_account(back: WayBack) -> str:
+    processes = processes_of(users_to_end())
+    if processes:
+        return f"process {processes[0].name} of the brain's own accounts runs again"
+    if not is_a_file(SETTINGS_LINK):
+        return f"/{SETTINGS_LINK} is not a file of root's"
+    mounts = mounted_folders()
+    for tree in (*trees_now(), *MADE_FOR_THE_UNITS):
+        if not os.path.lexists(at(tree.path)):
+            continue
+        if tree.path in KEPT_APART:
+            return f"{tree.path} is still there"
+        seen = Plan()
+        for path, details in entries(tree.path, seen, mounts):
+            if back.services.made(details):
+                return f"{path} still belongs to the brain's own account"
+            if tree in layout().written_trees and back.must_rebuild() and (back.why_not_plain(path, at(path), tree, details)
+                                                                  or access_lists_of(at(path)) != back.record["access_lists"].get(path, {})):
+                return f"{path} is not a plain file of root's"
+        if tree in layout().written_trees and back.must_rebuild() and (seen.left_alone or seen.links.items() - back.record["links"].items()):
+            return f"{(seen.left_alone or sorted(seen.links))[0]} is still there"
+    return ""
+
+
+def take_out_accounts(record: dict) -> None:
+    for name in record["accounts"]:
+        if account_line(name):
+            must("userdel", name)
+
+
+def flush_every_change() -> None:
+    must("sync", "--file-system", *(str(at(place)) for place in ("srv/ai", "var", UNIT_FOLDER)))
+
+
+def go_back(record: dict) -> Path:
+    stop_everything()
+    back = WayBack(record, the_services())
+    look_before_going_back(back)
+    take_out_drop_ins(record)
+    must("systemctl", "daemon-reload")
+    for step in STEPS_BACK:
+        log.debug("back: %s", step.__name__)
+        step(back)
+    left = what_is_left_of_the_account(back)
+    if left:
+        raise Failed(left)
+    take_out_accounts(record)
+    flush_every_change()
+    done = at(RECORDS) / f"{UNDONE_START}{record['name']}"
+    os.rename(at(NOW), done)
+    flush_folder(at(RECORDS))
+    return done
+
+
+def failures_to_start(units: list[str]) -> list[str]:
+    failures = []
+    for unit in units:
+        try:
+            start(unit)
+        except Exception as error:  # noqa: BLE001
+            failures.append(str(error))
+    return failures
+
+
+def start_as_root_again(folder: Path) -> bool:
+    record = record_in(folder)
+    take_out_the_gate()
+    reload_the_units()
+    failures = failures_to_start(units_to_start(record))
+    for failure in failures:
+        log.error("NOT PUT BACK: %s", failure)
+    if failures:
+        log.error("every file was put back and checked, and every other service was started: solve this and run arty-own-account --undo again")
+        return False
+    mark_finished(folder)
+    try:
+        wait_until_healthy(record, None)
+    except Exception as error:  # noqa: BLE001
+        log.error("everything was put back as it was, but %s: look at journalctl -u brain -u tool-hub", error)
+        return False
+    log.info("everything was put back as it was, and the brain answers")
+    return True
+
+
+def way_to_the_account(record: dict) -> str:
+    if is_locked_down(record):
+        return "To keep the locked-down account instead, run arty-own-account --apply: nothing was put back yet"
+    return "To get the locked-down account back instead, run arty-own-account --apply: it finishes this first and then makes the change again"
+
+
+def report_going_back(record: dict) -> bool:
+    try:
+        done = go_back(record)
+    except Exception as error:  # noqa: BLE001
+        log.error("NOT PUT BACK: %s", error if isinstance(error, Failed) else f"{type(error).__name__}: {error}")
+        log.error("the brain and the tool hub stay stopped, as root's brain must not start on files that were not checked. "
+                  f"Solve this and run arty-own-account --undo again. {way_to_the_account(record)}")
+        return False
+    return start_as_root_again(done)
+
+
+@contextlib.contextmanager
+def only_one_run():
+    at(LOCK).parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + LOCK_SECONDS
+    with os.fdopen(os.open(at(LOCK), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, RECORD_FILE_MODE), "w") as handle:
+        os.set_inheritable(handle.fileno(), True)
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    raise Failed("another run of this script is busy, or one of arty-key-proxy") from None
+            time.sleep(SECONDS_BETWEEN_TRIES)
+        yield
+
+
+def change_everything(record: dict) -> None:
+    stop_services(record)
+    end_every_process()
+    plan = plan_with_everything_stopped()
+    record.update(merged(record, {**what_was_there(plan), **({} if record["has_run"] else what_only_the_first_run_can_know(plan))}))
+    save_record(at(NOW), record)
+    for step in (make_accounts, make_folders, move_files, change_owners, link_settings):
+        stop_if_asked()
+        log.debug("change: %s", step.__name__)
+        step(plan)
+    stop_if_asked()
+    record["has_run"] = True
+    save_record(at(NOW), record)
+    install_drop_ins(plan)
+    stop_if_asked()
+    start_services(record)
+    wait_until_healthy(record, ACCOUNT)
+    mark_finished(at(NOW))
+
+
+def cancel(record: dict, was_converted: bool) -> None:
+    for failure in failures_to_start(units_that_ran(record)):
+        log.error("NOT PUT BACK: %s", failure)
+    if was_converted:
+        mark_finished(at(NOW))
+        return
+    take_out_the_gate()
+    os.rename(at(NOW), at(BEING_MADE))
+    shutil.rmtree(at(BEING_MADE))
+
+
+def stay_locked_down(record: dict) -> None:
+    for failure in failures_to_start(units_to_start(record)):
+        log.error("NOT STARTED: %s", failure)
+    mark_finished(at(NOW))
+    log.error("the brain keeps its own account: solve this and run arty-own-account --apply again, or --undo to go back to root")
+
+
+def convert(plan: Plan) -> int:
+    stop_if_asked()
+    record = opened_record(plan)
+    was_converted = record["has_run"]
+    try:
+        close_the_gate()
+        stop_timers(record)
+    except Exception as error:  # noqa: BLE001
+        log.error("the change did not work out: %s", error)
+        cancel(record, was_converted)
+        return 1
+    try:
+        change_everything(record)
+    except Exception as error:  # noqa: BLE001
+        log.error("the change did not work out: %s", error)
+        if was_converted and is_locked_down(record):
+            stay_locked_down(record)
+        else:
+            report_going_back(record)
+        return 1
+    log.info("done: the brain and the tool hub run as %s, and the docs refresh as %s", ACCOUNT, DOCS_ACCOUNT)
+    log.info("the record for going back (--undo) is in /%s", NOW)
+    return 0
+
+
+def finish_going_to_the_account(record: dict) -> bool:
+    try:
+        start_services(record)
+        wait_until_healthy(record, ACCOUNT)
+    except Exception as error:  # noqa: BLE001
+        log.error("the brain does not work in its own account: %s", error)
+        report_going_back(record)
+        return False
+    mark_finished(at(NOW))
+    log.info("the brain and the tool hub run as %s", ACCOUNT)
+    return True
+
+
+def finish_an_earlier_run() -> bool:
+    for folder in undone_but_not_started():
+        if not start_as_root_again(folder):
+            return False
+    if not is_unfinished():
+        return True
+    record = record_in(at(NOW))
+    log.info("an earlier run is unfinished, so that is finished first")
+    return finish_going_to_the_account(record) if is_locked_down(record) else report_going_back(record)
+
+
+def apply() -> int:
+    if not finish_an_earlier_run():
+        return 1
+    plan = made_plan()
+    if plan.is_empty() and not plan.problems:
+        log.info("this server is converted already: nothing to change")
+        return 0
+    look_at_the_room(plan)
+    show_plan(plan)
+    if plan.problems:
+        log.error("nothing was changed: solve the problems above first")
+        return 1
+    wrong = what_is_wrong(NOTHING_RUNNING, None)
+    if wrong and at(NOW).exists():
+        log.info("the brain is not healthy now (%s), but this server was converted before, so its files are put right first", wrong)
+    elif wrong:
+        log.error("nothing was changed: the brain is not healthy now (%s), so a check afterwards would say nothing", wrong)
+        return 1
+    log.info("what happens now is also written to /%s/%s: a closed terminal does not stop it", RECORDS, LOG_NAME)
+    return convert(plan)
+
+
+def undo() -> int:
+    waiting = undone_but_not_started()
+    if waiting:
+        return 0 if all([start_as_root_again(folder) for folder in waiting]) else 1
+    if not at(NOW).exists():
+        log.info("there is nothing to undo")
+        return 0
+    if not is_unfinished():
+        refuse_while_a_job_runs()
+    record = record_in(at(NOW))
+    refuse_folders_no_list_names(record)
+    refuse_without_room_to_go_back(record)
+    record["running"] = [unit for unit in ONLY_IF_THEY_RAN if unit in record["running"] or is_busy(unit)]
+    with contextlib.suppress(OSError):
+        save_record(at(NOW), record)
+    mark_unfinished(at(NOW))
+    try:
+        close_the_gate()
+    except Exception as error:  # noqa: BLE001
+        raise Failed(f"nothing was changed, as the units can't be kept from starting: {error}") from None
+    return 0 if report_going_back(record) else 1
+
+
+def show_unfinished() -> bool:
+    if undone_but_not_started():
+        log.info("an earlier run is unfinished: every file is root's again and checked, but not every service was started. Run arty-own-account --undo")
+    elif is_unfinished():
+        log.info("an earlier run is unfinished, and until it is finished the brain and the tool hub can't start as root")
+        log.info("run arty-own-account --undo to go back to root, or arty-own-account --apply to give the brain its own account")
+    else:
+        return False
+    return True
+
+
+def show_only() -> int:
+    layout()
+    if show_unfinished():
+        return 1
+    plan = made_plan()
+    if plan.is_empty() and not plan.problems:
+        log.info("this server is converted already: nothing to change")
+        return 0
+    look_at_the_room(plan)
+    show_plan(plan)
+    log.info("stop and start %s, %s and %s, check their health, and put everything back if that fails", BRAIN, HUB, DOCS)
+    log.info("nothing was changed: run it again with --apply to do this")
+    return 1 if plan.problems else 0
+
+
+def open_log() -> logging.Handler:
+    try:
+        at(RECORDS).mkdir(parents=True, exist_ok=True, mode=RECORD_FOLDER_MODE)
+        at(RECORDS).chmod(RECORD_FOLDER_MODE)
+        return PrivateLog(at(RECORDS) / LOG_NAME)
+    except OSError as error:
+        log.error("this run has no log file: %s", error)
+        return logging.NullHandler()
+
+
+def change_the_server(is_undo: bool) -> int:
+    with only_one_run(), signals_kept_for_later(), told_through(open_log()):
+        log.debug("started with %s", "--undo" if is_undo else "--apply")
+        try:
+            layout()
+            status = undo() if is_undo else apply()
+        except Exception as error:  # noqa: BLE001
+            log.error("stopped: %s: %s", type(error).__name__, error)
+            status = 1
+        log.debug("ended with %s", status)
+        return status
+
+
+def run(options: argparse.Namespace) -> int:
+    if os.geteuid() != 0:
+        log.error("run this as root in the brain's container")
+        return 1
+    try:
+        return change_the_server(options.undo) if options.apply or options.undo else show_only()
+    except Exception as error:  # noqa: BLE001
+        log.error("stopped: %s: %s", type(error).__name__, error)
+        return 1
+
+
+def main(arguments: list[str]) -> int:
+    parser = Options(prog="arty-own-account", description="Run the brain as its own account instead of root. Shows the plan unless --apply is given.")
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("--apply", action="store_true", help="do it, check the brain's health and put everything back when that fails")
+    choice.add_argument("--undo", action="store_true", help="go back to root")
+    options = parser.parse_args(arguments)
+    os.umask(ORDINARY_UMASK)
+    fill_missing_standard_files()
+    log.setLevel(logging.DEBUG)
+    log.propagate = False
+    with told_through(Terminal()):
+        return run(options)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

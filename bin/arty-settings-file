@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+import argparse
+import contextlib
+import os
+import secrets
+import signal
+import stat
+import sys
+from pathlib import Path
+
+MOST_BYTES = 4 * 1024 * 1024
+MOST_SECONDS = 20
+PRIVATE_FILE = 0o600
+ORDINARY_BITS = 0o777
+TOKEN_BYTES = 8
+
+
+class Refused(Exception):
+    pass
+
+
+def content_of(folder: int, name: str) -> bytes:
+    descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
+    with os.fdopen(descriptor, "rb") as handle:
+        details = os.fstat(descriptor)
+        if not stat.S_ISREG(details.st_mode):
+            raise Refused("it is not a plain file")
+        if details.st_nlink != 1:
+            raise Refused("it has a second name")
+        if details.st_uid not in (os.fstat(folder).st_uid, os.geteuid()):
+            raise Refused("it belongs to someone else")
+        content = handle.read(MOST_BYTES + 1)
+    if len(content) > MOST_BYTES:
+        raise Refused(f"it is larger than {MOST_BYTES} bytes")
+    return content
+
+
+def mode_now(folder: int, name: str) -> int:
+    try:
+        details = os.stat(name, dir_fd=folder, follow_symlinks=False)
+    except FileNotFoundError:
+        return PRIVATE_FILE
+    return stat.S_IMODE(details.st_mode) & ORDINARY_BITS if stat.S_ISREG(details.st_mode) else PRIVATE_FILE
+
+
+def save(folder: int, name: str, content: bytes, mode: int) -> None:
+    owner = os.fstat(folder)
+    temporary = f".{name}.{secrets.token_hex(TOKEN_BYTES)}.new"
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, PRIVATE_FILE, dir_fd=folder)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(content)
+            handle.flush()
+            if (owner.st_uid, owner.st_gid) != (os.geteuid(), os.getegid()) and os.geteuid() == 0:
+                os.fchown(descriptor, owner.st_uid, owner.st_gid)
+            os.fchmod(descriptor, mode)
+            os.fsync(descriptor)
+        os.replace(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary, dir_fd=folder)
+        raise
+
+
+def main(arguments: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="arty-settings-file", description="Read or save a settings file in a folder that another account may write in.")
+    parser.add_argument("action", choices=("read", "save"))
+    parser.add_argument("path", type=Path)
+    parser.add_argument("--mode", type=lambda text: int(text, 8), help="such as 600; without it the file keeps its mode")
+    options = parser.parse_args(arguments)
+    content = sys.stdin.buffer.read() if options.action == "save" else b""
+    signal.alarm(MOST_SECONDS)
+    try:
+        folder = os.open(options.path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        if options.action == "save":
+            save(folder, options.path.name, content, mode_now(folder, options.path.name) if options.mode is None else options.mode)
+            return 0
+        content = content_of(folder, options.path.name)
+    except (OSError, Refused) as error:
+        print(f"{options.path} can't be used as a settings file: {error}", file=sys.stderr)
+        return 1
+    signal.alarm(0)
+    sys.stdout.buffer.write(content)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

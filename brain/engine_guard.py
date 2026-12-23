@@ -9,6 +9,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass, field
 
+import engine_key
 import reply_wait
 import turn_trace
 
@@ -269,7 +270,9 @@ class EngineCall:
     def __init__(self, url: str, seconds: float):
         parts = urllib.parse.urlsplit(url)
         self.path = parts.path
-        self.connection = http.client.HTTPConnection(parts.hostname, parts.port, timeout=seconds)
+        connection_kind = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+        self.connection = connection_kind(parts.hostname, parts.port, timeout=seconds)
+        self.key_headers = engine_key.headers(url)
         self.lock = threading.Lock()
         self.sock = None
         self.stopped = False
@@ -282,7 +285,7 @@ class EngineCall:
             if self.stopped:
                 raise TurnStopped("the room call was stopped before it was sent")
             self.connection.request("POST", self.path, body=json.dumps(body).encode(),
-                                    headers={**(headers or {}), "Content-Type": "application/json"})
+                                    headers={**(headers or {}), **self.key_headers, "Content-Type": "application/json"})
         response = self.connection.getresponse()
         if response.status >= 400:
             raise RuntimeError(f"model error: the engine answered {response.status} {response.read()[:200]!r}")

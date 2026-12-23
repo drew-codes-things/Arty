@@ -54,11 +54,13 @@ import crisis_words
 import date_gap
 import day_meant
 import desktop_look
+import device_presence
 import devices
 import digest_chat
 import drafts
 import email_watch
 import engine_guard
+import engine_key
 import fact_check
 import fact_question
 import follow_ups
@@ -98,6 +100,8 @@ import outbound_hosts
 import outbound_watch
 import owner_watchers
 import passed_on
+import pc_job_chat
+import pc_jobs
 import pc_lease
 import pc_turn
 import person_memory
@@ -136,6 +140,7 @@ import screen_review
 import server_alerts
 import secret_scrub
 import share_links
+import signed_out
 import skill_offers
 import skill_requests
 import skill_store
@@ -155,6 +160,7 @@ import tryout_tools
 import tryouts
 import turn_compare
 import turn_fixes
+import turn_follow
 import turn_limits
 import turn_manner
 import turn_moves
@@ -201,7 +207,7 @@ from scheduler import gather_writing, scheduler_loop
 from background_tasks import FRONT, decide_task, public_tasks, report_after_a_restart, turn_takers, worker_loop
 from alerts import record_alert
 from api_keys import (issue_device_key, make_device_key, is_main_key, is_device_key, is_room_key, remote_caller, add_phone,
-                      refuse_a_shared_room_key)
+                      refuse_a_shared_room_key, MAIN_CALLER, device_caller, device_key_hash)
 
 
 __all__ = ["APP_NOTES", "AgentRun", "NOT_A_FACT", "OFFER_SENTENCE", "ARTY_ENGINE_URL", "REMEMBER_REQUEST", "ROUNDS_KEY",
@@ -214,6 +220,8 @@ MAX_BODY_BYTES = 64 * 1024 * 1024  # chat requests can carry full-size photos as
 TAKES_PUT = (["v1", "digests"], ["v1", "check-ins"], ["v1", "skills"])
 MEMORY_TEXT_ROUTE = ["v1", "memory", "text"]
 PERSONA_ROUTE = persona_share.ROUTE
+IN_USE_ROUTE = device_presence.ROUTE
+PC_JOBS_ROUTE = ["v1", "pc-jobs"]
 SPEECH_ROUTE = speaking_voice.SEGMENTS
 UNKEYED_BODY_BYTES = 4096
 TASK_ACTIONS = ("done", "approve", "deny", "cancel")
@@ -222,13 +230,15 @@ REQUEST_IDLE_SECONDS = 60
 STREAM_WORKING_EVERY_SECONDS = 15
 MAX_RUNNING_CHAT_JOBS = 4
 PRUNED_JOBS_KEPT = 1000
-SECRET_QUERY_VALUE = re.compile(r"((?:token|key)=)[^&\s\"]*", re.IGNORECASE)
+SECRET_QUERY_VALUE = re.compile(r"((?:token|key|pc_id)=)[^&\s\"]*", re.IGNORECASE)
 DOWNLOAD_TOKEN = re.compile(r"(/arty-files/[^/\s\"?]+/)[^/\s\"?]+(?=/)")
 SHARE_TOKEN = re.compile(rf"(/{share_links.PREFIX}/)[^/\s\"?]+")
 MAX_DIRECT_CHATS = 6
 TASK_LINK_TROUBLE = "Arty couldn't open that task just now: try again in a minute."
 MISDIRECTED = 421
 ERROR_STATUS = 400
+INVALID_KEY = "invalid API key"
+UNAUTHORISED = 401
 GENERIC_ERROR = "Arty's brain hit an error; the details are in its log."
 MEMORY_DOWN = "Arty's memory store isn't answering; try again in a minute."
 CLIENT_DROPPED_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
@@ -298,6 +308,7 @@ class Caller(NamedTuple):
     chat: str
     owner: str = ""
     has_main_key: bool = False
+    device_hash: str = ""
 
 
 NO_CALLER = Caller("", "")
@@ -312,7 +323,8 @@ def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on
     early_text_replaced (the app shows the answer in their place) and a false claim among them was taken back.
     client names the calling app when it says ("phone": the Arty phone app, which can open calls and texts)."""
     caller = caller or NO_CALLER
-    with archive.in_chat(caller.chat), tryout_tools.noting_held() as noted:
+    with archive.in_chat(caller.chat), pc_job_chat.asked_by(lambda: pc_job_asker(caller), turn_key), \
+            tryout_tools.noting_held() as noted:
         if (cleared := cleared_test_reply(messages, client, caller, bool(client_tools))) is not None:
             return cleared, [], {}, None
         danger = crisis.heard(messages, client)
@@ -327,8 +339,7 @@ def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on
                 raise
             log.error("a turn that needed help named failed, so only the help is sent: %r", error, exc_info=not isinstance(error, ApiError))
             answer, rest = "", [[], {}, None]
-        if content_screen.MINORS_TOOL in (rest[0] or []) or str(answer).startswith(content_screen.MINORS_REPLY):
-            reply_steps.reply_was_replaced()
+        empty_the_steps_of_a_refusal(answer, rest[0])
         answer = quick_first.whole(answer)
         shown = tryout_tools.with_held_note(answer, noted)
         if danger and rest[-1] is None:
@@ -350,6 +361,15 @@ def help_if_it_fails(messages, client: str) -> str:
     except ApiError:
         return ""
     return with_crisis_help("", danger, messages, []) if danger else ""
+
+
+def pc_job_asker(caller: Caller) -> remote_sessions.Caller | None:
+    return MAIN_CALLER if caller.has_main_key else device_caller(caller.device_hash)
+
+
+def empty_the_steps_of_a_refusal(answer: str | None, tools_used: list | None) -> None:
+    if content_screen.MINORS_TOOL in (tools_used or []) or str(answer).startswith(content_screen.MINORS_REPLY):
+        reply_steps.reply_was_replaced()
 
 
 def cleared_test_reply(messages: list, client: str, caller: Caller, runs_own_tools: bool = False) -> str | None:
@@ -449,11 +469,23 @@ def closed_card_reply(messages: list, client: str, caller: Caller) -> str | None
     if reason is None:
         allow_cards.withdraw_chat_cards(owner)
         return None
-    reply = allow_cards.use_chat_yes(owner, policy.same_words(reason), policy.approval_key(messages, message_text))
+    if caller.device_hash and device_caller(caller.device_hash) is None:
+        raise ApiError(UNAUTHORISED, INVALID_KEY)
+    reply = allow_cards.use_chat_yes(owner, policy.same_words(reason), chat_yes_key(messages, client, caller), chat_yes_label(caller))
     if reply is not None:
         archive_turn(knowing_the_place(connections.load_config(), messages), user_words(message_text(messages[-1]), client), reply,
                      [allow_cards.WITHDRAWN_TOOL])
     return reply
+
+
+def chat_yes_key(messages: list, client: str, caller: Caller) -> str:
+    named = json.dumps([caller.key, client, policy.approval_key(messages, message_text)])
+    return hashlib.sha256(named.encode()).hexdigest()
+
+
+def chat_yes_label(caller: Caller) -> str:
+    device = device_caller(caller.device_hash)
+    return allow_cards.CHAT_YES_ON_A_DEVICE.format(device=device.name) if device is not None else allow_cards.CHAT_YES_LABEL
 
 
 def feed_position(query: dict) -> tuple[int, float]:
@@ -519,7 +551,8 @@ def turn_owner(authorization: str) -> str:
 
 def caller_identity(authorization: str, request: dict, chat_header: str = "") -> Caller:
     chat_id = request.get("chat_id") or chat_header or ""
-    return Caller(held_actions.key_caller(authorization), archive.chat_key(chat_id), turn_owner(authorization), is_main_key(authorization))
+    return Caller(held_actions.key_caller(authorization), archive.chat_key(chat_id), turn_owner(authorization), is_main_key(authorization),
+                  device_key_hash(authorization))
 
 
 class BrainServer(ThreadingHTTPServer):
@@ -630,8 +663,12 @@ def turn_answer(messages, requested_model, client_tools, skip_groups, on_text, c
         answer, tools_used, raw, client_calls = online_choice.answered(
             arty_turn, messages, requested_model, client_tools, skip_groups, stream, client, any_installed, agent, on_thinking,
             on_model, early_text_replaced, screen_stopped=screen_stopped)
+        empty_the_steps_of_a_refusal(answer, tools_used)
     except MessageTooLong as too_long:
         return str(too_long), [], {}, None
+    finally:
+        if screen_stopped and screen_stopped():
+            reply_steps.reply_was_replaced()
     content_screen.finish_reading(on_thinking)
     if screen_stopped and screen_stopped():
         return stopped_answer(tools_used, raw)
@@ -829,6 +866,9 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
         if keeps_memory and (check_in := check_in_chat.reply_to(said, messages, config)) is not None:
             archive_turn(config, said, check_in.kept or check_in.text, [check_in.tool])
             return check_in.text, [check_in.tool], {}, None
+        if keeps_memory and not client_tools and (from_pc := pc_job_chat.reply_to(messages, config)) is not None:
+            archive_turn(config, said, from_pc, [pc_job_chat.TOOL])
+            return from_pc, [pc_job_chat.TOOL], {}, None
         if keeps_memory and not turn_limits.is_private() and (settled := skill_reply(said, messages)) is not None:
             archive_turn(config, said, *settled)
             return *settled, {}, None
@@ -1066,6 +1106,7 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
         log.info("held back a reply that broke the minors rule")
         answer = declined_answer
         outcome["tools_used"].append("safety_minors")
+        reply_steps.reply_was_replaced()
     if is_overheard(quick_first.after_it(answer)):
         log.info("voice heard something not meant for Arty; not saving it")
         return NOT_FOR_ME, outcome["tools_used"], outcome["raw"], None
@@ -1375,7 +1416,7 @@ class ChatJobs:
 
     def start(self, messages, model, client="", names_a_model=False, caller=None, turn_key="", fingerprint="", thinking=None,
               confidence=None, request_id="", spoken=False, limits=turn_limits.UNLIMITED, opening=None, voice=None,
-              shows_steps=False) -> str:
+              shows_steps=False, pick_up=None) -> str:
         job_id = uuid.uuid4().hex
         with self.lock:
             now = time.time()
@@ -1402,6 +1443,7 @@ class ChatJobs:
             threading.Thread(target=self._follow, args=(job_id, record, messages, limits), daemon=True).start()
             return job_id
         record.conversation, record.test = held_owner(messages, client, caller or NO_CALLER), limits.test
+        record.pick_up = pick_up
         record.completion_id, record.completed_at = f"chatcmpl-{uuid.uuid4().hex}", int(now)
         chat = (caller or NO_CALLER).chat
         archive.begin_chat(chat)
@@ -1456,7 +1498,7 @@ class ChatJobs:
         talk = spoken_turn(record, messages) if spoken else None
         with turn_records.records.running(record):
             try:
-                with main_calls.answering_while(lambda: self.is_watched(job_id) and not record.stopped), \
+                with main_calls.answering_while(lambda: self.is_still_wanted(job_id, record)), \
                         result_cards.collecting(self.card_adder(job_id, record) if spoken else None), \
                         busy_voice.for_turn(self.voices.get(job_id)), reply_steps.recording(record.timeline), \
                         spoken_answer.speaking(talk):
@@ -1547,6 +1589,9 @@ class ChatJobs:
             job = self.jobs.get(job_id)
             return bool(job) and time.time() - self.polled.get(job_id, 0.0) < CLIENT_GONE_SECONDS
 
+    def is_still_wanted(self, job_id, record) -> bool:
+        return not record.stopped and (self.is_watched(job_id) or turn_records.records.is_followed_elsewhere(record))
+
     def expired(self, job_id) -> bool:
         with self.lock:
             self.prune(time.time())
@@ -1556,7 +1601,7 @@ class ChatJobs:
 def timeline_for(messages: list, limits: turn_limits.Limits) -> reply_steps.Timeline:
     screen = content_screen.RepeatedScreen(earlier_words(messages), last_user_text(messages))
     return reply_steps.Timeline(person_memory.is_shared_place(messages), person_memory.passes_on_other_words(messages), limits.test,
-                                crosses_the_line=screen.crosses_the_line)
+                                crosses_the_line=screen.crosses_the_line, texts_that_matter=screen.texts_that_matter)
 
 
 def stopped_job_outcome(record) -> dict:
@@ -1593,12 +1638,23 @@ def device_started(request: devices.Request) -> dict:
             "interval": devices.POLL_SECONDS, "expires_in": device_requests.seconds_left(request)}
 
 
+def remove_device(device_id: int) -> bool:
+    found = store.revoke_device(device_id)
+    if found:
+        signed_out.note(store.device_key_hash(device_id))
+        device_presence.presence.forget(f"device:{device_id}")
+        pc_jobs.forget_device(f"device:{device_id}")
+        share_links.forget_device(device_id)
+    return found
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = REQUEST_IDLE_SECONDS
     answered_request_id = ""
+    was_let_in = False
 
     def handle_one_request(self):
-        self.answered_request_id = ""
+        self.answered_request_id, self.was_let_in = "", False
         super().handle_one_request()
 
     def end_headers(self):
@@ -1633,7 +1689,15 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         log.info("%s %s", self.address_string(), logged_request_line(fmt % args))
 
+    def is_removed_since(self) -> bool:
+        return self.was_let_in and signed_out.is_key_gone(self.headers.get("Authorization", ""))
+
+    def may_still_send(self) -> bool:
+        return not self.is_removed_since()
+
     def send_json(self, status, body):
+        if status < ERROR_STATUS and self.is_removed_since():
+            status, body = UNAUTHORISED, {"error": {"message": INVALID_KEY}}
         if status >= ERROR_STATUS:
             body = secret_scrub.scrubbed_value(body)
         data = json.dumps(body, ensure_ascii=False).encode()
@@ -1663,8 +1727,9 @@ class Handler(BaseHTTPRequestHandler):
     def authorised(self):
         supplied = self.headers.get("Authorization", "")
         if is_main_key(supplied) or is_device_key(supplied):
+            self.was_let_in = True
             return True
-        self.send_json(401, {"error": {"message": "invalid API key"}})
+        self.send_json(UNAUTHORISED, {"error": {"message": INVALID_KEY}})
         return False
 
     def body_length(self) -> int:
@@ -1683,7 +1748,10 @@ class Handler(BaseHTTPRequestHandler):
         if not length:
             return {}
         try:
-            parsed = json.loads(self.rfile.read(length))
+            sent = self.rfile.read(length)
+            if self.is_removed_since():
+                raise ApiError(UNAUTHORISED, INVALID_KEY)
+            parsed = json.loads(sent)
         except RecursionError:
             raise ApiError(400, "body is nested too deeply") from None
         except ValueError:
@@ -1798,6 +1866,12 @@ class Handler(BaseHTTPRequestHandler):
             status, answer = error.status, {"error": {"message": str(error)}}
         return self.send_json(status, answer)
 
+    def pc_jobs_answer(self, method, segments, query, body):
+        chat_id = body.get("chat_id") or (query.get("chat_id") or [""])[0] or self.headers.get("X-Arty-Chat-Id", "")
+        caller = remote_caller(self.headers.get("Authorization", ""))
+        turn = self.turn_key(body, self.caller({"chat_id": chat_id}))
+        return self.send_json(*pc_jobs.answer(method, segments[2:], query, body, caller, chat_id, turn))
+
     def send_answer(self, status, answer):
         if not isinstance(answer, app_api.Lines):
             return self.send_json(status, answer)
@@ -1852,6 +1926,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.artybox_listed_character(wanted)
         if segments[:2] == ["v1", "remote"]:
             return self.relay("GET", segments, query, {})
+        if segments[:2] == PC_JOBS_ROUTE:
+            return self.pc_jobs_answer("GET", segments, query, {})
         if segments[:2] == ["v1", "groups"]:
             self.require_main_key(group_chat.NEEDS_BOT_KEY)
             return self.send_answer(*group_chat.answer("GET", segments[2:]))
@@ -1917,6 +1993,10 @@ class Handler(BaseHTTPRequestHandler):
                 name = tool["function"]["name"]
                 listed.append({**tool, "groups": [group for group, spec in groups.items() if policy.matches(name, spec.get("tools", []))]})
             return self.send_json(200, {"tools": listed})
+        if segments == ["v1", "chat", "turns"]:
+            return self.send_json(200, {"turns": turn_follow.listed(turn_records.records)})
+        if len(segments) == 5 and segments[:3] == ["v1", "chat", "turns"] and segments[4] == turn_follow.FOLLOW:
+            return self.send_json(200, self.followed_turn(segments[3], *feed_position(query), (query.get("via") or [""])[0]))
         if len(segments) == 4 and segments[:3] == ["v1", "chat", "turns"]:
             return self.send_json(200, self.turn_state(segments[3]))
         if len(segments) == 5 and segments[:3] == ["v1", "chat", "turns"] and segments[4] == "trace":
@@ -2124,9 +2204,7 @@ class Handler(BaseHTTPRequestHandler):
         if len(segments) == 3 and segments[:2] == ["v1", "devices"] and segments[2].isdigit():
             if not is_main_key(self.headers.get("Authorization", "")):
                 return self.send_json(403, {"error": {"message": "only Arty's own key can revoke devices"}})
-            found = store.revoke_device(int(segments[2]))
-            if found:
-                share_links.forget_device(int(segments[2]))
+            found = remove_device(int(segments[2]))
             return self.send_json(200 if found else 404, {"ok": found})
         if len(segments) == 3 and segments[:2] == ["v1", "watchers"] and segments[2].isdigit():
             found = owner_watchers.delete(int(segments[2]))
@@ -2217,13 +2295,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_allow_cards(self, query: dict):
         after, wait = feed_position(query)
+        asker = device_presence.device_of(remote_caller(self.headers.get("Authorization", "")), (query.get("via") or [""])[0])
         cards, last = allow_cards.feed(self.caller({}).owner, after, wait)
-        return self.send_json(200, {"cards": cards, "last": last})
+        return self.send_json(200, {"cards": device_presence.with_offers(cards, asker), "last": last})
+
+    def note_in_use(self, request: dict):
+        caller = remote_caller(self.headers.get("Authorization", ""))
+        answer = device_presence.note_in_use(caller, request)
+        if self.is_removed_since():
+            device_presence.presence.forget(caller.key_id)
+        return self.send_json(200, answer)
 
     def answer_allow_card(self, card_id: str, answer: str, request: dict):
         card = allow_cards.owned_card(card_id, self.caller(request).owner)
         if card is None or card["kind"] != allow_cards.TASK_KIND:
             raise ApiError(404, allow_cards.NO_SUCH_CARD)
+        pc_jobs.refuse_to_decide(remote_caller(self.headers.get("Authorization", "")), card["task_id"])
         status, message = decide_task(card["task_id"], CARD_ANSWERS[answer], str(request.get("message", "")),
                                       by=self.answer_label(request), card_id=card["id"])
         return self.send_json(status, {"message": message, "card": allow_cards.public(store.get_allow_card(card["id"]))})
@@ -2247,6 +2334,28 @@ class Handler(BaseHTTPRequestHandler):
         if record is None:
             raise ApiError(404, NO_SUCH_TURN)
         return record
+
+    def followed_turn(self, turn_id: str, after: int, wait: float, via: str) -> dict:
+        record = self.known_turn(turn_id)
+        if record.pick_up is None:
+            raise ApiError(404, NO_SUCH_TURN)
+        turn_records.records.follow(record)
+        found = turn_follow.follow(record, after, wait)
+        if card := found.get("allow_card"):
+            asker = device_presence.device_of(remote_caller(self.headers.get("Authorization", "")), via)
+            found["allow_card"], = device_presence.with_offers([card], asker)
+        return found
+
+    def pick_up_of(self, request: dict, messages: list, limits: turn_limits.Limits, client: str, caller: Caller):
+        messages = passed_on.with_marked_turns_quoted(messages)
+        others_can_read = person_memory.is_shared_place(messages) or person_memory.passes_on_other_words(messages)
+        if caller.owner != TURN_OWNER or limits.private or limits.test or others_can_read:
+            return None
+        turn_id = request.get("turn_id") or self.headers.get(TURN_ID_HEADER, "")
+        chat_id = request.get("chat_id") or self.headers.get("X-Arty-Chat-Id", "")
+        device = device_caller(caller.device_hash)
+        return turn_follow.pick_up(str(turn_id), str(chat_id), device.name if device is not None else allow_cards.MAIN_KEY_LABEL,
+                                   messages, lambda message: user_words(message_text(message), client))
 
     def turn_trace_view(self, turn_id: str) -> dict:
         record = self.known_turn(turn_id)
@@ -2326,6 +2435,8 @@ class Handler(BaseHTTPRequestHandler):
             group_chat.refuse_a_speaker(request)
         if segments[:2] == ["v1", "remote"]:
             return self.relay("POST", segments, {}, request)
+        if segments[:2] == PC_JOBS_ROUTE:
+            return self.pc_jobs_answer("POST", segments, {}, request)
         if (answered := app_api.answer("POST", segments, {}, request, self.held_viewer("POST", segments),
                                        self.share_creator(segments))) is not None:
             return self.send_answer(*answered)
@@ -2358,6 +2469,8 @@ class Handler(BaseHTTPRequestHandler):
             if not is_main_key(self.headers.get("Authorization", "")):
                 raise ApiError(403, "only Arty's own key can make device keys")
             return self.send_json(201, make_device_key(text_field(request, "name"), self.caller_address()))
+        if segments == IN_USE_ROUTE:
+            return self.note_in_use(request)
         if segments == ["v1", "device", "approve"]:
             if not is_main_key(self.headers.get("Authorization", "")):
                 raise ApiError(403, "only Arty's own key can approve devices")
@@ -2390,9 +2503,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(409, str(refused)) from None
             return self.send_json(201, public_tasks([created])[0])
         if len(segments) == 4 and segments[:2] == ["v1", "tasks"] and segments[2].isdigit() and segments[3] == FRONT:
+            pc_jobs.refuse_to_decide(remote_caller(self.headers.get("Authorization", "")), int(segments[2]))
             status, message = decide_task(int(segments[2]), FRONT)
             return self.send_json(status, {"message": message})
         if len(segments) == 4 and segments[:2] == ["v1", "tasks"] and segments[2].isdigit() and segments[3] in TASK_ACTIONS:
+            pc_jobs.refuse_to_decide(remote_caller(self.headers.get("Authorization", "")), int(segments[2]))
             status, message = decide_task(int(segments[2]), segments[3], str(request.get("message", "")),
                                           by=self.answer_label(request))
             return self.send_json(status, {"message": message})
@@ -2438,7 +2553,8 @@ class Handler(BaseHTTPRequestHandler):
                                          confidence=confidence_check.requested(request), request_id=request_id, limits=limits,
                                          spoken=spoken, opening=quick_opening(request, messages, spoken),
                                          voice=voice_while_busy(request, messages, spoken),
-                                         shows_steps=reply_steps.are_requested(self.headers, request))
+                                         shows_steps=reply_steps.are_requested(self.headers, request),
+                                         pick_up=self.pick_up_of(request, messages, limits, client, caller))
             except ChatJobs.Busy:
                 raise ApiError(503, "Arty is busy with other answers; try again in a moment") from None
             except turn_records.TurnIdReused:
@@ -2739,7 +2855,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
-        sent, stream = [], keepalive.Stream(self.wfile, STREAM_WORKING_EVERY_SECONDS)
+        sent, stream = [], keepalive.Stream(self.wfile, STREAM_WORKING_EVERY_SECONDS, self.may_still_send)
         send_chunk = chunk_sender(stream, record.completion_id, record.completed_at)
         steps = reply_steps.News(lambda: record.timeline if shows_steps and not record.stopped else None)
         with stream:
@@ -2767,6 +2883,7 @@ class Handler(BaseHTTPRequestHandler):
     def answer_chat(self, request, record, client, caller):
         messages = with_a_valid_fix(valid_messages(request.get("messages")))
         record.conversation = held_owner(messages, client, caller)
+        record.pick_up = self.pick_up_of(request, messages, turn_limits.current(), client, caller)
         # Apps asking a precise question about a picture (e.g. a desktop screenshot) can skip Arty and ask the
         # vision model directly. Everything else, attachments included, goes through Arty with its tools.
         if self.headers.get("X-Arty-Direct-Vision", "") == "1" or request.get("arty_direct_vision") is True:
@@ -2817,7 +2934,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
-            sent, stream = [], keepalive.Stream(self.wfile, STREAM_WORKING_EVERY_SECONDS)
+            sent, stream = [], keepalive.Stream(self.wfile, STREAM_WORKING_EVERY_SECONDS, self.may_still_send)
 
             send_chunk = chunk_sender(stream, completion_id, created)
 
@@ -3004,6 +3121,7 @@ def init_storage(config):
     ratings.init()
     skill_store.init()
     later_queue.init()
+    pc_jobs.init()
     share_links.init()
     share_links.sweep()
     picture_store.init()
@@ -3083,6 +3201,8 @@ def connect_inbox_tidy():
 
 
 if __name__ == "__main__":
+    secret_scrub.guard_output()
+    engine_key.refuse_an_open_engine()
     refuse_a_shared_room_key()
     outbound_watch.install(outbound_hosts.configured_service_addresses)
     init_storage(connections.load_config())

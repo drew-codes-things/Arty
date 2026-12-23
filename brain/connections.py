@@ -11,6 +11,7 @@ from pathlib import Path
 
 import call_defaults
 import engine_guard
+import engine_key
 import held_actions
 import main_calls
 import models
@@ -82,7 +83,7 @@ def plain_json(url, body=None, headers=None, timeout=600):
     is_a_model_call = data is not None and engine_guard.is_generation(url)
     for key, value in {**(headers or {}), **(turn_trace.engine_headers() if is_a_model_call else {})}.items():
         request.add_header(key, value)
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with urllib.request.urlopen(engine_key.sign(request), timeout=timeout) as response:
         raw = response.read()
     answer = json.loads(raw) if raw else None
     if is_a_model_call:
@@ -163,7 +164,7 @@ def plain_stream_chat(body, on_text, timeout=600, on_thinking=None):
     trace = turn_trace.current()
     handler = StoppableHandler(trace) if trace is not None else None
     try:
-        last, content, calls = read_engine_stream(opened_stream(request, timeout, handler), trace, on_text, on_thinking)
+        last, content, calls = read_engine_stream(opened_stream(engine_key.sign(request), timeout, handler), trace, on_text, on_thinking)
     except (OSError, http.client.HTTPException, ValueError):
         turn_trace.end_if_stopped(trace)
         raise

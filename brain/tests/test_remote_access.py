@@ -288,6 +288,14 @@ class Opening(RemoteAccess):
         self.assertEqual(stat.S_IMODE((self.secrets / "remote-access").stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE((self.folder / "signed" / "cert.pem").stat().st_mode), 0o600)
 
+    @unittest.skipIf(os.name == "nt", "Windows has no owner-only file modes")
+    def test_a_brain_with_its_own_account_can_read_the_list_of_hosts_and_nothing_else(self):
+        self.secrets.chmod(0o750)
+        self.run_it(HOST)
+        self.assertEqual(stat.S_IMODE(self.hosts_file.stat().st_mode), 0o640)
+        self.assertEqual(stat.S_IMODE((self.secrets / "remote-access").stat().st_mode), 0o700)
+        self.assertEqual({stat.S_IMODE(path.stat().st_mode) for path in (self.secrets / "remote-access").iterdir() if path.name != "lock"}, {0o600})
+
     def test_a_config_changed_by_hand_is_put_right(self):
         self.run_it(HOST)
         config = self.secrets / "remote-access" / "config.yml"

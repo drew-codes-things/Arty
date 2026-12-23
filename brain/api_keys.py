@@ -6,6 +6,7 @@ import store
 from api_support import ApiError, same_secret
 from environment import BRAIN_KEY, APP_KEY, ROOM_KEY, HUB_KEY
 
+MAIN_CALLER = remote_sessions.Caller(remote_sessions.MAIN_KEY_ID, "Arty's own key", True)
 SHARED_ROOM_KEY = "ROOM_API_KEY must not be the same as BRAIN_API_KEY, ARTY_API_KEY or MCPO_API_KEY"
 
 
@@ -54,11 +55,22 @@ def is_device_key(supplied: str) -> bool:
     return store.active_device(devices.key_hash(token)) is not None
 
 
+def device_key_hash(supplied: str) -> str:
+    token = supplied.removeprefix("Bearer ")
+    return devices.key_hash(token) if token.startswith(devices.DEVICE_KEY_PREFIX) else ""
+
+
+def device_caller(key_hash: str) -> remote_sessions.Caller | None:
+    device = store.active_device(key_hash) if key_hash else None
+    if device is None:
+        return None
+    return remote_sessions.Caller(f"device:{device['id']}", device["name"], bool(device["remote_control"]))
+
+
 def remote_caller(supplied: str) -> remote_sessions.Caller:
     if is_main_key(supplied):
-        return remote_sessions.Caller(remote_sessions.MAIN_KEY_ID, "Arty's own key", True)
-    token = supplied.removeprefix("Bearer ")
-    device = store.active_device(devices.key_hash(token)) if token.startswith(devices.DEVICE_KEY_PREFIX) else None
-    if device is None:
+        return MAIN_CALLER
+    found = device_caller(device_key_hash(supplied))
+    if found is None:
         raise ApiError(401, "invalid API key")
-    return remote_sessions.Caller(f"device:{device['id']}", device["name"], bool(device["remote_control"]))
+    return found

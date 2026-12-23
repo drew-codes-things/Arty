@@ -581,6 +581,7 @@ CLIENT_REFUSED = re.compile("|".join(map(refusal_pattern, CLIENT_REFUSAL_TEXTS))
 
 
 NOT_RUN = "not_run"
+SAID_BY_ARTY = "said_by_arty"
 
 
 class NotRun(str):
@@ -591,8 +592,17 @@ def never_ran(message: dict) -> bool:
     return bool(message.get(NOT_RUN))
 
 
+def is_said_by_arty(message: dict) -> bool:
+    return message.get(SAID_BY_ARTY) is True
+
+
+def part_said_by_arty(message: dict) -> str:
+    own_part = message.get(SAID_BY_ARTY)
+    return f"{own_part}\n" if isinstance(own_part, str) else ""
+
+
 def without_the_mark(message: dict) -> dict:
-    return {key: value for key, value in message.items() if key != NOT_RUN} if NOT_RUN in message else message
+    return {key: value for key, value in message.items() if key not in (NOT_RUN, SAID_BY_ARTY)}
 
 
 def is_client_refusal(result: str) -> bool:

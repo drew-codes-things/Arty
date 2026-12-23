@@ -1,0 +1,40 @@
+[Unit]
+Description=Arty's homelab tools in an account of their own, for a tool hub that isn't root
+CollectMode=inactive-or-failed
+
+[Service]
+User=arty-homelab
+Group=arty-homelab
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=HOMELAB_ENV=/srv/ai/key-proxy/homelab.env
+Environment=WORKSPACE_KEY=/srv/ai/key-proxy/workspace_key
+Environment=KEY_PROXY_SOCKET=/run/arty-key-proxy/requests.sock
+ExecStart=/usr/bin/python3 -I /srv/ai/hub/tool_account.py serve /opt/ai-mcp/bin/python /srv/ai/mcp/homelab_server.py
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+InaccessiblePaths=-/srv/ai/secrets -/srv/ai/memory -/srv/ai/backups -/srv/ai/brain/state -/etc/arty-backup.key
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+AmbientCapabilities=
+CapabilityBoundingSet=CAP_NET_RAW
+RemoveIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK

@@ -16,9 +16,11 @@ QUESTION_CHARS = 80
 READY_IN_THE_PRIVATE_CHAT = "ready in the private chat"
 NONE_YET = "No background tasks yet."
 NONE_FROM_HERE = "No background tasks were started from this chat."
+NOTHING_CHANGED_HERE = "Not done: no background tasks were started from this chat."
 NOT_THE_OWNER = "Not done: only the user can list or change background tasks, and this message passes on someone else's words."
 WHICH = "Say which one, as it is listed: a task's number, 'later 4' or 'lecture 2'."
 NEXT_IN_LINE = "That is next in line."
+ON_THE_PC = "Not done: a job on your PC is stopped from the PC jobs list in the app, not from a chat."
 
 
 def sees_everything(config: dict) -> bool:
@@ -105,6 +107,11 @@ def may_change(job: str, item_id: int, config: dict) -> bool:
     return sees_everything(config) or job == gpu_queue.LATER and any(item["id"] == item_id for item in later_shown(config))
 
 
+def runs_on_a_pc(task_id: int) -> bool:
+    task = store.get_task(task_id)
+    return task is not None and task["source"] == store.PC_JOB
+
+
 def changed(arguments: dict, config: dict, action: str, on_other_jobs: dict, done: str) -> str:
     import background_tasks
 
@@ -114,9 +121,12 @@ def changed(arguments: dict, config: dict, action: str, on_other_jobs: dict, don
         return WHICH
     job, item_id = named
     if not may_change(job, item_id, config):
-        return NONE_FROM_HERE
+        return NOTHING_CHANGED_HERE
+    if job == gpu_queue.TASK and runs_on_a_pc(item_id):
+        return ON_THE_PC
     if job == gpu_queue.TASK:
-        return background_tasks.decide_task(item_id, action)[1]
+        status, told = background_tasks.decide_task(item_id, action)
+        return told if status == 200 else f"Not done: {told}"
     status, body = on_other_jobs[job](item_id)
     return done if status == 200 else f"Not done: {body['error']['message']}."
 

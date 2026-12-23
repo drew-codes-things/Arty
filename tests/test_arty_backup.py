@@ -1,12 +1,15 @@
+import contextlib
 import importlib.machinery
 import importlib.util
 import io
 import json
 import os
+import shutil
 import signal
 import sqlite3
 import stat
 import subprocess
+import sys
 import tarfile
 import threading
 import time
@@ -589,3 +592,131 @@ def test_openssl_dying_while_sealing_reports_what_it_said(backup, tmp_path, key,
 
     with pytest.raises(backup.BackupError, match="cipher exploded"):
         backup.seal_stream(tmp_path / "out.enc", key, fill)
+
+
+def ran_as_a_program(home, key, tmp_path, **settings):
+    environment = {"PATH": os.environ["PATH"], "ARTY_ROOT": str(home), "ARTY_BACKUP_DIR": str(tmp_path / "backups"),
+                   "ARTY_BACKUP_KEY": str(key), "ARTY_BACKUP_SCRATCH": str(tmp_path), "ARTY_BRAIN_DIR": str(BRAIN), **settings}
+    return subprocess.run([sys.executable, "-I", str(SCRIPT), "backup"], env=environment, capture_output=True, text=True, timeout=120)
+
+
+def test_what_the_backup_prints_goes_through_the_scrubber(home, key, tmp_path):
+    token = "Zx8Qv2Lm7Rt4Wk9Bn3Hc6Yd1Pf5Sg0Ja"
+    done = ran_as_a_program(home, key, tmp_path, ARTY_BACKUP_KEEP=f"token={token}")
+    assert done.returncode == 1
+    assert "ARTY_BACKUP_KEEP must be a whole number" in done.stderr
+    assert token not in done.stdout + done.stderr
+
+
+def test_the_backup_still_runs_when_the_scrubber_is_missing(home, key, tmp_path):
+    folder = tmp_path / "older-brain"
+    folder.mkdir()
+    for module in BRAIN.glob("*.py"):
+        if module.name != "secret_scrub.py":
+            (folder / module.name).symlink_to(module)
+    (folder / "secret_scrub.py").write_text("raise RuntimeError('half written')")
+    done = ran_as_a_program(home, key, tmp_path, ARTY_BRAIN_DIR=str(folder), ARTY_BACKUP_KEEP="token=made-up-value-1")
+    assert "made-up-value-1" not in done.stderr
+    assert "arty-backup FAILED: BackupError" in done.stderr
+
+
+@pytest.mark.parametrize("swapped", ["file", "folder"])
+def test_a_file_or_folder_swapped_for_a_link_while_copying_is_never_followed(backup, home, tmp_path, key, monkeypatch, swapped):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "note.txt").write_text("only root may read this")
+    folder = home / "brain/state/notes"
+    folder.mkdir()
+    (folder / "note.txt").write_text("the brain's own")
+    real_copy = backup.copy_file
+
+    def with_a_swap(source, target):
+        if source.name == "note.txt" and not (folder.is_symlink() or source.is_symlink()):
+            if swapped == "file":
+                source.unlink()
+                source.symlink_to(outside / "note.txt")
+            else:
+                shutil.rmtree(folder)
+                folder.symlink_to(outside)
+        real_copy(source, target)
+
+    monkeypatch.setattr(backup, "copy_file", with_a_swap)
+    archive = make(backup, home, tmp_path, key)
+    restore(backup, archive, key, tmp_path / "back", tmp_path)
+    assert not (tmp_path / "back/brain/state/notes/note.txt").exists()
+    assert (tmp_path / "back/brain/state/arty.db").exists()
+
+
+def database_with(path: Path, title: str) -> None:
+    with contextlib.closing(sqlite3.connect(path)) as made, made:
+        made.execute("CREATE TABLE tasks (title TEXT)")
+        made.execute("INSERT INTO tasks VALUES (?)", (title,))
+
+
+def titles_in(path: Path) -> list[str]:
+    with contextlib.closing(sqlite3.connect(path)) as opened:
+        return [title for (title,) in opened.execute("SELECT title FROM tasks")]
+
+
+@pytest.mark.parametrize("name", ["a?x=.db", "a#.db", "a%2fpasswords.db", "a?mode=rw&x=.db", "a?vfs=unix-none&x=.db"])
+def test_a_name_that_reads_like_an_address_never_opens_another_file(backup, tmp_path, name):
+    outside = tmp_path / "outside.db"
+    database_with(outside, "only root may read this")
+    (tmp_path / "a").symlink_to(outside)
+    database_with(tmp_path / "made.db", "the brain's own")
+    os.rename(tmp_path / "made.db", tmp_path / name)
+    backup.copy_file(tmp_path / name, tmp_path / "copy")
+    assert titles_in(tmp_path / "copy") == ["the brain's own"]
+
+
+def test_a_database_swapped_for_a_link_after_the_look_is_not_copied(backup, tmp_path, monkeypatch):
+    outside, own, connect = tmp_path / "outside.db", tmp_path / "own.db", sqlite3.connect
+    database_with(outside, "only root may read this")
+    database_with(own, "the brain's own")
+
+    def with_a_swap(*arguments, **options):
+        monkeypatch.setattr(backup.sqlite3, "connect", connect)
+        own.unlink()
+        own.symlink_to(outside)
+        return connect(*arguments, **options)
+
+    monkeypatch.setattr(backup.sqlite3, "connect", with_a_swap)
+    with pytest.raises(FileNotFoundError):
+        backup.copy_file(own, tmp_path / "copy")
+    assert not (tmp_path / "copy").exists()
+
+
+@pytest.mark.parametrize("ending", ["-wal", "-shm", "-journal"])
+@pytest.mark.parametrize("kind", ["link", "pipe"])
+def test_a_database_with_something_else_as_its_side_file_is_not_opened(backup, tmp_path, ending, kind):
+    database_with(tmp_path / "own.db", "the brain's own")
+    side = tmp_path / f"own.db{ending}"
+    if kind == "link":
+        side.symlink_to(tmp_path / "outside")
+    else:
+        os.mkfifo(side)
+    with pytest.raises(FileNotFoundError):
+        backup.copy_file(tmp_path / "own.db", tmp_path / "copy")
+    assert not (tmp_path / "outside").exists()
+
+
+def test_what_is_only_in_the_side_file_of_a_database_is_copied_too(backup, tmp_path):
+    with contextlib.closing(sqlite3.connect(tmp_path / "own.db")) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE tasks (title TEXT)")
+        writer.execute("INSERT INTO tasks VALUES ('still in the side file')")
+        writer.commit()
+        backup.copy_file(tmp_path / "own.db", tmp_path / "copy")
+    assert titles_in(tmp_path / "copy") == ["still in the side file"]
+
+
+def test_a_root_reached_through_a_link_is_backed_up_whole(backup, home, tmp_path, key):
+    (tmp_path / "way in").symlink_to(home)
+    restore(backup, make(backup, tmp_path / "way in", tmp_path, key), key, tmp_path / "back", tmp_path)
+    assert (tmp_path / "back/brain/state/arty.db").exists() and (tmp_path / "back/memory/memory.json").exists()
+
+
+def test_a_file_swapped_for_a_pipe_while_copying_does_not_hold_up_the_backup(backup, tmp_path):
+    os.mkfifo(tmp_path / "pipe")
+    with pytest.raises(FileNotFoundError):
+        backup.copy_file(tmp_path / "pipe", tmp_path / "copy")

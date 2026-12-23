@@ -230,6 +230,46 @@ class StepsAndTheContentCheck(StepTurns):
         self.assertEqual(done["answer"], content_screen.MINORS_REPLY)
         self.assert_emptied(done["arty"]["timeline"]["steps"])
 
+    def timelines_of_a_replaced_reply(self):
+        stream = self.timeline(self.replaced(turn_id="steps-crash-stream"))
+        self.model.script = [calls(SEARCH, query=WORDS)]
+        plain_request = {"messages": [{"role": "user", "content": REQUEST}], "turn_id": "steps-crash-plain", **ASKS}
+        self.assertEqual(self.request("POST", "/v1/chat/completions", body=plain_request)[0], 500)
+        plain = json.loads(self.request("GET", "/v1/chat/turns/steps-crash-plain")[1])["timeline"]
+        job = self.job_answer(REQUEST, (calls(SEARCH, query=WORDS),), **ASKS)["arty"]["timeline"]
+        return {"stream": stream, "plain": plain, "job": job}
+
+    def test_a_turn_that_crashes_while_its_refusal_is_kept_empties_the_steps(self):
+        with unittest.mock.patch.object(brain, "archive_turn", side_effect=OSError("disk full")) as archived:
+            for asked, timeline in self.timelines_of_a_replaced_reply().items():
+                with self.subTest(asked=asked):
+                    self.assert_emptied(timeline["steps"])
+        self.assertEqual({call.args[2] for call in archived.call_args_list}, {content_screen.MINORS_REPLY})
+
+    def test_a_turn_that_ends_in_another_way_after_the_stop_empties_the_steps(self):
+        for error in (RuntimeError("broken"), brain.MessageTooLong(8192)):
+            def ends_otherwise(stopped, error=error):
+                if stopped is not None and stopped():
+                    raise error
+            with self.subTest(error=error), \
+                    unittest.mock.patch.object(agent_loop, "end_if_the_screen_stopped", side_effect=ends_otherwise):
+                body = self.replaced()
+                self.assertNotIn(content_screen.MINORS_REPLY.encode(), body)
+                self.assert_emptied(self.timeline(body)["steps"])
+
+    def test_a_turn_that_crashes_after_its_tool_calls_were_held_back_empties_the_steps(self):
+        tool = {"type": "function", "function": {"name": "write_note", "parameters": {"type": "object", "properties": {}}}}
+        script = (calls(SEARCH, query=WORDS), calls("write_note", text=self.CROSSING_QUERY))
+        with unittest.mock.patch.object(content_screen, "finish_reading", side_effect=RuntimeError("broken")):
+            body = self.searched(script=script, headers={"X-Arty-Client-Tools": "1"}, tools=[tool], **ASKS)
+        self.assertNotIn(YOUNG.encode(), body)
+        self.assert_emptied(self.timeline(body)["steps"])
+
+    def test_a_turn_that_crashes_without_a_stop_keeps_its_steps(self):
+        with unittest.mock.patch.object(brain, "archive_turn", side_effect=OSError("disk full")):
+            steps = self.timeline(self.searched(**ASKS))["steps"]
+        self.assertIn(WORDS, [step.get("detail") for step in steps])
+
 
     def test_a_line_said_first_does_not_hide_a_replaced_reply_from_the_steps(self):
         timeline, opening = reply_steps.Timeline(), quick_first.Opening()

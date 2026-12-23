@@ -74,6 +74,7 @@ STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 TRIAL_SECONDS = 600
 SYSTEMD_FOLDER = "${CREDENTIALS_DIRECTORY}"
 PRIVATE_FILE, PRIVATE_FOLDER, UNIT_FILE = 0o600, 0o700, 0o644
+GROUP_FILE, GROUP_FOLDER, RIGHTS_OF_OTHER_ACCOUNTS = 0o640, 0o050, 0o077
 ALLOWED, CONFIG, SERVICE = "allowed host", "config", "service"
 BY_THE_BRAIN, BY_CLOUDFLARE_ACCESS = "the brain", "Cloudflare Access"
 
@@ -522,6 +523,11 @@ def with_hosts(lines: list[str], hosts: list[str]) -> list[str]:
     return [*lines[:number], *changed, *lines[number + 1:]]
 
 
+def hosts_file_mode(setup: Setup) -> int:
+    is_for_a_group = setup.hosts_file.parent.stat().st_mode & RIGHTS_OF_OTHER_ACCOUNTS == GROUP_FOLDER
+    return GROUP_FILE if is_for_a_group else PRIVATE_FILE
+
+
 def allow_host(setup: Setup, state: State) -> None:
     text = text_of(setup.hosts_file)
     lines = (text or "").splitlines()
@@ -529,7 +535,7 @@ def allow_host(setup: Setup, state: State) -> None:
         return
     state.made_hosts_file = state.made_hosts_file or text is None
     note_made(setup, state, ALLOWED)
-    write_whole(setup.hosts_file, "\n".join(with_hosts(lines, [*hosts_in(lines), state.host])) + "\n", PRIVATE_FILE)
+    write_whole(setup.hosts_file, "\n".join(with_hosts(lines, [*hosts_in(lines), state.host])) + "\n", hosts_file_mode(setup))
 
 
 def forget_host(setup: Setup, state: State) -> None:
@@ -541,7 +547,7 @@ def forget_host(setup: Setup, state: State) -> None:
     if state.made_hosts_file and not kept:
         setup.hosts_file.unlink()
     else:
-        write_whole(setup.hosts_file, "".join(f"{line}\n" for line in kept), PRIVATE_FILE)
+        write_whole(setup.hosts_file, "".join(f"{line}\n" for line in kept), hosts_file_mode(setup))
 
 
 def asked_service(setup: Setup, *words: str) -> subprocess.CompletedProcess:

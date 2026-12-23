@@ -22,6 +22,7 @@ import private_saves  # noqa: E402
 import queue_tools  # noqa: E402
 import step_words  # noqa: E402
 import store  # noqa: E402
+import tool_outcome  # noqa: E402
 import turn_limits  # noqa: E402
 
 
@@ -68,7 +69,7 @@ class InChat(WithALine):
                 self.assertIn("No background tasks", self.run_tool("list_tasks", **options))
                 for name in ("cancel_task", "move_task_first"):
                     if "config" in options:
-                        self.assertIn("No background tasks", self.run_tool(name, chat="group", job=str(elsewhere), **options))
+                        self.assertEqual(self.run_tool(name, chat="group", job=str(elsewhere), **options), queue_tools.NOTHING_CHANGED_HERE)
         self.assertEqual([store.get_task(task)["status"] for task in (elsewhere, own)], ["queued", "queued"])
         self.assertEqual(self.run_tool("cancel_task", chat="group", job=str(own), config=self.SHARED), "Task cancelled.")
 
@@ -99,7 +100,7 @@ class InChat(WithALine):
         before = self.line()
         for name in ("cancel_task", "move_task_first"):
             for job in (f"later {elsewhere}", f"lecture {self.lecture()}"):
-                self.assertEqual(self.run_tool(name, self.SHARED, "group", job=job), queue_tools.NONE_FROM_HERE)
+                self.assertEqual(self.run_tool(name, self.SHARED, "group", job=job), queue_tools.NOTHING_CHANGED_HERE)
         self.assertEqual([entry for entry in self.line() if entry[0] == "later"], before)
         self.assertEqual(self.run_tool("move_task_first", self.SHARED, "group", job=f"later {own}"), queue_tools.NEXT_IN_LINE)
         self.assertEqual(self.run_tool("cancel_task", self.SHARED, "group", job=f"later {own}"), "Cancelled.")
@@ -112,8 +113,19 @@ class InChat(WithALine):
             self.assertEqual(queue_tools.listing({}), queue_tools.NONE_YET)
             for change in (queue_tools.cancel_task, queue_tools.move_task_first):
                 for job in (f"later {later}", f"lecture {lecture}"):
-                    self.assertEqual(change({"job": job}, {}), queue_tools.NONE_FROM_HERE)
+                    self.assertEqual(change({"job": job}, {}), queue_tools.NOTHING_CHANGED_HERE)
         self.assertEqual(self.line(), before)
+
+    def test_a_change_that_did_nothing_is_never_shown_as_done(self):
+        with archive.in_chat("home"):
+            elsewhere = self.later("what caused the fall of Rome", 2)
+        finished = self.started("group")
+        self.run_tool("cancel_task", self.SHARED, "group", job=str(finished))
+        for name in ("cancel_task", "move_task_first"):
+            for job in (f"later {elsewhere}", "task 999999", "", str(finished)):
+                with self.subTest(name=name, job=job):
+                    told = self.run_tool(name, self.SHARED, "group", job=job)
+                    self.assertTrue(tool_outcome.did_not_work(name, told), told)
 
     def test_a_message_passed_on_from_someone_else_changes_nothing(self):
         task = self.started("home")

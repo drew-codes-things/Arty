@@ -59,7 +59,8 @@ def delivered(settings: dict, title: str, message: str, urgent: bool, seconds: f
         urllib.request.urlopen(request, timeout=seconds).read()
         return True
     except OSError as error:
-        print(f"couldn't alert ({error}), will retry next run: {title}: {message}", file=sys.stderr)
+        shown = str(error).replace(settings["ALERT_TOKEN"], "[hidden]") if settings["ALERT_TOKEN"] else str(error)
+        print(f"couldn't alert ({shown}), will retry next run: {title}: {message}", file=sys.stderr)
         return False
 
 

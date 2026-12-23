@@ -8,7 +8,7 @@ from pathlib import Path
 
 log = logging.getLogger("brain")
 
-DEFAULT_LOCK_FILE = "/root/gpu-lock"
+DEFAULT_LOCK_FILE = os.environ.get("BRAIN_GPU_LOCK", "/root/gpu-lock")
 OWN_AI_OWNER = "own-ai-synth"
 GUARD_SUFFIX = ".guard"
 DEFAULT_GPU_HOURS = (9, 17)

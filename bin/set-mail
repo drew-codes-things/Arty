@@ -36,6 +36,6 @@ done
 printf '%s\n' "MAIL_ADDRESS=$address" "MAIL_USER=$user" "MAIL_PASSWORD=$password" "MAIL_IMAP_HOST=$imap_host" \
   "MAIL_IMAP_PORT=$imap_port" "MAIL_IMAP_SECURITY=$imap_security" "MAIL_SMTP_HOST=$smtp_host" "MAIL_SMTP_PORT=$smtp_port" \
   "MAIL_SMTP_SECURITY=$smtp_security" "MAIL_DRAFTS_FOLDER=$drafts" "MAIL_ARCHIVE_FOLDER=$archive" "MAIL_NAME=$name" "MAIL_CONTACTS=$contacts" |
-  ssh "$PROXMOX" "pct exec $CT -- bash -c 'umask 077; cat > $SECRETS_FILE.tmp && mv $SECRETS_FILE.tmp $SECRETS_FILE'"
+  ssh "$PROXMOX" "pct exec $CT -- bash -c 'umask 077; cat > $SECRETS_FILE.tmp && { [ -z \"\$(find /srv/ai/secrets -maxdepth 0 -perm -g=rx)\" ] || chmod 640 $SECRETS_FILE.tmp; } && mv $SECRETS_FILE.tmp $SECRETS_FILE'"
 echo "Saved on CT $CT (root only). Checking Arty can read the inbox:"
 ssh "$PROXMOX" "pct exec $CT -- bash -c '. /srv/ai/secrets/brain.env; curl -s -X POST -H \"Authorization: Bearer \$ARTY_API_KEY\" -H \"Content-Type: application/json\" -d \"{\\\"arguments\\\":{\\\"count\\\":1}}\" http://127.0.0.1:8081/v1/tools/email_inbox'" | python3 -c 'import sys, json; print((json.load(sys.stdin).get("result") or "no answer").splitlines()[0])'

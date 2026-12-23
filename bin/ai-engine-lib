@@ -1,15 +1,54 @@
+ENGINE_SETTINGS=${ARTY_ENGINE_ENV:-/srv/ai/secrets/engine.env}
+
+brain_settings_file() {
+  kept_apart=/srv/ai/brain/live-settings/brain.json
+  if [ -n "${BRAIN_CONFIG:-}" ]; then
+    printf '%s' "$BRAIN_CONFIG"
+  elif [ -L "$kept_apart" ]; then
+    echo "$kept_apart is a link, not the settings file: put the file back first" >&2
+    return 1
+  elif [ -e "$kept_apart" ]; then
+    printf '%s' "$kept_apart"
+  else
+    printf '%s' /srv/ai/brain/brain.json
+  fi
+}
+
+settings_file() {
+  python3 -I "$(dirname "$0")/arty-settings-file" "$1" "$CONFIG"
+}
+
+read_brain_settings() {
+  settings_file read
+}
+
+save_brain_settings() {
+  settings_file save
+}
+
+engine_setting() {
+  [ -r "$ENGINE_SETTINGS" ] || return 0
+  sed -n "s/^$1=//p" "$ENGINE_SETTINGS" | tail -n 1
+}
+
+ARTY_ENGINE_URL=${ARTY_ENGINE_URL:-$(engine_setting ARTY_ENGINE_URL)}
 ARTY_ENGINE_URL=${ARTY_ENGINE_URL:-http://127.0.0.1:11438}
+ARTY_ENGINE_KEY=${ARTY_ENGINE_KEY:-$(engine_setting ARTY_ENGINE_KEY)}
 PULL_MAX_SECONDS=${AI_PULL_MAX_SECONDS:-21600}
 PULL_STALL_SECONDS=${AI_PULL_STALL_SECONDS:-300}
 PULL_PROGRESS_STEP=10
 TAB=$(printf '\t')
+
+engine_key_header() {
+  [ -z "$ARTY_ENGINE_KEY" ] || printf 'Authorization: Bearer %s\n' "$ARTY_ENGINE_KEY"
+}
 
 engine_call() {
   method=$1 path=$2 seconds=$3 body=${4:-}
   set -- -sS -X "$method" -w '\n%{http_code}'
   [ -n "$seconds" ] && set -- "$@" --max-time "$seconds"
   [ -n "$body" ] && set -- "$@" -H 'Content-Type: application/json' -d "$body"
-  if ! reply=$(curl "$@" "$ARTY_ENGINE_URL$path"); then
+  if ! reply=$(engine_key_header | curl -H @- "$@" "$ARTY_ENGINE_URL$path"); then
     echo "Arty's engine isn't answering at $ARTY_ENGINE_URL (curl's reason is above)." >&2
     return 1
   fi
@@ -84,7 +123,7 @@ pull_model() {
   trap 'stop_pull 131' QUIT
   pull_folder=$(mktemp -d) || { trap - INT TERM HUP QUIT; return 1; }
   mkfifo "$pull_folder/lines"
-  curl -sSN -X POST --max-time "$PULL_MAX_SECONDS" --speed-limit 1 --speed-time "$PULL_STALL_SECONDS" \
+  engine_key_header | curl -H @- -sSN -X POST --max-time "$PULL_MAX_SECONDS" --speed-limit 1 --speed-time "$PULL_STALL_SECONDS" \
     -H 'Content-Type: application/json' -d "$(jq -cn --arg model "$1" --arg source "${2:-}" '{model: $model, stream: true} + if $source == "" then {} else {source: $source} end')" \
     "$ARTY_ENGINE_URL/api/pull" > "$pull_folder/lines" &
   download_pid=$!

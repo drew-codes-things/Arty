@@ -68,6 +68,14 @@ def host_of(url) -> str:
     return canonical_host(host)
 
 
+def is_this_machine(url) -> bool:
+    host = host_of(url)
+    try:
+        return host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def is_at_or_under(host: str, hosts) -> bool:
     return bool(host) and any(host == own or host.endswith("." + own) for own in hosts)
 

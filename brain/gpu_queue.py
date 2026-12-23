@@ -25,7 +25,7 @@ UPKEEP_WAITS_AT_MOST_SECONDS = 30 * 60
 WITHDRAWN_CHECK_SECONDS = 1
 SOURCES = {
     "tasks": f"SELECT '{TASK}' AS job, id, source, history IS NOT NULL AS resumed, {store.TASK_CLASS} AS class, front, {store.TASK_TURN} AS turn "
-             f"FROM tasks WHERE status = 'queued' AND source NOT IN ('{store.VOICE_NOTE}', '{store.PRIVATE_VOICE_NOTE}')",
+             f"FROM tasks WHERE status = 'queued' AND source NOT IN ('{store.VOICE_NOTE}', '{store.PRIVATE_VOICE_NOTE}', '{store.PC_JOB}')",
     "later": f"SELECT '{LATER}', id, '{LATER}', 0, {store.ASKED}, front, created FROM later WHERE status = 'waiting'",
     "lectures": f"SELECT '{LECTURE}', id, '{LECTURE}', 0, {store.ASKED}, front, created FROM lectures "
                 "WHERE status = 'queued' AND transcript IS NOT NULL",

@@ -54,6 +54,9 @@ WEB_READING_TOOLS = {("fetch", "fetch"): "url", ("research", "read_document"): "
 WEB_SCHEMES = ("http://", "https://")
 OWN_APP_REFUSAL = "{host} is one of the user's own apps behind the starfire sign-in, so the tools never read it"
 PUBLIC_PROXY_MARK = "{public_proxy}"
+ENGINE_URL = "http://127.0.0.1:11438"
+ENGINE_URL_VARIABLE, ENGINE_KEY_VARIABLE = "ARTY_ENGINE_URL", "ARTY_ENGINE_KEY"
+ENGINE_URL_MARK, ENGINE_KEY_MARK = "{engine_url}", "{engine_key}"
 OWN_APPS_UNREADABLE = ("the list of the user's own app addresses can't be read, so no web address is read until it is "
                        "fixed")
 
@@ -98,7 +101,7 @@ def load_servers(config_path: Path) -> dict[str, StdioServerParameters]:
     if not isinstance(servers, dict) or not servers:
         raise ValueError(f"{config_path} needs an mcpServers object naming at least one server")
     is_on = tool_account.is_key_proxy_on(os.environ)
-    return {name: server_parameters(name, tool_account.behind_key_proxy(name, spec) if is_on else spec)
+    return {name: server_parameters(name, tool_account.behind_key_proxy(name, spec, os.environ.get(tool_account.TOOLS_SOCKET, "")) if is_on else spec)
             for name, spec in servers.items()}
 
 
@@ -108,6 +111,22 @@ def uses_the_public_proxy(parameters: dict[str, StdioServerParameters]) -> bool:
 
 def through_the_public_proxy(parameters: dict[str, StdioServerParameters], proxy_url: str) -> dict[str, StdioServerParameters]:
     return {name: server.model_copy(update={"args": [argument.replace(PUBLIC_PROXY_MARK, proxy_url) for argument in server.args]})
+            for name, server in parameters.items()}
+
+
+def is_an_open_engine(url: str, key: str) -> bool:
+    try:
+        return not key and not web_host.is_this_machine(url)
+    except web_host.UnclearAddress:
+        return True
+
+
+def with_the_engine(parameters: dict[str, StdioServerParameters], settings) -> dict[str, StdioServerParameters]:
+    url, key = settings.get(ENGINE_URL_VARIABLE) or ENGINE_URL, (settings.get(ENGINE_KEY_VARIABLE) or "").strip()
+    if is_an_open_engine(url, key):
+        raise ValueError(f"{ENGINE_URL_VARIABLE} names an engine on another machine and {ENGINE_KEY_VARIABLE} is not set")
+    return {name: server.model_copy(update={"env": {setting: value.replace(ENGINE_URL_MARK, url).replace(ENGINE_KEY_MARK, key)
+                                                    for setting, value in (server.env or {}).items()}})
             for name, server in parameters.items()}
 
 
@@ -618,7 +637,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"tool_hub: {KEY_VARIABLE} is not set, refusing to run the tool hub without a key", file=sys.stderr)
         return 1
     try:
-        parameters = load_servers(options.config)
+        parameters = with_the_engine(load_servers(options.config), os.environ)
     except ValueError as error:
         print(f"tool_hub: {error}", file=sys.stderr)
         return 1
@@ -642,4 +661,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    secret_scrub.guard_output()
     sys.exit(main())

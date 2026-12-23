@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 import argparse
+import contextlib
+import errno
 import fcntl
 import hashlib
 import hmac
+import importlib.util
 import json
 import os
 import re
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
@@ -34,6 +38,7 @@ COVERED = (
     "brain/state",
     "brain/files",
     "brain/brain.json",
+    "brain/live-settings",
     "brain/own-apps.json",
     "memory",
     "secrets",
@@ -61,6 +66,7 @@ SIGNALS_TO_CLEAN_UP_AFTER = (signal.SIGTERM, signal.SIGHUP)
 FORBIDDEN_MODE_BITS = 0o077
 SQLITE_SUFFIX = ".db"
 SQLITE_SIDE_SUFFIXES = (".db-wal", ".db-shm")
+SQLITE_SIDE_ENDINGS = ("-wal", "-shm", "-journal")
 JSON_LINES_SUFFIX = ".jsonl"
 JSON_SUFFIX = ".json"
 MEMORY_GRAPH = "memory/memory.json"
@@ -86,6 +92,25 @@ print(json.dumps(counts))
 
 class BackupError(Exception):
     pass
+
+
+def guard_what_is_printed() -> bool:
+    try:
+        spec = importlib.util.spec_from_file_location("secret_scrub", BRAIN_CODE_DIR / "secret_scrub.py")
+        scrubber = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(scrubber)
+        scrubber.remember_environment()
+        scrubber.guard_output()
+    except Exception as error:  # noqa: BLE001
+        print(f"arty-backup: no scrubber in {BRAIN_CODE_DIR} ({type(error).__name__}), so errors are shown by kind only", file=sys.stderr)
+        return False
+    return True
+
+
+def described(error: Exception, details_are_safe: bool) -> str:
+    if not details_are_safe:
+        return type(error).__name__
+    return str(error) if isinstance(error, BackupError) else f"{type(error).__name__}: {error}"
 
 
 def refuse_unsafe_key(key_file: Path) -> None:
@@ -162,17 +187,57 @@ def make_private_folders(top: Path, folder: Path) -> None:
         created.chmod(PRIVATE_MODE)
 
 
-def opened_to_read(source: Path) -> sqlite3.Connection:
+def details_of(path: Path) -> os.stat_result | None:
     try:
-        return sqlite3.connect(f"file:{source}?mode=ro", uri=True)
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+
+
+def open_plain_files() -> set[tuple[int, int]]:
+    found = set()
+    for name in os.listdir("/proc/self/fd"):
+        with contextlib.suppress(OSError):
+            details = os.fstat(int(name))
+            if stat.S_ISREG(details.st_mode):
+                found.add((details.st_dev, details.st_ino))
+    return found
+
+
+def side_files_of(source: Path) -> list[os.stat_result]:
+    beside = (details_of(source.with_name(f"{source.name}{ending}")) for ending in SQLITE_SIDE_ENDINGS)
+    return [details for details in beside if details is not None]
+
+
+def own_files_of(source: Path, checked: os.stat_result) -> set[tuple[int, int]]:
+    return {(details.st_dev, details.st_ino) for details in (checked, *side_files_of(source)) if details.st_uid == checked.st_uid}
+
+
+def opened_to_read(source: Path, checked: os.stat_result) -> sqlite3.Connection:
+    if not all(stat.S_ISREG(details.st_mode) for details in side_files_of(source)):
+        raise FileNotFoundError(source)
+    open_before = open_plain_files()
+    try:
+        origin = sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True)
     except sqlite3.OperationalError as error:
         if not source.exists():
             raise FileNotFoundError(source) from error
         raise BackupError(f"the database {source} could not be opened: {error}") from error
+    try:
+        origin.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        if open_plain_files() - open_before - own_files_of(source, checked):
+            raise FileNotFoundError(source)
+    except sqlite3.Error as error:
+        origin.close()
+        raise BackupError(f"the database {source} could not be copied: {error}") from error
+    except BaseException:
+        origin.close()
+        raise
+    return origin
 
 
-def copy_database(source: Path, target: Path) -> None:
-    origin = opened_to_read(source)
+def copy_database(source: Path, checked: os.stat_result, target: Path) -> None:
+    origin = opened_to_read(source, checked)
     copy = sqlite3.connect(target)
     try:
         origin.backup(copy)
@@ -183,11 +248,29 @@ def copy_database(source: Path, target: Path) -> None:
         origin.close()
 
 
+def opened_where_it_was_found(source: Path) -> int:
+    try:
+        descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise FileNotFoundError(source) from error
+        raise
+    if stat.S_ISREG(os.fstat(descriptor).st_mode) and os.readlink(f"/proc/self/fd/{descriptor}") == str(source):
+        return descriptor
+    os.close(descriptor)
+    raise FileNotFoundError(source)
+
+
 def copy_file(source: Path, target: Path) -> None:
-    if source.suffix == SQLITE_SUFFIX:
-        copy_database(source, target)
-        return
-    shutil.copy2(source, target)
+    with open(opened_where_it_was_found(source), "rb") as handle:
+        if source.suffix == SQLITE_SUFFIX:
+            copy_database(source, os.fstat(handle.fileno()), target)
+            return
+        details = os.fstat(handle.fileno())
+        with target.open("wb") as copy:
+            shutil.copyfileobj(handle, copy, HASH_CHUNK)
+    target.chmod(stat.S_IMODE(details.st_mode))
+    os.utime(target, ns=(details.st_atime_ns, details.st_mtime_ns))
 
 
 def stage_one(source: Path, relative: str, staging: Path) -> bool:
@@ -202,7 +285,7 @@ def stage_one(source: Path, relative: str, staging: Path) -> bool:
 
 
 def stage_covered(root: Path, staging: Path) -> list[str]:
-    staged = []
+    staged, root = [], root.resolve()
     for relative in COVERED:
         source = root / relative
         if source.is_symlink():
@@ -624,7 +707,7 @@ def parse_arguments(argv: list[str]) -> argparse.Namespace:
     return arguments
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], details_are_safe: bool = True) -> int:
     for number in SIGNALS_TO_CLEAN_UP_AFTER:
         signal.signal(number, exit_on_signal)
     os.umask(0o077)
@@ -637,7 +720,7 @@ def main(argv: list[str]) -> int:
         else:
             restore_backup(arguments.archive, KEY_FILE, arguments.destination)
     except Exception as error:
-        description = str(error) if isinstance(error, BackupError) else f"{type(error).__name__}: {error}"
+        description = described(error, details_are_safe)
         print(f"arty-backup FAILED: {description}", file=sys.stderr)
         if arguments.command == "backup":
             alert_failure(f"The nightly backup failed: {description}")
@@ -646,4 +729,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main(sys.argv[1:], guard_what_is_printed()))

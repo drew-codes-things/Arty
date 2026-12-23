@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import languages
+import secret_scrub
 
 log = logging.getLogger("code-runner")
 
@@ -639,4 +640,6 @@ def serve() -> None:
 
 
 if __name__ == "__main__":
+    secret_scrub.guard_logging()
+    secret_scrub.guard_output()
     serve()

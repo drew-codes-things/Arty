@@ -83,18 +83,25 @@ plain http, its key crosses your network readable, so `on` stops and shows the l
 `/srv/ai/secrets/homelab.env` if you accept that, such as `KEY_PROXY_PLAIN_HTTP=http://192.0.2.5:3001` (separate several
 with commas). After any change to `homelab.env`, or to `WORKSPACE_HOST` in `workspace.env`, run
 `arty-key-proxy on` again; `status` says when that is needed. `off` goes back to how it was before. Only one `on` or `off`
-runs at a time: a second one says so and changes nothing. If one is killed halfway, `status` names the files it left and
+runs at a time, and never beside `arty-own-account`: a second one says so and changes nothing. If one is killed halfway, `status` names the files it left and
 the command that removes them.
 
 If the proxy isn't running, the homelab tools say so and send nothing. They never fall back to a real key.
+
+It works the same when the brain and the hub run in [their own account](setup.md#its-own-account), and it doesn't matter which of the
+two you switch on or off first. A hub that isn't root can't start a program as another account, so it asks systemd for the homelab
+tools at `/run/arty-homelab-tools.sock`, which only root and the `arty` group may open, and systemd starts them as `arty-homelab`.
+While the proxy is on, only root can read `homelab.env`; `off` lets the `arty` group read it again. While a change of the account is
+unfinished, `on` and `off` stop and say so.
 
 ### What It Does Not Do
 
 - **A tool can still use a key for what it is meant for.** One that is tricked can still read the `arty` account's
   files, overwrite one in its `Arty` folder, start or restart a guest and delete a snapshot Arty took. It can't delete a
   Nextcloud file or a guest, and it can't take the key away and use it elsewhere.
-- **Root can still read the keys.** The brain, the hub and the other tool servers still run as root. While the
-  proxy is on, the hub and its servers see `/srv/ai/secrets` as an empty folder with only `workspace.env` in it, also
+- **Root can still read the keys.** Without [an account of their own](setup.md#its-own-account) the brain, the hub and the other tool
+  servers run as root. While the proxy is on,
+  the hub and its servers see `/srv/ai/secrets` as an empty folder with only `workspace.env` in it, also
   after `homelab.env` is replaced by a new file. A root program that is broken into has other ways, such as undoing that.
 - **A service that answers with its key in another disguise** (encrypted, inside a zip file, in pieces) is not caught.
 - **A file whose name holds `%2e`, `%2f` or `%5c` as plain text** can't be fetched from Nextcloud while it is on.
@@ -107,7 +114,7 @@ If the proxy isn't running, the homelab tools say so and send nothing. They neve
 | `PUFFERPANEL_CLIENT_SECRET` | It goes in the body, and the answer is a fresh sign-in token, which would have to be held back too. The homelab tool server still holds it |
 | The desktop SSH key | It isn't sent over HTTP. `on` gives `arty-homelab` a copy of its own, `off` deletes it |
 | `MAIL_PASSWORD` | IMAP and SMTP, not HTTP |
-| Calendar, Drive, Tasks, Read Later, Notes, `CODE_RUNNER_TOKEN` and online model keys | The brain itself uses them, as root. A proxy gains little until the brain has an account of its own |
+| Calendar, Drive, Tasks, Read Later, Notes, `CODE_RUNNER_TOKEN` and online model keys | The brain itself uses them, so a program that breaks into the brain can use them too, with or without a proxy |
 | `BRAIN_API_KEY`, `ARTY_API_KEY`, `ROOM_API_KEY`, `MCPO_API_KEY`, `RUNNER_TOKEN` and the brain's `ALERT_TOKEN` | The program that holds them uses them to check callers, so it has to know them |
 | Bot tokens, `HUB_TOKEN`, `HEADSET_TOKEN` and the bots' and voice assistant's `ARTY_API_KEY` | They are on other machines or containers, which would each need a proxy. Telegram's token is also part of the address |
 | The Google calendar links | The whole address is the secret |

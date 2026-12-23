@@ -6,6 +6,8 @@ SHOWN_SUFFIXES = ("_URL", "_USER")
 SECRET_SUFFIXES = ("_PASSWORD", "_SECRET", "_KEY")
 SHOW_FLAG = "--show"
 PRIVATE_MODE = 0o600
+READERS_GROUP_MODE = 0o640
+GROUP_MAY_ENTER = 0o050
 SAVED_MARKER = "<set>"
 
 
@@ -56,6 +58,10 @@ def public_view(current_lines: list[str]) -> list[str]:
     return shown
 
 
+def mode_for(folder: str) -> int:
+    return READERS_GROUP_MODE if os.stat(folder).st_mode & GROUP_MAY_ENTER == GROUP_MAY_ENTER else PRIVATE_MODE
+
+
 def write_private(path: str, lines: list[str]) -> None:
     temporary = path + ".tmp"
     try:
@@ -65,6 +71,7 @@ def write_private(path: str, lines: list[str]) -> None:
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_MODE)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         handle.write("".join(f"{line}\n" for line in lines))
+        os.fchmod(handle.fileno(), mode_for(os.path.dirname(os.path.abspath(path))))
     os.replace(temporary, path)
 
 

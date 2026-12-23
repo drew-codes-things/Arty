@@ -56,6 +56,13 @@ mcp = FastMCP("homelab")
 _puffer_token = {"value": "", "expires": 0.0}
 _node_cache: dict[str, str] = {}
 UNREACHABLE = (urllib.error.URLError, TimeoutError, OSError)
+PING_RAN = (0, 1)
+PING_REFUSED = ("I can't ping from here, so I don't know if it's answering: install ping, and let Arty's own account use it with "
+                "net.ipv4.ping_group_range")
+
+
+class PingRefused(Exception):
+    pass
 
 
 def _pve_context():
@@ -269,9 +276,13 @@ def _mac_answering(address: str) -> str | None:
     if not is_ip_address(address):
         return None
     try:
-        subprocess.run(["ping", "-c", "1", "-W", "1", address], capture_output=True, timeout=5)
+        done = subprocess.run(["ping", "-c", "1", "-W", "1", address], capture_output=True, timeout=5)
     except subprocess.TimeoutExpired:
         return None
+    except OSError as error:
+        raise PingRefused(f"{PING_REFUSED} ({error.strerror or type(error).__name__})") from None
+    if done.returncode not in PING_RAN:
+        raise PingRefused(PING_REFUSED)
     for line in open("/proc/net/arp").read().splitlines()[1:]:
         parts = line.split()
         if parts and parts[0] == address and parts[3] != "00:00:00:00:00:00":
@@ -291,7 +302,10 @@ def diagnose(address: str, port: int = 0, guest_name: str = "") -> str:
     guest = matching_guest(guests, address, resolved, guest_name)
     where = f"{address}:{port}" if port else address
     if guest is None:
-        reachable = _port_open(address, port) if port else _mac_answering(next(iter(resolved), address)) is not None
+        try:
+            reachable = _port_open(address, port) if port else _mac_answering(next(iter(resolved), address)) is not None
+        except PingRefused as error:
+            return json.dumps({"summary": f"{where} isn't one of the Proxmox guests. {error}.", "fix": None})
         return json.dumps({"summary": f"{where} isn't one of the Proxmox guests (it's {'answering' if reachable else 'not answering'} now). "
                                       "It may be an outside service or another device, so there's nothing for me to restart.", "fix": None})
     label = f"{'CT' if guest['kind'] == 'lxc' else 'VM'} {guest['vmid']} {guest['name']}"
@@ -303,7 +317,12 @@ def diagnose(address: str, port: int = 0, guest_name: str = "") -> str:
     if port and _port_open(address, port):
         return json.dumps({"summary": f"{where} ({label}) is answering again now; it may have been a blip.", "fix": None})
     probe = guest["ip"] or next(iter(resolved), address)
-    answering = _mac_answering(probe)
+    try:
+        answering = _mac_answering(probe)
+    except PingRefused as error:
+        restart = {"action": "restart", "vmid": guest["vmid"], "name": label}
+        found = f"{label} is running, but {where} isn't answering" if port else f"{label} is running"
+        return json.dumps({"summary": f"{found}. {error}.", "fix": restart if port else None})
     if answering and guest["mac"] and answering != guest["mac"]:
         return json.dumps({"summary": f"Another device (hardware address {answering}) is using {probe}, the address {label} is set to: "
                                       "an address clash, usually the router giving it to something else. Restarting won't help; "

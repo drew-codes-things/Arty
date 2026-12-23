@@ -4,15 +4,17 @@ import functools
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import step_words
+import tool_outcome
 from step_words import Words
 
 HEADER = "X-Arty-Steps"
 FIELD = "arty_steps"
 EVENT_KEY = "step"
 TIMELINE_KEY = "timeline"
+NOT_NUMBERED = 0
 RUNNING, DONE, FAILED, WAITING = "running", "done", "failed", "waiting"
 MAX_STEPS = 60
 MAX_KEPT = 600
@@ -44,6 +46,7 @@ class Step:
     end: float | None = None
     label: str = ""
     is_emptied: bool = False
+    screened: str = ""
 
 
 def never_crosses(text: str) -> bool:
@@ -52,13 +55,14 @@ def never_crosses(text: str) -> bool:
 
 class Timeline:
     def __init__(self, hides_own: bool = False, hides_words: bool = False, test: str = "", began: float | None = None,
-                 clock=time.monotonic, crosses_the_line: Callable[[str], bool] = never_crosses):
-        self.crosses_the_line, self.is_emptied = crosses_the_line, False
+                 clock=time.monotonic, crosses_the_line: Callable[[str], bool] = never_crosses,
+                 texts_that_matter: Callable[[list[str]], tuple[str, ...]] = tuple):
+        self.crosses_the_line, self.texts_that_matter, self.is_emptied = crosses_the_line, texts_that_matter, False
         self.hides_own, self.hides_words, self.test, self.clock = hides_own, hides_own or hides_words, test, clock
         self.began = clock() if began is None else began
         self.ended: float | None = None
         self.steps: list[Step] = []
-        self.lock = threading.Lock()
+        self.lock, self.checks_in_turn = threading.Lock(), threading.Lock()
         self.listeners: list[Callable[[], None]] = []
 
     def listen(self, listener: Callable[[], None]) -> None:
@@ -69,18 +73,26 @@ class Timeline:
             listener()
 
     def begin(self, words: Words, detail: str = "", pages: list[dict] = (), start: float | None = None) -> Step | None:
-        with self.lock:
-            if self.ended is not None or len(self.steps) >= MAX_KEPT or (words.is_own and self.hides_own):
-                return None
-            number = len(self.steps) + 1
-            made = Step(number, number, words, self.clock() if start is None else start)
-            if not self.hides_words:
-                made.detail, made.pages = detail, list(pages)
-            made.group = self.group_to_join(made)
-            self.steps.append(made)
-            self.screen(made)
+        made = Step(NOT_NUMBERED, NOT_NUMBERED, words, self.clock() if start is None else start)
+        if not self.hides_words:
+            made.detail, made.pages = detail, list(pages)
+        with self.turn_to_check(made):
+            crosses = self.takes(words) and self.crosses_with_the_earlier_ones(made)
+            with self.lock:
+                if not self.takes(words):
+                    return None
+                made.id = len(self.steps) + 1
+                made.group = self.group_to_join(made)
+                self.steps.append(made)
+                self.keep_or_empty(made, crosses)
         self.tell_listeners()
         return made
+
+    def takes(self, words: Words) -> bool:
+        return self.ended is None and len(self.steps) < MAX_KEPT and not (words.is_own and self.hides_own)
+
+    def turn_to_check(self, step: Step):
+        return self.checks_in_turn if step.detail or step.pages else contextlib.nullcontext()
 
     def group_to_join(self, made: Step) -> int:
         last = self.steps[-1] if self.steps else None
@@ -88,14 +100,22 @@ class Timeline:
             return made.id
         return last.group if made.words.joins or last.detail == made.detail else made.id
 
-    def screen(self, step: Step) -> None:
-        if not (self.is_emptied or step.is_emptied or step.detail or step.pages):
-            return
-        earlier = [words_shown_by(other) for other in self.steps if other is not step and (other.detail or other.pages)]
-        if self.is_emptied or step.is_emptied \
-                or self.crosses_the_line("\n".join([*earlier, words_shown_by(step)])[-SCREENED_CHARS:]):
+    def keep_or_empty(self, step: Step, crosses: bool) -> None:
+        if self.is_emptied or step.is_emptied or crosses:
             self.leave_the_group(step)
             empty(step)
+        elif step.detail or step.pages:
+            step.screened = words_shown_by(step)
+
+    def crosses_with_the_earlier_ones(self, step: Step) -> bool:
+        with self.lock:
+            if self.is_emptied or step.is_emptied or not (step.detail or step.pages):
+                return False
+            earlier = [other.screened for other in self.steps if other.id != step.id and (other.detail or other.pages)]
+        texts = [*earlier, words_shown_by(step)]
+        shown = last_texts(texts, SCREENED_CHARS)
+        whole = texts[-len(shown):]
+        return bool(self.texts_that_matter(whole)) and self.crosses_the_line("\n".join(shown))
 
     def empty_all(self) -> None:
         with self.lock:
@@ -115,18 +135,25 @@ class Timeline:
     def finish(self, step: Step | None, state: str = DONE, end: float | None = None, result=None, label: str = "") -> None:
         if step is None:
             return
-        with self.lock:
-            if self.ended is not None or step.state != RUNNING:
-                return
-            step.state, step.end, step.label = state, self.clock() if end is None else end, label
-            if state != DONE or label:
-                self.leave_the_group(step)
-            if step.words is step_words.SEARCHES and state == DONE:
-                found = step_words.pages_found(result)
-                step.results = len(found)
-                step.pages = [] if self.hides_words else found[:step_words.MAX_PAGES]
-            self.screen(step)
+        finished = replace(step, state=state, end=self.clock() if end is None else end, label=label)
+        if step.words is step_words.SEARCHES and state == DONE:
+            found = step_words.pages_found(result)
+            finished.results = len(found)
+            finished.pages = [] if self.hides_words else found[:step_words.MAX_PAGES]
+        with self.turn_to_check(finished):
+            crosses = self.is_still_running(step) and self.crosses_with_the_earlier_ones(finished)
+            with self.lock:
+                if not self.is_still_running(step):
+                    return
+                step.state, step.end, step.label = finished.state, finished.end, finished.label
+                step.results, step.pages = finished.results, finished.pages
+                if state != DONE or label:
+                    self.leave_the_group(step)
+                self.keep_or_empty(step, crosses)
         self.tell_listeners()
+
+    def is_still_running(self, step: Step) -> bool:
+        return self.ended is None and step.state == RUNNING
 
     def rename(self, step: Step | None, words: Words) -> None:
         if step is None or step.words == words:
@@ -146,7 +173,7 @@ class Timeline:
         self.tell_listeners()
 
     def end(self) -> None:
-        with self.lock:
+        with self.checks_in_turn, self.lock:
             if self.ended is not None:
                 return
             self.ended = self.clock()
@@ -184,15 +211,19 @@ class Timeline:
         return only_kind_and_time(shown) if first.is_emptied else shown
 
     def shown_steps(self) -> list[dict]:
+        return self.shown_and_folded_steps()[0]
+
+    def shown_and_folded_steps(self) -> tuple[list[dict], list[dict]]:
         with self.lock:
             groups: dict[int, list[Step]] = {}
             for step in self.steps:
                 groups.setdefault(step.group, []).append(step)
             shown = [self.shown_group(steps) for steps in groups.values()]
             is_emptied = self.is_emptied
+        folded = [only_kind_and_time(step) for step in shown[MAX_STEPS:]]
         if len(shown) > MAX_STEPS:
             shown = [*shown[:MAX_STEPS - 1], rest_in_one(shown[MAX_STEPS - 1:])]
-        return [only_kind_and_time(step) for step in shown] if is_emptied else shown
+        return [only_kind_and_time(step) for step in shown] if is_emptied else shown, folded
 
     def view(self) -> dict:
         shown = self.shown_steps()
@@ -201,7 +232,17 @@ class Timeline:
 
 
 def empty(step: Step) -> None:
-    step.detail, step.pages, step.results, step.label, step.is_emptied = "", [], None, "", True
+    step.detail, step.pages, step.results, step.label, step.is_emptied, step.screened = "", [], None, "", True, ""
+
+
+def last_texts(texts: list[str], most: int) -> list[str]:
+    kept, room = [], most
+    for text in reversed(texts):
+        if room <= 0:
+            break
+        kept.insert(0, text[-room:])
+        room -= len(text) + 1
+    return kept
 
 
 def words_shown_by(step: Step) -> str:
@@ -262,7 +303,9 @@ class News:
         timeline = self.find_timeline()
         if timeline is None:
             return []
-        return [step for step in timeline.shown_steps() if self.seen.get(step["id"]) != step]
+        shown, folded = timeline.shown_and_folded_steps()
+        already_sent = [step for step in folded if step["id"] in self.seen]
+        return [step for step in [*already_sent, *shown] if self.seen.get(step["id"]) != step]
 
     def are_there(self) -> bool:
         return bool(self.changed())
@@ -328,12 +371,12 @@ def carrying(work):
 
 
 class Outcome:
-    def __init__(self, words: Words):
-        self.words, self.result, self.failed = words, None, False
+    def __init__(self, tool_name: str):
+        self.tool_name, self.result, self.failed = tool_name, None, False
 
     def came_back(self, result):
         self.result = result
-        self.failed = self.failed or step_words.says_it_did_not_work(self.words, result)
+        self.failed = self.failed or tool_outcome.did_not_work(self.tool_name, result)
         return result
 
 
@@ -344,8 +387,8 @@ def failed(told: str) -> str:
 
 
 @contextlib.contextmanager
-def step(words: Words, detail: str = "", pages: list[dict] = ()):
-    timeline, outcome = current(), Outcome(words)
+def step(words: Words, detail: str = "", pages: list[dict] = (), tool_name: str = ""):
+    timeline, outcome = current(), Outcome(tool_name)
     started = timeline.begin(words, detail, pages) if timeline is not None else None
     tokens = _is_inside.set(_is_inside.get() or timeline is not None), _outcome.set(outcome)
     try:
@@ -364,7 +407,7 @@ def tool(name: str, arguments):
     if current() is None:
         return step(step_words.USES_TOOL)
     words = step_words.words_for(name)
-    return step(words, step_words.detail_of(words, arguments), step_words.pages_of(words, arguments))
+    return step(words, step_words.detail_of(words, arguments), step_words.pages_of(words, arguments), name)
 
 
 def waits_for_an_ok(name: str) -> None:
@@ -385,7 +428,7 @@ def happened(words: Words, start: float) -> None:
 def shortcut_ran(name: str, answer, start: float) -> None:
     timeline, words = current(), step_words.WORDS_OF_TOOL.get(name)
     if timeline is not None and words is not None and not timeline.has(words):
-        timeline.add(words, FAILED if step_words.says_it_did_not_work(words, answer) else DONE, start=start)
+        timeline.add(words, FAILED if tool_outcome.did_not_work(name, answer) else DONE, start=start)
 
 
 def checking():

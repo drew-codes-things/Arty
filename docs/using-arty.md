@@ -223,4 +223,4 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
 - The Proxmox token reads status everywhere and can only snapshot Arty's PC. Background tasks snapshot the PC before
   using it (the newest 3 are kept; roll back in Proxmox > the VM > Snapshots).
 - Pages with logins, CAPTCHAs or bot checks are reported as blocked and Arty asks you instead of getting around them.
-- Secrets live in `/srv/ai/secrets` (root-only) and are never printed by the scripts.
+- Secrets live in `/srv/ai/secrets` (readable only by root and the brain) and are never printed by the scripts.

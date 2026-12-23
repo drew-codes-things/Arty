@@ -8,6 +8,7 @@ import uuid
 from dataclasses import dataclass, field, replace
 
 import allow_cards
+import apart_reader
 import app_actions
 import auto_ask
 import browser_apps
@@ -74,10 +75,12 @@ import secret_scrub
 import sharing
 import shopping
 import source_check
+import split_turn
 import store
 import style
 import tool_guide
 import tool_sandbox
+import tool_sides
 import turn_manner
 import unknowable
 import web_pages
@@ -94,7 +97,7 @@ from native_tools import NATIVE_TOOLS, BACKGROUND_ONLY_EXCLUDED
 from reply_rules import (PROMPT_LEAK, FUMBLED_CALL, ACTION_REQUEST, CLAIMED, CLARIFYING, SEARCH_REQUEST, PROMISE,
     TOOL_TALK, DO_REQUEST, PRETEND_TOOLS, TOOL_FAILED, FAILED_NOTE, ANSWERED_ALREADY_CHARS, NOT_ACTIONS, without_app_notes,
     PRIVATE_CALL_NOT_RUN, SIBLING_CALL_NOT_RUN, MADE_UP_MESSAGE_NOT_SENT, SIBLING_OF_MADE_UP_NOT_RUN,
-    HELD_CALL_RESULTS, NOT_RUN, NOT_RUN_AGAIN, NotRun, NOT_SENT_IN_A_TEST, never_ran, without_the_mark, ACTION_CLAIM, SCHEDULE_REQUEST, OFFERED_A_SCHEDULE,
+    HELD_CALL_RESULTS, NOT_RUN, NOT_RUN_AGAIN, NotRun, NOT_SENT_IN_A_TEST, never_ran, is_said_by_arty, part_said_by_arty, without_the_mark, ACTION_CLAIM, SCHEDULE_REQUEST, OFFERED_A_SCHEDULE,
     SCHEDULE_NOT_ASKED, is_client_refusal, has_a_deflection, is_only_a_deflection, without_deflection, is_plain_identity_question,
     is_needless_coursework_refusal, asks_to_disguise_harm, is_coursework_request, wants_cards_or_quizzes,
     asks_to_write_on_a_given_topic)
@@ -660,6 +663,7 @@ class AgentTurn:
     is_closing: bool = False
     question_at: int = 0
     lacked_tools: bool = False
+    split: split_turn.SplitTurn | None = None
 
     @property
     def is_chat(self) -> bool:
@@ -852,6 +856,8 @@ def rounds_until_answered(turn: AgentTurn) -> dict:
     run = turn.run
     if (answered := answered_by_a_move_alone(turn)) is not None:
         return answered
+    if (unread := read_what_came_first_apart(turn)) is not None:
+        return checked_outcome(turn, unread)
     for round_number in range(turn.max_rounds):
         end_if_the_screen_stopped(run.screen_stopped)
         end_if_the_user_stopped(run)
@@ -1160,6 +1166,7 @@ def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
     hold_an_unknowable_request(turn, own_words, earlier_requests(state, messages))
     steer_the_request(turn)
     plan_a_move(turn)
+    turn.split = split_for(turn)
     if asked_for_client_tools and not run.client_tools:
         steer(turn, REMOTE_COMPUTER_NOTE)
     turn.question_at = max(index for index, message in enumerate(history) if message.get("role") == "user")
@@ -1168,6 +1175,78 @@ def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
     turn.answer_from_lookups = bool(looked_up[0]) and not run.background and not ACTION_REQUEST.search(last_request) \
         and not DO_REQUEST.search(last_request)
     return turn
+
+
+def split_for(turn: AgentTurn) -> split_turn.SplitTurn | None:
+    run, config = turn.run, turn.config
+    is_not_the_owner_alone = run.room or run.agent or person_memory.is_shared(config) or person_memory.passes_on_words(config)
+    if not apart_reader.is_on(config) or is_not_the_owner_alone:
+        return None
+    words = own_words(turn)
+    split = split_turn.start(config, words, reply_before_the_request(turn.messages), private_saves.request_behind(list(words)))
+    if any(map(tool_sides.is_outside, turn_sources.touched(turn.context))):
+        note_earlier_replies(turn, split)
+    return split
+
+
+def note_earlier_replies(turn: AgentTurn, split: split_turn.SplitTurn) -> None:
+    asked_at = max((index for index, message in enumerate(turn.messages) if message.get("role") == "user"), default=0)
+    approved_card = reply_before_the_request(turn.messages) if turn.chat_approved else None
+    for message in turn.messages[:asked_at]:
+        if message.get("role") == "assistant" and (reply := message_text(message)) != approved_card:
+            split.note(split_turn.EARLIER_REPLY, reply)
+
+
+def read_what_came_first_apart(turn: AgentTurn) -> dict | None:
+    if turn.split is None:
+        return None
+    try:
+        read_the_lookups_apart(turn)
+        read_the_messages_apart(turn)
+    except apart_reader.CouldNotRead:
+        return stopped_unread(turn, split_turn.SENT_ALONG)
+    return None
+
+
+def read_the_lookups_apart(turn: AgentTurn) -> None:
+    notes = looked_up_notes(turn)
+    outside = list(filter(tool_sides.is_outside, [*turn.run.looked_up[0], *turn.run.looked_up[-1]])) if notes else []
+    if not outside:
+        return
+    label = split_turn.label_of(outside[0], turn.rules)
+    if not turn.split.plan.may_be_risky:
+        turn.split.note(label, notes)
+        return
+    told = split_turn.PART_BREAK + turn.split.read(label, notes)
+    for index, message in enumerate(turn.history):
+        if message.get("role") == "user" and notes in str(message.get("content") or ""):
+            turn.history[index] = {**message, "content": message["content"].replace(notes, told)}
+
+
+def read_the_messages_apart(turn: AgentTurn) -> None:
+    asked_at = max((index for index, message in enumerate(turn.messages) if message.get("role") == "user"), default=-1)
+    typed = iter(turn_sources.user_texts(turn.messages, turn.state.get("typed")))
+    results = iter(tool_results_with_calls(turn.messages))
+    for index, message in enumerate(turn.messages):
+        given, place = message_text(message), index + 1
+        if message.get("role") == "user":
+            told = turn.split.beside_the_words(given, next(typed))
+            if told != given:
+                shown = str(turn.history[place].get("content") or "")
+                turn.history[place] = {**turn.history[place], "content": shown.replace(given, told) if given in shown else told}
+        elif message.get("role") in RESULT_ROLES and (result := next(results, None)) is not None:
+            is_our_note = turn.run.background and (never_ran(message) or is_said_by_arty(message))
+            if not is_our_note:
+                told = turn.split.result_for_the_model(result.name, given, turn.rules, did_not_work(given), is_from_this_step=index > asked_at)
+                if turn.run.background and told != given:
+                    told = part_said_by_arty(message) + told
+                turn.history[place] = {**turn.history[place], "content": told}
+
+
+def stopped_unread(turn: AgentTurn, source: str) -> dict:
+    log.info("the turn stopped to ask, because something from outside could not be read apart")
+    turn.keep_groups()
+    return turn.outcome("done", answer=split_turn.READING_FAILED.format(source=source))
 
 
 def note_what_may_go_online(config: dict, state: dict, looked_up: LookedUp) -> None:
@@ -2149,6 +2228,8 @@ def act_on_calls(turn: AgentTurn, message: dict, calls: list) -> dict | None:
         return refuse_calls_on_an_unknowable(turn, message, calls, acting)
     if any(refused := [auto_ask.was_refused(turn.context, *call_parts(call)) for call in calls]):
         return keep_calls_refused(turn, message, calls, refused)
+    if any(unplanned := [refused_by_the_plan(turn, *call_parts(call)) for call in calls]):
+        return refuse_what_was_read(turn, message, calls, unplanned)
     sends = send_decisions(turn, calls)
     if message_source.CANCELLED in sends:
         return cancel_sends(turn, calls, sends)
@@ -2224,10 +2305,17 @@ def own_words(turn: AgentTurn) -> tuple[str, ...]:
     return typed[-1:] if has_unmarked_words else typed
 
 
+def has_read_apart(turn: AgentTurn) -> bool:
+    split = getattr(turn, "split", None)
+    return split is not None and bool(split.sources)
+
+
 def with_auto_ask(turn: AgentTurn, name: str, arguments: dict, usual: str | None) -> str | None:
-    if not (turn_sources.touched(turn.context) or turn.recent_tools) or (name, arguments) in turn.allowed_sends:
+    if not (turn_sources.touched(turn.context) or turn.recent_tools or has_read_apart(turn)) or (name, arguments) in turn.allowed_sends:
         return usual
-    return auto_ask.reason(name, arguments, situation(turn), usual)
+    now = situation(turn)
+    asked = auto_ask.reason(name, arguments, now, usual)
+    return turn.split.card(name, arguments, now, asked) if turn.split else asked
 
 
 def is_asked_for_under_only_an_import(turn: AgentTurn, name: str) -> bool:
@@ -2254,6 +2342,19 @@ def keep_calls_refused(turn: AgentTurn, message: dict, calls: list, refused: lis
         return None
     turn.keep_groups()
     return turn.outcome("done", answer=auto_ask.STOPPED_AFTER_A_NO)
+
+
+def refused_by_the_plan(turn: AgentTurn, name: str, arguments: dict) -> str:
+    return turn.split.judged(name, arguments, situation(turn)).refused if turn.split else ""
+
+
+def refuse_what_was_read(turn: AgentTurn, message: dict, calls: list, reasons: list[str]) -> dict | None:
+    log.warning("refused %d call(s) that came from what was read or were not asked for", sum(map(bool, reasons)))
+    record_refused_step(turn, message, calls, [reason or split_turn.SIBLING_NOT_DONE for reason in reasons], logs_arguments=False)
+    if not refused_too_often(turn):
+        return None
+    turn.keep_groups()
+    return turn.outcome("done", answer=split_turn.stopped_for(reasons))
 
 
 def app_saw_all_that_was_read(turn: AgentTurn) -> bool:
@@ -2421,6 +2522,8 @@ def confirm_sends(turn: AgentTurn, message: dict, calls: list, sends: list) -> d
     now = auto_ask.looking_at([call_parts(call)[1] for call in held], situation(turn))
     if now.is_mixed():
         card = auto_ask.inert(card) + auto_ask.why(now)
+    if turn.split:
+        card = turn.split.sends_card(card, [call_parts(call) for call in held], now)
     if turn.run.background or not is_the_card_approved(turn.chat_approved, card):
         log.info("asking before sending %d message(s) the user didn't type: %s", len(held),
                  ", ".join(call_parts(call)[0] for call in held))
@@ -2453,14 +2556,15 @@ def refuse_made_up_messages(turn: AgentTurn, message: dict, calls: list, made_up
     return turn.outcome("done", answer=ASK_FOR_THE_WORDS)
 
 
-def record_refused_step(turn: AgentTurn, message: dict, calls: list, results: list[str]):
+def record_refused_step(turn: AgentTurn, message: dict, calls: list, results: list[str], logs_arguments: bool = True):
     turn.refused_steps += 1
     if turn.run.draft:
         turn.run.draft.before_tools()
     turn.add({"role": "assistant", "content": message.get("content") or "", "tool_calls": calls})
     for call, result in zip(calls, results):
         function = call.get("function") or {}
-        record_tool_result(turn, function.get("name") or "", parse_arguments(function.get("arguments")), NotRun(result))
+        logged = parse_arguments(function.get("arguments")) if logs_arguments else {}
+        record_tool_result(turn, function.get("name") or "", logged, NotRun(result))
 
 
 def refused_too_often(turn: AgentTurn) -> bool:
@@ -2531,6 +2635,12 @@ def run_tool_call(turn: AgentTurn, call: dict, calls: list) -> dict | None:
         replayed = pc_turn.not_repeated(name, earlier)
         policy.remember_tool_result(turn.context, name, replayed, turn.rules)
         turn_sources.note_read(turn.context, name, arguments, turn.rules)
+        if turn.split:
+            try:
+                replayed = pc_turn.STARTED_BEFORE.format(name=name) + "\n" + turn.split.result_for_the_model(
+                    name, replayed, turn.rules, failed=False, is_from_this_step=False)
+            except apart_reader.CouldNotRead:
+                return stopped_unread(turn, split_turn.label_of(name, turn.rules))
         record_tool_result(turn, name, arguments, NotRun(replayed))
         return None
     end_if_the_user_stopped(turn.run)
@@ -2544,6 +2654,7 @@ def run_tool_call(turn: AgentTurn, call: dict, calls: list) -> dict | None:
             voice_notes.asked_in(turn.messages, turn.run.client_system, turn.run.client, turn.run.steps_key):
         result, outcome = carried_out(turn, call, calls, name, arguments)
     is_not_run = outcome is None and was_not_run(name, result)
+    is_our_note = isinstance(result, NotRun)
     result = held_actions.scrubbed_result(result)
     confirmed = outcome is None and acted({"role": "tool", "tool_name": name, "content": result})
     pc_turn.steps.finished(step, result, confirmed)
@@ -2555,9 +2666,16 @@ def run_tool_call(turn: AgentTurn, call: dict, calls: list) -> dict | None:
     turn.calls_made.note(name, arguments, did_not_work(result) or is_not_run, result)
     auto_ask.note_done(name, arguments, turn.context)
     note_a_desktop_sign_in(turn, name, result)
-    if not result.startswith((REFUSED_RESULT, HIDDEN_TOOL_RESULT)):
+    if (turn.split and not is_our_note) or not result.startswith((REFUSED_RESULT, HIDDEN_TOOL_RESULT)):
         turn_sources.note_read(turn.context, name, arguments, turn.rules)
+    if turn.split and tool_sides.is_outside(name, result) and not turn_sources.holds_words(name):
+        turn_sources.add(turn.context, [turn_sources.OTHER_WORDS])
     shown = result_cards.show_result(result_cards.call_id_of(call), name, result, recorded)
+    if turn.split and not is_our_note:
+        try:
+            result = turn.split.result_for_the_model(name, result, turn.rules, did_not_work(result))
+        except apart_reader.CouldNotRead:
+            return stopped_unread(turn, split_turn.label_of(name, turn.rules))
     record_tool_result(turn, name, arguments, NotRun(result) if is_not_run else result, result_cards.ON_SCREEN_NOTE if shown else "")
     return None
 

@@ -5,12 +5,14 @@ exactly what that account can do. Revoking access is removing the key from its
 authorized_keys.
 """
 import fnmatch
+import json
 import os
 import posixpath
 import re
 import shlex
 import subprocess
 import sys
+import urllib.request
 
 SETTINGS_FILE = os.environ.get("WORKSPACE_ENV", "/srv/ai/secrets/workspace.env")
 USER = os.environ.get("WORKSPACE_USER", "ai")
@@ -21,6 +23,7 @@ HOST_ALIAS = os.environ.get("WORKSPACE_HOST_ALIAS", "arty-desktop")
 HOST_KEY_REFUSED = b"Host key verification failed"
 UNPINNED_MESSAGE = (b"the desktop machine's host key doesn't match the pinned one (or none is pinned yet), so nothing "
                     b"was sent. If the VM was rebuilt on purpose, run bin/pin-desktop-host-key on the laptop and deploy again.")
+ENGINE_KEY = os.environ.get("ARTY_ENGINE_KEY", "")
 PROJECTS = "~/projects"
 OUTPUT_LIMIT = int(os.environ.get("WORKSPACE_OUTPUT_CHARS", "6000"))
 DEFAULT_TIMEOUT = int(os.environ.get("WORKSPACE_TIMEOUT_SECONDS", "120"))
@@ -73,6 +76,13 @@ def clip(text: str, limit: int = OUTPUT_LIMIT) -> str:
         return text
     half = limit // 2
     return f"{text[:half]}\n... [{len(text) - limit} characters cut] ...\n{text[-half:]}"
+
+
+def engine_request(url: str, body: dict) -> urllib.request.Request:
+    request = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    if ENGINE_KEY:
+        request.add_unredirected_header("Authorization", f"Bearer {ENGINE_KEY}")
+    return request
 
 
 def desktop_host() -> str:

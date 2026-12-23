@@ -5,8 +5,9 @@ import urllib.parse
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
+import content_screen
 import secret_scrub
-from reply_rules import TOOL_FAILED
+import web_host
 
 THINKING, SEARCH, READ, CALENDAR, MAIL, MEMORY, FILE, COMPUTER, CODE, HOME, JOB, CHECK, WRITING, OTHER = KINDS = (
     "thinking", "search", "read", "calendar", "mail", "memory", "file", "computer", "code", "home", "job", "check", "writing",
@@ -25,8 +26,32 @@ MARKUP_CHARACTERS = re.compile(r"[<>\[\]`*|\\]")
 NOT_A_WORD = re.compile(r"[\W_]+")
 UNSEEN_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cs", "Zl", "Zp"})
 RESULT = re.compile(r"^\s*\d+\.\s+(.*)\n\s+(https?://\S+)", re.M)
-DID_NOT_WORK = re.compile(TOOL_FAILED.pattern + r"|^\W*(?:refused:|search is unavailable|that tool isn't available)"
-                          r"|^\W*(?:the [\w ]{0,40}?)?(?:isn't running|is paused|not reachable|timed out|isn't set up)", re.I)
+ADDRESS_IN_TEXT = re.compile(r"(?<![\w@./-])(?:https?://\S+|(?:(?:[\w-]+\.)+[a-z]{2,}|localhost)\.?(?::\d+)?[/?;#]\S*"
+                             r"|[a-z][\w-]*:\d{3,5}[/?;#]\S*"
+                             r"|(?:\d{1,3}\.){3}\d{1,3}(?!/\d{1,2}(?!\S))\.?(?::\d+)?[/?;#]\S*)", re.I)
+WHITE_SPACE = re.compile(r"\s+")
+SPACE_IN_AN_ADDRESS = "+"
+MOST_ENCODED_LAYERS = 3
+WORD_WITH_AN_AT = re.compile(r"(?<!\S)[^\s@]++@\S+")
+NAME_AND_PASSWORD = re.compile(r"(?!\W*mailto:[^@:]+@)[^@:]+:[^@]+@", re.I)
+SCHEME = re.compile(r"https?://", re.I)
+NAMES_THE_PAGE = re.compile(
+    r"v|p|list|page|item|article|story|product|sku|doc|document|title|video|viewkey|clip|thread|topic|post|entry|node|isbn"
+    r"|(?!.*(?:clid|session|utm_|client|track|user|^sid$)).*id", re.I)
+SECRET_FOLLOWS = re.compile(
+    r"/(?:[^/]*(?:token|secret|password|passwd|api[-_]?key)s?|[^/]*password[-_]?reset|reset|invite|magic[-_]?(?:link|log-?in)"
+    r"|(?:log-?in|sign-?in|auth|sso)/magic)/", re.I)
+HOSTS_OF_HOOKS = re.compile(r"(?:web)?hooks?\.", re.I)
+CALENDAR_FILE = ".ics"
+UNIQUE_KEY = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+BETWEEN_PIECES = re.compile(r"[\W_]+")
+CASELESS = "~"
+CASELESS_WORD = re.compile(CASELESS + "{2,}")
+LETTERS_OF_A_DATE = "\u5e74\u6708\u65e5"
+SHORT_PIECE_CHARS = 5
+MOST_UNREADABLE_CHARS = 7
+READABLE_PIECE = re.compile(r"\d{1,20}|\d{0,4}[A-Z]?[a-z]{1,20}\d{0,8}|[A-Z]{1,12}\d{0,8}|[A-Z0-9]{1,10}"
+                            r"|(?=.{1,40}$)[a-z]?(?:[A-Z]{0,3}[a-z]{2,}){1,4}[A-Z]{0,3}\d{0,6}|(.)\1*")
 
 
 class Words(NamedTuple):
@@ -143,19 +168,11 @@ TOOLS_BY_WORDS = {
 }
 WORDS_OF_TOOL = {name: words for words, names in TOOLS_BY_WORDS.items() for name in names}
 PAGE_WORDS = (READS_PAGE, CHECKS_PRICE)
-SPEAK_FOR_THEMSELVES = (SEARCHES, CHECKS_PRICE, WORKS_ON_FILE, WORKS_ON_MEMORY, WORKS_ON_CALENDAR, WORKS_ON_MAIL, WORKS_ON_JOBS, WORKS_ON_LISTS,
-                        WORKS_ON_SERVER, WORKS_IT_OUT, CHECKS_WEATHER, CHECKS_TIME, CHECKS_RATES, CHANGES_MODEL, SENDS_NOTIFICATION)
 FILE_ARGUMENTS = ("path", "path_or_url", "file")
 
 
 def words_for(tool: str) -> Words:
     return WORDS_OF_TOOL.get(tool, USES_TOOL)
-
-
-def says_it_did_not_work(words: Words, result) -> bool:
-    if not isinstance(result, str) or words not in SPEAK_FOR_THEMSELVES or (words is SEARCHES and pages_found(result)):
-        return False
-    return bool(DID_NOT_WORK.search(result))
 
 
 def without_tags(text: str) -> str:
@@ -165,7 +182,21 @@ def without_tags(text: str) -> str:
 
 
 def without_unseen_characters(text: str) -> str:
-    return "".join(" " if unicodedata.category(letter) in UNSEEN_CATEGORIES else letter for letter in text)
+    return "".join(" " if unicodedata.category(letter) in UNSEEN_CATEGORIES else letter for letter in without_glue(text))
+
+
+def without_glue(text: str) -> str:
+    return text if text.isascii() else "".join(letter for letter in text if not content_screen.is_glue(letter))
+
+
+def in_plain_characters(text: str) -> str:
+    return unicodedata.normalize("NFKC", without_glue(text)).translate(web_host.DOT_LOOKALIKES)
+
+
+def normalised(text: str) -> str:
+    for _ in range(MOST_ENCODED_LAYERS):
+        text = html.unescape(urllib.parse.unquote(in_plain_characters(text)))
+    return WHITE_SPACE.sub(SPACE_IN_AN_ADDRESS, in_plain_characters(text))
 
 
 def decoded(text: str) -> str:
@@ -178,13 +209,55 @@ def holds_a_secret(text: str) -> bool:
     return any(secret_scrub.scrubbed_with_said_passwords(form) != form for form in {text, decoded(text)})
 
 
+def without_markup(text: str) -> str:
+    shown = without_tags(html.unescape(html.unescape(text)))
+    return " ".join(MARKUP_CHARACTERS.sub(" ", without_unseen_characters(shown)).split())
+
+
+def holds_markup(text: str) -> bool:
+    shown = html.unescape(html.unescape(text))
+    return (shown != text or TAG.search(shown) is not None or MARKUP_CHARACTERS.search(shown) is not None
+            or any(letter.isspace() and letter != " " for letter in shown) or without_unseen_characters(shown) != shown)
+
+
+def fully_plain(text: str) -> str:
+    for _ in range(MOST_ENCODED_LAYERS):
+        if (plainer := in_plain_characters(decoded(text))) == text:
+            break
+        text = plainer
+    return text
+
+
+def holds_an_address(text: str) -> bool:
+    forms = (joined_up(text), without_markup(text))
+    plainer = [fully_plain(form) for form in forms]
+    return any(ADDRESS_IN_TEXT.search(form) or WORD_WITH_AN_AT.search(form) for form in (*forms, *plainer))
+
+
+def forms_a_secret_may_hide_in(text: str) -> set[str]:
+    joined = joined_up(text)
+    without_odd_spaces = "".join(letter for letter in html.unescape(html.unescape(joined)) if letter == " " or not letter.isspace())
+    return {with_hosts_for_addresses(text), with_hosts_for_addresses(joined), with_hosts_for_addresses(without_odd_spaces)}
+
+
+def joined_up(text: str) -> str:
+    shown = html.unescape(html.unescape(text))
+    while (shorter := TAG.sub("", shown)) != shown:
+        shown = shorter
+    unseen_gone = "".join(letter for letter in without_glue(shown) if unicodedata.category(letter) not in UNSEEN_CATEGORIES)
+    return MARKUP_CHARACTERS.sub("", unseen_gone)
+
+
 def plain(text, most: int = DETAIL_CHARS) -> str:
     if not isinstance(text, str):
         return ""
-    if holds_a_secret(text):
+    if any(map(holds_a_secret, forms_a_secret_may_hide_in(text))):
         return ""
-    shown = without_tags(html.unescape(html.unescape(text)))
-    shown = " ".join(MARKUP_CHARACTERS.sub(" ", without_unseen_characters(shown)).split())
+    if holds_markup(text) and holds_an_address(text):
+        return ""
+    shown = " ".join(" ".join(map(harmless_word, without_markup(with_harmless_addresses(text)).split())).split())
+    if holds_a_secret(shown):
+        return ""
     return shown if len(shown) <= most else f"{shown[:most - 3].rstrip()}..."
 
 
@@ -201,7 +274,9 @@ def web_address(url) -> urllib.parse.SplitResult | None:
 
 def site_of(url) -> str:
     parts = web_address(url)
-    return plain(parts.hostname.removeprefix("www.")) if parts else ""
+    if parts is None or holds_a_secret(parts.netloc):
+        return ""
+    return plain(parts.hostname.removeprefix("www."))
 
 
 def page(url, title="") -> dict | None:
@@ -216,9 +291,94 @@ def page(url, title="") -> dict | None:
     return shown
 
 
+def with_harmless_addresses(text: str) -> str:
+    return WORD_WITH_AN_AT.sub(without_a_password, ADDRESS_IN_TEXT.sub(harmless_address, text))
+
+
+def harmless_word(word: str) -> str:
+    shown = with_harmless_addresses(word)
+    plainer = normalised(shown)
+    if with_harmless_addresses(plainer) == plainer:
+        return shown
+    return without_markup(with_harmless_addresses(normalised(word)))
+
+
+def with_hosts_for_addresses(text: str) -> str:
+    return ADDRESS_IN_TEXT.sub(host_as_written, text)
+
+
+def host_as_written(found: re.Match) -> str:
+    written = found[0] if SCHEME.match(found[0]) else f"https://{found[0]}"
+    try:
+        return urllib.parse.urlsplit(written).netloc.rpartition("@")[2]
+    except ValueError:
+        return ""
+
+
+def harmless_address(found: re.Match) -> str:
+    has_scheme = SCHEME.match(found[0]) is not None
+    address = web_address(found[0] if has_scheme else f"https://{found[0]}")
+    if address is None:
+        return ""
+    link = link_to(address)
+    return (link if has_scheme else link.removeprefix("https://")) or address.hostname
+
+
+def without_a_password(found: re.Match) -> str:
+    if not NAME_AND_PASSWORD.match(found[0]):
+        return found[0]
+    address = web_address(f"https://{found[0]}")
+    return address.hostname if address is not None and address.username is not None else ""
+
+
+def is_at_home(host: str) -> bool:
+    import web_pages
+
+    return web_pages.is_home_address(f"http://{host}/")
+
+
 def link_to(address: urllib.parse.SplitResult) -> str:
-    link = urllib.parse.urlunsplit((address.scheme, address.netloc, address.path, "", ""))
-    return link if address.username is None and plain(link, URL_CHARS) == link else ""
+    path = "/".join(segment.partition(";")[0] for segment in address.path.split("/"))
+    link = urllib.parse.urlunsplit((address.scheme, address.netloc, path, "", ""))
+    host = normalised(address.netloc)
+    if "@" in host or is_at_home(host) or holds_a_secret(link) or lost_its_page(address) \
+            or may_open_a_door(host, path):
+        return ""
+    return link if without_markup(link) == link else ""
+
+
+def lost_its_page(address: urllib.parse.SplitResult) -> bool:
+    names = [name for name, _ in urllib.parse.parse_qsl(address.query.replace(";", "&"), keep_blank_values=True)]
+    return address.fragment.startswith(("/", "!")) or any(NAMES_THE_PAGE.fullmatch(name) for name in names)
+
+
+def may_open_a_door(host: str, path: str) -> bool:
+    segments = [segment for segment in normalised(decoded(path)).split("/") if segment]
+    if segments and (HOSTS_OF_HOOKS.match(host) or segments[-1].casefold().endswith(CALENDAR_FILE)):
+        return True
+    return SECRET_FOLLOWS.search(f"/{'/'.join(segments)}") is not None or any(map(is_unreadable, segments))
+
+
+def in_latin_shape(letter: str) -> str:
+    if letter.isascii():
+        return letter
+    if letter.isdecimal():
+        return "0"
+    if letter in LETTERS_OF_A_DATE:
+        return " "
+    return "A" if letter.isupper() else "a" if letter.islower() else CASELESS
+
+
+def pieces_of(segment: str) -> list[str]:
+    shape = "".join(map(in_latin_shape, BETWEEN_PIECES.sub(" ", segment)))
+    return CASELESS_WORD.sub(" ", shape).replace(CASELESS, "a").split()
+
+
+def is_unreadable(segment: str) -> bool:
+    if secret_scrub.EMAIL_ADDRESS.search(segment) or UNIQUE_KEY.search(segment):
+        return True
+    unreadable = [piece for piece in pieces_of(segment) if not READABLE_PIECE.fullmatch(piece)]
+    return any(len(piece) > SHORT_PIECE_CHARS for piece in unreadable) or sum(map(len, unreadable)) > MOST_UNREADABLE_CHARS
 
 
 def words_of_page(shown: dict) -> str:

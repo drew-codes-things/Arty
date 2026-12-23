@@ -14,6 +14,7 @@ import urllib.request
 from pathlib import Path
 from typing import NamedTuple
 
+import engine_key
 import named_model
 import notify
 import online_models
@@ -306,7 +307,8 @@ def _engine(path: str, body: dict | None = None, timeout: int = 30):
         body = online_sharing.on_its_way_out(path, body)
         engine_guard.wait_for_manual_rpc(str(body.get("model") or ""))
     data = json.dumps(body).encode() if body is not None else None
-    request = urllib.request.Request(f"{ARTY_ENGINE_URL}{path}", data=data, headers={"Content-Type": "application/json"})
+    request = engine_key.sign(urllib.request.Request(f"{ARTY_ENGINE_URL}{path}", data=data,
+                                                     headers={"Content-Type": "application/json"}))
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.loads(response.read() or b"{}")
 

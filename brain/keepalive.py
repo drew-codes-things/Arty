@@ -6,9 +6,10 @@ HUNG_UP_ERRORS = (ConnectionError, TimeoutError)
 
 
 class Stream:
-    def __init__(self, pipe, every_seconds: float = DEFAULT_EVERY_SECONDS):
+    def __init__(self, pipe, every_seconds: float = DEFAULT_EVERY_SECONDS, may_send=lambda: True):
         self.pipe = pipe
         self.every_seconds = every_seconds
+        self.may_send = may_send
         self.open = True
         self._lock = threading.Lock()
         self._done = threading.Event()
@@ -26,6 +27,8 @@ class Stream:
 
     def write(self, data: bytes) -> bool:
         with self._lock:
+            if self.open and not self.may_send():
+                self.open = False
             if not self.open:
                 return False
             try:

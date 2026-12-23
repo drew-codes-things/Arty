@@ -3,6 +3,7 @@ import re
 import passed_on
 
 NOT_TYPED = "not_typed"
+NOT_THEIR_OWN_MARKS = (NOT_TYPED, passed_on.PASSED_ON_FIELD, "pasted", "attached", "quoted")
 CONTEXT_START = re.compile("<context>", re.IGNORECASE)
 CONTEXT_END = re.compile("</context>", re.IGNORECASE)
 CARRIED_TAGS = [(re.compile(rf"<{tag}\b", re.IGNORECASE), re.compile(rf"</{tag}>", re.IGNORECASE)) for tag in ("file", "context", "screen")]
@@ -138,6 +139,25 @@ def words_of(message: dict) -> list[str]:
     if isinstance(content, list):
         return typed_in_parts(content, flag)
     return typed_words(content, is_vouched_for=flag is False)
+
+
+def is_marked_not_their_own(item: dict) -> bool:
+    return any(item.get(mark) is not None and item[mark] is not False for mark in NOT_THEIR_OWN_MARKS)
+
+
+def is_own_text_part(part) -> bool:
+    return isinstance(part, dict) and part.get("type", "text") == "text" and bool(str(part.get("text") or "").strip()) \
+        and not is_marked_not_their_own(part)
+
+
+def only_typed_text(message: dict) -> str:
+    if message.get("role") != "user" or is_marked_not_their_own(message):
+        return ""
+    content = message.get("content")
+    parts = content if isinstance(content, list) else [{"text": content}]
+    own = [part["text"] for part in parts if is_own_text_part(part)]
+    typed = typed_words(own[0]) if len(own) == 1 else []
+    return typed[0] if len(typed) == 1 else ""
 
 
 def without_the_mark(message: dict) -> dict:

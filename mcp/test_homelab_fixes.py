@@ -53,6 +53,44 @@ def test_an_unknown_host_is_still_not_a_guest(guests, monkeypatch):
     assert result["fix"] is None and "isn't one of the Proxmox guests" in result["summary"]
 
 
+def raises(error):
+    def run(*arguments, **options):
+        raise error
+    return run
+
+
+@pytest.mark.parametrize("error", [PermissionError(1, "Operation not permitted"), FileNotFoundError(2, "No such file")])
+def test_a_ping_that_may_not_run_is_said_and_not_taken_for_silence(monkeypatch, error):
+    monkeypatch.setattr(homelab, "_guests", lambda: GUESTS)
+    monkeypatch.setattr(homelab.subprocess, "run", raises(error))
+    summary = json.loads(homelab.diagnose("192.0.2.77"))["summary"]
+    assert "can't ping" in summary and "ping_group_range" in summary
+    assert "not answering" not in summary
+
+
+@pytest.mark.parametrize(("port", "fix"), [(0, None), (8780, {"action": "restart", "vmid": 109, "name": "CT 109 voice"})])
+def test_a_guest_is_not_called_silent_when_ping_may_not_run(monkeypatch, port, fix):
+    monkeypatch.setattr(homelab, "_guests", lambda: GUESTS)
+    monkeypatch.setattr(homelab, "_port_open", lambda address, port: False)
+    monkeypatch.setattr(homelab, "addresses_of", lambda name: ["192.0.2.21"])
+    monkeypatch.setattr(homelab.subprocess, "run", raises(PermissionError(1, "Operation not permitted")))
+    result = json.loads(homelab.diagnose("voice.example.net", port))
+    assert "can't ping" in result["summary"] and "on the network at all" not in result["summary"]
+    assert result["fix"] == fix
+
+
+def test_a_ping_the_system_refuses_is_said_and_not_taken_for_silence(monkeypatch):
+    monkeypatch.setattr(homelab, "_guests", lambda: GUESTS)
+    monkeypatch.setattr(homelab.subprocess, "run", lambda *arguments, **options: subprocess.CompletedProcess(arguments, 2, b"", b"not permitted"))
+    assert "can't ping" in json.loads(homelab.diagnose("192.0.2.77"))["summary"]
+
+
+def test_a_ping_without_an_answer_is_silence(monkeypatch):
+    monkeypatch.setattr(homelab, "_guests", lambda: GUESTS)
+    monkeypatch.setattr(homelab.subprocess, "run", lambda *arguments, **options: subprocess.CompletedProcess(arguments, 1, b"", b""))
+    assert "not answering" in json.loads(homelab.diagnose("192.0.2.77"))["summary"]
+
+
 def test_unreachable_proxmox_is_a_clear_error(monkeypatch):
     monkeypatch.setattr(homelab, "PVE_URL", "https://pve.example:8006")
     monkeypatch.setattr(homelab, "PVE_TOKEN", "token")

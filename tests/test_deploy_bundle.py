@@ -98,6 +98,13 @@ class DeployBundle(unittest.TestCase):
         self.assertIn("systemctl enable docs-library docs-library-refresh.timer", script)
         self.assertIn("systemctl restart tool-hub brain docs-library", script)
 
+    def test_the_drop_in_of_an_add_on_is_shipped_as_it_is(self):
+        self.assertEqual(self.run_result.returncode, 0, self.run_result.stderr)
+        source = ROOT / "brain/local_addon/own-account-add-on.conf"
+        with tarfile.open(self.logs / "copy0") as bundle:
+            shipped = bundle.extractfile("own-account-add-on.conf").read()
+        self.assertEqual(shipped, source.read_bytes() if source.is_file() else b"")
+
     def test_the_bundle_goes_to_a_fresh_temporary_path_on_the_host(self):
         self.assertEqual(self.run_result.returncode, 0, self.run_result.stderr)
         first_destination = (self.logs / "scp.log").read_text().splitlines()[0]
@@ -416,15 +423,15 @@ class ArtyboxShipping(unittest.TestCase):
         self.assertIn("has no index.html", result.stderr)
         self.assertFalse((logs / "scp.log").exists())
 
-    def test_the_character_is_shipped_outside_the_site_and_kept_root_only(self):
+    def test_the_character_is_shipped_outside_the_site_and_kept_from_other_accounts(self):
         result, logs = self.deploy(ARTYBOX_VRM_FILE=str(self.character))
         self.assertEqual(result.returncode, 0, result.stderr)
         with tarfile.open(logs / "copy0") as bundle:
             self.assertEqual(bundle.extractfile("artybox-character.vrm").read(), ARTYBOX_CHARACTER_BYTES)
             self.assertFalse([name for name in bundle.getnames() if name.startswith("artybox-site/") and name.lower().endswith(".vrm")])
         remote = self.remote_script(logs)
-        self.assertIn("install -d -m 700 -o root -g root /srv/ai/artybox", remote)
-        self.assertIn("install -m 600 -o root -g root deploy/artybox-character.vrm /srv/ai/artybox/character.vrm", remote)
+        self.assertIn('install -d -m "$private_folder_mode" -o root -g "$private_group" /srv/ai/artybox', remote)
+        self.assertIn('install -m "$private_file_mode" -o root -g "$private_group" deploy/artybox-character.vrm /srv/ai/artybox/character.vrm', remote)
         self.assertIn("Environment=ARTYBOX_VRM_FILE=/srv/ai/artybox/character.vrm", remote)
         self.assertLess(remote.index("brain.service.d/artybox.conf"), remote.index("systemctl daemon-reload"))
         self.assertLess(remote.index("brain.service.d/artybox.conf"), remote.index("rm -rf deploy\n"))
@@ -509,7 +516,7 @@ class ArtyboxShipping(unittest.TestCase):
         shipped = sorted(name for name in self.members(logs) if name.startswith("artybox-characters/"))
         self.assertEqual(shipped, ["artybox-characters/First Look.vrm", "artybox-characters/second-look.VRM"])
         remote = self.remote_script(logs)
-        self.assertIn("install -d -m 700 -o root -g root /srv/ai/artybox/characters.new", remote)
+        self.assertIn('install -d -m "$private_folder_mode" -o root -g "$private_group" /srv/ai/artybox/characters.new', remote)
         self.assertIn("Environment=ARTYBOX_VRM_DIR=/srv/ai/artybox/characters", remote)
         self.assertIn("brain.service.d/artybox-characters.conf", remote)
         self.assertLess(remote.index("brain.service.d/artybox-characters.conf"), remote.index("systemctl daemon-reload"))
@@ -540,7 +547,7 @@ class ArtyboxShipping(unittest.TestCase):
         result, logs = self.deploy(ARTYBOX_VRM_DIR=str(self.characters_folder()))
         self.assertEqual(result.returncode, 0, result.stderr)
         remote = self.remote_script(logs)
-        self.assertIn('-exec install -m 600 -o root -g root -t /srv/ai/artybox/characters.new {} +', remote)
+        self.assertIn('-exec install -m "$private_file_mode" -o root -g "$private_group" -t /srv/ai/artybox/characters.new {} +', remote)
         self.assertNotIn('/srv/ai/artybox/characters.new/ \\;', remote)
         self.assertIn("mv /srv/ai/artybox/characters.new /srv/ai/artybox/characters || "
                       "{ [ ! -d /srv/ai/artybox/characters.old ] || mv /srv/ai/artybox/characters.old /srv/ai/artybox/characters; exit 1; }",

@@ -8,6 +8,7 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from doclib import secret_scrub  # noqa: E402
 from doclib.build import SourcesNotIndexed, build  # noqa: E402
 from doclib.fetch import fetch_all  # noqa: E402
 from doclib.sources import by_key  # noqa: E402
@@ -63,4 +64,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    secret_scrub.guard_logging()
+    secret_scrub.guard_output()
     sys.exit(main())

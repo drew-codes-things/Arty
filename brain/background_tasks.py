@@ -12,6 +12,7 @@ import models
 import inbox_tidy
 import later_queue
 import notify
+import pc_jobs
 import policy
 import private_saves
 import reply_wait
@@ -25,7 +26,7 @@ import turn_limits
 import turn_sources
 
 from native_tools import NATIVE_TOOLS
-from reply_rules import trim_offers, NOT_RUN, TOOL_FAILED
+from reply_rules import trim_offers, NOT_RUN, SAID_BY_ARTY, TOOL_FAILED
 from steering import on_my_desktop, task_links
 from replies import tidy_answer
 from native_calls import run_native_safely
@@ -88,6 +89,9 @@ NOT_RUN_WHILE_ASKING = ("Not run: the user was asked about the messages in this 
 
 
 MARKED_NOT_RUN = {NOT_RUN: True}
+MARKED_SAID_BY_ARTY = {SAID_BY_ARTY: True}
+STOPPED_BY_A_RECHECK = ("Not done: by the time the user approved, things had changed or it no longer needed fixing. Nothing was restarted. "
+                        "Tell them, and ask again before doing anything.")
 
 
 def tool_result(state: dict, name: str, content: str, **mark):
@@ -146,18 +150,19 @@ def apply_decision(state: dict, waiting: dict, decision: str, note: str, keep_re
     call = waiting.get("call") or {}
     calls = [call, *waiting.get("also", [])]
     if waiting.get("kind") != "approval":
-        tool_result(state, call.get("name", "ask_user"), "The user says he has done it" + (f": {note}" if note else ".") + " Carry on.")
+        tool_result(state, call.get("name", "ask_user"), "The user says he has done it" + (f": {note}" if note else ".") + " Carry on.",
+                    **MARKED_SAID_BY_ARTY)
     elif decision != "approve":
         auto_ask.note_refused(state.setdefault("context", {}), waiting.get("message") or "", calls)
         for refused in calls:
-            tool_result(state, refused.get("name", "ask_user"), DENIED)
+            tool_result(state, refused.get("name", "ask_user"), DENIED, **MARKED_SAID_BY_ARTY)
     else:
         still_needed, recheck_note = fix_still_needed(waiting)
         if still_needed:
             with voice_notes.asked_in(state["messages"]):
                 run_approved_calls(state, calls, recheck_note, keep_record)
         else:
-            tool_result(state, call.get("name", "ask_user"), recheck_note)
+            tool_result(state, call.get("name", "ask_user"), recheck_note, **{SAID_BY_ARTY: STOPPED_BY_A_RECHECK})
     for name in waiting.get("not_run", []):
         tool_result(state, name, NOT_RUN_WHILE_ASKING, **MARKED_NOT_RUN)
 
@@ -199,7 +204,7 @@ def process_task(task: dict):
     waiting = task["waiting"] or {}
     if waiting.get("decision") and waiting.get("applying"):
         state["messages"].append({"role": "tool", "content": INTERRUPTED_DECISION,
-                                  "tool_name": (waiting.get("call") or {}).get("name", "ask_user")})
+                                  "tool_name": (waiting.get("call") or {}).get("name", "ask_user"), **MARKED_SAID_BY_ARTY})
     elif waiting.get("decision"):
         if carries_out_an_approval(waiting):
             store.update_task(task["id"], waiting={**waiting, "applying": True})
@@ -383,6 +388,7 @@ def worker_loop():
             if time.monotonic() - swept >= CARD_SWEEP_SECONDS:
                 allow_cards.expire_due()
                 close_what_was_left_running()
+                pc_jobs.sweep_or_log()
                 swept = time.monotonic()
             busy = line_step() or tests_worker_step()
         except Exception:

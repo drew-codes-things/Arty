@@ -22,6 +22,7 @@ import anyio.to_thread
 from mcp.server.fastmcp import FastMCP
 
 from remote import (DEFAULT_TIMEOUT, EXPANDED, GUI_ENV, HOME_VARIABLE, PRIVATE_EXIT, PRIVATE_REFUSAL, SSH_GRACE_SECONDS, USER, clip,
+                    engine_request,
                     expand, private_path, quoted, refuse_private_target, resolve_outside_private_folders, ssh,
                     touches_private_folders, ansi_c_readings, brace_readings,
                     with_pattern_groups_as_braces)
@@ -1244,9 +1245,9 @@ def look_at_desktop(question: str = "") -> str:
         "Describe the windows, visible text and clickable controls, giving approximate pixel coordinates (x, y) for anything clickable. "
         + (f"Focus on this question: {question}" if question else "")
     )
-    body = json.dumps(for_runner({"model": VISION_MODEL, "prompt": prompt, "images": [base64.b64encode(shot).decode()],
-                                  "stream": False, "think": False, "keep_alive": looker_keep_alive()})).encode()
-    request = urllib.request.Request(f"{ARTY_ENGINE_URL}/api/generate", data=body, headers={"Content-Type": "application/json"})
+    body = for_runner({"model": VISION_MODEL, "prompt": prompt, "images": [base64.b64encode(shot).decode()],
+                       "stream": False, "think": False, "keep_alive": looker_keep_alive()})
+    request = engine_request(f"{ARTY_ENGINE_URL}/api/generate", body)
     try:
         with urllib.request.urlopen(request, timeout=300) as response:
             return json.loads(response.read())["response"].strip()

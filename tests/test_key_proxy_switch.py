@@ -31,17 +31,24 @@ READ_BY_THE_TOOLS = re.compile(r'environ\.get\("([A-Z_]+)"')
 NOT_FOR_THE_TOOL = {"PVE_TOKEN", "UPTIME_KUMA_API_KEY", "NEXTCLOUD_APP_PASSWORD"}
 HELD_BY_THE_PROXY = {"PVE_CA"}
 READ_BEFORE_THE_FILE = {"HOMELAB_ENV", "WORKSPACE_ENV", "WORKSPACE_USER", "WORKSPACE_KEY", "WORKSPACE_KNOWN_HOSTS",
-                        "WORKSPACE_CONTROL_DIR", "WORKSPACE_HOST_ALIAS"}
+                        "WORKSPACE_CONTROL_DIR", "WORKSPACE_HOST_ALIAS", "ARTY_ENGINE_KEY"}
+
+
+def loaded_as(name, script):
+    loader = importlib.machinery.SourceFileLoader(name, str(script))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    sys.modules[name] = module
+    loader.exec_module(module)
+    return module
 
 
 def loaded_script():
     os.environ["ARTY_HUB_DIR"] = str(ROOT / "hub")
-    loader = importlib.machinery.SourceFileLoader("arty_key_proxy", str(SCRIPT))
-    spec = importlib.util.spec_from_loader("arty_key_proxy", loader)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["arty_key_proxy"] = module
-    loader.exec_module(module)
-    return module
+    return loaded_as("arty_key_proxy", SCRIPT)
+
+
+def loaded_account_script():
+    return loaded_as("arty_own_account_beside_the_proxy", ROOT / "bin" / "arty-own-account")
 
 
 switch = loaded_script()
@@ -63,6 +70,7 @@ class Machine(unittest.TestCase):
         self.proxy_answers = True
         lock_file = Path(self.enterContext(tempfile.TemporaryDirectory())) / "lock"
         self.setup = switch.Setup(root=self.root, units_folder=self.units, socket_path=self.folder / "proxy.sock", lock_file=lock_file,
+                                  unfinished_account=self.folder / "nothing",
                                   run=self.run_it, ids=lambda name: (os.getuid(), os.getgid()) if self.has_account else None, start_seconds=0.3)
         self.addCleanup(self.stop_proxy)
 
@@ -140,12 +148,33 @@ class SwitchingOn(Machine):
         self.switch("on")
         lines = self.setup.hub_switch.read_text().splitlines()
         secrets = self.root / "secrets"
-        self.assertIn(f"TemporaryFileSystem={secrets}:ro,mode=0700", lines)
+        self.assertIn(f"TemporaryFileSystem={secrets}:ro,mode=0711", lines)
         self.assertEqual([line for line in lines if "Paths=" in line], [f"BindReadOnlyPaths=-{secrets / 'workspace.env'}"])
 
     def test_no_tool_server_reads_another_file_from_the_secrets_folder(self):
         code = "".join(path.read_text() for folder in ("mcp", "hub") for path in (ROOT / folder).glob("*.py") if not path.name.startswith("test_"))
         self.assertEqual(set(re.findall(r"/srv/ai/secrets/([\w.-]+)", code)), {"homelab.env", "pve-root-ca.pem", "workspace.env"})
+
+    def test_the_hub_in_its_own_account_loses_the_keys_while_the_proxy_holds_them(self):
+        spare = next((group for group in os.getgroups() if group != os.getegid()), None)
+        if spare is None:
+            self.skipTest("needs a second group")
+        self.keys_file.chmod(0o640)
+        os.chown(self.keys_file, -1, spare)
+        os.chown(self.keys_file.parent, -1, spare)
+        self.assertEqual(self.switch("on")[0], 0)
+        self.assertEqual((self.keys_file.stat().st_gid, stat.S_IMODE(self.keys_file.stat().st_mode)), (os.getegid(), 0o600))
+        self.assertEqual(self.switch("off")[0], 0)
+        self.assertEqual((self.keys_file.stat().st_gid, stat.S_IMODE(self.keys_file.stat().st_mode)), (spare, 0o640))
+
+    def test_nothing_is_switched_while_the_account_change_is_unfinished(self):
+        self.setup.unfinished_account = self.folder / "unfinished"
+        self.setup.unfinished_account.touch()
+        before = self.files()
+        for action in ("on", "off"):
+            status, said = self.switch(action)
+            self.assertEqual((status, self.files(), self.ran), (1, before, []))
+            self.assertIn("arty-own-account", said)
 
     def test_the_hub_isn_t_switched_when_the_proxy_never_answers(self):
         self.proxy_answers = False
@@ -396,7 +425,7 @@ class OneAtATime(Machine):
                     self.setup.run = run_in_between
                     with contextlib.redirect_stdout(io.StringIO()):
                         self.assertEqual(switch.main([first], self.setup), 0)
-                    self.assertEqual(seen, [(1, "arty-key-proxy: another arty-key-proxy is running; wait for it to finish. Nothing was changed.\n")])
+                    self.assertEqual(seen, [(1, "arty-key-proxy: another arty-key-proxy or arty-own-account is running; wait for it to finish. Nothing was changed.\n")])
 
     def test_a_killed_run_leaves_no_lock(self):
         ready, tell = os.pipe()
@@ -414,6 +443,10 @@ class OneAtATime(Machine):
         os.waitpid(child, 0)
         self.assertEqual(refused, 1)
         self.assertEqual([self.switch("on")[0], self.switch("off")[0]], [0, 0])
+
+    def test_it_shares_its_lock_and_the_marker_with_the_change_of_the_account(self):
+        account, setup = loaded_account_script(), switch.Setup()
+        self.assertEqual((setup.lock_file, setup.unfinished_account), (Path("/", account.LOCK), Path("/", account.UNFINISHED)))
 
     def test_status_doesn_t_wait_for_a_run(self):
         with switch.one_at_a_time(self.setup):

@@ -31,10 +31,14 @@ DOWN_ENGINE_URL = "http://127.0.0.1:9"
 NAMED_SOURCE = "hf.co/Someone/Vision-GGUF:Q4_K_M"
 
 
+ENGINE_KEY = "made-up-engine-key-0123456789"
+
+
 class FakeEngine:
     def __init__(self, models):
         self.models = {model["name"]: model for model in models}
         self.calls = []
+        self.keys_sent = []
         self.pull_mode = "quick"
         self.listing_fails = False
         self.pull_started = threading.Event()
@@ -44,6 +48,12 @@ class FakeEngine:
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
+
+            def parse_request(self):
+                was_read = super().parse_request()
+                if was_read:
+                    engine.keys_sent.append(self.headers.get("Authorization"))
+                return was_read
 
             def body(self):
                 length = int(self.headers.get("Content-Length") or 0)
@@ -193,6 +203,37 @@ class AiScripts(unittest.TestCase):
 
     def run_script(self, name, *arguments):
         return subprocess.run(["sh", str(BIN / name), *arguments], env=self.env, capture_output=True, text=True, timeout=30)
+
+    def ask_every_way(self):
+        self.run_script("ai-models")
+        self.run_script("ai-models", "rm", "gemma3:4b")
+        self.run_script("ai-pull", next(iter(PULLABLE)))
+        self.run_script("ai-toolless", "off")
+
+    def test_every_script_sends_the_engine_key_and_never_puts_it_on_a_command_line(self):
+        commands = self.folder / "commands"
+        wrapper = self.folder / "bin" / "curl"
+        wrapper.parent.mkdir()
+        wrapper.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{commands}"\nexec "{shutil.which("curl")}" "$@"\n')
+        wrapper.chmod(0o755)
+        self.env.update(PATH=f"{wrapper.parent}:{os.environ['PATH']}", ARTY_ENGINE_KEY=ENGINE_KEY)
+        self.ask_every_way()
+        self.assertGreaterEqual(len(self.engine.keys_sent), 4)
+        self.assertEqual({f"Bearer {ENGINE_KEY}"}, set(self.engine.keys_sent))
+        self.assertNotIn(ENGINE_KEY, commands.read_text())
+
+    def test_the_scripts_read_the_key_from_the_engine_settings_file(self):
+        settings = self.folder / "engine.env"
+        settings.write_text(f"ARTY_ENGINE_KEY={ENGINE_KEY}\n")
+        self.env["ARTY_ENGINE_ENV"] = str(settings)
+        self.ask_every_way()
+        self.assertEqual({f"Bearer {ENGINE_KEY}"}, set(self.engine.keys_sent))
+
+    def test_without_a_key_the_scripts_send_none(self):
+        self.env["ARTY_ENGINE_ENV"] = str(self.folder / "missing.env")
+        self.ask_every_way()
+        self.assertGreaterEqual(len(self.engine.keys_sent), 4)
+        self.assertEqual({None}, set(self.engine.keys_sent))
 
     def test_ai_models_lists_what_the_engine_has(self):
         finished = self.run_script("ai-models")

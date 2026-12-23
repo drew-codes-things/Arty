@@ -59,3 +59,12 @@ def test_listed_hosts_are_read_the_same_way():
     assert web_host.canonical_host("Bücher.example") == "xn--bcher-kva.example"
     with pytest.raises(web_host.UnclearAddress):
         web_host.canonical_host("*.example.org")
+
+
+@pytest.mark.parametrize(("url", "local"), [
+    ("http://127.0.0.1:11438", True), ("http://127.9.9.9", True), ("http://localhost:1", True), ("http://[::1]:11438", True),
+    ("http://[::ffff:127.0.0.1]", True), ("http://192.0.2.20", False), ("http://0.0.0.0", False), ("", False),
+    ("http://localhost.example.org", False), ("http://127.0.0.1.example.org", False), ("https://engine.example.org", False),
+])
+def test_only_a_loopback_address_is_this_machine(url, local):
+    assert loaded(BRAIN_COPY).is_this_machine(url) is local

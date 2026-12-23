@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 from mcp.server.fastmcp import FastMCP
 
-from remote import PRIVATE_EXIT, PRIVATE_REFUSAL, clip, private_path, quoted, resolve_outside_private_folders
+from remote import PRIVATE_EXIT, PRIVATE_REFUSAL, clip, engine_request, private_path, quoted, resolve_outside_private_folders
 from remote import text as remote_text
 
 SEARXNG_URL = os.environ.get("SEARXNG_URL", "http://127.0.0.1:8888")
@@ -349,8 +349,8 @@ def _db() -> sqlite3.Connection:
 
 
 def _embed(texts: list[str]) -> list[list[float]]:
-    body = json.dumps({"model": EMBED_MODEL, "input": texts, "keep_alive": "5m", "options": {"num_gpu": 0}}).encode()
-    request = urllib.request.Request(f"{ARTY_ENGINE_URL}/api/embed", data=body, headers={"Content-Type": "application/json"})
+    body = {"model": EMBED_MODEL, "input": texts, "keep_alive": "5m", "options": {"num_gpu": 0}}
+    request = engine_request(f"{ARTY_ENGINE_URL}/api/embed", body)
     try:
         with urllib.request.urlopen(request, timeout=300) as response:
             vectors = json.loads(response.read())["embeddings"]

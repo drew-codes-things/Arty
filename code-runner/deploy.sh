@@ -19,7 +19,7 @@ done
 
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
-cp runner.py languages.py checks.py parse.ps1 setup.sh code-runner.service "$staging/"
+cp runner.py secret_scrub.py languages.py checks.py parse.ps1 setup.sh code-runner.service "$staging/"
 sed "s/@BRAIN_ADDRESS@/$BRAIN_ADDRESS/" nftables.conf.template > "$staging/nftables.conf"
 tar czf "$staging.tgz" -C "$staging" .
 remote_bundle=$(ssh "$PROXMOX" mktemp --suffix=.tgz)
@@ -57,7 +57,7 @@ rm -rf /root/code-runner-deploy && mkdir /root/code-runner-deploy
 tar xzf /root/code-runner.tgz -C /root/code-runner-deploy && rm /root/code-runner.tgz
 cd /root/code-runner-deploy
 install -d -m 755 /opt/code-runner
-install -m 644 runner.py languages.py checks.py parse.ps1 /opt/code-runner/
+install -m 644 runner.py secret_scrub.py languages.py checks.py parse.ps1 /opt/code-runner/
 install -m 755 setup.sh /opt/code-runner/
 apply_firewall() {
   nft -c -f nftables.conf

@@ -13,7 +13,7 @@ DEPENDENCY_KEYS = ("Wants", "Requires", "After", "Before", "PartOf", "BindsTo", 
 ORDERING_LINE = re.compile(rf"^[ \t]*({'|'.join(DEPENDENCY_KEYS)})=(.*)$", re.M)
 KNOWN_UNITS = {"network-online.target", "network-pre.target", "tool-hub.service", "docker.service", "arty-engine.service",
                "systemd-modules-load.service", "systemd-udev-settle.service", "nvidia-devices.service", "pve-cluster.service",
-               "pve-guests.service"}
+               "pve-guests.service", "arty-homelab-tools.socket"}
 OLD_BACKEND = "".join(("olla", "ma"))
 MODEL_FAMILY = "".join(("lla", "ma"))
 BANNED_WORDS = (OLD_BACKEND, MODEL_FAMILY + ".cpp", MODEL_FAMILY + "-server", MODEL_FAMILY + "_cpp", MODEL_FAMILY + "cpp",
@@ -93,20 +93,31 @@ class ToolServersReachTheEngine(unittest.TestCase):
 
     def test_research_and_workspace_are_given_the_engine(self):
         servers = self.servers()
-        self.assertEqual({ENGINE_SETTING: ENGINE_URL}, servers["research"]["env"])
-        self.assertEqual({ENGINE_SETTING: ENGINE_URL, "VISION_MODEL": VISION_MODEL}, servers["workspace"]["env"])
+        engine = {ENGINE_SETTING: "{engine_url}", "ARTY_ENGINE_KEY": "{engine_key}"}
+        self.assertEqual(engine, servers["research"]["env"])
+        self.assertEqual({**engine, "VISION_MODEL": VISION_MODEL}, servers["workspace"]["env"])
+
+    def test_only_the_servers_that_ask_the_engine_are_given_its_key(self):
+        given = [name for name, server in self.servers().items() if "engine_key" in json.dumps(server)]
+        self.assertEqual(["workspace", "research"], given)
+
+    def test_the_hub_and_the_brain_read_one_engine_settings_file(self):
+        for unit in ("brain.service", "tool-hub.service"):
+            self.assertIn("EnvironmentFile=-/srv/ai/secrets/engine.env", (ROOT / "services" / unit).read_text())
 
     def test_the_defaults_are_the_engine_and_its_vision_model(self):
         self.assertEqual(ENGINE_URL, environment_default(ROOT / "mcp" / "research_server.py", ENGINE_SETTING))
         self.assertEqual(ENGINE_URL, environment_default(ROOT / "mcp" / "workspace_server.py", ENGINE_SETTING))
         self.assertEqual(VISION_MODEL, environment_default(ROOT / "mcp" / "workspace_server.py", "VISION_MODEL"))
         self.assertEqual(ENGINE_URL, environment_default(ROOT / "brain" / "settings.py", ENGINE_SETTING))
+        self.assertIn(f'ENGINE_URL = "{ENGINE_URL}"', (ROOT / "hub" / "tool_hub.py").read_text())
 
 
 class ProvisioningUsesOnlyTheEngine(unittest.TestCase):
     def test_the_embedding_model_is_pulled_through_the_engine(self):
         text = (ROOT / "provision.sh").read_text()
-        self.assertIn(f"engine=${{{ENGINE_SETTING}:-{ENGINE_URL}}}", text)
+        self.assertIn(f"engine=${{{ENGINE_SETTING}:-$(engine_setting {ENGINE_SETTING})}}", text)
+        self.assertIn(f"engine=${{engine:-{ENGINE_URL}}}", text)
         self.assertIn('"$engine/api/pull"', text)
 
 

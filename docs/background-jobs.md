@@ -134,7 +134,8 @@ Watchers do not use the AI model at all. A digest uses it to sum up pages (see [
 unread emails. That step follows two rules:
 
 - If `/root/gpu-lock` exists (or cannot be read), the model is left out and the briefing says so. The briefing
-  still lists emails from people and anything about money, deadlines or security, picked by plain rules.
+  still lists emails from people and anything about money, deadlines or security, picked by plain rules. A brain with
+  [its own account](setup.md#its-own-account) looks at `/run/arty/gpu-lock` instead.
 - Background work does not wake the GPU outside 09:00 to 17:00, except for the briefing you asked for at a set
   time, which is allowed (when the lock is free). Change the hours or the lock file in `jobs`:
   `gpu_hours` (for example `[9, 17]`) and `gpu_lock`.

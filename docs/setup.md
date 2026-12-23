@@ -7,6 +7,9 @@ Everything to install the brain and connect your devices, in order. The short ve
 
 - [Requirements](#requirements)
 - [Setup](#setup): [1. Install the software](#1-install-the-software-in-the-brains-container), [2. Folders and keys](#2-folders-and-keys), [3. Make it yours](#3-make-it-yours), [4. Provision](#4-provision), [5. Deploy](#5-deploy), [6. Arty's PC](#6-artys-pc), [7. Your devices](#7-your-devices), [8. Optional](#8-optional)
+- [Backups](#backups)
+- [Its Own Account](#its-own-account)
+- [The Engine's Key](#the-engines-key)
 - [Your Own Servers](#your-own-servers)
 
 ## Requirements
@@ -256,7 +259,7 @@ from Arty Desktop's tray menu > **Link a phone…**, or type the details in
 `arty-backup` is installed by `deploy.sh` into `/usr/local/bin` inside the brain's container. It covers, under `/srv/ai`:
 the notes, tasks, schedules, read-later list and devices (`brain/state/arty.db`, copied with SQLite's own backup so a
 running brain is fine), every other file in `brain/state` (learned facts, follow-ups, library database and so on),
-the memory graph and conversations (`memory/`), the settings (`brain/brain.json`, `brain/own-apps.json`), uploaded
+the memory graph and conversations (`memory/`), the settings (`brain/brain.json` or `brain/live-settings/`, `brain/own-apps.json`), uploaded
 files (`brain/files`), every file in `secrets/` (the API keys and sign-ins) and the workspace key and known hosts in
 `mcp/`. Left out on purpose: the model files and media models (large and downloaded again), the docs library (rebuilt
 by its weekly refresh), the ArtyBox characters (kept on your own computer and deployed from there) and the
@@ -304,11 +307,175 @@ or more.
 the timer on only when `/etc/arty-backup.key` exists; otherwise it says so. Check it with
 `systemctl list-timers arty-backup.timer` and `journalctl -u arty-backup`.
 
-To restore for real: `systemctl stop brain tool-hub`, run `umask 077; arty-backup restore FILE /root/arty-restored`,
-look inside, copy what you need back (for example `cp -a /root/arty-restored/. /srv/ai/`, which keeps the folder modes
-because every restored folder is mode 700), then `systemctl start tool-hub brain`. The restored tree has the same
-layout as `/srv/ai`. Other paths can be set with `ARTY_ROOT`, `ARTY_BACKUP_DIR`, `ARTY_BACKUP_KEY`,
+To restore for real, as root in the brain's container:
+
+```bash
+systemctl stop brain tool-hub
+( umask 077; arty-backup restore FILE /root/arty-restored )
+ls -lR /root/arty-restored
+cp -a --remove-destination /root/arty-restored/. /srv/ai/
+chmod 755 /srv/ai /srv/ai/brain /srv/ai/mcp
+[ ! -f /etc/systemd/system/brain.service.d/90-own-account.conf ] || arty-own-account --apply
+systemctl start tool-hub brain
+```
+
+Keep `--remove-destination`. The brain may write in the folders you restore into, so a brain that was broken into can have left a
+link there with the name of a file from the backup. A plain `cp -a` run by root writes through such a link, into any file on the
+server. With the option the link itself is replaced. When `cp` says `cannot overwrite non-directory`, a link stands where a folder
+belongs: look where it leads with `ls -l`, remove it with `rm` and run the same `cp` again.
+
+Every restored folder is mode 700, and `cp -a` gives that mode to `/srv/ai`, `brain` and `mcp` too, which hold the code other
+accounts must read. The `chmod` opens those three folders and nothing in them. Never use `chmod -R` here: the keys are below. On a
+server where the brain runs as [its own account](#its-own-account) the restored files belong to root, and `arty-own-account --apply`
+gives them back to that account before the brain starts.
+
+The restored tree has the same layout as `/srv/ai`. Other paths can be set with `ARTY_ROOT`, `ARTY_BACKUP_DIR`, `ARTY_BACKUP_KEY`,
 `ARTY_BACKUP_SCRATCH` and `ARTY_BRAIN_DIR`.
+
+---
+
+## Its Own Account
+
+A fresh install runs the brain as root inside its container. `arty-own-account`, which `deploy.sh` installs in
+`/usr/local/bin`, moves it to an account of its own that can't log in and has no home. Run `deploy.sh` first, then in the
+brain's container, as root:
+
+```bash
+arty-own-account            # shows what it would change, and changes nothing
+arty-own-account --apply    # does it
+arty-own-account --undo     # goes back to root
+```
+
+`--apply` stops the brain, the tool hub and the docs library, makes the accounts, changes the owner and mode of the folders
+below, installs a drop-in called `90-own-account.conf` for each unit and starts everything again. Then it waits up to two
+minutes for the brain's `/health` and for every tool server that answered before. If that fails, or you stop the script with
+Ctrl-C, it goes back by itself. A closed terminal or a lost connection does not stop it: it goes on to the same end, and what it
+did is in `/var/backups/arty-own-account/log`, which only root can read. It never follows a link, and it stops before changing
+anything when the disk has too little room for its record, when a file has a second name, another disk is mounted in a folder the
+account may write, a path setting points elsewhere, the code can't be read by other accounts, the engine is on another machine
+and there is no [key](#the-engines-key), or the brain isn't healthy to begin with. The record it needs to go back is in
+`/var/backups/arty-own-account/now`; it holds owners and modes, never a key. Running it again is safe: with nothing to change it
+leaves the services alone. Every later deploy keeps the drop-ins up to date.
+
+**What the account could change is never trusted.** Once the account has run, `--undo` works like this:
+
+- **Everything that could hold a file open is ended first**: the brain, the hub, the docs library, the backup, the homelab tools and the
+  key proxy, with every process they started. If one is left, no file is changed and `--undo` ends with an error. A key proxy
+  that ran is started again at the end.
+- **Settings** come from copies that only root could change: `brain/brain.json.for-root`, which `--apply` makes and every
+  deploy keeps up to date, and `secrets/online-models.json`, which stays where it is while the brain uses its own copy. The
+  account's versions are set aside, and every difference is listed, so you can take one over by hand. A value is only shown
+  when neither its name nor its form could be a key, a password or a private link. Every line, names included, also goes through
+  `brain/secret_scrub.py`; when that file is missing, the lines are hidden.
+- **Data** (memory, chats, tasks, files, models) comes back into fresh folders, one file at a time as a new copy, when it is a plain
+  file with one name and an expected owner. So a program that still has the old file open can't change the new one. This needs free room
+  for the largest file, and both commands say so before they stop anything when there is too little. Links that were there before the change come back too. Extra access rights (ACLs) that weren't there
+  before are removed.
+- **Everything else** (other links, pipes, second names, files of someone else, files it doesn't know in `brain/live-settings` and
+  `secrets/brain`) goes to a folder beside the old one that only root can open, such as `brain/state.set-aside-20260101T120000.000000Z`,
+  and is named. Nothing reads that folder. Look at it, then delete it. A model that was downloaded since then can use links and has to be
+  downloaded again.
+- What is written in the data is kept as it is, so if you go back because the brain was broken into, restore a backup from before
+  that day too.
+
+**A run that is cut short can't leave root's brain on unchecked files.** Before the first change both commands write
+`/var/backups/arty-own-account/now/unfinished`, and while that file is there systemd refuses to start the brain, the tool hub, the docs
+library and the backup as root. It goes away as the last step, after every check and once every change is on the disk. So after a power cut, a full disk or a reboot in
+the middle the brain may be stopped, and a deploy refuses to start. `arty-own-account` says what is unfinished: run it with
+`--undo` to go back to root, or with `--apply` for the locked-down account. When a check fails, `--undo` ends with the services
+stopped, says why and what to do next. Never delete that file by hand.
+
+| What | Runs as | May write |
+|---|---|---|
+| `brain` | `arty` | `brain/state`, `brain/files`, `brain/shares`, `brain/live-settings`, `memory`, `media/models`, `secrets/brain` |
+| `tool-hub` and its tool servers | `arty` | `brain/state`, `memory`, `mcp/ssh-control` |
+| `arty-homelab-tools`, only while the [key proxy](keys.md) is on | `arty-homelab` | nothing |
+| `docs-library-refresh` | `arty-docs` | `docs-library` (it can't see the keys, the memory or the brain) |
+| `docs-library` | a throwaway account, as before | nothing |
+| `arty-remote-access` and its tunnel | root, and a throwaway account | its own folder in `secrets`, which the brain cannot read |
+| `arty-backup` | root, with three capabilities left | `backups`, `brain/state` |
+
+The code stays root's and the brain can't change it. The keys in `/srv/ai/secrets` belong to root and the `arty` group can read
+them. The brain writes its online models and one key of its own in `secrets/brain`, and `brain.json` moves to
+`brain/live-settings/brain.json` with a link in its old place, so edit it by either name. A change you want to keep after `--undo`
+belongs in `brain/brain.json.for-root` as well.
+
+An add-on may add folders of its own. It lists them in `brain/local_addon/own-account.json`, which its own deploy installs:
+
+```json
+{"folders": [{"path": "/srv/ai/example-models", "kind": "own"}], "settings": ["example_dir"]}
+```
+
+`own` is a folder the brain may write, `shown` one it may only read and `closed` one it can't see into. `settings` names keys in
+`brain.json` that must point at a folder the account may write. An add-on's folders have two fixed places: `/srv/ai/<name>-models`, and
+`/srv/ai/brain/local_addon/<name>-models` for one the brain only reads. No other path is accepted, so the list can never hand over code, keys
+or caches, and no link may be in it. When the file breaks one of these rules, or someone other than root can change it,
+`arty-own-account` says so and changes nothing. The folders the brain may write are also in a second drop-in of its unit,
+`91-own-account-add-on.conf`. An add-on ships its text as `brain/local_addon/own-account-add-on.conf`, so both deploys keep it up to
+date; the first `--apply` makes it from the list and `--undo` takes it out. On a converted server `--apply` waits until both deploys
+have run and that file fits the list. `--undo` needs the list, so take an add-on away only after it. If the list is gone, deploy the
+add-on again or restore the file from a backup first.
+
+What can't run this way, and why:
+
+- **`arty-backup`** reads everything, and its key and its backups must stay out of the brain's reach. It keeps only the
+  capabilities to read any file and to hand a database's side files back to their owner.
+- **ArtyEngine** has its own repository and its own unit.
+- **`arty-gpu-select`, `arty-desktop-egress`, the host facts and the security watch** set up devices, the firewall and guests on
+  the Proxmox host, not in this container.
+- **The code runner** is a container of its own, with a sandbox for each run.
+
+What changes for you:
+
+- The brain can't see `/root`, so the file that says the GPU is taken is `/run/arty/gpu-lock` instead of `/root/gpu-lock`. Change
+  it in every program that makes that file, at the same time. A program that runs as root must create it without following a link,
+  such as with `set -o noclobber` in a shell.
+- The brain can no longer see the engine's own connections, so for a model that runs on your PC it knows less about a call that
+  went quiet, and waits the longer time before giving up.
+- After restoring a backup run `arty-own-account --apply` again, as the steps under Backup say: restored files belong to root. It
+  does not ask for a healthy brain first on a server that was converted before. If it says that a file is in both places, the backup
+  is from before the conversion: keep the restored one by deleting the other, such as `rm /srv/ai/brain/live-settings/brain.json`. For
+  the online models also run `rm /srv/ai/secrets/brain/online-models.json`, and it makes a new copy of the restored file.
+- A backup made after the conversion and restored on a server that is not converted needs its moved files in the old places
+  before the brain starts: `mv /srv/ai/brain/live-settings/brain.json /srv/ai/brain/`, and
+  `mv /srv/ai/secrets/brain/online-models.json /srv/ai/secrets/brain/recall-left-out.key /srv/ai/secrets/` for those that exist.
+- With the [key proxy](keys.md), either order works: switch it on before or after `--apply`, and off again at any time.
+
+---
+
+## The Engine's Key
+
+ArtyEngine has no sign-in of its own: whoever reaches its port can use it. On the same machine as the brain, listening on
+`127.0.0.1`, that is fine and no key is needed. With the engine on another machine, the brain and the tool hub refuse to start
+until there is a key:
+
+```bash
+( umask 077
+  printf 'ARTY_ENGINE_URL=https://engine.example.org\nARTY_ENGINE_KEY=%s\n' "$(openssl rand -hex 32)" > /srv/ai/secrets/engine.env )
+systemctl restart tool-hub brain
+```
+
+Write the two values without quotes. The brain, the tool servers, `ai-pull`, `ai-models`, `ai-use` and `provision.sh` then send
+`Authorization: Bearer <key>` with every request to that address, never to another one and never along a redirect.
+
+**The engine does not check the key yet.** Until it does, keep it on `127.0.0.1` and put a proxy that checks the key in front
+of it. With Caddy on the engine's machine, and the same key in Caddy's environment (this example is untested):
+
+```
+engine.example.org {
+	@allowed header Authorization "Bearer {env.ARTY_ENGINE_KEY}"
+	handle @allowed {
+		reverse_proxy 127.0.0.1:11438 {
+			header_up Host 127.0.0.1:11438
+			flush_interval -1
+		}
+	}
+	respond 401
+}
+```
+
+The `Host` line is needed because the engine refuses a name it doesn't know. Use `https`: over plain `http` anyone on the way can
+read the key.
 
 ---
 
@@ -320,6 +487,7 @@ is not set (Proxmox, Uptime Kuma, Nextcloud, PufferPanel, Arty's PC) simply says
 
 | Setting | Where | Used for |
 |---|---|---|
+| `ARTY_ENGINE_URL`, `ARTY_ENGINE_KEY` | `/srv/ai/secrets/engine.env` | Optional: an engine on another machine and its key (see [The Engine's Key](#the-engines-key)) |
 | `BRAIN_PUBLIC_URL` | `/srv/ai/secrets/brain.env` | The brain's own address in links it hands out |
 | `BRAIN_FILES_URL` | `/srv/ai/secrets/brain.env` | The HTTPS address that serves files Arty makes for you |
 | `BRAIN_SHARE_URL` | `/srv/ai/secrets/brain.env` | Optional: the public address share links start with; without it they use `BRAIN_PUBLIC_URL` and only open at home |

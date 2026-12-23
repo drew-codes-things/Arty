@@ -1,5 +1,6 @@
 import importlib.machinery
 import importlib.util
+import io
 import json
 import unittest
 from pathlib import Path
@@ -49,6 +50,19 @@ class UnsentAlertsTest(unittest.TestCase):
                 brain.reachable = True
                 watch.main()
         self.assertEqual(brain.delivered, ["📶 New device on your network"])
+
+
+class LoggedErrors(unittest.TestCase):
+    def test_an_alert_that_fails_never_shows_the_alert_token(self):
+        watch = load_watch()
+        token = "made-up-alert-token-55"
+        settings = {"BRAIN_URL": "http://brain:8081", "ALERT_TOKEN": token}
+        failure = OSError(f"could not open http://brain:8081/hooks/notify?token={token}")
+        with mock.patch.object(watch.urllib.request, "urlopen", side_effect=failure), \
+                mock.patch.object(watch.sys, "stderr", io.StringIO()) as shown:
+            self.assertFalse(watch.delivered(settings, "New device", "a device", False))
+        self.assertIn("couldn't alert", shown.getvalue())
+        self.assertNotIn(token, shown.getvalue())
 
 
 class HungBrain:

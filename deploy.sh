@@ -134,6 +134,9 @@ printf '%s\n' "$own_apps" > "$own_apps_folder/own-apps.json"
 add_on_home_owned=brain/local_addon/home-owned-settings.txt
 : > "$own_apps_folder/home-owned-extra.txt"
 if [ -f "$add_on_home_owned" ]; then grep . "$add_on_home_owned" > "$own_apps_folder/home-owned-extra.txt" || true; fi
+add_on_drop_in=brain/local_addon/own-account-add-on.conf
+: > "$own_apps_folder/own-account-add-on.conf"
+if [ -f "$add_on_drop_in" ]; then cp "$add_on_drop_in" "$own_apps_folder/own-account-add-on.conf"; fi
 artybox_parts=()
 if [ -d "$ARTYBOX_SITE_DIR" ]; then
   cp -r "$ARTYBOX_SITE_DIR" "$own_apps_folder/artybox-site"
@@ -150,10 +153,10 @@ if [ "${#artybox_characters[@]}" -gt 0 ]; then
   artybox_parts+=(artybox-characters)
 fi
 tar czf "$bundle" --exclude=services/arty-desktop-egress.service --exclude='mcp/test_*.py' brain/*.py brain/persona.md brain/system-prompt.md brain/safety-prompt.md brain/brain.json \
-  mcp/*.py mcp/tool-hub.json hub/tool_hub.py hub/web_host.py hub/secret_scrub.py hub/public_proxy.py hub/key_proxy.py hub/tool_account.py "$PINNED_DESKTOP_KEY" bin/ai-pull bin/ai-models bin/ai-use bin/ai-toolless bin/ai-engine-lib bin/arty-backup bin/arty-remote-access bin/arty-key-proxy services/*.service \
-  services/*.timer doclib/*.py doclib/retrieval_set.json \
+  mcp/*.py mcp/tool-hub.json hub/tool_hub.py hub/web_host.py hub/secret_scrub.py hub/public_proxy.py hub/key_proxy.py hub/tool_account.py "$PINNED_DESKTOP_KEY" bin/ai-pull bin/ai-models bin/ai-use bin/ai-toolless bin/ai-engine-lib bin/arty-backup bin/arty-remote-access bin/arty-key-proxy bin/arty-own-account bin/arty-settings-file services/own-account/*.conf services/*.service \
+  services/*.timer services/*.socket doclib/*.py doclib/retrieval_set.json \
   apps/ios/index.html apps/ios/app.css apps/ios/sw.js apps/ios/manifest.webmanifest apps/ios/js/*.js apps/ios/js/vendor/*.js \
-  apps/ios/fonts/*.ttf apps/ios/icons/*.png -C "$own_apps_folder" own-apps.json home-owned-extra.txt "${artybox_parts[@]}"
+  apps/ios/fonts/*.ttf apps/ios/icons/*.png -C "$own_apps_folder" own-apps.json home-owned-extra.txt own-account-add-on.conf "${artybox_parts[@]}"
 remote_bundle=$(ssh "$PROXMOX" mktemp --suffix=.tgz)
 [[ $remote_bundle =~ ^/tmp/tmp\.[A-Za-z0-9]+\.tgz$ ]] || { echo "unexpected temporary path on $PROXMOX: $remote_bundle" >&2; exit 1; }
 scp -q "$bundle" "$PROXMOX:$remote_bundle"
@@ -162,6 +165,7 @@ set -euo pipefail
 pct push "$1" "$2" /root/ai-deploy.tgz
 rm -f "$2"
 pct exec "$1" -- bash -c 'set -e
+[ ! -e /var/backups/arty-own-account/now/unfinished ] || { echo "deploy stopped before installing anything: a change of the account the brain runs as is unfinished. In the container, run arty-own-account --undo to go back to root or arty-own-account --apply to give it its own account, and deploy again" >&2; exit 1; }
 [ -x /opt/ai-hub/bin/python ] || { echo "the tool hub needs its venv first: python3 -m venv /opt/ai-hub && /opt/ai-hub/bin/pip install mcp==2.3.0" >&2; exit 1; }
 cd /root && rm -rf deploy && mkdir deploy && tar xzf ai-deploy.tgz -C deploy && rm ai-deploy.tgz
 home_owned=".model, .allow_toolless_models, .arty_models, .coding_model, .vision_model, .audio_model, .helper_models, .solo_models, .model_strengths, .model_labels, .model_aliases, .model_windows.num_ctx, .agent_options.models, .manual_rpc_models"
@@ -175,15 +179,29 @@ if [ -s "$extra_home_owned" ]; then
   echo "brain.json: the add-on keeps these live values too: $(paste -sd" " "$extra_home_owned")"
   home_owned="$home_owned, $(paste -sd, "$extra_home_owned")"
 fi
+settings_folder=/srv/ai/brain/live-settings
+settings_for_root=/srv/ai/brain/brain.json.for-root
 live_settings=/srv/ai/brain/brain.json
+if [ -e "$settings_folder/brain.json" ] || [ -L "$settings_folder/brain.json" ]; then live_settings=$settings_folder/brain.json; fi
+if [ "$live_settings" = "$settings_folder/brain.json" ] && [ -L "$live_settings" ]; then echo "deploy stopped before installing anything: $live_settings is a link, not the settings file" >&2; exit 1; fi
+settings_file() { python3 -I deploy/bin/arty-settings-file "$@"; }
 command -v jq >/dev/null || { echo "deploy stopped before installing anything: jq is needed to merge $live_settings (apt install -y jq)" >&2; exit 1; }
 if [ -e "$live_settings" ]; then
-  jq -e "type == \"object\"" "$live_settings" >/dev/null || { echo "deploy stopped before installing anything: $live_settings is not a JSON object, so it can not be merged. Fix it (or move it away to install the repo file) and deploy again" >&2; exit 1; }
-  cp -p "$live_settings" "$live_settings.before-deploy"
-  jq --slurpfile live "$live_settings" "\$live[0] as \$kept | reduce ([path($home_owned)][] | select(. as \$at | (try (\$kept | getpath(\$at)) catch null) != null)) as \$at (\$kept * .; setpath(\$at; [getpath(\$at), (\$kept | getpath(\$at))] | if map(type) == [\"object\", \"object\"] then .[0] * .[1] else .[1] end)) | (\$kept.exact_name_words) as \$live_words | if (\$live_words | type) == \"array\" and (.exact_name_words | type) == \"array\" then .exact_name_words = \$live_words + (.exact_name_words - \$live_words) else . end" deploy/brain/brain.json > deploy/brain/brain.json.merged
-  reverted=$(jq -r --slurpfile merged deploy/brain/brain.json.merged ". as \$live | \$merged[0] as \$now | def reverted(\$p): (\$live | getpath(\$p)) as \$was | (\$now | getpath(\$p)) as \$is | if (\$was | type) == \"object\" and (\$is | type) == \"object\" then (\$was | keys_unsorted[]) as \$k | reverted(\$p + [\$k]) elif \$was != \$is then \"  \\(\$p | map(tostring) | join(\".\")): \\(\$was | tojson) -> \\(\$is | tojson)\" else empty end; reverted([])" "$live_settings")
+  live_copy=deploy/live-brain.json
+  settings_file read "$live_settings" > "$live_copy"
+  jq -e "type == \"object\"" "$live_copy" >/dev/null || { echo "deploy stopped before installing anything: $live_settings is not a JSON object, so it can not be merged. Fix it (or move it away to install the repo file) and deploy again" >&2; exit 1; }
+  settings_file save --mode "$(stat -c %a "$live_settings")" "$live_settings.before-deploy" < "$live_copy"
+  merged_with() { jq --slurpfile live "$1" "\$live[0] as \$kept | reduce ([path($home_owned)][] | select(. as \$at | (try (\$kept | getpath(\$at)) catch null) != null)) as \$at (\$kept * .; setpath(\$at; [getpath(\$at), (\$kept | getpath(\$at))] | if map(type) == [\"object\", \"object\"] then .[0] * .[1] else .[1] end)) | (\$kept.exact_name_words) as \$live_words | if (\$live_words | type) == \"array\" and (.exact_name_words | type) == \"array\" then .exact_name_words = \$live_words + (.exact_name_words - \$live_words) else . end" deploy/brain/brain.json; }
+  merged_with "$live_copy" > deploy/brain/brain.json.merged
+  if [ -e "$settings_for_root" ]; then merged_with "$settings_for_root" > deploy/settings-for-root.json; fi
+  reverted=$(jq -r --slurpfile merged deploy/brain/brain.json.merged ". as \$live | \$merged[0] as \$now | def reverted(\$p): (\$live | getpath(\$p)) as \$was | (\$now | getpath(\$p)) as \$is | if (\$was | type) == \"object\" and (\$is | type) == \"object\" then (\$was | keys_unsorted[]) as \$k | reverted(\$p + [\$k]) elif \$was != \$is then \"  \\(\$p | map(tostring) | join(\".\")): \\(\$was | tojson) -> \\(\$is | tojson)\" else empty end; reverted([])" "$live_copy")
   [ -z "$reverted" ] || printf "%s\n%s\n" "brain.json: these live values now take the repo value (the old file is $live_settings.before-deploy):" "$reverted"
   mv deploy/brain/brain.json.merged deploy/brain/brain.json
+fi
+if [ "$live_settings" = "$settings_folder/brain.json" ]; then
+  settings_file save --mode 600 "$live_settings" < deploy/brain/brain.json
+  if [ -e "$settings_for_root" ]; then settings_file save --mode 600 "$settings_for_root" < deploy/settings-for-root.json; fi
+  rm deploy/brain/brain.json
 fi
 install -m 644 deploy/brain/* /srv/ai/brain/
 install -m 644 deploy/own-apps.json /srv/ai/brain/own-apps.json
@@ -195,7 +213,17 @@ install -m 644 deploy/hub/tool_hub.py deploy/hub/web_host.py deploy/hub/secret_s
 install -m 644 deploy/desktop_known_hosts /srv/ai/mcp/workspace_known_hosts
 install -m 755 deploy/bin/* /usr/local/bin/
 chmod 644 /usr/local/bin/ai-engine-lib
-install -m 644 deploy/services/*.service deploy/services/*.timer /etc/systemd/system/
+install -m 644 deploy/services/*.service deploy/services/*.socket deploy/services/*.timer /etc/systemd/system/
+install -d -m 755 /usr/local/share/arty/own-account
+install -m 644 deploy/services/own-account/*.conf /usr/local/share/arty/own-account/
+if [ -f /etc/systemd/system/brain.service.d/90-own-account.conf ]; then
+  for drop_in in deploy/services/own-account/*.conf; do
+    unit=$(basename "$drop_in" .conf)
+    install -d -m 755 "/etc/systemd/system/$unit.d"
+    install -m 644 "$drop_in" "/etc/systemd/system/$unit.d/90-own-account.conf"
+  done
+  if [ -s deploy/own-account-add-on.conf ]; then install -m 644 deploy/own-account-add-on.conf /etc/systemd/system/brain.service.d/91-own-account-add-on.conf; fi
+fi
 install -d /srv/ai/doclib /srv/ai/docs-library
 install -m 644 deploy/doclib/*.py deploy/doclib/retrieval_set.json /srv/ai/doclib/
 mkdir -p /srv/ai/apps
@@ -205,6 +233,14 @@ chmod -R u=rwX,go=rX /srv/ai/apps/ios.new
 rm -rf /srv/ai/apps/ios.old
 [ ! -d /srv/ai/apps/ios ] || mv /srv/ai/apps/ios /srv/ai/apps/ios.old
 mv /srv/ai/apps/ios.new /srv/ai/apps/ios || { [ ! -d /srv/ai/apps/ios.old ] || mv /srv/ai/apps/ios.old /srv/ai/apps/ios; exit 1; }
+private_group=$(stat -c %G /srv/ai/secrets)
+if [ "$private_group" = root ]; then
+  private_folder_mode=700
+  private_file_mode=600
+else
+  private_folder_mode=750
+  private_file_mode=640
+fi
 artybox=/srv/ai/apps/artybox
 if [ -d deploy/artybox-site ]; then
   install -d -m 755 "$artybox"
@@ -215,18 +251,18 @@ if [ -d deploy/artybox-site ]; then
   mv "$artybox/site.new" "$artybox/site" || { [ ! -d "$artybox/site.old" ] || mv "$artybox/site.old" "$artybox/site"; exit 1; }
 fi
 if [ -f deploy/artybox-character.vrm ]; then
-  install -d -m 700 -o root -g root /srv/ai/artybox
-  install -m 600 -o root -g root deploy/artybox-character.vrm /srv/ai/artybox/character.vrm
+  install -d -m "$private_folder_mode" -o root -g "$private_group" /srv/ai/artybox
+  install -m "$private_file_mode" -o root -g "$private_group" deploy/artybox-character.vrm /srv/ai/artybox/character.vrm
   install -d -m 755 /etc/systemd/system/brain.service.d
   printf "[Service]\nEnvironment=ARTYBOX_VRM_FILE=/srv/ai/artybox/character.vrm\n" > /etc/systemd/system/brain.service.d/artybox.conf
 fi
 if [ -d deploy/artybox-characters ]; then
-  install -d -m 700 -o root -g root /srv/ai/artybox
+  install -d -m "$private_folder_mode" -o root -g "$private_group" /srv/ai/artybox
   [ -d /srv/ai/artybox/characters ] || [ ! -d /srv/ai/artybox/characters.old ] || mv /srv/ai/artybox/characters.old /srv/ai/artybox/characters
   rm -rf /srv/ai/artybox/characters.new /srv/ai/artybox/characters.old
-  install -d -m 700 -o root -g root /srv/ai/artybox/characters.new
-  find deploy/artybox-characters -mindepth 1 -maxdepth 1 -type f -iname "*.vrm" -exec install -m 600 -o root -g root -t /srv/ai/artybox/characters.new {} +
-  [ ! -f deploy/artybox-characters/artybox-addons.json ] || install -m 600 -o root -g root deploy/artybox-characters/artybox-addons.json /srv/ai/artybox/characters.new/
+  install -d -m "$private_folder_mode" -o root -g "$private_group" /srv/ai/artybox/characters.new
+  find deploy/artybox-characters -mindepth 1 -maxdepth 1 -type f -iname "*.vrm" -exec install -m "$private_file_mode" -o root -g "$private_group" -t /srv/ai/artybox/characters.new {} +
+  [ ! -f deploy/artybox-characters/artybox-addons.json ] || install -m "$private_file_mode" -o root -g "$private_group" deploy/artybox-characters/artybox-addons.json /srv/ai/artybox/characters.new/
   [ ! -d /srv/ai/artybox/characters ] || mv /srv/ai/artybox/characters /srv/ai/artybox/characters.old
   mv /srv/ai/artybox/characters.new /srv/ai/artybox/characters || { [ ! -d /srv/ai/artybox/characters.old ] || mv /srv/ai/artybox/characters.old /srv/ai/artybox/characters; exit 1; }
   rm -rf /srv/ai/artybox/characters.old

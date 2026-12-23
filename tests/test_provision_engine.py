@@ -42,6 +42,17 @@ class EmbeddingModelStep(unittest.TestCase):
         self.assertEqual([EMBEDDING_MODEL], [body["model"] for body in self.engine.posted("/api/pull")])
         self.assertIn(EMBEDDING_MODEL, self.engine.models)
 
+    def test_the_engine_key_goes_with_every_request(self):
+        with TemporaryDirectory() as folder:
+            settings = Path(folder) / "engine.env"
+            settings.write_text(f"ARTY_ENGINE_KEY=made-up-engine-key-0123456789\nARTY_ENGINE_URL={self.engine.url}\n")
+            self.env.pop("ARTY_ENGINE_URL")
+            self.env["ARTY_ENGINE_ENV"] = str(settings)
+            finished = self.run_step()
+        self.assertEqual(0, finished.returncode, finished.stderr)
+        self.assertEqual({"Bearer made-up-engine-key-0123456789"}, set(self.engine.keys_sent))
+        self.assertNotIn("made-up-engine-key", finished.stdout + finished.stderr)
+
     def test_an_installed_model_is_not_pulled_again(self):
         self.engine.models[f"{EMBEDDING_MODEL}:latest"] = {**PULLABLE[EMBEDDING_MODEL], "name": f"{EMBEDDING_MODEL}:latest"}
         finished = self.run_step()

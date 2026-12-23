@@ -1,0 +1,10 @@
+[Unit]
+Description=Where a tool hub that isn't root asks for the homelab tools (only while the key proxy is on)
+PartOf=arty-key-proxy.service
+
+[Socket]
+ListenStream=/run/arty-homelab-tools.sock
+SocketUser=root
+SocketMode=0660
+Accept=yes
+MaxConnections=8

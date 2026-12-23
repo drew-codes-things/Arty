@@ -31,6 +31,9 @@ WHY_MIDDLE = " and also holds "
 WHY_END = ", so someone else's words could be steering where your private things go)"
 WHY_END_ALONE = ", so someone else's words could be behind this)"
 WHY = re.compile(re.escape(WHY_START) + r"[A-Za-z',\- ]+(?:" + re.escape(WHY_END) + "|" + re.escape(WHY_END_ALONE) + ")$")
+SOURCES_START = " (where this comes from: "
+SOURCES = re.compile(re.escape(SOURCES_START) + r"(?P<listed>[^()]*)\)$")
+SOMETHING_READ = "something from outside"
 RECENT_CHAT = "an earlier chat"
 REMEMBERED = "what I remember about you"
 AFTER_READING = f", {policy.UNTRUSTED_NOTE}"
@@ -632,8 +635,10 @@ def together(reasons: list[str]) -> str:
     if len(reasons) == 1:
         return reasons[0]
     ending = WHY.search(reasons[0])
+    sources = "; ".join(found["listed"] for reason in reasons if (found := SOURCES.search(WHY.sub("", reason))))
     actions = "; ".join(f"{number}) {without_why(reason)}" for number, reason in enumerate(reasons, 1))
-    return MANY_ACTIONS.format(count=len(reasons), actions=actions) + (ending.group(0) if ending else "")
+    return MANY_ACTIONS.format(count=len(reasons), actions=actions) + \
+        (f"{SOURCES_START}{sources})" if sources else "") + (ending.group(0) if ending else "")
 
 
 def must_ask(name: str, arguments: dict, now: Situation) -> bool:
@@ -646,7 +651,12 @@ def is_auto_ask(card: str | None) -> bool:
 
 
 def without_why(card: str | None) -> str | None:
-    return WHY.sub("", card) if card else card
+    return SOURCES.sub("", WHY.sub("", card)) if is_auto_ask(card) else card
+
+
+def with_sources(card: str, listed: str, now: Situation) -> str:
+    ending = why(now) if now.outside() else WHY_START + SOMETHING_READ + WHY_END_ALONE
+    return f"{inert(without_why(card))}{SOURCES_START}{listed}){ending}"
 
 
 def inert(text: str) -> str:
