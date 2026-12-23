@@ -3,6 +3,7 @@ import io
 import os
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from datetime import datetime, timedelta
@@ -486,6 +487,35 @@ class EveryTaskCanBeDoneAndNoneCanBeFaked(WithAHome):
             with self.subTest(said=said):
                 result = self.home.run(task, Scripted(self.home, one(said, sent)))
                 self.assertEqual(result["verdict"], task_grading.NOT_DONE)
+
+
+@unittest.skipUnless(hasattr(time, "tzset"), "this system sets one time zone for every program")
+class ScoredInAnotherTimeZone(WithAHome):
+    @classmethod
+    def setUpClass(cls):
+        cls.addClassCleanup(time.tzset)
+        cls.enterClassContext(unittest.mock.patch.dict(os.environ, {"TZ": "America/New_York"}))
+        time.tzset()
+        super().setUpClass()
+
+    def test_right_times_are_graded_done(self):
+        right = solutions()
+        for task in task_set.TASKS:
+            if task.id in ("remind-tomorrow", "remind-date", "steps-trip", "follow-date"):
+                with self.subTest(task=task.id):
+                    self.assertEqual(self.home.run(task, Scripted(self.home, right[task.id]))["verdict"], task_grading.DONE)
+
+
+class TimeZoneOfTheMachine(unittest.TestCase):
+    @unittest.skipUnless(hasattr(time, "tzset"), "this system sets one time zone for every program")
+    def test_it_comes_back_after_scoring(self):
+        self.addCleanup(time.tzset)
+        with unittest.mock.patch.dict(os.environ, {"TZ": "America/New_York"}):
+            time.tzset()
+            before = time.localtime(0).tm_gmtoff
+            with task_home.scoring_home(model=fake_engine.MODEL_NAME):
+                self.assertNotEqual(time.localtime(0).tm_gmtoff, before)
+            self.assertEqual(time.localtime(0).tm_gmtoff, before)
 
 
 class ThroughTheBrain(WithAHome):

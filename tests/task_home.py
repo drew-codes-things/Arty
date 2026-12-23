@@ -18,6 +18,7 @@ import fixed_clock  # noqa: E402
 
 MADE_UP_KEY = "made-up-key-for-scoring-only-0123456"
 UNUSED_HUB = "http://stand-in.invalid"
+HOME_TIME_ZONE = "Europe/London"
 ADD_ON_FOLDER = REPO / "brain" / "local_addon"
 STATE_SETTING = re.compile(r"""environ\.get\(\s*["'](\w+_STATE)["']""")
 
@@ -47,6 +48,7 @@ def prepare_environment(folder: Path) -> None:
     os.environ["BRAIN_FILES"] = str(folder / "files")
     os.environ["BRAIN_SHARES"] = str(folder / "shares")
     os.environ["HUB_URL"] = UNUSED_HUB
+    os.environ["TZ"] = HOME_TIME_ZONE
     for name in ("BRAIN_API_KEY", "MCPO_API_KEY"):
         os.environ[name] = MADE_UP_KEY
     for name in PROXY_SETTINGS:
@@ -103,6 +105,11 @@ def engine_addresses(engine_url: str) -> set:
     parts = urllib.parse.urlsplit(engine_url)
     port = parts.port or (443 if parts.scheme == "https" else 80)
     return {(found[4][0], port) for found in socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)}
+
+
+def follow_time_zone() -> None:
+    if hasattr(time, "tzset"):
+        time.tzset()
 
 
 @contextlib.contextmanager
@@ -337,8 +344,10 @@ def scoring_home(config_file: str = "", model: str = ""):
         kept = dict(os.environ)
         try:
             prepare_environment(folder)
+            follow_time_zone()
             with Home(folder, home_config(folder, config_file, model)).open() as home:
                 yield home
         finally:
             os.environ.clear()
             os.environ.update(kept)
+            follow_time_zone()
