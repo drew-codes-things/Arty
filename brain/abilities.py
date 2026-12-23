@@ -39,12 +39,15 @@ FOR_THE_USER = {
     "recap": "a recap of your week, and LinkedIn post ideas",
     "memory_admin": "my memory of you: show it, correct it or forget things",
     "thinking": "step-by-step planning for hard problems, and time zones",
+    "security": "defensive security questions, answered from an offline library (CVE, CWE, MITRE ATT&CK, OWASP) with the source and date",
     "reckoning": "exact sums, date and clock maths, unit conversions and exchange rates",
 }
 # Done by Arty's own code, so always there.
 ALWAYS = [
     "answer questions, searching the web when it helps (\"use your desktop to...\" for a full, sourced answer)",
     "write posts, emails and messages in your style (\"learn how I write\" to update it)",
+    "check what I write in your name against your own writing habits (\"learn my writing voice from this: ...\", then \"does this sound "
+    "like me?\")",
     "work things out exactly (\"what's 15% of 240\")",
     "remember what you tell me, and what we talked about before",
     "undo the last thing I set or added (\"undo that\")",

@@ -14,6 +14,7 @@ tearDownModule = isolated_state.clear
 
 import app_actions  # noqa: E402
 import reply_steps  # noqa: E402
+import security_reference  # noqa: E402
 import step_words  # noqa: E402
 import tool_outcome  # noqa: E402
 import voice_notes  # noqa: E402
@@ -254,6 +255,8 @@ FAILURES = {
                         "Only one model runs on this server (main), so there is no other model to hand this to. Do the job yourself."),
     "notify_user": ("notification failed: the apps' feed isn't set up", "Test mode: not sent, so nothing left Arty."),
     "ask_user": (HUB_ERROR,),
+    "security_reference": (*security_reference.COULD_NOT_LOOK, security_reference.NOTHING_FOUND,
+                           f"{security_reference.NOTHING_FOUND} Its CVE data was last checked on 2026-10-01, over 30 days ago, so a newer entry may be missing."),
     "voice_note": (voice_notes.NOT_SET_UP, voice_notes.NOT_ANSWERING, voice_notes.WRONG_LANGUAGE, voice_notes.NEEDS_TEXT,
                    voice_notes.TOO_LONG_SCRIPT, voice_notes.TOO_MANY, voice_notes.STOPPED),
 }
@@ -291,6 +294,8 @@ WORKED = {
     "switch_model": ("big isn't downloaded yet. I've started downloading it and will switch (and notify you) when it's ready.",),
     "workspace__find_on_screen": ("'Save' is not visible on screen. Try read_screen_text or look_at_desktop.",),
     "work_out": (working.WORKED_OUT.format(printed="Answer: 4"),),
+    "security_reference": ('Source: MITRE CWE, CWE-778: titled "The log was full, so nothing was saved", entry dated 2026-09-09, copy from 2026-12-01. '
+                           "(MITRE CWE terms of use)\nCouldn't log in: error 401.",),
     "voice_note": (voice_notes.READY.format(length="2 minutes", link="https://arty.example/files/x"),),
 }
 IMPORT_ALONE = "import sys, tool_outcome; sys.exit(any(name in sys.modules for name in ('reply_steps', 'step_words', 'connections', 'brain')))"

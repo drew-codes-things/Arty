@@ -1,4 +1,5 @@
 import hashlib
+import http.client
 import logging
 import re
 import sqlite3
@@ -141,7 +142,7 @@ def home_model_says_it_is_general(config: dict, texts: list[str]) -> bool:
         return False
     try:
         found = honesty.ask_judge(JUDGE_PROMPT % said, JUDGE_TOKENS, config["model"], config.get("keep_alive"))
-    except OSError as error:
+    except (OSError, RuntimeError, http.client.HTTPException) as error:
         log.warning("couldn't ask the home model whether a question is private, so it stays home: %s", type(error).__name__)
         return False
     except (ValueError, KeyError, TypeError, AttributeError) as error:

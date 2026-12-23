@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from written_calls import bare_name, offered_name, safe_names
 
 HEADING = "How to use the tools you have in this chat (these are the only ones; use these exact names):"
+ADDED_HEADING = "For this request you also have these tools (use these exact names):"
 NO_TOOLS_NUDGE = "Do it now with your tools."
 BROWSER_ACTIONS = ("chrome_click", "browser_click")
 BROWSER_CONDUCT = (
@@ -182,11 +183,19 @@ def added_lines(offered: list[str], shared: list[str]) -> list[str]:
     return lines + list(BROWSER_CONDUCT) if adds_browser_actions else lines
 
 
-def guide(offered: list[str], first: list[str] = ()) -> str:
+def headed(heading: str, lines: list[str]) -> str:
+    return "\n".join([heading, *lines]) if lines else ""
+
+
+def shared_and_added_guides(offered: list[str], first: list[str] = ()) -> tuple[str, str]:
     offered = safe_names(offered)
     shared = [name for name in safe_names(first) if name in offered]
-    lines = guide_lines(shared) + added_lines(offered, shared)
-    return "\n".join([HEADING, *lines]) if lines else ""
+    shared_guide = headed(HEADING, guide_lines(shared))
+    return shared_guide, headed(ADDED_HEADING if shared_guide else HEADING, added_lines(offered, shared))
+
+
+def guide(offered: list[str], first: list[str] = ()) -> str:
+    return "\n\n".join(filter(None, shared_and_added_guides(offered, first)))
 
 
 def words_for_what_is_gone(names: list[str], groups: list[str]) -> str:

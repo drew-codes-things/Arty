@@ -8,6 +8,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import isolated_state  # noqa: E402
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
+
 from online_fakes import CHAT, KEY, MESSAGES, MODEL, NAME, PROVIDER, OnlineCase, provider_settings  # noqa: E402
 from test_review_brain import Server  # noqa: E402
 

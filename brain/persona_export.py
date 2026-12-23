@@ -2,6 +2,7 @@ import re
 import time
 
 import case_scrub
+import coach_store
 import connections
 import memory_evidence
 import memory_facts
@@ -21,6 +22,8 @@ FILE_NAME = "arty-persona-{day}.json"
 TITLE = "Arty persona, {day}"
 DAY = "%Y-%m-%d"
 MOOD_NOTES = "mood_notes"
+COACH_RULES = "coach_rules"
+RULES_UNREADABLE = "Your rules for the conversation can't be read right now, so nothing was exported."
 MAX_PERSONA_CHARS = 8000
 MAX_TITLE_CHARS = 60
 MAX_NAME_CHARS = 60
@@ -124,6 +127,13 @@ def shared_memory(snapshot: list[dict], cleaner: Cleaner) -> tuple[list[dict], i
     return [{"name": name, "facts": list(dict.fromkeys(facts))} for name, facts in grouped.items()], left_out
 
 
+def shared_rules(cleaner: Cleaner) -> list[dict]:
+    try:
+        return [{**rule, "rule": cleaner.text(rule["rule"])} for rule in coach_store.exported()]
+    except coach_store.UnreadableRules as error:
+        raise ApiError(503, RULES_UNREADABLE) from error
+
+
 def exported(call, with_memory: bool, now: float | None = None) -> dict:
     config = connections.own_config()
     cleaner = Cleaner()
@@ -138,5 +148,7 @@ def exported(call, with_memory: bool, now: float | None = None) -> dict:
         file["memory"], left_out = shared_memory(memory_text.current_graph(call)[0], cleaner)
         if moods := mood_notes.exported():
             file[MOOD_NOTES] = moods
+        if rules := shared_rules(cleaner):
+            file[COACH_RULES] = rules
     return {"file": file, "filename": FILE_NAME.format(day=day), "hidden": cleaner.hidden, "left_out": left_out,
             "warning": WITH_MEMORY if with_memory else READ_FIRST, "would_be_refused": persona_guard.problems(persona)}

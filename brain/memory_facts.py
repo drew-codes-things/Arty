@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NamedTuple
 
+import coach_store
 import connections
 import crisis_words
 import engine_guard
@@ -757,6 +758,20 @@ def window_words(minutes: int) -> str:
     return "the last minute" if minutes == 1 else f"the last {minutes} minutes"
 
 
+RULES_STILL_THERE = "The coach rules you gave me in that time are still there: {listed}. Say \"delete rule {id}\" if you want one gone, and I'll ask before I delete it."
+RULES_NOT_FORGOTTEN = "I couldn't open your rules for our chats just now, so any you gave me in that time are still there. Try again in a minute."
+
+
+def rules_left_alone(minutes: int) -> str:
+    try:
+        rules = coach_store.made_lately(minutes)
+    except OSError as error:
+        log.warning("couldn't open the coaching rules: %s", type(error).__name__)
+        return RULES_NOT_FORGOTTEN
+    listed = ", ".join(f"#{rule['id']} \"{rule['words']}\"" for rule in rules)
+    return RULES_STILL_THERE.format(listed=listed, id=rules[0]["id"]) if rules else ""
+
+
 def forget_window_reply(minutes: int) -> str:
     outcomes: list[recall_left_out.Outcome] = []
     try:
@@ -772,10 +787,15 @@ def forget_window_reply(minutes: int) -> str:
     lines += [f"- {name}" for name in emptied if all(name != gone for gone, _ in removed)]
     lines += [FROM_GROUPS.format(count=from_groups)] if from_groups else []
     lines += [MOOD_NOTES_GONE] if mood_notes.forget_recent(minutes) else []
+    about_rules = rules_left_alone(minutes)
+    if not lines and about_rules == RULES_NOT_FORGOTTEN:
+        return RULES_NOT_FORGOTTEN
     if not lines:
-        return f"I haven't learned anything new in {window_words(minutes)}, so there was nothing to forget."
+        nothing = f"I haven't learned anything new in {window_words(minutes)}, so there was nothing to forget."
+        return f"{nothing}\n\n{about_rules}".strip()
     outcome = outcomes[-1] if outcomes else recall_left_out.Outcome()
-    return forgotten_reply(f"Done, I've forgotten what I learned in {window_words(minutes)}:", "\n".join(lines), outcome)
+    told = forgotten_reply(f"Done, I've forgotten what I learned in {window_words(minutes)}:", "\n".join(lines), outcome)
+    return f"{told}\n\n{about_rules}".strip()
 
 
 def forget_reply(said: str) -> str | None:

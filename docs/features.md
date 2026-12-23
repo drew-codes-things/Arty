@@ -43,6 +43,10 @@
   added by code and never sent to the web ([background jobs](background-jobs.md#digests)).
 - **Check-ins** - "check in with me every evening at 8": Arty starts the chat with one question, and one you miss waits
   quietly as past due instead of coming late ([background jobs](background-jobs.md#check-ins)).
+- **Rules for how Arty talks with you** - "ask me how I am now and then", "don't let me skip lunch", "stop saying great
+  question", "call me out when I make excuses": Arty is quietly reminded of them while you chat, never when something
+  serious is going on. "What are my rules", "change rule 1 to ...", "pause rule 1" and "delete rule 1" do what they say. A rule
+  you pass by twice is paused, and Arty asks once whether it should stay ([API](API.md#rules-for-the-conversation)).
 - **Watchers and inbox tidy** - "tell me when this page changes, this price drops or this server goes down", and
   inbox label and archive suggestions that wait for your Allow ([background jobs](background-jobs.md)).
 - **Its own PC** - a Debian + XFCE virtual machine with a visible browser, a shared terminal you can watch, a
@@ -59,6 +63,16 @@
   checker on), and fixes the code when it crashes or a result the question states comes out wrong. Other languages can
   be listed in `example_checks` in brain.json; they are off by default because the checks slowed answers without
   making more of them right.
+- **Security questions answered from an offline library** - "what is CVE-2024-3094", "how do I prevent a CSRF attack",
+  "what does ATT&CK T1059 mean", "how do I harden SSH": Arty reads its own copy of public reference text first (OWASP Top 10
+  and Cheat Sheets, MITRE ATT&CK and CWE, the last five years of NVD CVE entries and the CISA list of exploited
+  vulnerabilities). It does so only for a question about protecting, detecting, patching or hardening, or one that names a CVE,
+  CWE, ATT&CK or OWASP number. A line under the answer names each source, the date of the entry, the day it was copied, its
+  address and its licence; a spoken answer leaves the address and licence out. Words from the library itself are never said as
+  Arty's own: only the title of an entry is shown, short, in quotation marks and without links. When the library has no entry,
+  nothing is added. Arty says when CVE data was last checked over 30 days ago and when the library could not be read. It is for defending and
+  understanding: the text is only information, and what Arty refuses stays the same. The library is filled by the docs library
+  download ([setup](setup.md)).
 - **Feelings and gestures for a character** - a page that shows a talking character, such as ArtyBox, can ask for
   them: the reply then says when to smile, look worried, nod or wave, and can ask to change into another outfit, which
   the page always checks with you first. Ask for a move, such as a bow, a stretch or a shrug, and the character does
@@ -68,6 +82,10 @@
 - **Voice notes** - ask for a bedtime story, guided breathing or a voice memo and Arty records it in its own voice,
   with timed pauses and, if wanted, quiet rain, waves or a warm tone made in code. It needs a speaking voice
   (`ARTY_SPEECH_ADDRESS`) and the download link is kept for 24 hours like any file Arty makes.
+- **Meeting notes, only when you ask** - an app can listen to a meeting and Arty keeps a transcript, a short summary and
+  the action items in your notes and tasks. The audio is dropped as soon as it is written down. It starts only after you
+  confirm that everyone agreed, every time. Ask later: "what did I promise in Tuesday's meeting?" The server part is
+  ready; the apps don't have the button yet. See [Meeting notes](API.md#meeting-notes).
 - **Quick first words when you talk to it** - an app that speaks can ask for a short first sentence within about a
   second, such as "Let me check your calendar.", while the full reply is still being written. Only short everyday
   requests get one. It never promises anything, and any other message is met with quiet until the real reply starts.

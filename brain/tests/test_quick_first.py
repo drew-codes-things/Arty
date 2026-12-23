@@ -275,10 +275,11 @@ class ToolTurns(QuickTurns):
 
     def test_only_one_line_is_said_however_many_tools_run(self):
         self.before_writing = [SLOW_SECONDS]
-        self.engine.replies = [{"content": "", "tool_calls": [MEMORY_CALL]}] * 3 + [REPLY]
+        asked_again_in_words = 1
+        self.engine.replies = [{"content": "", "tool_calls": [MEMORY_CALL]}] * (asked_again_in_words + 3) + [REPLY]
         with unittest.mock.patch.object(connections.hub, "call", return_value="Otters nap."):
             self.assertEqual(text_of(self.spoken()), f"{LINE}\n\n{REPLY}")
-        told = [message["content"] for message in self.engine.main_bodies()[3]["messages"] if message.get("tool_calls")]
+        told = [message["content"] for message in self.engine.main_bodies()[-1]["messages"] if message.get("tool_calls")]
         self.assertEqual(told, [LINE, "", ""])
 
     def test_email_looking_back_and_servers_each_say_their_own_line(self):

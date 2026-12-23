@@ -129,7 +129,7 @@ it. Nothing else does. Each file is stored on the brain's container, readable on
 
 When both are there, the desktop browser is used. Share links only work if shares are switched on in the Drive app.
 
-The record Arty keeps for undo is `/srv/ai/brain/state/app-actions.json` (the last 20 actions).
+The record Arty keeps for undo is `/srv/ai/brain/state/app-actions.json` (the last 20 actions). It also holds one-way marks of the last 100 emails and drafts Arty wrote, never their words, so that your writing voice is not learned from them.
 
 ## Your Tasks, Read Later and Notes Apps
 

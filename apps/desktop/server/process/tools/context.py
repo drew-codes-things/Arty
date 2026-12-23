@@ -64,7 +64,7 @@ def battery():
 def as_note():
     """The same facts, exact, to ride along on the message being answered,
     where they can change every minute without upsetting the cached prompt.
-    NOTE_EXPLAINED goes in the system prompt so she knows what it is."""
+    NOTE_EXPLAINED goes in the system prompt so Arty knows what it is."""
     if not ENABLED:
         return ""
     now = datetime.now()

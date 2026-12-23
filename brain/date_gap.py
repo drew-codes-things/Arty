@@ -10,6 +10,7 @@ from datetime import date, datetime, time as clock_time, timedelta, timezone
 from functools import cached_property
 from zoneinfo import ZoneInfo
 
+import spoken_time
 import timing
 from archive import message_text
 from policy import is_plain_approval
@@ -766,7 +767,7 @@ def day_asked_for(text: str, sent: datetime, first: datetime) -> date | None:
     clock = first.hour, first.minute
     if COUNTED_FROM_ANOTHER_DAY.search(text):
         return None
-    scan = TextScan(text)
+    scan = TextScan(spoken_time.in_digits(text))
     clocks = clocks_in(scan)
     named = day_words_from(scan, sent, clocks, set())
     if is_in_the_small_hours_now(sent) and any(says_the_small_hours(words) for _, words in named):

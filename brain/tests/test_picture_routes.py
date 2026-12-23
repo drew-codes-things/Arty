@@ -133,7 +133,7 @@ class Routes(PictureCase, Server):
                     unittest.mock.patch.object(brain.picture_making, "reply_to", return_value=("Starting.", {})) as asked, \
                     unittest.mock.patch.object(brain.quick, "unclear_request", return_value="stop here"):
                 tools = [{"type": "function", "function": {"name": "make_image"}}]
-                brain.reply_to_turn([], [{"role": "user", "content": BOAT}], client_tools=tools)
+                brain.reply_to_turn([], [], [{"role": "user", "content": BOAT}], client_tools=tools)
             self.assertEqual(asked.called, shows_pictures)
 
 

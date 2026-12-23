@@ -8,6 +8,7 @@ import desktop_look
 import drafts
 import hidden_notes
 import model_choice
+import online_choice
 import online_typed
 import policy
 import safety
@@ -40,13 +41,13 @@ def agent_turn(messages, requested_model, client_tools, on_text, any_installed, 
                                               by_hand=turn_model == requested_model)
     attachments.turn_runs_on(config["model"])
     try:
-        return agent_reply(config, messages, client_tools, on_text, on_thinking, client, screen_stopped)
+        return agent_reply(config, messages, client_tools, on_text, on_thinking, client, screen_stopped, requested_model)
     finally:
         if holds_another_model:
             model_choice.main_model_return.release(main_config, AGENT_QUIET_SECONDS)
 
 
-def agent_reply(config, messages, client_tools, on_text, on_thinking, client="", screen_stopped=None):
+def agent_reply(config, messages, client_tools, on_text, on_thinking, client="", screen_stopped=None, requested_model=""):
     last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
     said = user_words(message_text(last_user), client) if last_user is not None else ""
     if last_user is not None:
@@ -59,6 +60,8 @@ def agent_reply(config, messages, client_tools, on_text, on_thinking, client="",
             kind, reply = declined
             log.info("declined a %s request from an agent", kind)
             return reply, [f"safety_{kind}"], {}, None
+        if online_choice.must_stay_home(config, messages, requested_model):
+            return online_choice.kept_home_reply(config), [], {}, None
     typed, typed_words = typed_texts(messages), online_typed.in_each_message(messages)
     messages, attached = expand_attachments(messages)
     conversation = to_engine_messages([m for m in messages if m.get("role") != "system"])

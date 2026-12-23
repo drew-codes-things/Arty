@@ -264,7 +264,8 @@ class Voice:
         return self.trace is not None and self.trace.is_cancelled()
 
     def is_writing(self) -> bool:
-        return self.draft is not None and self.draft.is_writing()
+        is_in_a_step = bool(self.steps) and self.steps[-1].state == RUNNING
+        return self.draft is not None and self.draft.is_writing() and not is_in_a_step
 
     def speak_if_still_silent(self) -> None:
         with self.lock:

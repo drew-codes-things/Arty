@@ -284,7 +284,7 @@ class RoomConversation(unittest.TestCase):
 class RoomTools(unittest.TestCase):
     def offered(self, run):
         with unittest.mock.patch.object(connections.hub, "tools", HUB_TOOLS):
-            tools = agent_loop.tools_for_turn({"hidden_tools": [], "tool_groups": {}}, run, False, ([], "", None))
+            tools = agent_loop.tools_for_turn({"hidden_tools": [], "tool_groups": {}}, run, False)
         return {tool["function"]["name"] for tool in tools}
 
     def test_a_room_turn_is_offered_only_the_room_tools(self):

@@ -23,7 +23,7 @@ class SearchOnlyTurn(unittest.TestCase):
     def offered(self, skip_groups):
         with unittest.mock.patch.object(connections.hub, "tools", HUB_TOOLS):
             tools = agent_loop.tools_for_turn({"hidden_tools": [], "tool_groups": {}}, agent_loop.AgentRun(skip_groups=skip_groups),
-                                              False, ([], "", None))
+                                              False)
         return {tool["function"]["name"] for tool in tools}
 
     def test_a_search_only_turn_is_offered_the_web_search_and_nothing_else(self):

@@ -2,7 +2,7 @@
 
 The reply loop opens a request, the app shows it with Allow and Deny, and
 POST /confirm answers it. No answer within the time limit counts as no.
-Interrupting her withdraws every open request: it is not run, and a late
+Interrupting Arty withdraws every open request: it is not run, and a late
 answer to it is refused as withdrawn.
 """
 import threading

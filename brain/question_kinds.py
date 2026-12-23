@@ -1,5 +1,7 @@
 import re
 
+from security_questions import asks_about_security
+
 NUMBER = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?")
 NUMBER_WORDS = re.compile(r"\b(?:twice|half|double|triple|three times|four times|ten times|a third|a quarter)\b", re.I)
 LIST_MARKER = re.compile(r"(?:^|(?<=\s))\d{1,2}\)(?=\s)")
@@ -109,4 +111,4 @@ def needs_reasoning(text: str, kinds=()) -> bool:
 
 
 KINDS = {"quiz": is_quiz, "puzzle": is_puzzle}
-CHECKS = {"needs_exact_work": needs_exact_work}
+CHECKS = {"needs_exact_work": needs_exact_work, "asks_about_security": asks_about_security}

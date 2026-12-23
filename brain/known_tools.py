@@ -3,7 +3,7 @@ ONLY_READS = frozenset({
     "calendar_app_events", "note_search", "keep_search", "list_show", "deadlines_show", "quiz_next", "quiz_progress", "tasks_today",
     "read_later_list", "read_web_page", "read_attached_file", "read_image_text", "look_at_attachment", "analyse_sound",
     "identify_song", "spreadsheet", "email_inbox", "email_read", "check_price", "weather", "calculate", "work_out", "date_maths",
-    "date_facts", "clock_maths", "place_time", "convert_units", "convert_currency", "currency_facts",
+    "date_facts", "clock_maths", "place_time", "convert_units", "convert_currency", "currency_facts", "security_reference",
     "time__get_current_time", "time__convert_time", "sequential_thinking__sequentialthinking",
     "memory__search_nodes", "memory__read_graph", "memory__open_nodes", "fetch__fetch",
     "research__web_search", "research__read_document", "research__search_library", "research__reindex_library", "research__git",
@@ -42,7 +42,7 @@ CHANGES_NOTHING_KEPT = frozenset({
 })
 TELLS_THE_OWNER = frozenset({"notify_user", "desktop_notify"})
 GIVES_ADDRESSES = (
-    "fetch__fetch", "read_web_page", "research__web_search", "web_search", "web_fetch", "check_price", "workspace__youtube_info",
+    "fetch__fetch", "read_web_page", "research__web_search", "web_search", "web_fetch", "check_price", "security_reference", "workspace__youtube_info",
     "workspace__youtube_play", "workspace__linkedin_posts", "identify_song", "homelab__proxmox_status", "homelab__service_status",
     "homelab__weekly_report", "homelab__pufferpanel_servers")
 KEEPS_WHAT_WAS_WRITTEN = (

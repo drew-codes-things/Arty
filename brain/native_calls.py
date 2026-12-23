@@ -29,6 +29,7 @@ import reply_steps
 import research
 import revision_plan
 import safety
+import security_reference
 import sharing
 import secret_scrub
 import shopping
@@ -50,7 +51,7 @@ from native_tools import NATIVE_TOOLS
 from reply_rules import DO_REQUEST
 from schedules import cancel_active, create_schedule
 from steering import (LOOKUP_TOOLS, MESSAGE_PLACEHOLDER, WHOLE_MESSAGE_PLACEHOLDER, QUERY_PADDING, MAX_LOOKUPS, LOOKUP_MAX_MESSAGE_CHARS,
-    LOOKUP_CHARS, LOOKUP_FAILED, rule_applies, sign_in_help)
+    LOOKED_UP_LEAD, LOOKUP_CHARS, LOOKUP_FAILED, rule_applies, sign_in_help)
 from connections import TOOL_RESULT_CHARS
 from prompting import local_zone
 from model_choice import session_keep_alive
@@ -73,7 +74,8 @@ LOOKUP_LABELS = {"homelab__proxmox_status": "the Proxmox server status", "homela
                  WEB_SEARCH_TOOL: "the web search", "workspace__gmail_unread": "your email", "date_facts": "the date facts",
                  "place_time": "the time there", "currency_facts": "the currency rates",
                  "workspace__look_at_desktop": "the look at my desktop", "homelab__pufferpanel_servers": "the game servers",
-                 "list_scheduled": "the scheduled jobs", "work_out": "the working out"}
+                 "list_scheduled": "the scheduled jobs", security_reference.TOOL: security_reference.LABEL, "work_out": "the working out",
+                 "note_search": "your notes"}
 NOTHING_FOUND_LEAD = "no results"
 FAILURE_HEAD_CHARS = 200
 
@@ -90,7 +92,7 @@ NO_LOOKUP = LookedUp([], "", None)
 
 WAITS_ON_ANOTHER_COMPUTER = frozenset({
     "analyse_sound", "ask_other_model", "calendar_app_events", "calendar_events", "convert_currency", "currency_facts", "email_inbox",
-    "email_read", "identify_song", "list_models", "look_at_attachment", "read_attached_file", "read_image_text", "spreadsheet", "weather",
+    "email_read", "identify_song", "list_models", "look_at_attachment", "read_attached_file", "read_image_text", "security_reference", "spreadsheet", "weather",
     "work_out"})
 NATIVE_TOOL_ERRORS = (ValueError, TypeError, KeyError, AttributeError, OSError, sqlite3.Error, urllib.error.URLError)
 
@@ -110,6 +112,8 @@ def lookup_label(name: str) -> str:
 
 
 def lookup_failure_reason(name: str, result) -> str:
+    if name == security_reference.TOOL:
+        return f"{result}{security_reference.SAY_SO}"
     head = str(result)[:FAILURE_HEAD_CHARS].lower()
     if reason := next((reason for phrase, reason in LOOKUP_FAILURE_REASONS.items() if phrase in head), None):
         return reason
@@ -161,6 +165,12 @@ def look_up_first(config, said: str) -> LookedUp:
         if working.found_nothing_to_work_out(name, result):
             log.info("lookup %s had nothing to work out exactly, so it is left to the model", name)
             continue
+        if name == "note_search" and str(result) == personal.NO_NOTES_MATCH:
+            log.info("lookup %s found no meeting to answer from, so it is left to the model", name)
+            continue
+        if security_reference.has_no_entry(name, result):
+            log.info("lookup %s has no entry about the message, so it is left to the model", name)
+            continue
         if name == WEB_SEARCH_TOOL:
             result = research.relevant_results(str(result), said)
         if LOOKUP_FAILED.search(str(result)) or (name == WEB_SEARCH_TOOL and research.found_nothing(result)):
@@ -184,9 +194,7 @@ def look_up_first(config, said: str) -> LookedUp:
     if not results and not failed:
         return NO_LOOKUP
     results += [f"[couldn't be checked; if the user asked about this, tell them it didn't work and why]\n{reason}" for reason in failed]
-    return LookedUp(used, ("\n\nAlready looked up for this message. Answer the message from this, and only this, unless it "
-                           "asks for something else (don't call these tools again):\n"
-                           + "\n\n".join(results)), blocked, tuple(failed_names))
+    return LookedUp(used, LOOKED_UP_LEAD + "\n\n".join(results), blocked, tuple(failed_names))
 
 
 def filled_in(value, query: str, said: str):
@@ -268,12 +276,12 @@ def native_tool_result(name, arguments, config, background, task):
         return f"Started background task #{created['id']}. You'll get a notification when it's done.", None
     if name == "schedule_task":
         wording = helper_jobs.title_from_the_request(arguments.get("title"), str(arguments.get("instructions", "")))
-        return create_schedule(arguments, config.get("crisis_help"), wording)[1], None
+        return create_schedule(arguments, config.get("crisis_help"), wording, local_zone(config), config.get("model", ""))[1], None
     if name == "list_scheduled":
         rows = store.list_schedules()
         if not rows:
             return "Nothing is scheduled.", None
-        return "\n".join(f"#{s['id']} {s['title']}: {s['description']}, next {datetime.fromtimestamp(s['next_run']):%a %d %b %H:%M}" for s in rows if s["next_run"]), None
+        return "\n".join(f"#{s['id']} {s['title']}: {s['description']}, next {datetime.fromtimestamp(s['next_run'], local_zone(config)):%a %d %b %H:%M}" for s in rows if s["next_run"]), None
     if name == "cancel_scheduled":
         schedule_id = optional_int(arguments.get("schedule_id")) or 0
         return job_tools.owner_only_refusal(schedule_id, "pause") or cancel_active(schedule_id), None
@@ -305,6 +313,8 @@ def native_tool_result(name, arguments, config, background, task):
         return reading_tools.TOOLS[name][0](arguments), None
     if name in media_tools.TOOLS:
         return media_tools.TOOLS[name][0](arguments), None
+    if name in security_reference.TOOLS:
+        return security_reference.TOOLS[name][0](arguments), None
     if name in shopping.TOOLS:
         return shopping.TOOLS[name][0](arguments, zone=local_zone(config)), None
     if name in voice_notes.TOOLS:

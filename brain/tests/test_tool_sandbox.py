@@ -17,6 +17,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 for key in ("BRAIN_API_KEY", "MCPO_API_KEY"):
     os.environ.setdefault(key, "test")
 
+import isolated_state  # noqa: E402
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
+
 import agent_loop  # noqa: E402
 import connections  # noqa: E402
 import native_calls  # noqa: E402

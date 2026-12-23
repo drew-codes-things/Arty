@@ -211,6 +211,7 @@
   "analyse_sound",
   "read_image_text",
   "look_at_attachment",
+  "security_reference",
   "wake_pc",
   "voice_note",
   "email_send",

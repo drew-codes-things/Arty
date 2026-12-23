@@ -22,6 +22,7 @@ import phone
 import policy
 import quick
 import recall_left_out
+import reminder_replies
 import research
 import safety
 import screen_review
@@ -32,13 +33,14 @@ import style
 import tryout_places
 import undo
 import weather
+import writing_voice
 
 from archive import message_text, archive_records, is_from_a_remote_model
 from settings import ARTY_ENGINE_URL
 from native_tools import NATIVE_TOOLS
-from reply_rules import (REMIND_REQUEST, CHAT_APP, reminder_from, DO_REQUEST, ADDRESSED_PROMPT, APP_NOTES,
+from reply_rules import (REMIND_REQUEST, CHAT_APP, reminder_ask, DO_REQUEST, ADDRESSED_PROMPT, APP_NOTES,
     without_app_notes, user_words, VOICE_MODE, ON_A_PHONE_CALL)
-from schedules import CANCEL_REMINDER, cancel_by_name, set_reminder
+from schedules import CANCEL_REMINDER, NOT_SET_AS_ASKED, cancel_by_name, set_reminder
 from memory_facts import REMEMBER_REQUEST, FORGET_REQUEST
 from connections import complete_text, complete_without_thinking, classify_text
 
@@ -50,6 +52,7 @@ ASKED_TO_DO = re.compile(r"^\W*(?:(?:hey |hi )?arty,?\s*)?(?:please|can you|coul
 
 
 LOCAL_MODEL_NEEDED = "That needs your own things on this server, which a remote model can't reach: pick a local model for that, such as {home}."
+KEPT_HOME_BY_A_RULE = "One of your rules keeps that at home, and this would have gone to a remote model: pick a local model for that."
 
 
 def judging_config(config: dict) -> dict:
@@ -61,7 +64,8 @@ def needs_owner_data(said: str, client: str = "") -> bool:
             REMIND_REQUEST.search, CANCEL_REMINDER.match, undo.is_request, quick.asks_for_ips, quick.calendar_add, quick.list_add,
             email_watch.is_request, email_watch.is_unread_request, REMEMBER_REQUEST.match, FORGET_REQUEST.match,
             memory_tidy.is_restore_request, desktop_look.GRANT.search, desktop_look.REVOKE.search, desktop_look.is_request,
-            style.is_learn_request, style.is_new_draft, chat_search.is_request, skill_requests.is_request)
+            style.is_learn_request, style.is_new_draft, chat_search.is_request, skill_requests.is_request,
+            writing_voice.is_request)
     return any(ask(said) for ask in asks)
 
 
@@ -185,8 +189,15 @@ def quick_action(said: str, after_a_question: bool = False) -> tuple[str, str] |
     A small model mangles these tool calls and then says they worked; code does them reliably."""
     if not after_a_question and greetings.is_bare_greeting(said):
         return greetings.reply(datetime.now()), "greeting"
-    if REMIND_REQUEST.search(said) and (parts := reminder_from(said)):
-        return set_reminder(parts, bool(CHAT_APP.search(said))), "schedule_task"
+    if REMIND_REQUEST.search(said):
+        ask = reminder_ask(said)
+        if ask.has_more:
+            return None
+        if ask.question:
+            reminder_replies.note_question(NOT_SET_AS_ASKED)
+            return ask.question, "schedule_task"
+        if ask.parts():
+            return set_reminder(ask.parts(), bool(CHAT_APP.search(said))), "schedule_task"
     if (cancelled := cancel_by_name(said)) is not None:
         return cancelled, "cancel_scheduled"
     if undo.is_request(said):
@@ -210,6 +221,20 @@ def quick_action(said: str, after_a_question: bool = False) -> tuple[str, str] |
     if not REMIND_REQUEST.search(said) and not quick.MORE_THAN_ONE_THING.search(said) and (honest := quick.cant_do(said)):
         return honest, "cant_do"
     return None
+
+
+def is_answered_at_once(said: str, client: str = "", after_a_question: bool = False) -> bool:
+    if quick.refers_back(said):
+        return False
+    reminder = reminder_ask(said) if REMIND_REQUEST.search(said) else None
+    if reminder and reminder.has_more:
+        return False
+    is_greeting = not after_a_question and greetings.is_bare_greeting(said)
+    is_reminder = reminder is not None and bool(reminder.question or reminder.parts())
+    is_weather = bool(WEATHER_QUESTION.search(said)) and not DO_REQUEST.search(said) and not weather.is_about_elsewhere_or_climate(said)
+    asks = (CANCEL_REMINDER.match, undo.is_request, abilities.is_question, quick.calculate, quick.asks_for_ips, quick.calendar_add,
+            quick.list_add, quick.unclear_request, said_to_them.tell_request, camera_action, lambda text: phone_action(text, client))
+    return is_greeting or is_reminder or is_weather or any(ask(said) for ask in asks)
 
 
 QUIZ_JUDGE_PROMPT = """You mark a student's answer to a revision question. Be fair: accept answers that mean the same thing,

@@ -62,6 +62,12 @@ def with_no_style(config: dict, instructions: str) -> str:
     return instructions.replace(f"\n\n{style}", "") if style else instructions
 
 
+def request_instructions(client_system: str = "", background: bool = False) -> str:
+    task = f"\n\n{BACKGROUND_INSTRUCTIONS}" if background else ""
+    app = f"\n\nInstructions from the app you are talking through:\n{client_system}" if client_system else ""
+    return f"{task}{app}\n\n{PRIVATE_INSTRUCTIONS}"
+
+
 def system_prompt(config, client_system="", background=False, toolless=False):
     # Tool-less models get no tool instructions: they can't use them, and small ones have short context windows.
     instructions = TOOLLESS_NOTE if toolless else config["system_prompt"]
@@ -70,11 +76,7 @@ def system_prompt(config, client_system="", background=False, toolless=False):
     system = (config["persona"] + "\n\n" if config["persona"] else "") + instructions
     if style := style_section(config):
         system += "\n\n" + style
-    if background:
-        system += "\n\n" + BACKGROUND_INSTRUCTIONS
-    if client_system:
-        system += "\n\nInstructions from the app you are talking through:\n" + client_system
-    return f"{system}\n\n{PRIVATE_INSTRUCTIONS}"
+    return system + request_instructions(client_system, background)
 
 
 def allow_own_instructions(config: dict) -> None:
@@ -94,10 +96,12 @@ def with_persona_left_out(config: dict) -> dict:
     return {**config, "persona": STAND_IN_PERSONA.format(name=name)}
 
 
-def with_tool_guide(instructions: str, tools: list, first: list[str] = ()) -> str:
-    guide = tool_guide.guide(tool_guide.offered_names(tools), first)
-    online_sharing.allow(guide)
-    return f"{instructions}\n\n{guide}" if guide else instructions
+def with_tool_guide(instructions: str, tools: list, first: list[str] = (), request_part: str = "") -> str:
+    shared, added = tool_guide.shared_and_added_guides(tool_guide.offered_names(tools), first)
+    online_sharing.allow(shared, added)
+    set_up = instructions.removesuffix(request_part)
+    for_this_request = instructions[len(set_up):]
+    return "".join((set_up, f"\n\n{shared}" if shared else "", for_this_request, f"\n\n{added}" if added else ""))
 
 
 def with_left_out_tools(system: str, lines: str) -> str:

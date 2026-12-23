@@ -13,6 +13,11 @@ os.environ.setdefault("BRAIN_FILES", tempfile.mkdtemp(prefix="arty-media-"))
 for key in ("BRAIN_API_KEY", "MCPO_API_KEY"):
     os.environ.setdefault(key, "test")
 
+import isolated_state  # noqa: E402
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
+
 import file_reading  # noqa: E402
 import image_text  # noqa: E402
 import media  # noqa: E402

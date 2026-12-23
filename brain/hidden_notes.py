@@ -1,6 +1,7 @@
 import re
 
 import check_in_words
+import coach_words
 import code_check
 import code_sandbox
 import date_gap
@@ -13,6 +14,7 @@ import fresh_answer
 import honesty
 import lectures
 import made_moves
+import meetings
 import memory_facts
 import memory_tidy
 import mood_notes
@@ -23,6 +25,7 @@ import reply_rules
 import research
 import revision_plan
 import run_requests
+import security_reference
 import sharing
 import shortcuts
 import shown_output
@@ -33,10 +36,11 @@ import tool_guide
 import turn_manner
 import turn_moves
 import unknowable
+import voice_check
 import window_fit
 import written_calls
 from archive import message_text
-from private_text import NOTHING_KNOWN, HiddenText, KnownText, hidden_text
+from private_text import NOTHING_KNOWN, SET_UP_LABEL, HiddenText, KnownText, hidden_text
 
 FORMAT_FIELD = re.compile(r"\{[^{}]*\}|%[sd]")
 CLIENT_ROLES = ("system", "user", "tool")
@@ -54,24 +58,29 @@ NOTE_TEMPLATES = (
     steering.HALF_WRITTEN_CALL_NOTE, steering.EMPTY_REPLY_NOTE, steering.LAST_STEP_NOTE, steering.COURSEWORK_NOTE, steering.UNASKED_PRIVACY_NOTE,
     steering.HARMFUL_REWRITE_NOTE, steering.REMOTE_COMPUTER_NOTE, steering.OWN_SCREEN_NOTE, steering.ANSWER_ONLY_NOTE,
     steering.TOPIC_GIVEN_NOTE, unknowable.UNKNOWABLE_NOTE, turn_manner.MOOD_NOTE, mood_notes.GENTLE_NOTE, turn_manner.LONG_GAP_NOTE,
-    check_in_words.NOTE, check_in_words.NOTE_RUNG, check_in_words.NOTE_CALM, turn_manner.TYPED_NOTE, turn_manner.SPOKEN_NOTE, quick_first.NOTE, quick_first.SAID_NOTE,
+    check_in_words.NOTE, check_in_words.NOTE_RUNG, check_in_words.NOTE_CALM, coach_words.REMINDER_NOTE, turn_manner.TYPED_NOTE, turn_manner.SPOKEN_NOTE, quick_first.NOTE, quick_first.SAID_NOTE,
     revision_plan.PLAN_NOTE, date_gap.DATES_NOTE, date_gap.DATES_LINE,
     reply_rules.FAILED_NOTE, docs_reading.DOCS_NOTE,
+    security_reference.HOW_TO_USE_IT, security_reference.TEXT_START, security_reference.SAY_SO,
     docs_reading.UNCONFIRMED_NOTE, sharing.SENT_NOTE, window_fit.LEFT_OUT_ASK, window_fit.SHORTENED_NOTE, fresh_answer.FRESH_ANSWER,
     fact_check.FOUND_NOTE, fact_check.NOT_FOUND_NOTE, code_check.REWRITE_NOTE, example_checks.REWRITE_NOTE, research.CORRECTION_NOTE,
     turn_moves.SHOWN_NOTE, turn_moves.IN_FEW_WORDS, turn_moves.IN_CALM_WORDS, turn_moves.WITH_THE_TAGS, code_sandbox.rewrite_note([]), shown_output.rewrite_note([]), written_calls.missing_tool_note([], []),
+    written_calls.wrong_arguments_note("", []),
 )
 SIDE_PROMPT_TEMPLATES = (
     honesty.CLAIM_CHECK_PROMPT, honesty.CLAIM_CONFIRM_PROMPT, run_requests.RUN_REQUEST_PROMPT, reply_rules.ADDRESSED_PROMPT,
     research.PAGE_PROMPT, research.PREMISE_PROMPT, research.CORRECTION_PROMPT, research.SUBJECT_PROMPT,
     research.ANSWER_PROMPT, shortcuts.RECAP_PROMPT, shortcuts.QUIZ_JUDGE_PROMPT, style.PROFILE_PROMPT, style.DRAFT_PROMPT,
-    style.CHECK_PROMPT, lectures.SECTION_PROMPT, lectures.COMBINE_PROMPT, lectures.CARDS_PROMPT, check_in_words.QUESTION_PROMPT,
+    style.CHECK_PROMPT, lectures.SECTION_PROMPT, lectures.COMBINE_PROMPT, lectures.CARDS_PROMPT,
+    meetings.SUMMARY_PROMPT, meetings.COMBINE_PROMPT, meetings.ACTION_ITEMS_PROMPT, check_in_words.QUESTION_PROMPT,
     memory_tidy.REPLACED_PROMPT, memory_facts.EXTRACT_PROMPT, email_watch.JUDGE_PROMPT, desktop_look.PICK_PROMPT,
     example_checks.WRITER_PROMPT, private_check.CHECK_PROMPT, private_check.CHECK_SYSTEM, unknowable.UNKNOWABLE_PROMPT,
-    unknowable.UNKNOWABLE_IN_CONTEXT_PROMPT, fact_check.CHECK_PROMPT, made_moves.MAKE_PROMPT,
+    unknowable.UNKNOWABLE_IN_CONTEXT_PROMPT, coach_words.READ_PROMPT, fact_check.CHECK_PROMPT, made_moves.MAKE_PROMPT, voice_check.REWRITE_PROMPT,
+    voice_check.SAME_PROMPT,
 )
-TOOL_GUIDE_TEMPLATES = (tool_guide.HEADING, *(rule.template for rule in tool_guide.GUIDE), *tool_guide.BROWSER_CONDUCT,
-                        tool_guide.OUTSIDE_TEXT_RULE, tool_guide.LEFT_OUT_TOOLS, tool_guide.GROUPS_TO_ASK_FOR)
+TOOL_GUIDE_TEMPLATES = (tool_guide.HEADING, tool_guide.ADDED_HEADING, *(rule.template for rule in tool_guide.GUIDE),
+                        *tool_guide.BROWSER_CONDUCT, tool_guide.OUTSIDE_TEXT_RULE, tool_guide.LEFT_OUT_TOOLS,
+                        tool_guide.GROUPS_TO_ASK_FOR)
 
 
 def literal_parts(template: str) -> list[str]:
@@ -82,7 +91,7 @@ def labelled(label: str, templates: tuple) -> tuple[tuple[str, str], ...]:
     return tuple((label, part) for template in templates for part in literal_parts(template))
 
 
-FIXED_TEXTS = (labelled("instructions", INSTRUCTION_TEMPLATES) + labelled("notes", NOTE_TEMPLATES)
+FIXED_TEXTS = (labelled(SET_UP_LABEL, INSTRUCTION_TEMPLATES) + labelled("notes", NOTE_TEMPLATES)
                + labelled("side prompts", SIDE_PROMPT_TEMPLATES) + labelled("tool guide", TOOL_GUIDE_TEMPLATES))
 
 
@@ -113,4 +122,4 @@ def earlier_replies(messages: list) -> tuple:
 
 def private_text_for(instructions: str, tools: list, known: KnownText = NOTHING_KNOWN, earlier: tuple = ()) -> HiddenText:
     tool_texts = tuple(("tool descriptions", text) for text in descriptions(tools))
-    return hidden_text((("instructions", instructions),), tool_texts, FIXED_TEXTS, known=known, earlier=earlier)
+    return hidden_text(((SET_UP_LABEL, instructions),), tool_texts, FIXED_TEXTS, known=known, earlier=earlier)

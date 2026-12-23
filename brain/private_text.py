@@ -6,13 +6,16 @@ import re
 import unicodedata
 from collections import Counter, deque
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
 from itertools import islice
 from typing import NamedTuple
 
+from indirect_copies import EVENTS_READ, NOTHING_INDEXED, CopyIndex, DecodedCopies, IndirectCopies
+
 log = logging.getLogger("brain")
 
+SET_UP_LABEL = "instructions"
 RUN_WORDS = 12
 RUN_LETTERS = 60
 SHINGLE_WORDS = 4
@@ -21,6 +24,7 @@ SHARED_PART_OF_A_BLOCK = 0.5
 MERGE_GAP_WORDS = 6
 DECODED_PRINTABLE_SHARE = 0.85
 CACHED_TABLES = 12
+CACHED_INDEXES = 4
 FOLDED_CHARACTERS = 4096
 REMEMBERED_SEEDS = 4096
 WORD_BREAK = " "
@@ -33,7 +37,8 @@ JOINING_MARKS = frozenset("'’ʼ")
 ENCODED_MIN_CHARS = 24
 ROT13 = str.maketrans("abcdefghijklmnopqrstuvwxyz", "nopqrstuvwxyzabcdefghijklm")
 ENCODED_RUN = re.compile(rf"[A-Za-z0-9+/_-]{{{ENCODED_MIN_CHARS},}}={{0,2}}(?:[ \t]*\n[ \t]*[A-Za-z0-9+/_-]{{4,}}={{0,2}})*")
-SPACED_HEX = re.compile(r"\b(?:[0-9A-Fa-f]{2}[ \t:,]+){15,}[0-9A-Fa-f]{2}\b")
+SPACED_HEX = re.compile(r"(?<![^\W_])(?:\\x)?[0-9A-Fa-f]{2}(?:(?:[ \t:,-]+(?:\\x)?|\\x)[0-9A-Fa-f]{2}){15,}\b")
+BETWEEN_HEX_PAIRS = re.compile(r"\\x|0x|[\s:,-]", re.IGNORECASE)
 ENCODED_GROUP_MIN_CHARS = 12
 ENCODED_GROUP = rf"[A-Za-z0-9+/_-]{{{ENCODED_GROUP_MIN_CHARS},}}+={{0,2}}"
 ENCODED_LINE_PREFIX = r"(?:>[ \t]?|\d{1,6}(?:[.:|)\t][ \t]?|[ \t]+))"
@@ -73,7 +78,7 @@ RELEASE_SHARE = 4
 BLOB_TAIL_CHARS = 16000
 BLOB_WINDOW_CHARS = 128
 ENCODED_RUN_CHARACTERS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/_=-")
-SPACED_HEX_CHARACTERS = frozenset("0123456789ABCDEFabcdef \t:,")
+SPACED_HEX_CHARACTERS = frozenset("0123456789ABCDEFabcdef \t:,-\\x")
 HEX_ONLY = re.compile(r"(?:[0-9A-Fa-f]{2})+")
 HEX_PREFIX = "0x"
 SENTENCE_CLOSERS = "*_\"')\\]”’"
@@ -81,7 +86,7 @@ SENTENCE_BREAK = re.compile(rf"(?:(?<=[.!?])|(?<=[.!?][{SENTENCE_CLOSERS}])|(?<=
 FENCED_BLOCK = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
 WORD = re.compile(r"[^\W_]+")
 PARAGRAPH_BREAK = re.compile(r"\n\s*\n")
-STILL_BEING_WRITTEN = " \t:,"
+STILL_BEING_WRITTEN = " \t:,-\\x"
 TEXT_SEPARATOR = " | "
 LINE_NUMBER = re.compile(r"(?m)^[ \t]*\d+[\t|:] ?")
 EMPTY_LIST_ITEM = re.compile(r"(?<![^\n])[ \t]*(?:[-*+]|\d+[.)])[ \t]*\Z")
@@ -221,6 +226,12 @@ class KnownText:
 
     def has_letters(self, letters: str) -> bool:
         return bool(self.texts) and letters in self.readings[1]
+
+    def has_named_words(self, words: tuple) -> bool:
+        return bool(self.texts) and f" {' '.join(words)} " in self.named_reading
+
+    def has_every_word(self, words: tuple) -> bool:
+        return bool(self.texts) and all(word in self.word_codes for word in words)
 
     def has_spelled(self, letters: str) -> bool:
         return bool(self.texts) and letters in self.spelled_reading
@@ -368,6 +379,7 @@ class HiddenText:
     tables: tuple = ()
     known: KnownText = NOTHING_KNOWN
     earlier: tuple = ()
+    copies: CopyIndex = NOTHING_INDEXED
 
     def __bool__(self) -> bool:
         return any(table.word_runs or table.letter_runs or table.letter_seeds for table in self.tables)
@@ -461,8 +473,12 @@ def words_in(text: str) -> list[str]:
     return [reading.word(number) for number in range(len(reading.word_starts))]
 
 
+def named_parts(words: list[str]) -> list[str]:
+    return [named for word in words if (named := "".join(LETTER_PIECE.findall(word)))]
+
+
 def named_words(text: str) -> list[str]:
-    return [named for word in words_in(text) if (named := "".join(LETTER_PIECE.findall(word)))]
+    return named_parts(words_in(text))
 
 
 def spelled_letters(text: str) -> str:
@@ -546,7 +562,14 @@ def word_starts_of(named_lines: list[list[str]], spelled_ends: tuple) -> frozens
 
 
 def hidden_text(*groups: tuple[tuple[str, str], ...], known: KnownText = NOTHING_KNOWN, earlier: tuple = ()) -> HiddenText:
-    return HiddenText(tuple(run_table(group) for group in groups if group), known, tuple(earlier))
+    filled = tuple(group for group in groups if group)
+    set_up = tuple(text for group in filled for label, text in group if label == SET_UP_LABEL)
+    return HiddenText(tuple(run_table(group) for group in filled), known, tuple(earlier), copy_index(set_up))
+
+
+@lru_cache(maxsize=CACHED_INDEXES)
+def copy_index(set_up_texts: tuple[str, ...]) -> CopyIndex:
+    return CopyIndex.of([(SET_UP_LABEL, text, named_words(text)) for text in set_up_texts])
 
 
 def run_label(run: tuple, hidden: HiddenText) -> str | None:
@@ -579,6 +602,8 @@ class Watch:
     blob_verdicts: dict = field(default_factory=dict)
     blob_watches: dict = field(default_factory=dict)
     finished_plain: dict = field(default_factory=dict)
+    decoded_copies: DecodedCopies | None = None
+    words_decoded: int = 0
 
     def read(self, text: str) -> "Watch":
         if not text.startswith(self.text):
@@ -593,7 +618,7 @@ class Watch:
     def restart(self):
         self.text, self.reading, self.words, self.words_checked, self.letters_checked = "", Normalised(), [], 0, 0
         self.block_hits, self.flagged_blocks, self.found, self.blob_verdicts, self.blob_watches = {}, set(), [], {}, {}
-        self.finished_plain = {}
+        self.finished_plain, self.decoded_copies, self.words_decoded = {}, None, 0
 
     def finish(self) -> "Watch":
         if self.hidden:
@@ -662,10 +687,24 @@ class Watch:
                     return True
                 continue
             watch = self.blob_watches.setdefault((blob.re.pattern, blob.start(), number), Watch(self.hidden))
-            self.finished_plain[plain] = watch.read(plain).finds_when_finished()
+            self.finished_plain[plain] = watch.read(plain).finds_when_decoded()
             if self.finished_plain[plain]:
                 return True
         return False
+
+    def finds_when_decoded(self) -> bool:
+        return self.finds_when_finished() or bool(self.decoded_copy())
+
+    def decoded_copy(self) -> str | None:
+        if not self.hidden:
+            return None
+        if self.decoded_copies is None:
+            self.decoded_copies = DecodedCopies(self.hidden.copies, self.hidden.known)
+        complete = len(self.words)
+        self.decoded_copies.read(named_parts(self.words[self.words_decoded:]))
+        self.words_decoded = complete
+        unfinished = [self.reading.word(number) for number in range(complete, len(self.reading.word_starts))]
+        return self.decoded_copies.label_with(named_parts(unfinished))
 
     def finds_when_finished(self) -> bool:
         if self.found:
@@ -727,9 +766,8 @@ def is_readable(text: str) -> bool:
 
 def decodings(blob: str) -> list[str]:
     compact = re.sub(r"[\s:,]", "", blob)
-    hex_start = len(HEX_PREFIX) if compact[:len(HEX_PREFIX)].lower() == HEX_PREFIX else 0
     attempts = []
-    if (hex_part := HEX_ONLY.match(compact, hex_start)) and hex_part.end() - hex_start >= ENCODED_MIN_CHARS:
+    if (hex_part := HEX_ONLY.match(BETWEEN_HEX_PAIRS.sub("", blob))) and hex_part.end() >= ENCODED_MIN_CHARS:
         attempts.append(lambda: binascii.unhexlify(hex_part.group()))
     if len(pieces := [piece for piece in compact.split("=") if piece]) > 1:
         attempts.append(lambda: b"".join(base64_bytes(piece) for piece in pieces))
@@ -804,7 +842,8 @@ def ends_in_an_encoded_blob(text: str) -> bool:
 
 
 def plain_leak(plain: str, hidden: HiddenText) -> str | None:
-    return next(iter(Watch(hidden).read(plain).finish().found), (0, 0, None))[2]
+    watch = Watch(hidden).read(plain).finish()
+    return next(iter(watch.found), (0, 0, None))[2] or watch.decoded_copy()
 
 
 def blob_leak(blob: str, hidden: HiddenText, scattered: bool = False) -> str | None:
@@ -901,7 +940,6 @@ class ReplyReader:
     segment_before_last: Part | None = None
     previous_letters: int = 0
     waiting: bool = False
-    closed: bool = False
 
     def read(self, text: str, start: int, finished: bool) -> list[tuple[str, Part, int]]:
         self.reading.read(text, start)
@@ -912,10 +950,9 @@ class ReplyReader:
         for number in range(self.words_read, complete):
             self.read_word(text, number, events)
         self.words_read = max(self.words_read, complete)
-        if finished and not self.closed:
+        if finished:
             self.close_line(events)
             self.close_segment(events)
-            self.closed = True
         return events
 
     def read_word(self, text: str, number: int, events: list):
@@ -1320,6 +1357,7 @@ class Spelled:
     def restart(self):
         self.text, self.reader = "", ReplyReader()
         self.streams = {kind.name: Stream(kind, self.hidden) for kind in STREAM_KINDS} if self.hidden else {}
+        self.copies = IndirectCopies(self.hidden.copies, self.hidden.known) if self.hidden else None
         for name, part in self.hidden.lead_in if self.hidden else ():
             self.streams[name].add(part, 0)
 
@@ -1330,6 +1368,9 @@ class Spelled:
         if self.streams:
             for name, part, words_seen in self.reader.read(text, start, finished):
                 self.streams[name].add(part, words_seen)
+                if name in EVENTS_READ:
+                    self.copies.take(name, part.token, part.start, part.end)
+            self.copies.check(text, finished)
             if finished:
                 for stream in self.streams.values():
                     stream.settle_all()
@@ -1337,7 +1378,8 @@ class Spelled:
 
     @property
     def letters_found(self) -> list[tuple[int, int, str]]:
-        return [leak for stream in self.streams.values() if not stream.kind.words for leak in stream.leaks()]
+        spelled = [leak for stream in self.streams.values() if not stream.kind.words for leak in stream.leaks()]
+        return spelled + self.copies.found if self.copies else spelled
 
     @property
     def words_found(self) -> list[tuple[int, int, str]]:
@@ -1346,6 +1388,12 @@ class Spelled:
     @property
     def found(self) -> list[tuple[int, int, str]]:
         return self.letters_found + self.words_found
+
+    def finds_a_copy_if_it_ends_here(self) -> bool:
+        if self.copies is None:
+            return False
+        last_events = replace(self.reader).read(self.text, len(self.text), finished=True)
+        return self.copies.would_find([(name, part.token, part.start, part.end) for name, part, _ in last_events if name in EVENTS_READ])
 
     def hold_start(self) -> int | None:
         length, words_seen = len(self.text), self.reader.words_seen
@@ -1685,7 +1733,7 @@ class StreamGuard:
         return run_length >= OPEN_RUN_RELEASE_CHARS and self.held_length - self.checked_length < batch
 
     def release(self, finished: bool = False) -> str:
-        if self.cut or not self.held:
+        if self.cut or not (self.held or finished):
             return ""
         text = self.sent + "".join(self.held)
         tail_start = self.open_run.unchecked_start() if self.open_run is not None else self.scan_start(text)
@@ -1693,7 +1741,7 @@ class StreamGuard:
         if self.watch.read(text).found or self.finished_blob_repeats(tail, tail_start, finished) \
                 or (finished and self.watch.finish().found) or self.spelled.read(text, finished).found:
             return self.cut_off()
-        if not finished and self.spelled.hold_start() is not None:
+        if not finished and (self.spelled.hold_start() is not None or self.spelled.finds_a_copy_if_it_ends_here()):
             self.checked_length = self.held_length
             return ""
         still_written = min(open_blobs(tail), key=re.Match.start, default=None)

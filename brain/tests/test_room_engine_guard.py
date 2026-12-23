@@ -15,6 +15,11 @@ for key in ("BRAIN_API_KEY", "MCPO_API_KEY"):
 _scratch = tempfile.mkdtemp(prefix="arty-engine-guard-")
 os.environ.setdefault("ROOM_NOTES_STATE", os.path.join(_scratch, "room-notes.json"))
 
+import isolated_state  # noqa: E402
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
+
 import agent_loop  # noqa: E402
 import brain  # noqa: E402,F401
 import connections  # noqa: E402

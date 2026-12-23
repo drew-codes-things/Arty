@@ -10,6 +10,11 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("BRAIN_FILES", tempfile.mkdtemp(prefix="arty-file-privacy-"))
 
+import isolated_state  # noqa: E402
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
+
 import media  # noqa: E402
 
 SERVER_UMASK = 0o022

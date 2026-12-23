@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from typing import Callable, Protocol
 
 import notify
@@ -49,6 +50,7 @@ class Services:
     gate: GpuGate
     mailbox: Mailbox | None = None
     place: dict | None = None
+    zone: ZoneInfo | None = None
     read_price: Callable[[str], object] | None = None
     main_is_remote: bool = False
 

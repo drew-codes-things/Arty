@@ -293,6 +293,12 @@ def test_the_picker_carries_whether_each_model_can_think():
     assert picked == {"Arty": True, "auto": None, "arty/a": False, "arty/b": None}
 
 
+def test_the_picker_carries_the_levels_of_each_model_when_the_brain_sends_them():
+    levels = {"fact_checks": "assisted"}
+    listed = [{"id": "Arty", "model": "m", "levels": levels}, {"id": "arty/a", "model": "a", "levels": "trusted"}, {"id": "arty/b", "model": "b"}]
+    assert {entry["id"]: entry.get("levels") for entry in brain.picker_models(listed)} == {"Arty": levels, "auto": None, "arty/a": None, "arty/b": None}
+
+
 def test_the_turn_numbers_pass_thinking_used_through():
     assert brain.turn_numbers([{"model": "m", "thinking_used": False}], 0)["thinking_used"] is False
     assert brain.turn_numbers([{"model": "m", "thinking_used": False}, {"thinking_used": True}], 0)["thinking_used"] is True

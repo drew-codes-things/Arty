@@ -37,6 +37,7 @@ WORKED = {
     "convert_units": ("5 miles = 8.04672 km", "20 C = 68.0 F"),
     "convert_currency": (RATE,),
     "currency_facts": (RATE,),
+    "security_reference": ("Source: MITRE CWE, CWE-79: Made up, entry dated 2025-09-09, copy from 2026-12-01. https://one.example (Terms)\nText",),
 }
 FILE_CUT = "\n(cut: the result was 9000 characters; ask for less to see the rest)"
 FETCHED = "Contents of https://one.example/lists:\nLists hold things."
@@ -138,6 +139,8 @@ DID_NOT_WORK = {
     "convert_units": ("'ten' isn't a number.", "Can't convert miles to kg: they aren't the same kind of unit, or one isn't known."),
     "convert_currency": MONEY_FAILURES,
     "currency_facts": MONEY_FAILURES,
+    "security_reference": ("Couldn't look in the offline security library: it didn't answer.",
+                           "Couldn't find this in the offline security library: it has no entry about it."),
 }
 EVERY_TOOL_CAN_SAY = ("", "   ", "null", "{}", "tool error 500: down", "tool error: it didn't work (KeyError: 'x'). Check what you gave it.",
                       "tool unavailable: timed out", "unknown tool x", "Refused: that tool is switched off.",

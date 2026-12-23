@@ -36,7 +36,7 @@ log = logging.getLogger("brain.facts")
 
 SEARCH_TOOL = "research__web_search"
 PUBLIC_TOOLS = frozenset({SEARCH_TOOL, "fetch__fetch", "read_web_page", "calculate", "work_out", "convert_units", "date_facts",
-                          "date_maths", "place_time", "currency_facts"})
+                          "date_maths", "place_time", "currency_facts", "security_reference"})
 SEARCH_RESULTS = 5
 SEARCH_SECONDS = 8
 SPOKEN_SEARCH_SECONDS = 4

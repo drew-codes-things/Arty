@@ -412,7 +412,7 @@ class Assistant:
         withdrawing = asyncio.create_task(self.stop_brain_turn(self.turn_id, self.conversation.chat_id,
                                                                self.heard_at_stop.text))
         task.cancel()
-        for job, what in ((stopper, "tell the speakers to stop"), (showing, "show that she stopped")):
+        for job, what in ((stopper, "tell the speakers to stop"), (showing, "show that it stopped")):
             try:
                 await job
             except Exception as error:
@@ -424,7 +424,7 @@ class Assistant:
         asking_turn, self.last_answered_turn = self.last_answered_turn, ""
         if not self.conversation.awaits_reply():
             return
-        log.info("her last reply asked something; withdrawing it so nothing waits for an answer")
+        log.info("its last reply asked something; withdrawing it so nothing waits for an answer")
         await self.stop_brain_turn(asking_turn, self.conversation.chat_id)
 
     async def silence_speakers(self, began: float) -> None:
@@ -956,7 +956,7 @@ class HubLink:
         barge = self.assistant.barge
         if not await self.assistant.interrupt():
             return
-        log.info("barge-in: her echo was found %d ms after the sound left", barge.echo_delay_ms)
+        log.info("barge-in: its echo was found %d ms after the sound left", barge.echo_delay_ms)
         collector.wait_longer_before_judging(barge.pause_frames)
         self.take_overlapped(audio, collector)
 

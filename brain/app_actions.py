@@ -25,11 +25,13 @@ import tryout_places
 import tryout_tools
 import undo
 import web_app_tools
+import written_here
 from own_web_apps import WebAppError
 
 STATE_FILE = Path(os.environ.get("APP_ACTIONS_STATE", "/srv/ai/brain/state/app-actions.json"))
 KEPT_ACTIONS = 20
 KEPT_SPENT_APPROVALS = 200
+KEPT_WRITTEN_TEXTS = 100
 DEFAULT_ZONE = "Europe/London"
 DEFAULT_LISTED_EMAILS = 10
 EMAIL_BODY_SHOWN_CHARS = 6000
@@ -280,15 +282,17 @@ def _sending_card(sender: str, to: list[str], cc: list[str], subject: str, body:
             f'"{body}"')
 
 
-def _send_and_record(settings: mail_box.MailSettings, composed, label: str) -> str:
+def _send_and_record(settings: mail_box.MailSettings, composed, label: str, body: str) -> str:
     mail_box.send(settings, composed)
     record("email", label)
+    note_written(body)
     return f"Sent: {label}. Email can't be unsent."
 
 
 def _send_with_gmail_and_record(to: list[str], cc: list[str], subject: str, body: str, label: str) -> str:
     confirmed = browser_apps.send_email(to, cc, subject, body)
     record("email", label, via=VIA_BROWSER)
+    note_written(body)
     return f"Sent through Gmail ({confirmed}): {label}. Email can't be unsent."
 
 
@@ -313,7 +317,7 @@ def prepare_email_send(arguments: dict, words: str) -> Prepared:
         return Prepared(_gmail_card(to, cc, subject, body), lambda: _send_with_gmail_and_record(to, cc, subject, body, label))
     settings = _mail_settings()
     composed = mail_box.compose(settings, to, subject, body, cc)
-    return Prepared(_sending_card(settings.address, to, cc, subject, body), lambda: _send_and_record(settings, composed, label))
+    return Prepared(_sending_card(settings.address, to, cc, subject, body), lambda: _send_and_record(settings, composed, label, body))
 
 
 def _message_number(raw) -> str:
@@ -356,7 +360,7 @@ def prepare_email_reply(arguments: dict, words: str) -> Prepared | str:
     label = f'reply to {sender}, "{subject}"'
     card = (f'replying to the email from {original["name"] or sender} <{sender}> sent {original["date"]}: '
             + _sending_card(settings.address, [sender], [], subject, body))
-    return Prepared(card, lambda: _send_and_record(settings, composed, label))
+    return Prepared(card, lambda: _send_and_record(settings, composed, label, body))
 
 
 def email_draft(arguments: dict) -> str:
@@ -364,6 +368,7 @@ def email_draft(arguments: dict) -> str:
     to, cc = _addresses(arguments.get("to")), _addresses(arguments.get("cc"))
     subject, body = _checked_subject(arguments.get("subject")), str(arguments.get("body") or "")
     mail_box.save_draft(settings, mail_box.compose(settings, to, subject, body, cc))
+    note_written(body)
     return f'Saved in {settings.drafts_folder} (not sent): to {", ".join(to + cc) or "nobody yet"}, "{subject}".'
 
 
@@ -615,10 +620,12 @@ def _read_state() -> list[dict]:
     return _listed("actions")
 
 
-def _write_file(actions: list[dict], spent: list[dict]):
+def _write_file(actions: list[dict], spent: list[dict], written: list[dict] | None = None):
+    written = _listed("written") if written is None else written
     state_file().parent.mkdir(parents=True, exist_ok=True)
     temporary = state_file().with_suffix(".tmp")
-    temporary.write_text(json.dumps({"actions": actions[-KEPT_ACTIONS:], "spent": spent[-KEPT_SPENT_APPROVALS:]}))
+    temporary.write_text(json.dumps({"actions": actions[-KEPT_ACTIONS:], "spent": spent[-KEPT_SPENT_APPROVALS:],
+                                     "written": written[-KEPT_WRITTEN_TEXTS:]}))
     os.replace(temporary, state_file())
 
 
@@ -650,6 +657,30 @@ def already_done(done_at: float, config: dict) -> str:
 def record(kind: str, label: str, **details):
     with _state_lock:
         _write_state(_read_state() + [{"kind": kind, "label": label, "at": time.time(), **details}])
+
+
+def note_written(text: str) -> None:
+    if not (marks := written_here.fingerprint(text)):
+        return
+    try:
+        with _state_lock:
+            stored = _read_file_or_refuse()
+            _write_file(_entries(stored, "actions"), _entries(stored, "spent"), [*_entries(stored, "written"), {"marks": marks, "at": time.time()}])
+    except OSError as error:
+        log.warning("couldn't note a text written for the user: %s", error)
+
+
+def forget_written() -> None:
+    with _state_lock:
+        stored = _read_file_or_refuse()
+        if _entries(stored, "written"):
+            _write_file(_entries(stored, "actions"), _entries(stored, "spent"), [])
+
+
+def sent_and_written() -> tuple[list[dict], list[list[str]]]:
+    stored = _read_file_or_refuse()
+    sent = [action for action in _entries(stored, "actions") if action.get("kind") == "email"]
+    return sent, [entry["marks"] for entry in _entries(stored, "written") if isinstance(entry.get("marks"), list)]
 
 
 def _latest_action(now: float) -> dict | None:

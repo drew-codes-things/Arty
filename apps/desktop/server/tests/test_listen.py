@@ -1,6 +1,6 @@
 """Listening should end by itself: on a pause after speech, on silence, at
 the time limit, or when asked to. The wake listener should only hand back
-speech, and her name should split off from the request after it."""
+speech, and its name should split off from the request after it."""
 import sys
 from pathlib import Path
 

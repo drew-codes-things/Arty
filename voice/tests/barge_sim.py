@@ -134,7 +134,7 @@ def quiet_then_reply(folder, room, seed, detector, names) -> Result:
 
 
 def false_trigger_table(folder, seeds):
-    print("Echo only (Arty talking, nobody else): replies cut short by her own echo")
+    print("Echo only (Arty talking, nobody else): replies cut short by its own echo")
     print(f"  {'room':26s} first reply after a quiet wait   later replies")
     for room in ROOMS:
         first = later = later_runs = 0
@@ -149,7 +149,7 @@ def false_trigger_table(folder, seeds):
 
 
 def latency_table(folder, seeds):
-    print("The user talks over Arty 3 s into her answer: from their first sound to the trigger (ms)")
+    print("The user talks over Arty 3 s into its answer: from their first sound to the trigger (ms)")
     print(f"  {'room':26s} {'user vs echo':>12s}  {'filter already learned':34s} first answer (cold)")
     for room in ROOMS:
         warm_detectors = []

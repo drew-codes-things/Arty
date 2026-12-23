@@ -28,7 +28,7 @@ class Found:
 
 
 def offered_inputs(config: dict) -> dict:
-    return skill_checks.offered_inputs(agent_loop.tools_for_turn(config, agent_loop.AgentRun(), False, agent_loop.NO_LOOKUP))
+    return skill_checks.offered_inputs(agent_loop.tools_for_turn(config, agent_loop.AgentRun(), False))
 
 
 def offered_now() -> dict:

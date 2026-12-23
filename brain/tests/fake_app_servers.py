@@ -78,8 +78,10 @@ class FakeSmtp(_Running):
 
 class FakeImap(_Running):
     def __init__(self, messages: dict[int, tuple[bytes, str]], user="drew@example.org", password="app-password",
-                 capabilities: bytes = b"IMAP4rev1 AUTH=PLAIN", uid_validity: int = 1):
+                 capabilities: bytes = b"IMAP4rev1 AUTH=PLAIN", uid_validity: int = 1,
+                 folders: tuple[bytes, ...] = ()):
         self.messages = dict(messages)
+        self.folders = folders
         self.user, self.password = user, password
         self.capabilities, self.uid_validity = capabilities, uid_validity
         self.commands = []
@@ -108,6 +110,8 @@ class FakeImap(_Running):
                     self.send(tag + (b" OK signed in\r\n" if good else b" NO wrong password\r\n"))
                 elif verb in (b"SELECT", b"EXAMINE"):
                     self.send(f"* {len(outer.messages)} EXISTS\r\n* OK [UIDVALIDITY {outer.uid_validity}] ok\r\n".encode() + tag + b" OK done\r\n")
+                elif verb == b"LIST":
+                    self.send(b"".join(b"* LIST " + folder + b"\r\n" for folder in outer.folders) + tag + b" OK done\r\n")
                 elif verb == b"UID" and words[1].upper() == b"SEARCH":
                     uids = " ".join(str(uid) for uid in sorted(outer.messages))
                     self.send(f"* SEARCH {uids}\r\n".encode() + tag + b" OK done\r\n")

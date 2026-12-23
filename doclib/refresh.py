@@ -9,7 +9,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from doclib import secret_scrub  # noqa: E402
-from doclib.build import SourcesNotIndexed, build  # noqa: E402
+from doclib.build import SourcesNotIndexed, build, record_checks  # noqa: E402
 from doclib.fetch import fetch_all  # noqa: E402
 from doclib.sources import by_key  # noqa: E402
 
@@ -48,6 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     rebuild_marker = root / REBUILD_MARKER
     nothing_new = bool(outcome) and all(result == "unchanged" for result in outcome.values())
     if database.exists() and nothing_new and not rebuild_marker.exists():
+        record_checks(by_key(None), raw, database)
         print(json.dumps({"fetched": outcome, "sections": "unchanged; index kept"}, indent=1))
         return 0
     rebuild_marker.touch()

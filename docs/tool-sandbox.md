@@ -42,6 +42,7 @@ This page is made from the code (`python3 tool_sandbox.py` in `brain/`), and a t
 | `quiz_next` | none | the brain database | none | none | none |
 | `quiz_progress` | none | the brain database | none | none | none |
 | `read_web_page` | the own apps list | none | any public web address | none | `url` (address) |
+| `security_reference` | none | none | the docs library | none | none |
 | `sequential_thinking__*` | none | none | the tool hub | none | none |
 | `time__*` | none | none | the tool hub | none | none |
 | `weather` | none | none | the weather service | none | none |

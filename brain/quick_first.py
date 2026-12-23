@@ -40,7 +40,7 @@ TOOL_LINES = {
     "calendar_events": CALENDAR_LINE, "weather": WEATHER_LINE, "list_show": LISTS_LINE, "list_scheduled": REMINDERS_LINE,
     "calendar_app_events": CALENDAR_LINE, "recall_conversations": LOOK_BACK_LINE, "read_attached_file": FILE_LINE,
     "research__read_document": FILE_LINE, "workspace__read_file": FILE_LINE, "convert_file": FILE_LINE, "work_out": SUM_LINE,
-    "currency_facts": SUM_LINE, "calculate": SUM_LINE, "convert_units": SUM_LINE, "convert_currency": SUM_LINE,
+    "security_reference": LOOK_UP_LINE, "currency_facts": SUM_LINE, "calculate": SUM_LINE, "convert_units": SUM_LINE, "convert_currency": SUM_LINE,
 }
 FIXED_LINES = frozenset({CALENDAR_LINE, EMAIL_LINE, FILE_LINE, LISTS_LINE, LOOK_BACK_LINE, LOOK_UP_LINE, REMINDERS_LINE, SERVERS_LINE,
                          SUM_LINE, WEATHER_LINE})

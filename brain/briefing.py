@@ -10,6 +10,7 @@ import re
 import time
 import unicodedata
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import calendar_feed
 import email_watch
@@ -52,18 +53,24 @@ def servers(call_tool) -> list[str]:
     return [f"Down: {', '.join(down)}."] if down else ["All your servers are up."]
 
 
-def weather_line(day: date, place: dict | None) -> list[str]:
-    wanted = "today" if day == date.today() else "tomorrow"
-    line = weather.answer(wanted, place)
+def weather_line(kind: str, place: dict | None, zone: ZoneInfo | None) -> list[str]:
+    wanted = "today" if kind == "morning" else "tomorrow"
+    line = weather.answer(wanted, {**(place or weather.DEFAULT_PLACE), "timezone": zone.key} if zone else place)
     return [line] if line else ["I couldn't get the weather just now."]
 
 
-def calendar(day: date) -> tuple[list[str], list[str]]:
+def midnight(day: date, zone: ZoneInfo | None) -> float:
+    return datetime.combine(day, datetime.min.time(), zone).timestamp()
+
+
+def calendar(day: date, today: date, zone: ZoneInfo | None) -> tuple[list[str], list[str]]:
     """(the day's events, problems reading the calendar)."""
-    found = calendar_feed.event_list(2 + (day - date.today()).days)
+    found = calendar_feed.event_list(2 + (day - today).days, since=midnight(today, zone))
     lines = []
     for event in found["events"]:
         start = datetime.fromisoformat(event["start"])
+        if zone and not event["all_day"]:
+            start = start.astimezone(zone)
         if start.date() != day:
             continue
         when = "All day" if event["all_day"] else f"{start:%H:%M}"
@@ -71,21 +78,23 @@ def calendar(day: date) -> tuple[list[str], list[str]]:
     return lines, [f"I couldn't read part of your calendar ({'; '.join(found['problems'])})."] if found["problems"] else []
 
 
-def deadlines(within_days: int, now: float) -> list[str]:
+def deadlines(within_days: int, now: float, zone: ZoneInfo | None = None) -> list[str]:
     with store.connect() as connection:
         rows = connection.execute("SELECT title, due FROM deadlines WHERE done = 0 AND due < ? ORDER BY due",
                                   (now + within_days * DAY,)).fetchall()
     lines = []
     for row in rows:
         left = (row["due"] - now) / DAY
-        status = "overdue" if left < 0 else "due today" if left < 1 else f"{int(left)} days left"
-        lines.append(f"- {row['title']}: {datetime.fromtimestamp(row['due']):%a %d %b %H:%M} ({status})")
+        due = datetime.fromtimestamp(row["due"], zone)
+        is_due_today = due.date() == datetime.fromtimestamp(now, zone).date()
+        status = "overdue" if left < 0 else "due today" if is_due_today else "due tomorrow" if left < 1 else f"{int(left)} days left"
+        lines.append(f"- {row['title']}: {due:%a %d %b %H:%M} ({status})")
     return lines
 
 
-def reminders(day: date) -> list[str]:
-    return [f"- {datetime.fromtimestamp(s['next_run']):%H:%M}: {s['message']}" for s in store.list_schedules()
-            if s.get("message") and s.get("next_run") and datetime.fromtimestamp(s["next_run"]).date() == day]
+def reminders(day: date, zone: ZoneInfo | None) -> list[str]:
+    return [f"- {datetime.fromtimestamp(s['next_run'], zone):%H:%M}: {s['message']}" for s in store.list_schedules()
+            if s.get("message") and s.get("next_run") and datetime.fromtimestamp(s["next_run"], zone).date() == day]
 
 
 def email(call_tool, complete) -> tuple[list[str], list[str]]:
@@ -97,9 +106,8 @@ def email(call_tool, complete) -> tuple[list[str], list[str]]:
     return (email_watch.bullets(important, bold=False).splitlines() if important else []), []
 
 
-def done_today(now: float) -> list[str]:
-    midnight = datetime.combine(date.fromtimestamp(now), datetime.min.time()).timestamp()
-    return [f"- {task['title']}" for task in store.list_tasks("done", 50) if (task.get("updated") or 0) >= midnight]
+def done_today(today: date, zone: ZoneInfo | None) -> list[str]:
+    return [f"- {task['title']}" for task in store.list_tasks("done", 50) if (task.get("updated") or 0) >= midnight(today, zone)]
 
 
 def section(heading: str, lines: list[str]) -> str:
@@ -136,24 +144,24 @@ def unread_count(call_tool) -> tuple[list[str], list[str]]:
 
 
 def compose(kind: str, call_tool, complete, place: dict | None = None, now: float | None = None,
-            extras: frozenset = frozenset(), news_query: str = NEWS_QUERY) -> list[tuple[str, str]]:
+            extras: frozenset = frozenset(), news_query: str = NEWS_QUERY, zone: ZoneInfo | None = None) -> list[tuple[str, str]]:
     now = time.time() if now is None else now
-    today = date.fromtimestamp(now)
+    today = datetime.fromtimestamp(now, zone).date()
     day = today if kind == "morning" else today + timedelta(days=1)
-    events, problems = calendar(day)
+    events, problems = calendar(day, today, zone)
     important, email_problems = email(call_tool, complete) if kind == "morning" else ([], [])
     unread, unread_problems = unread_count(call_tool) if "unread" in extras else ([], [])
     news, news_problems = headlines(call_tool, news_query) if "news" in extras else ([], [])
     parts = [
         ("greeting", "Good morning. Here's your day." if kind == "morning" else "Good evening. Here's tomorrow."),
-        ("summary", " ".join(servers(call_tool) + weather_line(day, place) + unread + problems + email_problems
+        ("summary", " ".join(servers(call_tool) + weather_line(kind, place, zone) + unread + problems + email_problems
                              + unread_problems + news_problems)),
         ("calendar", section("Calendar:", events)),
-        ("reminders", section("Reminders:", reminders(day))),
-        ("deadlines", section("Deadlines coming up:", deadlines(DEADLINE_DAYS[kind], now))),
+        ("reminders", section("Reminders:", reminders(day, zone))),
+        ("deadlines", section("Deadlines coming up:", deadlines(DEADLINE_DAYS[kind], now, zone))),
         ("email", section("Important email:", important)),
         ("news", section("News headlines:", news)),
-        ("done", section("Done today:", done_today(now)) if kind == "evening" else ""),
+        ("done", section("Done today:", done_today(today, zone)) if kind == "evening" else ""),
     ]
     return [(name, text) for name, text in parts if text]
 
@@ -162,5 +170,5 @@ def joined(parts: list[tuple[str, str]], leave_out: tuple[str, ...] = ()) -> str
     return "\n\n".join(text for name, text in parts if name not in leave_out)
 
 
-def build(kind: str, call_tool, complete, place: dict | None = None, now: float | None = None) -> str:
-    return joined(compose(kind, call_tool, complete, place, now))
+def build(kind: str, call_tool, complete, place: dict | None = None, now: float | None = None, zone: ZoneInfo | None = None) -> str:
+    return joined(compose(kind, call_tool, complete, place, now, zone=zone))

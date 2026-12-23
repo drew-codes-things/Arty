@@ -15,7 +15,7 @@ What it needs from the desktop:
   scrot or maim) and Pillow.
 - The mouse and keyboard: xdotool on X11, or ydotool on Wayland (with its
   ydotoold daemon running). Wayland won't tell a program which window is in
-  front, so there the check that keeps her out of password managers can only
+  front, so there the check that keeps Arty out of password managers can only
   work with kdotool on KDE; elsewhere typing is on the OK they give.
 """
 import base64

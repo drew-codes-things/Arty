@@ -10,6 +10,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 for key in ("BRAIN_API_KEY", "MCPO_API_KEY"):
     os.environ.setdefault(key, "test")
+_scratch = tempfile.mkdtemp(prefix="arty-state-isolation-")
+for key, name in (("BRAIN_DB", "arty.db"), ("BRAIN_FILES", "files"), ("STYLE_FILE", "style.json"),
+                  ("EXPIRY_STATE", "expiry.json"), ("CALENDAR_REMINDED", "calendar-reminded.json"),
+                  ("APP_ACTIONS_STATE", "app-actions.json")):
+    os.environ.setdefault(key, os.path.join(_scratch, name))
 
 import isolated_state  # noqa: E402
 

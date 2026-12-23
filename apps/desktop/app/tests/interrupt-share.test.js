@@ -24,7 +24,7 @@ async function started() {
 
 const interrupts = (world) => world.calls.filter((call) => call.path === '/interrupt').map((call) => call.body);
 
-test('stopping her mid-sentence tells the service how much of that sentence was played', async () => {
+test('stopping Arty mid-sentence tells the service how much of that sentence was played', async () => {
   const world = await started();
   world.run('speech.played = 2; speech.playing = { duration: 4, currentTime: 1, pause() {} };');
   await world.context.stopSpeaking();

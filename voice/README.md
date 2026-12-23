@@ -155,21 +155,21 @@ To retrain: `wake-training/make_clips.py clips.npz` (needs the desktop app's Kok
 (needs numpy, scipy, scikit-learn, onnxruntime). `wake-training/convert_embedding.py` rebuilt
 `speech_embedding.onnx` from the TensorFlow module (needs tensorflow, tf2onnx).
 
-## Talking over her (barge-in)
+## Talking over Arty (barge-in)
 
-You can talk while she is speaking. She stops within about a fifth of a second of you starting, keeps in her
-memory only the part she had actually said (the words she got through, followed by "..."), and listens to you
-without needing "Hey Arty" again for 10 s. Her answer is also spoken as it streams in: the first sentence starts as
+You can talk while Arty is speaking. It stops within about a fifth of a second of you starting, keeps in its
+memory only the part it had actually said (the words it got through, followed by "..."), and listens to you
+without needing "Hey Arty" again for 10 s. Its answer is also spoken as it streams in: the first sentence starts as
 soon as it is complete (a short opening sentence of 20 characters or more does not wait for a longer chunk), a long
 run-on without a full stop is cut at a comma, and the next sentence is turned into speech while the current one plays,
 so there is no gap between them.
 
-Her own voice comes back into the room mic through the speakers, and that must not count as you. The assistant knows
+Arty's own voice comes back into the room mic through the speakers, and that must not count as you. The assistant knows
 exactly what it is playing, so it keeps a copy (the "reference") and takes it away from what the mic hears:
 
-1. It works out how late the echo comes back (`echo_cancel.py`, `DelayTracker`: the echo of what she plays arrives a
+1. It works out how late the echo comes back (`echo_cancel.py`, `DelayTracker`: the echo of what Arty plays arrives a
    fraction of a second later, after the network, the sound card and the room).
-2. A small adaptive filter learns the path from speaker to mic in that room and subtracts her echo
+2. A small adaptive filter learns the path from speaker to mic in that room and subtracts Arty's echo
    (`EchoCanceller`, a partitioned frequency-domain NLMS filter, about 0.6 ms of CPU per 30 ms of audio).
 3. What is left is compared with how loud that leftover has recently been (`barge_in.py`, `BargeInDetector`). Only
    speech that stays at least 9 dB above it for 180 ms, and that the speech detector accepts as speech, counts as you.
@@ -182,19 +182,19 @@ hands the last half second before the trigger plus everything after it to the sa
 finished?" check for that one request waits for 900 ms of quiet instead of 300 ms, so a pause of up to about 0.7 s in
 the middle of what you say does not cut you off (the table below); a longer one still ends the request.
 
-The filter learns while she talks and keeps what it learned between answers, so:
+The filter learns while Arty talks and keeps what it learned between answers, so:
 
 - The first answer after the assistant starts (or after you change the room volume, which resets it) is learning the
-  room. Barge-in then only reacts if you are clearly louder than her echo, about 6 to 12 dB. From the second answer on it
-  hears you even when you are quieter than her echo.
-- It never reacts in the first 0.6 s of an answer, or until it has found her echo in the mic.
+  room. Barge-in then only reacts if you are clearly louder than Arty's echo, about 6 to 12 dB. From the second answer on it
+  hears you even when you are quieter than its echo.
+- It never reacts in the first 0.6 s of an answer, or until it has found its echo in the mic.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `VOICE_BARGE_IN` | `on` | `off` goes back to ignoring the mic while she talks |
-| `VOICE_BARGE_MARGIN_DB` | `9` | how far above her leftover echo you must be. Raise it if she stops by herself, lower it if she does not stop |
-| `VOICE_BARGE_SPEECH_MS` | `180` | how long you must keep talking before she stops |
-| `VOICE_BARGE_WARMUP_MS` | `600` | how long she must have been talking before barge-in is armed |
+| `VOICE_BARGE_IN` | `on` | `off` goes back to ignoring the mic while Arty talks |
+| `VOICE_BARGE_MARGIN_DB` | `9` | how far above Arty's leftover echo you must be. Raise it if Arty stops by itself, lower it if it does not stop |
+| `VOICE_BARGE_SPEECH_MS` | `180` | how long you must keep talking before Arty stops |
+| `VOICE_BARGE_WARMUP_MS` | `600` | how long Arty must have been talking before barge-in is armed |
 | `VOICE_BARGE_PAUSE_MS` | `900` | quiet needed before the first "has the speaker finished?" check, for the request after you cut in. Raise it if you get cut off mid-thought |
 
 Quest headsets and Wyoming satellites are not changed: a headset has no echo and its player is on the headset.
@@ -203,17 +203,17 @@ Measured in the simulator (`voice/tests/barge_sim.py`, no mic and no sound: reco
 delay, reverb and distortion), from the first sound of speech to the trigger, then the hub's `aplay` is ended in under
 a second more (a test measures that against a stand-in `aplay`):
 
-Time from the first sound of your voice to the trigger (3 s into her answer; recorded phrases, three made-up rooms,
-3 runs of 2 phrases each; `+6 dB` means your voice is 6 dB louder than her echo at the mic):
+Time from the first sound of your voice to the trigger (3 s into Arty's answer; recorded phrases, three made-up rooms,
+3 runs of 2 phrases each; `+6 dB` means your voice is 6 dB louder than Arty's echo at the mic):
 
-| Your voice against her echo | Filter already learned (second answer onward) | First answer after a start |
+| Your voice against Arty's echo | Filter already learned (second answer onward) | First answer after a start |
 |---|---|---|
 | 6 dB quieter | 6 of 6 heard in every room, 179 ms | 0 of 6 |
 | the same | 6 of 6, 179 ms | 0 of 6 |
 | 6 dB louder | 6 of 6, 179 ms | 0 of 6 |
 | 12 dB louder | 6 of 6, 179 ms | 6 of 6, 179 ms |
 
-Her own echo cutting her off: 0 of 3 first answers (after a 2.5 s quiet wait) and 0 of 9 later answers, in each of the
+Arty's own echo cutting it off: 0 of 3 first answers (after a 2.5 s quiet wait) and 0 of 9 later answers, in each of the
 three rooms. Cost: about 1 ms of CPU per 30 ms of audio.
 
 Requests heard when you pause in the middle of what you say (1 is right, 2 means you were cut off; Smart Turn and
@@ -255,9 +255,9 @@ With this setting on or off, words said over it never approve anything: the brai
 off, so it has to ask for an OK again. The same holds for words that begin in the 0.6 s after the question, and for a
 yes that comes after the assistant has said or done something else since.
 
-## Interrupting her like a person
+## Interrupting Arty like a person
 
-One stop does everything at once. When you talk over her, press talk, or end the conversation, the assistant in the
+One stop does everything at once. When you talk over Arty, press talk, or end the conversation, the assistant in the
 same moment tells the hub to stop the speakers (which also drops any sentence still queued), sends an `interrupted`
 state with the words you actually heard (for captions and for a face to close its mouth), and stops the brain turn.
 What you heard is worked out from how long each sentence had been playing, and it goes three places: the
@@ -265,27 +265,27 @@ conversation history (the words, then "..."), the brain's turn record (`heard` i
 the `interrupted` state. So the next turn knows you heard "Sure, I can book a table for" and not the rest.
 
 A thought left hanging gets more time. If what you said ends in "and", "um", "so", "because" and the like, or trails
-off with a comma or "...", she waits up to 1.6 s for the rest before answering. A question that ends on a small word
+off with a comma or "...", Arty waits up to 1.6 s for the rest before answering. A question that ends on a small word
 ("What is this for?", "who is it from") is finished and gets no wait. If your voice is still climbing steeply in the
 last moment (at least 4 semitones above the lowest point of the last half second, still rising about a sixth of a
 semitone every 20 ms at the very end, and ending at least a semitone above the top of your pitch in the 2 s before)
-and the words are not a question or a tag like "right" or "okay", she waits up to 0.8 s. It needs at least 0.4 s of
+and the words are not a question or a tag like "right" or "okay", Arty waits up to 0.8 s. It needs at least 0.4 s of
 voice before that last half second to know your range, so very short requests never wait for this. A slow or small
 rise still counts (about 6 semitones over half a second); a rise that levels off or falls again before you stop, or
 one that only climbs back into your usual range, does not. On 100 made-up speech clips each of 1, 1.2, 1.6, 2, 3 and
-4 s it fires on none. When you carry on, both parts become one request; when you don't, she answers what you said. A finished request ("what time is it") is not held back. The headset assistant uses
+4 s it fires on none. When you carry on, both parts become one request; when you don't, it answers what you said. A finished request ("what time is it") is not held back. The headset assistant uses
 the same waits and settings.
 
 Saying "stop", "that's all", "never mind", "goodbye" or "be quiet" (with or without "Arty" and "thanks") ends the
-conversation: the follow-up window closes, the voice history is cleared, a new chat starts, and she goes back to
-waiting for "Hey Arty". Your words never go to the brain. If her last reply asked you something ("What would you like
+conversation: the follow-up window closes, the voice history is cleared, a new chat starts, and Arty goes back to
+waiting for "Hey Arty". Your words never go to the brain. If Arty's last reply asked you something ("What would you like
 the message to say?", "Shall I go ahead?"), the assistant also stops that turn through the brain's stop route, which
 withdraws any Allow card it raised, so nothing is left waiting for an answer. The hub's end button does the same.
 "Stop the timer" is still a request.
 
 The hub can send three more settings down the mic socket, next to `wake_enabled`: `{"listen_mode": "wake"}` (the
-normal way), `"push_to_talk"` (she only takes what you say while talk is held, or up to 2 s after you let go, needs no
-wake word, and talking over her does nothing; pressing talk stops her) or `"muted"` (the mic is ignored completely,
+normal way), `"push_to_talk"` (Arty only takes what you say while talk is held, or up to 2 s after you let go, needs no
+wake word, and talking over it does nothing; pressing talk stops it) or `"muted"` (the mic is ignored completely,
 shown as the `muted` state); `{"talk": true}` and `{"talk": false}` for the talk button; and `{"end": true}` for an
 end button that works like the exit words. The listening mode is kept by the hub in `listen_mode.json` in its data
 folder, set with `POST /api/listen-mode` and `{"mode": "wake" | "push_to_talk" | "muted"}` (logged in, same site, like
@@ -300,21 +300,21 @@ Two timings are recorded for every turn, in memory (the last 200 of each) and, w
 line each (`{"at", "name", "ms"}`) in that file:
 
 - `end_of_speech_to_first_word`: from the end of your speech (the last loud frame before the pause that ended it) to
-  her first sentence being handed to the speakers, plus the 0.15 s the speakers take to start.
-- `interruption_to_silence`: from the moment she decides to stop to the hub confirming the speakers stopped. A stop the
+  Arty's first sentence being handed to the speakers, plus the 0.15 s the speakers take to start.
+- `interruption_to_silence`: from the moment Arty decides to stop to the hub confirming the speakers stopped. A stop the
   hub never confirms is not recorded.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `VOICE_THOUGHT_WAIT_MS` | `1600` | how long she waits for the rest of a request that ends in "and", "um" and the like. `0` turns it off |
-| `VOICE_RISE_WAIT_MS` | `800` | how long she waits after a voice that rises at the end on words that are not a question. `0` turns it off |
+| `VOICE_THOUGHT_WAIT_MS` | `1600` | how long Arty waits for the rest of a request that ends in "and", "um" and the like. `0` turns it off |
+| `VOICE_RISE_WAIT_MS` | `800` | how long Arty waits after a voice that rises at the end on words that are not a question. `0` turns it off |
 | `VOICE_TIMINGS_FILE` | empty | file the timings are added to, one JSON line each; empty keeps them in memory only |
 
 Tested with recorded and made-up audio and fakes, no mic and no speakers (`tests/test_interruptions.py`): a
-correction in the middle of her sentence, a pause on "and", her own echo, and two people chatting further away. Two
-made-up voices taking turns 15 dB quieter than her echo at the mic did not stop her in any of the three made-up rooms;
-12 dB quieter stopped her in 1 of 3, 9 dB quieter in 2 of 3 and 6 dB quieter in all 3, so people talking close to
-the speaker can still stop her. When that happens and what they said was not meant for her, she says nothing more.
+correction in the middle of Arty's sentence, a pause on "and", its own echo, and two people chatting further away. Two
+made-up voices taking turns 15 dB quieter than Arty's echo at the mic did not stop it in any of the three made-up rooms;
+12 dB quieter stopped it in 1 of 3, 9 dB quieter in 2 of 3 and 6 dB quieter in all 3, so people talking close to
+the speaker can still stop it. When that happens and what they said was not meant for Arty, it says nothing more.
 
 ## Room speaker volume
 

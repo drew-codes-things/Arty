@@ -128,6 +128,13 @@ class Picked(TurnCase):
                     self.assertNotIn(kept_home, sent)
                 self.assertEqual(self.home.chats(), [])
 
+    def test_core_tools_it_does_not_need_are_not_shown_to_it(self):
+        self.config["always_tools"] = ["research__web_search", "calculate"]
+        fake = self.provider(CHAT, Script("Hello!"), Script("14.37"))
+        self.turn("hi there!")
+        self.turn("what is 17% of 84.50?")
+        self.assertEqual([[entry["function"]["name"] for entry in body.get("tools") or []] for body in fake.bodies()], [[], ["calculate"]])
+
     def test_a_tool_round_trip(self):
         for style in STYLES:
             for on_text in (None, lambda text: None):
@@ -255,6 +262,16 @@ class FallsBackHome(TurnCase):
         sent = json.dumps(self.home.chats())
         self.assertNotIn("workspace__run_command", sent)
         self.assertNotIn(SECRET_MEMORY, sent)
+
+    def test_the_home_model_gets_its_own_set_up_back_when_a_core_tool_is_offered(self):
+        self.config["always_tools"] = ["research__web_search"]
+        fake = self.provider(CHAT, Script(status=500, body=b"{}"))
+        self.turn()
+        online, home = json.dumps(fake.bodies()[0]), self.home.chats()[-1]["messages"][0]["content"]
+        self.assertIn("research__web_search", online)
+        self.assertNotIn(PERSONA, online)
+        self.assertIn(PERSONA, home)
+        self.assertNotIn(prompting.STAND_IN_PERSONA.format(name="Arty"), home)
 
     def test_an_agent_turn_falls_back_too(self):
         self.provider(MESSAGES, Script(status=429, body=b"{}"))

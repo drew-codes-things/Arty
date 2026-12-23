@@ -1,6 +1,7 @@
 import logging
 import unicodedata
 
+import coach_store
 import group_memory
 import memory_evidence
 import memory_facts
@@ -155,9 +156,11 @@ def forget_recent(call, request: dict) -> dict:
     except memory_facts.UnreadableLearnedLog as error:
         log.warning("memory: %s, so nothing was forgotten", error)
         raise ApiError(503, LEARNED_LOG_TROUBLE) from error
+    rules = coach_store.forget_recent(minutes)
     return memory_facts.with_outcome({"minutes": minutes, "removed": len(removed), "entities_removed": emptied,
                                       "group_facts_removed": group_memory.forget_recent(minutes),
                                       "mood_notes_removed": mood_notes.forget_recent(minutes),
+                                      "coach_rules_removed": None if rules is None else len(rules),
                                       "facts": [{"entity": name, "fact": fact} for name, fact in removed]}, outcomes)
 
 

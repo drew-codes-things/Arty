@@ -110,7 +110,8 @@ class ApprovalsAreSpentOnce(BrowserTestCase):
         rule = call("always_allow_inbox_change", sender="news@shop.example", action="archive")
         ask = [{"role": "user", "content": "stop asking me about mail from news@shop.example, just archive it"}]
         with unittest.mock.patch.object(jobs, "trust_rule", return_value="Rule added.") as trust_rule, \
-                unittest.mock.patch.object(app_actions, "connected_apps", return_value={"email"}):
+                unittest.mock.patch.object(app_actions, "connected_apps", return_value={"email"}), \
+                unittest.mock.patch.object(brain.coach_chat, "reply_to", return_value=None):
             question = self.turn(ask, rule, answer("x"))[0]
             self.assertIn("without asking each time", question)
             approved = ask + [{"role": "assistant", "content": question}, {"role": "user", "content": "yes"}]

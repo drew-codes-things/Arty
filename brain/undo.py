@@ -6,6 +6,7 @@ last, however it was made (a quick action, the model's tools or an app). Only re
 import re
 import time
 
+import reminder_replies
 import store
 
 UNDO_WINDOW_SECONDS = 2 * 3600
@@ -62,6 +63,8 @@ def undo_last(now: float | None = None, made_between: tuple[float, float] | None
             names = ", ".join(f'"{item}"' for _, item in items)
             return f"Undone: I removed {names} from the {list_name} list."
         connection.execute(f"DELETE FROM {table} WHERE id = ?", (row_id,))
+    if table == "schedules":
+        reminder_replies.note_cancelled()
     noun = next(noun for name, _, noun in KINDS if name == table)
     text = " ".join(str(label).split())
     shown = text if len(text) <= LABEL_CHARS else text[:LABEL_CHARS].rstrip() + "..."

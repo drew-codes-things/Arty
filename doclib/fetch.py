@@ -11,15 +11,15 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from doclib.sources import DEVDOCS_CATALOGUE, DEVDOCS_DOCUMENTS, DOTNET_PATHS, PYTHON_ARCHIVE, Source
+from doclib.official import CHUNK_BYTES, TIMEOUT_SECONDS, USER_AGENT, FetchError, fetch_official, now
+from doclib.security_pages import FILE_NAMES, refuse_unreadable
+from doclib.sources import DEVDOCS_CATALOGUE, DEVDOCS_DOCUMENTS, DOTNET_PATHS, PYTHON_ARCHIVE, SECURITY, Source
 
 log = logging.getLogger("doclib.fetch")
 
-USER_AGENT = "docs-library-refresh/1.0"
-TIMEOUT_SECONDS = 120
 MAX_DOWNLOAD_BYTES = 600 * 1024 * 1024
-CHUNK_BYTES = 1024 * 1024
 META_FILE = "meta.json"
+UNFINISHED_FOLDER = "unfinished"
 SAVED_VERSION_KEYS = frozenset({"etag", "last_modified", "mtime", "commit", "file"})
 NOT_MODIFIED = 304
 GIT_SECONDS = 900
@@ -27,10 +27,6 @@ GIT_ARCHIVE = "docs.tar.gz"
 GIT_KEPT_SUFFIXES = (".md", ".cs")
 GIT_KEPT_NAMES = ("LICENSE", "LICENSE-CODE")
 GIT_ENVIRONMENT = {"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1"}
-
-
-class FetchError(RuntimeError):
-    pass
 
 
 def read_meta(folder: Path) -> dict:
@@ -200,7 +196,19 @@ def fetch_git_docs(source: Source, folder: Path) -> bool:
     return True
 
 
+def fetch_security(source: Source, raw_dir: Path) -> bool:
+    folder = raw_dir / source.key
+    name = FILE_NAMES[source.kind]
+    previous = read_meta(folder)
+    fresh = fetch_official(source.location, source.kind, folder / name, raw_dir / UNFINISHED_FOLDER / f"{source.key}-{name}",
+                           previous, lambda downloaded: refuse_unreadable(source.kind, downloaded))
+    write_meta(folder, {**fresh, "checked": fresh["fetched"]} if fresh else {**previous, "checked": now()})
+    return fresh is not None
+
+
 def fetch_source(source: Source, raw_dir: Path, catalogue: dict[str, dict] | None) -> bool:
+    if source.family == SECURITY:
+        return fetch_security(source, raw_dir)
     folder = raw_dir / source.key
     folder.mkdir(parents=True, exist_ok=True)
     if source.kind == "devdocs":

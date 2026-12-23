@@ -892,7 +892,7 @@ class Upkeep(WithALine):
 class InABackgroundTask(unittest.TestCase):
     def test_a_task_sees_the_line_but_is_not_offered_to_change_it(self):
         offered = {is_background: {tool["function"]["name"] for tool in agent_loop.tools_for_turn(
-            {"hidden_tools": []}, agent_loop.AgentRun(background=is_background), False, ([], "", None))} for is_background in (True, False)}
+            {"hidden_tools": []}, agent_loop.AgentRun(background=is_background), False)} for is_background in (True, False)}
         self.assertIn("list_tasks", offered[True])
         self.assertEqual((offered[True] & set(queue_tools.TOOLS), offered[False] & set(queue_tools.TOOLS)), (set(), set(queue_tools.TOOLS)))
 

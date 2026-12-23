@@ -660,6 +660,12 @@ class WhereARefusalEnds(RemoteToolCase):
                 self.turn()
                 self.assertEqual(bool(self.offered(self.fake.bodies()[-1])), brings_tools)
 
+    def test_core_tools_are_not_shown_again_to_a_service_that_refused_them(self):
+        self.config["always_tools"] = ["research__web_search", "calculate"]
+        self.turn()
+        self.turn()
+        self.assertEqual([bool(self.offered(body)) for body in self.fake.bodies()], [True, False, False])
+
     def test_the_home_model_has_its_tools_when_it_takes_over_from_a_service_without_them(self):
         self.turn()
         self.fake.scripts = [Script(status=500, body=b"{}")]

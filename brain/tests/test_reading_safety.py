@@ -11,6 +11,11 @@ os.environ.setdefault("BRAIN_FILES", tempfile.mkdtemp(prefix="arty-reading-safet
 for key in ("BRAIN_API_KEY", "MCPO_API_KEY"):
     os.environ.setdefault(key, "test")
 
+import isolated_state  # noqa: E402
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
+
 import agent_turns  # noqa: E402
 import media  # noqa: E402
 from office_fixtures import write_docx  # noqa: E402

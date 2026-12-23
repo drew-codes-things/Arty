@@ -529,10 +529,11 @@ class StoppedFromOutside(unittest.TestCase):
     def test_a_signal_that_is_ignored_stays_ignored(self):
         earlier = signal.signal(signal.SIGHUP, signal.SIG_IGN)
         self.addCleanup(signal.signal, signal.SIGHUP, earlier)
+        told_to_stop_before = signal.getsignal(signal.SIGTERM)
         with site_browser.Browser({}, 60):
             self.assertEqual(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
-            self.assertNotEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
-        self.assertEqual(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+            self.assertNotEqual(signal.getsignal(signal.SIGTERM), told_to_stop_before)
+        self.assertEqual(signal.getsignal(signal.SIGTERM), told_to_stop_before)
 
 
 class FromAReply(unittest.TestCase):

@@ -152,7 +152,7 @@ def parse_when(text: str, now: datetime | None = None) -> tuple[datetime, bool, 
     """(start, all day?, repeat rule or None) for an event time in the user's words. Raises ValueError.
     "Tuesday 3pm" is the next Tuesday; "every Tuesday 3pm" or "Tuesdays 3pm" repeats."""
     now = now or datetime.now()
-    text = text.strip()
+    said, text = text.strip(), timing.in_plain_words(text.strip())
     clock = timing._clock(text)  # (hour, minute) when a time of day is given
     clock = timing._in_part_of_day(clock, " ".join(text.lower().split()))
     if REPEATING.search(text):
@@ -167,7 +167,7 @@ def parse_when(text: str, now: datetime | None = None) -> tuple[datetime, bool, 
     try:
         day = _date_in(text, now.date(), grace_days)
     except ValueError:
-        raise ValueError(f"'{text}' isn't a real date") from None
+        raise ValueError(f"'{said}' isn't a real date") from None
     if day is not None:
         if clock is None:
             return datetime.combine(day, datetime.min.time()), True, None
@@ -184,7 +184,7 @@ def parse_when(text: str, now: datetime | None = None) -> tuple[datetime, bool, 
     try:
         cron, first, _ = timing.parse_when(text, now)
     except ValueError:
-        raise ValueError(f"I couldn't tell when '{text}' is. Use a day and time, e.g. 'Tuesday 3pm', "
+        raise ValueError(f"I couldn't tell when '{said}' is. Use a day and time, e.g. 'Tuesday 3pm', "
                          "'25 Dec 14:00', '24/12', 'tomorrow 18:00', 'in 2 hours' or 'every Monday 6pm'.") from None
     if cron and timing.repeats_within_a_day(cron):
         raise ValueError(SUB_DAILY_REPEAT)
@@ -219,8 +219,9 @@ def _as_item(event: dict, begins: float, finishes: float) -> dict:
             "all_day": bool(event["all_day"]), "location": event["location"], "repeats": bool(event["repeat"]), "calendar": "Arty"}
 
 
-def own_events(days: float) -> list[dict]:
+def own_events(days: float, since: float | None = None) -> list[dict]:
     start = datetime.combine(date.today(), datetime.min.time()).timestamp()  # earlier today counts as today
+    start = start if since is None else since
     end = time.time() + days * 86400
     return [_as_item(event, begins, finishes) for event in store.list_events()
             for begins, finishes in _occurrences(event, start, end)]
@@ -356,13 +357,13 @@ def events(days=1) -> str:
             + "\n".join(_describe(e) for e in found))
 
 
-def event_list(days=30) -> dict:
+def event_list(days=30, since: float | None = None) -> dict:
     """Arty's own and Google's events as data, for the apps' calendar views: {"events": [...], "problems": [...]}."""
     days = float(days or 30)
     if not math.isfinite(days):
         raise ValueError("days must be a number")
     days = max(1, min(days, MAX_DAYS))
-    found, problems = own_events(days), []
+    found, problems = own_events(days, since), []
     try:
         google = google_events(days)
         found += google["events"]

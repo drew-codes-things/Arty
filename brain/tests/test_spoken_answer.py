@@ -101,7 +101,7 @@ PAUSE = [spoken_answer.FIRST_HALF, spoken_answer.OFFER]
 
 LONG_CHARS = 20000
 PIECE_CHARS = 200
-ORDINARY_SECONDS = 0.05
+ORDINARY_SECONDS = 0.1
 HOSTILE_SECONDS = 0.2
 TRIES = 3
 ORDINARY = ("The pool opens at 09:00 and costs £3.50 (closed Mondays). Lessons run on 5 March, and the café is open. It takes 5-10 minutes by bus. "

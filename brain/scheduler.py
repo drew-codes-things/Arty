@@ -119,6 +119,13 @@ def tell_missed(schedule: dict, zone):
     log.info("schedule %s was due on a day that has passed, so it wasn't run; asked about rescheduling", schedule["id"])
 
 
+def next_time(schedule: dict, now: datetime) -> float:
+    is_on_the_owners_clock = not jobs.job_of(schedule) and not weekly_recap.is_recap(schedule)
+    zone = local_zone(connections.load_config()) if is_on_the_owners_clock else None
+    due = schedule["next_run"] if schedule.get("next_run") else now.timestamp()
+    return timing.following_moment(schedule["cron"], due, now.timestamp(), zone)
+
+
 def run_schedule(schedule: dict, now: datetime):
     if is_waiting_to_tell_again(schedule, now):
         return
@@ -127,9 +134,8 @@ def run_schedule(schedule: dict, now: datetime):
         return
     # Move it on before acting, so a failure below can't make it fire again every tick.
     if schedule["cron"]:
-        due = datetime.fromtimestamp(schedule["next_run"]) if schedule.get("next_run") else now
         try:
-            following = timing.following_run(schedule["cron"], due, now).timestamp()
+            following = next_time(schedule, now)
         except ValueError as error:
             log.warning("schedule %s can't run again (%s); switched off", schedule["id"], error)
             store.update_schedule(schedule["id"], enabled=0, next_run=None, last_run=now.timestamp())
@@ -186,7 +192,7 @@ def job_services(send=notify.send) -> Services:
                     complete=complete_without_thinking, send=send,
                     record_chat=lambda user_text, answer: archive_turn(config, user_text, answer, []),
                     settings=settings, gate=GpuGate.from_settings(settings), mailbox=inbox_tidy.connected(),
-                    place=config.get("weather"), read_price=shopping.read_price,
+                    place=config.get("weather"), zone=local_zone(config), read_price=shopping.read_price,
                     main_is_remote=content_rules.is_remote(config.get("model", "")))
 
 
@@ -308,7 +314,8 @@ def build_and_send_briefing(title: str, kind: str, send) -> bool:
     try:
         if not connections.hub.routes:
             connections.hub.refresh()
-        text = briefing.build(kind, connections.hub.call, complete_without_thinking, connections.load_config().get("weather"))
+        config = connections.load_config()
+        text = briefing.build(kind, connections.hub.call, complete_without_thinking, config.get("weather"), None, local_zone(config))
         is_built = True
     except Exception as error:  # a broken briefing must still say something, never vanish
         log.exception("%s briefing failed", kind)

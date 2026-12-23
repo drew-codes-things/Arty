@@ -60,6 +60,12 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   that arrives while the main is still writing a long reply for something else waits for the engine, and after 10
   minutes ends with the engine's busy error. `helper_models` entries are never
   offered in a model list or picked by name (the old 7B picture model is listed there so it stays hidden).
+- **Model check-up**: switching the main model, or saying "run the model check-up", gives the model 24 short questions
+  (under three minutes, never while the card is training). The result in Updates says how closely its work is checked:
+  strict (Arty's rules decide, as for every model that was never checked), assisted (the model decides, the rules check it)
+  or trusted (the rules only log). A repaired tool call, an empty reply or you saying a reply was wrong drops that part one
+  level, and only a new check-up raises it. Fact checks stay strict whatever the score. Safety checks, your approval,
+  secrets and who may change facts about you never move.
 - **Safety check time**: `safety_check_seconds` in `brain.json` (300 unless set, not scaled by
   `side_job_seconds_scale`) is how long the safety check may take, including the wait while background GPU work holds
   `jobs.gpu_lock` and loading the main model back onto the card. A request that needs the check and can't get it in
@@ -140,6 +146,10 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   box, its memory as one file, or loads one from someone else. You see everything the file would change before you use
   it, and Undo puts it back. While someone's style is in use Arty doesn't think first and asks you more often. It needs Arty's own key, not a phone's. Read a file before you share it. More in
   [API.md](API.md#persona-file).
+- **Your writing voice**: say "learn my writing voice from this:" with at least 600 words you wrote (pasted, as files, or "from my sent emails"),
+  and Arty checks emails, letters, posts and messages it writes in your name against your habits. "Does this sound like me?" compares any text.
+  It keeps figures and short word lists, never your sentences; "show", "correct", "turn off" or "delete my writing voice" ("forget how I write", which asks first) any time. More in
+  [Writing voice](API.md#writing-voice).
 - **Memory as text**: on the memory page of the iPhone, desktop and Android apps, "Edit as text" opens everything
   Arty remembers about you as one plain text: a `## Name` line for each name, then one `- fact` line for each fact
   about it. Change, add or delete lines and press Save. A line Arty can't read is pointed out by its number and
@@ -217,6 +227,88 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   tasks and schedules in `/srv/ai/brain/state/arty.db`, what is left out of recall in
   `/srv/ai/brain/state/left-out-of-recall.json` with its key in `/srv/ai/secrets/recall-left-out.key` (back them up
   together).
+
+## Your own rules for the model
+
+Off by default. With `request_router` in `brain.json` on, each message in a chat with Arty Auto or plain `Arty` goes to a
+model by rules you write in plain words:
+
+```json
+"request_router": {
+  "enabled": true,
+  "rules": ["coding goes to the big model", "quick questions use the small model", "hard questions go online",
+            "never send anything about chess online"],
+  "small_model": "", "big_model": "qwen3.8-27b-q2:latest", "router_model": ""
+}
+```
+
+- **The models**: `small_model` is the main model unless you name another. `big_model` is only there if you name one, and
+  like any model Arty runs on it has to be in `arty_models`. Online means the `auto_model` of your
+  [online models](online-models.md). A remote model is never taken as small or big. With `one_model` on, as shipped, the
+  main model is the only one at home, so `small_model`, `big_model` and `router_model` are ignored.
+- **Who sorts**: the model that is already loaded, in a short second pass before the answer (15 seconds at most, times
+  `side_job_seconds_scale`). A model of 4B or less doesn't sort: plain matching of the words in your rules does. Name a
+  separate `router_model` only where there is room: it is used if it fits in `vram_budget_mb` together with the other
+  models, and otherwise ignored. With only one model to choose from, nothing is asked.
+- **Writing rules for plain matching**: one rule a line, with what it is about and where it goes ("the big model", "the
+  small model", "online", "at home"). The words of the subject have to be in the message; coding, hard, quick, health
+  and money are known as kinds. The first rule that fits wins. A message no rule fits stays on the main model.
+- **Private things stay at home**, whatever the rules or the router say: a message only goes online if it also passes
+  every check under [Letting Arty Choose](online-models.md#letting-arty-choose). So anything about health, money, people
+  or your own things stays, and so do many harmless questions.
+
+### Which rules send something online
+
+Only a rule written in exactly one of these ways does. Capitals, spaces, quotes and `. , : ; !` don't matter. `chess`
+stands for one word of your own, so write one rule for each topic:
+
+- "chess can go online", "chess questions can go online", "chess questions go online"
+- "questions about chess can go online", "questions about chess go online"
+- "send chess online", "send chess questions online", "send questions about chess online"
+- "everything can go online", "everything goes online", "send everything online"
+
+**Every other rule is a "never online" rule**, also one with a spelling mistake, one that only names the small or big model,
+and one Arty doesn't understand. It is about one topic only if the whole rule is written in one of these ways, where `chess`
+stands for one to three words of your own ("gas boilers", "chess or poker"):
+
+- "never send chess online", "don't send chess online", "never send anything about chess online"
+- "chess never goes online", "chess stays home", "chess stays local"
+- "keep chess at home", "keep chess local"
+- "chess questions stay home", "chess questions never go online"
+- "chess goes to the big model", "chess questions use the small model": also means chess never goes online by itself
+
+Capitals, quotes, a full stop at the end and "please" don't matter. Any one of the topic's words keeps a message at home.
+
+**A rule in any other words means nothing goes online automatically**, even if it names a topic: "never consult an online
+model", "keep my diary at home", "boilers can't go online", "everything goes online except chess". So does one of the ways
+above:
+
+- with a word that is no real topic, or is spelled nearly like one: data, chats, information, everything, important, my. That
+  can catch a real topic too, such as "history" or "mother" (nearly "other").
+- with a word that ends in -ing right after "keep". Write "never send cooking online" instead of "keep cooking at home".
+
+Arty then says so where the rule keeps a reply at home, and in the brain's log when it reads your rules: "I read that as:
+nothing goes online automatically. To keep only one topic home, say: keep \<topic> at home."
+
+- A "never online" rule wins over a rule that sends something online. It looks at every message you sent in the chat.
+- Arty can't see that a misspelt topic means another word: "never send boliers online" doesn't cover boilers. It reads
+  rules in English only.
+
+"Never online" rules are your rules, not the router's: they also hold while the router is off (`enabled` is `false`), for
+every choice made for you: the router, Arty Auto, a takeover, agent mode, a main, coding or picture model that is itself
+remote, background jobs and a job handed to another model. If no home model is left to answer, Arty says that a rule keeps it at
+home. An online model you pick yourself still answers. The reply then says, once in a chat, that one of your rules keeps
+this topic at home and that you picked an online model.
+
+### When the router can't decide
+
+- **When the router fails**, is too slow or answers badly, Arty picks the model as it does without it. Your "never
+  online" rules still hold then.
+- **For one message**: start or end it with "use the big model for this" (or small, or online). That also works in a chat
+  with a picked model. Going online still has to pass the checks.
+- The steps of a reply show the model and the reason. Coding agents, background jobs, messages
+  with a picture, recording or file, and quick replies that need no model (a sum, a reminder, the weather) are not sorted.
+  When an app runs its own tools, the later steps stay on the model chosen for the message.
 
 ## Safety
 

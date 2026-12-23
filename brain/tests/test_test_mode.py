@@ -68,8 +68,8 @@ SAVE_WORDS = {
 }
 CARRIES_THE_MARK = ("carrying(", "copy_context().run", "keeping_the_tool(", "limits)", "self._run,", "start_thread")
 THREADS_THAT_NEED_NO_MARK = {
-    "alerts.py": 1, "brain.py": 8, "engine_guard.py": 1, "fail_cases.py": 1, "held_actions.py": 1, "keepalive.py": 1, "model_choice.py": 3,
-    "models.py": 1, "online_calls.py": 1, "pc_turn.py": 1, "picture_service.py": 1, "reply_wait.py": 1, "scheduler.py": 1,
+    "alerts.py": 1, "brain.py": 9, "engine_guard.py": 1, "fail_cases.py": 1, "held_actions.py": 1, "keepalive.py": 1, "model_choice.py": 3,
+    "model_check_up.py": 1, "models.py": 1, "online_calls.py": 1, "pc_turn.py": 1, "picture_service.py": 1, "reply_wait.py": 1, "scheduler.py": 1,
     "speaking_voice.py": 1, "turn_compare.py": 1}
 
 
@@ -102,7 +102,7 @@ class TheField(TryoutTurns):
 
     def test_a_group_and_every_other_acting_route_refuse_it(self):
         for path in ("/v1/persona", "/v1/groups/chat", "/v1/tasks", "/v1/schedules", "/v1/notify", "/v1/calendar", "/v1/tools/note_save",
-                     "/v1/chat/compare"):
+                     "/v1/chat/compare", "/v1/meetings"):
             with self.subTest(path=path):
                 status, body = self.post(path, {"test": TEST_ID, "message": "x", "title": "x", "arguments": {"text": "x"}})
                 self.assertEqual(status, 400, body)

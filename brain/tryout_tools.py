@@ -52,7 +52,7 @@ RUNS_FOR_REAL = frozenset({
     "schedule_task", "cancel_scheduled", "start_background_task", "add_watcher", "set_daily_briefing", "set_inbox_tidy",
     "always_allow_inbox_change", "pause_job", "resume_job", "delete_job", "cancel_task", "move_task_first", "notify_user",
     "calculate", "date_maths", "date_facts", "place_time", "clock_maths", "convert_units", "convert_currency", "currency_facts",
-    "work_out", "check_price", "read_web_page", "read_attached_file", "spreadsheet", "identify_song", "analyse_sound",
+    "work_out", "security_reference", "check_price", "read_web_page", "read_attached_file", "spreadsheet", "identify_song", "analyse_sound",
     "read_image_text", "look_at_attachment", "convert_file", "send_file", "send_picture", "send_screenshot"})
 HELD_BACK = frozenset({
     "email_draft", "email_send", "email_reply", "workspace__email_draft_link", "workspace__gmail_send",

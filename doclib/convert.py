@@ -40,6 +40,14 @@ class Section(NamedTuple):
     body: str
 
 
+class Page(NamedTuple):
+    title: str
+    url: str
+    sections: list[Section]
+    about: str = ""
+    dated: str = ""
+
+
 def main_marker(html: str) -> str:
     if 'role="main"' in html:
         return "role-main"

@@ -66,6 +66,7 @@ _cache_lock = threading.Lock()
 _alias_warning = {"refused": None}
 _refresh_lock = threading.Lock()
 _pulls: set[str] = set()
+pick_listeners: list = []
 _engine_names: dict[str, tuple[float, str]] = {}
 
 
@@ -731,6 +732,11 @@ def _write_main_model(name: str):
     os.replace(temporary, CONFIG_FILE)
 
 
+def tell_pick_listeners(name: str):
+    for listener in pick_listeners:
+        listener(name)
+
+
 def describe(model: dict) -> str:
     size = f"{model['billions']:g}B" if model["billions"] else "size unknown"
     extras = (", can see images" if model["vision"] else "") + ("" if model["tools"] else ", no tools")
@@ -765,6 +771,7 @@ def switch(name: str, current: str, notify_send) -> str:
         if not usable(model):
             return "Not switching: " + TOOLLESS_REFUSAL.format(name=name)
         _write_main_model(model["name"])
+        tell_pick_listeners(model["name"])
         return f"Switched my main model to {describe(model)}, from {current}. It applies from the next message."
     if name in _pulls:
         return f"{name} is already downloading; I'll switch when it's done."
@@ -784,6 +791,7 @@ def _pull_then_switch(name: str, previous: str, notify_send):
         else:
             _write_main_model(model["name"])
             notify_send("Arty: model switched", f"Now running on {describe(model)} (was {previous}).", category=notify.ARTY)
+            tell_pick_listeners(model["name"])
     except (urllib.error.URLError, TimeoutError) as error:
         log.error("pull of %s failed: %s", name, error)
         notify_send("Arty: model download failed", f"{name}: {error}", category=notify.ARTY)
@@ -812,6 +820,10 @@ def vram_in_use() -> int:
 def _size_on_card(name: str, budget_bytes: int) -> int:
     found = next((m for m in installed() if m["name"] == name), None)
     return int(found["bytes"] * LOAD_OVERHEAD) if found and found.get("bytes") else budget_bytes
+
+
+def fit_together(names: set[str], budget_bytes: int) -> bool:
+    return sum(_size_on_card(name, budget_bytes) for name in names) <= budget_bytes
 
 
 def is_loaded(name: str) -> bool:
@@ -891,6 +903,8 @@ def handoff_tool(config: dict, definition: dict) -> dict:
 
 def ask(name: str, prompt: str, config: dict, keep_alive=0) -> str:
     """One-shot question to another installed model (no tools, no memory), for delegating a job."""
+    import online_sharing
+
     if not prompt.strip():
         return "Give the other model the full job to do."
     if config.get("one_model") is True and name.strip() != config.get("model"):
@@ -911,4 +925,6 @@ def ask(name: str, prompt: str, config: dict, keep_alive=0) -> str:
                         timeout=900)
     except (urllib.error.URLError, TimeoutError) as error:
         return reply_steps.failed(f"{name} didn't answer: {error}")
+    except online_sharing.MustStayHome as error:
+        return reply_steps.failed(f"{name} wasn't asked: {error}")
     return f"{model['name']} says:\n{(reply.get('message') or {}).get('content', '').strip()}"

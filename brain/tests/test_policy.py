@@ -4,6 +4,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import isolated_state  # noqa: E402
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
+
 from policy import approval_reason, remember_tool_result  # noqa: E402
 
 RULES = {"always": ["homelab__restart_guest", "homelab__start_guest", "homelab__pufferpanel_power"]}

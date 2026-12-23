@@ -12,7 +12,7 @@ import weather
 
 from screen_review import TRAINER_URL_SETTING
 from settings import (ARTY_ENGINE_URL, CODE_RUNNER_URL, HUB_URL, OUTBOUND_KNOWN_HOSTS, OWN_APPS_FILE, PUBLIC_URL,
-                      STARFIRE_URL)
+                      STARFIRE_URL, VOICE_CHECKER_URL)
 
 ADDRESS_SUFFIX = "_URL"
 MAIL_HOST_SETTINGS = ("MAIL_IMAP_HOST", "MAIL_SMTP_HOST")
@@ -37,7 +37,7 @@ def trainer_address(config: dict) -> str:
 def service_addresses(config: dict) -> list[str]:
     return [HUB_URL, ARTY_ENGINE_URL, PUBLIC_URL, STARFIRE_URL, CODE_RUNNER_URL, media.FILES_PUBLIC_URL,
             local_docs.LIBRARY_URL, sharing.SEARXNG_URL, *BUILT_IN_SERVICES, *own_app_addresses(), *mail_hosts(),
-            *online_models.addresses(),
+            *online_models.addresses(), VOICE_CHECKER_URL,
             *connections.listed_own_apps(OWN_APPS_FILE), trainer_address(config), *OUTBOUND_KNOWN_HOSTS]
 
 

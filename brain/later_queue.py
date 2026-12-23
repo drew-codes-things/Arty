@@ -12,6 +12,7 @@ import confidence_check
 import date_gap
 import desktop_look
 import check_in_chat
+import coach_chat
 import digest_chat
 import engine_guard
 import gpu_queue
@@ -106,7 +107,7 @@ TARGETS = (r"list|lists|note|notes|reminders?|calendar|diary|meetings?|appointme
 CHANGE_OR_SEND = re.compile(rf"{REQUEST_START}(?:(?:{ALWAYS_ACTIONS})\b|(?:{TARGET_ACTIONS})\b(?:\W+\w+){{0,5}}?\W+(?:{TARGETS})\b|"
                             r"(?:tell|let|ask) (?!me\b|us\b|you\b)\w+)", re.IGNORECASE)
 LATER_READ_TOOLS = frozenset({"calculate", "clock_maths", "convert_currency", "convert_units", "currency_facts", "date_facts",
-                              "date_maths", "place_time", "weather", "work_out", "read_web_page", "check_price", "calendar_events",
+                              "date_maths", "place_time", "weather", "work_out", "security_reference", "read_web_page", "check_price", "calendar_events",
                               "calendar_app_events", "deadlines_show", "list_show", "list_scheduled", "note_search",
                               "recall_conversations", "research__web_search", "research__read_document", "research__search_library",
                               "fetch__fetch", "memory__read_graph", "memory__search_nodes", "memory__open_nodes"})
@@ -189,7 +190,7 @@ def starts_a_quick_change(said: str) -> bool:
         bool(weekly_recap.DONT_SEND.match(plain)),
         mood_notes.is_a_request(plain), bool(follow_ups.STOP_ASKING.match(plain)),
         desktop_look.is_request(plain), bool(desktop_look.GRANT.search(plain) or desktop_look.REVOKE.search(plain)),
-        digest_chat.is_request(plain), check_in_chat.is_request(plain), style.is_learn_request(plain), memory_tidy.is_restore_request(plain),
+        digest_chat.is_request(plain), check_in_chat.is_request(plain), coach_chat.is_request(plain), style.is_learn_request(plain), memory_tidy.is_restore_request(plain),
         quick.list_add(plain) is not None, quick.calendar_add(plain) is not None, bool(schedules.CANCEL_REMINDER.match(plain)),
     ))
 

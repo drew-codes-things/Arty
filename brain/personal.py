@@ -9,6 +9,7 @@ import threading
 import time
 from datetime import datetime
 
+import meeting_notes
 import store
 import tryout_places
 import turn_limits
@@ -51,6 +52,9 @@ def deck_cards(deck) -> list[tuple[str, str, str]]:
 def init(starter_deck=None):
     with store.write_lock, store.connect() as connection:
         connection.executescript(SCHEMA)
+        if "meeting_id" not in {row["name"] for row in connection.execute("PRAGMA table_info(notes)")}:
+            connection.execute("ALTER TABLE notes ADD COLUMN meeting_id TEXT")
+        connection.execute("CREATE INDEX IF NOT EXISTS notes_meeting ON notes(meeting_id)")
         cards = deck_cards(starter_deck)
         if cards and connection.execute("SELECT COUNT(*) FROM cards").fetchone()[0] == 0:
             now = time.time()
@@ -141,6 +145,7 @@ def list_clear(list_name) -> str:
 # ---------- notes ----------
 
 NOTE_CHARS = 4000
+NO_NOTES_MATCH = "No notes match that."
 
 
 def note_save(text, limit: int = NOTE_CHARS) -> str:
@@ -156,20 +161,29 @@ def insert_note(connection, text: str) -> int:
     return connection.execute("INSERT INTO notes (text, created) VALUES (?, ?)", (text, time.time())).lastrowid
 
 
-def _shown_note(text: str) -> str:
+def _shown_note(text: str, query: str) -> str:
+    if meeting_notes.is_meeting(text):
+        return meeting_notes.shown(text, query)
     if len(text) <= NOTE_SEARCH_CHARS:
         return text
     return text[:NOTE_SEARCH_CHARS] + f"... (cut: the full note is {len(text)} characters)"
 
 
 def note_search(query="") -> str:
-    words = [w for w in re.findall(r"\w+", str(query or "").lower()) if len(w) > 2]
+    query = str(query or "")
+    words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2]
     with store.connect() as connection:
         rows = connection.execute("SELECT id, text, created FROM notes ORDER BY id DESC").fetchall()
     found = [r for r in rows if all(w in r["text"].lower() for w in words)] if words else rows
+    by_number = {r["id"]: r for r in rows}
+    meetings = meeting_notes.asked_about({number: r["text"] for number, r in by_number.items()}, query, datetime.now())
+    if meetings is not None:
+        found = [by_number[number] for number in meetings] + [r for r in found if not meeting_notes.is_meeting(r["text"])]
+    found = found[:NOTE_RESULTS]
     if not found:
-        return "No notes match that." if words else "There are no notes yet."
-    return "Notes:\n" + "\n".join(f"#{r['id']} ({datetime.fromtimestamp(r['created']):%d %b}): {_shown_note(r['text'])}" for r in found[:NOTE_RESULTS])
+        return NO_NOTES_MATCH if words else "There are no notes yet."
+    opening = f"Notes:\n{meeting_notes.WHO_IS_WHO}\n" if any(meeting_notes.is_meeting(r["text"]) for r in found) else "Notes:\n"
+    return opening + "\n".join(f"#{r['id']} ({datetime.fromtimestamp(r['created']):%d %b}): {_shown_note(r['text'], query)}" for r in found)
 
 
 def note_delete(note_id) -> str:
@@ -320,7 +334,8 @@ TOOLS = {
         "note_save", "Save a note for the user (something to look up later, e.g. 'the router password is on the back').",
         {"text": {"type": "string"}}, ["text"])),
     "note_search": (lambda a: note_search(a.get("query", "")), _tool(
-        "note_search", "Find the user's notes by a few words (or list the latest with no words).", {"query": {"type": "string"}}, [])),
+        "note_search", "Find the user's notes by a few words (or list the latest with no words). Notes of recorded meetings are here too: "
+                       "for what was said, agreed or promised in one, give the word meeting and its day.", {"query": {"type": "string"}}, [])),
     "note_delete": (lambda a: note_delete(a.get("note_id")), _tool(
         "note_delete", "Delete a note by its #number.", {"note_id": {"type": "integer"}}, ["note_id"])),
     "deadline_add": (lambda a: deadline_add(a.get("title"), a.get("when"), a.get("notes", "")), _tool(

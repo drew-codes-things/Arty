@@ -18,8 +18,8 @@ KEEPS_NOTHING = frozenset({
     "workspace__browser_read", "workspace__browser_back", "workspace__browser_scroll", "workspace__gmail_unread",
     "recall_conversations", "list_scheduled", "list_tasks", "list_models", "list_jobs", "calendar_events", "calendar_app_events",
     "weather", "week_recap", "list_show", "note_search", "deadlines_show", "quiz_next", "quiz_progress", "calculate", "date_maths",
-    "date_facts", "place_time", "clock_maths", "convert_units", "convert_currency", "currency_facts", "work_out", "read_web_page",
-    "check_price", "read_attached_file", "spreadsheet", "identify_song", "analyse_sound", "read_image_text", "look_at_attachment",
+    "date_facts", "place_time", "clock_maths", "convert_units", "convert_currency", "currency_facts", "work_out", "security_reference",
+    "read_web_page", "check_price", "read_attached_file", "spreadsheet", "identify_song", "analyse_sound", "read_image_text", "look_at_attachment",
     "email_inbox", "email_read", "tasks_today", "read_later_list", "keep_search"})
 RUNS_WHEN_ASKED = {
     "memory__create_entities": ("keep",), "memory__add_observations": ("keep",), "memory__create_relations": ("keep",),

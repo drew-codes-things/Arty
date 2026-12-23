@@ -5,21 +5,24 @@ import tempfile
 from pathlib import Path
 
 FOLDER = Path(tempfile.mkdtemp(prefix="arty-test-state-"))
+DATABASE = Path(tempfile.mkdtemp(prefix="arty-test-database-")) / "arty.db"
 PATHS = {"RECALL_LEFT_OUT_FILE": FOLDER / "left-out-of-recall.json", "RECALL_KEY_FILE": FOLDER / "secrets" / "recall-left-out.key",
          "LEARNED_LOG": FOLDER / "learned.jsonl", "MEMORY_VERSIONS_FILE": FOLDER / "memory-versions.jsonl",
          "FAIL_CASES_DIR": FOLDER / "fail-cases", "MEMORY_EVIDENCE_FILE": FOLDER / "memory-evidence.json",
          "MEMORY_DOUBTS_FILE": FOLDER / "memory-doubts.json", "PERSON_MEMORY_FILE": FOLDER / "person-memory.json",
          "PERSONA_IMPORT_FILE": FOLDER / "persona-import.json", "TURN_SOURCES_FILE": FOLDER / "turn-sources.json",
          "MOOD_NOTES_FILE": FOLDER / "mood-notes.json", "MADE_MOVES_FILE": FOLDER / "made-moves.json",
-         "UNREAD_TIME_FILE": FOLDER / "unread-time.json"}
+         "UNREAD_TIME_FILE": FOLDER / "unread-time.json", "COACH_RULES_FILE": FOLDER / "coach-rules.json",
+         "WRITING_VOICE_FILE": FOLDER / "writing-voice.json"}
+ADD_ON_STATE_FILES = Path(__file__).resolve().parents[1] / "local_addon" / "tests" / "state-files.txt"
 LIVE_FOLDER = Path("/srv/ai")
 KEPT_BETWEEN_MODULES = Path(tempfile.mkdtemp(prefix="arty-test-files-"))
-DATABASE = Path(tempfile.mkdtemp(prefix="arty-test-database-")) / "arty.db"
 READ_WHEN_IMPORTED = {
     "APP_ACTIONS_STATE": ("app_actions", "STATE_FILE"), "CALENDAR_REMINDED": ("calendar_feed", "REMINDED_FILE"),
     "DESKTOP_LOOK_STATE": ("desktop_look", "STATE_FILE"), "EMAIL_WATCH_STATE": ("email_watch", "STATE_FILE"),
     "EXPIRY_STATE": ("expiry", "STATE_FILE"), "FOLLOW_UPS_STATE": ("follow_ups", "STATE_FILE"),
     "HELD_ACTIONS_STATE": ("held_actions", "STATE_FILE"), "MEMORY_TIDY_STATE": ("memory_tidy", "STATE_FILE"),
+    "MODEL_LEVELS_STATE": ("model_levels", "STATE_FILE"),
     "OUTBOUND_LOG": ("outbound_watch", "LOG_FILE"), "QUIET_HOURS_STATE": ("quiet_hours", "STATE_FILE"),
     "REVISION_OFFERS_STATE": ("revision_plan", "OFFERS_FILE"), "ROOM_NOTES_STATE": ("room_notes", "STATE_FILE"),
     "SERVER_ALERTS_STATE": ("server_alerts", "STATE_FILE"), "STYLE_FILE": ("style", "STYLE_FILE"),
@@ -27,6 +30,10 @@ READ_WHEN_IMPORTED = {
     "BRAIN_FILES": ("media", "FILES_DIR"), "BRAIN_SHARES": ("share_links", "SHARES_DIR")}
 WRITTEN_BY_MANY_MODULES = {"MEMORY_ARCHIVE_FILE": KEPT_BETWEEN_MODULES / "archived-facts.jsonl", "BRAIN_FILES": KEPT_BETWEEN_MODULES / "files",
                            "BRAIN_SHARES": KEPT_BETWEEN_MODULES / "shares"}
+
+
+def add_on_state_files() -> list[list[str]]:
+    return [line.split() for line in ADD_ON_STATE_FILES.read_text().splitlines()] if ADD_ON_STATE_FILES.is_file() else []
 
 
 def start_an_empty_record_of_earlier_replies() -> None:
@@ -57,6 +64,8 @@ def isolate() -> None:
     start_an_empty_record_of_earlier_replies()
     for setting, path in PATHS.items():
         os.environ[setting] = str(path)
+    for setting, name in add_on_state_files():
+        os.environ.setdefault(setting, str(FOLDER / name))
     move_out_of_the_live_folder()
     move_the_live_database()
     if (memory_facts := sys.modules.get("memory_facts")) is not None:

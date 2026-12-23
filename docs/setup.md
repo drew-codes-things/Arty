@@ -196,8 +196,8 @@ It also installs the docs library (`doclib/` in `/srv/ai/doclib`, the `docs-libr
 only the container itself and its Docker network) and a timer that refreshes it every Sunday at 04:30. The library
 starts empty: build it once with `pct exec 104 -- systemctl start docs-library-refresh`, which downloads the
 documentation and builds the index in `/srv/ai/docs-library` (about 750 MB; it downloads nothing while less than 8 GB
-is free). Until then coding questions read the web as before. On a new server `provision.sh` also adds the library to
-SearXNG as the `local docs` engine; it leaves an existing `/srv/ai/searxng/settings.yml` alone.
+is free). Until then coding questions read the web as before, and Arty says that its security library is empty. On a new
+server `provision.sh` also adds the library to SearXNG as the `local docs` engine; it leaves an existing `/srv/ai/searxng/settings.yml` alone.
 
 Check it's up:
 
@@ -205,6 +205,35 @@ Check it's up:
 pct exec 104 -- systemctl is-active arty-engine tool-hub brain docs-library
 pct exec 104 -- cat /srv/ai/secrets/arty-api.txt
 ```
+
+#### The security sources in the docs library
+
+The same download, index and service also hold the reference text for security questions. Each file is fetched only from
+its official address over HTTPS (a redirect to anywhere else is refused), and nothing downloaded is ever run:
+
+| Source | Fetched from | Largest download | Licence |
+|---|---|---|---|
+| `owasp-cheat-sheets` | `codeload.github.com/OWASP/CheatSheetSeries` | 150 MB | CC BY-SA 4.0, OWASP Foundation and contributors |
+| `owasp-top-ten` | `codeload.github.com/OWASP/Top10` | 400 MB | CC BY-SA 4.0, OWASP Foundation and contributors |
+| `mitre-attack` | `raw.githubusercontent.com/mitre-attack/attack-stix-data` (Enterprise, STIX) | 200 MB | MITRE ATT&CK terms of use, with their notice |
+| `mitre-cwe` | `cwe.mitre.org/data` | 50 MB | MITRE CWE terms of use, with their notice |
+| `nvd-<year>`, this year and the four before | `nvd.nist.gov/feeds/json/cve` | 100 MB each | Public domain (NIST) |
+| `cisa-kev` | `www.cisa.gov/sites/default/files/feeds` | 30 MB | Public domain (CISA) |
+
+A download that is cut off carries on where it stopped the next time, when the site allows it. A file that is too large or
+not in the expected format is thrown away and the copy from before stays. A source that has never arrived is left out of the
+index. To fetch only these, name them:
+
+```bash
+pct exec 104 -- python3 /srv/ai/doclib/refresh.py --root /srv/ai/docs-library \
+  --only owasp-cheat-sheets owasp-top-ten mitre-attack mitre-cwe cisa-kev nvd-2026
+```
+
+Each refresh also records when a source was last checked, even when nothing on the site had changed. Arty calls CVE data old
+when that check is over 30 days ago, not when the file is.
+
+The library answers security questions at `/search?topic=security`; every other search leaves these entries out, so they
+never turn up in coding answers. The licence of each source is stored with it (`/sources`) and shown under the answers.
 
 ### 6. Arty's PC
 
@@ -499,6 +528,7 @@ is not set (Proxmox, Uptime Kuma, Nextcloud, PufferPanel, Arty's PC) simply says
 | `PUFFERPANEL_URL`, `PUFFERPANEL_CLIENT_ID`, `PUFFERPANEL_CLIENT_SECRET` | `/srv/ai/secrets/homelab.env` | Game servers |
 | `KEY_PROXY_PLAIN_HTTP` | `/srv/ai/secrets/homelab.env` | Optional: comma-separated plain http addresses the [key proxy](keys.md#the-key-proxy) may send a key to |
 | `CALENDAR_TIMEZONE` | `/srv/ai/secrets/brain.env` | Your calendar's time zone |
+| `ARTY_VOICE_CHECKER_URL` | `/srv/ai/secrets/brain.env` | Optional: your own service that helps compare drafts with your writing voice (see [Writing voice](API.md#writing-voice)); off when empty |
 | `HOMELAB_NAMES` | `/srv/ai/secrets/brain.env` | Comma-separated names of your Proxmox host and guests: a message naming one gets the server status looked up first |
 | `OUTBOUND_KNOWN_HOSTS` | `/srv/ai/secrets/brain.env` | Comma-separated extra hosts the outbound request watch treats as known services, on top of the ones the brain is set up to use (see [API.md](API.md#outbound-request-watch)) |
 | `OUTBOUND_LOG` | `/srv/ai/secrets/brain.env` | Where the outbound request watch writes its log (default `/srv/ai/brain/state/outbound.log`) |

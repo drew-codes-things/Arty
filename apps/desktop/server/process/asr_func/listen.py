@@ -5,7 +5,7 @@ Two ways to use an Ear:
 
   Ear(vad)   phrases: runs for as long as it is open, hands back each
              stretch of speech the VAD finds, and keeps nothing else beyond
-             a short pre-roll. For listening out for her name.
+             a short pre-roll. For listening out for its name.
   Ear()      one: starts capturing straight away, as when you press the mic
              button, and ends at the first long enough pause after you have
              said something, at `max_seconds`, or when finish() is called.
@@ -168,9 +168,9 @@ def wake_match(text, words):
     """If `text` is said to her, return the request in it (possibly empty).
     Otherwise None.
 
-    Her name has to be how the sentence starts, after at most a "hey" or an
+    Arty's name has to be how the sentence starts, after at most a "hey" or an
     "okay", or how it ends: "Arty, what time is it" or "what time is it,
-    Arty". Her name in the middle is someone talking about a arty."""
+    Arty". Its name in the middle is someone talking about a arty."""
     import re
 
     for word in words:

@@ -8,22 +8,25 @@ import subprocess
 import tarfile
 import time
 from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
-from typing import NamedTuple
 
-from doclib.convert import Section, html_sections, markdown_document, rst_document
+from doclib.convert import Page, Section, html_sections, markdown_document, rst_document
 from doclib.fetch import GIT_ARCHIVE, forget_saved_version, read_meta
+from doclib.security_pages import FILE_NAMES, security_pages
 from doclib.sources import (DEBIAN_REFERENCE_PAGE, DEVDOCS_MISSING_LICENCES, DEVDOCS_PAGE, DOTNET_LICENCE, DOTNET_PAGE,
-                            PEP_PAGE, PEPS_LICENCE, PROXMOX_LICENCE, PSF_LICENCE, PYTHON_PAGE, Source)
+                            PEP_PAGE, PEPS_LICENCE, PROXMOX_LICENCE, PSF_LICENCE, PYTHON_PAGE, SECURITY,
+                            SECURITY_LICENCES, Source)
 
 log = logging.getLogger("doclib.build")
 
 SCHEMA = """
 CREATE TABLE sources(key TEXT PRIMARY KEY, family TEXT NOT NULL, version TEXT NOT NULL, name TEXT NOT NULL,
                      licence TEXT NOT NULL, release TEXT NOT NULL, fetched TEXT NOT NULL, sections INTEGER NOT NULL,
-                     first_id INTEGER NOT NULL, last_id INTEGER NOT NULL);
+                     first_id INTEGER NOT NULL, last_id INTEGER NOT NULL, checked TEXT NOT NULL);
 CREATE TABLE sections(id INTEGER PRIMARY KEY, source TEXT NOT NULL, page TEXT NOT NULL, heading TEXT NOT NULL,
-                      url TEXT NOT NULL, body TEXT NOT NULL, has_code INTEGER NOT NULL, about TEXT NOT NULL);
+                      url TEXT NOT NULL, body TEXT NOT NULL, has_code INTEGER NOT NULL, about TEXT NOT NULL,
+                      dated TEXT NOT NULL);
 CREATE VIRTUAL TABLE sections_fts USING fts5(page, heading, body, content='', tokenize='porter unicode61');
 """
 PYTHON_SKIPPED = re.compile(r"(^|/)(_static|_sources|_images|_downloads)/|(^|/)(genindex[^/]*|search|py-modindex|"
@@ -39,14 +42,9 @@ ANCHOR_WORDS = re.compile(r"[^A-Za-z0-9]+")
 DOTNET_PAGES = re.compile(r"^docs/csharp/(?!(?:.*/)?includes/)(.+?)\.md$")
 DOTNET_INDEX_PAGE = re.compile(r"(?:^|/)index$")
 INSERT_BATCH = 2000
+CHECKED_COLUMN = "checked"
+WRITE_WAIT_SECONDS = 30
 TITLE_SEPARATOR = " \u2014 "
-
-
-class Page(NamedTuple):
-    title: str
-    url: str
-    sections: list[Section]
-    about: str = ""
 
 
 def url_with_anchor(url: str, anchor: str) -> str:
@@ -163,6 +161,8 @@ def dotnet_pages(folder: Path) -> Iterator[Page]:
 
 
 def pages_of(source: Source, folder: Path) -> Iterator[Page]:
+    if source.family == SECURITY:
+        return security_pages(source.kind, folder / FILE_NAMES[source.kind])
     if source.kind == "devdocs":
         return devdocs_pages(source, folder)
     if source.kind == "python":
@@ -179,6 +179,8 @@ def pages_of(source: Source, folder: Path) -> Iterator[Page]:
 
 
 def licence_of(source: Source, meta: dict) -> str:
+    if source.family == SECURITY:
+        return SECURITY_LICENCES[source.kind]
     if source.kind == "devdocs":
         stated = plain_text(meta.get("attribution", "")).replace("&copy;", "(c)").replace("&ndash;", "-")
         return stated if stated.strip(". ") else DEVDOCS_MISSING_LICENCES.get(source.location, "not stated by DevDocs")
@@ -201,18 +203,31 @@ def section_rows(source: Source, page: Page) -> Iterator[tuple]:
     for section in page.sections:
         title = section.page_title or page.title
         yield (source.key, title, section.heading, url_with_anchor(page.url, section.anchor), section.body,
-               int("```" in section.body), page.about, anchor_words(section.anchor))
+               int("```" in section.body), page.about, page.dated, anchor_words(section.anchor))
 
 
 def insert_rows(connection: sqlite3.Connection, rows: list[tuple]) -> list[int]:
     ids = []
     for row in rows:
         cursor = connection.execute(
-            "INSERT INTO sections(source, page, heading, url, body, has_code, about) VALUES (?, ?, ?, ?, ?, ?, ?)", row[:7])
+            "INSERT INTO sections(source, page, heading, url, body, has_code, about, dated) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            row[:8])
         connection.execute("INSERT INTO sections_fts(rowid, page, heading, body) VALUES (?, ?, ?, ?)",
-                           (cursor.lastrowid, row[1], f"{row[2]} {row[7]}", row[4]))
+                           (cursor.lastrowid, row[1], f"{row[2]} {row[8]}", row[4]))
         ids.append(cursor.lastrowid)
     return ids
+
+
+def checked_at(meta: dict) -> str:
+    return str(meta.get("checked") or meta.get("fetched", ""))
+
+
+def record_checks(sources: list[Source], raw_dir: Path, database: Path):
+    with closing(sqlite3.connect(database, timeout=WRITE_WAIT_SECONDS)) as connection, connection:
+        if CHECKED_COLUMN not in {row[1] for row in connection.execute("PRAGMA table_info(sources)")}:
+            connection.execute(f"ALTER TABLE sources ADD COLUMN {CHECKED_COLUMN} TEXT NOT NULL DEFAULT ''")
+        connection.executemany(f"UPDATE sources SET {CHECKED_COLUMN} = ? WHERE key = ?",
+                               [(checked_at(read_meta(raw_dir / source.key)), source.key) for source in sources])
 
 
 def index_source(connection: sqlite3.Connection, source: Source, folder: Path) -> int:
@@ -224,10 +239,10 @@ def index_source(connection: sqlite3.Connection, source: Source, folder: Path) -
             batch.clear()
     ids += insert_rows(connection, batch)
     meta = read_meta(folder)
-    connection.execute("INSERT INTO sources VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    connection.execute("INSERT INTO sources VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                        (source.key, source.family, source.version, source.name, licence_of(source, meta),
                         str(meta.get("release") or meta.get("file") or ""), str(meta.get("fetched", "")), len(ids),
-                        min(ids, default=0), max(ids, default=-1)))
+                        min(ids, default=0), max(ids, default=-1), checked_at(meta)))
     connection.commit()
     return len(ids)
 

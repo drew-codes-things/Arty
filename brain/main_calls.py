@@ -135,6 +135,7 @@ def main_for(url: str, body) -> MainModel | None:
 _replying: contextvars.ContextVar[bool] = contextvars.ContextVar("main_calls_replying", default=False)
 _sharing: contextvars.ContextVar[bool] = contextvars.ContextVar("main_calls_sharing", default=False)
 _pinned: contextvars.ContextVar[bool] = contextvars.ContextVar("main_calls_pinned", default=False)
+_busy_seconds: contextvars.ContextVar[float] = contextvars.ContextVar("main_calls_busy_seconds", default=BUSY_WAIT_SECONDS)
 _client_is_here: contextvars.ContextVar[Callable[[], bool] | None] = contextvars.ContextVar("main_calls_client_is_here", default=None)
 
 
@@ -154,6 +155,15 @@ def sharing_the_card():
         yield
     finally:
         _sharing.reset(token)
+
+
+@contextmanager
+def waiting_at_most(seconds: float):
+    token = _busy_seconds.set(seconds)
+    try:
+        yield
+    finally:
+        _busy_seconds.reset(token)
 
 
 def may_use_the_card_mate() -> bool:
@@ -307,7 +317,7 @@ def sent_when_the_card_is_free(body: dict, send, may_send_again: Callable[[], bo
             return sent_with_one_retry(body, send, may_send_again)
         except Exception as error:
             said = said_by(error)
-            out_of_time = clock() - started + BUSY_PAUSE_SECONDS > BUSY_WAIT_SECONDS
+            out_of_time = clock() - started + BUSY_PAUSE_SECONDS > min(_busy_seconds.get(), BUSY_WAIT_SECONDS)
             if out_of_time or client_has_gone() or not is_busy(error, said) or not may_send_again():
                 raise readable_copy(error) from None
             log.info("the engine is busy with another model (%s); asking %s again", turn_limits.for_the_log(said[:200]), body.get("model"))

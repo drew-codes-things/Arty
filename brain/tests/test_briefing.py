@@ -37,7 +37,7 @@ class Briefing(unittest.TestCase):
             connection.execute("DELETE FROM deadlines")
             connection.execute("DELETE FROM schedules")
         patches = [mock.patch.object(briefing.weather, "answer", lambda wanted, place: f"{wanted.title()}: dry, 7 to 13°C."),
-                   mock.patch.object(briefing.calendar_feed, "event_list", lambda days: {"events": [], "problems": []})]
+                   mock.patch.object(briefing.calendar_feed, "event_list", lambda days, since=None: {"events": [], "problems": []})]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
@@ -52,7 +52,7 @@ class Briefing(unittest.TestCase):
         today = datetime.now().replace(hour=15, minute=0, second=0, microsecond=0)
         events = {"events": [{"start": today.isoformat(), "end": today.isoformat(), "all_day": False, "title": "Dentist", "location": ""}],
                   "problems": []}
-        with mock.patch.object(briefing.calendar_feed, "event_list", lambda days: events):
+        with mock.patch.object(briefing.calendar_feed, "event_list", lambda days, since=None: events):
             with store.connect() as connection:
                 connection.execute("INSERT INTO deadlines (title, due, created) VALUES (?, ?, ?)", ("Essay", time.time() + 3 * 86400, time.time()))
             store.create_schedule("Stretch", "", "", "once", today.replace(hour=23, minute=0).timestamp(), "Time to stretch.")

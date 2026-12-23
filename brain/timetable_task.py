@@ -2,7 +2,9 @@ import re
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
+import answer_reading
 import deadlines
+import model_levels
 import one_question
 import time_check
 import timetables
@@ -10,6 +12,7 @@ from archive import message_text
 from deadlines import Deadline
 from style import fill_in_line
 from timetables import Change, Row, Table, clock
+
 
 TOOL = "timetable_pick"
 DESTINATION_THING = "destination"
@@ -203,14 +206,22 @@ def chosen_day(answer: str, question: Question) -> str | None:
     return named if named in question.options else one_question.chosen(answer, list(question.options))
 
 
-def answered(question: Question, answer: str, choices: Choices) -> Choices | None:
+def read_option(question: Question, answer: str, model: str):
+    if not answer or one_question.DECLINES.search(answer):
+        return None
+    options = list(question.options)
+    picked = answer_reading.read(question.text(), {option: option for option in options}, answer, model)
+    return question.values[options.index(picked)] if picked else None
+
+
+def answered(question: Question, answer: str, choices: Choices, model: str = "") -> Choices | None:
     if question.thing == DAY_THING:
-        day = chosen_day(answer, question)
+        day = chosen_day(answer, question) or read_option(question, answer, model)
         return replace(choices, day=day) if day else None
     if question.thing == DESTINATION_THING:
-        picked = one_question.chosen(answer, list(question.options))
+        picked = one_question.chosen(answer, list(question.options)) or read_option(question, answer, model)
         return replace(choices, destination=picked) if picked else None
-    deadline = chosen_time(answer, question)
+    deadline = chosen_time(answer, question) or read_option(question, answer, model)
     return replace(choices, deadline=deadline) if deadline else None
 
 
@@ -311,19 +322,19 @@ def alternates(chat: list[dict]) -> bool:
     return all(message.get("role") == ("user" if index % 2 == 0 else "assistant") for index, message in enumerate(chat))
 
 
-def replayed(task: Task, rows: list[Row], answers: list[tuple[str, str]]):
+def replayed(task: Task, rows: list[Row], answers: list[tuple[str, str]], model: str = ""):
     choices = Choices()
     for asked, answer in answers:
         step = resolved(task, rows, choices)
         if not isinstance(step, Question) or not one_question.was_asked(asked, step.thing, list(step.options)):
             return None
-        choices = answered(step, answer, choices)
+        choices = answered(step, answer, choices, model)
         if choices is None:
             return None
     return resolved(task, rows, choices)
 
 
-def continued(chat: list[dict], rows: list[Row], said: str):
+def continued(chat: list[dict], rows: list[Row], said: str, model: str = ""):
     texts = [message_text(message) for message in chat[:-1]] + [said]
     for asked in range(1, MOST_QUESTIONS + 1):
         start = len(chat) - 1 - 2 * asked
@@ -332,11 +343,11 @@ def continued(chat: list[dict], rows: list[Row], said: str):
         task = task_in(texts[start], rows)
         if task is not None:
             answers = [(texts[start + 2 * step + 1], texts[start + 2 * step + 2]) for step in range(asked)]
-            return task, replayed(task, rows, answers)
+            return task, replayed(task, rows, answers, model)
     return None, None
 
 
-def turn_reply(messages: list[dict], said: str) -> str | None:
+def turn_reply(messages: list[dict], said: str, model: str = "") -> str | None:
     if not is_about_tables(said, messages):
         return None
     tables = timetables.tables_in_messages(messages)
@@ -346,7 +357,7 @@ def turn_reply(messages: list[dict], said: str) -> str | None:
     user_texts = said_by_the_user(messages)
     if task := task_in(said, rows):
         return step_reply(task, rows, changes, resolved(task, rows, Choices()), tables, user_texts)
-    task, step = continued(chat_of(messages), rows, said)
+    task, step = continued(chat_of(messages), rows, said, model)
     return step_reply(task, rows, changes, step, tables, user_texts) if task else None
 
 
@@ -354,8 +365,10 @@ def chat_tables(said: str, messages: list[dict]) -> list[Table]:
     return timetables.tables_in_messages(messages) if is_about_tables(said, messages) else []
 
 
-def checked_model_reply(reply: str, messages: list[dict], tables: list[Table]) -> str:
+def checked_model_reply(reply: str, messages: list[dict], tables: list[Table], model: str = "") -> str:
     if not tables:
         return reply
     rows = [row for table in tables for row in table.rows]
-    return time_check.checked_reply(reply, tables, time_check.times_said(said_by_the_user(messages), rows))
+    level = model_levels.level(model, model_levels.DATES_AND_NUMBERS)
+    return time_check.checked_reply(reply, tables, time_check.times_said(said_by_the_user(messages), rows),
+                                    may_rewrite=level == model_levels.STRICT)

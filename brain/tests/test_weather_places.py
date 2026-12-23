@@ -2,7 +2,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlparse
@@ -198,6 +198,27 @@ class RealPlacesStillWork(unittest.TestCase):
     def test_a_place_ends_before_a_day_or_a_time(self):
         for question in ("weather in Leeds Saturday", "rain in Leeds this afternoon", "weather in Leeds at lunchtime"):
             self.assertEqual(weather.named_place(question), "Leeds", question)
+
+
+class APlaceWithNoUsableTimeZone(unittest.TestCase):
+    def test_the_day_is_the_owners(self):
+        for named in ("auto", "Mars/Base", "../London"):
+            for owner in ("Pacific/Kiritimati", "Pacific/Pago_Pago"):
+                with self.subTest(named=named, owner=owner):
+                    fake, asked_in = FakeOpenMeteo(days=weather.MAX_DAYS), []
+
+                    class Clock(datetime):
+                        @classmethod
+                        def now(cls, tz=None):
+                            asked_in.append(tz.key)
+                            return super().now(tz)
+
+                    with mock.patch.object(weather, "get_json", side_effect=fake), mock.patch.object(weather, "datetime", Clock), \
+                            mock.patch.object(connections, "load_config", return_value={"time_zone": owner}):
+                        reply = weather.answer("will it rain today?", {**HOME, "timezone": named})
+                    self.assertTrue(reply.startswith("Today in Little Harbour:"), reply)
+                    self.assertEqual(asked_in, [owner])
+                    self.assertIn(f"timezone={owner.replace('/', '%2F')}", fake.forecasts[0])
 
 
 if __name__ == "__main__":

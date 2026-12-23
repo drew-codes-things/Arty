@@ -338,7 +338,7 @@ class ChangingThroughTheModel(PictureCase):
     def test_the_tool_is_never_there_in_a_room(self):
         for room, is_there in ((False, True), (True, False)):
             with self.subTest(room=room), self.turn():
-                tools = agent_loop.tools_for_turn(self.config, agent_loop.AgentRun(room=room), False, ((), "", ""))
+                tools = agent_loop.tools_for_turn(self.config, agent_loop.AgentRun(room=room), False)
                 self.assertTrue(tools)
                 self.assertEqual(making.CHANGE_TOOL_DEFINITION in tools, is_there)
 

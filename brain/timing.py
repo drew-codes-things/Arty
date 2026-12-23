@@ -7,6 +7,9 @@ no cron and run once. All times are the server's local time (Europe/London).
 import calendar
 import re
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import spoken_time
 
 WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
 CRON_RANGES = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 6)]
@@ -21,10 +24,14 @@ SPOKEN_AMOUNTS = [(r"\bhalf an hour\b", "30 minutes"), (r"\b(a|an|one) (second|m
                   (r"\ba couple of (seconds|minutes|hours|days|weeks|months)\b", r"2 \1"),
                   (r"\ba few (seconds|minutes|hours|days|weeks|months)\b", r"3 \1")]
 RELATIVE = re.compile(r"in (\d+) (seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?)")
+DAYS_FROM_NOW = re.compile(r"in (\d+) (days?|weeks?|months?) at (\d\d):(\d\d)")
 UNIT_SECONDS = {"sec": 1, "min": 60, "hou": 3600, "hrs": 3600, "hr": 3600, "day": 86400, "wee": 7 * 86400}
+CLOCK_UNITS = ("sec", "min", "hou", "hrs", "hr")
 MAX_AHEAD = timedelta(days=366 * 10)
 TOO_FAR = "That's too far ahead: I can set things up to 10 years away."
 INTERVAL = re.compile(r"every (\d+)([mh])")
+EVERY_FEW_MINUTES = re.compile(r"\*/([1-9]\d*) \* \* \* \*")
+EVERY_FEW_HOURS = re.compile(r"0 \*(?:/([1-9]\d*))? \* \* \*")
 MINUTES_IN_HOUR = 60
 HOURS_IN_DAY = 24
 YEARLY = re.compile(r"\b(every|each|yearly|annually)\b")
@@ -46,8 +53,10 @@ MIDNIGHT = (0, 0)
 SMALL_HOURS_END = (5, 0)
 DAYS_IN_WEEK = 7
 WEEKDAY_YESTERDAY_AHEAD = 6
+UNREAD_TIME = "I couldn't read the time in '{when}'. What time do you mean, e.g. 'tomorrow 18:00'?"
 TIME_PASSED = "That time has already passed."
 LAST_NIGHT_GRACE_DAYS = 1
+DAYS_THAT_NEED_A_TIME = ("today", "tomorrow", "day after tomorrow", "the day after tomorrow")
 
 
 # "at 6" with no am/pm: how people usually mean it (1-6 afternoon/evening, 7-11 morning, 12 midday).
@@ -98,8 +107,8 @@ def _in_part_of_day(clock: tuple[int, int] | None, phrase: str) -> tuple[int, in
     if MORNING_PART.search(phrase) and hour > NOON_HOUR and is_a_bare_hour:
         return hour - NOON_HOUR, minute
     if NIGHT_PARTS.search(phrase):
-        if hour == NOON_HOUR and is_a_bare_hour:
-            return MIDNIGHT
+        if hour == NOON_HOUR:
+            return MIDNIGHT[0], minute
         if (hour - NOON_HOUR, minute) < SMALL_HOURS_END and hour > NOON_HOUR and is_a_bare_hour:
             return hour - NOON_HOUR, minute
         if (hour, minute) < SMALL_HOURS_END:
@@ -157,12 +166,24 @@ def _months_later(moment: datetime, months: int) -> datetime:
     return moment.replace(year=year, month=month, day=min(moment.day, calendar.monthrange(year, month)[1]))
 
 
-def _relative(amount: int, unit: str, exact_now: datetime) -> datetime:
+def on_the_wall(at: float, zone: ZoneInfo | None) -> datetime:
+    return datetime.fromtimestamp(at, zone).replace(tzinfo=None)
+
+
+def _by_the_clock(start: datetime, seconds: int, zone: ZoneInfo | None) -> datetime:
+    if seconds > MAX_AHEAD.total_seconds():
+        raise ValueError(TOO_FAR)
+    return on_the_wall(start.replace(tzinfo=zone).timestamp() + seconds, zone)
+
+
+def _relative(amount: int, unit: str, exact_now: datetime, zone: ZoneInfo | None) -> datetime:
     try:
         if unit.startswith("month"):
             if amount > MAX_AHEAD.days // 28:
                 raise ValueError(TOO_FAR)
             at = _months_later(exact_now, amount)
+        elif unit[:3] in CLOCK_UNITS:
+            at = _by_the_clock(exact_now, amount * UNIT_SECONDS[unit[:3]], zone)
         else:
             at = exact_now + timedelta(seconds=amount * UNIT_SECONDS[unit[:3]])
     except (OverflowError, OSError):
@@ -170,6 +191,10 @@ def _relative(amount: int, unit: str, exact_now: datetime) -> datetime:
     if at - exact_now > MAX_AHEAD:
         raise ValueError(TOO_FAR)
     return at
+
+
+def _first_of_even_repeats(cron: str, now: datetime, zone: ZoneInfo | None) -> datetime:
+    return _by_the_clock(now, int((next_run(cron, now) - now).total_seconds()), zone)
 
 
 def _repeat_every(amount: int, unit: str) -> str:
@@ -182,8 +207,17 @@ def _repeat_every(amount: int, unit: str) -> str:
     return f"0 */{amount} * * *" if HOURS_IN_DAY % amount == 0 else f"every {amount}h"
 
 
+def in_plain_words(when: str) -> str:
+    spoken = spoken_time.read(when)
+    if spoken:
+        return spoken.written()
+    if spoken_time.is_unsure(when):
+        raise ValueError(UNREAD_TIME.format(when=when.strip()))
+    return spoken_time.in_digits(when)
+
+
 def _spoken_plainly(when: str) -> str:
-    phrase = " ".join(when.lower().replace(",", " ").split())
+    phrase = " ".join(in_plain_words(when).lower().replace(",", " ").split())
     for spoken, plain in SPOKEN_AMOUNTS:
         phrase = re.sub(spoken, plain, phrase)
     return phrase
@@ -193,7 +227,12 @@ def counts_from_now(when: str) -> bool:
     return RELATIVE.fullmatch(_spoken_plainly(when)) is not None
 
 
-def parse_when(when: str, now: datetime | None = None) -> tuple[str | None, datetime, str]:
+def _is_open_today(when: str, clock: tuple[int, int]) -> bool:
+    spoken = spoken_time.read(when)
+    return spoken is not None and spoken.day == "today" and spoken.is_open() and clock[0] < NOON_HOUR
+
+
+def parse_when(when: str, now: datetime | None = None, zone: ZoneInfo | None = None) -> tuple[str | None, datetime, str]:
     """Return (cron or None for one-off, first run time, human description). Raises ValueError."""
     exact_now = (now or datetime.now()).replace(microsecond=0)
     now = exact_now.replace(second=0)
@@ -219,17 +258,25 @@ def parse_when(when: str, now: datetime | None = None) -> tuple[str | None, date
 
     relative = RELATIVE.fullmatch(phrase)
     if relative:
-        at = _relative(int(relative.group(1)), relative.group(2), exact_now)
+        at = _relative(int(relative.group(1)), relative.group(2), exact_now, zone)
+        return None, at, f"once at {at:%a %d %b %H:%M}"
+
+    later_day = DAYS_FROM_NOW.fullmatch(phrase)
+    if later_day:
+        amount, unit, hour, minute = later_day.groups()
+        at = _relative(int(amount), unit, exact_now, zone).replace(hour=int(hour), minute=int(minute), second=0)
         return None, at, f"once at {at:%a %d %b %H:%M}"
 
     every = re.fullmatch(r"every (\d+) (minute|hour)s?", phrase)
     if every:
         cron = _repeat_every(int(every.group(1)), every.group(2) + "s")
-        return cron, next_run(cron, now), phrase
+        return cron, _first_of_even_repeats(cron, now, zone), phrase
     if phrase in ("hourly", "every hour"):
-        return "0 * * * *", next_run("0 * * * *", now), "every hour"
+        return "0 * * * *", _first_of_even_repeats("0 * * * *", now, zone), "every hour"
 
     clock = _in_part_of_day(_clock(phrase), f"{phrase} after work" if after_work else phrase)
+    if clock is None and spoken_time.has_an_unread_time(phrase):
+        raise ValueError(UNREAD_TIME.format(when=when.strip()))
     if clock is None:  # "tomorrow morning", "tonight": a sensible time for that part of the day
         clock = next((time for part, time in PARTS_OF_DAY if re.search(rf"\b{part}\b", phrase)), None)
     dated = re.search(r"\b(\d{4})-(\d{2})-(\d{2})\b", phrase)
@@ -254,6 +301,8 @@ def parse_when(when: str, now: datetime | None = None) -> tuple[str | None, date
         at = now.replace(hour=clock[0], minute=clock[1])
         if day_word:
             at += timedelta(days=_days_ahead(day_word.group(1), clock, phrase, now))
+            if at <= now and _is_open_today(when, clock):
+                at += timedelta(hours=NOON_HOUR)
             if at <= now:
                 raise ValueError("That time has already passed today.")
         elif at <= now:
@@ -285,6 +334,8 @@ def parse_when(when: str, now: datetime | None = None) -> tuple[str | None, date
             if at <= now:
                 at += timedelta(days=7)
             return None, at, f"once at {at:%a %d %b %H:%M}"
+        if NIGHT_PARTS.search(phrase) and clock < SMALL_HOURS_END:
+            named = sorted((index + 1) % DAYS_IN_WEEK for index in named)
         days, label = ",".join(str(index) for index in named), ", ".join(WEEKDAYS[index].title() + "s" for index in named)
     cron = f"{minute} {hour} * * {days}"
     return cron, next_run(cron, now), f"{label} at {hour:02d}:{minute:02d}"
@@ -321,6 +372,24 @@ def _parse_cron(cron: str) -> list[set[int]]:
         raise ValueError(f"bad cron expression: {error}") from None
 
 
+def even_gap(cron: str) -> timedelta | None:
+    if interval := INTERVAL.fullmatch(cron):
+        amount = int(interval[1])
+        return timedelta(minutes=amount) if interval[2] == "m" else timedelta(hours=amount)
+    if (minutes := EVERY_FEW_MINUTES.fullmatch(cron)) and MINUTES_IN_HOUR % int(minutes[1]) == 0:
+        return timedelta(minutes=int(minutes[1]))
+    if (hours := EVERY_FEW_HOURS.fullmatch(cron)) and HOURS_IN_DAY % int(hours[1] or 1) == 0:
+        return timedelta(hours=int(hours[1] or 1))
+    return None
+
+
+def following_moment(cron: str, due: float, now: float, zone: ZoneInfo | None) -> float:
+    if gap := even_gap(cron):
+        seconds = gap.total_seconds()
+        return due + seconds * max(1, (now - due) // seconds + 1)
+    return following_run(cron, on_the_wall(due, zone), on_the_wall(now, zone)).replace(tzinfo=zone).timestamp()
+
+
 def following_run(cron: str, due: datetime, now: datetime) -> datetime:
     upcoming = next_run(cron, due)
     return upcoming if upcoming > now else next_run(cron, now)
@@ -335,10 +404,8 @@ def repeats_within_a_day(cron: str) -> bool:
 
 def next_run(cron: str, after: datetime) -> datetime:
     """The first time strictly after `after` that matches the cron expression."""
-    if interval := INTERVAL.fullmatch(cron):
-        amount = int(interval.group(1))
-        step = timedelta(minutes=amount) if interval.group(2) == "m" else timedelta(hours=amount)
-        return after.replace(second=0, microsecond=0) + step
+    if INTERVAL.fullmatch(cron):
+        return after.replace(second=0, microsecond=0) + even_gap(cron)
     minutes, hours, days, months, weekdays = _parse_cron(cron)
     any_day, any_weekday = cron.split()[2] == "*", cron.split()[4] == "*"
     candidate = after.replace(second=0, microsecond=0) + timedelta(minutes=1)

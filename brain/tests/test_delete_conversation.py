@@ -1,6 +1,7 @@
 import http.client
 import json
 import os
+import sqlite3
 import stat
 import time
 import sys
@@ -34,6 +35,7 @@ import brain  # noqa: E402
 import later_queue  # noqa: E402
 import memory_facts  # noqa: E402
 import recall_left_out  # noqa: E402
+import reminder_replies  # noqa: E402
 import personal  # noqa: E402
 import ratings  # noqa: E402
 import store  # noqa: E402
@@ -186,6 +188,29 @@ class DeleteConversation(unittest.TestCase):
         self.assertEqual(len(turn_records.records.items), 1)
         self.assertEqual(self.request(f"/v1/conversations/{FIRST}")[0], 200)
         self.assertEqual(len(turn_records.records.items), 0)
+
+    def test_the_record_of_which_reminders_a_reply_made_goes_too(self):
+        self.say(FIRST, "remind me at six", "Done")
+        held = brain.conversation_key([], "", brain.Caller("", archive.chat_key(FIRST), brain.TURN_OWNER))
+        turn = reminder_replies.Turn(held, [{"role": "user", "content": "remind me at six"}])
+        turn.reminders.append((1, 1.0))
+        turn.keep("Done")
+        asked = [{"role": "user", "content": "remind me at six"}, {"role": "assistant", "content": "Done"},
+                 {"role": "user", "content": "never mind"}]
+        self.assertNotEqual(reminder_replies.told_before(held, asked), reminder_replies.NOTHING)
+        self.assertEqual(self.request(f"/v1/conversations/{FIRST}")[0], 200)
+        self.assertEqual(reminder_replies.told_before(held, asked), reminder_replies.NOTHING)
+        self.assertIsNone(store.reminder_reply(*reminder_replies.key_of(held, "Done", "remind me at six")))
+
+    def test_a_reminder_record_that_cannot_be_forgotten_still_lets_the_delete_finish(self):
+        self.say(FIRST, "remind me at six", "Done")
+        self.say(SECOND, "remind me at seven", "Done")
+        held = brain.conversation_key([], "", brain.Caller("", archive.chat_key(SECOND), brain.TURN_OWNER))
+        store.keep_reminder_reply(held, "kept", {"reminders": [[2, 2.0]]}, reminder_replies.MOST_KEPT)
+        with unittest.mock.patch.object(store, "forget_reminder_replies", side_effect=sqlite3.OperationalError("locked")):
+            self.assertEqual(self.request(f"/v1/conversations/{FIRST}")[0], 200)
+        self.assertEqual(self.request(f"/v1/conversations/{SECOND}")[0], 200)
+        self.assertIsNone(store.reminder_reply(held, "kept"))
 
     def test_an_unknown_id_is_a_404(self):
         self.say(FIRST, "something", "reply")

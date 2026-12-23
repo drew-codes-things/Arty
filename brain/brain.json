@@ -13,6 +13,13 @@
   "coding_model": "bonsai2.5-27b-ptq1:latest",
   "route_coding_chats": true,
   "route_picture_chats": true,
+  "request_router": {
+    "enabled": false,
+    "rules": [],
+    "small_model": "",
+    "big_model": "",
+    "router_model": ""
+  },
   "example_checks": [
     "c"
   ],
@@ -782,7 +789,11 @@
         "where did i",
         "what was the",
         "notebook",
-        "jotted"
+        "jotted",
+        "did i promise",
+        "in the meeting",
+        "meeting notes",
+        "action items"
       ]
     },
     "study": {
@@ -933,6 +944,25 @@
         "shop",
         "shops",
         "store"
+      ]
+    },
+    "security": {
+      "description": "look up a CVE, a CWE weakness, a MITRE ATT&CK technique or OWASP advice in an offline library",
+      "tools": [
+        "security_reference"
+      ],
+      "keywords": [
+        "cve",
+        "cwe",
+        "mitre",
+        "owasp",
+        "csrf",
+        "xss",
+        "vulnerability",
+        "vulnerabilities",
+        "exploit",
+        "harden",
+        "hardening"
       ]
     },
     "reckoning": {
@@ -1096,6 +1126,13 @@
   },
   "lookups": [
     {
+      "when": "asks_about_security",
+      "tool": "security_reference",
+      "arguments": {
+        "question": "{whole_message}"
+      }
+    },
+    {
       "pattern": "\\b(new|unread|any) (e-?mails?|mail)\\b|\\bmy (inbox|e-?mails?)\\b|\\bcheck (my )?(e-?mails?|inbox|mail)\\b",
       "tool": "workspace__gmail_unread",
       "arguments": {
@@ -1147,6 +1184,14 @@
     {
       "pattern": "\\b(revision progress|how('?s| is) my revision|quiz progress)\\b",
       "tool": "quiz_progress"
+    },
+    {
+      "pattern": "\\b(?:what|which|who|did)\\b.{0,80}\\b(?:promised?|agreed?|commit(?:ted)?|offer(?:ed)?|said|say|decided?|discuss(?:ed)?|talk(?:ed)? about|action items?|supposed to do)\\b.{0,80}\\bmeetings?\\b|\\bmeetings?\\b.{0,80}\\b(?:what|which|who|did)\\b.{0,80}\\b(?:promised?|agreed?|commit(?:ted)?|offer(?:ed)?|said|say|decided?|discuss(?:ed)?|talk(?:ed)? about|action items?|supposed to do)\\b",
+      "tool": "note_search",
+      "skip_for_changes": true,
+      "arguments": {
+        "query": "{message}"
+      }
     },
     {
       "pattern": "\\b(how many (days|weeks|sleeps)|how long (until|till|to|is it until)|(days|weeks) (until|till|to go|left|between)|what day (of the week )?(is|was|will|does)|which day (is|was|does)|what('s| is) the date|what date (is|will|was)|when is (easter|christmas|halloween|bonfire night|new year)|\\d+ (days|weeks|months) (from|after|ago)|in \\d+ (days|weeks|months))\\b",

@@ -6,6 +6,7 @@ import pc_jobs
 import picture_store
 import ratings
 import recall_left_out
+import reminder_replies
 import spoken_answer
 import turn_records
 import unread_time
@@ -40,6 +41,7 @@ def delete(config: dict, chat_id: str, held_conversation: str) -> dict:
         raise ApiError(409, STILL_REPLYING) from None
     replays = turn_records.records.drop_conversation(held_conversation)
     spoken_answer.last_answers.forget(held_conversation)
+    reminder_replies.forget(held_conversation)
     queued = sum(cancelled)
     pictures = picture_store.delete_in_chat(key)
     if not removed and not replays and not queued and not pictures and not sum(pc_jobs_removed):

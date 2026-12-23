@@ -146,16 +146,16 @@ def value_of(row: Row, kind: str) -> int:
     return row.arrives if kind == ARRIVAL else row.departs
 
 
-def corrected(quoted: QuotedTime, citation: Citation) -> str | None:
+def corrected(quoted: QuotedTime, citation: Citation, may_rewrite: bool = True) -> str | None:
     expected = {value_of(row, quoted.kind) % MINUTES_IN_DAY for row in citation.rows}
     if quoted.readings & expected:
         return None
-    if citation.exact and quoted.kind != SERVICE:
+    if may_rewrite and citation.exact and quoted.kind != SERVICE:
         return in_style(value_of(citation.rows[0], quoted.kind), quoted)
     return FLAGGED.format(time=quoted.text)
 
 
-def checked_sentence(sentence: str, rows: list[Row], allowed: set[int]) -> str:
+def checked_sentence(sentence: str, rows: list[Row], allowed: set[int], may_rewrite: bool = True) -> str:
     times = quoted_times(sentence)
     candidates = [quoted for quoted in times if quoted.kind and not quoted.readings & allowed]
     if not candidates:
@@ -164,7 +164,7 @@ def checked_sentence(sentence: str, rows: list[Row], allowed: set[int]) -> str:
     if not citation.relates:
         return sentence
     for quoted in reversed(candidates):
-        fixed = corrected(quoted, citation)
+        fixed = corrected(quoted, citation, may_rewrite)
         if fixed is not None:
             log.info("a quoted time didn't match the timetable row it cites: %s became %s", turn_limits.for_the_log(quoted.text), turn_limits.for_the_log(fixed))
             sentence = sentence[:quoted.start] + fixed + sentence[quoted.end:]
@@ -176,8 +176,8 @@ def times_said(texts: list[str], rows: list[Row]) -> set[int]:
     return said | {minutes for text in texts for minutes in deadlines.said_minutes(text, rows)}
 
 
-def checked_reply(reply: str, tables: list[Table], allowed: set[int]) -> str:
+def checked_reply(reply: str, tables: list[Table], allowed: set[int], may_rewrite: bool = True) -> str:
     rows = [row for table in tables for row in table.rows]
     if not rows or not reply:
         return reply
-    return "".join(checked_sentence(sentence, rows, allowed) for sentence in SENTENCE_BREAK.split(reply))
+    return "".join(checked_sentence(sentence, rows, allowed, may_rewrite) for sentence in SENTENCE_BREAK.split(reply))

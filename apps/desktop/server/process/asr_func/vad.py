@@ -1,8 +1,8 @@
 """Voice activity detection for barge-in.
 
-Her own voice comes back through the mic, so a fixed threshold doesn't work.
+Arty's own voice comes back through the mic, so a fixed threshold doesn't work.
 The noise floor is a percentile of the last few seconds, which rises to meet
-her voice, and speech has to stay `margin_db` above it for `speech_ms`.
+its voice, and speech has to stay `margin_db` above it for `speech_ms`.
 """
 import math
 from collections import deque
@@ -11,7 +11,7 @@ from collections import deque
 class VAD:
     """Feed frames to `update`, which returns 'start', 'end' or None.
 
-    Talking over her measured about +10 dB at normal speaker volume and
+    Talking over it measured about +10 dB at normal speaker volume and
     +3.6 dB at very loud, hence the default margin of 8.
     """
 

@@ -31,6 +31,7 @@ NOT_ALL_SEEN = "didn't see all of this chat"
 NOT_SENT = "wasn't sent {kinds}"
 CARRY_ON = ("Your reply was cut off part way. Carry on from exactly where it stopped. Don't repeat any of it and don't "
             "mention the break.")
+NO_HOME_MODEL = "the main model is an online one, so there is no home model to finish this"
 NOTHING_TO_REPLAY = "an online model's prompt can't be replayed"
 
 
@@ -62,8 +63,9 @@ _turn: contextvars.ContextVar = contextvars.ContextVar("online_turn", default=No
 
 
 @contextlib.contextmanager
-def tracked(is_takeover: bool = False):
+def tracked(said=(), is_takeover: bool = False):
     with online_sharing.for_turn() as sharing:
+        sharing.said = list(said)
         state = TurnState(sharing=sharing, is_takeover=is_takeover)
         token = _turn.set(state)
         try:
@@ -111,6 +113,8 @@ def owner_zone(config: dict):
 
 
 def for_the_home_model(config: dict, body: dict) -> dict:
+    if online_models.find(config["model"]) is not None:
+        raise online_sharing.MustStayHome(NO_HOME_MODEL)
     return models.for_runner(config, {**body, "model": config["model"], "keep_alive": config.get("keep_alive", "10m")})
 
 

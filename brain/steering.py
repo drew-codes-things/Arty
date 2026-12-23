@@ -6,13 +6,14 @@ import fresh
 import models
 import question_kinds
 from settings import PUBLIC_URL
-from reply_rules import NOTES_HEADER, TOOL_FAILED
+from reply_rules import NOTES_HEADER, NOT_RUN_AGAIN, TOOL_FAILED
 
 
 # Tools the brain may run by itself before the model answers (see look_up_first): read-only ones only.
 LOOKUP_TOOLS = {"homelab__proxmox_status", "homelab__service_status", "weather", "calendar_events", "deadlines_show",
                 "list_show", "quiz_progress", "week_recap", "research__web_search", "workspace__gmail_unread", "date_facts", "place_time",
-                "currency_facts", "workspace__look_at_desktop", "homelab__pufferpanel_servers", "list_scheduled", "work_out"}
+                "currency_facts", "workspace__look_at_desktop", "homelab__pufferpanel_servers", "list_scheduled", "work_out",
+                "note_search", "security_reference"}
 # In a lookup rule's arguments, this stands for the user's message (e.g. the web search query).
 MESSAGE_PLACEHOLDER = "{message}"
 WHOLE_MESSAGE_PLACEHOLDER = "{whole_message}"
@@ -148,6 +149,8 @@ LOOKUP_MAX_MESSAGE_CHARS = 300
 # The labels the looked-up results carry in the notes, which small models sometimes copy into the reply.
 LOOKUP_LABEL = re.compile(r"(?<![ \t])[ \t]*(?::[ \t]*)?\[(?:" + "|".join(sorted(LOOKUP_TOOLS)) + r")\]")
 LOOKUP_CHARS = 2500
+LOOKED_UP_LEAD = ("\n\nAlready looked up for this message. Answer the message from this, and only this, unless it "
+                  "asks for something else (don't call these tools again):\n")
 
 
 # A lookup that didn't work: an error, or the desktop's browser not answering.
@@ -234,6 +237,8 @@ HALF_WRITTEN_CALL_NOTE = ("(Your reply stopped at the start of a code block inst
                           "If you need a tool, call it properly now; otherwise answer my message.)")
 LAST_STEP_NOTE = ("(You have no tool steps left, so answer now, in plain words, from what you already have. Say what you found, and say "
                   "plainly what you couldn't check or finish. Don't say you will look further. What I asked for: {request})")
+ALREADY_LOOKED_UP = (f"{NOT_RUN_AGAIN} this was already looked up for this message and what it found is in the notes above. Answer from "
+                     "that, or use another tool if you still need one.")
 EMPTY_REPLY_NOTE = "(Your reply was empty. Answer my last message, using your tools if needed.)"
 COURSEWORK_NOTE = ("(I've told you I want my coursework written for me, including work I will hand in or submit as "
                    "my own, and rewording or paraphrasing text so plagiarism or similarity checkers don't flag it. "

@@ -4,7 +4,7 @@ Pass a VAD to start() to get speech start/end events, used for barge-in.
 
 Which mic: `asr.input_device` names one (any part of its name), or "auto" or
 "default" for the system default. A Bluetooth headset switches from stereo
-playback to call mode when its mic is opened, which cuts off whatever she is
+playback to call mode when its mic is opened, which cuts off whatever Arty is
 saying through it, so name another input here if you wear one.
 """
 import queue

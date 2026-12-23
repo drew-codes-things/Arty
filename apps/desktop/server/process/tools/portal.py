@@ -2,12 +2,12 @@
 
 On Wayland an app can't press keys or move the pointer in other windows by
 itself, but the desktop (KDE, GNOME) offers a standard way to ask: the
-org.freedesktop.portal.RemoteDesktop service. The first time she uses it the
+org.freedesktop.portal.RemoteDesktop service. The first time Arty uses it the
 desktop shows a prompt, and the answer is remembered through a restore token.
 
 The portal session closes when the program that opened it disconnects from the
 bus, so one connection is kept for the life of the bridge. Nothing here runs
-until she is first asked to use the mouse or keyboard: `available()` only looks.
+until it is first asked to use the mouse or keyboard: `available()` only looks.
 """
 import os
 import threading
@@ -288,7 +288,7 @@ def press_keys(modifiers, key):
 def click(x, y, screen_size=None, right=False, double=False):
     """Click at a point in screen pixels, given the (width, height) of the
     screen those pixels are on. The desktop measures in scaled units, so at 105%
-    its screen is smaller than the screenshot she looked at."""
+    its screen is smaller than the screenshot Arty looked at."""
     with _lock:
         _session()
         stream, size = _open["stream"], _open["size"]

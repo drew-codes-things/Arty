@@ -251,7 +251,7 @@ def run_briefing(run: Run) -> None:
 
     extras = frozenset(section for section in SECTIONS if run.spec.get(section, True))
     parts = briefing.compose(run.spec.get("period", "morning"), run.call, complete, run.services.place, run.now.timestamp(), extras,
-                             run.spec.get("news_query") or briefing.NEWS_QUERY)
+                             run.spec.get("news_query") or briefing.NEWS_QUERY, run.services.zone)
     note = [f"I left the AI model out of the email check because {skipped[0]}."] if skipped else []
     text = briefing.joined(parts) + "".join(f"\n\n{line}" for line in note)
     run.services.send(run.title, text, category=notify.ARTY)

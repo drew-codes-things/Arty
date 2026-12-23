@@ -59,7 +59,7 @@ PASSES_WORDS_ON = frozenset({
     "research__web_search", "fetch__fetch", "read_web_page", "workspace__youtube_info", "read_attached_file",
     "homelab__nextcloud_list", "homelab__nextcloud_search", "look_at_attachment", "read_image_text", "identify_song", "analyse_sound",
     "recall_conversations", "email_read", "list_show", "workspace__look_at_desktop", "workspace__read_screen_text",
-    "workspace__screen_size", "workspace__run_command", "research__git"})
+    "workspace__screen_size", "workspace__run_command", "research__git", "security_reference"})
 TELLS_ITS_EXIT_CODE = frozenset({"workspace__run_command", "research__git"})
 NUMBERS_THE_LINES = "workspace__read_file"
 

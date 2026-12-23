@@ -10,6 +10,11 @@ os.environ.setdefault("BRAIN_FILES", tempfile.mkdtemp(prefix="arty-look-guidance
 for key in ("BRAIN_API_KEY", "MCPO_API_KEY"):
     os.environ.setdefault(key, "test")
 
+import isolated_state  # noqa: E402
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
+
 import look_guidance  # noqa: E402
 import media  # noqa: E402
 import media_tools  # noqa: E402

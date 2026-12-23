@@ -1,5 +1,5 @@
 """Barge-in: her own voice through the speakers shouldn't trigger the VAD,
-but someone talking over her should. Echo is modelled as plain attenuation."""
+but someone talking over it should. Echo is modelled as plain attenuation."""
 import io
 import sys
 from pathlib import Path
@@ -13,8 +13,8 @@ from process.asr_func.recorder import SAMPLERATE
 from process.asr_func.vad import VAD
 from process.tts_func.engine import synthesize
 
-HER = ("I have been staring at the same transition for three days and it has "
-       "started staring back at me, honestly. It is getting to be a problem.")
+ARTY_LINE = ("I have been staring at the same transition for three days and it has "
+             "started staring back at me, honestly. It is getting to be a problem.")
 INTERRUPTIONS = ["okay, stop.", "wait, no.",
                  "hang on a second, that is not what I meant at all."]
 
@@ -49,19 +49,19 @@ def _over(echo, voice, at=2.5):
 
 
 def run():
-    her = _mono16k(synthesize(HER)[0])
+    arty_audio = _mono16k(synthesize(ARTY_LINE)[0])
     voices = [_mono16k(synthesize(t)[0]) for t in INTERRUPTIONS]
 
     cases = []
 
     for level, name in ((NORMAL, "normal"), (LOUD, "loud"),
                         (VERY_LOUD, "very loud"), (ABSURD, "absurd")):
-        cases.append((f"echo only, speakers {name}", her * level, False))
+        cases.append((f"echo only, speakers {name}", arty_audio * level, False))
 
     for level, name in ((NORMAL, "normal"), (LOUD, "loud")):
         for text, voice in zip(INTERRUPTIONS, voices):
             cases.append((f'"{text}" over speakers {name}',
-                          _over(her * level, voice), True))
+                          _over(arty_audio * level, voice), True))
 
     cases.append(("quiet room, then you talk",
                   np.concatenate([np.zeros(int(SAMPLERATE * 1.5), dtype="float32"),

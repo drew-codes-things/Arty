@@ -136,7 +136,7 @@ class EveryModelCallInAChatStartsTheSame(unittest.TestCase):
         first_chat = self.chat(FIRST_CHAT)
         next_chat = self.chat(NEXT_CHAT)
         main = first_chat[0]
-        stable = prompting.system_prompt(CONFIG)
+        stable = prompting.system_prompt(CONFIG).removesuffix(prompting.request_instructions())
         self.assertIn(stable, main)
         self.assertEqual(len(first_chat), 3)
         for later in first_chat[1:] + next_chat[:1]:

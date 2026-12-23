@@ -14,6 +14,11 @@ from pathlib import Path
 os.environ.setdefault("DESKTOP_LOOK_STATE", os.path.join(tempfile.mkdtemp(prefix="arty-look-"), "desktop-look.json"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import isolated_state  # noqa: E402
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
+
 import desktop_look  # noqa: E402
 
 GOOD_CHOICE = "LOOK: Dusk\nMOTTO: Packets by day, pings by night\nWHY: I like how calm it is after hours."

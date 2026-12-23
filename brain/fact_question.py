@@ -8,6 +8,7 @@ import public_question
 import question_kinds
 import quick
 import research
+import security_questions
 import steering
 import timetable_task
 import unknowable
@@ -112,7 +113,7 @@ def is_a_job_for_the_calculator(said: str) -> bool:
 
 def another_tool_answers(config: dict, said: str) -> bool:
     return any(rule_applies(rule, said) for rule in config.get("lookups", [])
-               if rule.get("tool") in steering.LOOKUP_TOOLS and rule.get("when") != "needs_exact_work"
+               if rule.get("tool") in steering.LOOKUP_TOOLS - {security_questions.TOOL} and rule.get("when") != "needs_exact_work"
                and not (rule.get("tool") == "weather" and weather.not_a_home_forecast(said, config.get("weather"))))
 
 

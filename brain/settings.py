@@ -16,6 +16,7 @@ OWN_APPS_FILE = os.environ.get("BRAIN_OWN_APPS_FILE", "/srv/ai/brain/own-apps.js
 HOMELAB_NAMES = tuple(name.strip() for name in os.environ.get("HOMELAB_NAMES", "").split(",") if name.strip())
 CODE_RUNNER_URL = os.environ.get("CODE_RUNNER_URL", "")
 CODE_RUNNER_TOKEN = os.environ.get("CODE_RUNNER_TOKEN", "")
+VOICE_CHECKER_URL = os.environ.get("ARTY_VOICE_CHECKER_URL", "")
 OUTBOUND_KNOWN_HOSTS = tuple(host.strip() for host in os.environ.get("OUTBOUND_KNOWN_HOSTS", "").split(",") if host.strip())
 IMAGE_GEN_URL = os.environ.get("IMAGE_GEN_URL", "").rstrip("/")
 IMAGE_GEN_KEY = os.environ.get("IMAGE_GEN_KEY", "").strip()

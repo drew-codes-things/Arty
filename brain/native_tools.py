@@ -5,6 +5,7 @@ import personal
 import queue_tools
 import reading_tools
 import reckon
+import security_reference
 import sharing
 import shopping
 import timing
@@ -135,6 +136,7 @@ NATIVE_TOOLS.update({name: definition for name, (_, definition) in job_tools.TOO
 NATIVE_TOOLS.update({name: definition for name, (_, definition) in queue_tools.TOOLS.items()})
 NATIVE_TOOLS.update({name: definition for name, (_, definition) in reading_tools.TOOLS.items()})
 NATIVE_TOOLS.update({name: definition for name, (_, definition) in media_tools.TOOLS.items()})
+NATIVE_TOOLS.update({name: definition for name, (_, definition) in security_reference.TOOLS.items()})
 NATIVE_TOOLS.update({name: definition for name, (_, definition) in wake_pc.TOOLS.items()})
 NATIVE_TOOLS.update({name: definition for name, (_, definition) in voice_notes.TOOLS.items()})
 NATIVE_TOOLS.update(app_actions.TOOLS)
@@ -147,6 +149,7 @@ NATIVE_POLICIES = {
     "list_tasks": ToolPolicy(writes=(BRAIN_DATABASE,)),
     **personal.POLICIES,
     **reckon.POLICIES,
+    **security_reference.POLICIES,
     **shopping.POLICIES,
 }
 NATIVE_ON_DEFAULT = frozenset({

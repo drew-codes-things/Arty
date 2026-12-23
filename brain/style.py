@@ -19,6 +19,7 @@ import turn_limits
 
 STYLE_FILE = Path(os.environ.get("STYLE_FILE", "/srv/ai/brain/state/style.json"))
 REFRESH_SECONDS = 7 * 24 * 3600
+DELETED_AT = "deleted_at"
 MIN_MESSAGE_CHARS = 40
 MAX_MESSAGES = 150
 MIN_MESSAGES = 8
@@ -252,7 +253,7 @@ def voice_only(profile: str) -> str:
     return SPACE_BEFORE_PUNCTUATION.sub(r"\1", "\n".join(lines))
 
 
-def draft(request: str, complete, name: str = "", known: str = "") -> str | None:
+def draft(request: str, complete, name: str = "", known: str = "", in_their_voice=None) -> str | None:
     lowered = request.lower()
     kind = next((k for k in DRAFT_KINDS if k in lowered), "draft").replace("linkedin", "LinkedIn").replace("e-mail", "email")
     profile = voice_only(load().get("profile") or "") or "Not learned yet: write in a natural, friendly, clear voice."
@@ -281,9 +282,10 @@ def draft(request: str, complete, name: str = "", known: str = "") -> str | None
     written = without_unknown_numbers(written, f"{request}\n{known}\n{name}")
     if "post" in kind and (tags := TRAILING_HASHTAGS.search(written)) and "\n" not in tags.group().strip():
         written = written[:tags.start()].rstrip() + "\n\n" + " ".join(tags.group().split())
+    written, note = in_their_voice(written) if in_their_voice else (written, "")
     quoted = "\n".join(f"> {line}" if line.strip() else ">" for line in written.splitlines())
     reply = DRAFT_INTRO.format(kind=kind) + "\n\n" + quoted
-    return reply + (f"\n\n{fill}" if (fill := fill_in_line(written, kind)) else "")
+    return "\n\n".join(part for part in (reply, fill_in_line(written, kind), note) if part)
 
 
 def is_learn_request(text: str) -> bool:
@@ -301,8 +303,32 @@ def load() -> dict:
         return {}
 
 
+def has_notes() -> bool:
+    return bool(load().get("profile"))
+
+
+def delete_notes() -> bool:
+    if not _building.acquire(blocking=False):
+        return False
+    try:
+        write({DELETED_AT: time.time()})
+    finally:
+        _building.release()
+    log.info("the notes on how the user writes were deleted")
+    return True
+
+
 def due() -> bool:
+    if DELETED_AT in load():
+        return False
     return time.time() - load().get("updated", 0) > REFRESH_SECONDS
+
+
+def write(style: dict) -> None:
+    style_file().parent.mkdir(parents=True, exist_ok=True)
+    temporary = style_file().with_suffix(".tmp")
+    temporary.write_text(json.dumps(style, ensure_ascii=False))
+    temporary.replace(style_file())
 
 
 def pick_messages(messages: list[str]) -> list[str]:
@@ -357,10 +383,7 @@ def build(messages: list[str], posts: list[str], complete) -> dict:
         "updated": time.time(),
         "sources": {"messages": len(messages), "posts": len(posts)},
     }
-    style_file().parent.mkdir(parents=True, exist_ok=True)
-    temporary = style_file().with_suffix(".tmp")
-    temporary.write_text(json.dumps(style, ensure_ascii=False))
-    temporary.replace(style_file())
+    write(style)
     return style
 
 

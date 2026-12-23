@@ -38,6 +38,7 @@ POSTPONE_ANSWER = re.compile(r"^\W*(?:(?:ask|tell)(?: me)? )?(?:later|another ti
 POSITIVE_ANSWER = re.compile(r"^\W*(?:(?:yes|yeah|yep|ok|okay)\W+)?(?:(?:it's|its|it is|that's|that is)\s+)?"
                              r"(?P<pick>[\w' .-]+?)(?:\s+(?:is|are)\s+(?:right|correct|true))?(?:\s+now)?(?:\s+please)?\W*$",
                              re.IGNORECASE)
+SETTLED_REPLY = re.compile("|".join(re.escape(reply.split("{")[0]) for reply in (KEPT_NEW, KEPT_OLD, KEPT_BOTH, KEPT_AS_IT_WAS)))
 MOST_ANSWER_CHARS = 400
 QUESTION_MARKS = frozenset("?\uff1f\ufe56\u061f\u037e\u055e\u2e2e\u203d\u2047\u2048\u2049")
 WORD = re.compile(r"[\w']+")
@@ -123,6 +124,10 @@ def picked(said: str, doubt: dict) -> str | None:
     if NEITHER_ANSWER.match(answer):
         return NEITHER
     return positive_pick(answer, doubt)
+
+
+def is_a_settled_reply(reply: str) -> bool:
+    return SETTLED_REPLY.match(reply) is not None
 
 
 def stored_entity(call, name: str) -> dict | None:

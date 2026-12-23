@@ -12,6 +12,11 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import isolated_state  # noqa: E402
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
+
 from online_fakes import (CHAT, KEY, MESSAGES, MODEL, NAME, PROMPT_TOKENS, PROVIDER, STYLES, WRITTEN_TOKENS, OnlineCase,  # noqa: E402
                           Script)
 

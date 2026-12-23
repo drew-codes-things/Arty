@@ -1,5 +1,10 @@
 import unittest
 
+import isolated_state
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
+
 import skill_match
 import skill_words
 

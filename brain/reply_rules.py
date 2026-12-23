@@ -2,6 +2,7 @@ import re
 from dataclasses import dataclass
 
 import chat_switch
+import reminder_words
 import safety
 
 
@@ -114,28 +115,32 @@ CLARIFYING = re.compile(r"(could you (please )?(provide|clarify|specify|give)|mo
 SEARCH_REQUEST = re.compile(r"\b(look (it |that |this )?up|search|research|find out|google|look into|what('s| is| does)|"
                             r"who('s| is)|verdict|mean(s|ing)?|reference)\b", re.I)
 # "remind me to ...", "remind to ...", "set a reminder to ..." (but not "it reminds me of ...")
-REMIND_REQUEST = re.compile(r"\bremind(?:\s+(?:me|us))?(?=\s+(?:to|about|in|at|on|by|tomorrow|tonight|this|next|every|each)\b)|"
+REMIND_REQUEST = re.compile(r"\bremind(?:\s+(?:me|us))?(?=\s+(?:maybe|perhaps|possibly|probably|to|about|in|at|on|by|tomorrow|tonight|this|next|every|each|"
+                            r"for|around|before|after|between|the day after|today|half|quarter|noon|midday|midnight|daily|weekdays|"
+                            r"\d{1,2}(?:[:.]\d\d)?(?:am|pm|-?ish)?|"
+                            r"(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:five|ten|twenty|a quarter|twenty[ -]five) (?:past|to)|"
+                            r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
+                            r"(?= (?:o'?clock|am|pm|tomorrow|tonight|today|in the)))\b)|"
                             r"\b(?:set|make|add|create|put in)\s+(?:me\s+)?(?:a|an)\s+reminder\b", re.I)
 # "... on Telegram" / "send it to Discord": left out of the reminder's text; reminders only go to Arty's apps.
-CHAT_APP = re.compile(r"[\s,]*(?:\b(?:and\s+)?(?:send|post|put)\s+(?:it|that|them)\s+)?\b(?:on|to|via|through|in|over|and)\s+(?:my\s+)?"
+CHAT_APP = re.compile(r"(?<![\s,])[\s,]*(?:\b(?:and\s+)?(?:send|post|put)\s+(?:it|that|them)\s+)?\b(?:on|to|via|through|in|over|and)\s+(?:my\s+)?"
                       r"(telegram|discord)\b(?:\s+(?:too|as well))?", re.I)
-REMINDER_PARTS = [
-    re.compile(r"\bremind(?: (?:me|us))? (?:to |about )(?P<what>.+?) (?P<when>(?:in|at|on|by|tomorrow|tonight|this|next|every|each)\b.+)$", re.I),
-    re.compile(r"\bremind(?: (?:me|us))? (?P<when>(?:in|at|on|tomorrow|tonight|this|next|every|each)\b.*?) (?:to|about) (?P<what>.+)$", re.I),
-    re.compile(r"\breminder (?:to |for |about )(?P<what>.+?) (?P<when>(?:in|at|on|by|tomorrow|tonight|this|next|every|each)\b.+)$", re.I),
-    re.compile(r"\breminder (?P<when>(?:in|at|on|tomorrow|tonight|this|next|every|each)\b.*?) (?:to|for|about) (?P<what>.+)$", re.I),
-]
+
+
+def reminder_ask(text: str) -> reminder_words.ReminderAsk:
+    return reminder_words.read(CHAT_APP.sub("", text))
+
+
+def every_reminder(text: str) -> list[reminder_words.ReminderAsk]:
+    return reminder_words.every_reminder(CHAT_APP.sub("", text))
+
+
+def asks_for_more_than_a_reminder(text: str) -> bool:
+    return REMIND_REQUEST.search(text) is not None and reminder_ask(text).has_more
 
 
 def reminder_from(text: str) -> tuple[str, str] | None:
-    """(what, when) from "remind me to X in 5 minutes" / "remind me in 5 minutes to X", or None."""
-    text = CHAT_APP.sub("", text)
-    text = re.sub(r"[\s,]*\b(please|pls|plz|thanks|thank you|cheers|ta|mate)\W*$", "", text.strip(), flags=re.I).rstrip(".!?")
-    for pattern in REMINDER_PARTS:
-        if match := pattern.search(text):
-            what = match["what"].strip()
-            return what[:1].upper() + what[1:] + ".", match["when"].strip()
-    return None
+    return reminder_ask(text).parts()
 
 
 SCHEDULE_REQUEST = re.compile(

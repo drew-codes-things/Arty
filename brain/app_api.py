@@ -1,12 +1,14 @@
 from dataclasses import dataclass
 
 import check_ins
+import coach_chat
 import connections
 import digests
 import gpu_wait
 import held_actions
 import later_queue
 import lectures
+import meetings
 import models
 import pc_lease
 import ratings
@@ -108,6 +110,10 @@ def check_ins_answer(method: str, rest: list[str], query: dict, body) -> tuple[i
     return check_ins.answer(method, rest, body, connections.load_config())
 
 
+def coach_answer(method: str, rest: list[str], query: dict, body) -> tuple[int, object] | None:
+    return coach_chat.answer(method, rest)
+
+
 BAD_PC_SESSION = (f"send holder (1 to 100 letters, digits, - or _), state ({', '.join(pc_lease.STATES)}) and, "
                   "unless the state is ended, the model the session runs on")
 NOT_YOUR_SESSION = "that PC model session was started with another key; only that key or Arty's own key can change it"
@@ -142,7 +148,7 @@ def skills_answer(method: str, rest: list[str], query: dict, body) -> tuple[int,
 
 
 ROUTES = {"ratings": ratings_answer, "wait": wait_answer, "later": later_answer, "lectures": lecture_answer, "digests": digests_answer,
-          "check-ins": check_ins_answer, "shares": share_links.answer, "skills": skills_answer}
+          "check-ins": check_ins_answer, "coach": coach_answer, "shares": share_links.answer, "skills": skills_answer, "meetings": meetings.answer}
 
 
 def answer(method: str, segments: list[str], query: dict, body,

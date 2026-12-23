@@ -12,6 +12,7 @@ import hard_times
 import honesty
 import main_calls
 import models
+import online_typed
 import passed_on
 import turn_manner
 import unread_time
@@ -24,6 +25,7 @@ except ImportError:
 log = logging.getLogger("brain")
 
 MOST_CHARS_READ = 6000
+CHARS_READ_BEFORE_A_HINT = 10_000
 SECONDS_IN_A_REPLY = 5
 SECONDS_AFTER_A_REPLY = 60
 CHECK_TOKENS = 20
@@ -121,28 +123,39 @@ def is_not_about_the_notes(said: str) -> bool:
         return home_model_says(NOT_ABOUT_THE_NOTES, prompt, None, SECONDS_IN_A_REPLY)
 
 
-def home_model_says(wanted: dict, prompt: str, prefix, seconds: float) -> bool:
+def home_model_answer(prompt: str, prefix, seconds: float, tokens: int = CHECK_TOKENS):
     config = connections.load_config()
     if models.is_remote(config["model"]):
-        return False
+        return None
     try:
         with main_calls.only_the_main():
-            return honesty.ask_judge(prompt, CHECK_TOKENS, config["model"], config.get("keep_alive"), prefix, seconds, scaled=False) == wanted
+            return honesty.ask_judge(prompt, tokens, config["model"], config.get("keep_alive"), prefix, seconds, scaled=False)
     except NO_ANSWER as error:
         log.info("the home model gave no word: %s", type(error).__name__)
-        return False
+        return None
+
+
+def home_model_says(wanted: dict, prompt: str, prefix, seconds: float) -> bool:
+    return home_model_answer(prompt, prefix, seconds) == wanted
+
+
+def fits(texts: list[str], most_chars: int) -> bool:
+    return sum(map(len, own_words_of(texts))) <= most_chars
+
+
+def own_words_of(texts: list[str]) -> list[str]:
+    return [words for words in dict.fromkeys(online_typed.without_context_blocks(text).strip() for text in texts) if words]
 
 
 def is_ruled_out(config: dict, said: str, messages: list, earlier: list[str], prefix=None, noted: str = "",
-                 notes_moods: bool = False, seconds: float = SECONDS_IN_A_REPLY, now: datetime | None = None) -> bool:
+                 notes_moods: bool = False, seconds: float = SECONDS_IN_A_REPLY, now: datetime | None = None, most_chars: int = MOST_CHARS_READ) -> bool:
     now = now or datetime.now()
     with within(seconds):
         lately = read_lately(config, now, noted)
         if lately is None:
             return False
         texts = [text for text in dict.fromkeys([said, *lately, *reversed(earlier)]) if text.strip()]
-        fits = sum(map(len, texts)) <= MOST_CHARS_READ
-        if fits and not is_known(texts, messages, config, now) and home_model_is_sure(texts, prefix, seconds, notes_moods) \
+        if fits(texts, most_chars) and not is_known(texts, messages, config, now) and home_model_is_sure(own_words_of(texts), prefix, seconds, notes_moods) \
                 and has_read_everything(texts, config, now, noted):
             return True
     log.info("no sign-free word on how things are, so nothing is asked or noted")

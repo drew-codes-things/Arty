@@ -5,6 +5,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import isolated_state
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
+
 import job_fakes
 from job_fakes import FakeClock, FakeTools, Sent, services
 
@@ -21,9 +25,6 @@ import policy
 import scheduler
 import store
 from job_gate import GpuGate, quiet_now
-
-isolated_state.isolate()
-tearDownModule = isolated_state.clear
 
 PAGE_URL = "https://shop.example.org/kettle"
 SEARCH = ("1. Council approves new bridge (2026-11-20)\n   https://news.example.org/a\n   snippet one\n"
@@ -182,7 +183,7 @@ class DailyBriefing(unittest.TestCase):
         self.sent = Sent()
         self.chat = []
         patches = [unittest.mock.patch.object(briefing.weather, "answer", lambda wanted, place: "Today: dry, 7 to 13C."),
-                   unittest.mock.patch.object(briefing.calendar_feed, "event_list", lambda days: {"events": [], "problems": []})]
+                   unittest.mock.patch.object(briefing.calendar_feed, "event_list", lambda days, since=None: {"events": [], "problems": []})]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
@@ -351,7 +352,7 @@ class ModelFacingTools(unittest.TestCase):
         self.assertNotIn("list_jobs", native_tools.BACKGROUND_ONLY_EXCLUDED)
         for name in job_tools.CHANGING:
             self.assertIn(name, native_tools.BACKGROUND_ONLY_EXCLUDED)
-        offered = agent_loop.tools_for_turn({"hidden_tools": []}, agent_loop.AgentRun(background=True), False, ([], "", None))
+        offered = agent_loop.tools_for_turn({"hidden_tools": []}, agent_loop.AgentRun(background=True), False)
         names = {tool["function"]["name"] for tool in offered}
         self.assertIn("list_jobs", names)
         self.assertFalse(names & set(job_tools.CHANGING))

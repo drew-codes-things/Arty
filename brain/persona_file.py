@@ -9,10 +9,10 @@ import persona_settings
 
 from api_support import ApiError
 from memory_versions import folded, name_key, wording
-from persona_export import (KIND, MAX_FACT_CHARS, MAX_NAME_CHARS, MAX_PERSONA_CHARS, MAX_TITLE_CHARS, MOOD_NOTES, MOST_FACT_CHARS,
+from persona_export import (COACH_RULES, KIND, MAX_FACT_CHARS, MAX_NAME_CHARS, MAX_PERSONA_CHARS, MAX_TITLE_CHARS, MOOD_NOTES, MOST_FACT_CHARS,
                             MOST_FACTS, MOST_NAMES, VERSION)
 
-FILE_FIELDS = frozenset({"kind", "version", "name", "made", "persona", "settings", "memory", MOOD_NOTES})
+FILE_FIELDS = frozenset({"kind", "version", "name", "made", "persona", "settings", "memory", MOOD_NOTES, COACH_RULES})
 NAMED_FACTS_FIELDS = frozenset({"name", "facts"})
 MOST_SETTINGS = 50
 MOST_NAMED = 10
@@ -35,6 +35,7 @@ PERSONA_REFUSED = "This persona does more than set a style, so nothing in the fi
 SETTING_STAYS = "Settings that a file can't change, so yours stay: {names}."
 FACTS_LEFT_OUT = "{count} remembered {facts} left out: {why}."
 MOODS_LEFT_OUT = "Notes on someone's mood are never brought in from a file."
+RULES_LEFT_OUT = "Rules for the conversation coach are never brought in from a file."
 TOO_LONG = "too long"
 UNSEEN = "invisible characters"
 SECRET = "looks like a password, key or code"
@@ -159,4 +160,5 @@ def read(file) -> Incoming:
     settings, settings_left = read_settings(file)
     memory, memory_left = read_memory(file)
     moods_left = [MOODS_LEFT_OUT] if file.get(MOOD_NOTES) else []
-    return Incoming(read_title(file), read_persona(file), settings, memory, settings_left + memory_left + moods_left)
+    rules_left = [RULES_LEFT_OUT] if file.get(COACH_RULES) else []
+    return Incoming(read_title(file), read_persona(file), settings, memory, settings_left + memory_left + moods_left + rules_left)

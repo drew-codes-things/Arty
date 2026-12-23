@@ -11,7 +11,7 @@ import ssl
 import time
 from dataclasses import dataclass
 from email.message import EmailMessage
-from email.utils import formataddr, formatdate, make_msgid, parseaddr
+from email.utils import formataddr, formatdate, getaddresses, make_msgid, parseaddr, parsedate_to_datetime
 
 import app_settings
 import outbound_watch
@@ -30,6 +30,8 @@ BLIND_COPY_HEADERS = ("Bcc", "Resent-Bcc")
 SMTP_LINE_END = "\r\n"
 INBOX = "INBOX"
 DEFAULT_DRAFTS_FOLDER = "Drafts"
+DEFAULT_SENT_FOLDER = "Sent"
+SENT_FOLDER = re.compile(rb'\([^)]*\\Sent\b[^)]*\) (?:"[^"]*"|NIL) (?P<name>.+)', re.IGNORECASE)
 DRAFT_FLAG = r"(\Draft)"
 SEEN_FLAG = b"\\Seen"
 MOST_LISTED = 25
@@ -198,6 +200,43 @@ def message(settings: MailSettings, uid: str) -> dict:
     return {"uid": str(uid), "name": name, "address": address, "subject": str(parsed.get("Subject", "")),
             "date": str(parsed.get("Date", "")), "message_id": str(parsed.get("Message-ID", "")).strip(),
             "references": " ".join(str(parsed.get("References", "")).split()), "body": _plain_text(parsed)}
+
+
+def _sent_folder(connection: imaplib.IMAP4) -> str:
+    listed = [line for line in _checked(connection.list(), "list the folders") if isinstance(line, bytes)]
+    found = next((match for line in listed if (match := SENT_FOLDER.search(line))), None)
+    return found["name"].decode(errors="replace").strip() if found else DEFAULT_SENT_FOLDER
+
+
+def labels_of(sent: EmailMessage) -> set[str]:
+    subject = str(sent.get("Subject", ""))
+    addresses = [address for _, address in getaddresses([str(line) for name in ("To", "Cc") for line in sent.get_all(name, [])])]
+    return {f'to {", ".join(addresses)}, "{subject}"'.casefold(), f'reply to {", ".join(addresses)}, "{subject}"'.casefold()}
+
+
+def sent_at(sent: EmailMessage) -> float | None:
+    try:
+        return parsedate_to_datetime(str(sent["Date"])).timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def sent_texts(settings: MailSettings, count: int, is_left_out=lambda sent, text: False) -> list[str]:
+    connection = _open_imap(settings)
+    try:
+        _checked(connection.select(_sent_folder(connection), readonly=True), "open the sent folder")
+        found = _checked(connection.uid("SEARCH", None, "SMALLER", str(LARGEST_SCANNED_BYTES)), "list the sent folder")
+        uids = found[0].split()[-max(1, int(count)):] if found and found[0] else []
+        raws = [raw for uid in reversed(uids)
+                for _, raw in _fetched_parts(_checked(connection.uid("FETCH", uid, "(BODY.PEEK[])"), "read an email"))]
+    except (OSError, imaplib.IMAP4.error) as error:
+        raise MailError(f"the mail server failed ({type(error).__name__})") from None
+    finally:
+        _close_imap(connection)
+    sent = [email.message_from_bytes(raw, policy=email.policy.default) for raw in raws]
+    own = [(message, _plain_text(message)) for message in sent
+           if parseaddr(str(message.get("From", "")))[1].casefold() == settings.address.casefold()]
+    return [text for message, text in own if not is_left_out(message, text)]
 
 
 def reply_subject(subject: str) -> str:

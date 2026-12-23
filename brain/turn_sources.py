@@ -88,7 +88,8 @@ OUTSIDE_KINDS = (
     ("earlier messages I have no record of", (NO_RECORD,)),
     ("text on a screen", (SHOWN_SCREEN, "workspace__look_at_desktop", "workspace__read_screen_text", "computer_look",
                           "workspace__get_clipboard", "read_clipboard", "workspace__read_terminal")),
-    ("the web", (WEB_PAGE, OUTSIDE_COMMAND, SHOWN_DIGEST, "fetch__*", "research__web_search", "check_price", "workspace__browser_*",
+    ("the web", (WEB_PAGE, OUTSIDE_COMMAND, SHOWN_DIGEST, "fetch__*", "research__web_search", "check_price", "security_reference",
+                 "workspace__browser_*",
                  "workspace__youtube_*", "workspace__linkedin_posts", "chrome_*", "arty_browser_*", "web_*", "identify_song")),
     ("saved text that may hold someone else's words", (
         "note_search", "keep_search", "list_*", "deadline*", "tasks_*", "read_later_list", "calendar_*",

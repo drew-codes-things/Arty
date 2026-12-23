@@ -21,7 +21,7 @@ log = logging.getLogger("brain")
 
 DB_FILE = os.environ.get("BRAIN_DB", "/srv/ai/brain/state/arty.db")
 TASK_STATES = ("queued", "running", "waiting", "done", "failed", "cancelled")
-REBUILT_EACH_RUN = ("prefix", "rounds")
+REBUILT_EACH_RUN = ("prefix", "rounds", "recalled")
 ADDED_TASK_COLUMNS = {"shown_title": "TEXT NOT NULL DEFAULT ''", "front": "REAL", "chat": "TEXT NOT NULL DEFAULT ''"}
 write_lock = threading.Lock()
 OWNER_ONLY = 0o600
@@ -127,6 +127,12 @@ CREATE TABLE IF NOT EXISTS pictures (
 );
 CREATE INDEX IF NOT EXISTS pictures_by_chat ON pictures (chat, created);
 CREATE TABLE IF NOT EXISTS picture_refusals (refused REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS reminder_replies (
+  conversation TEXT NOT NULL,
+  reply TEXT NOT NULL,
+  told TEXT NOT NULL,
+  PRIMARY KEY (conversation, reply)
+);
 """
 
 
@@ -551,6 +557,27 @@ def digest_issues(schedule_id: int) -> list[dict]:
     with connect() as connection:
         rows = connection.execute("SELECT * FROM digest_issues WHERE schedule_id = ? ORDER BY id DESC", (schedule_id,)).fetchall()
     return [{**dict(row), "points": json.loads(row["points"])} for row in rows]
+
+
+def keep_reminder_reply(conversation: str, reply: str, told: dict | None, most_kept: int) -> None:
+    with write_lock, connect() as connection:
+        connection.execute("DELETE FROM reminder_replies WHERE conversation = ? AND reply = ?", (conversation, reply))
+        if told is not None:
+            connection.execute("INSERT INTO reminder_replies (conversation, reply, told) VALUES (?, ?, ?)",
+                               (conversation, reply, json.dumps(told)))
+            connection.execute("DELETE FROM reminder_replies WHERE rowid NOT IN "
+                               "(SELECT rowid FROM reminder_replies ORDER BY rowid DESC LIMIT ?)", (most_kept,))
+
+
+def forget_reminder_replies(conversation: str) -> int:
+    with write_lock, connect() as connection:
+        return connection.execute("DELETE FROM reminder_replies WHERE conversation = ?", (conversation,)).rowcount
+
+
+def reminder_reply(conversation: str, reply: str) -> dict | None:
+    with connect() as connection:
+        row = connection.execute("SELECT told FROM reminder_replies WHERE conversation = ? AND reply = ?", (conversation, reply)).fetchone()
+    return json.loads(row["told"]) if row else None
 
 
 def list_job_schedules() -> list[dict]:

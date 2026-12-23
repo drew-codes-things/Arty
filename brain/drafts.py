@@ -21,6 +21,10 @@ HOLDING_WORDS = re.compile(r"\s*(?:(?:(?:okay|ok|sure|right)[,.!]?\s+)?"
                            r"(?:one|just a) moment|just a (?:second|sec)|give me (?:just )?(?:one|a) (?:moment|second|sec)|hold on)"
                            r"(?: please|, please)?(?:\.{1,3}|!|\u2026)(?:\s+|\Z))+", re.IGNORECASE)
 
+ONLY_A_START = re.compile(r"(?:(?:sure|okay|ok|right|of course|certainly|no problem)\b\W*)?"
+                          r"(?:(?:i(?:'|\u2019)ll|i will|i(?:'|\u2019)m going to|i need to|let me|checking|looking|searching)\b.*|\W*)",
+                          re.IGNORECASE | re.DOTALL)
+
 
 def _in_code_block(text: str) -> bool:
     """Whether text ends inside an unclosed ``` block (sending it would turn the rest into code)."""
@@ -50,6 +54,10 @@ def shares_a_sentence(sent: str, final: str) -> bool:
 
 def without_holding_words(text: str) -> str:
     return HOLDING_WORDS.sub("", text, count=1) if HOLDING_WORDS.match(text) else text
+
+
+def holds_an_answer(text: str) -> bool:
+    return any(not (HOLDING_WORDS.fullmatch(sentence) or ONLY_A_START.fullmatch(sentence)) for sentence in sentences_of(text))
 
 
 def sentences_of(text: str) -> list[str]:
@@ -103,6 +111,7 @@ class Draft:
         self.sent = ""            # sent during this round
         self.raw = ""             # this round's text as the model wrote it
         self.used = 0             # how much of raw has gone out
+        self.holds_back = False
         self.open = False
         self.holds_line = None
         self.said_first = ""
@@ -126,10 +135,13 @@ class Draft:
     def everything(self) -> str:
         return _join(self.earlier, self.sent)
 
+    def hold_back(self) -> None:
+        self.holds_back = True
+
     def start_round(self, allowed: bool, holds_line=None):
         """A new model call. allowed=False holds this round back (its answer may be thrown away)."""
         with self.lock:
-            self.earlier, self.sent, self.raw, self.used, self.open = self.everything(), "", "", 0, allowed
+            self.earlier, self.sent, self.raw, self.used, self.open = self.everything(), "", "", 0, allowed and not self.holds_back
         self.holds_line = holds_line
 
     def feed(self, piece: str, risky):

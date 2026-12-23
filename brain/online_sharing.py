@@ -32,12 +32,14 @@ NOTE_START = "\n\n("
 LEFT_OUT_END = " as private things stay at home.)"
 OWN_MODEL_START = " Your own model "
 REFUSED_ENDS = (" pick it and ask again.)", " ask again then.)")
-NOTE_ENDS = (", so I finished this on the home model.)", " answered this one.)", LEFT_OUT_END, *REFUSED_ENDS)
+PICKED_AGAINST_A_RULE = "One of your rules keeps this topic at home, but you picked an online model for it.)"
+NOTE_ENDS = (", so I finished this on the home model.)", " answered this one.)", LEFT_OUT_END, PICKED_AGAINST_A_RULE, *REFUSED_ENDS)
 WRITTEN_AT_HOME = ""
 MOST_REMEMBERED_REPLIES = 20_000
 MOST_PRIVATE_REPLIES = 2_000
 _private_replies: OrderedDict[tuple[str, str], None] = OrderedDict()
 _private_replies_in_tests = tryout_places.KeptInMemory(OrderedDict)
+KEPT_HOME = "one of the owner's rules keeps this at home"
 SCHEMA = """CREATE TABLE IF NOT EXISTS shareable_replies (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   reply TEXT NOT NULL,
@@ -65,6 +67,8 @@ class Sharing:
     home_wrote: bool = False
     home_read_private: bool = False
     refused: str = ""
+    said: list = field(default_factory=list)
+    allowed_model: str = ""
 
 
 _sharing: contextvars.ContextVar = contextvars.ContextVar("online_sharing", default=None)
@@ -83,6 +87,11 @@ def for_turn():
 def person_typed(pieces_in_each_message: list[list[str]]) -> None:
     if (sharing := _sharing.get()) is not None:
         sharing.typed = pieces_in_each_message
+
+
+def rules_let_it_go_to(model: str) -> None:
+    if (sharing := _sharing.get()) is not None:
+        sharing.allowed_model = model
 
 
 def allow(*texts: str) -> None:
@@ -294,11 +303,28 @@ def filtered(messages: list[dict], sharing: Sharing, model: str | None) -> Filte
     return kept
 
 
+def a_rule_keeps_it_home(body: dict, sharing: Sharing) -> bool:
+    import connections
+    import online_choice
+
+    if sharing.allowed_model == body["model"]:
+        return False
+    try:
+        config = connections.load_config()
+    except (OSError, ValueError, KeyError) as error:
+        log.warning("couldn't read the owner's rules, so this stays home: %s", type(error).__name__)
+        return True
+    asked = [{"role": "user", "content": text} for text in sharing.said]
+    return online_choice.a_rule_keeps_it_home(config, [*asked, *body["messages"]])
+
+
 def cleared_for(body: dict, sharing: Sharing) -> ClearedBody:
     if body.get("prompt"):
         raise MustStayHome("a prompt written out whole can't be checked, so it stays home")
     if "messages" not in body:
         return ClearedBody(body)
+    if a_rule_keeps_it_home(body, sharing):
+        raise MustStayHome(KEPT_HOME)
     kept = filtered(body["messages"], sharing, body["model"])
     sharing.model, sharing.left_out = body["model"], sharing.left_out or kept.of_the_person
     sharing.kept_back = list(dict.fromkeys([*sharing.kept_back, *kept.kept_back]))

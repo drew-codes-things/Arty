@@ -251,12 +251,12 @@ class WorkingOut(unittest.TestCase):
         self.assertTrue(steering.rule_applies({"pattern": r"\bweather\b", "tool": "weather"}, "what's the weather like?"))
         self.assertTrue(steering.matches_lookup({"lookups": [WORK_RULE]}, REAL_SUMS[0]))
 
-    def test_only_the_work_out_check_is_shipped_and_the_eval_rejected_switches_stay_out(self):
+    def test_only_the_security_and_work_out_checks_are_shipped_and_the_eval_rejected_switches_stay_out(self):
         checks = [(rule["tool"], rule["when"]) for rule in SHIPPED["lookups"] if "when" in rule]
-        self.assertEqual(checks, [("work_out", "needs_exact_work")])
+        self.assertEqual(checks, [("security_reference", "asks_about_security"), ("work_out", "needs_exact_work")])
         for switch in ("fact_check", "self_check_samples"):
             self.assertNotIn(switch, SHIPPED)
-        self.assertEqual(set(question_kinds.CHECKS), {"needs_exact_work"})
+        self.assertEqual(set(question_kinds.CHECKS), {"needs_exact_work", "asks_about_security"})
         self.assertEqual(set(question_kinds.KINDS), {"quiz", "puzzle"})
 
     def test_a_sum_with_a_year_in_it_skips_the_quick_web_research(self):

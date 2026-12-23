@@ -542,7 +542,8 @@ def _is_labelled(entry):
 def _picker_entry(entry, name, group):
     return {"id": entry["id"], "name": name, "model": str(entry.get("model") or ""), "description": entry.get("description", ""),
             "private": entry.get("private") is True, "group": group,
-            "can_think": entry["can_think"] if isinstance(entry.get("can_think"), bool) else None}
+            "can_think": entry["can_think"] if isinstance(entry.get("can_think"), bool) else None,
+            **({"levels": entry["levels"]} if isinstance(entry.get("levels"), dict) else {})}
 
 
 def _once_each(entries, group):

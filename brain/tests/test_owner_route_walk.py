@@ -61,10 +61,11 @@ OWNER_ROUTES_THE_WALK_MUST_FIND = ("/v1/chat/completions", "/v1/devices", "/v1/m
                                    "/v1/pc-jobs", "/v1/pc-jobs/1",
                                    "/v1/wake-words", "/v1/memory/text", "/v1/memory/versions",
                                    "/v1/memory/versions/1/rollback", "/v1/watchers", "/v1/watchers/1", "/v1/digests", "/v1/digests/1", "/v1/check-ins",
-                                   "/v1/check-ins/1", "/v1/quiet-hours", "/v1/shares", "/v1/shares/1",
+                                   "/v1/check-ins/1", "/v1/coach", "/v1/coach/1", "/v1/quiet-hours", "/v1/shares", "/v1/shares/1",
                                    "/v1/fail-cases", "/v1/fail-cases/1", "/v1/chat/compare", "/v1/chat/compare/1",
                                    "/v1/speech", "/v1/persona", "/v1/persona/1", "/v1/skills", "/v1/skills/1",
-                                   "/v1/pictures", "/v1/pictures/1", "/v1/pictures/look", "/v1/pictures/wish")
+                                   "/v1/pictures", "/v1/pictures/1", "/v1/pictures/look", "/v1/pictures/wish",
+                                   "/v1/meetings", "/v1/meetings/1", "/v1/meetings/1/audio")
 REFUSED_BODY = {"name": 5, "device_code": 5, "offer": 5, "session": 5, "proof": 5}
 FORBIDDEN = 403
 HANDLER = "Handler"
@@ -91,7 +92,8 @@ MAIN_KEY_ONLY_ROUTES = (("GET", "/v1/ratings/export"), ("GET", "/v1/phone-link/o
                         ("POST", "/v1/devices/1/remote-control"), ("DELETE", "/v1/devices/1"), ("GET", "/v1/outbound"),
                         ("GET", "/v1/fail-cases"), ("POST", "/v1/fail-cases"), ("DELETE", "/v1/fail-cases/1"),
                         ("GET", "/v1/groups"), ("POST", "/v1/groups"), ("GET", "/v1/persona"), ("POST", "/v1/persona"),
-                        ("GET", "/v1/tests/1"), ("POST", "/v1/tests/1"), ("DELETE", "/v1/tests/1"))
+                        ("GET", "/v1/tests/1"), ("POST", "/v1/tests/1"), ("DELETE", "/v1/tests/1"),
+                        ("POST", "/v1/models/check-up"))
 MAIN_KEY_CHECK = "require_main_key"
 
 

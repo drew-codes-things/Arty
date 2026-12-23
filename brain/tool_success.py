@@ -39,6 +39,7 @@ WORKED = {
     "convert_units": re.compile(rf"{NUMBER} [^\n=]+ = {NUMBER} [^\n=]+\Z"),
     "convert_currency": IN_MONEY,
     "currency_facts": IN_MONEY,
+    "security_reference": re.compile(r"Source: [^\n]+, entry (?:dated \d|without a date)"),
 }
 WHOLE_FILE = re.compile(rf"{FILE_TEXT}\n[^\n]+: (?:characters 0 to (\d+) of \1|pages 1 to (\d+) of \2)\n\n")
 LEFT_OUT = re.compile(

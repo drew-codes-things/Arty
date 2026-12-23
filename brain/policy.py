@@ -45,7 +45,7 @@ UNTRUSTED_READS = ["fetch__*", "research__web_search", "research__read_document"
                    "computer_look", "computer_camera",
                    "computer_search", "computer_find_files", "computer_list_files", "read_clipboard", "desktop_notifications",
                    "desktop_windows", "email_inbox", "email_read", "calendar_app_events", "arty_browser_*",
-                   "read_web_page", "check_price", "workspace__look_at_desktop", "workspace__youtube_info", "workspace__youtube_play",
+                   "read_web_page", "check_price", "security_reference", "workspace__look_at_desktop", "workspace__youtube_info", "workspace__youtube_play",
                    "workspace__read_terminal", "workspace__find_on_screen", "workspace__linkedin_posts", "workspace__list_windows",
                    "workspace__active_window", "research__git", "homelab__nextcloud_list", "homelab__pufferpanel_servers",
                    "calendar_events", "note_search", "quiz_next", "quiz_progress", "list_show", "list_add", "list_done",
@@ -511,6 +511,12 @@ def mentioned(keyword: str, spaced_text: str) -> bool:
 
 def mentions(keyword: str, lowered_text: str) -> bool:
     return mentioned(keyword, with_cjk_as_spaces(lowered_text))
+
+
+def core_tools(all_tools: list[dict], config: dict) -> list[dict]:
+    core = [tool for tool in all_tools if matches(tool["function"]["name"], config.get("always_tools", []))]
+    budget = int(config.get("tool_budget", 0))
+    return [use_tools_definition(config), *core] if 0 < budget < len(all_tools) else core
 
 
 def shared_tool_names(tools: list[dict], config: dict) -> list[str]:

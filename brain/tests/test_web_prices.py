@@ -12,6 +12,11 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("BRAIN_FILES", tempfile.mkdtemp(prefix="arty-web-prices-"))
 
+import isolated_state
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
+
 import prices
 import shopping
 import web_pages

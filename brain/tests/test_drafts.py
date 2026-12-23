@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from drafts import Draft, remainder  # noqa: E402
+from drafts import Draft, holds_an_answer, remainder  # noqa: E402
 
 OFFER = re.compile(r"let me know|would you like", re.I).search
 
@@ -177,6 +177,15 @@ class TheRestIsShownEarly(unittest.TestCase):
                 draft.feed("One. Tw", lambda _: False)
                 draft.show_the_rest(answer)
                 self.assertEqual(pieces, shown)
+
+
+class WhetherTheWordsAnswer(unittest.TestCase):
+    def test_an_answer_counts_and_a_start_does_not(self):
+        for text, is_an_answer in (("Yes.", True), ("Server is down.", True), ("Server is down. Let me check the logs.", True),
+                                   ("Sure, it is up.", True), ("", False), ("Sure.", False), ("Let me check.", False),
+                                   ("Okay, I'll look into it.", False), ("Checking the server now.", False), ("Of course! One moment.", False)):
+            with self.subTest(text=text):
+                self.assertIs(holds_an_answer(text), is_an_answer)
 
 
 if __name__ == "__main__":

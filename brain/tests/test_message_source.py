@@ -4,6 +4,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import isolated_state  # noqa: E402
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
+
 import message_source  # noqa: E402
 from message_source import APP_ASKS, ASK_FOR_THE_WORDS, CONFIRM, SEND  # noqa: E402
 
@@ -169,7 +174,7 @@ class OrdinaryRequestsAreNeverRefused(unittest.TestCase):
             ("Sorry I missed your call earlier.", ["apologise to Priya for missing the call"], ""),
             ("Hey Priya! The trip is on for Sunday, bring your boots.", ["change Saturday to Sunday", "make it friendlier"],
              DRAFT_REPLY),
-            ("Hi Sam, the trip is on for Saturday. Bring boots.\n\nBest,\nDrew", ["add a joke", "send it"], DRAFT_REPLY),
+            ("Hi Sam, the trip is on for Saturday. Bring boots.\n\nBest,\nMorgan", ["add a joke", "send it"], DRAFT_REPLY),
             ("Hi Sam, the trip is on for Saturday. Bring boots.", ["add a joke", "yes send that"], DRAFT_REPLY),
             ("Hi Sam, the trip is on for Saturday. Bring boots.", ["add a joke", "send it to him"], DRAFT_REPLY),
             ("Hi Sam, the trip is on for Saturday. Bring boots.", ["add a joke", "yes"], DRAFT_REPLY),

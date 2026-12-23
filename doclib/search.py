@@ -5,7 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
 
-from doclib.sources import SOURCES, Source
+from doclib.sources import SECURITY, SOURCES, Source
 
 FAMILY_WORDS = {
     "python": "python", "python3": "python", "cpython": "python", "pep": "python", "peps": "python",
@@ -50,6 +50,10 @@ STOP_WORDS = {
     "new", "version", "versions", "tell", "explain", "work", "works", "like", "via", "vs", "versus", "just",
     "doc", "docs", "documentation", "language", "programming",
 }
+SECURITY_ID = re.compile(r"\b(?:CVE-\d{4}-\d{4,}|CWE-\d+|CAPEC-\d+|TA\d{4}|T1(?!000)\d{3}(?:\.\d{3})?|M1(?!000)\d{3})\b", re.IGNORECASE)
+SECURITY_STOP_WORDS = STOP_WORDS | {"mean", "means", "stand", "stands", "mitre", "att", "ck", "technique", "tactic", "attack",
+                                    "attacks", "cve", "cves", "cwe", "cwes", "owasp", "security", "against", "happen"}
+SECURITY_ID_SCORE = 4.0
 CANDIDATES = 200
 RANGE_COLUMNS = {"first_id", "last_id"}
 WHATS_NEW = re.compile(r"\bwhat(?:'|\u2019)?s\s+new\b|\bwhat\s+is\s+new\b", re.IGNORECASE)
@@ -132,7 +136,7 @@ def chosen_sources(families: set[str], versions: dict[str, str], sources: tuple[
         wanted.update(RELATED.get(family, ()))
     chosen, defaulted = [], set()
     for source in sources:
-        if wanted and source.family not in wanted:
+        if source.family == SECURITY or (wanted and source.family not in wanted):
             continue
         if not source.version:
             chosen.append(source.key)
@@ -337,23 +341,84 @@ def scored(row: sqlite3.Row, plan: Plan, best_rank: float) -> float:
             - RELATED_PENALTY * is_related_only(row, plan.families))
 
 
-def search(database: Path, question: str, limit: int = 5) -> list[Hit]:
-    plan = plan_for(question)
-    with closing(connect(database)) as connection:
-        rows = candidates(connection, plan, CANDIDATES)
+def hit_from(row: sqlite3.Row, score: float) -> Hit:
+    return Hit(row["id"], row["source"], row["family"], row["version"], row["page"], row["heading"], row["url"],
+               round(score, 3), snippet_of(row["body"]))
+
+
+def best_hits(rows: list[sqlite3.Row], plan: Plan, limit: int) -> list[Hit]:
     if not rows:
         return []
     best_rank = min(row["rank"] for row in rows)
     scores = {row["id"]: scored(row, plan, best_rank) for row in rows}
     ranked = sorted(rows, key=lambda row: -scores[row["id"]])
-    return [Hit(row["id"], row["source"], row["family"], row["version"], row["page"], row["heading"], row["url"],
-                round(scores[row["id"]], 3), snippet_of(row["body"])) for row in ranked[:limit]]
+    return [hit_from(row, scores[row["id"]]) for row in ranked[:limit]]
+
+
+def search(database: Path, question: str, limit: int = 5) -> list[Hit]:
+    plan = plan_for(question)
+    with closing(connect(database)) as connection:
+        return best_hits(candidates(connection, plan, CANDIDATES), plan, limit)
+
+
+def security_ids(question: str) -> list[str]:
+    return list(dict.fromkeys(found.upper() for found in SECURITY_ID.findall(question)))
+
+
+def security_terms(question: str) -> list[str]:
+    words = dict.fromkeys(word.lower() for word in WORD.findall(question))
+    return [word for word in words if len(word) > 1 and word not in SECURITY_STOP_WORDS]
+
+
+def is_the_entry_for(row: sqlite3.Row, security_id: str) -> bool:
+    return re.match(rf"{re.escape(security_id)}(?![\w.-])", row["page"]) is not None
+
+
+def one_per_source_first(rows: list[sqlite3.Row]) -> list[sqlite3.Row]:
+    seen, placed = {}, []
+    for row in sorted(rows, key=lambda row: row["id"]):
+        seen[row["source"]] = seen.get(row["source"], 0) + 1
+        placed.append((seen[row["source"]], row["id"], row))
+    return [row for *_, row in sorted(placed, key=lambda item: item[:2])]
+
+
+def entries_named(connection: sqlite3.Connection, security_id: str, sources: list[str]) -> list[sqlite3.Row]:
+    phrase = security_id.lower().replace(".", "-")
+    rows = ranked_rows(connection, [phrase], sources, CANDIDATES)
+    return one_per_source_first([row for row in rows if is_the_entry_for(row, security_id)])
+
+
+def security_search(database: Path, question: str, limit: int = 5) -> list[Hit]:
+    with closing(connect(database)) as connection:
+        sources = [row["key"] for row in connection.execute("SELECT key FROM sources WHERE family = ? ORDER BY key", (SECURITY,))]
+        if not sources:
+            return []
+        if named := security_ids(question):
+            rows = [row for security_id in named for row in entries_named(connection, security_id, sources)]
+            return [hit_from(row, SECURITY_ID_SCORE) for row in rows[:limit]]
+        terms = security_terms(question)
+        plan = Plan(terms, set(), {}, sources)
+        return best_hits(ranked_rows(connection, terms, sources, CANDIDATES) if terms else [], plan, limit)
+
+
+def has_column(connection: sqlite3.Connection, table: str, column: str) -> bool:
+    return column in {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
+
+
+def dated_column(connection: sqlite3.Connection) -> str:
+    return "s.dated" if has_column(connection, "sections", "dated") else "'' AS dated"
+
+
+def checked_column(connection: sqlite3.Connection) -> str:
+    known = "COALESCE(NULLIF(src.checked, ''), src.fetched)" if has_column(connection, "sources", "checked") else "src.fetched"
+    return f"{known} AS checked"
 
 
 def read(database: Path, section_id: int) -> dict | None:
     with closing(connect(database)) as connection:
         row = connection.execute(
-            "SELECT s.id, s.source, src.name, src.family, src.version, src.licence, s.page, s.heading, s.url, s.body "
+            "SELECT s.id, s.source, src.name, src.family, src.version, src.licence, src.fetched, s.page, s.heading, s.url, "
+            f"s.body, {dated_column(connection)}, {checked_column(connection)} "
             "FROM sections s JOIN sources src ON src.key = s.source WHERE s.id = ?", (section_id,)).fetchone()
     return dict(row) if row else None
 
@@ -361,4 +426,5 @@ def read(database: Path, section_id: int) -> dict | None:
 def library_summary(database: Path) -> list[dict]:
     with closing(connect(database)) as connection:
         return [dict(row) for row in connection.execute(
-            "SELECT key, name, family, version, release, licence, fetched, sections FROM sources ORDER BY key")]
+            f"SELECT key, name, family, version, release, licence, fetched, sections, {checked_column(connection)} "
+            "FROM sources src ORDER BY key")]

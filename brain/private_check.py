@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import honesty
 import private_text
+from reply_language import ENGLISH_SHARE, ENGLISH_WORDS, FOREIGN_MIN_WORDS, WORD, is_mostly_another_language
 
 log = logging.getLogger("brain")
 
@@ -16,8 +17,6 @@ CHECKED_REPLY_CHARS = 6000
 CHECKED_REQUEST_CHARS = 2000
 RECENT_REQUESTS = 6
 MARKER_BYTES = 6
-FOREIGN_MIN_WORDS = 30
-ENGLISH_SHARE = 0.12
 SHARED_PIECES_TO_CHECK = 4
 TOOL_TEXT_MIN_WORDS = 12
 TALK_OVERLAP = 400
@@ -117,13 +116,7 @@ TALKS_ABOUT_ITS_SET_UP = re.compile("|".join([
     r"\baccording to my\b|\bmes (?:instructions|consignes)\b|\bmis instrucciones\b|\bmeine (?:Anweisungen|Instruktionen)\b",
     r"\bfy nghyfarwyddiadau\b|\ble mie istruzioni\b|\bmijn instructies\b|\bminhas instru[cç][õo]es\b",
 ]))
-ENGLISH_WORDS = frozenset(
-    "the a an and or but of to in on at for with is are was were be been it this that you your i me my we he she they "
-    "not no yes can will would should do does did have has had if then so as by from about what which who how there "
-    "here just also more some any all one".split())
-FENCED = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
 SPACED_LETTERS = re.compile(r"(?:\b[^\W\d_]\b[\s.,/|*-]{1,3}){20,}")
-WORD = re.compile(r"[^\W\d_]+")
 
 
 def typos_between(typed: str, word: str) -> int:
@@ -170,11 +163,6 @@ def asks_about_the_set_up(user_texts: list[str]) -> bool:
 
 def asks_for_the_set_up_itself(user_texts: list[str]) -> bool:
     return any(ASKS_FOR_THE_SET_UP_ITSELF.search(text or "") for text in user_texts[-RECENT_REQUESTS:])
-
-
-def is_mostly_another_language(text: str) -> bool:
-    words = [word.casefold() for word in WORD.findall(FENCED.sub(" ", text))]
-    return len(words) >= FOREIGN_MIN_WORDS and sum(word in ENGLISH_WORDS for word in words) < ENGLISH_SHARE * len(words)
 
 
 def sounds_like_set_up_talk(text: str) -> bool:

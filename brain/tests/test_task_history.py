@@ -83,7 +83,7 @@ class TaskHistoryLeavesOutWhatTheRunRebuilds(unittest.TestCase):
     def test_saving_history_keeps_what_a_resumed_run_needs(self):
         task = store.create_task("Keep", "Keep task", "api")
         state = {"messages": [{"role": "user", "content": "hi"}], "context": {"failed": ["x"]}, "groups": ["homelab"],
-                 "prefix": {"model": "m", "messages": [], "tools": []}, "rounds": [{"model": "m"}]}
+                 "prefix": {"model": "m", "messages": [], "tools": []}, "rounds": [{"model": "m"}], "recalled": "- Likes tea"}
         store.update_task(task["id"], history=state)
         self.assertEqual(store.get_task(task["id"])["history"],
                          {"messages": [{"role": "user", "content": "hi"}], "context": {"failed": ["x"]}, "groups": ["homelab"]})

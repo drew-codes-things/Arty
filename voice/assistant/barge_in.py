@@ -254,7 +254,7 @@ def barge_in_from_settings(settings: Mapping[str, str]) -> BargeInDetector | Non
         speech_ms=number(settings, "VOICE_BARGE_SPEECH_MS", defaults.speech_ms, int),
         warmup_ms=number(settings, "VOICE_BARGE_WARMUP_MS", defaults.warmup_ms, int),
         pause_ms=number(settings, "VOICE_BARGE_PAUSE_MS", defaults.pause_ms, int))
-    log.info("barge-in is on: %.0f dB above her echo for %d ms", chosen.margin_db, chosen.speech_ms)
+    log.info("barge-in is on: %.0f dB above Arty's echo for %d ms", chosen.margin_db, chosen.speech_ms)
     return BargeInDetector(chosen, WebrtcSpeech())
 
 

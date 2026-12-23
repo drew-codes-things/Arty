@@ -8,6 +8,7 @@ import re
 import urllib.parse
 import urllib.request
 from datetime import date, datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
@@ -74,12 +75,12 @@ def named_place(question: str) -> str | None:
     return next((place for place in found if place), None)
 
 
-def day_asked_about(question: str) -> str:
+def day_asked_about(question: str, today: date) -> str:
     lowered = question.lower()
     if "tomorrow" in lowered:
         return "Tomorrow"
     named = next((day for day in WEEKDAYS if day in lowered), None)
-    if named is None or named == date.today().strftime("%A").lower():
+    if named is None or named == today.strftime("%A").lower():
         return "Today"
     return named.title()
 
@@ -114,19 +115,34 @@ def place_asked_about(question: str, home: dict | None) -> dict | None:
     return find_place(named)
 
 
+def zone_of(place: dict) -> ZoneInfo:
+    import connections
+    import prompting
+
+    try:
+        return ZoneInfo(str(place.get("timezone") or HOME_TIME_ZONE))
+    except (ZoneInfoNotFoundError, ValueError):
+        return prompting.local_zone(connections.load_config())
+
+
+def is_about_elsewhere_or_climate(question: str) -> bool:
+    return bool(CLIMATE.search(question) or THERE.search(question))
+
+
 def answer(question: str, place: dict | None = None) -> str | None:
     """A direct answer to "will it rain tomorrow?" or "what's the weather on Friday?": the forecast line for the
     day asked about (today unless another is named), or None if the forecast can't be had."""
-    if CLIMATE.search(question) or THERE.search(question):
+    if is_about_elsewhere_or_climate(question):
         return None
     place = place_asked_about(question, place)
     if place is None:
         return None
-    report = forecast(MAX_DAYS, place)
+    zone = zone_of(place)
+    report = forecast(MAX_DAYS, {**place, "timezone": zone.key})
     if report.startswith("Couldn't"):
         return None
     lines = report.splitlines()
-    wanted = day_asked_about(question)
+    wanted = day_asked_about(question, datetime.now(zone).date())
     day_line = next((line for line in lines[1:] if line.startswith(wanted) or f"({wanted})" in line), None)
     if day_line is None:
         return None
@@ -162,9 +178,10 @@ def forecast(days=1, place: dict | None = None) -> str:
     lines = [f"Weather for {place['place']}. Now: {round(now.get('temperature_2m', 0))}°C, "
              f"{CODES.get(now.get('weather_code'), 'unknown')}, wind {round(now.get('wind_speed_10m', 0))} mph."]
     daily = data.get("daily") or {}
-    for index, day in enumerate(daily.get("time", [])):
+    days_told = daily.get("time", [])
+    for index, day in enumerate(days_told):
         weekday = datetime.fromisoformat(day).strftime("%A")
-        ahead = (date.fromisoformat(day) - date.today()).days
+        ahead = (date.fromisoformat(day) - date.fromisoformat(days_told[0])).days
         label = "Today" if ahead == 0 else f"Tomorrow ({weekday})" if ahead == 1 else weekday
         rain = daily["precipitation_probability_max"][index] or 0
         lines.append(f"{label}: {CODES.get(daily['weather_code'][index], 'unknown')}, {round(daily['temperature_2m_min'][index])} to "

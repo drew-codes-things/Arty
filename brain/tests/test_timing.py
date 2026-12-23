@@ -386,5 +386,13 @@ class TheSpokenDaysAndNights(unittest.TestCase):
         self.assertEqual(event("tomorrow after   work at 7"), ("Sat 24 Oct 19:00", False, None))
 
 
+class MinutesThatDoNotFillAnHour(unittest.TestCase):
+    def test_the_count_starts_again_on_the_hour(self):
+        self.assertIsNone(timing.even_gap("*/25 * * * *"))
+        due = datetime(2026, 12, 16, 9, 50)
+        self.assertEqual(timing.following_moment("*/25 * * * *", due.timestamp(), due.timestamp(), None),
+                         datetime(2026, 12, 16, 10, 0).timestamp())
+
+
 if __name__ == "__main__":
     unittest.main()

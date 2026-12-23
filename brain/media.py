@@ -33,6 +33,7 @@ from xml_stream import FileReadError
 FILES_DIR = Path(os.environ.get("BRAIN_FILES", "/srv/ai/brain/files"))
 WHISPER_PYTHON = os.environ.get("WHISPER_PYTHON", "/srv/ai/media/venv/bin/python")
 TRANSCRIBE_SCRIPT = Path(__file__).with_name("transcribe.py")
+STANDARD_INPUT = "-"
 DOWNLOAD_PREFIX = "arty-files"
 # Download links go through Caddy's HTTPS front end: browsers block http downloads started from an https page.
 FILES_PUBLIC_URL = (os.environ.get("BRAIN_FILES_URL") or f"http://127.0.0.1:{os.environ.get('BRAIN_PORT', '8081')}").rstrip("/")
@@ -321,9 +322,15 @@ def public(meta: dict) -> dict:
 
 # ---------- tools ----------
 
-def _run(command: list[str], timeout: int, what: str) -> subprocess.CompletedProcess:
+def _as_text(result: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess(result.args, result.returncode, result.stdout.decode(errors="replace"),
+                                       result.stderr.decode(errors="replace"))
+
+
+def _run(command: list[str], timeout: int, what: str, given: bytes | None = None) -> subprocess.CompletedProcess:
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout) if given is None else \
+            _as_text(subprocess.run(command, capture_output=True, input=given, timeout=timeout))
     except FileNotFoundError:
         raise MediaError(f"{command[0]} isn't installed on the AI server (run provision.sh)") from None
     except subprocess.TimeoutExpired:
@@ -450,7 +457,15 @@ def transcribe(path: str, timeout: int = TRANSCRIBE_TIMEOUT_SECONDS, background:
     """Speech to text with timestamps. Empty when nothing was said. background: at low CPU priority, for long
     recordings (lectures), so chats and everything else on the server stay quick meanwhile."""
     command = [WHISPER_PYTHON, str(TRANSCRIBE_SCRIPT), path]
-    result = _run(["nice", "-n", "15", *command] if background else command, timeout, "Transcribing the audio")
+    return _spoken_lines(_run(["nice", "-n", "15", *command] if background else command, timeout, "Transcribing the audio"))
+
+
+def transcribe_in_memory(sound: bytes, timeout: int = TRANSCRIBE_TIMEOUT_SECONDS) -> str:
+    command = [WHISPER_PYTHON, str(TRANSCRIBE_SCRIPT), STANDARD_INPUT]
+    return _spoken_lines(_run(command, timeout, "Transcribing the audio", sound))
+
+
+def _spoken_lines(result: subprocess.CompletedProcess) -> str:
     lines = result.stdout.strip().splitlines()
     return "\n".join(lines) if any(line.startswith("[") for line in lines) else ""
 

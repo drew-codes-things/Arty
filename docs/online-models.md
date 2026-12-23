@@ -99,6 +99,12 @@ leave both off if that matters to you.
   model can't be asked then, so only the rules above and what it said earlier decide. Earlier replies that may not leave
   are left out. It never takes over once a tool has run in that turn or text has been shown.
 
+The [request router](using-arty.md#your-own-rules-for-the-model), if you turn it on, can also send a message to
+`auto_model`, for plain `Arty` as well as Arty Auto. The message then doesn't have to be a hard question, but every other
+check above still has to pass, whatever your rules or the router say. Your
+["never online" rules](using-arty.md#which-rules-send-something-online) hold for both settings here too, also while the
+router is off.
+
 ## When the Online Model Can't Answer
 
 If it is down, slow, rate limited, refuses the key or would go over its limit, the home model finishes the reply and the

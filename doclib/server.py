@@ -14,7 +14,8 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from doclib import secret_scrub  # noqa: E402
-from doclib.search import is_coding_question, library_summary, read, search  # noqa: E402
+from doclib.search import is_coding_question, library_summary, read, search, security_search  # noqa: E402
+from doclib.sources import SECURITY  # noqa: E402
 
 log = logging.getLogger("doclib.server")
 
@@ -27,6 +28,7 @@ MAX_LIMIT = 10
 DEFAULT_READ_CHARS = 8000
 MAX_READ_CHARS = 30000
 GATED_MIN_SCORE = 2.0
+SHOWN_OF_A_SOURCE = ("key", "name", "fetched", "checked", "sections")
 
 
 class BadRequest(ValueError):
@@ -81,13 +83,25 @@ def search_answer(database: Path, query: dict) -> dict:
     if len(question) > MAX_QUERY_CHARS:
         raise BadRequest(f"q is longer than {MAX_QUERY_CHARS} characters")
     limit = number_from(query, "limit", DEFAULT_LIMIT, MAX_LIMIT)
+    if (query.get("topic") or [""])[0] == SECURITY:
+        return security_answer(database, question, limit)
     gated = (query.get("gate") or [""])[0] == "coding"
     if gated and not is_coding_question(question):
         return {"query": question, "results": []}
     hits = search(database, question, limit)
     if gated:
         hits = [hit for hit in hits if hit.score >= GATED_MIN_SCORE]
-    return {"query": question, "results": [{**hit._asdict(), "title": hit.heading} for hit in hits]}
+    return {"query": question, "results": shown(hits)}
+
+
+def shown(hits: list) -> list[dict]:
+    return [{**hit._asdict(), "title": hit.heading} for hit in hits]
+
+
+def security_answer(database: Path, question: str, limit: int) -> dict:
+    sources = [{key: source[key] for key in SHOWN_OF_A_SOURCE}
+               for source in library_summary(database) if source["family"] == SECURITY]
+    return {"query": question, "results": shown(security_search(database, question, limit)), "sources": sources}
 
 
 def read_answer(database: Path, query: dict) -> dict:

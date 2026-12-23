@@ -11,6 +11,11 @@ from pathlib import Path
 os.environ["STYLE_FILE"] = os.path.join(tempfile.mkdtemp(), "style.json")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import isolated_state  # noqa: E402
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
+
 import style  # noqa: E402
 
 POST_START = "Spent the week fixing the garden fence"

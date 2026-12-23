@@ -46,6 +46,7 @@ def frozen_at(moment: datetime):
     frozen = contextlib.ExitStack()
     for module in (schedules, timing):
         frozen.enter_context(mock.patch.object(module, "datetime", FrozenClock))
+    frozen.enter_context(mock.patch.object(schedules, "owners_zone", return_value=None))
     return frozen
 
 

@@ -45,7 +45,7 @@ def transcribe_file(model, path):
 def transcribe_audio(model, audio, prompt=None):
     """Same as transcribe_file, for 16 kHz mono float32 already in memory.
     `prompt` nudges Whisper towards words it would otherwise mishear, like
-    her name."""
+    its name."""
     if audio is None or len(audio) < 16000 * 0.25:
         return ""
     segments, _ = model.transcribe(audio, vad_filter=True, initial_prompt=prompt)

@@ -73,9 +73,11 @@ CHECKS_ANSWER = Words(CHECK, "Checking the answer", "Checked the answer")
 CHECKS_FOR_A_SEARCH = Words(CHECK, "Checking whether a search is needed", "Checked whether a search is needed")
 TRIES_CODE = Words(CODE, "Trying out the code", "Tried out the code")
 LOADS_MODEL = Words(OTHER, "Loading the model", "Loaded the model")
+CHOOSES_MODEL = Words(OTHER, "Choosing the model", "Chose the model")
 WAITS_FOR_ENGINE = Words(OTHER, "Waiting for the engine", "Waited for the engine")
 LOOKS_IN_MEMORY = Words(MEMORY, "Looking in my memory", "Looked in my memory", is_own=True)
 SEARCHES = Words(SEARCH, "Searching the web", "Searched the web", joins=False)
+LOOKS_IN_SECURITY_LIBRARY = Words(SEARCH, "Looking in the security library", "Looked in the security library")
 READS_PAGE = Words(READ, "Reading a page", "Read a page", "Read {count} pages")
 READS_FILE = Words(FILE, "Reading a file", "Read a file", "Read {count} files", is_own=True)
 LOOKS_AT_PICTURE = Words(FILE, "Looking at the picture", "Looked at the picture", is_own=True)
@@ -114,6 +116,7 @@ USES_TOOL = Words(OTHER, "Using a tool", "Used a tool", "Used {count} tools", is
 TOOLS_BY_WORDS = {
     THINKS: ("sequential_thinking__sequentialthinking",),
     SEARCHES: ("research__web_search",),
+    LOOKS_IN_SECURITY_LIBRARY: ("security_reference",),
     READS_PAGE: ("fetch__fetch", "read_web_page", "workspace__browser_open", "workspace__browser_read", "workspace__youtube_info",
                  "workspace__linkedin_posts"),
     CHECKS_PRICE: ("check_price",),

@@ -13,6 +13,8 @@ tearDownModule = isolated_state.clear
 
 from online_fakes import NAME, OnlineCase  # noqa: E402
 
+import brain  # noqa: E402, F401
+import connections  # noqa: E402
 import online_doubt  # noqa: E402
 import online_sharing  # noqa: E402
 import online_words  # noqa: E402
@@ -72,6 +74,12 @@ def ast_names(source: str) -> list[str]:
 
 
 class Filter(OnlineCase):
+    def setUp(self):
+        super().setUp()
+        patch = unittest.mock.patch.object(connections, "load_config", return_value={})
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def cleared(self, *messages, typed=(), allowed=()):
         with online_sharing.for_turn() as sharing:
             online_sharing.person_typed([[text] for text in typed])

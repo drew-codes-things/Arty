@@ -116,6 +116,11 @@ def safe_names(names: list[str]) -> list[str]:
     return [name for name in names if isinstance(name, str) and SAFE_TOOL_NAME.fullmatch(name)]
 
 
+def wrong_arguments_note(name: str, parameters: list[str]) -> str:
+    return (f"{NOTHING_HAPPENED} the arguments don't fit {', '.join(safe_names([name])) or 'that tool'}. Its arguments are: "
+            f"{', '.join(safe_names(parameters))}. Make the call again with only those, each at the top level.)")
+
+
 def missing_tool_note(missing: list[str], offered: list[str]) -> str:
     return (f"{NOTHING_HAPPENED} you have no tool called {', '.join(safe_names(missing)) or 'that'} here. The tools you can "
             f"use right now are: {', '.join(safe_names(offered))}. Use one of those, or answer in words.)")
