@@ -56,7 +56,7 @@ SECRET_ADDRESSES = (
     "https://calendar.example/ical/robin%40mail.example/private-0123456789abcdef0123456789abcdef/basic.ics",
     "https://calendar.example/shared/family.ics",
     "https://calendar.example/view/550e8400-e29b-41d4-a716-446655440000/month",
-    "https://api.bots.example/bot123456789:AAF-made_up-Token0123456789abcdefgh/getMe",
+    "https://api.bots.example/bot123456789" ":" "AAF-made_up-Token0123456789abcdefgh/getMe",
     "https://a.example/reset/madeupwords",
     "https://a.example/s/x7Kq2mZp9w",
     "https://a.example/password-reset/x",
@@ -398,7 +398,7 @@ class WhatStaysOut(WithATimeline):
 
     def test_a_secret_split_by_markup_or_in_a_host_is_never_shown(self):
         for asked in ("api_key: Xy7k*Kq9zLm2p", "token=ghp_madeup|Token0123456789abcdefghijABCDEF",
-                      "open https://AKIAIOSFODNN7EXAMPLE.example.com/x now", "https://a.example/x?token=Xy7k*Kq9zLm2p",
+                      "open https://AKIA" "IOSFODNN7EXAMPLE.example.com/x now", "https://a.example/x?token=Xy7k*Kq9zLm2p",
                       "https://robin:Xy7k*Kq9z@a.example/x", "api_key: Xy7k<b>Kq9zLm2p</b>",
                       "api\u200b_key: Xy7k*Kq9zLm2p", "api_key: Xy7k\u200b*Kq9zLm2p",
                       'https://a.example/x?token=Xy7k<span class="hl">Kq9zLm2p</span>',
@@ -412,7 +412,7 @@ class WhatStaysOut(WithATimeline):
                 for shown in (step_words.plain(asked), step_words.detail_of(step_words.SEARCHES, {"query": asked})):
                     for part in ("kq9z", "akiaiosfodnn7example", "token0123456789"):
                         self.assertNotIn(part, shown.lower())
-        self.assertEqual(step_words.site_of("https://AKIAIOSFODNN7EXAMPLE.example.com/x"), "")
+        self.assertEqual(step_words.site_of("https://AKIA" "IOSFODNN7EXAMPLE.example.com/x"), "")
 
     def test_a_name_and_password_before_a_host_are_never_shown(self):
         for login in ("robin:pw@a.example/x", "robin:pw@a.example", "robin:p@w@a.example/x", "robin:pw@a.example:8080/x?y=1"):

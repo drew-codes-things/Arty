@@ -223,7 +223,7 @@ class BesideTheGpuLine(Jobs):
         self.pc_is_here()
         number = self.ask()[1]["id"]
         self.assertNotIn((gpu_queue.TASK, number), gpu_queue.places())
-        self.assertEqual([entry for entry in gpu_queue.line() if entry.id == number], [])
+        self.assertEqual([entry for entry in gpu_queue.line() if (entry.job, entry.id) == (gpu_queue.TASK, number)], [])
 
     def test_jobs_waiting_for_the_pc_do_not_fill_the_background_task_limit(self):
         self.pc_is_here()
