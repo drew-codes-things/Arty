@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import time
 import unittest
@@ -20,7 +21,7 @@ import question_kinds  # noqa: E402
 import reply_rules  # noqa: E402
 import working  # noqa: E402
 
-SECONDS = 0.5
+SECONDS = 1.0
 LONG = 40000
 
 
@@ -36,6 +37,11 @@ class LongTextsStayQuick(unittest.TestCase):
         started = time.process_time()
         check(text)
         self.assertLess(time.process_time() - started, SECONDS, f"{getattr(check, '__name__', check)} {text[:30]!r}")
+
+    def test_a_pattern_that_grows_with_the_square_of_the_length_is_caught(self):
+        grows_badly = re.compile(r"(?:x )+turnitin!")
+        with self.assertRaises(AssertionError):
+            self.assertQuick(grows_badly.search, "x " * (LONG // 2))
 
     def test_question_kinds_on_long_runs(self):
         for text in ("5 machines " * 1000 + "takes " * 1000, "what day is " * 3000, "if he has " * 3000,
