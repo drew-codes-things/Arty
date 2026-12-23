@@ -114,6 +114,15 @@ def find_browser(environ=None) -> str:
     return next((found for found in map(shutil.which, BROWSER_NAMES) if found), "")
 
 
+def leave_no_core_dumps(platform: str = sys.platform) -> None:
+    if platform == "win32":
+        return
+    import resource
+
+    _, most = resource.getrlimit(resource.RLIMIT_CORE)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, most))
+
+
 def browser_environment(profile: str, environ=None, platform: str = sys.platform) -> dict:
     environ = dict(os.environ if environ is None else environ)
     environ.update(dict.fromkeys(("TEMP", "TMP", "TMPDIR"), profile))
@@ -199,6 +208,7 @@ class Browser:
         return self
 
     def _start(self) -> None:
+        leave_no_core_dumps()
         self.process = subprocess.Popen([self.binary, f"--user-data-dir={self.profile}", *BROWSER_ARGUMENTS, "about:blank"],
                                         env=browser_environment(self.profile), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                         start_new_session=sys.platform != "win32")

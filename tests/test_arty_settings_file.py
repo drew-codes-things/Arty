@@ -97,7 +97,10 @@ def in_a_user_namespace(words: str, *arguments) -> subprocess.CompletedProcess:
                           capture_output=True, text=True, timeout=30)
 
 
-@pytest.mark.skipif(not shutil.which("unshare") or in_a_user_namespace("chown 990:991 /dev/null 2>/dev/null; true").returncode != 0, reason="needs a user namespace")
+GIVES_A_FILE_AWAY = 'file=$(mktemp) && chown 990:991 "$file"; given=$?; chown 0:0 "$file"; rm -f "$file"; exit $given'
+
+
+@pytest.mark.skipif(not shutil.which("unshare") or in_a_user_namespace(GIVES_A_FILE_AWAY).returncode != 0, reason="needs a user namespace that may give files away")
 def test_root_reads_what_the_account_owns_and_saves_it_as_the_accounts(settings, tmp_path):
     folder = tmp_path / "live-settings"
     folder.mkdir()
