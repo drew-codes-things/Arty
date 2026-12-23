@@ -486,8 +486,8 @@ class WhoMayAsk(Server):
         self.assertEqual((status, json.loads(body)), (200, {"imports": [], "memory_waiting": False}))
 
     def test_too_large_and_too_deep_files_are_refused(self):
-        big = {"file": {"persona": "a" * persona_share.MAX_BODY_BYTES}}
-        self.assertEqual(self.request("POST", "/v1/persona/preview", body=big)[0], 413)
+        announced = {"Content-Length": str(persona_share.MAX_BODY_BYTES + 1)}
+        self.assertEqual(self.request("POST", "/v1/persona/preview", headers=announced)[0], 413)
         with unittest.mock.patch.object(json, "loads", side_effect=RecursionError):
             self.assertEqual(self.request("POST", "/v1/persona/preview", body={})[0], 400)
 

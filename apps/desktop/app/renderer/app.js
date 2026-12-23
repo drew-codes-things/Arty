@@ -256,6 +256,12 @@ const resultCards = createResultCards({
   },
 });
 
+const pictureCards = createPictureCards({
+  request: api,
+  scrollDown,
+  wait: (callback, ms) => setTimeout(callback, ms),
+});
+
 const stepsView = createStepsView({
   doc: document,
   now: () => performance.now(),
@@ -447,6 +453,7 @@ function handle(event, stream) {
       break;
     case 'numbers':
       stream.numbers = event.arty;
+      pictureCards.show(event.arty?.picture, log);
       if (movesThePicker(event.arty)) loadModels();
       break;
     case 'done':
@@ -1791,6 +1798,7 @@ $('event-form').addEventListener('submit', async (event) => {
 $('forget').addEventListener('click', async () => {
   if (current && current.engaged) return;
   await api(`/reset`, { method: 'POST' }).catch(() => {});
+  pictureCards.forget();
   log.replaceChildren();
   showEmpty();
   showStatus([]);
@@ -1903,6 +1911,7 @@ async function loadHistory() {
       if (message.role !== 'user') placeStepsAbove(element, stepsView.stored(message.timeline));
       if (message.role !== 'user') labelReply(element, message.arty, message.time * MS_PER_SECOND);
       if (message.role !== 'user') addRatingButtons(element, message.arty);
+      if (message.role !== 'user') pictureCards.show(message.arty?.picture, log);
     }
     showStatus(messages);
     if (presentation.on) markPastMessages();
@@ -2360,6 +2369,7 @@ async function showWatchSettings() {
   $('panel').classList.add('showing-watch');
   $('watch-settings').hidden = false;
   watchStatus('Loading…');
+  pictureCards.status().then((words) => { $('picture-status').textContent = words; });
   try {
     fillQuietHours(await watchJson('/quiet-hours'));
     fillWatchers(await watchJson('/watchers'));

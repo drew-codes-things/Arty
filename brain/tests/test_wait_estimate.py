@@ -1,3 +1,4 @@
+import http.client
 import json
 import os
 import sys
@@ -89,6 +90,12 @@ class WhatMakesTheGpuBusy(Quiet):
         self.trainer({"training": False, "training_hours": ["12:00-17:00"]})
         self.config["busy_gpu"] = {"training_hours": ["12:00-17:00"]}
         self.assertIsNone(self.busy())
+
+    def test_a_controller_that_answers_nonsense_leaves_the_hours_in_brain_json(self):
+        self.config["jobs"]["trainer_url"] = "http://127.0.0.1:9"
+        self.config["busy_gpu"] = {"training_hours": ["12:00-17:00"]}
+        with unittest.mock.patch.object(gpu_wait.urllib.request, "urlopen", side_effect=http.client.BadStatusLine("nonsense")):
+            self.assertEqual(self.busy().reason, gpu_wait.TRAINING)
 
     def test_without_a_controller_the_hours_in_brain_json_are_used(self):
         self.config["busy_gpu"] = {"training_hours": ["12:00-17:00", "23:00-02:00", "nonsense"]}

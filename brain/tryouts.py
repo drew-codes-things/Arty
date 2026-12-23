@@ -292,7 +292,7 @@ def listed() -> list[dict]:
 def shown(test_id: str) -> dict:
     mark = open_or_refuse(test_id)
     with in_test(mark):
-        return {**summary(mark), "items": items_of(mark), "tasks": [background_tasks.public_task(task) for task in store.list_tasks()],
+        return {**summary(mark), "items": items_of(mark), "tasks": background_tasks.public_tasks(store.list_tasks()),
                 "announcements": store.list_announcements()}
 
 
@@ -370,7 +370,6 @@ def run_due(now: datetime) -> None:
         if tryout_places.is_for_here(schedule["id"]):
             schedules.guarded(f"schedule {schedule['id']} of a test", lambda schedule=schedule: scheduler.run_schedule(schedule, now))
     schedules.guarded("calendar or deadline reminders of a test", schedules.send_calendar_and_deadline_reminders)
-    schedules.guarded("follow-ups of a test", schedules.send_follow_ups)
     schedules.guarded("Allow cards of a test", allow_cards.expire_due)
 
 
@@ -394,6 +393,7 @@ def at_start() -> None:
     for mark in open_marks():
         with in_test(mark):
             schedules.guarded("starting a test's store", store.init)
+            schedules.guarded("tasks a restart interrupted in a test", background_tasks.report_interrupted_tasks)
             schedules.guarded("starting a test's lists", personal.init)
 
 

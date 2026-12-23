@@ -1,7 +1,9 @@
 import concurrent.futures
+import itertools
 import logging
 import queue
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -21,6 +23,15 @@ class LiveTextFailed(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class Look:
+    ticket: int
+
+
+def joined_lines(transcript) -> str:
+    return " ".join(line.text.strip() for line in transcript.lines).strip()
+
+
 class LiveTranscript:
 
     def __init__(self, open_stream: Callable[[], object], lock: threading.Lock,
@@ -30,15 +41,33 @@ class LiveTranscript:
         self.idle_seconds = idle_seconds
         self.inbox: queue.SimpleQueue = queue.SimpleQueue()
         self.text: concurrent.futures.Future[str] = concurrent.futures.Future()
+        self.tickets = itertools.count(1)
+        self.latest: tuple[int, str] = (0, "")
+        self.newest_ticket = 0
+        self.ending = False
         threading.Thread(target=self._run, name="live-transcript", daemon=True).start()
 
     def add(self, audio: bytes) -> None:
         self.inbox.put(audio)
 
+    def look(self) -> int:
+        ticket = self.newest_ticket = next(self.tickets)
+        self.inbox.put(Look(ticket))
+        return ticket
+
+    def seen(self, ticket: int) -> str | None:
+        looked_at, words = self.latest
+        return words if looked_at >= ticket else None
+
+    def failed(self) -> bool:
+        return self.text.done() and self.text.exception() is not None
+
     def cancel(self) -> None:
+        self.ending = True
         self.inbox.put(CANCEL)
 
     def finish(self, timeout: float = FINISH_TIMEOUT_SECONDS) -> str:
+        self.ending = True
         self.inbox.put(FINISH)
         try:
             return self.text.result(timeout)
@@ -72,8 +101,13 @@ class LiveTranscript:
             if item is FINISH:
                 with self.lock:
                     transcript = stream.stop()
-                self.text.set_result(" ".join(line.text.strip() for line in transcript.lines).strip())
+                self.text.set_result(joined_lines(transcript))
                 return
+            if isinstance(item, Look):
+                with self.lock:
+                    if item.ticket == self.newest_ticket and not self.ending:
+                        self.latest = (item.ticket, joined_lines(stream.update_transcription()))
+                continue
             with self.lock:
                 stream.add_audio(to_float(item).tolist(), WHISPER_RATE)
 

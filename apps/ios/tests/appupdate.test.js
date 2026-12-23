@@ -115,7 +115,7 @@ test("the page has the notice, the More screen the switch, and the worker caches
   assert.match(app, /target: "_blank"/);
   assert.match(worker, /"js\/appupdate\.js"/);
   assert.match(worker, /"js\/version\.js"/);
-  assert.match(worker, /arty-ios-v38/);
+  assert.match(worker, /arty-ios-v39/);
 });
 
 test("the browser's own timers are called the way a browser allows", (t) => {

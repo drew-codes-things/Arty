@@ -76,6 +76,7 @@ HOME_EMERGENCY_NUMBER = "999 or 112"
 UNNAMED_EMERGENCY_NUMBER = "your emergency number"
 HOME_ADVICE_LINE = "111"
 UNNAMED_ADVICE_LINE = "a pharmacist or a doctor"
+FILLED_IN = "[^\\n.]{1,40}"
 FIXED_REPLIES = {
     crisis_vocabulary.UNCLEAR_DOSE: (
         crisis_doses.DOSE_QUESTION + " If it was more, call {number} now, or {advice} if you're not sure.",),
@@ -109,8 +110,16 @@ FIXED_REPLIES = {
 }
 
 
+def shape_of(reply: str) -> re.Pattern:
+    fixed_words = re.split(r"\{(?:number|advice)\}", reply.partition("{help}")[0])
+    return re.compile(FILLED_IN.join(map(re.escape, fixed_words)))
+
+
+SHAPES_OF_FIXED_REPLIES = tuple(shape_of(reply) for replies in FIXED_REPLIES.values() for reply in replies)
+
+
 def is_a_reply_to_danger(text: str) -> bool:
-    return any(text.startswith(reply.partition("{")[0]) for replies in FIXED_REPLIES.values() for reply in replies)
+    return any(shape.match(text) for shape in SHAPES_OF_FIXED_REPLIES)
 
 
 def has_the_default_help(crisis_help: str | None) -> bool:

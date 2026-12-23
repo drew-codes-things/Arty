@@ -120,7 +120,7 @@ def answered(run, messages, requested_model, client_tools, skip_groups, stream, 
                 raise
             down = error
     log.warning("the home model isn't answering (%s); %s takes this reply over", type(down).__name__, choice.name)
-    with online_replies.tracked() as state:
+    with online_replies.tracked(is_takeover=True) as state:
         try:
             taken_over = reply(messages, f"{models.DROPDOWN_PREFIX}{choice.name}", False)
         except (OSError, ApiError):

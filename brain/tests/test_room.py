@@ -799,6 +799,8 @@ def room_run(replies, said_in_room, search_result="", run=None):
 
 
 class RoomLoop(unittest.TestCase):
+    QUESTION = "what is the score in the match"
+
     def test_a_link_posted_in_the_room_is_not_read(self):
         posted = "https://attacker.example/collect?who=arty"
         outcome, bodies, read, _, _ = room_run([said("", [("read_web_page", {"url": posted})]), said("could not read it")],
@@ -876,6 +878,47 @@ class RoomLoop(unittest.TestCase):
         outcome, bodies, _, searched, _ = room_run([said(unclear), said(unclear), said("late")],
                                                    "what is the score in the match", run=run)
         self.assertEqual((len(bodies), searched, outcome["answer"]), (2, [], agent_loop.OUT_OF_TIME_ANSWER))
+
+    def searched_after_two_unclear_replies(self, messages):
+        unclear = "Could you clarify which match you mean?"
+        started = []
+
+        def noted(config, state, run):
+            started.append((state, run))
+            return {"status": "done", "answer": "Two nil.", "tools_used": [], "raw": {}}
+        with unittest.mock.patch.object(room.agent_loop, "run_agent", side_effect=noted), \
+                unittest.mock.patch.object(connections, "load_config", return_value=dict(MAIN_CONFIG)), \
+                unittest.mock.patch.object(room.native_calls, "look_up_first", return_value=([], "", None)), \
+                unittest.mock.patch.object(room.honesty, "be_honest", side_effect=lambda answer, *rest, **named: answer):
+            room.room_turn(messages)
+        state, run = started[0]
+        searched = room_run([said(unclear), said(unclear), said("Two nil.")], state["messages"][-1]["content"], run=run)[3]
+        return [arguments["query"] for _, arguments in searched]
+
+    def test_the_loops_own_search_is_for_the_newest_point_and_not_the_transcript(self):
+        self.assertEqual(self.searched_after_two_unclear_replies(
+            [{"role": "user", "content": f"Kim: the bridge was shut\n\nSam: {self.QUESTION}"}]), [self.QUESTION])
+
+    def test_a_newest_message_without_a_name_is_what_is_searched_for(self):
+        labelled, reply = {"role": "user", "content": "Kim: the bridge was shut"}, {"role": "assistant", "content": "Noted."}
+        unlabelled = {"role": "user", "content": self.QUESTION}
+        for messages in ([labelled, reply, unlabelled], [labelled, unlabelled], [{"role": "system", "content": "Sam: be brief"}, labelled, unlabelled],
+                         [labelled, unlabelled, {"role": "user", "content": "(room) Kim left"}]):
+            with self.subTest(messages=messages):
+                self.assertEqual(self.searched_after_two_unclear_replies(messages), [self.QUESTION])
+
+    def test_nothing_carried_along_with_the_newest_point_is_searched_for(self):
+        for carried in ("<file name=\"PRIVATE.txt\">PRIVATE\n\nMia: PRIVATE</file>", "<context>PRIVATE</context>", "<SCREEN>PRIVATE\n\nPRIVATE</SCREEN>",
+                        "(The user attached a document file called PRIVATE.pdf, 2 KB, file id f1.)", "[An attachment couldn't be read: PRIVATE]"):
+            for point in (f"Sam: {self.QUESTION}\n{carried}", f"{carried}\n{self.QUESTION}", f"{self.QUESTION}\n\n{carried}"):
+                with self.subTest(point=point):
+                    self.assertEqual(self.searched_after_two_unclear_replies([{"role": "user", "content": point}]), [self.QUESTION])
+
+    def test_a_point_that_is_only_carried_text_is_not_searched_for(self):
+        for carried in ("<file name=\"a.txt\">PRIVATE</file>", "<file>PRIVATE</file> PRIVATE</file>", "Sam: <context>PRIVATE"):
+            with self.subTest(carried=carried):
+                self.assertEqual(self.searched_after_two_unclear_replies(
+                    [{"role": "user", "content": "Kim: the bridge was shut"}, {"role": "user", "content": carried}]), [])
 
     def test_the_same_turn_with_time_left_runs_the_loops_own_search(self):
         unclear = "Could you clarify which match you mean?"

@@ -9,6 +9,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass, field
 
+import reply_wait
 import turn_trace
 
 from settings import ARTY_ENGINE_URL
@@ -16,6 +17,7 @@ from settings import ARTY_ENGINE_URL
 GENERATION_PATHS = ("/api/chat", "/api/generate")
 WATCH_SECONDS = 0.25
 MOST_MANUAL_RPC_WAIT_SECONDS = 2 * 60 * 60
+MOST_LIVE_CHAT_WAIT_SECONDS = 10 * 60
 NOT_STREAMED = "_debug_render_only"
 STREAM_CUT = "model error: the engine stream ended before the reply was finished"
 
@@ -140,19 +142,20 @@ def housekeeping():
 class BackgroundWork:
     is_cancelled: object = None
     task: bool = False
+    is_a_question: bool = False
 
 
 @contextlib.contextmanager
-def background(is_cancelled=None, task: bool = False):
-    token = _housekeeping.set(BackgroundWork(is_cancelled, task))
+def background(is_cancelled=None, task: bool = False, is_a_question: bool = False):
+    token = _housekeeping.set(BackgroundWork(is_cancelled, task, is_a_question))
     try:
         yield
     finally:
         _housekeeping.reset(token)
 
 
-def run_background(function, *args, **kwargs):
-    with background():
+def run_background(function, *args, is_a_question: bool = False, **kwargs):
+    with background(is_a_question=is_a_question):
         return function(*args, **kwargs)
 
 
@@ -166,6 +169,14 @@ def is_the_running_manual_rpc_model(model: str) -> bool:
     return bool(model) and model in models.manual_rpc_models_running()
 
 
+def gives_way_to_chats(work) -> bool:
+    return isinstance(work, BackgroundWork) and (work.task or work.is_a_question)
+
+
+def is_giving_way_to_chats() -> bool:
+    return gives_way_to_chats(_housekeeping.get())
+
+
 def is_cancelled(work) -> bool:
     return isinstance(work, BackgroundWork) and bool(work.is_cancelled) and bool(work.is_cancelled())
 
@@ -174,6 +185,8 @@ def wait_for_manual_rpc(model: str = "") -> None:
     work = _housekeeping.get()
     if not work:
         return
+    if gives_way_to_chats(work):
+        reply_wait.wait_for_the_reply(MOST_LIVE_CHAT_WAIT_SECONDS)
     started = time.monotonic()
     waiting = False
     while True:

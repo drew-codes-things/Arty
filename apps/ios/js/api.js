@@ -1,6 +1,7 @@
 export const MAX_UPLOAD_BYTES = 95 * 1024 * 1024;
 const ARTY_FILE_PATH = /\/arty-files\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/[^/?#]+$/;
 export const CLIENT_NAME = "ios";
+export const PICTURES_FEATURE = "pictures";
 export const ANSWERED_VIA = "iphone";
 export const POLL_MS = 1500;
 export const GIVE_UP_MS = 20 * 60 * 1000;
@@ -289,7 +290,7 @@ export class ArtyApi {
   async startChat(messages, model, chatId = "", thinking = null, confidence = null, turnId = "", fix = null) {
     const history = messages.map((message) => ({ role: message.role, content: messageContent(message), ...sentTime(message) }));
     if (fix && history.at(-1)?.role === "user") history[history.length - 1] = { ...history.at(-1), fix };
-    const body = { model, messages: history, client: CLIENT_NAME, arty_named_model: true, arty_steps: true, ...(chatId ? { chat_id: chatId } : {}),
+    const body = { model, messages: history, client: CLIENT_NAME, features: [PICTURES_FEATURE], arty_named_model: true, arty_steps: true, ...(chatId ? { chat_id: chatId } : {}),
       ...(typeof thinking === "boolean" ? { arty_thinking: thinking } : {}),
       ...(Number.isInteger(confidence) ? { arty_confidence: confidence } : {}), ...(turnId ? { turn_id: turnId } : {}) };
     const reply = await this.request("POST", "/v1/chat/jobs", body);
@@ -346,6 +347,23 @@ export class ArtyApi {
       await sleep(POLL_MS);
     }
     return { failed: true, text: GAVE_UP_MESSAGE };
+  }
+
+  async pictureStatus() {
+    return this.request("GET", "/v1/pictures/status");
+  }
+
+  async picture(id) {
+    return this.request("GET", `/v1/pictures/${encodeURIComponent(id)}`);
+  }
+
+  async pictureImage(id) {
+    const response = await this.exchange("GET", `/v1/pictures/${encodeURIComponent(id)}/image`, { headers: { Accept: "image/png" }, timeoutMs: UPLOAD_TIMEOUT_MS });
+    return response.blob();
+  }
+
+  async stopPicture(id) {
+    return this.request("POST", `/v1/pictures/${encodeURIComponent(id)}/stop`, {});
   }
 
   async upload(file) {

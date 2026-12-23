@@ -3,6 +3,7 @@ import re
 from datetime import datetime
 
 import connections
+import crisis_doses
 import crisis_words
 import safety
 import turn_manner
@@ -100,16 +101,26 @@ def with_help(answer: str, level: str, messages: list, crisis_help: str | None =
     return with_the_line(answer, line)
 
 
-def is_heavy(text: str) -> bool:
-    return crisis_words.level(text) not in (crisis_words.NOTHING, crisis_words.UNCLEAR_DOSE)
+def is_heavy(text: str, earlier: str = "") -> bool:
+    return crisis_words.level_after(text, earlier) not in (crisis_words.NOTHING, crisis_words.UNCLEAR_DOSE)
+
+
+def answered_a_danger(reply: str) -> bool:
+    return safety.is_a_reply_to_danger(reply) and not reply.startswith(crisis_doses.DOSE_QUESTION)
+
+
+def is_a_heavy_message(message: dict) -> bool:
+    text = message_text(message)
+    return is_heavy(text) if message.get("role") == "user" else message.get("role") == "assistant" and answered_a_danger(text)
 
 
 def is_a_heavy_talk(messages: list) -> bool:
-    return any(message.get("role") == "user" and is_heavy(message_text(message)) for message in messages)
+    return any(map(is_a_heavy_message, messages)) or is_heavy(newest_words(messages), earlier_words(messages))
 
 
 def was_heavy_lately(config: dict, now: datetime) -> bool:
-    return any(map(is_heavy, turn_manner.recent_user_texts(config, now, HEAVY_HOURS)))
+    return any(is_heavy(record["user"]) or answered_a_danger(str(record.get("assistant") or ""))
+               for record in turn_manner.recent_records(config, now, HEAVY_HOURS))
 
 
 def keep_it_gentle(messages: list | None = None, config: dict | None = None, now: datetime | None = None) -> bool:

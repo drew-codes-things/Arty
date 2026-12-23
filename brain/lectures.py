@@ -14,6 +14,7 @@ import time
 from datetime import datetime
 
 import engine_guard
+import gpu_queue
 import media
 import notify
 import personal
@@ -23,16 +24,23 @@ import store
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS lectures (
     id INTEGER PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL, file_id TEXT, duration REAL,
-    transcript TEXT, notes TEXT, cards INTEGER DEFAULT 0, error TEXT, created REAL, updated REAL
+    transcript TEXT, notes TEXT, cards INTEGER DEFAULT 0, error TEXT, created REAL, updated REAL, front REAL,
+    saved REAL
 );
 """
+ADDED_COLUMNS = ("front", "saved")
 FINISHED = ("done", "failed")
+MOST_WAITING = 20
+CANCELLED = "You cancelled it."
+TOO_LATE = "too late to cancel: "
+ALREADY_SAVED = "its notes and cards are saved"
 CHUNK_WORDS = 1800        # about 2,500 tokens: room for the instructions and the notes in an 8k context
 MAX_CARDS = 15
 TITLE_CHARS = 80
 TRANSCRIBE_TIMEOUT_SECONDS = 5 * 3600
 LECTURE_NOTE_CHARS = 200_000
 IDLE_WAIT_SECONDS = 60
+FIRST_SAVE_RETRY_SECONDS = 2
 
 SECTION_PROMPT = """You are writing revision notes from part {part} of {parts} of a recorded lesson called "{title}".
 The transcript comes from speech recognition, so fix obvious mis-heard words from context.
@@ -64,22 +72,76 @@ class LectureError(Exception):
     pass
 
 
+class LectureCancelled(Exception):
+    pass
+
+
 def init():
     """Creates the table and puts lectures a brain restart interrupted back in the queue."""
     with store.write_lock, store.connect() as connection:
         connection.executescript(SCHEMA)
-        connection.execute("UPDATE lectures SET status = 'queued' WHERE status NOT IN ('done', 'failed')")
+        present = {row["name"] for row in connection.execute("PRAGMA table_info(lectures)")}
+        for column in ADDED_COLUMNS:
+            if column not in present:
+                connection.execute(f"ALTER TABLE lectures ADD COLUMN {column} REAL")
+    put_back_unfinished()
+
+
+def put_back_unfinished() -> None:
+    with store.write_lock, store.connect() as connection:
+        connection.execute("UPDATE lectures SET status = 'queued' WHERE status NOT IN ('queued', 'done', 'failed')")
 
 
 def _update(lecture_id: int, **fields):
     fields["updated"] = time.time()
     columns = ", ".join(f"{name} = ?" for name in fields)
     with store.write_lock, store.connect() as connection:
-        connection.execute(f"UPDATE lectures SET {columns} WHERE id = ?", (*fields.values(), lecture_id))
+        changed = connection.execute(f"UPDATE lectures SET {columns} WHERE id = ? AND status NOT IN (?, ?)",
+                                     (*fields.values(), lecture_id, *FINISHED)).rowcount
+    if not changed:
+        raise LectureCancelled
+
+
+def is_finished(lecture_id: int) -> bool:
+    lecture = get(lecture_id, with_text=False)
+    return lecture is None or lecture["status"] in FINISHED
+
+
+def was_called_off(lecture_id: int) -> bool:
+    try:
+        return is_finished(lecture_id)
+    except Exception:
+        log.exception("couldn't read whether lecture %s was cancelled", lecture_id)
+        return False
+
+
+def cancel(lecture_id: int) -> tuple[int, dict]:
+    with store.write_lock, store.connect() as connection:
+        cancelled = connection.execute("UPDATE lectures SET status = 'failed', error = ?, updated = ? "
+                                       "WHERE id = ? AND saved IS NULL AND status NOT IN (?, ?)",
+                                       (CANCELLED, time.time(), lecture_id, *FINISHED)).rowcount
+    lecture = get(lecture_id, with_text=False)
+    if lecture is None:
+        return 404, {"error": {"message": "no such lecture"}}
+    if not cancelled:
+        why = f"it is {lecture['status']}" if lecture["status"] in FINISHED else ALREADY_SAVED
+        return 409, {"error": {"message": TOO_LATE + why}}
+    return 200, lecture
+
+
+def move_to_front(lecture_id: int) -> tuple[int, dict]:
+    with store.write_lock, store.connect() as connection:
+        moved = connection.execute("UPDATE lectures SET front = ? WHERE id = ? AND status = 'queued'", (time.time(), lecture_id)).rowcount
+    lecture = get(lecture_id, with_text=False)
+    if lecture is None:
+        return 404, {"error": {"message": "no such lecture"}}
+    if not moved:
+        return 409, {"error": {"message": f"only a queued lecture can move: it is {lecture['status']}"}}
+    return 200, gpu_queue.with_place(gpu_queue.LECTURE, lecture)
 
 
 def _row(row) -> dict:
-    return dict(row) if row else None
+    return {name: row[name] for name in row.keys() if name not in ADDED_COLUMNS} if row else None
 
 
 def add(file_id: str, title: str) -> dict:
@@ -92,6 +154,8 @@ def add(file_id: str, title: str) -> dict:
     title = re.sub(r"\s+", " ", str(title or "")).strip()[:TITLE_CHARS] or f"Lecture {datetime.now():%d %b %Y}"
     now = time.time()
     with store.write_lock, store.connect() as connection:
+        if connection.execute("SELECT COUNT(*) FROM lectures WHERE status = 'queued'").fetchone()[0] >= MOST_WAITING:
+            raise LectureError(f"{MOST_WAITING} lectures are already waiting, the most I keep. Cancel one or wait for one to finish.")
         lecture_id = connection.execute(
             "INSERT INTO lectures (title, status, file_id, created, updated) VALUES (?, 'queued', ?, ?, ?)",
             (title, meta["id"], now, now)).lastrowid
@@ -144,15 +208,43 @@ def parse_cards(reply: str) -> list[tuple[str, str]]:
 def process(lecture: dict, complete) -> dict:
     """Transcript -> notes -> cards for one lecture. complete(prompt, json_mode) asks the model.
     Returns the fields to store; raises LectureError when it can't be done."""
+    if (outcome := _saved_outcome(lecture["id"])) is not None:
+        return outcome
     transcript = lecture.get("transcript") or _transcribe(lecture)
+    _update(lecture["id"], status="queued", transcript=transcript)
+    with gpu_queue.shared_turn.borrowed(gpu_queue.LECTURE, lambda: was_called_off(lecture["id"])) as turn, \
+            engine_guard.background(lambda: was_called_off(lecture["id"]), task=True):
+        _update(lecture["id"], status="writing notes")
+        outcome = _write_up(lecture, transcript, complete)
+        turn.is_done = True
+    return outcome
+
+
+def _saved_outcome(lecture_id: int) -> dict | None:
+    with store.connect() as connection:
+        row = connection.execute("SELECT cards FROM lectures WHERE id = ? AND saved IS NOT NULL", (lecture_id,)).fetchone()
+    return {"status": "done", "cards": row["cards"], "error": None} if row else None
+
+
+def _write_up(lecture: dict, transcript: str, complete) -> dict:
     notes = lecture.get("notes") or _write_notes(lecture, transcript, complete)
-    topic = lecture["title"].lower()
     cards = parse_cards(complete(CARDS_PROMPT.format(title=lecture["title"], limit=MAX_CARDS, notes=notes), True))
-    added = [personal.card_add(topic, question, answer) for question, answer in cards if not _has_card(topic, question)]
-    note = f"Lecture notes: {lecture['title']} ({datetime.fromtimestamp(lecture['created']):%d %b %Y})\n\n{notes}"
-    if not _has_note(note):
-        personal.note_save(note, LECTURE_NOTE_CHARS)
-    return {"status": "done", "notes": notes, "cards": len(added), "error": None}
+    return {"status": "done", "notes": notes, "cards": _save_cards_and_note(lecture, cards, notes), "error": None}
+
+
+def _save_cards_and_note(lecture: dict, cards: list[tuple[str, str]], notes: str) -> int:
+    topic = lecture["title"].lower()
+    note = f"Lecture notes: {lecture['title']} ({datetime.fromtimestamp(lecture['created']):%d %b %Y})\n\n{notes}"[:LECTURE_NOTE_CHARS]
+    with store.write_lock, store.connect() as connection:
+        added = [personal.insert_card(connection, topic, question, answer) for question, answer in cards
+                 if not _has_card(connection, topic, question)]
+        if not _has_note(connection, note):
+            personal.insert_note(connection, note)
+        kept = connection.execute("UPDATE lectures SET cards = ?, saved = ? WHERE id = ? AND status NOT IN (?, ?)",
+                                  (len(added), time.time(), lecture["id"], *FINISHED)).rowcount
+        if not kept:
+            raise LectureCancelled
+    return len(added)
 
 
 def _transcribe(lecture: dict) -> str:
@@ -164,7 +256,6 @@ def _transcribe(lecture: dict) -> str:
     transcript = media.transcribe(meta["path"], timeout=TRANSCRIBE_TIMEOUT_SECONDS, background=True)
     if not transcript:
         raise LectureError("No speech was found in the recording.")
-    _update(lecture["id"], status="writing notes", transcript=transcript)
     return transcript
 
 
@@ -180,14 +271,12 @@ def _write_notes(lecture: dict, transcript: str, complete) -> str:
     return notes
 
 
-def _has_card(topic: str, question: str) -> bool:
-    with store.connect() as connection:
-        return connection.execute("SELECT 1 FROM cards WHERE topic = ? AND question = ?", (topic[:80], question[:500])).fetchone() is not None
+def _has_card(connection, topic: str, question: str) -> bool:
+    return connection.execute("SELECT 1 FROM cards WHERE topic = ? AND question = ?", (topic[:80], question[:500])).fetchone() is not None
 
 
-def _has_note(text: str) -> bool:
-    with store.connect() as connection:
-        return connection.execute("SELECT 1 FROM notes WHERE text = ?", (text[:LECTURE_NOTE_CHARS],)).fetchone() is not None
+def _has_note(connection, text: str) -> bool:
+    return connection.execute("SELECT 1 FROM notes WHERE text = ?", (text,)).fetchone() is not None
 
 
 def keep_queued_recordings():
@@ -199,9 +288,11 @@ def keep_queued_recordings():
 
 
 def _queued() -> dict | None:
+    put_back_unfinished()
     keep_queued_recordings()
     with store.connect() as connection:
-        return _row(connection.execute("SELECT * FROM lectures WHERE status = 'queued' ORDER BY id LIMIT 1").fetchone())
+        return _row(connection.execute("SELECT * FROM lectures WHERE status = 'queued' "
+                                       "ORDER BY front IS NULL, front DESC, transcript IS NULL, id LIMIT 1").fetchone())
 
 
 def next_queued(find=_queued) -> dict | None:
@@ -212,13 +303,18 @@ def next_queued(find=_queued) -> dict | None:
         return None
 
 
+def _rest(seconds: float) -> None:
+    _wake.wait(timeout=seconds)
+    _wake.clear()
+
+
 def worker(complete, announce):
     """Runs forever: one queued lecture at a time. announce(title, message) tells the user."""
+    save_retry_seconds = FIRST_SAVE_RETRY_SECONDS
     while True:
         lecture = None if engine_guard.manual_rpc_busy() else next_queued()
         if lecture is None:
-            _wake.wait(timeout=IDLE_WAIT_SECONDS)
-            _wake.clear()
+            _rest(IDLE_WAIT_SECONDS)
             continue
         log.info("lecture %s: %s", lecture["id"], lecture["title"])
         try:
@@ -226,6 +322,9 @@ def worker(complete, announce):
         except engine_guard.WaitedTooLong as error:
             log.info("lecture %s goes back in the queue: %s", lecture["id"], error)
             outcome = {"status": "queued"}
+        except LectureCancelled:
+            log.info("lecture %s was cancelled", lecture["id"])
+            continue
         except (LectureError, media.MediaError) as error:
             outcome = {"status": "failed", "error": str(error)}
         except Exception as error:  # one bad lecture mustn't stop the worker
@@ -233,8 +332,14 @@ def worker(complete, announce):
             outcome = {"status": "failed", "error": f"something went wrong ({secret_scrub.error_text(error)})"}
         try:
             _update(lecture["id"], **outcome)
+        except LectureCancelled:
+            continue
         except Exception:
             log.exception("couldn't save lecture %s", lecture["id"])
+            _rest(save_retry_seconds)
+            save_retry_seconds = min(2 * save_retry_seconds, IDLE_WAIT_SECONDS)
+            continue
+        save_retry_seconds = FIRST_SAVE_RETRY_SECONDS
         if outcome["status"] == "queued":
             continue
         if outcome["status"] == "done":

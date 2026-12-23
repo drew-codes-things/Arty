@@ -14,9 +14,12 @@ import desktop_look
 import check_in_chat
 import digest_chat
 import engine_guard
+import gpu_queue
 import gpu_wait
+import follow_ups
 import held_actions
 import memory_tidy
+import mood_notes
 import notify
 import passed_on
 import person_memory
@@ -47,14 +50,14 @@ ASKED_COLUMN = "asked"
 CHAT_COLUMN = "chat"
 CONFIDENCE_COLUMN = "confidence"
 SHARED_COLUMN = "shared"
+FRONT_COLUMN = "front"
 ADDED_COLUMNS = {ASKED_COLUMN: "REAL", CONFIDENCE_COLUMN: "INTEGER", CHAT_COLUMN: "TEXT NOT NULL DEFAULT ''",
-                 SHARED_COLUMN: "INTEGER NOT NULL DEFAULT 0"}
+                 SHARED_COLUMN: "INTEGER NOT NULL DEFAULT 0", FRONT_COLUMN: "REAL"}
 DEFAULT_MOST = 10
 LARGEST_MOST = 50
 DEFAULT_EXPIRE_HOURS = 12
 LONGEST_EXPIRE_HOURS = 72
 HOUR = 3600
-CHECK_SECONDS = 30
 LATER_CLIENT = "later"
 CONTEXT_MESSAGES = 6
 CONTEXT_CHARS = 4000
@@ -184,6 +187,7 @@ def starts_a_quick_change(said: str) -> bool:
         chat_switch.chosen(plain, server_alerts.TURN_ON, server_alerts.TURN_OFF) is not None,
         bool(server_alerts.ASKED_FOR_HELD.match(plain)),
         bool(weekly_recap.DONT_SEND.match(plain)),
+        mood_notes.is_a_request(plain), bool(follow_ups.STOP_ASKING.match(plain)),
         desktop_look.is_request(plain), bool(desktop_look.GRANT.search(plain) or desktop_look.REVOKE.search(plain)),
         digest_chat.is_request(plain), check_in_chat.is_request(plain), style.is_learn_request(plain), memory_tidy.is_restore_request(plain),
         quick.list_add(plain) is not None, quick.calendar_add(plain) is not None, bool(schedules.CANCEL_REMINDER.match(plain)),
@@ -285,7 +289,25 @@ def listed(query: dict) -> dict:
     where, values = ("WHERE status = ?", (wanted,)) if wanted else ("", ())
     with store.connect() as connection:
         rows = connection.execute(f"SELECT * FROM later {where} ORDER BY id DESC LIMIT ?", (*values, limit)).fetchall()
-    return {"items": [public(row) for row in rows], "waiting": waiting_count()}
+    return {"items": gpu_queue.with_places(gpu_queue.LATER, [public(row) for row in rows]), "waiting": waiting_count()}
+
+
+def waiting_items(chat_key: str | None = None) -> list[dict]:
+    with store.connect() as connection:
+        rows = connection.execute("SELECT * FROM later WHERE status = ? ORDER BY id", (WAITING,)).fetchall()
+    return [public(row) for row in rows if chat_key is None or (chat_key and row[CHAT_COLUMN] == chat_key)]
+
+
+def move_to_front(item_id: int) -> tuple[int, dict]:
+    with store.write_lock, store.connect() as connection:
+        moved = connection.execute(f"UPDATE later SET {FRONT_COLUMN} = ? WHERE id = ? AND status = ?",
+                                   (time.time(), item_id, WAITING)).rowcount
+    item = get(item_id)
+    if item is None:
+        return 404, {"error": {"message": "not found"}}
+    if not moved:
+        return 409, {"error": {"message": f"only a waiting question can move: it is {item['status']}"}}
+    return 200, gpu_queue.with_place(gpu_queue.LATER, item)
 
 
 def cancel(item_id: int) -> tuple[int, dict]:
@@ -320,7 +342,7 @@ def queued_from_app(config: dict, body: dict) -> tuple[int, dict]:
                            confidence=confidence_check.requested(body))
     except QueueFull as full:
         raise ApiError(409, str(full)) from full
-    return (201 if is_new else 200), item
+    return (201 if is_new else 200), gpu_queue.with_place(gpu_queue.LATER, item)
 
 
 @contextlib.contextmanager
@@ -392,17 +414,22 @@ def after_offer(config: dict, messages: list, client: str, said: str, asked: flo
 
 def claim_next() -> dict | None:
     with claim_lock, store.write_lock, store.connect() as connection:
-        row = connection.execute("SELECT * FROM later WHERE status = ? ORDER BY id LIMIT 1", (WAITING,)).fetchone()
+        row = connection.execute(f"SELECT * FROM later WHERE status = ? ORDER BY {FRONT_COLUMN} IS NULL, {FRONT_COLUMN} DESC, created, id LIMIT 1",
+                                 (WAITING,)).fetchone()
         if row is None:
             return None
         connection.execute("UPDATE later SET status = ? WHERE id = ?", (ANSWERING, row["id"]))
     return dict(row)
 
 
+def with_whole_characters(text: str) -> str:
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 def finish(item_id: int, status: str, answer: str = "", tools: list | None = None):
     with store.write_lock, store.connect() as connection:
         connection.execute("UPDATE later SET status = ?, answer = ?, tools = ?, finished = ? WHERE id = ?",
-                           (status, answer, json.dumps(tools or []), time.time(), item_id))
+                           (status, with_whole_characters(answer), json.dumps(tools or []), time.time(), item_id))
 
 
 def shortened(text: str, most: int) -> str:
@@ -420,11 +447,11 @@ def answer_one(item: dict, run_turn) -> str:
         log.info("queued message %s asks for something to be done; not run while the user is away", item["id"])
         return delivered(item, NEEDS_DOING, [])
     notes = "\n\n".join([LATER_NOTE, *([person_memory.SHARED_PLACE_NOTE] if item.get(SHARED_COLUMN) else [])])
-    messages = [{"role": "system", "content": notes}, *json.loads(item["context"] or "[]"),
-                {"role": "user", "content": item["message"], date_gap.TIME_FIELD: item.get(ASKED_COLUMN) or item["created"]}]
     try:
+        messages = [{"role": "system", "content": notes}, *json.loads(item["context"] or "[]"),
+                    {"role": "user", "content": item["message"], date_gap.TIME_FIELD: item.get(ASKED_COLUMN) or item["created"]}]
         with offers_off(), archive.in_chat(item.get(CHAT_COLUMN) or ""):
-            answer, tools_used, _, client_calls = engine_guard.run_background(run_turn, messages, client=LATER_CLIENT,
+            answer, tools_used, _, client_calls = engine_guard.run_background(run_turn, messages, is_a_question=True, client=LATER_CLIENT,
                                                                               confidence=item.get(CONFIDENCE_COLUMN))
     except Exception as error:  # noqa: BLE001
         log.exception("couldn't answer queued message %s", item["id"])
@@ -439,7 +466,7 @@ def answer_one(item: dict, run_turn) -> str:
 
 def delivered(item: dict, answer: str, tools_used: list) -> str:
     finish(item["id"], DONE, answer, tools_used)
-    notify.send(ANSWERED_TITLE, f"{asked_words(item['message'])}\n\n{shortened(answer, NOTICE_CHARS)}",
+    notify.send(ANSWERED_TITLE, f"{asked_words(item['message'])}\n\n{shortened(with_whole_characters(answer), NOTICE_CHARS)}",
                 category=notify.ARTY)
     log.info("answered queued message %s", item["id"])
     return DONE
@@ -458,7 +485,7 @@ def expire_old(config: dict, now: float | None = None) -> int:
     return len(rows)
 
 
-def back_to_waiting_after_restart() -> int:
+def put_back_unanswered() -> int:
     with store.write_lock, store.connect() as connection:
         return connection.execute("UPDATE later SET status = ? WHERE status = ?", (WAITING, ANSWERING)).rowcount
 
@@ -468,14 +495,14 @@ def step(config: dict, run_turn, is_chatting) -> str | None:
     if not is_switched_on(config) or is_chatting() or gpu_wait.busy_check.refresh(config) is not None:
         return None
     item = claim_next()
-    return answer_one(item, run_turn) if item else None
+    if item is None:
+        return None
+    with gpu_queue.worker.busy_with(gpu_queue.LATER, lambda: (get(item["id"]) or {}).get("status") == DONE):
+        return answer_one(item, run_turn)
 
 
-def worker_loop(load_config, run_turn, is_chatting, stop: threading.Event | None = None):
-    stop = stop or threading.Event()
-    back_to_waiting_after_restart()
-    while not stop.wait(CHECK_SECONDS):
-        try:
-            step(load_config(), run_turn, is_chatting)
-        except Exception:  # noqa: BLE001
-            log.exception("the answer-later worker hit a problem; trying again in %d s", CHECK_SECONDS)
+def take_turn(config: dict, run_turn, is_chatting) -> bool:
+    if gpu_queue.held_reason() is not None:
+        expire_old(config)
+        return False
+    return step(config, run_turn, is_chatting) is not None

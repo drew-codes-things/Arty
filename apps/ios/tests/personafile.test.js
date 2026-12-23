@@ -249,5 +249,5 @@ test("More opens Persona file and the worker caches the new scripts under the ne
   assert.match(app, /personafile: renderPersonaFile/);
   assert.match(app, /page\("personafile", "Persona file"\)/);
   assert.match(worker, /"js\/personafile\.js", "js\/personafilepage\.js"/);
-  assert.match(worker, /const CACHE = "arty-ios-v38";/);
+  assert.match(worker, /const CACHE = "arty-ios-v39";/);
 });

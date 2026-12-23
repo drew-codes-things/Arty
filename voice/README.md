@@ -79,6 +79,38 @@ request anyway after 1.6 s. On the recorded test phrases this cut the wait after
 model file is missing the assistant logs a warning and uses the old behaviour for that part. If Smart Turn fails
 during a request, that request falls back to the 810 ms rule.
 
+### Waiting on the words (off unless asked for)
+
+`VOICE_TURN_WORDS=on` lets the words so far change the pause. It is plain code on the transcript: no other model, no
+download and no call to the brain.
+
+- A request that stops mid-way waits longer, the same way one ending in "and" or "um" already does
+  (`VOICE_THOUGHT_WAIT_MS`): it ends on "I", "we", "is" or "going", a number is being read out ("my number is 07700"),
+  or a list has no end yet ("I need eggs, milk"). A short sentence with its full stop ("It is.") and a clock time ("for
+  seven forty five") are finished and do not wait. If you are still speaking when that wait runs out, it keeps listening
+  until you pause, or until the microphone has sent nothing for a second.
+- A whole question that the transcript marks with "?" ("What time is it?") is answered after
+  `VOICE_TURN_QUESTION_MS` (default `300`, `0` turns this part off) of quiet instead of waiting for the usual pause.
+  Moonshine also puts "?" on questions that are not finished, so "Can you ...?" and a question that ends on a word like
+  "to", "the", "is" or "for" keep the usual pause. So does any question that Smart Turn calls unfinished. This needs Moonshine, and costs at most one extra Moonshine pass on
+  each pause; a pass that is still waiting is skipped for a newer one or for the final text. One that is already running
+  is finished first.
+
+Without words (no Moonshine, a failed transcript) the pause is as above. `VOICE_TURN_WORDS=off`, the default, is the
+old behaviour.
+
+On 60 made-up transcripts with made-up timings (20 finished, 40 with a pause in the middle, fast to slow speakers;
+`tests/turn_cases.py`, run `PYTHONPATH="../assistant:." python turn_sim.py` in `tests/`), with the transcript taken as
+instant and exact:
+
+| Pause rule | Cut in, before | Cut in, after | Mean wait, before | Mean wait, after |
+|---|---|---|---|---|
+| silence rule | 35 of 60 | 15 of 60 | 0.79 s | 0.76 s |
+| a stand-in model that says finished after 300 ms | 38 of 60 | 16 of 60 | 0.28 s | 0.39 s |
+
+Finished sentences wait 0.81 s before and 0.58 s after under the silence rule. The cases were written alongside the
+rules, so real speech will do worse.
+
 ## Hearing the request while it is spoken
 
 The request itself is transcribed by Moonshine (tiny streaming English, MIT, `assistant/live_text.py`) while it is
@@ -200,6 +232,28 @@ behaved before this change and it is unchanged for ordinary requests; `VOICE_TUR
 you.
 
 Not measured: a real room. Settings and the table will change with real speakers and a real mic.
+
+### Telling "mm-hm" from an interruption (off unless asked for)
+
+`VOICE_BACKCHANNEL=on` makes the room assistant read what was said before it stops. It needs Moonshine; without it,
+or in push to talk, any speech stops it as above.
+
+- "mm-hm", "yeah", "right", "okay", "lovely" or a laugh: it carries on.
+- "stop", "wait", "no", "uh uh", "hang on", its name, or three or more other words: it stops and takes the request,
+  also when it has just used that word itself.
+- Nothing recognised (a cough, a mumbled "wait"), other words, or no clear words within `VOICE_BACKCHANNEL_MS` (default
+  `1500`): it stops and listens. When the recogniser has given no words at all it stops after 450 ms of listening, about
+  0.6 s after you began. Until then it goes on speaking; the hub's player cannot lower its voice or pause.
+- "yeah" while it is asking a question, or in the 0.6 s after it: it finishes, waits a moment for a clear answer, and
+  otherwise asks once "Sorry, was that a yes?".
+
+A real interruption now takes as long as one Moonshine pass to stop it, not about a fifth of a second. While you talk
+over it there is a Moonshine pass about every quarter of a second; nothing is sent to the brain to decide this, and no
+words are logged.
+
+With this setting on or off, words said over it never approve anything: the brain gets its last question marked as cut
+off, so it has to ask for an OK again. The same holds for words that begin in the 0.6 s after the question, and for a
+yes that comes after the assistant has said or done something else since.
 
 ## Interrupting her like a person
 

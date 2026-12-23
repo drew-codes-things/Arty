@@ -47,6 +47,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import app.arty.core.ArtyException
+import app.arty.core.DrawnPicture
 import app.arty.core.MediaKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -56,6 +57,10 @@ import java.io.IOException
 interface ArtyMedia {
     suspend fun file(link: String): File
     fun save(link: String)
+    suspend fun picture(id: String): DrawnPicture
+    suspend fun stopPicture(id: String)
+    suspend fun pictureFile(id: String): File
+    fun savePicture(picture: DrawnPicture)
 }
 
 val LocalArtyMedia = staticCompositionLocalOf<ArtyMedia?> { null }
@@ -71,7 +76,7 @@ private sealed interface Loaded {
     data class Failed(val reason: String) : Loaded
 }
 
-private fun decodePicture(file: File): ImageBitmap? {
+internal fun decodePicture(file: File): ImageBitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(file.path, bounds)
     var sample = 1
@@ -129,7 +134,7 @@ fun MediaBlock(name: String, link: String, kind: MediaKind) {
 }
 
 @Composable
-private fun Picture(name: String, preview: ImageBitmap?) {
+internal fun Picture(name: String, preview: ImageBitmap?) {
     if (preview == null) {
         Text("$name can't be shown here; save it to open it.", style = MaterialTheme.typography.bodyMedium, color = ArtyColors.TextDim)
         return

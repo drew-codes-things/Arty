@@ -24,6 +24,7 @@ data class TurnReport(
     val persist: Boolean = false,
     val thinkingUsed: Boolean? = null,
     val thinkingAsked: Boolean = false,
+    val pictureId: String? = null,
 ) {
     val thinkingNotUsed: Boolean get() = thinkingAsked && thinkingUsed == false
 
@@ -37,6 +38,7 @@ data class TurnReport(
         if (persist) json.put("persist", true)
         thinkingUsed?.let { json.put("thinking_used", it) }
         if (thinkingAsked) json.put("thinking_asked", true)
+        pictureId?.let { json.put("picture", JSONObject().put("id", it)) }
         usage?.let { numbers ->
             val usageJson = JSONObject().put("prompt_tokens", numbers.promptTokens).put("completion_tokens", numbers.completionTokens)
                 .put("context_tokens", numbers.contextTokens)
@@ -70,6 +72,7 @@ data class TurnReport(
                 persist = json.optBoolean("persist"),
                 thinkingUsed = if (json.has("thinking_used") && !json.isNull("thinking_used")) json.optBoolean("thinking_used") else null,
                 thinkingAsked = json.optBoolean("thinking_asked"),
+                pictureId = DrawnPicture.usableId(json.optJSONObject("picture")?.optString("id")),
             )
         }
     }

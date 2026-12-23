@@ -32,6 +32,7 @@ import turn_records  # noqa: E402
 from native_calls import LookedUp  # noqa: E402
 
 PRIVATE = "PRIVATE-RESULT code 4411"
+STAND_IN = prompting.STAND_IN_PERSONA.format(name="Arty")
 OLDER = "remote/friend/big"
 OLDER_MODEL = {**HOME, "name": OLDER}
 LEFT_OUT_LINE = "didn't see all of this chat, as private things stay at home.)"
@@ -97,7 +98,7 @@ class HandPicked(PrivateCase):
         sent = self.sent(fake)
         self.assertEqual(len(fake.seen), 3)
         self.assertNotIn("PRIVATE-", sent)
-        self.assertEqual(sent.count(PERSONA), 3)
+        self.assertEqual((sent.count(PERSONA), sent.count(STAND_IN)), (0, 3))
         self.assertEqual(sent.count(EASY), 3)
 
     def test_an_attached_file_stays_home_and_the_question_goes(self):
@@ -152,7 +153,8 @@ class HandPicked(PrivateCase):
         self.assertNotIn("PRIVATE-", self.sent(fake))
 
     def test_lookups_go_only_when_every_one_of_them_was_harmless(self):
-        cases = ((["weather"], (), True), (["list_show"], (), False), ([], ("list_show",), False), (["weather"], ("list_show",), False))
+        cases = ((["date_facts"], (), True), (["weather"], (), False), (["list_show"], (), False), ([], ("list_show",), False),
+                 (["date_facts"], ("list_show",), False))
         for used, failed, goes in cases:
             with self.subTest(used=used, failed=failed):
                 fake = self.provider(CHAT, Script("Fine."))

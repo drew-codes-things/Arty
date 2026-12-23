@@ -131,6 +131,9 @@ class Routes(Server):
         patcher = unittest.mock.patch.object(connections, "load_config", return_value={"model": "m"})
         patcher.start()
         self.addCleanup(patcher.stop)
+        no_server_is_silent = unittest.mock.patch.object(connections.hub, "silent_servers", frozenset())
+        no_server_is_silent.start()
+        self.addCleanup(no_server_is_silent.stop)
 
     def call(self, method, path, body=None, **named):
         status, reply = self.request(method, path, body=body, **named)

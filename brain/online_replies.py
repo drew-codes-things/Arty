@@ -9,6 +9,7 @@ import models
 import online_calls
 import online_models
 import online_sharing
+import step_words
 import turn_trace
 
 from reply_rules import NOT_FOR_ME
@@ -20,6 +21,12 @@ HOME_MODEL_DOWN = "the home model isn't answering"
 FINISHED_AT_HOME = "{label} {reason}" + online_sharing.NOTE_ENDS[0]
 TAKEN_OVER = "The home model isn't answering, so {label}" + online_sharing.NOTE_ENDS[1]
 LEFT_OUT = "{label} {unseen}," + online_sharing.LEFT_OUT_END
+PICK_IT, ASK_LATER = (end.removesuffix(")") for end in online_sharing.REFUSED_ENDS)
+REFUSED = "{label} may only look things up on the web and work things out, so this wasn't done: {things}."
+REFUSED_AT_HOME = ("This message was for {label}, so only looking things up on the web and working things out was allowed. This wasn't "
+                   "done: {things}.")
+HOME_CAN = online_sharing.OWN_MODEL_START + "{home} can do that:" + PICK_IT
+HOME_CAN_LATER = online_sharing.OWN_MODEL_START + "{home} can do that once it is answering:" + ASK_LATER
 NOT_ALL_SEEN = "didn't see all of this chat"
 NOT_SENT = "wasn't sent {kinds}"
 CARRY_ON = ("Your reply was cut off part way. Carry on from exactly where it stopped. Don't repeat any of it and don't "
@@ -27,11 +34,20 @@ CARRY_ON = ("Your reply was cut off part way. Carry on from exactly where it sto
 NOTHING_TO_REPLAY = "an online model's prompt can't be replayed"
 
 
+@dataclass(frozen=True)
+class SetUpAtHome:
+    config: dict = field(default_factory=dict)
+    instructions: str = ""
+    instead_of: str = ""
+
+
 @dataclass
 class TurnState:
     failed_label: str = ""
     failed_reason: str = ""
     written: str = ""
+    is_takeover: bool = False
+    set_up_at_home: SetUpAtHome = SetUpAtHome()
     sharing: online_sharing.Sharing = field(default_factory=online_sharing.Sharing)
 
     @property
@@ -46,9 +62,9 @@ _turn: contextvars.ContextVar = contextvars.ContextVar("online_turn", default=No
 
 
 @contextlib.contextmanager
-def tracked():
+def tracked(is_takeover: bool = False):
     with online_sharing.for_turn() as sharing:
-        state = TurnState(sharing=sharing)
+        state = TurnState(sharing=sharing, is_takeover=is_takeover)
         token = _turn.set(state)
         try:
             yield state
@@ -59,6 +75,33 @@ def tracked():
 def takes(url: str, body) -> bool:
     return (isinstance(body, dict) and main_calls.is_generation_call(url)
             and online_models.find(body.get("model")) is not None)
+
+
+def keep_the_set_up_for_home(config: dict, instructions: str, instead_of: str) -> None:
+    if (state := _turn.get()) is not None:
+        state.set_up_at_home = SetUpAtHome(config, instructions, instead_of)
+
+
+def with_the_set_up_for_home(body: dict, set_up: SetUpAtHome) -> dict:
+    from prompting import allow_own_instructions
+
+    if not set_up.instead_of:
+        return body
+    allow_own_instructions(set_up.config)
+    return {**body, "messages": [{**message, "content": message["content"].replace(set_up.instead_of, set_up.instructions, 1)}
+                                 if message.get("role") == "system" else message for message in body["messages"]]}
+
+
+def refuses_tools(model: str, refused_this_turn: bool) -> bool:
+    state, choice = _turn.get(), online_models.find(model)
+    is_at_home = state is not None and state.fell_back
+    return choice is not None and not is_at_home and (refused_this_turn or online_calls.refuses_tools(choice))
+
+
+def remember_refused_tools(model: str, raw: dict) -> None:
+    choice = online_models.find(model)
+    if choice is not None and raw.get("model") == choice.name:
+        online_calls.remember_refused_tools(choice)
 
 
 def owner_zone(config: dict):
@@ -87,7 +130,8 @@ def with_the_start(raw: dict, written: str) -> dict:
 
 def finished_at_home(config: dict, body: dict, send_home, state: TurnState) -> dict:
     written = state.written
-    raw = with_the_start(send_home(for_the_home_model(config, carrying_on(body, written))), written)
+    asked = with_the_set_up_for_home(carrying_on(body, written), state.set_up_at_home)
+    raw = with_the_start(send_home(for_the_home_model(config, asked)), written)
     state.written = ""
     return raw
 
@@ -132,6 +176,26 @@ def label_of(name: str) -> str:
     return choice.label if choice else name.rsplit("/", 1)[-1]
 
 
+def refusal_wording(state: TurnState) -> str:
+    if state.fell_back:
+        return REFUSED_AT_HOME + HOME_CAN
+    return REFUSED + (HOME_CAN_LATER if state.is_takeover else HOME_CAN)
+
+
+def told_what_was_refused(model: str, tools: list[str], config: dict) -> str:
+    things = list(dict.fromkeys(step_words.words_for(tool).doing for tool in tools))
+    wording = refusal_wording(_turn.get() or TurnState())
+    told = wording.format(label=label_of(model), things=", ".join(thing[0].lower() + thing[1:] for thing in things),
+                          home=models.own_model_label(config))
+    online_sharing.tell_the_person(told)
+    return told
+
+
+def with_refused_line(answer: tuple, state: TurnState) -> tuple:
+    refused = state.sharing.refused
+    return with_line(answer, f"{refused})") if refused and refused not in answer[0] else answer
+
+
 def with_left_out_line(answer: tuple, state: TurnState) -> tuple:
     sharing = state.sharing
     unseen = [NOT_SENT.format(kinds=online_sharing.listed(sharing.kept_back, "the"))] if sharing.kept_back else []
@@ -140,6 +204,7 @@ def with_left_out_line(answer: tuple, state: TurnState) -> tuple:
 
 
 def reported(answer: tuple, state: TurnState) -> tuple:
+    answer = with_refused_line(answer, state)
     if not state.fell_back:
         return with_left_out_line(answer, state)
     note = FINISHED_AT_HOME.format(label=state.failed_label, reason=state.failed_reason)
@@ -149,4 +214,5 @@ def reported(answer: tuple, state: TurnState) -> tuple:
 def reported_takeover(answer: tuple, state: TurnState, choice: online_models.Choice) -> tuple:
     if state.fell_back:
         return reported(answer, state)
-    return with_note(with_left_out_line(answer, state), TAKEN_OVER.format(label=choice.label), choice.label, HOME_MODEL_DOWN)
+    answer = with_left_out_line(with_refused_line(answer, state), state)
+    return with_note(answer, TAKEN_OVER.format(label=choice.label), choice.label, HOME_MODEL_DOWN)

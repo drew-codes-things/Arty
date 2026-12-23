@@ -333,6 +333,11 @@ private fun ChatTopBar(vm: ArtyViewModel, onMenu: () -> Unit) {
                     enabled = vm.confidenceOn,
                     onClick = { vm.nextConfidencePercent() },
                 )
+                LaunchedEffect(Unit) { vm.refreshPictureStatus() }
+                if (vm.pictureStatus.isNotBlank()) {
+                    Text("Making pictures: ${vm.pictureStatus}", style = MaterialTheme.typography.labelMedium, color = ArtyColors.TextDim,
+                        modifier = Modifier.widthIn(max = 280.dp).padding(horizontal = 12.dp, vertical = 8.dp))
+                }
                 DropdownMenuItem(
                     text = { Text("Brain connection", style = MaterialTheme.typography.bodyMedium) },
                     onClick = { moreMenu = false; SetupActivity.open(context) },
@@ -437,6 +442,7 @@ private fun ArtyMessage(message: StoredMessage, index: Int, vm: ArtyViewModel) {
                 Text(ReplyMode.THINKING_NOT_USED_NOTE, style = MaterialTheme.typography.labelMedium, color = ArtyColors.TextDim)
             }
             MarkdownText(message.content)
+            message.report?.pictureId?.let { PictureBlock(it) }
             PhoneAction.fromJson(message.phoneAction)?.let { action ->
                 ArtyOutlinedButton(onClick = { vm.openPhoneAction(action) }, modifier = Modifier.padding(top = 6.dp)) {
                     Text(action.buttonLabel, color = ArtyColors.SignalText)

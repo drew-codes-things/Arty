@@ -16,3 +16,5 @@ HOMELAB_NAMES = tuple(name.strip() for name in os.environ.get("HOMELAB_NAMES", "
 CODE_RUNNER_URL = os.environ.get("CODE_RUNNER_URL", "")
 CODE_RUNNER_TOKEN = os.environ.get("CODE_RUNNER_TOKEN", "")
 OUTBOUND_KNOWN_HOSTS = tuple(host.strip() for host in os.environ.get("OUTBOUND_KNOWN_HOSTS", "").split(",") if host.strip())
+IMAGE_GEN_URL = os.environ.get("IMAGE_GEN_URL", "").rstrip("/")
+IMAGE_GEN_KEY = os.environ.get("IMAGE_GEN_KEY", "").strip()

@@ -55,7 +55,7 @@ AFTER_UNTRUSTED = ["memory__create_*", "memory__add_*", "memory__delete_*", "wor
                    "workspace__open_app", "workspace__press_keys", "workspace__click", "workspace__write_file", "workspace__edit_file",
                    "workspace__set_clipboard", "workspace__email_draft_link", "email_draft", "homelab__nextcloud_upload",
                    "start_background_task", "schedule_task", "add_watcher", "set_daily_briefing", "set_inbox_tidy",
-                   "always_allow_inbox_change", "pause_job", "resume_job", "delete_job", "workspace__own_app_request",
+                   "always_allow_inbox_change", "pause_job", "resume_job", "delete_job", "cancel_task", "move_task_first", "workspace__own_app_request",
                    "workspace__drive_upload", "workspace__gmail_send", "voice_note", *web_app_tools.WRITES]
 SCREEN_NOTE = re.compile(r"<\s*screen\b", re.IGNORECASE)
 LOCAL_CLIENT_TOOLS = ["read_file", "list_files", "glob", "grep", "search", "write_file", "edit_file", "multi_edit",
@@ -518,10 +518,7 @@ def shared_tool_names(tools: list[dict], config: dict) -> list[str]:
     return [name for name in names if name == USE_TOOLS or matches(name, config.get("always_tools", []))]
 
 
-def select_tools(all_tools: list[dict], config: dict, request_text: str, requested_groups: set[str]) -> list[dict]:
-    budget = int(config.get("tool_budget", 0))
-    if budget <= 0 or len(all_tools) <= budget:
-        return all_tools
+def wanted_groups(config: dict, request_text: str, requested_groups: set[str]) -> list[str]:
     groups = config.get("tool_groups", {})
     spaced = with_cjk_as_spaces(request_text.lower())
     scored = []
@@ -530,11 +527,50 @@ def select_tools(all_tools: list[dict], config: dict, request_text: str, request
         hits = len(found) + (REQUESTED_GROUP_SCORE if group in requested_groups else 0)
         if hits:
             scored.append((hits, max(map(len, found), default=0), group))
+    order = list(groups)
+    return [group for _, _, group in sorted(scored, key=lambda item: (-item[0], -item[1], order.index(item[2])))]
+
+
+def spare_tools(tools: list[dict], config: dict, request_text: str, requested_groups: set[str],
+                used: set[str]) -> tuple[list[list[str]], list[str]]:
+    groups, always = config.get("tool_groups", {}), config.get("always_tools", [])
+    wanted = wanted_groups(config, request_text, requested_groups)
+    ranked = wanted + [group for group in groups if group not in wanted]
+    core, ungrouped, grouped = [], [], {group: [] for group in ranked}
+    for name in (tool["function"]["name"] for tool in tools):
+        if name in used or name == USE_TOOLS:
+            continue
+        group = next((group for group in ranked if matches(name, groups[group].get("tools", []))), None)
+        (core if matches(name, always) else ungrouped if group is None else grouped[group]).append(name)
+    unasked = [grouped[group] for group in reversed(ranked) if grouped[group] and group not in requested_groups]
+    asked = [name for group in reversed(ranked) if group in requested_groups for name in reversed(grouped[group])]
+    return unasked, [*reversed(core), *reversed(ungrouped), USE_TOOLS, *asked]
+
+
+def named_and_grouped(gone: list[str], kept: list[str], config: dict, requested_groups: set[str]) -> tuple[list[str], list[str]]:
+    patterns = {group: spec.get("tools", []) for group, spec in config.get("tool_groups", {}).items()}
+    missed = [*config.get("always_tools", []), *(pattern for group in requested_groups for pattern in patterns.get(group, []))]
+    whole_groups = [group for group in patterns if not any(matches(name, patterns[group]) for name in kept)]
+    named, grouped = [], []
+    for name in gone:
+        group = None if matches(name, missed) else next((group for group in whole_groups if matches(name, patterns[group])), None)
+        if group is None:
+            named.append(name)
+        elif group not in grouped:
+            grouped.append(group)
+    return named, grouped
+
+
+def select_tools(all_tools: list[dict], config: dict, request_text: str, requested_groups: set[str]) -> list[dict]:
+    budget = int(config.get("tool_budget", 0))
+    if budget <= 0 or len(all_tools) <= budget:
+        return all_tools
+    groups = config.get("tool_groups", {})
     always = [tool for tool in all_tools if matches(tool["function"]["name"], config.get("always_tools", []))]
     chosen_names = {tool["function"]["name"] for tool in always}
     order = list(groups)
     picked = {}
-    for _, _, group in sorted(scored, key=lambda item: (-item[0], -item[1], order.index(item[2]))):
+    for group in wanted_groups(config, request_text, requested_groups):
         members = [tool for tool in all_tools if tool["function"]["name"] not in chosen_names and matches(tool["function"]["name"], groups[group].get("tools", []))]
         if group not in requested_groups and len(always) + sum(map(len, picked.values())) + len(members) > budget:
             continue

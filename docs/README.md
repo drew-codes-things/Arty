@@ -12,6 +12,7 @@ Guides and reference for Arty. Each app and part also has its own README in its 
 | [Using Arty](using-arty.md) | Chatting, models, pictures, approvals, documents, memory, where things live, and safety notes |
 | [How Arty works](how-it-works.md) | Which app talks to what, and where ArtyEngine fits |
 | [Reading files, spreadsheets and the camera](reading-files-and-the-camera.md) | PDFs, Word files, exact spreadsheet sums, photos, and the webcam and phone camera |
+| [Making pictures](image-making.md) | "Draw me a boat": what Arty draws, what it never draws, the checks every picture passes, and how to set it up |
 | [Features](features.md) | The full list of what Arty does |
 | [Background jobs](background-jobs.md) | Watchers, the daily briefing, inbox tidy, digests and check-ins: what to ask, the limits and what they may never do |
 | [Watchers and quiet hours](watchers-and-quiet-hours.md) | Arty watching model servers, CI runs, jobs and bottlenecks for you, and staying silent at the hours you choose |

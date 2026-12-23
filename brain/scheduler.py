@@ -15,12 +15,14 @@ import email_watch
 import engine_guard
 import expiry
 import group_memory
+import gpu_queue
 import helper_jobs
 import inbox_tidy
 import jobs
 import lectures
 import media
 import memory_tidy
+import mood_notes
 import notify
 import owner_watchers
 import quiet_hours
@@ -40,7 +42,7 @@ from archive import archive_turn
 from job_gate import GpuGate
 from job_types import Services
 from reply_rules import APP_NOTES
-from schedules import send_reminder, guarded, due_schedules_now, send_calendar_and_deadline_reminders, send_follow_ups
+from schedules import send_reminder, guarded, due_schedules_now, send_calendar_and_deadline_reminders
 from connections import complete_text, complete_without_thinking
 from memory_facts import drop_learned, memory_hub
 from prompting import local_zone
@@ -155,8 +157,13 @@ def run_schedule(schedule: dict, now: datetime):
         # Built by code from the real data (the model made up placeholder events); in the background.
         start_background(run_briefing, "briefing", schedule, kind)
         return
-    created = store.create_task(schedule["title"], schedule["instructions"], "schedule", schedule["id"],
-                                shown_title=schedule.get("shown_title") or "")
+    try:
+        created = gpu_queue.add_task(schedule["title"], schedule["instructions"], store.SCHEDULED_SOURCE, schedule_id=schedule["id"],
+                                     shown_title=schedule.get("shown_title") or "")
+    except gpu_queue.NotQueued as refused:
+        log.warning("schedule %s didn't run: %s", schedule["id"], refused)
+        notify.send(f"Not run: {schedule['title']}", str(refused), category=notify.TASKS)
+        return
     store.update_schedule(schedule["id"], last_task_id=created["id"])
     log.info("schedule %s queued task %s", schedule["id"], created["id"])
 
@@ -193,7 +200,7 @@ def run_check_in(schedule: dict, now: datetime):
 
 
 def start_style_refresh():
-    if style.due() and time.time() - _style_attempt["time"] > STYLE_RETRY_SECONDS:
+    if style.due() and time.time() - _style_attempt["time"] > STYLE_RETRY_SECONDS and gpu_queue.upkeep.may_start("style"):
         # Weekly: relearn how the user writes, from what they've written since (in the background).
         _style_attempt["time"] = time.time()
         start_background(style.refresh, "style", gather_writing, complete_text)
@@ -207,7 +214,7 @@ def start_email_watch():
 
 def start_desktop_look():
     settings = connections.load_config().get("desktop_look", {})
-    if desktop_look.due(settings):
+    if desktop_look.due(settings) and gpu_queue.upkeep.may_start("desktop look"):
         start_background(desktop_look.tinker, "desktop-look", connections.hub.call, complete_text,
                          desktop_look.persona_of(settings))
 
@@ -242,7 +249,7 @@ def tidy_completion(prompt: str) -> str:
 
 
 def start_memory_tidy():
-    if memory_tidy.due(connections.load_config().get("memory_tidy", {})):
+    if memory_tidy.due(connections.load_config().get("memory_tidy", {})) and gpu_queue.upkeep.may_start("memory tidy"):
         start_background(memory_tidy.run_in_background, "memory-tidy", memory_hub, tidy_completion, drop_learned)
 
 
@@ -251,7 +258,6 @@ def scheduler_tick(now: datetime):
         guarded(f"schedule {schedule['id']}", lambda schedule=schedule: run_schedule(schedule, now))
     guarded("check-ins", lambda: check_in_run.sweep(now, start_background))
     guarded("calendar or deadline reminders", send_calendar_and_deadline_reminders)
-    guarded("follow-ups", send_follow_ups)
     guarded("style refresh", start_style_refresh)
     guarded("email watch", start_email_watch)
     guarded("desktop look", start_desktop_look)
@@ -262,6 +268,7 @@ def scheduler_tick(now: datetime):
     guarded("share links", share_links.sweep)
     guarded("expired files", sweep_expired_files)
     guarded("group memory", group_memory.sweep)
+    guarded("mood notes", mood_notes.sweep)
     guarded("tests", lambda: tick_tests(now))
 
 

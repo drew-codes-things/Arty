@@ -1,0 +1,2 @@
+class GpuOutOfMemory(Exception):
+    pass

@@ -6,6 +6,7 @@ import digests
 import gpu_wait
 import held_actions
 import later_queue
+import lectures
 import models
 import pc_lease
 import ratings
@@ -82,6 +83,20 @@ def later_answer(method: str, rest: list[str], query: dict, body) -> tuple[int, 
         return later_queue.queued_from_app(connections.load_config(), body or {})
     if method == "DELETE" and len(rest) == 1:
         return later_queue.cancel(int(rest[0])) if rest[0].isdigit() else NOT_FOUND
+    if moves_one_to_the_front(method, rest):
+        return later_queue.move_to_front(int(rest[0]))
+    return None
+
+
+def moves_one_to_the_front(method: str, rest: list[str]) -> bool:
+    return method == "POST" and len(rest) == 2 and rest[0].isdigit() and rest[1] == "front"
+
+
+def lecture_answer(method: str, rest: list[str], query: dict, body) -> tuple[int, object] | None:
+    if method == "DELETE" and len(rest) == 1 and rest[0].isdigit():
+        return lectures.cancel(int(rest[0]))
+    if moves_one_to_the_front(method, rest):
+        return lectures.move_to_front(int(rest[0]))
     return None
 
 
@@ -126,8 +141,8 @@ def skills_answer(method: str, rest: list[str], query: dict, body) -> tuple[int,
     return skill_requests.answer(method, rest, body, skill_use.offered_now)
 
 
-ROUTES = {"ratings": ratings_answer, "wait": wait_answer, "later": later_answer, "digests": digests_answer, "check-ins": check_ins_answer,
-          "shares": share_links.answer, "skills": skills_answer}
+ROUTES = {"ratings": ratings_answer, "wait": wait_answer, "later": later_answer, "lectures": lecture_answer, "digests": digests_answer,
+          "check-ins": check_ins_answer, "shares": share_links.answer, "skills": skills_answer}
 
 
 def answer(method: str, segments: list[str], query: dict, body,

@@ -1,6 +1,11 @@
 import re
 from datetime import datetime, timedelta
 
+import content_rules
+import hard_times
+import mood_notes
+import person_memory
+
 from archive import archive_records
 from quick import refers_back
 from reply_rules import ON_A_PHONE_CALL, VOICE_MODE
@@ -79,11 +84,11 @@ def continues_the_thread(request: str, earlier_replies: bool) -> bool:
     return earlier_replies or refers_back(request) or bool(CONTINUES.search(request or ""))
 
 
-def recent_user_texts(config: dict, now: datetime, hours: float) -> list[str]:
+def recent_records(config: dict, now: datetime, hours: float) -> list[dict]:
     if not config.get("conversations_dir"):
         return []
     cutoff = now - timedelta(hours=hours)
-    texts = []
+    records = []
     for record in archive_records(config):
         try:
             said_at = datetime.fromisoformat(record["time"])
@@ -91,8 +96,12 @@ def recent_user_texts(config: dict, now: datetime, hours: float) -> list[str]:
             continue
         if said_at < cutoff:
             break
-        texts.append(record["user"])
-    return texts
+        records.append(record)
+    return records
+
+
+def recent_user_texts(config: dict, now: datetime, hours: float) -> list[str]:
+    return [record["user"] for record in recent_records(config, now, hours)]
 
 
 def last_talked_at(config: dict) -> datetime | None:
@@ -122,7 +131,14 @@ def mood_note(config: dict, user_texts: list[str], now: datetime) -> str:
             return ""
         if mood == LOW:
             return MOOD_NOTE
-    return ""
+    return kept_mood_note(config, user_texts, now)
+
+
+def kept_mood_note(config: dict, user_texts: list[str], now: datetime) -> str:
+    leaves_home = content_rules.is_remote(config.get("model", ""))
+    if leaves_home or person_memory.passes_on_words(config) or any(map(hard_times.sounds_like_danger, user_texts)):
+        return ""
+    return mood_notes.gentle_note(now)
 
 
 def is_spoken(client: str, client_system: str) -> bool:

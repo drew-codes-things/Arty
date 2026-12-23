@@ -29,6 +29,7 @@ import room_safety
 import room_text
 import room_voice
 import safety
+import search_words
 import turn_limits
 import web_pages
 import window_fit
@@ -200,23 +201,31 @@ class OwnerActivity:
         self.outside = outside or engine_guard.outside_work
         self.lock = threading.Lock()
         self.chats = 0
+        self.chats_giving_way = 0
         self.last_seen: float | None = None
 
     @contextlib.contextmanager
     def chatting(self):
+        gives_way = engine_guard.is_giving_way_to_chats()
         with self.lock:
             self.chats += 1
+            self.chats_giving_way += gives_way
             self.last_seen = self.clock()
         try:
             yield
         finally:
             with self.lock:
                 self.chats -= 1
+                self.chats_giving_way -= gives_way
                 self.last_seen = self.clock()
 
     def is_chatting(self) -> bool:
         with self.lock:
             return self.chats > 0
+
+    def is_chatting_live(self) -> bool:
+        with self.lock:
+            return self.chats > self.chats_giving_way
 
     def is_busy(self) -> bool:
         return self.is_chatting() or self.outside.is_busy()
@@ -464,6 +473,17 @@ def room_conversation(messages: list) -> tuple[list[dict], str]:
     return conversation, said
 
 
+def question_in(text: str, me: str) -> str:
+    parts = [part for part in room_text.room_messages(search_words.without_carried_text(text)) if not part.startswith("(room) ")]
+    spoken = room_voice.said_in(parts, me)
+    return search_words.unless_it_carries_text(spoken[-1].text if spoken else "\n\n".join(parts))
+
+
+def newest_question(messages: list, me: str) -> str:
+    from_members = [message_text(message) for message in messages if message.get("role") != "system" and spoken_role(message.get("role")) == "user"]
+    return next((question_in(text, me) for text in reversed(from_members) if room_text.newest_room_message(text)), "")
+
+
 def text_to_screen(conversation: list) -> str:
     said = conversation[-1]["content"]
     earlier = [message["content"] for message in conversation[:-1] if message["role"] == "user"]
@@ -530,6 +550,7 @@ class RoomTurn:
     held: dict = field(default_factory=dict)
     works_without_tools: bool = False
     person_notes: str = ""
+    newest_question: str = ""
 
     @functools.cached_property
     def thread_stems(self) -> frozenset:
@@ -652,7 +673,8 @@ def attempt(config: dict, turn: RoomTurn) -> RoomReply:
                 return RoomReply(looked_up[2], list(looked_up[0]))
             switched = turn_model(config, turn, conversation, guard.seconds_left())
             run = agent_loop.AgentRun(client_system=room_system(turn.kind), looked_up=looked_up, allowed_tools=tools,
-                                      room=True, deadline=guard.deadline, is_interrupted=interrupted)
+                                      room=True, room_question=turn.newest_question, deadline=guard.deadline,
+                                      is_interrupted=interrupted)
             outcome = agent_loop.run_agent(config, state, run=run)
             if outcome.get("out_of_time") and guard.interrupted:
                 raise engine_guard.Preempted("outside work started between steps")
@@ -923,7 +945,7 @@ def room_turn(messages: list, owner: OwnerActivity | None = None, turn_time: Tur
     app = room_text.app_turn(untrimmed_said(messages))
     turn = RoomTurn(said, conversation, app, owner, turn_time or TurnTime(ROOM_TURN_SECONDS_BY_KIND[app.kind]), app_most,
                     spoken=room_voice.said_in_conversation(conversation, room_text.room_messages, app.me),
-                    works_without_tools=turn_limits.answers_only(),
+                    works_without_tools=turn_limits.answers_only(), newest_question=newest_question(messages, app.me),
                     room_messages=sum(1 for message in messages if message.get("role") != "system"))
     try:
         reply = answered_turn(messages, turn)

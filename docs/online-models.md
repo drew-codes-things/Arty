@@ -39,10 +39,12 @@ Arty Auto, taking over, a corrected message, a retry or a job. Only this may lea
   one.
 - A reply of the home model, only if its turn used nothing private: no memories, earlier conversations, files, app notes
   or private tools. If you have saved memories, that is hardly ever the case.
-- What this turn's own steps found with the tools a remote model may use: web search and reading, sums, dates, units and
-  weather. That includes the search Arty does first for a question about public facts. If a private lookup or a file
-  conversion ran before the answer, none of the results found before it go.
-- Arty's own instructions, the list of those tools and the date and time.
+- What this turn's own steps found with the tools a remote model may use: web search and reading, sums, dates and times,
+  units and currencies. The weather is not one of them, as its forecast names your town. That includes the search Arty
+  does first for a question about public facts. If a private lookup or a file conversion ran before the answer, none of
+  the results found before it go.
+- Arty's name, its own instructions, the few of those tools that fit the question (at most 4, none for small talk) and the
+  date and time. The persona stays home, as it can hold facts about you.
 
 Anything else stays home, also when Arty can't tell where it came from: memories, tool results from earlier turns, what
 a corrected message had already set off, attached files and pictures, screen and app notes, an app's own instructions,
@@ -64,8 +66,11 @@ stay at home." The model is told that something was left out, and which kind of 
 name or what is in it. A message with nothing typed in it is answered by the home model. If the model is reached through
 another server there is no fallback, so it only hears that something was left out.
 
-What you type yourself is sent as it is, private or not, to a model you picked. An online model can't write to memory,
-and the safety, privacy and honesty checks run on the home model.
+What you type yourself is sent as it is, private or not, to a model you picked. An online model can't write to memory or
+use any other tool: if it tries, nothing is done, and the reply ends with a line saying what it wanted and which own model
+can do it. A page or search result that tells it to do something doesn't change that. A service that refuses a request with
+tools (400 or 422) is asked again without them, and gets none for the next hour. If you asked for a web search, Arty does it
+first and sends the results along. The safety, privacy and honesty checks run on the home model.
 
 ## Letting Arty Choose
 

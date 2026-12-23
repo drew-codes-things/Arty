@@ -29,6 +29,7 @@ HEARD_KINDS = frozenset({"audio"})
 NANOSECONDS = 1_000_000_000
 SPEED_DECIMALS = 1
 NOT_STEPS = frozenset({confidence_check.HELD_TOOL})
+PICTURE_KEY = "picture"
 
 ASKS_ARTY_TO_ACT = re.compile(
     r"\b(?:remind(?:er|ers)? me|reminders?|set (?:an? |my )?(?:alarm|timer|reminder)|alarms?|timers?|"
@@ -141,6 +142,8 @@ def turn_report(chosen: dict | None, raw: dict | None, tools_used: list | None) 
         report[turn_fixes.REPORT_KEY] = raw[turn_fixes.REPORT_KEY]
     if isinstance((raw or {}).get(online_replies.FALLBACK_KEY), dict):
         report[online_replies.FALLBACK_KEY] = raw[online_replies.FALLBACK_KEY]
+    if isinstance((raw or {}).get(PICTURE_KEY), dict):
+        report[PICTURE_KEY] = raw[PICTURE_KEY]
     return report
 
 

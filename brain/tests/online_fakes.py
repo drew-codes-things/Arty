@@ -14,6 +14,7 @@ isolated_state.isolate()
 for setting in ("BRAIN_API_KEY", "MCPO_API_KEY"):
     os.environ.setdefault(setting, "test")
 
+import online_calls  # noqa: E402
 import online_models  # noqa: E402
 import store  # noqa: E402
 
@@ -147,6 +148,7 @@ class OnlineCase(unittest.TestCase):
         self.folder = Path(folder.name)
         self.settings_file = self.folder / "secrets" / "online-models.json"
         for patch in (unittest.mock.patch.dict(os.environ, {online_models.FILE_SETTING: str(self.settings_file)}),
+                      unittest.mock.patch.object(online_calls, "_tool_refusals", {}),
                       unittest.mock.patch.object(store, "DB_FILE", str(self.folder / "state" / "arty.db"))):
             patch.start()
             self.addCleanup(patch.stop)

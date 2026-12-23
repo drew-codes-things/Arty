@@ -10,11 +10,46 @@ PATHS = {"RECALL_LEFT_OUT_FILE": FOLDER / "left-out-of-recall.json", "RECALL_KEY
          "FAIL_CASES_DIR": FOLDER / "fail-cases", "MEMORY_EVIDENCE_FILE": FOLDER / "memory-evidence.json",
          "MEMORY_DOUBTS_FILE": FOLDER / "memory-doubts.json", "PERSON_MEMORY_FILE": FOLDER / "person-memory.json",
          "PERSONA_IMPORT_FILE": FOLDER / "persona-import.json", "TURN_SOURCES_FILE": FOLDER / "turn-sources.json",
-         "MADE_MOVES_FILE": FOLDER / "made-moves.json"}
+         "MOOD_NOTES_FILE": FOLDER / "mood-notes.json", "MADE_MOVES_FILE": FOLDER / "made-moves.json",
+         "UNREAD_TIME_FILE": FOLDER / "unread-time.json"}
+LIVE_FOLDER = Path("/srv/ai")
+KEPT_BETWEEN_MODULES = Path(tempfile.mkdtemp(prefix="arty-test-files-"))
+DATABASE = Path(tempfile.mkdtemp(prefix="arty-test-database-")) / "arty.db"
+READ_WHEN_IMPORTED = {
+    "APP_ACTIONS_STATE": ("app_actions", "STATE_FILE"), "CALENDAR_REMINDED": ("calendar_feed", "REMINDED_FILE"),
+    "DESKTOP_LOOK_STATE": ("desktop_look", "STATE_FILE"), "EMAIL_WATCH_STATE": ("email_watch", "STATE_FILE"),
+    "EXPIRY_STATE": ("expiry", "STATE_FILE"), "FOLLOW_UPS_STATE": ("follow_ups", "STATE_FILE"),
+    "HELD_ACTIONS_STATE": ("held_actions", "STATE_FILE"), "MEMORY_TIDY_STATE": ("memory_tidy", "STATE_FILE"),
+    "OUTBOUND_LOG": ("outbound_watch", "LOG_FILE"), "QUIET_HOURS_STATE": ("quiet_hours", "STATE_FILE"),
+    "REVISION_OFFERS_STATE": ("revision_plan", "OFFERS_FILE"), "ROOM_NOTES_STATE": ("room_notes", "STATE_FILE"),
+    "SERVER_ALERTS_STATE": ("server_alerts", "STATE_FILE"), "STYLE_FILE": ("style", "STYLE_FILE"),
+    "WATCHERS_STATE": ("owner_watchers", "STATE_FILE"), "MEMORY_ARCHIVE_FILE": ("memory_tidy", "ARCHIVE_FILE"),
+    "BRAIN_FILES": ("media", "FILES_DIR"), "BRAIN_SHARES": ("share_links", "SHARES_DIR")}
+WRITTEN_BY_MANY_MODULES = {"MEMORY_ARCHIVE_FILE": KEPT_BETWEEN_MODULES / "archived-facts.jsonl", "BRAIN_FILES": KEPT_BETWEEN_MODULES / "files",
+                           "BRAIN_SHARES": KEPT_BETWEEN_MODULES / "shares"}
 
 
 def start_an_empty_record_of_earlier_replies() -> None:
     PATHS["TURN_SOURCES_FILE"].write_text("{}")
+
+
+def move_out_of_the_live_folder() -> None:
+    for setting, (name, constant) in READ_WHEN_IMPORTED.items():
+        path = Path(os.environ.get(setting, LIVE_FOLDER))
+        if path.is_relative_to(LIVE_FOLDER):
+            path = WRITTEN_BY_MANY_MODULES.get(setting, FOLDER / f"{name}.state")
+            os.environ[setting] = str(path)
+        module = sys.modules.get(name)
+        if module is not None and getattr(module, constant).is_relative_to(LIVE_FOLDER):
+            setattr(module, constant, path)
+
+
+def move_the_live_database() -> None:
+    if Path(os.environ.get("BRAIN_DB", LIVE_FOLDER)).is_relative_to(LIVE_FOLDER):
+        os.environ["BRAIN_DB"] = str(DATABASE)
+    store = sys.modules.get("store")
+    if store is not None and Path(store.DB_FILE).is_relative_to(LIVE_FOLDER):
+        store.DB_FILE = os.environ["BRAIN_DB"]
 
 
 def isolate() -> None:
@@ -22,6 +57,8 @@ def isolate() -> None:
     start_an_empty_record_of_earlier_replies()
     for setting, path in PATHS.items():
         os.environ[setting] = str(path)
+    move_out_of_the_live_folder()
+    move_the_live_database()
     if (memory_facts := sys.modules.get("memory_facts")) is not None:
         memory_facts.LEARNED_LOG = PATHS["LEARNED_LOG"]
 

@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const RENDERER = path.join(__dirname, '..', 'renderer');
-const SCRIPTS = ['bridge.js', 'sites.js', 'phones.js', 'questions.js', 'resultcards.js', 'turnstatus.js', 'steps.js', 'stepsview.js', 'messagestamp.js', 'presenting.js', 'replymode.js', 'poller.js',
+const SCRIPTS = ['bridge.js', 'sites.js', 'phones.js', 'questions.js', 'resultcards.js', 'pictures.js', 'turnstatus.js', 'steps.js', 'stepsview.js', 'messagestamp.js', 'presenting.js', 'replymode.js', 'poller.js',
   'holds.js', 'waitnote.js', 'later.js', 'recentmemory.js', 'ratings.js', 'wakewords.js', 'watchsettings.js', 'app.js'];
 
 function matches(element, compound) {

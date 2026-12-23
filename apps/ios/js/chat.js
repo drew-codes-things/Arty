@@ -12,6 +12,7 @@ import { fileNameFromPath, mediaKind } from "./links.js";
 import { renderMarkdown, speakableText } from "./markdown.js";
 import { RETRY_NOTE, SENDING, UNSURE, WAITING, blocksSending, classifyFailure, deliveryLabel, dueForRetry, markSending, markSent, markUnsure, queueAfterFailure, recoverAfterRestart, replyNeverCame, retryWarning, expireIfStale, mayHaveBeenTaken, AUTO_RETRY_LIMIT_MS } from "./outbox.js";
 import { stampLabel } from "./messagestamp.js";
+import { PictureCards, pictureOf } from "./pictures.js";
 import { allowCard, isCameraAction, phoneLink, photoQuestion, splitPhoneAction } from "./phone.js";
 import { CANT_THINK_NOTE, REPLY_MODES, THINKING_NOT_USED_NOTE, nextReplyMode, shownReplyMode, thinkingAvailable, thinkingNotUsed, thinksFor } from "./replymode.js";
 import { loadPreferences, savePreferences } from "./settings.js";
@@ -62,6 +63,7 @@ export class ChatView {
     this.fixing = null;
     this.compareListing = null;
     this.comparisons = new Map();
+    this.pictures = new PictureCards({ api });
     this.stepSheet = new StepSheet({ shell: document.getElementById("shell") });
     this.openSteps = null;
     this.buildLayout(container);
@@ -263,6 +265,7 @@ export class ChatView {
 
   remove(id) {
     this.store.remove(id);
+    this.pictures.forget();
     if (this.current.id === id) this.newChat();
     this.onConversationsChanged();
   }
@@ -710,6 +713,7 @@ export class ChatView {
       receiptLines(message.arty).length ? h("div", { class: "receipts" }, h("p", { class: "notice" }, "Kept from the original branch:"),
         receiptLines(message.arty).map((line) => h("span", { class: "chip" }, line))) : null,
       message.phone ? this.phoneActionElement(message.phone) : null,
+      pictureOf(message.arty) ? this.pictures.card(pictureOf(message.arty)) : null,
       message.tools?.includes("later_queued") ? h("p", { class: "notice" }, "Saved to answer later. Find it under More > Answer later.") : null,
       shownTools(message.tools).length ? h("div", { class: "message-tools" }, shownTools(message.tools).map((tool) => h("span", { class: "chip" }, tool))) : null,
       message.timing ? h("p", { class: "notice" }, message.timing) : null,

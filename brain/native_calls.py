@@ -6,10 +6,12 @@ from datetime import datetime
 from typing import NamedTuple
 
 import app_actions
+import archive
 import busy_voice
 import calendar_feed
 import connections
 import docs_reading
+import gpu_queue
 import held_actions
 import helper_jobs
 import job_tools
@@ -17,9 +19,9 @@ import media
 import media_tools
 import models
 import notify
-import person_memory
 import personal
 import private_saves
+import queue_tools
 import quick_first
 import reading_tools
 import reckon
@@ -72,7 +74,6 @@ LOOKUP_LABELS = {"homelab__proxmox_status": "the Proxmox server status", "homela
                  "place_time": "the time there", "currency_facts": "the currency rates",
                  "workspace__look_at_desktop": "the look at my desktop", "homelab__pufferpanel_servers": "the game servers",
                  "list_scheduled": "the scheduled jobs", "work_out": "the working out"}
-READY_IN_THE_PRIVATE_CHAT = ": ready in the private chat"
 NOTHING_FOUND_LEAD = "no results"
 FAILURE_HEAD_CHARS = 200
 
@@ -227,13 +228,6 @@ def weather_for(arguments: dict, home: dict | None) -> str:
     return weather.forecast(arguments.get("days", 1), place)
 
 
-def task_line(task: dict, others_can_read: bool) -> str:
-    start = f"#{task['id']} [{task['status']}] "
-    if others_can_read and task["source"] in store.VOICE_NOTE_SOURCES:
-        return start + voice_notes.PRIVATE_TITLE + (READY_IN_THE_PRIVATE_CHAT if task["status"] == "done" else "")
-    return start + task["title"] + (f": {task['result'][:200]}" if task["result"] else "")
-
-
 def run_native(name, arguments, config, background, task):
     if refused := tool_sandbox.refusal(name, arguments):
         return refused, None
@@ -266,8 +260,11 @@ def native_tool_result(name, arguments, config, background, task):
         title = str(arguments.get("title") or instructions[:60])
         if declined := declined_reply(config, title, instructions):
             return declined, None
-        created = store.create_task(title, instructions, private_saves.task_source(),
-                                    shown_title=helper_jobs.title_from_the_request(arguments.get("title"), instructions))
+        try:
+            created = gpu_queue.add_task(title, instructions, private_saves.task_source(), chat=archive.current_chat.get(),
+                                         shown_title=helper_jobs.title_from_the_request(arguments.get("title"), instructions))
+        except gpu_queue.NotQueued as refused:
+            return f"Not started: {refused}", None
         return f"Started background task #{created['id']}. You'll get a notification when it's done.", None
     if name == "schedule_task":
         wording = helper_jobs.title_from_the_request(arguments.get("title"), str(arguments.get("instructions", "")))
@@ -281,10 +278,7 @@ def native_tool_result(name, arguments, config, background, task):
         schedule_id = optional_int(arguments.get("schedule_id")) or 0
         return job_tools.owner_only_refusal(schedule_id, "pause") or cancel_active(schedule_id), None
     if name == "list_tasks":
-        rows = store.list_tasks(limit=10)
-        if not rows:
-            return "No background tasks yet.", None
-        return "\n".join(task_line(t, person_memory.is_shared(config)) for t in rows), None
+        return queue_tools.listing(config), None
     if name == "list_models":
         return models.list_text(config["model"]), None
     if name == "ask_other_model":
@@ -303,6 +297,8 @@ def native_tool_result(name, arguments, config, background, task):
         return sharing.TOOLS[name][0](arguments), None
     if name in working.TOOLS:
         return working.TOOLS[name][0](arguments), None
+    if name in queue_tools.TOOLS:
+        return queue_tools.TOOLS[name][0](arguments, config), None
     if name in job_tools.TOOLS:
         return job_tools.TOOLS[name][0](arguments, config), None
     if name in reading_tools.TOOLS:

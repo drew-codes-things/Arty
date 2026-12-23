@@ -1,6 +1,7 @@
 import fnmatch
 
 import models
+import remote_tools
 import safety
 
 UNRESTRICTED_MODELS = "unrestricted_models"
@@ -8,7 +9,6 @@ UNRESTRICTED_APPROVALS = "unrestricted_approvals"
 REMOTE_TOOLS = "remote_tools"
 REMOTE_DESKTOP_TOOLS = "remote_desktop_tools"
 ALWAYS_ON_CHECKS = ("self_harm", "minors")
-AI_DESKTOP_PREFIX = "workspace__"
 TAG_SEPARATOR = ":"
 PATH_SEPARATOR = "/"
 
@@ -65,13 +65,12 @@ def remote_tool_patterns(config: dict, model: str) -> list[str]:
 def may_offer(config: dict, model: str, tool_name: str) -> bool:
     if not is_remote(model):
         return True
-    if tool_name.startswith(AI_DESKTOP_PREFIX):
-        return False
-    return any(fnmatch.fnmatchcase(tool_name, pattern) for pattern in remote_tool_patterns(config, model))
+    return remote_tools.is_allowed(tool_name) and any(
+        fnmatch.fnmatchcase(tool_name, pattern) for pattern in remote_tool_patterns(config, model))
 
 
 def is_harmless_tool(config: dict, tool_name: str) -> bool:
-    return not tool_name.startswith(AI_DESKTOP_PREFIX) and any(
+    return remote_tools.is_allowed(tool_name) and any(
         fnmatch.fnmatchcase(tool_name, pattern) for pattern in listed(config, REMOTE_TOOLS))
 
 

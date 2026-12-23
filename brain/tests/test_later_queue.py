@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import threading
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -21,15 +22,19 @@ from test_round_timings import TimedEngine, answer, offline_turns  # noqa: E402
 import agent_loop  # noqa: E402
 import brain  # noqa: E402
 import connections  # noqa: E402
+import engine_guard  # noqa: E402
 import gpu_wait  # noqa: E402
 import later_queue  # noqa: E402
+import models  # noqa: E402
 import notify  # noqa: E402
 import passed_on  # noqa: E402
 import person_memory  # noqa: E402
+import reply_wait  # noqa: E402
 import store  # noqa: E402
 
 API_DOCS = Path(__file__).resolve().parents[2] / "docs" / "API.md"
 QUESTION = "what were the main causes of the first world war"
+CHAT_SECONDS = 5
 TRAINING = gpu_wait.Busy(gpu_wait.TRAINING, 1796310000.0)
 
 
@@ -308,6 +313,97 @@ class AnsweredLaterReadOnly(ChatCase):
         self.assertEqual(self.items(later_queue.DONE)[0]["answer"], "Alliances and empires.")
 
 
+class GivesWayToAChat(ChatCase):
+    def setUp(self):
+        super().setUp()
+        self.busy.busy = None
+        self.order, self.live_chat = [], threading.Event()
+        for target, name, value in ((reply_wait, "busy_checks", [brain.owner_activity.is_chatting_live]),
+                                    (reply_wait.time, "sleep", self.chat_ends), (engine_guard, "manual_rpc_busy", lambda: False)):
+            patcher = unittest.mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def chat_ends(self, seconds):
+        self.order.append("paused")
+        self.live_chat.set()
+        self.chat.join(CHAT_SECONDS)
+
+    def chat_starts(self):
+        started = threading.Event()
+
+        def chatting():
+            with brain.owner_activity.chatting():
+                started.set()
+                self.live_chat.wait(CHAT_SECONDS)
+        self.chat = threading.Thread(target=chatting, daemon=True)
+        self.chat.start()
+        self.assertTrue(started.wait(CHAT_SECONDS))
+
+    def answered(self, during_the_first_call):
+        later_queue.add({}, QUESTION, [], "android")
+        engine = TimedEngine(call("list_add", list="shopping", items=["pasta"]), answer("Alliances and empires."))
+
+        def plain_json(url, body=None, headers=None, timeout=600):
+            if url.endswith("/api/chat"):
+                self.order.append("model call")
+                if len(self.order) == 1:
+                    during_the_first_call()
+            return engine(url, body)
+
+        with unittest.mock.patch.object(connections, "plain_json", plain_json):
+            self.assertEqual(later_queue.step({}, brain.run_turn, brain.owner_activity.is_chatting), later_queue.DONE)
+        self.assertEqual(self.items(later_queue.DONE)[0]["answer"], "Alliances and empires.")
+
+    def test_it_pauses_between_model_calls_while_the_owner_chats_and_goes_on_after(self):
+        self.answered(self.chat_starts)
+        self.assertEqual(self.order, ["model call", "paused", "model call"])
+        self.assertEqual((brain.owner_activity.chats, brain.owner_activity.is_chatting_live()), (0, False))
+
+    def test_it_does_not_wait_for_itself(self):
+        self.answered(lambda: self.assertTrue(brain.owner_activity.is_chatting()))
+        self.assertEqual(self.order, ["model call", "model call"])
+
+    def test_its_pauses_are_not_counted_as_the_time_a_chat_reply_takes(self):
+        self.answered(lambda: None)
+        self.assertEqual(list(gpu_wait.reply_times.samples), [])
+
+
+class AQuestionIsNotALongJob(ChatCase):
+    def setUp(self):
+        super().setUp()
+        self.check, self.replies = gpu_wait.BusyCheck(), []
+        for target, name, value in ((gpu_wait, "busy_check", self.check), (models, "manual_rpc_in_use", lambda *_: False),
+                                    (gpu_wait, "lock_is_known_held", lambda path: False), (reply_wait, "busy_checks", [])):
+            patcher = unittest.mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def chat_during_the_call(self, said):
+        engine = TimedEngine(answer("Alliances."), answer("Lima."))
+
+        def plain_json(url, body=None, headers=None, timeout=600):
+            if url.endswith("/api/chat") and not engine.bodies:
+                reply = engine(url, body)
+                self.assertIsNone(self.check.refresh({}))
+                chat = threading.Thread(target=lambda: self.replies.append(brain.run_turn([{"role": "user", "content": said}])[0]), daemon=True)
+                chat.start()
+                chat.join(CHAT_SECONDS)
+                return reply
+            return engine(url, body)
+
+        with unittest.mock.patch.object(connections, "plain_json", plain_json):
+            self.assertEqual(later_queue.step({}, brain.run_turn, lambda: False), later_queue.DONE)
+
+    def test_a_chat_during_its_model_call_is_answered_at_once(self):
+        for said in ("what is the capital city of Peru", "no rush, what is the capital city of Peru"):
+            with self.subTest(said=said):
+                self.replies.clear()
+                later_queue.add({}, QUESTION, [], "android")
+                self.chat_during_the_call(said)
+                self.assertEqual((self.replies, self.items(later_queue.WAITING)), (["Lima."], []))
+
+
 class TheWorker(WithAQueue):
     def run_turn(self, messages, client="", confidence=None):
         self.asked.append((messages, client, later_queue._offers_off.get()))
@@ -362,6 +458,19 @@ class TheWorker(WithAQueue):
         self.assertEqual(self.items(later_queue.FAILED)[0]["answer"], "OSError: engine gone")
         self.assertEqual(self.told[0][0], later_queue.FAILED_TITLE)
 
+    def test_an_answer_or_error_with_half_a_character_is_kept_and_told_once(self):
+        self.busy.busy = None
+        half, whole = "half \ud83d", "whole \ud83d\ude00"
+        for run_turn, status in ((unittest.mock.Mock(return_value=(f"{half} {whole}", [], {}, None)), later_queue.DONE),
+                                 (unittest.mock.Mock(side_effect=RuntimeError(f"{half} {whole}")), later_queue.FAILED)):
+            with self.subTest(status=status), self.assertLogs("brain"):
+                self.told.clear()
+                later_queue.add({}, QUESTION, [], "")
+                self.assertEqual(later_queue.step({}, run_turn, lambda: False), status)
+                self.assertEqual((later_queue.put_back_unanswered(), len(self.told)), (0, 1))
+                self.assertIn("half \ufffd whole \U0001f600", self.items(status)[0]["answer"])
+                self.told[0][1].encode()
+
     def test_old_items_expire_with_a_notice(self):
         later_queue.add({}, QUESTION, [], "")
         later_queue.expire_old({"later_queue": {"expire_hours": 1}}, now=later_queue.time.time() + 2 * later_queue.HOUR)
@@ -377,7 +486,7 @@ class TheWorker(WithAQueue):
     def test_one_being_answered_at_a_restart_waits_again(self):
         later_queue.add({}, QUESTION, [], "")
         later_queue.claim_next()
-        self.assertEqual(later_queue.back_to_waiting_after_restart(), 1)
+        self.assertEqual(later_queue.put_back_unanswered(), 1)
         self.assertEqual(len(self.items(later_queue.WAITING)), 1)
 
     def test_the_switch_stops_the_worker(self):

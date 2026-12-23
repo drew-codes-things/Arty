@@ -29,7 +29,7 @@ sys.path.insert(0, str(REPO_ROOT / "server"))
 import anyio
 from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 from starlette.background import BackgroundTask
 
@@ -1137,6 +1137,38 @@ class ShareIn(BaseModel):
     kind: Literal["later"]
     id: StrictInt = Field(ge=1)
     hours: StrictInt | None = Field(default=None, ge=SHARE_HOURS_LEAST, le=SHARE_HOURS_MOST)
+
+
+@app.get("/pictures/status")
+def picture_status():
+    return _brain_answer(brain.picture_status)
+
+
+def _picture_answer(call, picture_id):
+    try:
+        return _brain_answer(call, picture_id)
+    except ValueError as error:
+        return JSONResponse({"error": {"message": str(error)}}, status_code=400)
+
+
+@app.get("/pictures/{picture_id}")
+def picture(picture_id: str):
+    return _picture_answer(brain.picture, picture_id)
+
+
+@app.post("/pictures/{picture_id}/stop")
+def stop_picture(picture_id: str):
+    return _picture_answer(brain.stop_picture, picture_id)
+
+
+@app.get("/pictures/{picture_id}/image")
+def picture_image(picture_id: str):
+    try:
+        return Response(brain.picture_image(picture_id), media_type="image/png", headers={"Cache-Control": "no-store"})
+    except ValueError as error:
+        return JSONResponse({"error": {"message": str(error)}}, status_code=400)
+    except brain.BrainError as error:
+        return JSONResponse({"error": {"message": str(error)}}, status_code=502)
 
 
 @app.get("/shares")

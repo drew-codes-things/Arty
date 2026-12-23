@@ -115,9 +115,12 @@ class BargeInDetector:
         self.warmup_frames = round(self.settings.warmup_ms / 1000 / FRAME_SECONDS)
         self._floor_window: deque[float] = deque(maxlen=max(4, round(self.settings.floor_seconds / FRAME_SECONDS)))
         self._preroll: deque[bytes] = deque(maxlen=max(1, round(self.settings.preroll_ms / 1000 / FRAME_SECONDS)))
+        self.keeps_playing = False
+        self.listener: Callable[[bytes, bool], None] | None = None
         self.reset_turn()
 
     def reset_turn(self) -> None:
+        self.listener = None
         self._pending = numpy.zeros(0)
         self._pcm_rest = b""
         self._playing_frames = 0
@@ -172,7 +175,7 @@ class BargeInDetector:
         for start in range(0, whole, FRAME_BYTES):
             found = self._frame(data[start:start + FRAME_BYTES])
             if found:
-                self._pcm_rest = b""
+                self._pcm_rest = data[start + FRAME_BYTES:] if self.keeps_playing else b""
                 return found
         return None
 
@@ -221,12 +224,19 @@ class BargeInDetector:
         loud = (floor is not None and residual_db > floor + self.settings.margin_db
                 and residual_db > self.settings.min_level_db)
         self.canceller.learn(LOUD_LEARNING_RATE if loud else 1.0)
-        self._floor_window.append(residual_db)
+        if self.listener is None or not loud:
+            self._floor_window.append(residual_db)
         voiced = loud and (self.speech is None or self.speech.is_speech(residual_pcm))
+        if self.listener is not None:
+            self.listener(residual_pcm, voiced)
+            return None
         self._score = self._score + 1.0 if voiced else max(0.0, self._score - self.settings.miss_decay)
         if self.armed and self._score >= self.speech_frames:
             found = BargeIn(b"".join(self._preroll), len(self._preroll))
-            self.reset_turn()
+            if self.keeps_playing:
+                self._score = 0.0
+            else:
+                self.reset_turn()
             return found
         return None
 

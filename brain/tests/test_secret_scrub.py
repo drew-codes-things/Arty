@@ -441,7 +441,8 @@ class Producers(Remembered):
         self.assertNotIn(LOADED_KEY, remembered.call_args.args[2])
 
     def test_a_search_run_for_the_model_is_scrubbed(self):
-        turn = unittest.mock.Mock(tool_log=[], last_request="what is new", context={}, rules={})
+        turn = unittest.mock.Mock(tool_log=[], last_request="what is new", config={"model": "home:14b"}, run=agent_loop.AgentRun(),
+                                  context={}, rules={})
         routes, answer = self.hub_answers()
         with routes, answer, unittest.mock.patch.object(agent_loop.policy, "remember_tool_result") as remembered, \
                 unittest.mock.patch.object(agent_loop, "send_back") as sent:

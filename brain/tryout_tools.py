@@ -50,7 +50,7 @@ RUNS_FOR_REAL = frozenset({
     "note_save", "note_search", "note_delete", "list_add", "list_show", "list_done", "list_clear", "deadline_add", "deadlines_show",
     "deadline_done", "card_add", "quiz_next", "quiz_mark", "quiz_progress",
     "schedule_task", "cancel_scheduled", "start_background_task", "add_watcher", "set_daily_briefing", "set_inbox_tidy",
-    "always_allow_inbox_change", "pause_job", "resume_job", "delete_job", "notify_user",
+    "always_allow_inbox_change", "pause_job", "resume_job", "delete_job", "cancel_task", "move_task_first", "notify_user",
     "calculate", "date_maths", "date_facts", "place_time", "clock_maths", "convert_units", "convert_currency", "currency_facts",
     "work_out", "check_price", "read_web_page", "read_attached_file", "spreadsheet", "identify_song", "analyse_sound",
     "read_image_text", "look_at_attachment", "convert_file", "send_file", "send_picture", "send_screenshot"})

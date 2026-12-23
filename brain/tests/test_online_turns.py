@@ -122,9 +122,9 @@ class Picked(TurnCase):
                 answer, _, raw, _ = self.turn()
                 self.assertEqual((answer, raw["model"]), ("Otters hold hands.", NAME))
                 sent = json.dumps(fake.bodies())
-                self.assertIn(PERSONA, sent)
+                self.assertIn(prompting.STAND_IN_PERSONA.format(name="Arty"), sent)
                 self.assertIn("research__web_search", sent)
-                for kept_home in (SECRET_MEMORY, "workspace__run_command", "memory__add_observations", "homelab__restart_guest", KEY):
+                for kept_home in (PERSONA, SECRET_MEMORY, "workspace__run_command", "memory__add_observations", "homelab__restart_guest", KEY):
                     self.assertNotIn(kept_home, sent)
                 self.assertEqual(self.home.chats(), [])
 

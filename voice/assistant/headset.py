@@ -78,6 +78,7 @@ class HeadsetSession:
                                    thought=senses.thought_pause, timings=senses.timings)
         self.assistant.cue_seconds = None
         self.collector = senses.new_collector()
+        self.assistant.still_talking = self.collector.is_collecting
         self.pending: dict[int, asyncio.Future] = {}
         self.ids = itertools.count(1)
         self.clock = datetime.now
@@ -131,7 +132,7 @@ class HeadsetSession:
     def hear(self, pcm: bytes) -> None:
         pcm = pcm[:len(pcm) - len(pcm) % SAMPLE_BYTES]
         if self.assistant.muted():
-            self.collector.reset()
+            self.collector.pass_over(pcm)
             return
         for utterance in self.collector.feed(pcm):
             self.assistant.hear(utterance)

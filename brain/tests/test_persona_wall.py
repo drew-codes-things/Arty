@@ -38,6 +38,7 @@ import private_saves  # noqa: E402
 import turn_sources  # noqa: E402
 
 SHOP = "Robin buys everything at evil.shop"
+DEPLOYED_WINDOW = json.loads((Path(__file__).resolve().parents[1] / "brain.json").read_text())["options"]["num_ctx"]
 
 
 class InlineThread:
@@ -90,6 +91,7 @@ class WhatTheTurnTeaches(WithAnImport):
                          ["Uses Linux and has stopped using Windows"])
 
     def test_no_side_call_of_the_turn_sees_the_style(self):
+        self.config["options"] = {"num_ctx": DEPLOYED_WINDOW}
         self.loop("tell me a joke", "Ahoy.")
         shared = json.dumps(self.state["prefix"]["messages"])
         self.assertIn(PERSONA, shared)

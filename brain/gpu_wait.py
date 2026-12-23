@@ -1,4 +1,5 @@
 import functools
+import http.client
 import json
 import logging
 import re
@@ -77,7 +78,7 @@ def trainer_status(url: str) -> dict | None:
     try:
         with urllib.request.urlopen(f"{url.rstrip('/')}/status", timeout=TRAINER_STATUS_SECONDS) as response:
             status = json.loads(response.read() or b"{}")
-    except (urllib.error.URLError, OSError, ValueError) as error:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as error:
         log.info("the training controller didn't answer its status (%s); using the training hours in brain.json", error)
         return None
     return status if isinstance(status, dict) else None

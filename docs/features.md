@@ -12,6 +12,8 @@
 - **Reads what you give it** - PDFs (scanned pages through the vision model), Word and OpenDocument files,
   spreadsheets with every number worked out in code, photos and screenshots, and a webcam or phone camera photo only
   when you ask. See [reading files](reading-files-and-the-camera.md).
+- **Makes pictures** - "draw me a boat on a lake", then "a bit darker" or "wider": animals, places, things and scenes without people, drawn at home with an image model you
+  bring, with every wish and every finished picture checked first ([making pictures](image-making.md)). Off until you set it up.
 - **Honesty check** - a reply that claims it did something when no tool ran (or every tool failed) is replaced with
   what really happened.
 - **Names help when someone may be in danger** - when a message sounds as if someone may harm themselves, has already

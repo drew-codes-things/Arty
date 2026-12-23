@@ -100,6 +100,11 @@ def with_tool_guide(instructions: str, tools: list, first: list[str] = ()) -> st
     return f"{instructions}\n\n{guide}" if guide else instructions
 
 
+def with_left_out_tools(system: str, lines: str) -> str:
+    online_sharing.allow(lines)
+    return f"{system}\n\n{lines}"
+
+
 def current_context(config, request: str = ""):
     """What changes every message: memories, recent conversations and the time. It rides at the start of
     the latest user message (see with_context), after everything that can be cached."""

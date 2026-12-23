@@ -1,6 +1,8 @@
+import importlib
 import os
 import re
 import sys
+import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -21,6 +23,7 @@ import memory_versions  # noqa: E402
 import person_memory  # noqa: E402
 import persona_state  # noqa: E402
 import recall_left_out  # noqa: E402
+import store  # noqa: E402
 import turn_sources  # noqa: E402
 
 TESTS = Path(__file__).resolve().parent
@@ -32,7 +35,15 @@ REACHES_THE_FORGETTING_STORE = re.compile(
     r"remember_reply|/v1/memory/add|from now on|memory_text|memory_versions|/v1/memory/(?:text|versions)|"
     r"memory_tidy\.(?:tidy|restore_last_run)|(?:memory_evidence|memory_doubts|memory_questions|memory_guard|person_memory)\.|"
     r"persona_share|persona_state|/v1/persona")
+BRAIN = TESTS.parent
+DATABASE = "BRAIN_DB"
+READS_A_STATE_FILE = re.compile(r'(\w+) = .*os\.environ\.get\("(\w+)", "/srv/ai/(?:brain/(?:state/|files|shares)|memory/)')
 ISOLATES = ("isolated_state.isolate()", "tearDownModule = isolated_state.clear")
+
+
+def state_files_read_when_imported() -> list[tuple[str, str, str]]:
+    return [(path.stem, constant, setting) for path in sorted(BRAIN.glob("*.py"))
+            for constant, setting in READS_A_STATE_FILE.findall(path.read_text(encoding="utf-8")) if setting != DATABASE]
 
 
 class NoTestTouchesTheLiveForgettingStore(unittest.TestCase):
@@ -43,6 +54,53 @@ class NoTestTouchesTheLiveForgettingStore(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(str(path).startswith(LIVE_ROOT))
                 self.assertTrue(path.is_relative_to(isolated_state.FOLDER))
+
+    def test_isolating_repoints_every_state_file_also_when_it_was_read_before(self):
+        settings = {setting for _, _, setting in state_files_read_when_imported()}
+        self.assertGreater(len(settings), 10)
+        self.assertLessEqual({"MEMORY_ARCHIVE_FILE", "BRAIN_FILES", "BRAIN_SHARES"}, settings)
+        for name, constant, setting in state_files_read_when_imported():
+            module = importlib.import_module(name)
+            with self.subTest(module=name), unittest.mock.patch.object(module, constant, Path(LIVE_ROOT) / "ai" / "brain" / "state" / name):
+                isolated_state.isolate()
+                self.assertEqual(str(getattr(module, constant)), os.environ[setting])
+                self.assertFalse(os.environ[setting].startswith(LIVE_ROOT))
+
+    def test_isolating_moves_every_path_anywhere_in_the_live_folder(self):
+        for folder in ("ai", "ai/brain", "ai/memory", "ai/secrets"):
+            live = f"{LIVE_ROOT}{folder}/kept.json"
+            for setting, (name, constant) in isolated_state.READ_WHEN_IMPORTED.items():
+                with self.subTest(folder=folder, setting=setting), unittest.mock.patch.dict(os.environ, {setting: live}), \
+                        unittest.mock.patch.object(importlib.import_module(name), constant, Path(live)):
+                    isolated_state.isolate()
+                    self.assertFalse(os.environ[setting].startswith(LIVE_ROOT))
+                    self.assertFalse(str(getattr(sys.modules[name], constant)).startswith(LIVE_ROOT))
+            with self.subTest(folder=folder), unittest.mock.patch.object(store, "DB_FILE", live), \
+                    unittest.mock.patch.dict(os.environ, {DATABASE: live}):
+                isolated_state.isolate()
+                self.assertFalse(store.DB_FILE.startswith(LIVE_ROOT) or os.environ[DATABASE].startswith(LIVE_ROOT))
+
+    def test_isolating_moves_a_live_database_and_clearing_keeps_it(self):
+        live = f"{LIVE_ROOT}ai/brain/state/arty.db"
+        with unittest.mock.patch.object(store, "DB_FILE", live), unittest.mock.patch.dict(os.environ, {DATABASE: live}), \
+                unittest.mock.patch.object(isolated_state, "DATABASE", Path(tempfile.mkdtemp(prefix="arty-moved-")) / "arty.db"):
+            isolated_state.isolate()
+            self.assertEqual(store.DB_FILE, os.environ[DATABASE])
+            self.assertFalse(store.DB_FILE.startswith(LIVE_ROOT))
+            store.init()
+            isolated_state.clear()
+            self.assertEqual(store.list_tasks(), [])
+
+    def test_clearing_keeps_the_files_other_modules_made_when_they_were_imported(self):
+        for path in isolated_state.WRITTEN_BY_MANY_MODULES.values():
+            self.assertFalse(path.is_relative_to(isolated_state.FOLDER))
+
+    def test_isolating_keeps_a_temporary_path_another_module_already_chose(self):
+        chosen = str(isolated_state.FOLDER.parent / "chosen-before.json")
+        for setting in isolated_state.READ_WHEN_IMPORTED:
+            with self.subTest(setting=setting), unittest.mock.patch.dict(os.environ, {setting: chosen}):
+                isolated_state.isolate()
+                self.assertEqual(os.environ[setting], chosen)
 
     def test_isolating_repoints_a_learned_log_read_before_it(self):
         with unittest.mock.patch.object(memory_facts, "LEARNED_LOG", Path("/srv/ai/brain/state/learned.jsonl")):

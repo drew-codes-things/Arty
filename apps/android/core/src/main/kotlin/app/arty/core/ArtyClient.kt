@@ -50,7 +50,7 @@ class ArtyClient(
         messages.forEach { history.put(it.toJson()) }
         // "client": the brain then knows this app can open calls and texts for the user.
         val body = JSONObject().put("model", model).put("messages", history).put("client", "phone")
-            .put("features", JSONArray(listOf("device_actions", "camera"))).put("arty_named_model", true).put(STEPS_FIELD, true)
+            .put("features", JSONArray(listOf("device_actions", "camera", "pictures"))).put("arty_named_model", true).put(STEPS_FIELD, true)
         chatId?.let { body.put("chat_id", it) }
         replyMode?.let { body.put(THINKING_FIELD, it.thinks) }
         confidence?.let { body.put(CONFIDENCE_FIELD, it) }
@@ -80,6 +80,22 @@ class ArtyClient(
         val path = ARTY_FILE_PATH.find(link.substringBefore('?').substringBefore('#'))?.value
             ?: throw ArtyException(-1, "That isn't a file from Arty.")
         exchange("GET", withEncodedName(path), uploadTimeoutMs, into = target) { }
+    }
+
+    fun pictureStatus(): String = request("GET", "/v1/pictures/status").optString("reason").ifBlank { DrawnPicture.STATUS_UNKNOWN }
+
+    fun picture(id: String): DrawnPicture = DrawnPicture.fromJson(request("GET", "/v1/pictures/${encode(id)}"))
+
+    fun pictureImage(id: String, target: OutputStream) {
+        exchange("GET", "/v1/pictures/${encode(id)}/image", uploadTimeoutMs, into = target) { }
+    }
+
+    fun stopPicture(id: String) {
+        request("POST", "/v1/pictures/${encode(id)}/stop", JSONObject())
+    }
+
+    fun deletePicture(id: String) {
+        request("DELETE", "/v1/pictures/${encode(id)}")
     }
 
     private fun withEncodedName(path: String): String =

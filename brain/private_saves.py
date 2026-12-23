@@ -33,6 +33,7 @@ RUNS_WHEN_ASKED = {
     "schedule_task": ("remind",), "cancel_scheduled": ("cancel",), "start_background_task": ("in background",),
     "add_watcher": ("watch",), "set_daily_briefing": ("briefing",), "set_inbox_tidy": ("tidy inbox",),
     "always_allow_inbox_change": ("tidy inbox",), "pause_job": ("pause job",), "resume_job": ("resume job",), "delete_job": ("drop job",),
+    "cancel_task": ("drop task",), "move_task_first": ("task first",),
     "notify_user": ("notify",),
     "email_draft": ("email",), "email_send": ("email",), "email_reply": ("email",), "workspace__email_draft_link": ("email",),
     "workspace__gmail_send": ("email",), "workspace__gmail_search": ("check email", "email"), "workspace__gmail_read": ("check email", "email"),

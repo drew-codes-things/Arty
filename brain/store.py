@@ -5,6 +5,7 @@ Google Drive sync. A fresh connection per call keeps it safe across the HTTP,
 worker and scheduler threads; WAL mode lets them read while one writes.
 """
 import json
+import logging
 import os
 import secrets
 import sqlite3
@@ -16,9 +17,12 @@ from typing import Callable
 import notify
 import tryout_places
 
+log = logging.getLogger("brain")
+
 DB_FILE = os.environ.get("BRAIN_DB", "/srv/ai/brain/state/arty.db")
 TASK_STATES = ("queued", "running", "waiting", "done", "failed", "cancelled")
 REBUILT_EACH_RUN = ("prefix", "rounds")
+ADDED_TASK_COLUMNS = {"shown_title": "TEXT NOT NULL DEFAULT ''", "front": "REAL", "chat": "TEXT NOT NULL DEFAULT ''"}
 write_lock = threading.Lock()
 OWNER_ONLY = 0o600
 
@@ -103,6 +107,11 @@ CREATE TABLE IF NOT EXISTS schedules (
   last_task_id INTEGER,
   created REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS job_times (
+  id INTEGER PRIMARY KEY,
+  kind TEXT NOT NULL,
+  seconds REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS digest_issues (
   id INTEGER PRIMARY KEY,
   schedule_id INTEGER NOT NULL,
@@ -112,6 +121,12 @@ CREATE TABLE IF NOT EXISTS digest_issues (
   created REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS digest_issues_schedule ON digest_issues(schedule_id, id);
+CREATE TABLE IF NOT EXISTS pictures (
+    id TEXT PRIMARY KEY, chat TEXT NOT NULL, wish TEXT NOT NULL, size TEXT NOT NULL, state TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '', created REAL NOT NULL, finished REAL
+);
+CREATE INDEX IF NOT EXISTS pictures_by_chat ON pictures (chat, created);
+CREATE TABLE IF NOT EXISTS picture_refusals (refused REAL NOT NULL);
 """
 
 
@@ -156,7 +171,37 @@ def connect() -> sqlite3.Connection:
     return connection
 
 
+DAMAGED_CODES = (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+PRIMARY_CODE = 0xFF
+damaged_copies: list[str] = []
+
+
+def is_damaged(path: str) -> bool:
+    if not os.path.exists(path):
+        return False
+    connection = connection_to(path)
+    try:
+        connection.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+    except sqlite3.DatabaseError as error:
+        return getattr(error, "sqlite_errorcode", 0) & PRIMARY_CODE in DAMAGED_CODES
+    finally:
+        connection.close()
+    return False
+
+
+def set_aside(path: str) -> str:
+    kept = f"{path}.damaged-{time.time_ns()}"
+    for ending in ("-wal", "-shm", ""):
+        if os.path.exists(path + ending):
+            os.replace(path + ending, kept + ending)
+    _wal_files.discard(path)
+    log.error("the brain's database can't be read; it is kept as %s and a new one is started", kept)
+    return kept
+
+
 def init():
+    if not tryout_places.database() and is_damaged(DB_FILE):
+        damaged_copies.append(set_aside(DB_FILE))
     with write_lock, connect() as connection:
         connection.executescript(SCHEMA)
         connection.executescript(ALLOW_CARDS_SCHEMA)
@@ -171,8 +216,10 @@ def init():
             connection.execute("ALTER TABLE schedules ADD COLUMN job TEXT")
         if "shown_title" not in columns:
             connection.execute("ALTER TABLE schedules ADD COLUMN shown_title TEXT NOT NULL DEFAULT ''")
-        if "shown_title" not in {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}:
-            connection.execute("ALTER TABLE tasks ADD COLUMN shown_title TEXT NOT NULL DEFAULT ''")
+        task_columns = {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}
+        for column, kind in ADDED_TASK_COLUMNS.items():
+            if column not in task_columns:
+                connection.execute(f"ALTER TABLE tasks ADD COLUMN {column} {kind}")
         device_columns = {row["name"] for row in connection.execute("PRAGMA table_info(approved_devices)")}
         if "remote_control" not in device_columns:
             connection.execute("ALTER TABLE approved_devices ADD COLUMN remote_control INTEGER NOT NULL DEFAULT 0")
@@ -183,8 +230,8 @@ def init():
             connection.execute(f"ALTER TABLE announcements ADD COLUMN category TEXT NOT NULL DEFAULT '{notify.OTHER}'")
         if "check_in" not in announcement_columns:
             connection.execute("ALTER TABLE announcements ADD COLUMN check_in INTEGER")
-        # A task interrupted by a restart goes back in the queue rather than hanging as "running".
-        connection.execute("UPDATE tasks SET status = 'queued', updated = ? WHERE status = 'running'", (time.time(),))
+        connection.execute("UPDATE tasks SET status = 'queued', updated = ? WHERE status = 'running' AND source IN (?, ?)",
+                           (time.time(), *VOICE_NOTE_SOURCES))
 
 
 def _task(row) -> dict | None:
@@ -203,12 +250,20 @@ def history_to_keep(history: dict | None) -> dict | None:
     return {key: value for key, value in history.items() if key not in REBUILT_EACH_RUN}
 
 
-def create_task(title: str, instructions: str, source: str, schedule_id: int | None = None, shown_title: str = "") -> dict:
+class LineIsFull(Exception):
+    pass
+
+
+def create_task(title: str, instructions: str, source: str, schedule_id: int | None = None, shown_title: str = "",
+                chat: str = "", most_waiting: int | None = None) -> dict:
     now = time.time()
     with write_lock, connect() as connection:
+        if most_waiting is not None and connection.execute(COUNT_QUEUED, VOICE_NOTE_SOURCES).fetchone()[0] >= most_waiting:
+            raise LineIsFull
         cursor = connection.execute(
-            "INSERT INTO tasks (title, instructions, source, schedule_id, token, created, updated, shown_title) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (title[:120], instructions, source, schedule_id, secrets.token_urlsafe(24), now, now, shown_title),
+            "INSERT INTO tasks (title, instructions, source, schedule_id, token, created, updated, shown_title, chat) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (title[:120], instructions, source, schedule_id, secrets.token_urlsafe(24), now, now, shown_title, chat),
         )
         return get_task(cursor.lastrowid, connection)
 
@@ -220,12 +275,11 @@ def get_task(task_id: int, connection: sqlite3.Connection | None = None) -> dict
         return _task(fresh.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone())
 
 
-def list_tasks(status: str = "", limit: int = 30) -> list[dict]:
+def list_tasks(status: str = "", limit: int = 30, chat: str = "") -> list[dict]:
+    wanted = {column: value for column, value in (("status", status), ("chat", chat)) if value}
+    where = f"WHERE {' AND '.join(f'{column} = ?' for column in wanted)} " if wanted else ""
     with connect() as connection:
-        if status:
-            rows = connection.execute("SELECT * FROM tasks WHERE status = ? ORDER BY id DESC LIMIT ?", (status, limit)).fetchall()
-        else:
-            rows = connection.execute("SELECT * FROM tasks ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        rows = connection.execute(f"SELECT * FROM tasks {where}ORDER BY id DESC LIMIT ?", (*wanted.values(), limit)).fetchall()
     return [_task(row) for row in rows]
 
 
@@ -266,12 +320,18 @@ def _update_task_row(connection: sqlite3.Connection, task_id: int, fields: dict)
 
 VOICE_NOTE, PRIVATE_VOICE_NOTE = "voice note", "private voice note"
 VOICE_NOTE_SOURCES = (VOICE_NOTE, PRIVATE_VOICE_NOTE)
-NEXT_QUEUED = "SELECT id FROM tasks WHERE status = 'queued' AND source {} (?, ?) ORDER BY id LIMIT 1"
+COUNT_QUEUED = "SELECT COUNT(*) FROM tasks WHERE status = 'queued' AND source NOT IN (?, ?)"
+SCHEDULED_SOURCE, SELF_HEAL_SOURCE = "schedule", "self-heal"
+ASKED, SCHEDULED, UPKEEP = 0, 1, 2
+STEP_BACK_SECONDS = 3600
+TASK_CLASS = (f"CASE WHEN json_extract(waiting, '$.decision') IS NOT NULL THEN {ASKED} WHEN source = '{SCHEDULED_SOURCE}' THEN {SCHEDULED} "
+              f"WHEN source = '{SELF_HEAL_SOURCE}' THEN {UPKEEP} ELSE {ASKED} END")
+TASK_TURN = f"created + {STEP_BACK_SECONDS} * ({TASK_CLASS})"
+NEXT_QUEUED = f"SELECT id FROM tasks WHERE status = 'queued' AND source {{}} (?, ?) ORDER BY front IS NULL, front DESC, {TASK_TURN}, id LIMIT 1"
 VOICE_NOTES_IN_HAND = "FROM tasks WHERE status IN ('queued', 'running') AND source IN (?, ?)"
 
 
 def claim_next_task() -> dict | None:
-    """Atomically take the oldest queued task and mark it running."""
     with write_lock, connect() as connection:
         return _claimed(connection, NEXT_QUEUED.format("NOT IN"))
 
@@ -287,6 +347,47 @@ def _claimed(connection: sqlite3.Connection, next_queued: str) -> dict | None:
         return None
     connection.execute("UPDATE tasks SET status = 'running', updated = ? WHERE id = ?", (time.time(), row["id"]))
     return get_task(row["id"], connection)
+
+
+def _voice_notes_or_others(query: str, *values) -> list[dict]:
+    with connect() as connection:
+        return [_task(row) for row in connection.execute(query, (*VOICE_NOTE_SOURCES, *values))]
+
+
+def interrupted_tasks() -> list[dict]:
+    return _voice_notes_or_others("SELECT * FROM tasks WHERE status = 'running' AND source NOT IN (?, ?) ORDER BY id")
+
+
+def running_voice_notes() -> list[dict]:
+    return _voice_notes_or_others("SELECT * FROM tasks WHERE status = 'running' AND source IN (?, ?) ORDER BY id")
+
+
+def newest_voice_notes(limit: int) -> list[dict]:
+    return _voice_notes_or_others("SELECT * FROM tasks WHERE source IN (?, ?) ORDER BY id DESC LIMIT ?", limit)
+
+
+def move_task_to_front(task_id: int) -> bool:
+    with write_lock, connect() as connection:
+        return connection.execute("UPDATE tasks SET front = ? WHERE id = ? AND status = 'queued' AND source NOT IN (?, ?)",
+                                  (time.time(), task_id, *VOICE_NOTE_SOURCES)).rowcount == 1
+
+
+JOB_TIMES_KEPT = 20
+
+
+def note_job_time(kind: str, seconds: float) -> None:
+    with write_lock, connect() as connection:
+        connection.execute("INSERT INTO job_times (kind, seconds) VALUES (?, ?)", (kind, seconds))
+        connection.execute("DELETE FROM job_times WHERE kind = ? AND id NOT IN (SELECT id FROM job_times WHERE kind = ? ORDER BY id DESC LIMIT ?)",
+                           (kind, kind, JOB_TIMES_KEPT))
+
+
+def job_times() -> dict[str, list[float]]:
+    times: dict[str, list[float]] = {}
+    with connect() as connection:
+        for row in connection.execute("SELECT kind, seconds FROM job_times"):
+            times.setdefault(row["kind"], []).append(row["seconds"])
+    return times
 
 
 def count_voice_notes_in_hand() -> int:

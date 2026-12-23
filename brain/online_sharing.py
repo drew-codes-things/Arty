@@ -30,7 +30,9 @@ BATTERY_NOTE_SENT = re.compile(r"\n\n<context>the phone is at \d{1,3}% battery(?
 WRAPPERS = (f"<notes>\n{NOTES_HEADER}", "</notes>", *LEADS_BEFORE_TYPED_WORDS)
 NOTE_START = "\n\n("
 LEFT_OUT_END = " as private things stay at home.)"
-NOTE_ENDS = (", so I finished this on the home model.)", " answered this one.)", LEFT_OUT_END)
+OWN_MODEL_START = " Your own model "
+REFUSED_ENDS = (" pick it and ask again.)", " ask again then.)")
+NOTE_ENDS = (", so I finished this on the home model.)", " answered this one.)", LEFT_OUT_END, *REFUSED_ENDS)
 WRITTEN_AT_HOME = ""
 MOST_REMEMBERED_REPLIES = 20_000
 MOST_PRIVATE_REPLIES = 2_000
@@ -62,6 +64,7 @@ class Sharing:
     kept_back: list = field(default_factory=list)
     home_wrote: bool = False
     home_read_private: bool = False
+    refused: str = ""
 
 
 _sharing: contextvars.ContextVar = contextvars.ContextVar("online_sharing", default=None)
@@ -87,9 +90,20 @@ def allow(*texts: str) -> None:
         sharing.allowed.update(text.strip() for text in texts if text and text.strip())
 
 
+def tell_the_person(refused: str) -> None:
+    if (sharing := _sharing.get()) is not None:
+        sharing.refused = refused
+
+
 def made_this_turn(message: dict) -> None:
     if (sharing := _sharing.get()) is not None:
         sharing.made_here.append(message)
+
+
+def stand_in_for(stand_ins: list[tuple[dict, dict]]) -> None:
+    if (sharing := _sharing.get()) is not None:
+        made_here = set(map(id, sharing.made_here))
+        sharing.made_here.extend(shorter for whole, shorter in stand_ins if id(whole) in made_here)
 
 
 def text_in(message: dict) -> str:
@@ -211,6 +225,11 @@ def without_notes_to_the_person(text: str) -> str:
     return without_notes_to_the_person(before) if start and note.endswith(NOTE_ENDS) else text
 
 
+def without_the_own_model_s_name(reply: str) -> str:
+    refusal, start, advice = reply.rpartition(OWN_MODEL_START)
+    return refusal if start and f"{advice})".endswith(REFUSED_ENDS) else reply
+
+
 @dataclass
 class Filtered:
     messages: list = field(default_factory=list)
@@ -228,7 +247,7 @@ def cleared_reply(message: dict, question: str, model: str | None) -> dict | Non
     reply = without_notes_to_the_person(text_in(message))
     if carries_more_than_text(message) or not is_known_reply(question, reply, model):
         return None
-    return {"role": "assistant", "content": reply}
+    return {"role": "assistant", "content": without_the_own_model_s_name(reply)}
 
 
 def cleared_text(message: dict, sharing: Sharing, kept: Filtered) -> tuple[dict, list[str] | None]:

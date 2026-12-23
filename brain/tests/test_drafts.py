@@ -167,5 +167,17 @@ class TheAnswerKeepsWhatWasSent(unittest.TestCase):
         self.assertEqual(draft.finish("No full stop yet, but done."), "No full stop yet, but done.")
 
 
+class TheRestIsShownEarly(unittest.TestCase):
+    def test_only_what_follows_the_text_already_shown_goes_out(self):
+        for answer, shown in (("One. Two.", ["One.", " Two."]), ("One.", ["One."]), ("Three. Four.", ["One."])):
+            with self.subTest(answer=answer):
+                pieces = []
+                draft = Draft(pieces.append, str, lambda _: False)
+                draft.start_round(True)
+                draft.feed("One. Tw", lambda _: False)
+                draft.show_the_rest(answer)
+                self.assertEqual(pieces, shown)
+
+
 if __name__ == "__main__":
     unittest.main()

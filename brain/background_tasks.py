@@ -6,12 +6,16 @@ import allow_cards
 import auto_ask
 import connections
 import engine_guard
+import gpu_queue
 import held_actions
 import models
 import inbox_tidy
+import later_queue
 import notify
 import policy
 import private_saves
+import reply_wait
+import schedules
 import secret_scrub
 import store
 import tryout_places
@@ -166,6 +170,17 @@ def carries_out_an_approval(waiting: dict) -> bool:
     return waiting.get("kind") == "approval" and waiting.get("decision") == "approve"
 
 
+def is_too_late_to_carry_out(waiting: dict) -> bool:
+    return carries_out_an_approval(waiting) and not waiting.get("applying") and allow_cards.has_run_out(waiting)
+
+
+def end_too_late(task: dict) -> None:
+    store.update_task(task["id"], status="cancelled", history=allow_cards.not_run_history(task, allow_cards.RAN_OUT_RESULT) or task["history"],
+                      waiting=None, result=allow_cards.RAN_OUT_TASK_RESULT)
+    log.info("task %s was approved too long ago to carry out", task["id"])
+    notify.send(f"Arty: task #{task['id']} was not done", f"{task['title']}\n\n{allow_cards.RAN_OUT_TASK_RESULT}", category=notify.TASKS)
+
+
 def settle_inbox_card(task: dict, waiting: dict):
     approved = waiting.get("decision") == "approve"
     result = run_approved_call(waiting["call"]) if approved else inbox_tidy.DENIED_TEXT
@@ -174,6 +189,8 @@ def settle_inbox_card(task: dict, waiting: dict):
 
 
 def process_task(task: dict):
+    if is_too_late_to_carry_out(task["waiting"] or {}):
+        return end_too_late(task)
     if task.get("source") == inbox_tidy.SOURCE:
         return settle_inbox_card(task, task["waiting"] or {})
     config = connections.load_config()
@@ -273,6 +290,16 @@ def carry_out_claimed(task: dict) -> None:
 
 def carry_out(task: dict) -> None:
     log.info("task %s started: %s", task["id"], turn_limits.for_the_log(task["title"]))
+    kind = gpu_queue.kind_of_task(task.get("source"), bool(task.get("history")))
+    with gpu_queue.worker.busy_with(kind, lambda: is_done(task["id"])):
+        carry_out_safely(task)
+
+
+def is_done(task_id: int) -> bool:
+    return (store.get_task(task_id) or {}).get("status") == "done"
+
+
+def carry_out_safely(task: dict) -> None:
     try:
         with engine_guard.background(lambda: was_cancelled(task["id"]), task=True):
             process_task(task)
@@ -296,14 +323,68 @@ def tests_worker_step() -> bool:
     return tryouts.worker_step()
 
 
+INTERRUPTED = ("Interrupted: Arty restarted while this was running, so it was stopped and not started again. Part of it may have been "
+               "done already. Ask again if you still want it.")
+OUTCOME_LOST = ("Interrupted: something went wrong while this was running and how it ended couldn't be saved. Part of it may have been "
+                "done already. Ask again if you still want it.")
+DAMAGED_TITLE = "Arty's saved data couldn't be read"
+DAMAGED = ("Arty's database was damaged, so it started a new one. Reminders, tasks and lists from before are missing until it is "
+           "repaired. The old file is kept as {path}.")
+LONGEST_WAIT_FOR_CHATS_SECONDS = 10 * 60
+turn_takers = {gpu_queue.LECTURE: gpu_queue.shared_turn.lend}
+
+
+def close_what_was_left_running() -> None:
+    schedules.guarded("questions left without an answer", later_queue.put_back_unanswered)
+    schedules.guarded("tasks left running", lambda: report_interrupted_tasks(OUTCOME_LOST))
+
+
+def report_after_a_restart() -> None:
+    while store.damaged_copies:
+        notify.send(DAMAGED_TITLE, DAMAGED.format(path=store.damaged_copies.pop()), category=notify.TASKS)
+    report_interrupted_tasks()
+
+
+def report_interrupted_tasks(why: str = INTERRUPTED) -> None:
+    for task in store.interrupted_tasks():
+        if store.finish_running_task(task["id"], "failed", why):
+            store.update_task(task["id"], waiting=None)
+            log.warning("task %s was left running; not started again", task["id"])
+            notify.send(f"Arty: task #{task['id']} was interrupted", f"{task['title']}\n\n{why}", category=notify.TASKS)
+
+
+def jobs_in_order() -> list[str]:
+    try:
+        return [entry.job for entry in gpu_queue.line()]
+    except Exception:
+        log.exception("couldn't read the line of waiting jobs, so only background tasks are taken")
+        return []
+
+
+def took_a_turn(job: str, taker) -> bool:
+    try:
+        return taker()
+    except Exception:
+        log.exception("a waiting %s couldn't take its turn, so the jobs behind it go first", job)
+        return False
+
+
+def line_step() -> bool:
+    if jobs_in_order():
+        reply_wait.wait_for_the_reply(LONGEST_WAIT_FOR_CHATS_SECONDS)
+    takers = {**turn_takers, gpu_queue.TASK: worker_step}
+    return any(took_a_turn(job, takers[job]) for job in dict.fromkeys([*jobs_in_order(), gpu_queue.TASK]) if job in takers)
+
+
 def worker_loop():
     swept = 0.0
     while True:
         try:
             if time.monotonic() - swept >= CARD_SWEEP_SECONDS:
                 allow_cards.expire_due()
+                close_what_was_left_running()
                 swept = time.monotonic()
-            busy = worker_step() or tests_worker_step()
+            busy = line_step() or tests_worker_step()
         except Exception:
             log.exception("the task worker hit an error; carrying on")
             busy = False
@@ -351,6 +432,16 @@ def not_waiting(task: dict) -> tuple[int, str]:
     return 409, f"Task isn't waiting (it's {task['status']})."
 
 
+FRONT = "front"
+
+
+def move_to_front(task: dict) -> tuple[int, str]:
+    if not store.move_task_to_front(task["id"]):
+        current = store.get_task(task["id"]) or task
+        return 409, f"Only a task waiting in line can move to the front (it's {current['status']})."
+    return 200, "That task is next in line."
+
+
 def decide_task(task_id: int, action: str, note: str = "", by: str = allow_cards.MAIN_KEY_LABEL,
                 card_id: str | None = None) -> tuple[int, str]:
     task = store.get_task(task_id)
@@ -360,6 +451,8 @@ def decide_task(task_id: int, action: str, note: str = "", by: str = allow_cards
         if task["status"] in ("done", "failed", "cancelled"):
             return 409, f"Task is already {task['status']}."
         return cancel_task(task)
+    if action == FRONT:
+        return move_to_front(task)
     waiting = task["waiting"] or {}
     if task["status"] != "waiting":
         return not_waiting(task)
@@ -374,5 +467,9 @@ def decide_task(task_id: int, action: str, note: str = "", by: str = allow_cards
 
 
 def public_task(task: dict, with_history: bool = False) -> dict:
-    hidden = {"token"} | (set() if with_history else {"history"})
+    hidden = {"token", "front", "chat"} | (set() if with_history else {"history"})
     return {key: value for key, value in task.items() if key not in hidden}
+
+
+def public_tasks(tasks: list[dict], with_history: bool = False) -> list[dict]:
+    return gpu_queue.with_places(gpu_queue.TASK, [public_task(task, with_history) for task in tasks])

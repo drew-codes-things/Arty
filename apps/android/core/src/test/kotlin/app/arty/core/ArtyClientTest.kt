@@ -256,11 +256,28 @@ class ArtyClientTest {
         assertEquals("phone", sent.getString("client"))
         assertEquals("device_actions", sent.getJSONArray("features").getString(0))
         assertEquals("camera", sent.getJSONArray("features").getString(1))
+        assertEquals("pictures", sent.getJSONArray("features").getString(2))
         assertTrue(sent.getBoolean("arty_named_model"))
         val job = client.chatJob(id)
         assertTrue(job.finished)
         assertEquals("Hi", job.answer)
         assertEquals(listOf("research__web_search"), job.toolsUsed)
+    }
+
+    @Test
+    fun `follows, fetches, stops and deletes a picture`() {
+        routes["GET /v1/pictures/p1"] = 200 to """{"id":"p1","state":"done","note":"","description":"a boat","made_by":"Drawn by Arty"}"""
+        routes["GET /v1/pictures/p1/image"] = 200 to "shapes"
+        routes["GET /v1/pictures/status"] = 200 to """{"available":false,"reason":"Nobody has set it up yet."}"""
+        routes["POST /v1/pictures/p1/stop"] = 200 to """{"stopped":true}"""
+        routes["DELETE /v1/pictures/p1"] = 200 to """{"ok":true}"""
+        assertTrue(client.picture("p1").done)
+        val image = java.io.ByteArrayOutputStream().also { client.pictureImage("p1", it) }
+        assertEquals("shapes", image.toString())
+        assertEquals("Nobody has set it up yet.", client.pictureStatus())
+        client.stopPicture("p1")
+        client.deletePicture("p1")
+        assertEquals(listOf("POST", "DELETE"), seen.map { it.method }.takeLast(2))
     }
 
     @Test

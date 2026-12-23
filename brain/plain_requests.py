@@ -63,6 +63,9 @@ TIDY = (rf"(?:tidy|clean|sort|organi[sz]e|set up|turn on|start|label|archive) {A
 PAUSE = rf"(?:pause|hold|suspend|stop|turn off) {ANY_GAP}{JOB_WORDS}"
 RESUME = rf"(?:resume|restart|unpause|start|continue|turn on) {ANY_GAP}{JOB_WORDS}"
 DROP_JOB = rf"(?:delete|remove|cancel|scrap|get rid of|drop) {ANY_GAP}{JOB_WORDS}"
+DROP_TASK = rf"(?:cancel|stop|drop|scrap|delete|remove|get rid of) {ANY_GAP}(?:\b(?:tasks?|jobs?|lectures?|questions?)\b|#\d|\blater \d)"
+TASK_FIRST = (rf"(?:move|put|bring|push|bump|do|run|start) {ANY_GAP}(?:\b(?:tasks?|jobs?|lectures?|questions?)\b|#\d|\blater \d){ANY_GAP}"
+              r"\b(?:first|front|top|next)\b")
 NOTIFY = (r"(?:notify|ping|alert) me\b|(?:send|give) (?:me )?(?:a|an) (?:[\w-]+ )?(?:notification|push|alert)\b"
           r"|(?:let me know|tell me|send \w+) on my phone\b")
 ADD_EVENT = (rf"(?:add|put|book(?! (?:club|group|is|was)\b)|schedule|create|set up|make|pop|stick|enter|arrange|set|log|block|new) {ANY_GAP}\b(?:calendar|diary|appointment|meeting|event)\b"
@@ -131,7 +134,8 @@ WORDINGS = {
     "clear list": CLEAR_LIST, "add task": ADD_TASK, "end task": END_TASK, "add reading": ADD_READING, "add deadline": ADD_DEADLINE,
     "end deadline": END_DEADLINE, "add card": ADD_CARD, "mark card": MARK_CARD, "add event": ADD_EVENT, "move event": MOVE_EVENT,
     "cancel event": CANCEL_EVENT, "remind": REMIND, "cancel": CANCEL, "in background": IN_BACKGROUND, "watch": WATCH,
-    "briefing": BRIEFING, "tidy inbox": TIDY, "pause job": PAUSE, "resume job": RESUME, "drop job": DROP_JOB, "notify": NOTIFY,
+    "briefing": BRIEFING, "tidy inbox": TIDY, "pause job": PAUSE, "resume job": RESUME, "drop job": DROP_JOB,
+    "drop task": DROP_TASK, "task first": TASK_FIRST, "notify": NOTIFY,
     "email": EMAIL, "check email": CHECK_EMAIL, "make file": MAKE_FILE, "convert": CONVERT, "write file": WRITE_FILE, "to the drive": TO_THE_DRIVE,
     "get file": GET_FILE, "read document": READ_DOCUMENT, "share": SHARE, "send file": SEND_FILE, "send picture": SEND_PICTURE,
     "screenshot": SCREENSHOT, "recording": RECORDING, "snapshot": SNAPSHOT, "computer": USE_COMPUTER, "clipboard": SET_CLIPBOARD,

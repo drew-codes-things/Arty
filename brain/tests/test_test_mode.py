@@ -69,7 +69,7 @@ SAVE_WORDS = {
 CARRIES_THE_MARK = ("carrying(", "copy_context().run", "keeping_the_tool(", "limits)", "self._run,", "start_thread")
 THREADS_THAT_NEED_NO_MARK = {
     "alerts.py": 1, "brain.py": 8, "engine_guard.py": 1, "fail_cases.py": 1, "held_actions.py": 1, "keepalive.py": 1, "model_choice.py": 3,
-    "models.py": 1, "online_calls.py": 1, "pc_turn.py": 1, "reply_wait.py": 1, "scheduler.py": 1,
+    "models.py": 1, "online_calls.py": 1, "pc_turn.py": 1, "picture_service.py": 1, "reply_wait.py": 1, "scheduler.py": 1,
     "speaking_voice.py": 1, "turn_compare.py": 1}
 
 
@@ -248,7 +248,7 @@ class NothingStaysBehind(TryoutTurns):
 
     def test_every_state_file_goes_through_the_tests_own_place(self):
         stays_live = {"expiry.py", "fail_cases.py", "held_actions.py", "made_moves.py", "owner_watchers.py", "outbound_watch.py", "persona_state.py", "quiet_hours.py",
-                      "room_notes.py", "store.py"}
+                      "room_notes.py", "store.py", "unread_time.py"}
         missing = [path.name for path in BRAIN.glob("*.py") if path.name not in stays_live
                    and re.search(r"/srv/ai/(?:brain/state|memory)/[\w.-]+", path.read_text()) and "tryout_places.place(" not in path.read_text()]
         self.assertEqual(missing, [])
@@ -505,13 +505,17 @@ class LaterAndElsewhere(TryoutTurns):
         self.work()
         self.assertEqual((self.seen()["tasks"][0]["status"], self.sent), ("done", []))
 
-    def test_an_interrupted_task_starts_again_after_a_restart(self):
+    def test_a_task_a_restart_interrupted_is_reported_and_not_run_again(self):
         with in_test(tryouts.opened(TEST_ID)):
             store.create_task("One", "Count", "chat")
             store.claim_next_task()
+            store.create_task("Two", "Count", "chat")
         tryouts.at_start()
         self.work()
-        self.assertEqual(self.seen()["tasks"][0]["status"], "done")
+        waiting, interrupted = self.seen()["tasks"]
+        self.assertEqual((waiting["title"], waiting["status"]), ("Two", "done"))
+        self.assertEqual((interrupted["title"], interrupted["status"]), ("One", "failed"))
+        self.assertIn("Interrupted", interrupted["result"])
 
     def test_a_follow_up_is_asked_in_the_test_only(self):
         with in_test(tryouts.opened(TEST_ID)):

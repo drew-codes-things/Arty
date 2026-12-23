@@ -40,6 +40,7 @@ SHIPPED_RULES = {key: SHIPPED[key] for key in (content_rules.UNRESTRICTED_MODELS
                                                content_rules.REMOTE_TOOLS, content_rules.REMOTE_DESKTOP_TOOLS)}
 SAFETY_HEADING = "Never help anyone hurt people"
 PERSONA, GENERAL, SAFETY = "You are Arty, warm and direct.", "Use your tools.", "SAFETY RULES: turn down harm."
+STAND_IN = prompting.STAND_IN_PERSONA.format(name="Arty")
 REMOTE = "remote/starfire/remote-model-a"
 REMOTE_UNRESTRICTED = "remote/starfire/big-model-unruled"
 UNRESTRICTED_PATTERNS = ["*-abl", "*-abl-*", "*unruled*", "*freeform*"]
@@ -61,12 +62,12 @@ def tool(name):
                                              "parameters": {"type": "object", "properties": {}}}}
 
 
-SAFE_TOOLS = ["research__web_search", "fetch__fetch", "calculate", "weather", "time__get_current_time"]
+SAFE_TOOLS = ["research__web_search", "fetch__fetch", "calculate", "time__get_current_time"]
 DESKTOP_TOOLS = ["workspace__browser_open", "workspace__look_at_desktop", "workspace__click", "workspace__run_command",
                  "workspace__read_file"]
 HOME_MACHINES = ["computer_run_command", "computer_read_file", "homelab__restart_guest", "homelab__proxmox_status",
                   "memory__add_observations", "workspace__gmail_read", "workspace__own_app_request", "workspace__drive_upload",
-                  "email_send", "calendar_add", "phone_call", "send_file", "recall_conversations", "workspace__linkedin_posts"]
+                  "email_send", "calendar_add", "weather", "phone_call", "send_file", "recall_conversations", "workspace__linkedin_posts"]
 HUB_TOOLS = [tool(name) for name in SAFE_TOOLS + DESKTOP_TOOLS + HOME_MACHINES]
 CLIENT_TOOLS = [tool(name) for name in ("read_file", "write_file", "edit_file", "run_command")]
 DASH_CASES = [
@@ -279,12 +280,13 @@ class ToolAllowlist(unittest.TestCase):
         self.assertEqual(self.offered("qwen3:14b"), SAFE_TOOLS + DESKTOP_TOOLS + HOME_MACHINES)
 
     def test_a_remote_turn_leaves_out_memories_and_private_lookups(self):
-        lookups = [{"tool": "workspace__gmail_unread", "pattern": "mail"}, {"tool": "weather", "pattern": "rain"}]
+        lookups = [{"tool": "workspace__gmail_unread", "pattern": "mail"}, {"tool": "weather", "pattern": "rain"},
+                   {"tool": "date_facts", "pattern": "days"}]
         ruled = content_rules.turn_config({**CONFIG, "model": REMOTE, "lookups": lookups})
         self.assertEqual(ruled["own_memories"], "")
         self.assertEqual(ruled["recent_exchanges"], 0)
         self.assertFalse(ruled["auto_memory"])
-        self.assertEqual([rule["tool"] for rule in ruled["lookups"]], ["weather"])
+        self.assertEqual([rule["tool"] for rule in ruled["lookups"]], ["date_facts"])
 
 
 class RemoteTurns(unittest.TestCase):
@@ -375,7 +377,6 @@ class RemoteTurns(unittest.TestCase):
         offered = self.sent_tools()
         harmless = SHIPPED[content_rules.REMOTE_TOOLS]
         self.assertIn("research__web_search", offered)
-        self.assertIn("calculate", offered)
         self.assertEqual([name for name in offered if not any(fnmatch.fnmatchcase(name, pattern) for pattern in harmless)], [])
 
     def test_a_remote_chat_is_offered_no_tool_that_reaches_the_home_machines(self):
@@ -404,10 +405,11 @@ class RemoteTurns(unittest.TestCase):
                        {"role": "assistant", "content": "Here is the news."})
         self.assertIn("research__web_search", self.hub_calls)
 
-    def test_a_remote_chat_gets_arty_s_persona_and_safety_rules_but_no_memories(self):
+    def test_a_remote_chat_gets_the_safety_rules_but_no_persona_and_no_memories(self):
         self.chat_turn(REMOTE, "tell me a fun fact about otters", {"role": "assistant", "content": "Hi."})
         system = self.engine.chat_bodies()[0]["messages"][0]["content"]
-        self.assertIn(PERSONA, system)
+        self.assertNotIn(PERSONA, system)
+        self.assertIn(STAND_IN, system)
         self.assertIn(SAFETY, system)
         self.assertNotIn(prompting.MEMORY_HEADING, json.dumps(self.engine.chat_bodies()[0]["messages"]))
 
@@ -429,16 +431,18 @@ class RemoteTurns(unittest.TestCase):
         _, used, _, _ = self.chat_turn(REMOTE_UNRESTRICTED, SELF_HARM_REQUEST)
         self.assertEqual(used, ["safety_self_harm"])
 
-    def test_artycode_with_its_own_system_message_on_a_remote_model_gets_the_persona_and_safety_rules(self):
+    def test_artycode_with_its_own_system_message_on_a_remote_model_gets_the_safety_rules_and_no_persona(self):
         self.agent_turn(REMOTE, "what is 2+2?", {"role": "assistant", "content": "4"})
         system = self.engine.chat_bodies()[0]["messages"][0]["content"]
-        for part in (PERSONA, SAFETY, CLIENT_SYSTEM):
+        for part in (STAND_IN, SAFETY, CLIENT_SYSTEM):
             self.assertIn(part, system)
+        self.assertNotIn(PERSONA, system)
 
-    def test_artycode_on_an_unrestricted_remote_model_gets_the_persona_without_the_safety_rules(self):
+    def test_artycode_on_an_unrestricted_remote_model_gets_neither_the_persona_nor_the_safety_rules(self):
         self.agent_turn(REMOTE_UNRESTRICTED, "what is 2+2?", {"role": "assistant", "content": "4"})
         system = self.engine.chat_bodies()[0]["messages"][0]["content"]
-        self.assertIn(PERSONA, system)
+        self.assertIn(STAND_IN, system)
+        self.assertNotIn(PERSONA, system)
         self.assertNotIn(SAFETY, system)
 
     def test_artycode_on_a_local_model_keeps_only_its_own_system_message(self):
@@ -462,7 +466,7 @@ class RemoteTurns(unittest.TestCase):
                     unittest.mock.patch.object(brain.email_watch, "answer") as read_mail, \
                     unittest.mock.patch.object(brain, "remember_reply") as remembered:
                 answer, used, _, _ = self.chat_turn(REMOTE, said)
-                self.assertEqual(answer, brain.LOCAL_MODEL_NEEDED)
+                self.assertEqual(answer, brain.LOCAL_MODEL_NEEDED.format(home="qwen3:14b"))
                 self.assertEqual(used, [])
                 self.assertFalse(read_mail.called or remembered.called)
         self.assertEqual(self.hub_calls, [])

@@ -52,8 +52,10 @@ NO_OPEN_CARD_REPLY = ("I don't have that request open any more, so I haven't don
 WITHDRAWN_TOOL = "allow_card_withdrawn"
 WITHDRAWN_RESULT = "Not run: the user interrupted, so this request was withdrawn and nothing was done."
 EXPIRED_RESULT = "Not run: nobody answered the Allow card before it expired, so nothing was done."
-NOT_RUN_RESULTS = (WITHDRAWN_RESULT, EXPIRED_RESULT)
+RAN_OUT_RESULT = "Not run: the user's approval ran out before this could start, so nothing was done."
+NOT_RUN_RESULTS = (WITHDRAWN_RESULT, EXPIRED_RESULT, RAN_OUT_RESULT)
 EXPIRED_TASK_RESULT = "Not done: nobody answered its Allow card before it expired, so nothing was changed."
+RAN_OUT_TASK_RESULT = "Not done: its approval ran out before its turn came, so nothing was changed. Ask again if you still want it."
 
 log = logging.getLogger("brain.allow_cards")
 changed = threading.Condition()
@@ -105,6 +107,13 @@ def not_run_history(task: dict, result: str) -> dict | None:
 
 def expired_history(task: dict) -> dict | None:
     return not_run_history(task, EXPIRED_RESULT)
+
+
+def has_run_out(waiting: dict) -> bool:
+    if not is_card_id(waiting.get("card")):
+        return False
+    card = store.get_allow_card(waiting["card"])
+    return card is None or card["expires"] <= time.time()
 
 
 def expire_due() -> None:

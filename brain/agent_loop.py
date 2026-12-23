@@ -33,10 +33,15 @@ import main_calls
 import memory_facts
 import memory_guard
 import memory_recall
+import online_calls
+import online_models
+import online_replies
 import online_sharing
+import online_typed
 import person_memory
 import message_source
 import models
+import remote_tools
 import reply_steps
 import small_talk
 import thinking_choice
@@ -51,6 +56,7 @@ import turn_records
 import turn_sources
 import turn_trace
 import voice_notes
+import picture_making
 import policy
 import private_check
 import private_saves
@@ -63,6 +69,7 @@ import reply_tags
 import result_cards
 import revision_plan
 import run_requests
+import search_words
 import secret_scrub
 import sharing
 import shopping
@@ -101,9 +108,9 @@ from steering import (DESKTOP_RUN_TOOLS, LOOKUP_TEMPERATURE, RUN_TOOLS, WRITE_ON
     TOPIC_GIVEN_NOTE, ANSWER_ONLY_NOTE)
 from connections import TOOL_RESULT_CHARS
 from prompting import (RECENT_HEADING, allow_own_instructions, system_prompt, with_memories_left_out, with_persona_left_out,
-                       with_tool_guide, current_context, local_zone)
+                       with_tool_guide, with_left_out_tools, current_context, local_zone)
 from native_calls import LookedUp, NO_LOOKUP, run_native_safely
-from honesty import client_tool_runs, did_not_work, tool_results, acted_for_sure
+from honesty import client_tool_runs, did_not_work, tool_results, acted_for_sure, LACKED_TOOLS
 
 log = logging.getLogger("brain")
 
@@ -259,6 +266,8 @@ class WindowOverflow(ApiError):
 
 TOO_LONG_COUNTS = re.compile(r"request \((\d+) tokens\) exceeds the available context size \((\d+) tokens\)")
 TOO_LONG_ANSWER = "That message is too long for me to read in one go ({sizes}). Try sending a shorter part."
+WINDOW_TOO_SMALL_ANSWER = ("I can't answer here: my own instructions and notes already fill the {window:,} tokens I can hold at "
+                           "once, so I need a larger context window.")
 OVERFLOW_AFTER_STEPS = "the step results did not fit in what I can read at once"
 
 
@@ -269,8 +278,8 @@ def too_long_sizes(window: int, prompt_tokens: int | None) -> str:
 
 
 class MessageTooLong(Exception):
-    def __init__(self, window: int, prompt_tokens: int | None = None):
-        super().__init__(TOO_LONG_ANSWER.format(sizes=too_long_sizes(window, prompt_tokens)))
+    def __init__(self, window: int, prompt_tokens: int | None = None, answer: str = TOO_LONG_ANSWER):
+        super().__init__(answer.format(window=window, sizes=too_long_sizes(window, prompt_tokens)))
         self.window = window
         self.prompt_tokens = prompt_tokens
 
@@ -330,6 +339,7 @@ def end_if_the_screen_stopped(stopped) -> None:
 
 UserStopped = turn_trace.StoppedByTheUser
 STOPPED_ON_PURPOSE = (ScreenStopped, UserStopped, engine_guard.TurnStopped)
+NOT_A_FAILED_STEP = (*STOPPED_ON_PURPOSE, online_calls.ToolsRefused)
 
 
 def end_if_the_user_stopped(run) -> None:
@@ -361,7 +371,7 @@ def engine_reply(body: dict, draft, risky, on_thinking, stopped=None, tag_cues=N
 
 
 def written_by_the_engine(body: dict, feed, on_thinking, stopped) -> dict:
-    with main_calls.writing_the_reply(), reply_steps.model_call(body, models.has_to_load, STOPPED_ON_PURPOSE) as call:
+    with main_calls.writing_the_reply(), reply_steps.model_call(body, models.has_to_load, NOT_A_FAILED_STEP) as call:
         if feed:
             raw = connections.stream_chat(body, call.heard_writing(feed), timeout=REPLY_SECONDS,
                                           on_thinking=call.heard_thinking(ended_by_a_screen_stop(on_thinking, stopped)))
@@ -435,10 +445,14 @@ def without_oldest_turns(messages) -> list | None:
     return messages[:lead] + kept
 
 
+def holds_the_question(messages: list, question: str) -> bool:
+    return any(message_text(message).startswith(question) for message in messages if message.get("role") == "user")
+
+
 def trimmed_reply(body: dict, config: dict, draft, risky, on_thinking, reason: str, stopped=None,
-                  tag_cues=None) -> dict | None:
+                  tag_cues=None, question: str = "") -> dict | None:
     shorter = without_oldest_turns(body.get("messages"))
-    if shorter is None:
+    if shorter is None or not holds_the_question(shorter, question):
         return None
     log.warning("a chat did not fit %s's window (%s); sending it again without its oldest %d message(s)",
                 config["model"], turn_limits.for_the_log(reason), len(body["messages"]) - len(shorter))
@@ -451,7 +465,7 @@ def trimmed_reply(body: dict, config: dict, draft, risky, on_thinking, reason: s
 
 
 def model_reply(body: dict, config: dict, draft, risky, on_thinking, agent: bool, ran: list[tuple[str, str]],
-                stopped=None, tag_cues=None) -> dict:
+                stopped=None, tag_cues=None, question: str = "") -> dict:
     thinking_choice.note_call(body.get("think"))
     try:
         return engine_reply(body, draft, risky, on_thinking, stopped, tag_cues)
@@ -470,7 +484,7 @@ def model_reply(body: dict, config: dict, draft, risky, on_thinking, agent: bool
             log.warning("an agent conversation did not fit %s's window: %s", config["model"], turn_limits.for_the_log(reason))
             raise WindowOverflow(config["model"], models.context_tokens(config, config["model"])) from None
         if overflowed and not ran and (trimmed := trimmed_reply(body, config, draft, risky, on_thinking, reason, stopped,
-                                                                tag_cues)):
+                                                                tag_cues, question)):
             return trimmed
         if overflowed:
             return overflowed_reply(config, reason, ran)
@@ -503,12 +517,50 @@ def written_reply(body: dict) -> str:
         return ""
 
 
-def fitted_to_window(config: dict, body: dict) -> dict:
-    fitted, left_out = window_fit.fit_to_window(config, body)
-    if left_out:
-        log.info("left out %d earlier messages so the prompt and a %d-token reply fit %s's window", left_out,
-                 window_fit.reply_room(body), config["model"])
+def tool_names(tools: list) -> list[str]:
+    return [tool["function"]["name"] for tool in tools]
+
+
+def names_called(messages: list) -> set[str]:
+    return {call_parts(call)[0] for message in messages for call in message.get("tool_calls") or []}
+
+
+def fitted_to_window(turn: "AgentTurn", body: dict) -> dict:
+    config, tools = turn.config, body.get("tools") or []
+    offered = tool_names(tools)
+    spare = window_fit.SpareTools(*policy.spare_tools(tools, config, turn.request_text, turn.requested,
+                                                      names_called(turn.history[turn.question_at:])))
+
+    def without(whole: dict, left_out: frozenset, offers_groups: bool) -> dict:
+        kept = [tool for tool in tools if tool["function"]["name"] not in left_out]
+        if offers_groups and policy.USE_TOOLS not in left_out and policy.USE_TOOLS not in tool_names(kept):
+            kept = [policy.use_tools_definition(config), *kept]
+        rest = {key: value for key, value in whole.items() if key != "tools"}
+        names = tool_names(kept)
+        gone = policy.named_and_grouped([name for name in offered if name not in names], names, config, turn.requested)
+        said = tool_guide.left_out_lines(*gone, policy.USE_TOOLS if policy.USE_TOOLS in names else None)
+        messages = [system_message(turn, kept, said), *whole["messages"][1:]]
+        return {**rest, "messages": messages, **({"tools": kept} if kept else {})}
+
+    fitted = window_fit.fit_turn(config, body, turn.question_at, spare, without)
+    if fitted is not body:
+        log_what_gave_way(config, body, fitted)
+    turn.lacked_tools = turn.lacked_tools or bool(set(offered) - set(tool_names(fitted.get("tools") or [])))
     return fitted
+
+
+def log_what_gave_way(config: dict, body: dict, fitted: dict) -> None:
+    sent = [message for message in fitted["messages"] if message.get("content") != window_fit.LEFT_OUT_NOTE]
+    if left_out := len(body["messages"]) - len(sent):
+        log.info("left out %d earlier messages so the prompt and a %d-token reply fit %s's window", left_out,
+                 window_fit.reply_room(fitted), config["model"])
+    offered, kept = tool_names(body.get("tools") or []), tool_names(fitted.get("tools") or [])
+    if gone := [name for name in offered if name not in kept]:
+        log.info("left out %d of %d tools this turn has not used to fit %s's window", len(gone), len(offered), config["model"])
+    over = -window_fit.room_left(config, fitted)
+    if over > 0 and window_fit.reply_room(fitted) <= window_fit.LEAST_REPLY_TOKENS:
+        log.warning("only what this turn needs is left and it is still about %d tokens too long for %s's %d-token window", over,
+                    config["model"], models.context_tokens(config, config["model"]))
 
 
 SEARCH_ONLY = "everything_but_search"
@@ -531,6 +583,7 @@ class AgentRun:
     client_texts: private_text.KnownText = private_text.NOTHING_KNOWN
     allowed_tools: frozenset | None = None
     room: bool = False
+    room_question: str | None = None
     deadline: float | None = None
     is_interrupted: object = None
     steps_key: str = ""
@@ -574,6 +627,7 @@ class AgentTurn:
     refusal_sent_back: bool = False
     replays: int = 0
     searched_for_it: bool = False
+    had_its_tools_refused: bool = False
     answer_from_lookups: bool = False
     code_checked: bool = False
     code_rewrites: int = 0
@@ -586,6 +640,7 @@ class AgentTurn:
     example_outcome: object = None
     private: object = private_text.NOTHING_HIDDEN
     refused_steps: int = 0
+    asked_beyond_the_rules: list = field(default_factory=list)
     asked_about_set_up: bool = False
     user_requests: str = ""
     private_set_up: str = ""
@@ -603,6 +658,8 @@ class AgentTurn:
     reading_yes: web_yes.WebYes = web_yes.NO_YES
     calls_made: repeated_calls.CallsMade = field(default_factory=repeated_calls.CallsMade)
     is_closing: bool = False
+    question_at: int = 0
+    lacked_tools: bool = False
 
     @property
     def is_chat(self) -> bool:
@@ -610,6 +667,9 @@ class AgentTurn:
 
     def used_no_tools(self) -> bool:
         return not (self.tool_log or self.steps_this_turn)
+
+    def has_acted(self) -> bool:
+        return acted_for_sure(self.tool_log, self.context.get("failed", []), self.lacked_tools)
 
     def add(self, message):
         self.messages.append(message)
@@ -1016,12 +1076,21 @@ def with_tag_rules(run: AgentRun, instructions: str) -> str:
     return f"{instructions}\n\n{run.tag_cues.offer.private_words()}" if run.tag_cues else instructions
 
 
+def without_the_persona_for_a_remote_model(config: dict) -> dict:
+    return with_persona_left_out(config) if content_rules.is_remote(config["model"]) else config
+
+
+def instructions_at_home(config: dict, run: AgentRun, toolless: bool, sent: str) -> str:
+    return own_instructions(config, run, toolless) if online_models.find(config["model"]) else sent
+
+
 def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
     connections.hub.refresh()
     asked_for_client_tools = bool(run.client_tools)
     offered_by_the_client = offered_client_names(run)
     run = for_the_model(config, run)
-    config = {**config, "tool_budget": models.budget_for(config, config["model"])}
+    config_at_home = config
+    config = {**without_the_persona_for_a_remote_model(config), "tool_budget": models.budget_for(config, config["model"])}
     messages = state["messages"]
     approval_key = policy.approval_key(messages, message_text) if run.chat_approved else None
     context = state.setdefault("context", {})
@@ -1035,7 +1104,10 @@ def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
     user_texts = [without_app_notes(message_text(m)) for m in messages if m.get("role") == "user"]
     asked_about_set_up = private_check.asks_about_the_set_up(user_texts)
     instructions = own_instructions(config, run, toolless)
+    at_home = instructions_at_home(config_at_home, run, toolless, instructions)
     private_turn = asked_about_set_up and run_has_a_private_set_up(run)
+    if at_home != instructions and not private_turn:
+        online_replies.keep_the_set_up_for_home(config_at_home, at_home, instead_of=instructions)
     seen = system_prompt(with_persona_left_out(config), run.client_system, run.background, toolless) \
         if private_turn else instructions
     asked_for_set_up_itself = private_turn and private_check.asks_for_the_set_up_itself(user_texts)
@@ -1062,7 +1134,7 @@ def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
     web_pages.start_reply(hashlib.sha256(request_text.encode("utf-8", "surrogateescape")).hexdigest())
     context["failed"] = []  # tools that didn't work this turn (see be_honest)
     last_request = newest_request(messages)
-    set_up = prompting.without_the_style(config, instructions)
+    set_up = prompting.without_the_style(config_at_home, at_home)
     private = hidden_notes.private_text_for(with_tag_rules(run, with_tool_guide(set_up, all_tools)), all_tools,
                                             run.client_texts, hidden_notes.earlier_replies(messages))
     guard_the_draft(run.draft, private)
@@ -1090,6 +1162,7 @@ def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
     plan_a_move(turn)
     if asked_for_client_tools and not run.client_tools:
         steer(turn, REMOTE_COMPUTER_NOTE)
+    turn.question_at = max(index for index, message in enumerate(history) if message.get("role") == "user")
     # A plain question whose answer was looked up first: the model answers from that, with no tools to
     # wander off with (small models otherwise pick unrelated ones). Asked to do something, it keeps them.
     turn.answer_from_lookups = bool(looked_up[0]) and not run.background and not ACTION_REQUEST.search(last_request) \
@@ -1252,6 +1325,11 @@ def typed_request(state: dict, messages: list) -> str:
 
 
 def max_tool_rounds(config: dict, background: bool) -> int:
+    most = configured_tool_rounds(config, background)
+    return min(most, remote_tools.MOST_ROUNDS) if content_rules.is_remote(config["model"]) else most
+
+
+def configured_tool_rounds(config: dict, background: bool) -> int:
     if background:
         return int(config.get("background", {}).get("max_rounds", BACKGROUND_TOOL_ROUNDS))
     return int(config.get("max_tool_rounds", MAX_TOOL_ROUNDS))
@@ -1302,6 +1380,10 @@ def hidden_tools(config: dict) -> list[str]:
     return [*(config.get("hidden_tools") or []), *sorted(browser_apps.TOOLS)]
 
 
+def tools_in_groups(config: dict, groups: tuple) -> list[str]:
+    return [pattern for group in groups for pattern in config.get("tool_groups", {}).get(group, {}).get("tools", [])]
+
+
 def tools_for_turn(config: dict, run: AgentRun, toolless: bool, looked_up: tuple) -> list:
     connected = app_actions.connected_apps()
     native = [models.handoff_tool(config, definition) if name == "ask_other_model" else definition
@@ -1319,13 +1401,14 @@ def tools_for_turn(config: dict, run: AgentRun, toolless: bool, looked_up: tuple
         return [t for t in all_tools if t["function"]["name"] in SEARCH_ONLY_TOOLS]
     if run.skip_groups:
         # The calling app does these itself (e.g. the desktop app drives the user's own browser).
-        skipped = [pattern for group in run.skip_groups for pattern in config.get("tool_groups", {}).get(group, {}).get("tools", [])]
-        all_tools = [t for t in all_tools if not policy.matches(t["function"]["name"], skipped)]
+        all_tools = [t for t in all_tools if not policy.matches(t["function"]["name"], tools_in_groups(config, run.skip_groups))]
     if looked_up[0] and run.keeps_search_after_lookups:
         looked_up = ([name for name in looked_up[0] if name != "research__web_search"], *looked_up[1:])
     if looked_up[0]:
         all_tools = [t for t in all_tools if t["function"]["name"] not in looked_up[0]]  # its result is already in the notes
-    return all_tools
+    if run.background or run.room or run.allowed_tools is not None or run.client == later_queue.LATER_CLIENT or not all_tools:
+        return all_tools
+    return all_tools + picture_making.offered_tools(config)
 
 
 def earlier_requests(state: dict, messages: list) -> list[str]:
@@ -1449,7 +1532,8 @@ def is_cancelled(task: dict | None) -> bool:
 
 
 def prefix_for_side_jobs(turn: AgentTurn, body: dict) -> dict:
-    return {"model": body["model"], "messages": set_up_for_side_jobs(turn, body["messages"]), "tools": body.get("tools") or []}
+    return {"model": body["model"], "messages": set_up_for_side_jobs(turn, body["messages"]), "tools": body.get("tools") or [],
+            **({LACKED_TOOLS: True} if turn.lacked_tools else {})}
 
 
 def tell_what_was_said_first(turn: AgentTurn) -> None:
@@ -1461,16 +1545,35 @@ def tell_what_was_said_first(turn: AgentTurn) -> None:
         called["content"] = quick_first.joined(said, called.get("content") or "")
 
 
+def reply_to_the_question(turn: AgentTurn, body: dict, risky) -> dict:
+    try:
+        return model_reply(body, turn.config, turn.run.draft, risky, turn.shown_thinking, turn.run.agent,
+                           tools_that_ran(turn.messages), turn.run.screen_stopped, turn.run.tag_cues,
+                           message_text(turn.history[turn.question_at]))
+    except MessageTooLong as too_long:
+        if window_fit.is_full_without(turn.config, body, turn.last_request):
+            raise MessageTooLong(too_long.window, too_long.prompt_tokens, WINDOW_TOO_SMALL_ANSWER) from None
+        raise
+
+
 def agent_round(turn: AgentTurn, round_number: int) -> dict | None:
     tell_what_was_said_first(turn)
     if is_the_closing_round(turn, round_number):
         start_closing(turn)
+    if must_be_searched_for_before_it_is_asked(turn):
+        search_for_the_model(turn)
     tools = offered_tools(turn, round_number)
     body = request_body(turn, tools)
+    tools = body.get("tools") or []
     turn.state["prefix"] = prefix_for_side_jobs(turn, body)
     risky = start_draft_round(turn, tools)
-    turn.raw = model_reply(body, turn.config, turn.run.draft, risky, turn.shown_thinking, turn.run.agent,
-                           tools_that_ran(turn.messages), turn.run.screen_stopped, turn.run.tag_cues)
+    try:
+        turn.raw = reply_to_the_question(turn, body, risky)
+    except online_calls.ToolsRefused:
+        turn.had_its_tools_refused = True
+        return None
+    if turn.had_its_tools_refused and not tools:
+        online_replies.remember_refused_tools(turn.config["model"], turn.raw)
     end_if_the_screen_stopped(turn.run.screen_stopped)
     log_model_timings(turn.raw)
     if turn.run.agent:
@@ -1493,7 +1596,7 @@ def agent_round(turn: AgentTurn, round_number: int) -> dict | None:
         if outcome is None and turn.run.tag_cues:
             turn.run.tag_cues.forget_a_wordless_round()
         return outcome
-    return act_on_calls(turn, message, calls)
+    return act_on_calls(turn, message, as_many_as_one_step_may_make(turn, calls))
 
 
 def calls_to_act_on(turn: AgentTurn, message: dict) -> list:
@@ -1502,6 +1605,10 @@ def calls_to_act_on(turn: AgentTurn, message: dict) -> list:
         log.warning("the model called %d tool(s) on a turn sent for an answer only; not run", len(calls))
         return []
     return calls
+
+
+def as_many_as_one_step_may_make(turn: AgentTurn, calls: list) -> list:
+    return calls[:remote_tools.MOST_CALLS_A_STEP] if content_rules.is_remote(turn.config["model"]) else calls
 
 
 def is_told_without_words(turn: AgentTurn, text: str) -> bool:
@@ -1534,12 +1641,22 @@ def set_up_for_side_jobs(turn: AgentTurn, messages: list) -> list:
     return [{**message, "content": turn.run.tag_cues.without_instruction(message["content"])} for message in system]
 
 
+def tools_for_a_remote_model(turn: AgentTurn) -> list:
+    if online_replies.refuses_tools(turn.config["model"], turn.had_its_tools_refused) or small_talk.is_only_small_talk(turn.last_request, turn.config.get("tool_groups", {}),
+                                     before=last_words_before_the_request(turn.messages)):
+        return []
+    return remote_tools.picked(turn.all_tools, turn.last_request, "\n".join(typed_by_user(turn)[-2:-1]))
+
+
 def offered_tools(turn: AgentTurn, round_number: int) -> list:
     if turn.is_closing:
         return []
-    tools = policy.select_tools(turn.all_tools, turn.config, turn.request_text, turn.requested)
-    if len(tools) < len(turn.all_tools):
+    is_remote = content_rules.is_remote(turn.config["model"])
+    tools = tools_for_a_remote_model(turn) if is_remote else \
+        policy.select_tools(turn.all_tools, turn.config, turn.request_text, turn.requested)
+    if len(tools) < len(turn.all_tools) and not is_remote:
         tools = [policy.use_tools_definition(turn.config)] + tools  # first: it never changes, so it stays cached
+        tools = tools + [tool for tool in turn.all_tools if tool is picture_making.CHANGE_TOOL_DEFINITION]
     tools = [tool for tool in tools if tool["function"]["name"] not in turn.withheld]
     if turn.run.client_tools and not turn.toolless:
         tools = tools + [tool for tool in turn.run.client_tools if tool["function"]["name"] in turn.client_names]
@@ -1551,13 +1668,18 @@ def offered_tools(turn: AgentTurn, round_number: int) -> list:
     return tools
 
 
+def system_message(turn: AgentTurn, tools: list, said_about_left_out_tools: str = "") -> dict:
+    system = with_tool_guide(turn.instructions, tools, policy.shared_tool_names(tools, turn.config))
+    if said_about_left_out_tools:
+        system = with_left_out_tools(system, said_about_left_out_tools)
+    return {"role": "system", "content": turn.run.tag_cues.with_instruction(system) if turn.run.tag_cues else system}
+
+
 def request_body(turn: AgentTurn, tools: list) -> dict:
     config, agent = turn.config, turn.run.agent
     think = thinks_this_round(turn)
     if not (agent and turn.run.client_system):
-        system = with_tool_guide(turn.instructions, tools, policy.shared_tool_names(tools, config))
-        turn.history[0] = {"role": "system",
-                           "content": turn.run.tag_cues.with_instruction(system) if turn.run.tag_cues else system}
+        turn.history[0] = system_message(turn, tools)
     options = models.agent_options(config, config["model"], think) if agent else config.get("options", {})
     if turn.answer_from_lookups:
         options = {**options, "temperature": LOOKUP_TEMPERATURE}  # stick to the looked-up facts
@@ -1569,7 +1691,7 @@ def request_body(turn: AgentTurn, tools: list) -> dict:
     if agent:
         body["truncate"] = False
         return body
-    return fitted_to_window(config, body)
+    return fitted_to_window(turn, body)
 
 
 def start_draft_round(turn: AgentTurn, tools: list):
@@ -1578,7 +1700,7 @@ def start_draft_round(turn: AgentTurn, tools: list):
         return None
     # Hold back what the checks below might still throw away: a reply that will be sent back to use
     # its tools, or replaced by a web search, mustn't have been shown (or said out loud) already.
-    may_nudge = not agent and not turn.nudged and bool(tools) and turn.used_no_tools() and not move_of(turn).shows_alone
+    may_nudge = not agent and not turn.nudged and bool(tools or turn.lacked_tools) and turn.used_no_tools() and not move_of(turn).shows_alone
     may_search = not agent and turn.nudged and turn.used_no_tools() and not turn.searched_for_it \
         and "research__web_search" in connections.hub.routes
     draft.start_round(allowed=not turn.asked_about_set_up and not (may_nudge and asks_for_action(turn))
@@ -1601,7 +1723,7 @@ def start_draft_round(turn: AgentTurn, tools: list):
             return bool(PROMPT_LEAK.search(text)) or written_calls.has_call_markup(text)
         if PROMPT_LEAK.search(text) or TOOL_TALK.search(text) or written_calls.has_call_markup(text):
             return True
-        if ACTION_CLAIM.search(text) and not acted_for_sure(turn.tool_log, turn.context.get("failed", [])):
+        if ACTION_CLAIM.search(text) and not turn.has_acted():
             return True
         if may_turn_down_needlessly(turn, text):
             return True
@@ -1845,6 +1967,11 @@ def wait_for_sign_in(turn: AgentTurn) -> dict:
                                             "call": {"name": "ask_user", "arguments": {}}})
 
 
+def is_search_left_out(turn: AgentTurn) -> bool:
+    skipped = [] if SEARCH_ONLY in turn.run.skip_groups else tools_in_groups(turn.config, turn.run.skip_groups)
+    return policy.matches("research__web_search", [*turn.hidden, *skipped])
+
+
 def may_search_the_web(turn: AgentTurn) -> bool:
     if not turn.run.room and turn.run.allowed_tools is None:
         return True
@@ -1856,30 +1983,80 @@ def asks_for_action(turn: AgentTurn) -> bool:
 
 
 def asks_for_a_search(turn: AgentTurn) -> bool:
-    return may_search_the_web(turn) and bool(SEARCH_REQUEST.search(turn.last_request))
+    return may_search_the_web(turn) and bool(SEARCH_REQUEST.search(words_to_search_for(turn)))
+
+
+def newest_message_from_the_person(turn: AgentTurn) -> dict:
+    return next((message for message in reversed(turn.messages) if message.get("role") == "user"), {})
+
+
+def typed_this_turn(turn: AgentTurn) -> str:
+    typed_in_each_message = turn.state.get("typed_words")
+    if typed_in_each_message is None:
+        typed_in_each_message = [online_typed.words_of(newest_message_from_the_person(turn))]
+    return "\n".join(typed_in_each_message[-1]) if typed_in_each_message else ""
+
+
+def question_from_the_room(turn: AgentTurn) -> str | None:
+    return turn.run.room_question if turn.run.room else None
+
+
+def words_to_search_for(turn: AgentTurn) -> str:
+    asked_in_the_room = question_from_the_room(turn)
+    if asked_in_the_room is not None:
+        return asked_in_the_room
+    return typed_this_turn(turn) if content_rules.is_remote(turn.config["model"]) else turn.last_request
+
+
+def search_query(turn: AgentTurn) -> str:
+    if not content_rules.is_remote(turn.config["model"]):
+        return words_to_search_for(turn)[:search_words.MOST_QUERY_CHARS]
+    has_attachment = bool(online_sharing.kinds_attached(newest_message_from_the_person(turn)))
+    return search_words.query_from(words_to_search_for(turn), has_attachment)
+
+
+def has_something_to_search_for(turn: AgentTurn) -> bool:
+    if content_rules.is_remote(turn.config["model"]):
+        return not is_search_left_out(turn) and bool(search_query(turn))
+    return question_from_the_room(turn) != ""
+
+
+def can_be_searched_for(turn: AgentTurn) -> bool:
+    return (turn.is_chat and turn.used_no_tools() and not turn.searched_for_it
+            and may_search_the_web(turn) and not turn.run.keeps_off_the_web
+            and "research__web_search" in connections.hub.routes and has_something_to_search_for(turn))
+
+
+def must_be_searched_for_before_it_is_asked(turn: AgentTurn) -> bool:
+    model = turn.config["model"]
+    return (can_be_searched_for(turn) and asks_for_a_search(turn) and online_replies.refuses_tools(model, turn.had_its_tools_refused)
+            and content_rules.may_offer(turn.config, model, "research__web_search"))
 
 
 def should_search_for_the_model(turn: AgentTurn, answer: str) -> bool:
-    return bool(turn.is_chat and turn.nudged and turn.used_no_tools() and not turn.searched_for_it
-                and may_search_the_web(turn) and not turn.run.keeps_off_the_web
-                and "research__web_search" in connections.hub.routes
+    return bool(turn.nudged and can_be_searched_for(turn)
                 and (CLARIFYING.search(answer) or "web_search" in answer or asks_for_a_search(turn)))
 
 
-def search_for_the_model(turn: AgentTurn, answer: str):
+def search_for_the_model(turn: AgentTurn, answer: str = ""):
     # Sent back once and still no search: run it ourselves and have the model answer from the results.
     turn.searched_for_it = True
+    query = search_query(turn)
     with busy_voice.tool("research__web_search") as searching:
-        results = searching.came_back(connections.hub.call("research__web_search", {"query": turn.last_request[:200]}))
+        results = searching.came_back(connections.hub.call("research__web_search", {"query": query}))
     policy.remember_tool_result(turn.context, "research__web_search", results, turn.rules)
     turn_sources.add(turn.context, ["research__web_search"])
     turn.tool_log.append("research__web_search")
-    log.info("searched for the model: %s", turn_limits.for_the_log(turn.last_request[:80]))
-    send_back(turn, answer, SEARCH_RESULTS_NOTE.format(results=results[:TOOL_RESULT_CHARS]))
+    log.info("searched for the model: %s", turn_limits.for_the_log(query[:80]))
+    note = SEARCH_RESULTS_NOTE.format(results=results[:TOOL_RESULT_CHARS])
+    if answer:
+        send_back(turn, answer, note)
+    else:
+        turn.say({"role": "user", "content": note})
 
 
 def claims_without_tools(turn: AgentTurn, tools: list, answer: str) -> bool:
-    return bool(turn.is_chat and not turn.nudged and tools and turn.used_no_tools() and not move_of(turn).shows_alone
+    return bool(turn.is_chat and not turn.nudged and (tools or turn.lacked_tools) and turn.used_no_tools() and not move_of(turn).shows_alone
                 and (PROMISE.search(answer) or CLAIMED.search(answer) or CLARIFYING.search(answer)
                      or asks_for_action(turn)))
 
@@ -1964,6 +2141,8 @@ def act_on_calls(turn: AgentTurn, message: dict, calls: list) -> dict | None:
     held = [call_gives_away_the_set_up(turn, call) for call in calls]
     if any(held):
         return refuse_calls_holding_private_text(turn, message, calls, held)
+    if any(beyond := [tool_beyond_a_remote_model(turn, call_parts(call)[0]) for call in calls]):
+        return refuse_calls_beyond_a_remote_model(turn, message, calls, beyond)
     hold_acting_on_an_earlier_unknowable(turn, calls)
     acting = unknowable.acting_calls(turn.unknowable, calls)
     if any(acting):
@@ -2132,6 +2311,24 @@ def refuse_calls_holding_private_text(turn: AgentTurn, message: dict, calls: lis
     turn.keep_groups()
     names = [(call.get("function") or {}).get("name") or "" for call, holds in zip(calls, held) if holds]
     return turn.outcome("done", answer=stop_answer(turn, names))
+
+
+def tool_beyond_a_remote_model(turn: AgentTurn, name: str) -> str:
+    found = written_calls.offered_name(name, [*NATIVE_TOOLS, *connections.hub.routes])
+    return found if found and not content_rules.may_offer(turn.config, turn.config["model"], found) else ""
+
+
+def refuse_calls_beyond_a_remote_model(turn: AgentTurn, message: dict, calls: list, beyond: list[str]) -> dict | None:
+    refused = [tool for tool in beyond if tool]
+    record_refused_step(turn, message, calls, [written_calls.missing_tool_note([call_parts(call)[0]], offered_names(turn)) if tool
+                                               else SIBLING_OF_A_REFUSED_CALL for call, tool in zip(calls, beyond)])
+    log.warning("not running %d tool call(s): %d are not for a remote model (refused step %d)", len(calls), len(refused), turn.refused_steps)
+    turn.asked_beyond_the_rules += refused
+    told = online_replies.told_what_was_refused(turn.config["model"], turn.asked_beyond_the_rules, connections.load_config())
+    if not refused_too_often(turn):
+        return None
+    turn.keep_groups()
+    return turn.outcome("done", answer=told)
 
 
 def refuse_calls_on_an_unknowable(turn: AgentTurn, message: dict, calls: list, acting: list) -> dict | None:
@@ -2370,6 +2567,8 @@ def carried_out(turn: AgentTurn, call: dict, calls: list, name: str, arguments: 
         return unlock_groups(turn, arguments), None
     if policy.matches(name, turn.hidden):
         return NotRun(HIDDEN_TOOL_RESULT), None
+    if name == picture_making.CHANGE_TOOL:
+        return changed_picture(turn)
     if name in app_actions.ASKS_FIRST:
         result, outcome = run_app_action(turn, call, calls, name, arguments)
         if outcome is None:
@@ -2399,11 +2598,23 @@ def carried_out(turn: AgentTurn, call: dict, calls: list, name: str, arguments: 
     return run_hub_call(turn, call, calls, name, arguments)
 
 
+def changed_picture(turn: AgentTurn) -> tuple[str | None, dict | None]:
+    changed = picture_making.change_the_last_one(own_request(turn), turn.messages, turn.config, turn.run.steps_key)
+    if changed is None:
+        return NotRun(picture_making.NO_PICTURE_TO_CHANGE), None
+    reply, report = changed
+    outcome = turn.outcome("done", answer=reply, **{SAID_BY_CODE: True})
+    return None, {**outcome, "raw": {**(outcome["raw"] or {}), **report}}
+
+
 def unseen_address(turn: AgentTurn, name: str, arguments: dict) -> str | None:
     now = situation(turn)
     if acting := auto_ask.acting_address(name, arguments, now):
         return acting
     held = policy.web_read_reason(name, arguments, turn.context, own_request(turn))
+    if not held and content_rules.is_remote(turn.config["model"]):
+        held = policy.web_read_reason(name, arguments, {**turn.context, "untrusted": True},
+                                      "\n".join(reversed(typed_by_user(turn))))
     if not held or auto_ask.is_read_on_a_yes(name, arguments, now):
         return None
     return held + auto_ask.about_the_yes(name, arguments, now)
@@ -2435,7 +2646,8 @@ def offered_names(turn: AgentTurn) -> list[str]:
 
 
 def was_offered(turn: AgentTurn, name: str) -> bool:
-    return name == "use_tools" or policy.matches(name, turn.hidden) or name in offered_names(turn)
+    may_unlock_groups = name == "use_tools" and not content_rules.is_remote(turn.config["model"])
+    return may_unlock_groups or policy.matches(name, turn.hidden) or name in offered_names(turn)
 
 
 def unlock_groups(turn: AgentTurn, arguments: dict) -> str:
@@ -2691,6 +2903,8 @@ HELD_CALLS_NOT_MADE = ("I stopped there without making my {calls} call{plural}: 
                        "private instructions, which I never write, send or run.")
 STEPS_THAT_WORKED = " Before that, these steps did run: {steps}."
 ASK_FOR_THE_WORDS = message_source.ASKED_FOR_THE_WORDS
+SIBLING_OF_A_REFUSED_CALL = (f"{written_calls.NOTHING_HAPPENED} another call in this step isn't possible here, so none of the step ran. "
+                             "Make this call again on its own if it is still needed.)")
 NOTHING_SENT = "Okay, I haven't sent anything."
 
 

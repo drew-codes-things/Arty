@@ -19,6 +19,7 @@ class Limits(NamedTuple):
     answers_only: bool = False
     private: bool = False
     test: str = ""
+    shows_pictures: bool = False
 
 
 UNLIMITED = Limits()

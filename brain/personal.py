@@ -148,8 +148,12 @@ def note_save(text, limit: int = NOTE_CHARS) -> str:
     if not text:
         return "Say what to note."
     with store.write_lock, store.connect() as connection:
-        note_id = connection.execute("INSERT INTO notes (text, created) VALUES (?, ?)", (text[:limit], time.time())).lastrowid
+        note_id = insert_note(connection, text[:limit])
     return f"Noted (#{note_id})."
+
+
+def insert_note(connection, text: str) -> int:
+    return connection.execute("INSERT INTO notes (text, created) VALUES (?, ?)", (text, time.time())).lastrowid
 
 
 def _shown_note(text: str) -> str:
@@ -243,9 +247,13 @@ def card_add(topic, question, answer) -> str:
     if not (topic and question and answer):
         return "A card needs a topic, a question and an answer."
     with store.write_lock, store.connect() as connection:
-        card_id = connection.execute("INSERT INTO cards (topic, question, answer, due, created) VALUES (?, ?, ?, ?, ?)",
-                                     (topic.lower()[:80], question[:500], answer[:1000], time.time(), time.time())).lastrowid
+        card_id = insert_card(connection, topic, question, answer)
     return f"Card #{card_id} added to {topic}."
+
+
+def insert_card(connection, topic: str, question: str, answer: str) -> int:
+    return connection.execute("INSERT INTO cards (topic, question, answer, due, created) VALUES (?, ?, ?, ?, ?)",
+                              (topic.lower()[:80], question[:500], answer[:1000], time.time(), time.time())).lastrowid
 
 
 def quiz_next(topic="") -> str:

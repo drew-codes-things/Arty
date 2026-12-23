@@ -181,7 +181,7 @@ class FixedTurns(unittest.TestCase):
 
     def test_a_corrected_turn_notes_no_follow_ups_or_later_items(self):
         noted, queued = [], []
-        with unittest.mock.patch.object(brain.follow_ups, "remember_events", side_effect=lambda text: noted.append(text) or []), \
+        with unittest.mock.patch.object(brain.follow_ups, "remember_events", side_effect=lambda text, **_: noted.append(text) or []), \
                 unittest.mock.patch.object(brain.later_queue, "offer_reply", side_effect=lambda *args: queued.append(args) or None):
             self.turn([fixed("my exam is on Friday", heard="my exam was on Friday")], answer("Good luck."))
             self.assertEqual((noted, queued), ([], []))

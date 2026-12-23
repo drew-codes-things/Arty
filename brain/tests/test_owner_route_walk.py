@@ -62,7 +62,8 @@ OWNER_ROUTES_THE_WALK_MUST_FIND = ("/v1/chat/completions", "/v1/devices", "/v1/m
                                    "/v1/memory/versions/1/rollback", "/v1/watchers", "/v1/watchers/1", "/v1/digests", "/v1/digests/1", "/v1/check-ins",
                                    "/v1/check-ins/1", "/v1/quiet-hours", "/v1/shares", "/v1/shares/1",
                                    "/v1/fail-cases", "/v1/fail-cases/1", "/v1/chat/compare", "/v1/chat/compare/1",
-                                   "/v1/speech", "/v1/persona", "/v1/persona/1", "/v1/skills", "/v1/skills/1")
+                                   "/v1/speech", "/v1/persona", "/v1/persona/1", "/v1/skills", "/v1/skills/1",
+                                   "/v1/pictures", "/v1/pictures/1", "/v1/pictures/look", "/v1/pictures/wish")
 REFUSED_BODY = {"name": 5, "device_code": 5, "offer": 5, "session": 5, "proof": 5}
 FORBIDDEN = 403
 HANDLER = "Handler"
@@ -78,6 +79,7 @@ OPEN_BEFORE_THE_KEY_CHECK = {
                 "segments == ['hooks', 'notify']", "segments[:1] == ['hooks']",
                 "segments[:2] == ['v1', 'device'] and segments[2:] in (['start'], ['token'])",
                 "segments[:2] == ['link', 'phone'] and segments[2:] in (['begin'], ['finish'])",
+                "segments in (['v1', 'pictures', 'wish'], ['v1', 'pictures', 'look'])",
                 "is_room_key(self.headers.get('Authorization', ''))"),
     "do_PUT": ("segments, _ = self.route()", "self.refused_another_account()",
                "is_room_key(self.headers.get('Authorization', ''))"),

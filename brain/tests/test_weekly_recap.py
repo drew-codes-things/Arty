@@ -121,6 +121,7 @@ class TheRecapSaysWhatFailedAndWhatWasLearned(WithAFreshStore):
     def test_the_scheduled_tidy_drops_replaced_facts_from_the_log(self):
         with unittest.mock.patch.object(scheduler.memory_tidy, "due", return_value=True), \
                 unittest.mock.patch.object(scheduler.connections, "load_config", return_value={}), \
+                unittest.mock.patch.object(scheduler.gpu_queue, "is_quiet", return_value=True), \
                 unittest.mock.patch.object(scheduler, "start_background") as started:
             scheduler.start_memory_tidy()
         self.assertIn(memory_facts.drop_learned, started.call_args.args)

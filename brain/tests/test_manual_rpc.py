@@ -508,6 +508,7 @@ class InlineThread:
 class SchedulerWorkWaits(unittest.TestCase):
     def setUp(self):
         import alerts
+        import gpu_queue
         import scheduler
         self.alerts, self.scheduler = alerts, scheduler
         self.waited = []
@@ -515,6 +516,7 @@ class SchedulerWorkWaits(unittest.TestCase):
                    mock.patch.object(alerts.threading, "Thread", InlineThread),
                    mock.patch.object(scheduler.connections, "load_config", return_value={}),
                    mock.patch.object(scheduler.store, "update_schedule"),
+                   mock.patch.object(gpu_queue, "line", return_value=[]),
                    mock.patch.object(alerts.store, "add_announcement")]
         for patch in patches:
             patch.start()

@@ -173,7 +173,8 @@ class DeleteConversation(unittest.TestCase):
     def test_the_rewrite_is_flushed_to_disk_before_it_replaces_the_file(self):
         self.say(FIRST, "gone", "reply")
         self.say(SECOND, "kept", "reply")
-        with unittest.mock.patch.object(archive.os, "fsync", wraps=os.fsync) as synced:
+        with unittest.mock.patch.object(brain.unread_time, "note"), \
+                unittest.mock.patch.object(archive.os, "fsync", wraps=os.fsync) as synced:
             self.request(f"/v1/conversations/{FIRST}")
         synced.assert_called_once()
 

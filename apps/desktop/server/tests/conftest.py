@@ -55,6 +55,13 @@ def no_tools_used_before_the_test(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def a_new_conversation_never_asks_a_real_brain_about_pictures(monkeypatch):
+    from process import brain
+
+    monkeypatch.setattr(brain, "forget_pictures", lambda chat: None)
+
+
+@pytest.fixture(autouse=True)
 def every_test_starts_a_fresh_reply(monkeypatch):
     from process.tools import registry
 

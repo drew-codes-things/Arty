@@ -17,6 +17,7 @@ scheduler as reminders. Everything they tell you arrives in Updates in the phone
 | "Tidy my inbox every evening at 6" | An **inbox tidy**: it suggests labels and archives for newsletters, notifications and receipts. |
 | "Every Sunday at 9 send me a digest about electric cars and Welsh rugby" | A **digest**: a regular newsletter, see [Digests](#digests). |
 | "Check in with me every evening at 8" | A **check-in**: Arty starts a chat with one question, see [Check-ins](#check-ins). |
+| "What are my background tasks doing?", "cancel task 12", "do task 12 next" | Shows or changes the [line for the graphics card](API.md#the-line-for-the-graphics-card): each waiting job's place and when it starts. |
 | "List my jobs", "pause job 3", "resume job 3", "delete job 3" | Looks after them. A paused job stays in the list and can be resumed. For a digest say "pause digest 3", for a check-in "pause check-in 3". |
 
 A briefing can be left without news or without the unread count ("no news in my briefing"), and can be for the
@@ -144,18 +145,63 @@ The briefing arrives as a notification in Updates and is also saved to your conv
 "what was in my briefing?" in any chat. The saved copy leaves out the news headlines (they come from the web, so they
 are never placed where Arty's model might read them as instructions); it says the headlines went to Updates.
 
-## Follow-ups, revision plans and the weekly recap
+## Follow-ups, mood notes, revision plans and the weekly recap
 
 - Follow-ups: when you mention your own or someone else's dated event in chat ("my driving test is on the 15th",
-  "On Friday, I have an exam", "my sister has an exam on Friday"), Arty asks once afterwards how it went: at 18:00
-  for a date-only event, three hours after a timed one, never between 22:00 and 09:00, and dropped if more than
-  three days late. Health events (appointments, scans, operations) are asked about that evening as "How did today
-  go?" (or "How did yesterday go?" the next morning), never by name since Updates are read out, and dropped if more
-  than a day late. Saying it was cancelled drops it (without a date, the next matching one), unless the cancel is
+  "On Friday, I have an exam", "my sister has an exam on Friday", "interview on Tuesday"), or say what you will do on a
+  day ("I'll ring the dentist tomorrow"), Arty asks once afterwards how it went, as one short sentence at the end of a
+  normal reply. There is no notification. The question is ready from 18:00 for a date-only event, three hours after a
+  timed one and the next morning for something in the evening. It is never asked between 22:00 and 09:00, is dropped
+  when no fitting reply came within three days, and waits when the reply is long, holds code, ends with a question or
+  answers "I'm so tired". There is at most one such question a day over all chats, devices and kinds of follow-up, never
+  two about the same event, and only after plainly everyday talk that passes the care check (both below). It is only
+  asked in your own chat with a home model, never in a group, a private chat, a corrected message, an app that brings
+  its own tools or an app that waits for the whole reply instead of showing it as it is written. Health events (appointments, scans, operations) are asked
+  about as "How did today go?" (or "How did yesterday go?"), never by name since replies can be read out, and dropped
+  if more than a day late. Telling how it went, saying it is off, or "stop asking" (about one thing, or all that is
+  waiting) drops the question, and so does "it got cancelled", "they postponed it", "I didn't go" or "they said no"
+  without a name: that means what has come, or else what comes next. A plan with "if", "might" or "probably", a joke, a quote or a story is not noted. Saying it was cancelled drops it (without a date, the next matching one), unless the cancel is
   hoped against, negated or about last week, month or year; "moved to Monday" moves it, and "postponed" with no new date puts it on hold
   until a date is given. Events up to a year ahead are kept, but a date with no year that passed in the last 30 days
   is skipped, and so is a sentence part with two dates in it. Set `"follow_ups": false` in `brain.json` to stop both
-  noting and asking. Kept in `FOLLOW_UPS_STATE` (default `/srv/ai/brain/state/follow-ups.json`, newest 50).
+  noting and asking. Kept in `FOLLOW_UPS_STATE` (default `/srv/ai/brain/state/follow-ups.json`, newest 50); a damaged entry is dropped.
+- Mood notes are off until you say yes: "track my mood", or "yes" when Arty offers it after "how have I been lately?".
+  From then on, when you say plainly how you are ("I'm knackered", "good day today"), code keeps the date and one of
+  five words (good, tired, stressed, worried, low), never the sentence. Nothing is kept from other people, quotes,
+  songs, stories, jokes, group chats, private chats or test mode. The notes only make Arty's tone gentler for a day; it
+  never brings them up itself, and an online model never gets them. "How have I been lately?" lists the last 30 days
+  with dates. "Stop tracking my mood", said plainly, works at once, also in the middle of a longer
+  message, and so does "forget my mood notes", which says that up to 7 older nightly backups (`ARTY_BACKUP_KEEP`) may
+  still hold them. Any other message that names the mood notes, log or diary, or that names your moods or feelings or being
+  tracked or profiled together with a stop, no, don't or off ("stop profiling me"), pauses the noting, deletes nothing and is
+  told the choices: stop, delete, show or carry on. The noting stays paused until you stop it or say "carry on" or
+  "track my mood". While moods are noted, a message in another script, or with a word for mood or feelings in Welsh,
+  Spanish, French, German, Polish, Italian, Portuguese, Dutch, Swedish, Danish, Norwegian, Finnish or Turkish, is read by the home model first (at most 5 seconds), and unless that is certain it is
+  not about the notes they are paused. All of this works with any model, except that only a home model shows the notes or switches them on. A mood is only kept when the yes that held as you
+  sent the message still holds when the note is written. "Forget everything from the last hour" also takes that day's
+  notes. They are deleted after 90 days and kept in `MOOD_NOTES_FILE`
+  (default `/srv/ai/brain/state/mood-notes.json`, readable by Arty's user only), so they are in the nightly backup.
+  Moods and events are kept without the chat they came from, so deleting a chat leaves them: say "forget my mood notes"
+  or "stop asking" for those.
+- Events, plans and moods are noted, and a question is added, only for plainly everyday talk: every part of the message
+  has to fit a closed form (`brain/everyday_talk.py`). A word it doesn't know, another language, quoted or reported
+  words, a sad face or a sentence that trails off is enough to leave everything alone, so many harmless messages get no
+  question either. Saying that something is off is still read from any message.
+- The care check (`brain/bad_time.py`): when a question is due, or there is a mood or event to note, the home model is
+  asked once whether your own messages of the last 72 hours in normal chats show any sign of loss, fear, illness, a
+  fight, danger or a bad time. It reads every word of them, and when they are over 6000 characters nothing is asked or
+  noted. Ordinary nerves before an exam are no sign, despair about one is. Only
+  a clear "none" lets the question or the note through. A doubt, an odd answer, a busy or absent engine, no saved chats
+  to read, something new or deleted while it ran, or no answer within 5 seconds in all (60 for a note) means no, and a question is tried again another day. The check
+  starts after your answer is on the screen, never uses an online model, and its result is not kept.
+- The check reads your words only in the saved chats. A message that is not there, because its answer was stopped or failed,
+  it could not be saved or its chat was deleted, leaves only its time in `UNREAD_TIME_FILE` (default
+  `/srv/ai/brain/state/unread-time.json`), and nothing is asked or noted until that is 72 hours ago. The time is written
+  before the message goes to a model and taken away once the message is saved. A file that is broken, can't be read or
+  holds a time still to come counts as now. Private chats, groups, other people and test mode never write it.
+- A message that sounds like danger or despair is left to the safety rules: that reply ends without a question, and for
+  the next seven days nothing is noted and no follow-up is asked. A private chat leaves no trace, so it doesn't start
+  those seven days and the care check can't see it.
 - Revision plans: mentioning your own exam with a date, or putting one in the calendar, brings one offer of study
   sessions 14, 7, 3 and 1 days before at 18:00. Arty asks first and adds nothing on its own: when you say yes, the
   model sees its own offer in the conversation and adds the sessions with `calendar_add`. Each exam is offered once,

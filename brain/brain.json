@@ -31,9 +31,8 @@
   "unrestricted_approvals": true,
   "remote_tools": [
     "research__web_search",
-    "fetch__*",
+    "fetch__fetch",
     "read_web_page",
-    "check_price",
     "calculate",
     "date_maths",
     "clock_maths",
@@ -42,10 +41,8 @@
     "date_facts",
     "place_time",
     "currency_facts",
-    "weather",
-    "time__*",
-    "sequential_thinking__*",
-    "ask_user"
+    "time__get_current_time",
+    "time__convert_time"
   ],
   "remote_desktop_tools": [],
   "options": {
@@ -408,6 +405,8 @@
         "list_scheduled",
         "cancel_scheduled",
         "list_tasks",
+        "cancel_task",
+        "move_task_first",
         "notify_user",
         "add_watcher",
         "set_daily_briefing",

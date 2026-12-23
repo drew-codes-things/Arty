@@ -1,0 +1,33 @@
+[Unit]
+Description=Arty's image service: makes pictures with the image model you set up, beside the main model
+After=network-online.target arty-engine.service
+
+[Service]
+User=arty-image
+Group=arty-image
+EnvironmentFile=/srv/ai/image-gen/image-gen.env
+Environment=PYTHONPATH=/srv/ai/image-gen
+Environment=HF_HUB_OFFLINE=1
+Environment=USE_HUB_KERNELS=0
+Environment=HF_HOME=/var/cache/arty-image/huggingface
+Environment=XDG_CACHE_HOME=/var/cache/arty-image
+CacheDirectory=arty-image
+WorkingDirectory=/srv/ai/image-gen
+ExecStart=/srv/ai/image-gen/venv/bin/python -m imagegen.server
+IPAddressDeny=any
+IPAddressAllow=localhost
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+LimitCORE=0
+MemoryMax=8G
+RestrictSUIDSGID=yes
+LockPersonality=yes
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

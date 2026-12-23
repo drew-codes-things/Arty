@@ -22,6 +22,7 @@ import memory_recall
 import memory_tidy
 import memory_versions
 import models
+import mood_notes
 import notify
 import owner
 import recall_left_out
@@ -717,6 +718,7 @@ MOST_FORGET_MINUTES = 24 * 60
 MINUTES_IN_HOUR = 60
 MEMORY_NOT_ANSWERING = "My memory store isn't answering just now, so I haven't forgotten anything. Try again in a minute."
 FROM_GROUPS = "- What people said about themselves in group chats ({count} saved)"
+MOOD_NOTES_GONE = "- My notes on how you said you were on those days"
 LEARNED_LOG_UNREADABLE = ("I couldn't read my list of recently learned things, so I haven't forgotten anything. "
                           "Try again in a minute.")
 
@@ -769,6 +771,7 @@ def forget_window_reply(minutes: int) -> str:
     lines = [f"- {name}: {fact}" for name, fact in removed]
     lines += [f"- {name}" for name in emptied if all(name != gone for gone, _ in removed)]
     lines += [FROM_GROUPS.format(count=from_groups)] if from_groups else []
+    lines += [MOOD_NOTES_GONE] if mood_notes.forget_recent(minutes) else []
     if not lines:
         return f"I haven't learned anything new in {window_words(minutes)}, so there was nothing to forget."
     outcome = outcomes[-1] if outcomes else recall_left_out.Outcome()

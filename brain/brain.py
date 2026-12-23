@@ -8,6 +8,7 @@ It also runs background tasks (one at a time, pausing for approval or help when
 needed), a scheduler that turns schedules into tasks, and a small REST API over all of it.
 See docs/API.md.
 """
+import contextlib
 import hashlib
 import importlib
 import json
@@ -22,6 +23,7 @@ import time
 import urllib.error
 import urllib.parse
 import uuid
+from datetime import datetime
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import NamedTuple
@@ -32,6 +34,7 @@ import artybox_app
 import caller_origin
 import attachments
 import auto_choice
+import bad_time
 import named_model
 import browser_apps
 import busy_voice
@@ -60,8 +63,10 @@ import fact_check
 import fact_question
 import follow_ups
 import revision_plan
+import gpu_queue
 import gpu_wait
 import greetings
+import hard_times
 import hearing_words
 import later_queue
 import held_actions
@@ -83,6 +88,7 @@ import memory_questions
 import memory_text
 import model_choice
 import models
+import mood_notes
 import notify
 import online_choice
 import online_settings
@@ -99,6 +105,10 @@ import persona_share
 import personal
 import phone
 import phone_link
+import picture_making
+import picture_routes
+import picture_service
+import picture_store
 import policy
 import private_check
 import private_log
@@ -153,6 +163,7 @@ import turn_sources
 import turn_trace
 import voice_notes
 import unknowable
+import unread_time
 import wake_words
 import web_app
 import web_yes
@@ -187,7 +198,7 @@ from shortcuts import (addressed_to_arty, TALKED_ABOUT, recap_conversations, pho
     quick_action, judge_answer, researched_answer, solo_turn, said_aloud, needs_owner_data, LOCAL_MODEL_NEEDED)
 from agent_turns import agent_turn, unanswered_user_words
 from scheduler import gather_writing, scheduler_loop
-from background_tasks import worker_loop, decide_task, public_task
+from background_tasks import FRONT, decide_task, public_tasks, report_after_a_restart, turn_takers, worker_loop
 from alerts import record_alert
 from api_keys import (issue_device_key, make_device_key, is_main_key, is_device_key, is_room_key, remote_caller, add_phone,
                       refuse_a_shared_room_key)
@@ -238,7 +249,9 @@ OUTBOUND_NEEDS_MAIN_KEY = "only Arty's own key can read the outbound request wat
 OTHER_ACCOUNT_HEADER = "X-Arty-Other-Account"
 OTHER_ACCOUNT_MARK = "1"
 OTHER_ACCOUNT_REFUSED = "Arty only answers its owner: this request says it comes from another account."
+SAFETY_TOOLS = "safety_"
 UNDO_HELD_TOOL = "undo_held"
+NOTES_NOT_CHANGED = "I couldn't open my own notes just now, so nothing was changed. Try again in a minute."
 SELF_HARM_TOOL = "safety_self_harm"
 NO_TOKENS_USED = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 TESTS_ROUTE = ["v1", "tests"]
@@ -366,7 +379,7 @@ def answered_turn(messages, requested_model, client_tools, skip_groups, on_text,
         answer_later_or_now(messages, client, date_gap.question_sent(timed), confidence)
     if later is not None:
         return later, [later_queue.QUEUED_TOOL], {}, None
-    started, alone = time.monotonic(), not owner_activity.is_chatting()
+    started, alone = time.monotonic(), not (owner_activity.is_chatting() or engine_guard.is_giving_way_to_chats())
     with owner_activity.chatting(), attachments.describing_for_the_turn(), \
             held_actions.turn(conversation_key(messages, client, caller), caller.key, turn_key) as held, \
             later_queue.offers_off(answering_now), pc_turn.turn(turn_key), date_gap.for_turn(timed), \
@@ -667,15 +680,19 @@ def used_only_harmless_tools(tools_used: list) -> bool:
     return all(content_rules.is_harmless_tool(config, name) for name in tools_used)
 
 
-def arty_turn(*turn, **options):
+def arty_turn(messages, requested_model="", client_tools=None, skip_groups=(), on_text=None, client="", any_installed=False, agent=False,
+              *rest, **options):
     asked_to_keep: list[tuple[str, bool]] = []
-    with memory_facts.changes_in_turn() as changes:
+    with memory_facts.changes_in_turn() as changes, contextlib.nullcontext("") if agent else noted_until_saved(messages, client) as noted:
+        settled = None if agent else mood_notes_settled(messages, client)
         try:
-            answer, tools_used, raw, client_calls = reply_to_turn(asked_to_keep, *turn, **options)
+            answer, tools_used, raw, client_calls = reply_to_turn(asked_to_keep, messages, requested_model, client_tools, skip_groups, on_text, client,
+                                                                    any_installed, agent, *rest, **options)
         except Exception:
             memory_facts.send_update(changes.warnings)
             raise
     if answer == NOT_FOR_ME:
+        unread_time.settle(noted, is_readable=True)
         return answer, tools_used, raw, client_calls
     answer = quick_first.whole(answer)
     if client_calls is None:
@@ -683,13 +700,15 @@ def arty_turn(*turn, **options):
         answer = memory_facts.with_warnings(changes, answer)
     else:
         memory_facts.warn(changes, changes.warnings)
+    if settled and client_calls is None and not any(name.startswith(SAFETY_TOOLS) for name in tools_used):
+        answer, tools_used = f"{answer}\n\n{settled}", [*tools_used, mood_notes.TOOL]
     if asked_to_keep:
         said, is_new = asked_to_keep[-1]
         saved = memory_control.save_lasting(said) if is_new else memory_control.saved_earlier_in_the_turn(said)
         if saved and client_calls is None:
             answer = f"{answer}\n\n{memory_control.saved_note(saved)}"
     if client_calls is None:
-        may_ask = changes.may_ask and memory_questions.TOOL not in tools_used and not crisis.keep_it_gentle(turn[0])
+        may_ask = changes.may_ask and memory_questions.TOOL not in tools_used and not crisis.keep_it_gentle(messages)
         answer = memory_questions.with_question(answer, may_ask)
     return answer, tools_used, raw, client_calls
 
@@ -740,6 +759,7 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
                   names_a_model=False, screen_stopped=None):
     if agent:
         return agent_turn(messages, requested_model, client_tools, on_text, any_installed, on_thinking, client, screen_stopped)
+    agreed_to_mood_notes = mood_notes.consent()
     config = connections.load_config()
     last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
     said = user_words(message_text(last_user), client) if last_user is not None else ""
@@ -761,12 +781,15 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
         config = check_in_turn.with_note(config, said, messages, system_text_of(messages), remote_turn)
         earlier = earlier_words([m for m in messages if m is not last_user])
         asked = unanswered_user_words(messages, client)
+        note_a_hard_time(config, asked, earlier)
         if declined := safety.check(asked, config.get("crisis_help"), content_rules.safety_checks(config, config["model"]), earlier) \
                 or screen_review.declined(config, config["model"], asked, earlier):
             kind, reply = declined
             log.info("declined a %s request", kind)
             archive_turn(config, said, reply, [f"safety_{kind}"])
             return reply, [f"safety_{kind}"], {}, None
+        if messages[-1].get("role") == "user" and (noted := own_notes_reply(config, said, messages, client)) is not None:
+            return noted
         if not turn_fixes.is_fixed_turn() and (again := spoken_answer.follow_up(
                 said, messages, may_send=not (turn_limits.answers_only() or turn_limits.is_private() or person_memory.is_shared(config)))):
             log.info("a follow-up on the last spoken answer was answered from it, with no model call")
@@ -775,7 +798,7 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
             return again, [spoken_answer.TOOL], {}, None
         if remote_turn and needs_owner_data(said, client):
             log.info("a remote model was asked for something that needs the owner's own things")
-            return LOCAL_MODEL_NEEDED, [], {}, None
+            return local_model_needed(), [], {}, None
         if messages[-1].get("role") == "user" and (stale := date_gap.turn_stale_go_ahead(local_zone(config))) is not None:
             log.info("a go-ahead came after the day it was for; asked about rescheduling instead")
             archive_turn(config, said, stale, [date_gap.STALE_TOOL])
@@ -813,6 +836,10 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
                                           asks_for_something_else(said)):
             archive_turn(config, said, quizzing, ["quiz"])
             return quizzing, ["quiz"], {}, None
+        if (not client_tools or turn_limits.current().shows_pictures) and (picture := picture_making.reply_to(said, messages, config, pc_turn.current_turn_key())) is not None:
+            reply, report = picture
+            archive_turn(config, said, reply, [picture_making.TOOL])
+            return reply, [picture_making.TOOL], report, None
         if keeps_memory and (asked_about := chat_search.wanted(said)):
             reply, tools_used = screened_search(chat_search.reply(config, asked_about), messages, said)
             archive_turn(config, said, reply, tools_used)
@@ -1044,16 +1071,30 @@ def reply_to_turn(asked_to_keep, messages, requested_model="", client_tools=None
         return NOT_FOR_ME, outcome["tools_used"], outcome["raw"], None
     is_wordless = is_told_by_cues and not answer.strip()
     kept_answer = tag_cues.in_words() if is_wordless else answer
+    learns = bool(user_text) and not turn_fixes.is_fixed_turn() and not turn_limits.learns_nothing()
+    came_up_empty = quick_first.after_it(answer) == fallback
+    may_check_in = learns and draft and asked_now and client != later_queue.LATER_CLIENT \
+        and not (remote_turn or client_tools or is_wordless or declined_answer or came_up_empty or took_back_early_text)
+    check_in = ""
+    if learns:
+        care = CareCheck(config, said, messages, [user_words(text, client) for text in person_memory.user_texts(messages)[:-1]], state.get("prefix"),
+                         unread_time.of_this_turn.get())
+        note_follow_ups(config, said)
+        check_in = check_in_question(care, answer, draft) if may_check_in else ""
+        note_what_is_new(care, agreed_to_mood_notes if client != later_queue.LATER_CLIENT else None)
+    if check_in:
+        answer = kept_answer = f"{answer.rstrip()}\n\n{check_in}"
+        outcome["tools_used"].append(follow_ups.TOOL)
     if user_text:
         archive_turn(config, user_text, kept_answer, [*outcome["tools_used"], *turn_sources.imported_in(state["context"])])
-        if not turn_fixes.is_fixed_turn() and not turn_limits.learns_nothing() and not is_about_reading_sites(outcome, said):
+        if learns and not is_about_reading_sites(outcome, said):
             keep_what_the_turn_taught(config, state, said, user_text, kept_answer)
     if is_wordless:
         return reply_tags.WORDLESS_TEXT, outcome["tools_used"], outcome["raw"], None
     answer = web_yes.with_the_note(answer, outcome.get(web_yes.NOTE, ""))
     if known.set_aside:
         answer = f"{answer}\n\n{known.set_aside}"
-    said_plainly = claimed_nothing_false and not declined_answer and not asked_to_keep
+    said_plainly = claimed_nothing_false and not declined_answer and not asked_to_keep and not check_in
     may_offer_a_skill = uses_skills and said_plainly and finished_well(outcome, state) and not crisis.keep_it_gentle(messages)
     if may_offer_a_skill and (question := skill_question(config, said, state, answer)):
         answer = f"{answer}\n\n{question}"
@@ -1120,7 +1161,6 @@ def skill_question(config: dict, said: str, state: dict, answer: str) -> str:
 
 
 def keep_what_the_turn_taught(config: dict, state: dict, said: str, user_text: str, answer: str):
-    note_follow_ups(config, said)
     note_revision_offer(said, answer)
     if config.get("auto_memory", True) and not memory_control.is_for_now_only(user_text):
         typed = said if turn_sources.imported_in(state["context"]) else None
@@ -1135,13 +1175,149 @@ def note_revision_offer(user_text: str, answer: str = ""):
         log.warning("couldn't note the revision plan offer: %s", error)
 
 
-def note_follow_ups(config: dict, user_text: str):
-    if not config.get("follow_ups", True) or person_memory.is_shared(config) or crisis_words.level(user_text):
+def is_the_owner_talking(config: dict) -> bool:
+    return not person_memory.is_shared(config) and not person_memory.passes_on_words(config)
+
+
+def follows_up(config: dict) -> bool:
+    return bool(config.get("follow_ups", True)) and is_the_owner_talking(config)
+
+
+class CareCheck(NamedTuple):
+    config: dict
+    said: str
+    messages: list
+    earlier: list[str]
+    prefix: dict | None = None
+    noted: str = ""
+
+    def rules_out_a_bad_time(self, **how) -> bool:
+        return not follow_ups.is_a_quiet_time() and bad_time.is_ruled_out(*self, **how)
+
+
+def note_follow_ups(config: dict, user_text: str, said_at: datetime | None = None, may_add: bool = False):
+    if not follows_up(config) or crisis_words.level(user_text):
         return
     try:
-        follow_ups.remember_events(user_text)
+        follow_ups.remember_events(user_text, now=said_at, may_add=may_add)
     except OSError as error:
         log.warning("couldn't save a follow-up for later: %s", error)
+
+
+def note_what_is_new(care: CareCheck, agreed: int | None):
+    has_an_event = follows_up(care.config) and follow_ups.says_something_new(care.said)
+    has_a_mood = agreed is not None and is_the_owner_talking(care.config) and bool(mood_notes.said_moods(care.said))
+    if has_an_event or has_a_mood:
+        after_the_answer(note_if_all_is_well, care, datetime.now(), has_an_event, agreed if has_a_mood else None)
+
+
+def after_the_answer(work, *args):
+    threading.Thread(target=engine_guard.run_background, args=(turn_limits.carrying(work), *args), daemon=True).start()
+
+
+def note_if_all_is_well(care: CareCheck, said_at: datetime, has_an_event: bool, agreed: int | None):
+    if not care.rules_out_a_bad_time(seconds=bad_time.SECONDS_AFTER_A_REPLY, notes_moods=agreed is not None):
+        return
+    if has_an_event:
+        note_follow_ups(care.config, care.said, said_at, may_add=True)
+    if agreed is not None:
+        note_mood(care.said, said_at, agreed)
+
+
+def owners_words(messages: list, client: str) -> str:
+    if turn_limits.is_private() or client == later_queue.LATER_CLIENT or not messages:
+        return ""
+    is_the_owners = is_the_owner_talking(person_memory.turn_config(connections.load_config(), messages))
+    return user_words(last_user_text(messages), client) if is_the_owners else ""
+
+
+def noted_time(messages: list) -> str:
+    return unread_time.note() if messages[-1].get("role") == "user" else unread_time.left_by_an_earlier_step(archive.current_chat.get())
+
+
+@contextlib.contextmanager
+def noted_until_saved(messages: list, client: str):
+    said = owners_words(messages, client)
+    noted = noted_time(messages) if said else ""
+    token = unread_time.of_this_turn.set(noted)
+    try:
+        yield noted
+    finally:
+        unread_time.of_this_turn.reset(token)
+        if noted:
+            unread_time.settle(noted, bad_time.can_be_read(connections.load_config(), said, noted), archive.current_chat.get())
+
+
+def mood_notes_settled(messages: list, client: str) -> str | None:
+    if turn_limits.answers_only() or client == later_queue.LATER_CLIENT or not messages or messages[-1].get("role") != "user":
+        return None
+    said = user_words(message_text(messages[-1]), client)
+    is_in_passing, may_be = mood_notes.is_settled_in_passing(said), mood_notes.may_be_about_them(said)
+    if not (is_in_passing or may_be) or not is_the_owner_talking(person_memory.turn_config(connections.load_config(), messages)):
+        return None
+    if not is_in_passing and bad_time.is_not_about_the_notes(said):
+        return None
+    try:
+        return mood_notes.settled_in_passing(said)
+    except OSError as error:
+        log.warning("couldn't stop the mood notes: %s", error)
+        return NOTES_NOT_CHANGED
+
+
+def note_mood(user_text: str, said_at: datetime, agreed: int):
+    try:
+        mood_notes.note(user_text, now=said_at, agreed=agreed)
+    except OSError as error:
+        log.warning("couldn't keep a mood note: %s", error)
+
+
+def note_a_hard_time(config: dict, asked: str, earlier: str = ""):
+    if turn_limits.learns_nothing() or not follows_up(config) or not (hard_times.sounds_like_danger(asked) or crisis.is_heavy(asked, earlier)):
+        return
+    try:
+        follow_ups.keep_quiet_for_days()
+    except OSError as error:
+        log.warning("couldn't put the follow-ups on hold: %s", error)
+
+
+def is_a_heavy_time(care: CareCheck) -> bool:
+    return crisis.keep_it_gentle(care.messages) or crisis.keep_it_gentle(config=care.config)
+
+
+def check_in_question(care: CareCheck, answer: str, draft: drafts.Draft) -> str:
+    if not follows_up(care.config) or not follow_ups.is_a_fitting_moment(care.said, answer) or is_a_heavy_time(care):
+        return ""
+    try:
+        if not follow_ups.begin_todays_try():
+            return ""
+        draft.show_the_rest(answer)
+        return follow_ups.take_question() if care.rules_out_a_bad_time() else ""
+    except OSError as error:
+        log.warning("couldn't read the follow-ups: %s", error)
+        return ""
+
+
+def local_model_needed() -> str:
+    return LOCAL_MODEL_NEEDED.format(home=models.own_model_label(connections.load_config()))
+
+
+def own_notes_reply(config: dict, said: str, messages: list, client: str) -> tuple | None:
+    if turn_limits.answers_only() or client == later_queue.LATER_CLIENT or not is_the_owner_talking(config):
+        return None
+    reply_before = memory_questions.last_reply(messages)
+    try:
+        if (stopped := follow_ups.stop_asking_reply(said, reply_before)) is not None:
+            archive_turn(config, said, stopped, [follow_ups.TOOL])
+            return stopped, [follow_ups.TOOL], {}, None
+        if content_rules.is_remote(config["model"]) and mood_notes.shows_or_starts_them(said, reply_before):
+            return local_model_needed(), [], {}, None
+        if (told := mood_notes.reply(said, reply_before)) is None:
+            return None
+    except OSError as error:
+        log.warning("couldn't change or read the owner's own notes: %s", error)
+        return NOTES_NOT_CHANGED, [], {}, None
+    archive_turn(config, said, mood_notes.SHOWN if mood_notes.asks_how_it_was(said, reply_before) else told, [mood_notes.TOOL])
+    return told, [mood_notes.TOOL], {}, None
 
 
 def stopped_chat_reply(config, conversation, client, outcome):
@@ -1634,7 +1810,37 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def picture_check(self, segments):
+        if not picture_service.is_the_service(self.headers.get("Authorization", "")):
+            return self.send_json(401, {"error": {"message": "invalid API key"}})
+        try:
+            body = self.body(picture_routes.MOST_LOOK_BODY_BYTES)
+            return self.send_json(200, picture_routes.check(segments[2], body, owner_activity.is_chatting))
+        except ApiError as error:
+            return self.send_json(error.status, {"error": {"message": str(error)}})
+        except CLIENT_DROPPED_ERRORS:
+            log.info("the picture service hung up before its check was answered")
+        except Exception as error:
+            log.error("a picture check failed: %s", type(error).__name__)
+            return self.send_json(500, {"error": {"message": GENERIC_ERROR}})
+
+    def answer_pictures(self, method, segments, query):
+        try:
+            status, answer = picture_routes.answer(method, segments[2:], query, connections.load_config())
+        except ApiError as error:
+            return self.send_json(error.status, {"error": {"message": str(error)}})
+        if not isinstance(answer, picture_routes.Png):
+            return self.send_json(status, answer)
+        self.send_response(status)
+        for name, value in (("Content-Type", "image/png"), ("Content-Length", str(len(answer.data))), ("Cache-Control", "private, no-store"),
+                            ("X-Content-Type-Options", "nosniff")):
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(answer.data)
+
     def dispatch_get(self, segments, query):
+        if segments[:2] == ["v1", "pictures"]:
+            return self.answer_pictures("GET", segments, query)
         if segments[:2] == TESTS_ROUTE:
             self.require_main_key(tryouts.NEEDS_MAIN_KEY)
             return self.answer_tests("GET", segments)
@@ -1727,12 +1933,12 @@ class Handler(BaseHTTPRequestHandler):
         if segments == ["v1", "tasks"]:
             status = (query.get("status") or [""])[0]
             limit = list_limit(query, 30)
-            return self.send_json(200, {"tasks": [public_task(t) for t in store.list_tasks(status, limit)]})
+            return self.send_json(200, {"tasks": public_tasks(store.list_tasks(status, limit))})
         if len(segments) == 3 and segments[:2] == ["v1", "tasks"] and segments[2].isdigit():
             task = store.get_task(int(segments[2]))
             if task is None:
                 raise ApiError(404, "no such task")
-            return self.send_json(200, public_task(task, with_history="history" in query))
+            return self.send_json(200, public_tasks([task], with_history="history" in query)[0])
         if segments == ["v1", "schedules"]:
             return self.send_json(200, {"schedules": [check_ins.without_what_is_private(row) for row in store.list_schedules("all" in query)]})
         if segments == ["v1", "wake-words"]:
@@ -1758,12 +1964,12 @@ class Handler(BaseHTTPRequestHandler):
         if segments == ["v1", "calendar"]:
             return self.send_json(200, calendar_feed.event_list(float((query.get("days") or ["30"])[0])))
         if segments == ["v1", "lectures"]:
-            return self.send_json(200, {"lectures": lectures.recent()})
+            return self.send_json(200, {"lectures": gpu_queue.with_places(gpu_queue.LECTURE, lectures.recent())})
         if len(segments) == 3 and segments[:2] == ["v1", "lectures"] and segments[2].isdigit():
             lecture = lectures.get(int(segments[2]))
             if lecture is None:
                 raise ApiError(404, "no such lecture")
-            return self.send_json(200, lecture)
+            return self.send_json(200, gpu_queue.with_place(gpu_queue.LECTURE, lecture))
         if segments == ["v1", "allow-cards"]:
             return self.send_allow_cards(query)
         if segments == ["v1", "announcements"]:
@@ -1808,6 +2014,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.unkeyed_device(segments[2])
         if segments[:2] == ["link", "phone"] and segments[2:] in (["begin"], ["finish"]):
             return self.phone_link_step(segments[2])
+        if segments in (["v1", "pictures", "wish"], ["v1", "pictures", "look"]):
+            return self.picture_check(segments)
         if is_room_key(self.headers.get("Authorization", "")):
             return self.room_request("POST", segments)
         if not self.authorised():
@@ -1887,10 +2095,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def limits_of(self, request: dict, caller: Caller) -> turn_limits.Limits:
         own_tools = self.headers.get("X-Arty-Client-Tools", "") == "1" or request.get("arty_client_tools") is True
-        return tryouts.limits_for(request, turn_limits.requested(request), caller.chat,
-                                  is_main_key(self.headers.get("Authorization", "")), own_tools)
+        limits = tryouts.limits_for(request, turn_limits.requested(request), caller.chat,
+                                    is_main_key(self.headers.get("Authorization", "")), own_tools)
+        features = request.get("features")
+        return limits._replace(shows_pictures=isinstance(features, list) and picture_making.FEATURE in features)
 
     def dispatch_delete(self, segments):
+        if segments[:2] == ["v1", "pictures"]:
+            return self.answer_pictures("DELETE", segments, {})
         if segments[:2] == TESTS_ROUTE:
             if not is_main_key(self.headers.get("Authorization", "")):
                 return self.send_json(403, {"error": {"message": tryouts.NEEDS_MAIN_KEY}})
@@ -2102,6 +2314,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def dispatch_post(self, segments, request):
         tryouts.refuse_elsewhere(segments, request)
+        if segments[:2] == ["v1", "pictures"]:
+            return self.answer_pictures("POST", segments, {})
         if segments[:2] == PERSONA_ROUTE:
             self.require_main_key(persona_share.NEEDS_MAIN_KEY)
             return self.send_answer(*persona_share.answer("POST", segments[2:], request, memory_hub))
@@ -2170,8 +2384,14 @@ class Handler(BaseHTTPRequestHandler):
             title = str(request.get("title") or instructions[:60])
             if declined := declined_reply(connections.load_config(), title, instructions):
                 raise ApiError(400, declined)
-            created = store.create_task(title, instructions, "api", shown_title=helper_jobs.own_title(request.get("title"), instructions))
-            return self.send_json(201, public_task(created))
+            try:
+                created = gpu_queue.add_task(title, instructions, "api", shown_title=helper_jobs.own_title(request.get("title"), instructions))
+            except gpu_queue.NotQueued as refused:
+                raise ApiError(409, str(refused)) from None
+            return self.send_json(201, public_tasks([created])[0])
+        if len(segments) == 4 and segments[:2] == ["v1", "tasks"] and segments[2].isdigit() and segments[3] == FRONT:
+            status, message = decide_task(int(segments[2]), FRONT)
+            return self.send_json(status, {"message": message})
         if len(segments) == 4 and segments[:2] == ["v1", "tasks"] and segments[2].isdigit() and segments[3] in TASK_ACTIONS:
             status, message = decide_task(int(segments[2]), segments[3], str(request.get("message", "")),
                                           by=self.answer_label(request))
@@ -2192,6 +2412,7 @@ class Handler(BaseHTTPRequestHandler):
             stopped = turn_records.records.stop(stopped_key)
             if stopped is not None and stopped.stopped:
                 voice_notes.stop_those_asked_in(stopped_key)
+                picture_making.stop_those_asked_in(stopped_key)
             if heard is not None:
                 turn_records.records.note_heard(stopped_key, heard)
             withdrawn = settled_after_a_stop(stopped_key)
@@ -2785,6 +3006,7 @@ def init_storage(config):
     later_queue.init()
     share_links.init()
     share_links.sweep()
+    picture_store.init()
     group_memory.init()
     media.init()
     wake_words.init()
@@ -2867,7 +3089,7 @@ if __name__ == "__main__":
     code_sandbox.warn_about_a_missing_token()
     notify.listeners.append(record_announcement)
     notify.gate = quiet_hours.gate
-    reply_wait.busy_checks.append(owner_activity.is_chatting)
+    reply_wait.busy_checks.append(owner_activity.is_chatting_live)
     connections.call_listeners.append(memory_facts.note_tool_writes)
     connections.call_listeners.append(memory_facts.version_tool_change)
     threading.Thread(target=memory_text.finish_pending_at_start, args=(memory_hub,), name="memory-pending", daemon=True).start()
@@ -2875,13 +3097,16 @@ if __name__ == "__main__":
     held_actions.holding.report_dropped_after_restart()
     gpu_wait.queue_counters.append(chats_in_progress)
     threading.Thread(target=gpu_wait.refresh_loop, args=(connections.load_config,), name="gpu-busy", daemon=True).start()
-    threading.Thread(target=later_queue.worker_loop, args=(connections.load_config, run_turn, owner_activity.is_chatting),
-                     name="later", daemon=True).start()
+    later_queue.put_back_unanswered()
+    turn_takers[gpu_queue.LATER] = lambda: later_queue.take_turn(connections.load_config(), run_turn, owner_activity.is_chatting)
+    gpu_queue.shared_turn.is_open = True
+    report_after_a_restart()
     ratings.private_model_lists.append(addon_private_models)
     connect_inbox_tidy()
     threading.Thread(target=engine_guard.run_background, args=(lectures.worker, complete_text, notify.send), name="lectures",
                      daemon=True).start()
     threading.Thread(target=voice_notes.worker, args=(notify.send,), name="voice-notes", daemon=True).start()
+    threading.Thread(target=picture_making.worker, args=(owner_activity.is_chatting,), name="pictures", daemon=True).start()
     threading.Thread(target=worker_loop, name="worker", daemon=True).start()
     threading.Thread(target=scheduler_loop, name="scheduler", daemon=True).start()
     log.info("brain listening on %s:%d", LISTEN_HOST, LISTEN_PORT)

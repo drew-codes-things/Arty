@@ -27,7 +27,8 @@ HOW_TO_REQUEST = "how do I list the biggest files in a folder on linux?"
 def offered_on_the_first_round(text, replies=None, judge_says=False):
     engine = FakeEngine(replies or [said("```python\nprint(1)\nprint(2)\n```")] * 4)
     with unittest.mock.patch.object(run_requests, "judge_says_run", return_value=judge_says):
-        outcome, _ = run_agent(engine, [{"role": "user", "content": text}], hub=FakeHub(COMPUTER), client_tools=DESKTOP_TOOLS)
+        outcome, _ = run_agent(engine, [{"role": "user", "content": text}], hub=FakeHub(COMPUTER),
+                               client_tools=DESKTOP_TOOLS, options={"num_ctx": DEPLOYED_WINDOW})
     return {tool["function"]["name"] for tool in engine.chat_bodies[0].get("tools") or []}, outcome
 
 

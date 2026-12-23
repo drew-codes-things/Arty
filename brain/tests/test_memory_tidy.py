@@ -192,6 +192,7 @@ class BrainWiring(unittest.TestCase):
         for is_due, starts in ((True, 1), (False, 0)):
             with unittest.mock.patch.object(memory_tidy, "due", return_value=is_due), \
                     unittest.mock.patch.object(connections, "load_config", return_value={}), \
+                    unittest.mock.patch.object(scheduler.gpu_queue, "is_quiet", return_value=True), \
                     unittest.mock.patch.object(brain.threading, "Thread") as thread:
                 scheduler.start_memory_tidy()
             self.assertEqual(thread.call_count, starts)

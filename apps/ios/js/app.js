@@ -6,6 +6,7 @@ import { renderLater } from "./laterpage.js";
 import { renderNotificationSwitches } from "./notifications.js";
 import { renderConfidenceSetting } from "./confidencesetting.js";
 import { renderWakeWords } from "./wakewords.js";
+import { renderPictureStatus } from "./pictures.js";
 import { renderQuietHours } from "./quiethours.js";
 import { renderWatchers } from "./watchersettings.js";
 import { renderPersonaFile } from "./personafilepage.js";
@@ -64,6 +65,7 @@ function renderMore(container) {
     h("label", { class: "toggle" }, h("span", {}, "Tell me about new versions"), updateCheck),
     ...renderConfidenceSetting(storage),
     ...renderNotificationSwitches(storage),
+    renderPictureStatus(state.api),
     h("p", { class: "notice" }, settings?.accessId ? "Connected with the app key and the Cloudflare access token." : "Connected with the app key only (home network)."),
     twoStepButton("Forget the keys on this iPhone", "Tap again to forget them", async () => {
       forgetSettings(storage);

@@ -5,6 +5,7 @@ import json
 import math
 import os
 import shutil
+import sqlite3
 import time
 import sys
 import tempfile
@@ -36,6 +37,8 @@ import brain  # noqa: E402
 import content_screen  # noqa: E402
 import helper_jobs  # noqa: E402
 import honesty  # noqa: E402
+import later_queue  # noqa: E402
+import lectures  # noqa: E402
 import media  # noqa: E402
 import native_calls  # noqa: E402
 import person_memory  # noqa: E402
@@ -130,6 +133,8 @@ class ActsAfter(FakeVoice):
 class Recording(unittest.TestCase):
     def setUp(self):
         store.init()
+        later_queue.init()
+        lectures.init()
         with store.write_lock, store.connect() as connection:
             connection.execute("DELETE FROM tasks")
         folder = Path(tempfile.mkdtemp())
@@ -317,6 +322,18 @@ class StoppingAndFailing(Recording):
         self.assertIsNone(store.claim_next_task())
         self.assertTrue(voice_notes.worker_step(self.announce))
         self.assertEqual(len(self.stored()), 1)
+
+    def test_a_note_whose_end_could_not_be_saved_does_not_hold_its_place(self):
+        self.voice()
+        self.ask(kind="memo", text="Hello.")
+        with unittest.mock.patch.object(store, "finish_running_task", side_effect=sqlite3.OperationalError("disk is full")), \
+                self.assertRaises(sqlite3.OperationalError):
+            voice_notes.worker_step(self.announce)
+        [left] = store.list_tasks()
+        self.assertEqual((left["status"], store.count_voice_notes_in_hand()), ("running", 1))
+        self.assertFalse(voice_notes.worker_step(self.announce))
+        self.assertEqual((store.get_task(left["id"])["status"], store.count_voice_notes_in_hand()), ("failed", 0))
+        self.assertEqual([message for _, message in self.announced], [voice_notes.BROKEN])
 
     def test_words_left_by_a_stopped_note_are_swept_away(self):
         self.voice()
@@ -597,6 +614,13 @@ class TheTurnBehindANote(Recording):
         background_tasks.decide_task(task_id, "cancel")
         self.assertEqual(self.keys, {})
         self.assertEqual(self.keys.pops_under_the_lock, [True, True])
+
+    def test_a_note_left_running_forgets_its_turn(self):
+        self.ask_in("left running")
+        store.claim_next_voice_note()
+        with self.assertLogs("brain", "WARNING"):
+            voice_notes.fail_what_was_left_running(self.announce)
+        self.assertEqual(self.keys, {})
 
     def test_a_turn_stopped_just_before_its_note_was_queued_cancels_it(self):
         with unittest.mock.patch.object(turn_records.records, "was_stopped", return_value=True):

@@ -5,6 +5,7 @@ import re
 
 import code_sandbox
 import connections
+import known_tools
 import main_calls
 import models
 import reply_steps
@@ -38,6 +39,7 @@ Find every sentence where the reply says or implies the assistant did, changed, 
 Copy each such sentence exactly as it is in the reply. For each one write a short first-person correction in the reply's language that says what is actually true about that action (e.g. that it didn't do it, or that it was already like that), or "" when the sentence should simply go.
 Answer only with JSON: {"false_claims": [{"text": "...", "correction": "..."}]}"""
 CLAIM_CHECK_TOKENS = 400
+LACKED_TOOLS = "lacked_tools"
 CLAIM_CONFIRM_PROMPT = """The person said: "%s"
 The assistant replied with this sentence: "%s"
 
@@ -273,7 +275,7 @@ def side_job_scale(config: dict) -> float:
 
 
 def ask_judge(prompt: str, max_tokens: int, model: str = "", keep_alive=None, prefix=None,
-              seconds: float = JUDGE_SECONDS, scaled: bool = True) -> dict:
+              seconds: float = JUDGE_SECONDS, scaled: bool = True, read=json.loads) -> dict:
     config = connections.load_config()
     seconds = seconds * side_job_scale(config) if scaled else seconds
     asked_for = model or config["model"]
@@ -288,7 +290,7 @@ def ask_judge(prompt: str, max_tokens: int, model: str = "", keep_alive=None, pr
     body = models.for_runner(config, asked)
     with main_calls.sharing_the_card(), reply_steps.checking():
         answer = connections.http_json(f"{ARTY_ENGINE_URL}/api/chat", body=body, timeout=seconds)
-    return json.loads(answer["message"]["content"])
+    return read(answer["message"]["content"])
 
 
 def only_tells_of(tells_of_the_move, sentence: str) -> bool:
@@ -374,16 +376,17 @@ def reports_an_action(request: str, sentence: str, model: str = "", keep_alive=N
     return kind != "B"
 
 
-def acted_for_sure(tools_used: list[str], failed: list[tuple[str, str]]) -> bool:
+def acted_for_sure(tools_used: list[str], failed: list[tuple[str, str]], lacked_tools: bool = False) -> bool:
     failed_names = {name for name, _ in failed}
-    acted = [tool for tool in tools_used if tool not in NOT_ACTIONS and tool not in LOOKUP_TOOLS and tool not in LOOK_ONLY_TOOLS]
+    only_look = LOOKUP_TOOLS | LOOK_ONLY_TOOLS | (known_tools.ONLY_READS if lacked_tools else frozenset())
+    acted = [tool for tool in tools_used if tool not in NOT_ACTIONS and tool not in only_look]
     return bool(acted) and not failed_names & set(acted)
 
 
 def be_honest(answer: str, tools_used: list[str], failed: list[tuple[str, str]], already_sent: str = "",
               request: str = "", model: str = "", keep_alive=None, prefix=None, sandbox_line: str = "", logs_words: bool = True,
               shown_move: str = "", tells_of_the_move=lambda sentence: False) -> str:
-    if acted_for_sure(tools_used, failed):
+    if acted_for_sure(tools_used, failed, bool((prefix or {}).get(LACKED_TOOLS))):
         return answer
     body, sandbox_line = code_sandbox.without_summary(answer, sandbox_line)
     pieces = prose_and_code(body)

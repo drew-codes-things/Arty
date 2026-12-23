@@ -319,6 +319,9 @@ h2 { letter-spacing: -.015em; font-weight: 600; }
 .media figcaption span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .media figcaption a { color: var(--accent-text); text-underline-offset: 2px; text-decoration: none; transition: color var(--dur) var(--ease); }
 .media figcaption a:hover { text-decoration: underline; }
+.picture-stop { align-self: flex-start; min-height: var(--control-h-sm); padding: 0 var(--s-3); border: 1px solid var(--line-strong); border-radius: var(--r-lg); background: transparent; color: inherit; font: inherit; font-size: var(--fs-sm); cursor: pointer; }
+.picture-stop:hover { background: var(--hover); }
+.picture-stop:disabled { opacity: .45; cursor: not-allowed; }
 
 .act {
   align-self: flex-start;

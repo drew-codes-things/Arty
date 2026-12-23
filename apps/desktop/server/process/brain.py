@@ -51,6 +51,8 @@ CHAT_ID_HEADER = "X-Arty-Chat-Id"
 THINKING_FIELD = "arty_thinking"
 SPOKEN_FIELD = "arty_spoken"
 RESULT_CARD_FIELD = "arty_result_card"
+PICTURES_FEATURE = "pictures"
+PICTURE_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 BRAIN_CALL_TIMEOUT_SECONDS = 30
 FORGET_RECENT_TIMEOUT_SECONDS = 75
 HOLD_ID_PATTERN = re.compile(r"[0-9a-f]{1,64}")
@@ -165,6 +167,8 @@ def turn_numbers(reports, computer_steps):
     combined["steps"] = sum(int(report.get("steps") or 0) for report in known) + computer_steps
     if any("thinking_used" in report for report in known):
         combined["thinking_used"] = any(report.get("thinking_used") is True for report in known)
+    if started := [report["picture"] for report in known if isinstance(report.get("picture"), dict)]:
+        combined["picture"] = started[-1]
     measured = [report for report in known if isinstance(report.get("usage"), dict)]
     if measured:
         combined["usage"] = measured[-1]["usage"]
@@ -270,6 +274,8 @@ def trimmed(history):
 
 
 def reset_history():
+    if left_behind := _saved_chat_id():
+        threading.Thread(target=forget_pictures, args=(left_behind,), name="forget-pictures", daemon=True).start()
     _save_history([])
     with _history_lock:
         _new_chat_id()
@@ -341,7 +347,7 @@ def _stream(messages, offer_tools, lead="", thinking=None, spoken=False):
     """Asks the brain, yielding the reply's text as it arrives (the brain sends the first sentences while
     the model is still writing), with `lead` in front of the first piece. Returns the whole message."""
     chat = chat_id()
-    body = {"model": MODEL, "messages": messages, "stream": True, "client": CLIENT_NAME, "chat_id": chat,
+    body = {"model": MODEL, "messages": messages, "stream": True, "client": CLIENT_NAME, "features": [PICTURES_FEATURE], "chat_id": chat,
             reply_steps.FIELD: True}
     if offer_tools:
         body["tools"] = offer_tools
@@ -612,6 +618,46 @@ def _brain_call(method, path, what, body=None, params=None):
         raise BrainError(str(error)) from None
     except (requests.RequestException, ValueError) as error:
         raise BrainError(f"Couldn't {what}: {error}") from None
+
+
+def _picture_path(picture_id):
+    if not PICTURE_ID_PATTERN.fullmatch(str(picture_id)):
+        raise ValueError(f"not a picture id: {picture_id!r}")
+    return f"/pictures/{picture_id}"
+
+
+def picture_status():
+    return _brain_call("GET", "/pictures/status", "check whether Arty can make pictures")
+
+
+def picture(picture_id):
+    return _brain_call("GET", _picture_path(picture_id), "look at that picture")
+
+
+def stop_picture(picture_id):
+    return _brain_call("POST", f"{_picture_path(picture_id)}/stop", "stop that picture")
+
+
+def picture_image(picture_id):
+    try:
+        response = requests.get(f"{_base()}{_picture_path(picture_id)}/image", headers=_headers(),
+                                timeout=(10, MEDIA_TIMEOUT_SECONDS))
+    except route.UnprovenBrain as error:
+        raise BrainError(str(error)) from None
+    except requests.RequestException as error:
+        raise BrainError(f"Couldn't fetch that picture from Arty's brain: {error}") from None
+    if response.status_code != 200:
+        raise BrainError(f"Arty's brain answered {response.status_code} for that picture.")
+    return response.content
+
+
+def forget_pictures(chat):
+    try:
+        _, listed = _brain_call("GET", "/pictures", "list the pictures of that chat", params={"chat": chat})
+        for made in listed.get("pictures", []):
+            _brain_call("DELETE", _picture_path(made["id"]), "delete that picture")
+    except (BrainError, ValueError, KeyError) as error:
+        print(f"[pictures] the pictures of the last conversation are still there: {type(error).__name__}", flush=True)
 
 
 def held():

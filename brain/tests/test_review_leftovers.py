@@ -9,6 +9,11 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import isolated_state  # noqa: E402
+
+isolated_state.isolate()
+tearDownModule = isolated_state.clear
+
 from test_review_brain import FakeHub, _scratch  # noqa: E402
 
 import brain  # noqa: E402
@@ -108,7 +113,7 @@ class StarterDeck(unittest.TestCase):
         with unittest.mock.patch.object(brain.personal, "init") as seeded, \
                 unittest.mock.patch.object(brain.store, "init"), unittest.mock.patch.object(brain.lectures, "init"):
             brain.init_storage({"starter_deck": [["t", "q", "a"]]})
-        seeded.assert_called_once_with([["t", "q", "a"]])
+        self.assertEqual([call for call in seeded.call_args_list if call.args], [unittest.mock.call([["t", "q", "a"]])])
 
 
 class LocalTime(unittest.TestCase):

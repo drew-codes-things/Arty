@@ -32,6 +32,7 @@ import app.arty.core.Cancellable
 import app.arty.core.CalendarEvent
 import app.arty.core.ChatIds
 import app.arty.core.ConfidenceSetting
+import app.arty.core.DrawnPicture
 import app.arty.core.Delivery
 import app.arty.core.Handover
 import app.arty.core.Outbox
@@ -103,6 +104,7 @@ import java.time.ZoneId
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
@@ -404,18 +406,65 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     val media = object : ArtyMedia {
         override suspend fun file(link: String): File = mediaLock.withLock { withContext(Dispatchers.IO) { cachedMedia(link) } }
         override fun save(link: String) { download(link) }
+        override suspend fun picture(id: String): DrawnPicture = withContext(Dispatchers.IO) { client.picture(id) }
+        override suspend fun stopPicture(id: String) = withContext(Dispatchers.IO) { client.stopPicture(id) }
+        override suspend fun pictureFile(id: String): File = mediaLock.withLock {
+            withContext(Dispatchers.IO) { cachedFile(pictureCacheName(id)) { client.pictureImage(id, it) } }
+        }
+        override fun savePicture(picture: DrawnPicture) { saveFile(picture.fileName) { client.pictureImage(picture.id, it) } }
+    }
+
+    var pictureStatus by mutableStateOf(""); private set
+
+    fun refreshPictureStatus() = viewModelScope.launch {
+        pictureStatus = try {
+            withContext(Dispatchers.IO) { client.pictureStatus() }
+        } catch (error: ArtyException) {
+            DrawnPicture.STATUS_UNKNOWN
+        }
+    }
+
+    private fun pictureCacheName(id: String) = "picture-$id.png"
+
+    private fun mediaFolder() = File(getApplication<Application>().cacheDir, MEDIA_FOLDER).apply { mkdirs() }
+
+    private fun deletePictures(conversation: Conversation) {
+        val ids = conversation.messages.mapNotNull { it.report?.pictureId }
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    ids.forEach { File(mediaFolder(), pictureCacheName(it)).delete() }
+                    ids.forEach(::deletePictureOnBrain)
+                }
+            } catch (error: ArtyException) {
+                notice = "The chat is gone, but Arty couldn't be asked to delete its pictures: ${error.message}"
+            }
+        }
+    }
+
+    private fun deletePictureOnBrain(id: String) {
+        try {
+            client.deletePicture(id)
+        } catch (error: ArtyException) {
+            if (error.status != NOT_FOUND) throw error
+        }
     }
 
     private fun cachedMedia(link: String): File {
-        val folder = File(getApplication<Application>().cacheDir, MEDIA_FOLDER).apply { mkdirs() }
         val key = link.substringAfter(ArtyClient.DOWNLOAD_PATH, link).substringBefore('?')
         val extension = key.substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }.take(5).ifEmpty { "bin" }
         val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
-        val file = File(folder, "${digest.take(32)}.$extension")
+        return cachedFile("${digest.take(32)}.$extension") { client.download(link, it) }
+    }
+
+    private fun cachedFile(name: String, fetch: (OutputStream) -> Unit): File {
+        val folder = mediaFolder()
+        val file = File(folder, name)
         if (file.length() > 0) return file.also { it.setLastModified(System.currentTimeMillis()) }
         val partial = File(folder, "${file.name}.part")
         try {
-            FileOutputStream(partial).use { client.download(link, it) }
+            FileOutputStream(partial).use(fetch)
             if (!partial.renameTo(file)) throw java.io.IOException("couldn't store ${file.name}")
         } finally {
             partial.delete()
@@ -433,11 +482,12 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Saves a file Arty made (a link in its reply) to Downloads, then offers to open it. */
-    fun download(link: String) = viewModelScope.launch {
-        val name = ArtyClient.downloadName(link)
+    fun download(link: String) = saveFile(ArtyClient.downloadName(link)) { client.download(link, it) }
+
+    private fun saveFile(name: String, fetch: (OutputStream) -> Unit) = viewModelScope.launch {
         notice = "Downloading $name…"
         try {
-            val saved = withContext(Dispatchers.IO) { saveToDownloads(link, name) }
+            val saved = withContext(Dispatchers.IO) { saveToDownloads(name, fetch) }
             noticeFile = saved
             notice = "Saved to Downloads: $name"
         } catch (error: ArtyException) {
@@ -447,13 +497,13 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun saveToDownloads(link: String, name: String): Uri? {
+    private fun saveToDownloads(name: String, fetch: (OutputStream) -> Unit): Uri? {
         val app = getApplication<Application>()
         val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             // Android 9 has no Downloads collection; keep it in the app's own folder there.
             val folder = app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: throw java.io.IOException("no storage")
-            FileOutputStream(File(folder, name)).use { client.download(link, it) }
+            FileOutputStream(File(folder, name)).use(fetch)
             return null
         }
         val resolver = app.contentResolver
@@ -464,7 +514,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         }
         val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: throw java.io.IOException("Downloads is not available")
         try {
-            resolver.openOutputStream(uri)?.use { client.download(link, it) } ?: throw java.io.IOException("Downloads is not writable")
+            resolver.openOutputStream(uri)?.use(fetch) ?: throw java.io.IOException("Downloads is not writable")
         } catch (error: Exception) {
             resolver.delete(uri, null, null)
             throw error
@@ -891,6 +941,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun delete(conversation: Conversation) {
+        deletePictures(conversation)
         store.delete(conversation.id)
         conversations = store.list()
         if (current.id == conversation.id) newChat()

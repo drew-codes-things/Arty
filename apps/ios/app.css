@@ -662,3 +662,6 @@ body:has(> .setup:not([hidden])) {
   }
   .icon-button:active, .tab:active svg, .link-button:active, .send:active, .button:active { transform: none !important; }
 }
+
+.picture-card { margin-top: var(--s-2); }
+.picture-card img { display: block; max-width: 100%; height: auto; border-radius: 12px; }

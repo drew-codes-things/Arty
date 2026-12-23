@@ -26,6 +26,7 @@ import native_calls  # noqa: E402
 import result_cards  # noqa: E402
 from reply_rules import VOICE_MODE  # noqa: E402
 
+DEPLOYED_WINDOW = json.loads((Path(__file__).resolve().parents[1] / "brain.json").read_text())["options"]["num_ctx"]
 SEARCH = fact_check.SEARCH_TOOL
 QUESTION = "How tall is Ben Nevis?"
 PAGE = "https://hills.example/ben-nevis"
@@ -206,7 +207,7 @@ def tool_names(tools) -> list[str]:
 
 class ToolsStay(Turns):
     def offered(self, request, on):
-        config = {**connections.load_config(), fact_question.SETTING: on}
+        config = {**connections.load_config(), fact_question.SETTING: on, "options": {"num_ctx": DEPLOYED_WINDOW}}
         engine, hub = Engine(RIGHT), Hub(RESULTS)
         hub.tools = [{"type": "function", "function": {"name": SEARCH, "description": "Search.", "parameters": {}}}]
         with unittest.mock.patch.object(connections, "load_config", side_effect=lambda: dict(config)):

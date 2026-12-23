@@ -101,3 +101,16 @@ test("the Undo bar keeps the same button across countdown ticks and has one live
   assert.equal(view.heldBar.hidden, true);
   assert.equal(view.heldTick, null);
 });
+
+test("a reply that started a picture carries its card, and other replies have none", async () => {
+  const picture = { id: "p1", state: "waiting", description: "a boat", made_by: "Drawn by Arty" };
+  const view = await chatWith([{ id: "mine", model: "Arty", updated: 1, messages: [{ role: "user", content: "draw me a boat" },
+    { role: "assistant", content: "I'm starting.", arty: { picture } }, { role: "assistant", content: "Hello.", arty: {} }] }]);
+  view.api.picture = async () => ({ ...picture, state: "stopped", note: "Stopped." });
+  view.hydrateFiles = () => {};
+  view.updateElapsed = () => {};
+  globalThis.requestAnimationFrame = () => {};
+  view.open("mine");
+  const cards = descendants(view.messageList).filter((element) => element.className === "picture-card");
+  assert.equal(cards.length, 1);
+});

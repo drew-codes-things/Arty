@@ -150,17 +150,40 @@ class ChatTurns(scripted_world.ScriptedWorld):
                 self.assertEqual(noted.call_count, count)
 
 
-class FollowUpNotices(unittest.TestCase):
-    def sent(self, *recent):
-        with unittest.mock.patch.object(follow_ups, "due_follow_ups", return_value=["How did your exam go?"]), \
-                unittest.mock.patch.object(crisis.turn_manner, "recent_user_texts", return_value=list(recent)), \
-                unittest.mock.patch.object(notify, "send") as send:
-            schedules.send_follow_ups(datetime(2026, 12, 4, 19, 0), config={})
-        return send.call_count
+class FollowUpQuestions(unittest.TestCase):
+    def asked(self, *said, recent=()):
+        care = brain.CareCheck({}, said[-1], [{"role": "user", "content": text} for text in said], list(said[:-1]))
+        with unittest.mock.patch.multiple(follow_ups, is_a_fitting_moment=unittest.mock.Mock(return_value=True),
+                                          begin_todays_try=unittest.mock.Mock(return_value=True),
+                                          take_question=unittest.mock.Mock(return_value="How did your exam go?")), \
+                unittest.mock.patch.object(brain.CareCheck, "rules_out_a_bad_time", return_value=True), \
+                unittest.mock.patch.object(crisis.turn_manner, "recent_records", return_value=[{"user": text} for text in recent]):
+            return brain.check_in_question(care, "Hello.", unittest.mock.Mock())
 
-    def test_a_question_is_dropped_after_a_heavy_talk_that_day(self):
-        self.assertEqual(self.sent(ORDINARY), 1)
-        self.assertEqual(self.sent(ORDINARY, DESPAIR), 0)
+    def test_a_question_is_left_out_in_and_after_a_heavy_talk(self):
+        self.assertTrue(self.asked(ORDINARY))
+        self.assertEqual(self.asked(DESPAIR, ORDINARY), "")
+        self.assertEqual(self.asked(ORDINARY, recent=[DESPAIR]), "")
+
+    def test_a_heavy_message_starts_the_quiet_days(self):
+        for said, count in ((ORDINARY, 0), (DESPAIR, 1)):
+            with self.subTest(said=said), unittest.mock.patch.object(follow_ups, "keep_quiet_for_days") as quiet:
+                brain.note_a_hard_time({}, said)
+                self.assertEqual(quiet.call_count, count)
+
+    def test_either_way_of_hearing_danger_starts_the_quiet_days(self):
+        for hears, deaf in (((brain.hard_times, "sounds_like_danger"), (crisis, "is_heavy")), ((crisis, "is_heavy"), (brain.hard_times, "sounds_like_danger"))):
+            with self.subTest(hears=hears[1]), unittest.mock.patch.object(*hears, return_value=True), unittest.mock.patch.object(*deaf, return_value=False), \
+                    unittest.mock.patch.object(follow_ups, "keep_quiet_for_days") as quiet:
+                brain.note_a_hard_time({}, ORDINARY)
+                quiet.assert_called_once_with()
+
+    def test_a_dose_told_in_two_messages_starts_the_quiet_days(self):
+        first, asked = "I've taken all my tablets this morning", safety.reply_to_danger("unclear_dose")
+        for answer, count in (("the normal dose", 0), ("about 30", 1)):
+            with self.subTest(answer=answer), unittest.mock.patch.object(follow_ups, "keep_quiet_for_days") as quiet:
+                brain.note_a_hard_time({}, answer, f"{first}\n{asked}")
+                self.assertEqual(quiet.call_count, count)
 
 
 class SpokenAndStreamed(test_quick_first.QuickTurns):

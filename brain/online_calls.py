@@ -1,9 +1,11 @@
 import contextlib
+import hashlib
 import http.client
 import json
 import logging
 import socket
 import threading
+import time
 from urllib.parse import urlsplit
 
 import main_calls
@@ -28,6 +30,8 @@ KEY_REFUSALS = frozenset({401, 403})
 TOO_SLOW_STATUSES = frozenset({408, 504})
 RATE_LIMITED_STATUS = 429
 SERVER_FAULT_STATUS = 500
+MAYBE_REFUSED_FOR_ITS_TOOLS = frozenset({400, 422})
+TOOL_REFUSAL_KEPT_SECONDS = 3600
 MAYBE_BILLED_STATUSES = frozenset({408, 502, 504})
 DATA_FIELD = b"data:"
 
@@ -48,6 +52,32 @@ NOTHING_TO_ASK = "wasn't asked, as this message has to stay at home"
 
 class OnlineFailure(Exception):
     pass
+
+
+class RefusedRequest(OnlineFailure):
+    pass
+
+
+class ToolsRefused(Exception):
+    pass
+
+
+_tool_refusals: dict[tuple[str, str, str, str], float] = {}
+
+
+def account_and_model(choice: online_models.Choice) -> tuple[str, str, str, str]:
+    credentials = json.dumps([choice.key, sorted(choice.headers.items())])
+    return choice.name, choice.address, choice.style, hashlib.sha256(credentials.encode()).hexdigest()
+
+
+def refuses_tools(choice: online_models.Choice) -> bool:
+    refused_at = _tool_refusals.get(account_and_model(choice))
+    return refused_at is not None and time.monotonic() - refused_at < TOOL_REFUSAL_KEPT_SECONDS
+
+
+def remember_refused_tools(choice: online_models.Choice) -> None:
+    log.info("%s answers only without tools; it gets none for a while", choice.name)
+    _tool_refusals[account_and_model(choice)] = time.monotonic()
 
 
 class Line:
@@ -192,7 +222,7 @@ def opened(choice: online_models.Choice, line: Line, data: bytes, trace, held) -
     if response.status not in MAYBE_BILLED_STATUSES:
         online_budget.settle(held, 0)
     log.warning("%s answered %d: %s", choice.name, response.status, without_secrets(choice, refusal_text(response)))
-    raise OnlineFailure(status_failure(response.status))
+    raise (RefusedRequest if response.status in MAYBE_REFUSED_FOR_ITS_TOOLS else OnlineFailure)(status_failure(response.status))
 
 
 def next_event(choice, line, trace, events, reader) -> tuple[str | None, str]:
@@ -220,6 +250,10 @@ def streamed_reply(choice, line, trace, response, reader, on_text) -> None:
             line.wait_no_longer_than(LONGEST_WAIT_AFTER_THE_END_SECONDS)
 
 
+def has_used_tools(body: dict) -> bool:
+    return any(message.get("tool_calls") or message.get("role") == "tool" for message in body["messages"])
+
+
 def request_data(choice: online_models.Choice, body: dict, streams: bool) -> bytes:
     cleared = online_sharing.on_its_way_out(main_calls.GENERATION_PATHS[0], body)
     if not cleared.asks_something:
@@ -228,6 +262,19 @@ def request_data(choice: online_models.Choice, body: dict, streams: bool) -> byt
 
 
 def call(choice: online_models.Choice, body: dict, zone, on_text=None) -> dict:
+    try:
+        return one_call(choice, body, zone, on_text)
+    except RefusedRequest:
+        if not body.get("tools"):
+            _tool_refusals.pop(account_and_model(choice), None)
+            raise
+        if has_used_tools(body):
+            raise
+    log.info("%s didn't accept a request with tools; it gets none for the rest of this turn", choice.name)
+    raise ToolsRefused(choice.name)
+
+
+def one_call(choice: online_models.Choice, body: dict, zone, on_text=None) -> dict:
     with contextlib.ExitStack() as cleanup:
         trace, reader = turn_trace.current(), online_wire.reader_for(choice)
         try:

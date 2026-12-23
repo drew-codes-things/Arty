@@ -399,6 +399,10 @@ def model_labels() -> dict:
     return labels if isinstance(labels, dict) else {}
 
 
+def own_model_label(config: dict) -> str:
+    return (config.get("model_labels") or {}).get(config["model"]) or config["model"]
+
+
 def model_aliases() -> dict[str, tuple]:
     try:
         with open(CONFIG_FILE) as handle:

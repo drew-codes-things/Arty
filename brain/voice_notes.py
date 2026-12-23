@@ -447,7 +447,15 @@ def is_settled(folder: Path) -> bool:
         return False
 
 
+def fail_what_was_left_running(announce) -> None:
+    for task in store.running_voice_notes():
+        log.warning("voice note task %s was left running", task["id"])
+        fail(task, BROKEN, announce)
+        forget_the_turn_of(task["id"])
+
+
 def worker_step(announce) -> bool:
+    fail_what_was_left_running(announce)
     task = store.claim_next_voice_note()
     if task is None:
         return False

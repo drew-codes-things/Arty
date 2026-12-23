@@ -5,6 +5,7 @@ import group_memory
 import memory_evidence
 import memory_facts
 import memory_versions
+import mood_notes
 from api_support import ApiError, list_limit
 from memory_facts import SECRET_PATTERN, APP_SOURCE, DEFAULT_FORGET_MINUTES, MOST_FORGET_MINUTES, edits_lock, note_learned
 
@@ -156,6 +157,7 @@ def forget_recent(call, request: dict) -> dict:
         raise ApiError(503, LEARNED_LOG_TROUBLE) from error
     return memory_facts.with_outcome({"minutes": minutes, "removed": len(removed), "entities_removed": emptied,
                                       "group_facts_removed": group_memory.forget_recent(minutes),
+                                      "mood_notes_removed": mood_notes.forget_recent(minutes),
                                       "facts": [{"entity": name, "fact": fact} for name, fact in removed]}, outcomes)
 
 

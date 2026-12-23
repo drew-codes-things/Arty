@@ -141,5 +141,5 @@ test("More opens Quiet hours and the worker caches the new script under the new 
   assert.match(app, /quiethours: renderQuietHours/);
   assert.match(app, /page\("quiethours", "Quiet hours"\)/);
   assert.match(worker, /"js\/quiethours\.js"/);
-  assert.match(worker, /const CACHE = "arty-ios-v38";/);
+  assert.match(worker, /const CACHE = "arty-ios-v39";/);
 });

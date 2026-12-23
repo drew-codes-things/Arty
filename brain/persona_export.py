@@ -7,6 +7,7 @@ import memory_evidence
 import memory_facts
 import memory_recall
 import memory_text
+import mood_notes
 import persona_guard
 import persona_settings
 import secret_scrub
@@ -19,6 +20,7 @@ VERSION = 1
 FILE_NAME = "arty-persona-{day}.json"
 TITLE = "Arty persona, {day}"
 DAY = "%Y-%m-%d"
+MOOD_NOTES = "mood_notes"
 MAX_PERSONA_CHARS = 8000
 MAX_TITLE_CHARS = 60
 MAX_NAME_CHARS = 60
@@ -134,5 +136,7 @@ def exported(call, with_memory: bool, now: float | None = None) -> dict:
     left_out = 0
     if with_memory:
         file["memory"], left_out = shared_memory(memory_text.current_graph(call)[0], cleaner)
+        if moods := mood_notes.exported():
+            file[MOOD_NOTES] = moods
     return {"file": file, "filename": FILE_NAME.format(day=day), "hidden": cleaner.hidden, "left_out": left_out,
             "warning": WITH_MEMORY if with_memory else READ_FIRST, "would_be_refused": persona_guard.problems(persona)}

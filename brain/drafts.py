@@ -189,3 +189,9 @@ class Draft:
         if rest is None:
             rest = from_the_differing_sentence(self.sent, final)
         return _join(self.earlier, self.sent + rest)
+
+    def show_the_rest(self, answer: str) -> None:
+        with self.lock:
+            shown = self.everything()
+            if answer.startswith(shown) and len(answer) > len(shown):
+                self.on_text(answer[len(shown):])

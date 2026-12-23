@@ -69,6 +69,7 @@ These keep exactly the checks they had before this page existed, until each gets
 - `calendar_events`
 - `calendar_remove`
 - `cancel_scheduled`
+- `cancel_task`
 - `convert_file`
 - `delete_job`
 - `drive_save`
@@ -88,6 +89,7 @@ These keep exactly the checks they had before this page existed, until each gets
 - `look_at_attachment`
 - `make_document`
 - `memory__*` (each one without its own policy above)
+- `move_task_first`
 - `notify_user`
 - `pause_job`
 - `read_attached_file`

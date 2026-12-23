@@ -1,10 +1,13 @@
 import archive
+import bad_time
 import later_queue
 import memory_facts
+import picture_store
 import ratings
 import recall_left_out
 import spoken_answer
 import turn_records
+import unread_time
 from api_support import ApiError
 
 NO_SUCH_CONVERSATION = "no such conversation (only chats Arty saved with a chat id can be deleted here)"
@@ -20,6 +23,8 @@ def delete(config: dict, chat_id: str, held_conversation: str) -> dict:
     def before_removing(records: list[dict]) -> None:
         if later_queue.is_answering_for_chat(key):
             raise archive.ChatIsReplying(key)
+        if own_times := [record["time"] for record in records if bad_time.is_their_own(record)]:
+            unread_time.note(max(own_times))
         cancelled.append(later_queue.cancel_for_chat(key))
         ratings_removed.append(ratings.delete_turns(records))
         marks.update(recall_left_out.message_mark(record["user"]) for record in records)
@@ -31,9 +36,11 @@ def delete(config: dict, chat_id: str, held_conversation: str) -> dict:
     replays = turn_records.records.drop_conversation(held_conversation)
     spoken_answer.last_answers.forget(held_conversation)
     queued = sum(cancelled)
-    if not removed and not replays and not queued:
+    pictures = picture_store.delete_in_chat(key)
+    if not removed and not replays and not queued and not pictures:
         raise ApiError(404, NO_SUCH_CONVERSATION)
     with memory_facts.extraction_paused():
         facts = memory_facts.learned_from_messages(marks)
     return {"ok": True, "exchanges_removed": len(removed), "ratings_removed": sum(ratings_removed), "queued_answers_cancelled": queued,
+            "pictures_removed": pictures,
             "facts_learned": [{"entity": str(fact.get("about")), "fact": str(fact.get("fact"))} for fact in facts]}

@@ -293,6 +293,13 @@ class RecordingAssistant:
         self.heard = []
         self.interrupts = interrupts
         self.interrupted = 0
+        self.muted_until = 0.0
+
+    def judges_overlaps(self):
+        return False
+
+    def has_just_asked(self):
+        return False
 
     async def interrupt(self):
         self.interrupted += 1

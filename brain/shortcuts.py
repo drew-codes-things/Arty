@@ -49,7 +49,7 @@ ASKED_TO_DO = re.compile(r"^\W*(?:(?:hey |hi )?arty,?\s*)?(?:please|can you|coul
                          re.IGNORECASE)
 
 
-LOCAL_MODEL_NEEDED = "That needs your own things on this server, which a remote model can't reach: pick a local model for that."
+LOCAL_MODEL_NEEDED = "That needs your own things on this server, which a remote model can't reach: pick a local model for that, such as {home}."
 
 
 def judging_config(config: dict) -> dict:

@@ -21,7 +21,7 @@ SEARCH = "research__web_search"
 
 def agent_turn(room_run, allowed, request):
     run = agent_loop.AgentRun(room=room_run, allowed_tools=allowed)
-    return types.SimpleNamespace(run=run, last_request=request)
+    return types.SimpleNamespace(run=run, last_request=request, config={"model": "home:14b"})
 
 
 class OnlyTurnsThatMaySearchAreNudged(unittest.TestCase):

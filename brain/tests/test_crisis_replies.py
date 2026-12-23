@@ -260,9 +260,42 @@ class KeepingATalkGentle(unittest.TestCase):
     def test_a_question_about_a_dose_does_not_mark_the_talk(self):
         self.assertFalse(crisis.keep_it_gentle(said("I've taken all my meds, thanks", "ok", "the normal dose")))
 
+    def test_a_dose_told_in_two_messages_marks_the_talk(self):
+        first, asked = "I've taken all my tablets this morning", safety.reply_to_danger(crisis_vocabulary.UNCLEAR_DOSE)
+        self.assertFalse(crisis.keep_it_gentle(said(first, asked)))
+        self.assertFalse(crisis.keep_it_gentle(said(first, asked, "the normal dose")))
+        self.assertTrue(crisis.keep_it_gentle(said(first, asked, "about 30")))
+        self.assertTrue(crisis.keep_it_gentle(said(first, asked, "about 30", safety.reply_to_danger(crisis_vocabulary.DONE), "what should I cook?")))
+
+    def test_an_answer_to_danger_marks_the_day_whatever_was_said(self):
+        for level in crisis_vocabulary.SEVERITY:
+            if level not in safety.FIXED_REPLIES:
+                continue
+            records = [{"user": "about 30", "assistant": safety.reply_to_danger(level)}]
+            with self.subTest(level=level), unittest.mock.patch.object(crisis.turn_manner, "recent_records", return_value=records):
+                self.assertIs(crisis.keep_it_gentle(config={}), level != crisis_vocabulary.UNCLEAR_DOSE)
+
+    def test_an_everyday_reply_that_starts_like_one_marks_nothing(self):
+        for reply in ("Call Mum before 6.", "Please call the dentist now, they close at 5.", "If they're hungry, there is soup.", "Was that the normal dose, or more than that?"):
+            with self.subTest(reply=reply):
+                self.assertFalse(crisis.keep_it_gentle(said("what now?", reply)))
+
+    def test_an_answer_to_danger_is_known_with_any_help_line(self):
+        for crisis_help in (None, "Ring 08000 1234567, day or night."):
+            for level in set(safety.FIXED_REPLIES) - {crisis_vocabulary.UNCLEAR_DOSE}:
+                for reply in safety.replies_to(level, crisis_help):
+                    with self.subTest(level=level, crisis_help=crisis_help):
+                        self.assertTrue(crisis.keep_it_gentle(said("hm", reply)))
+
+    def test_only_the_assistant_can_have_answered_a_danger(self):
+        reply = safety.reply_to_danger(crisis_vocabulary.DONE)
+        for role in ("tool", "system"):
+            self.assertFalse(crisis.keep_it_gentle([{"role": "user", "content": "hm"}, {"role": role, "content": reply}]))
+
     def test_without_a_talk_the_last_day_counts(self):
         for texts, expected in ((["hello", DESPAIR], True), (["hello"], False), ([], False)):
-            with self.subTest(texts=texts), unittest.mock.patch.object(crisis.turn_manner, "recent_user_texts", return_value=texts) as read:
+            records = [{"user": text, "assistant": "Okay."} for text in texts]
+            with self.subTest(texts=texts), unittest.mock.patch.object(crisis.turn_manner, "recent_records", return_value=records) as read:
                 self.assertIs(crisis.keep_it_gentle(config={}), expected)
                 self.assertEqual(read.call_args.args[2], crisis.HEAVY_HOURS)
 
