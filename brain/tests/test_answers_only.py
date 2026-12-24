@@ -51,9 +51,12 @@ ROOM_SECRET = "room-secret-for-answers-only"
 JOB_WAIT_SECONDS = 10
 
 
+FAKE_TOOL_ARGUMENTS = ("query", "url", "guest", "path", "content", "observations", "entities", "relations", "deletions")
+
+
 def hub_tool(name):
     return {"type": "function", "function": {"name": name, "description": name,
-                                             "parameters": {"type": "object", "properties": {"query": {"type": "string"}}}}}
+                                             "parameters": {"type": "object", "properties": dict.fromkeys(FAKE_TOOL_ARGUMENTS, {"type": "string"})}}}
 
 
 def calls(name, **arguments):

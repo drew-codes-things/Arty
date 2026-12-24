@@ -13,9 +13,10 @@ Guides and reference for Arty. Each app and part also has its own README in its 
 | [How Arty works](how-it-works.md) | Which app talks to what, and where ArtyEngine fits |
 | [Reading files, spreadsheets and the camera](reading-files-and-the-camera.md) | PDFs, Word files, exact spreadsheet sums, photos, and the webcam and phone camera |
 | [Making pictures](image-making.md) | "Draw me a boat": what Arty draws, what it never draws, the checks every picture passes, and how to set it up |
-| [Scoring everyday tasks and websites](scores.md) | The two measures you run by hand: how, what the results mean and what they miss |
+| [Scoring everyday tasks and websites](scores.md) | The measures you run by hand, with a benchmark for any assistant: how, what the results mean and what they miss |
 | [Features](features.md) | The full list of what Arty does |
 | [Background jobs](background-jobs.md) | Watchers, the daily briefing, inbox tidy, digests and check-ins: what to ask, the limits and what they may never do |
+| [Plugins](plugins.md) | Adding tools and skills somebody else made: the card, what a plugin may touch, and how to write one |
 | [Watchers and quiet hours](watchers-and-quiet-hours.md) | Arty watching model servers, CI runs, jobs and bottlenecks for you, and staying silent at the hours you choose |
 | [Limitations](limitations.md) | What to know before relying on it |
 | [What is in the repository](repository-layout.md) | Every folder and what it is for |
@@ -30,7 +31,9 @@ Guides and reference for Arty. Each app and part also has its own README in its 
 | [Linking Arty through Cloudflare](cloudflare.md) | Reaching Arty away from home, behind Cloudflare Access |
 | [Arty, Arty CLI and starfire.ai](arty-cli-and-starfire.md) | How the three projects work together and how to link them |
 | [Linking Arty Desktop to starfire Desktop](desktop-starfire-link.md) | Pairing with a 6 digit code, the Allow cards and window screenshots |
+| [Grading a website](website-grading.md) | Two scores for a page you name: how it looks and what works. Off until you switch it on |
 | [Arty's own browser, screen control and quizzes](desktop-control.md) | The browser Arty runs itself, controlling the screen, and quiz help |
+| [Changing settings in the apps](settings-in-apps.md) | Models, rules and connections in the iPhone app, what stays on, undoing a change, and what only the file can change |
 | [Online models](online-models.md) | Adding a model that runs on an online service, its monthly spending limit, and what happens when it or the home model is down |
 | [Email, Starfire Calendar and Starfire Drive](acting-in-your-apps.md) | Sending email, changing your Starfire Calendar app and saving to your Starfire Drive app, each only after your yes |
 | [Reading the web and checking prices](reading-the-web.md) | Reading pages on its own, price checks, and what stays behind an Allow card |

@@ -195,7 +195,7 @@ class FakeHub:
 
     @property
     def tools(self):
-        return [{"type": "function", "function": {"name": name, "description": name, "parameters": {"type": "object", "properties": {}}}}
+        return [{"type": "function", "function": {"name": name, "description": name, "parameters": {"type": "object", "properties": {"target": {}, "path": {}, "command": {}}}}}
                 for name in self.routes]
 
     def refresh(self):

@@ -9,7 +9,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "bin" / "homelab-security"
-NEW_DEVICE = {"aa:bb:cc:dd:ee:ff": {"ip": "192.168.1.77", "vendor": "Acme"}}
+NEW_DEVICE = {"aa:bb:cc:dd:ee:ff": {"ip": "192.168.7.77", "vendor": "Acme"}}
 
 
 def load_watch():
@@ -38,7 +38,7 @@ class UnsentAlertsTest(unittest.TestCase):
         brain = Brain()
         with TemporaryDirectory() as folder:
             config = Path(folder) / "arty.env"
-            config.write_text("BRAIN_URL=http://brain:8081\nALERT_TOKEN=t\nNETWORK=192.168.1.0/24\n")
+            config.write_text("BRAIN_URL=http://brain:8081\nALERT_TOKEN=t\nNETWORK=192.168.7.0/24\n")
             state = Path(folder) / "state.json"
             state.write_text(json.dumps({"devices": {}, "ports_scanned": 9e18, "ssh_checked": 9e18}))
             with mock.patch.object(watch, "CONFIG", config), mock.patch.object(watch, "STATE", state), \

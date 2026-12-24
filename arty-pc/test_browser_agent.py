@@ -672,6 +672,7 @@ class FakeContext:
         self.pages = []
         self.handlers = {}
         self.routes = []
+        self.before_every_page = []
         for _ in range(open_tabs):
             self.pages.append(FakeTab(self, "https://www.example.org/"))
 
@@ -687,6 +688,10 @@ class FakeContext:
         for handler in self.handlers.get("page", []):
             handler(tab)
         return tab
+
+    def add_init_script(self, script):
+        assert not self.pages
+        self.before_every_page.append(script)
 
     def new_cdp_session(self, tab):
         return FakeTabSession(tab)

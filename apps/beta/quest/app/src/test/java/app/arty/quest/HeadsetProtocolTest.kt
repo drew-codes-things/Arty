@@ -116,9 +116,9 @@ class HeadsetProtocolTest {
 
     @Test
     fun theHeadsetNeedsAWebSocketAddressAndAKey() {
-        assertTrue(isConfigured("ws://192.168.1.60:8790/ws/headset", "key"))
-        assertFalse(isConfigured("ws://192.168.1.60:8790/ws/headset", " "))
-        assertFalse(isConfigured("http://192.168.1.60:8790/ws/headset", "key"))
+        assertTrue(isConfigured("ws://192.168.7.60:8790/ws/headset", "key"))
+        assertFalse(isConfigured("ws://192.168.7.60:8790/ws/headset", " "))
+        assertFalse(isConfigured("http://192.168.7.60:8790/ws/headset", "key"))
         assertFalse(isConfigured("", "key"))
     }
 

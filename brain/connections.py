@@ -21,7 +21,9 @@ import owner
 import persona_state
 import reply_steps
 import secret_scrub
+import sight_risk
 import step_words
+import tool_arguments
 import tool_names
 import tryout_memory
 import tryout_tools
@@ -311,6 +313,15 @@ def tool_start(server: str) -> str:
     return f"{server.replace('-', '_')}__"
 
 
+HOME_ADDRESS_HEADER = "X-Arty-Home-Address"
+CLICK_BY_SIGHT = "workspace__browser_sight_click"
+
+
+def sealed_approval(name: str, arguments: dict) -> dict:
+    is_sent_along = name == CLICK_BY_SIGHT and sight_risk.APPROVAL in arguments
+    return {sight_risk.APPROVAL: arguments[sight_risk.APPROVAL]} if is_sent_along else {}
+
+
 class ToolHub:
     def __init__(self):
         self.tools = []
@@ -349,11 +360,14 @@ class ToolHub:
     def is_silent_about(self, name: str) -> bool:
         return name.startswith(tuple(map(tool_start, self.silent_servers)))
 
-    def call(self, name, arguments, limit=TOOL_RESULT_CHARS):
+    def call(self, name, arguments, limit=TOOL_RESULT_CHARS, home_address=""):
+        arguments = arguments or {}
+        definition = next((tool for tool in self.tools if tool["function"]["name"] == name), None)
+        arguments = {**tool_arguments.in_the_schema(arguments, definition), **sealed_approval(name, arguments)}
         with MEMORY_WRITES_LOCK if name in MEMORY_STORE_WRITES else contextlib.nullcontext():
-            return held_actions.scrubbed_result(self.answer_to(name, arguments, limit))
+            return held_actions.scrubbed_result(self.answer_to(name, arguments, limit, home_address))
 
-    def answer_to(self, name, arguments, limit):
+    def answer_to(self, name, arguments, limit, home_address):
         route = self.routes.get(name)
         if not route:
             return f"{UNKNOWN_TOOL}{name}"
@@ -369,14 +383,15 @@ class ToolHub:
             return tool_sandbox.run_confined(name, lambda: shopping.fetch_tool_text(arguments or {}), str)[:limit]
         tool_names.tell(name)
         with reply_steps.tool(name, arguments) as ran:
-            return ran.came_back(self.answer_of_the_tool(route, name, arguments, limit))
+            return ran.came_back(self.answer_of_the_tool(route, name, arguments, limit, home_address))
 
-    def answer_of_the_tool(self, route, name, arguments, limit):
+    def answer_of_the_tool(self, route, name, arguments, limit, home_address):
         import tool_sandbox
 
+        headers = {"Authorization": f"Bearer {HUB_KEY}", **({HOME_ADDRESS_HEADER: home_address} if home_address else {})}
         try:
             def asked():
-                return http_json(route, body=arguments or {}, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=900)
+                return http_json(route, body=arguments or {}, headers=headers, timeout=900)
 
             def answered():
                 return asked() if tryout_memory.takes(route) else tool_sandbox.run_confined(name, asked, reply_steps.failed)

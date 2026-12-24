@@ -56,6 +56,7 @@ PICTURE_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 BRAIN_CALL_TIMEOUT_SECONDS = 30
 FORGET_RECENT_TIMEOUT_SECONDS = 75
 HOLD_ID_PATTERN = re.compile(r"[0-9a-f]{1,64}")
+UNDO_ID_PATTERN = re.compile(r"held-[0-9a-f]{1,64}|[a-z_]{1,40}-[0-9]{1,18}(?:-[0-9a-f]{1,64})?")
 SCREEN_NOTE_TAG = "<screen>"
 TIMEOUT_SECONDS = float(_brain.get("timeout_seconds", 600))
 # The conversation sent with each message: HISTORY_TURNS to HISTORY_TURNS + HISTORY_STEP_TURNS exchanges.
@@ -681,6 +682,20 @@ def later_items():
 
 def cancel_later(item_id):
     return _brain_call("DELETE", f"/later/{int(item_id)}", "cancel that question")
+
+
+def answer_next(item_id):
+    return _brain_call("POST", f"/later/{int(item_id)}/front", "move that question to the front")
+
+
+def undo_list():
+    return _brain_call("GET", "/undo", "read what can be undone")
+
+
+def undo_one(undo_id):
+    if not UNDO_ID_PATTERN.fullmatch(str(undo_id)):
+        raise ValueError(f"not an undo id: {undo_id!r}")
+    return _brain_call("POST", f"/undo/{undo_id}", "undo that")
 
 
 def shares():

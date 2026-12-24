@@ -9,6 +9,8 @@ Every tool the brain runs has a small written policy: the folders it may read or
 
 The policies only narrow what the older checks allow: the private-folder, home-network and own-app checks still run as before. Python reading its own code, the system's time zone and certificate files, and the brain writing its own logs are always allowed. Desktop folders are checked by name in the brain; links on the desktop itself are followed by the desktop tools' own checks there.
 
+A [plugin](plugins.md)'s tool gets its policy from the permissions you allowed when it was installed: the code runner, those web addresses, those folders and nothing else.
+
 This page is made from the code (`python3 tool_sandbox.py` in `brain/`), and a test fails when it differs.
 
 ## The Policies
@@ -83,6 +85,8 @@ These keep exactly the checks they had before this page existed, until each gets
 - `email_reply`
 - `email_send`
 - `fetch__*` (each one without its own policy above)
+- `home_control`
+- `home_devices`
 - `homelab__*` (each one without its own policy above)
 - `identify_song`
 - `keep_add`

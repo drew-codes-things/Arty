@@ -173,7 +173,10 @@ asked for a recording. A download link stops opening after 24 hours.
 
 - `GET /v1/tools`: every tool in OpenAI function format, each with the `groups` it belongs to.
 - `POST /v1/tools/{name}` with `{"arguments": {...}}`: run one directly. Returns `{"result": "..."}`.
+  An argument the tool does not list is dropped.
   If it would act in your name (see approvals below) you get `409` with `type: needs_approval` and a `reason`; resend with `"approved": true` once the user agrees.
+
+`workspace__browser_grade` (`url`) grades one page for its looks and for what works. It is offered only with `"site_grading": {"enabled": true}` in brain.json, and asks first when the address is not in your own message. An address that is not plain http or https is refused, and so is one on the home network. Arty opens a home address only when your chat message is a plain request with that address and nothing else, so this call, an Allow card and a background task never can. See [Grading a website](website-grading.md).
 
 Tool names are `server__tool` (e.g. `research__web_search`, `workspace__browser_open`, `homelab__proxmox_status`) plus Arty's own (`schedule_task`, `start_background_task`, `list_models`, ...).
 
@@ -310,7 +313,7 @@ same transaction that raises its card, so a press the moment the card appears is
 
 | | |
 |---|---|
-| `GET /v1/allow-cards?after=<version>&wait=<seconds>` | the owner's cards changed since `after`, oldest change first: `{"cards": [{id, kind, task_id, text, state, answered_by, line, created, closed, expires, version}], "last": <version>}`. With `wait` (up to 55 s) it waits for a change; a `wait` that is not a finite number of seconds is `400`, as it is on `GET /v1/announcements`. `line` is "Allowed by ...", "Denied by ...", "Withdrawn" or "Expired" once the card is closed. |
+| `GET /v1/allow-cards?after=<version>&wait=<seconds>` | the owner's cards changed since `after`, oldest change first: `{"cards": [{id, kind, task_id, text, short, state, answered_by, line, created, closed, expires, version}], "last": <version>}`. With `wait` (up to 55 s) it waits for a change; a `wait` that is not a finite number of seconds is `400`, as it is on `GET /v1/announcements`. `line` is "Allowed by ...", "Denied by ...", "Withdrawn" or "Expired" once the card is closed. `short` is the start of a plugin's card, the permissions in Arty's own words, and empty for every other card. |
 | `POST /v1/device/in-use` `{"in_use": true, "seconds_ago": 0}` | the device you hold says so, and gets the waiting cards; see [Which device you are holding](#which-device-you-are-holding). |
 | `POST /v1/allow-cards/{id}/allow` / `deny` `{"via": "telegram"}` | answer a card; `{"message", "card"}` comes back. 404 for an unknown id or another owner's card. |
 
@@ -330,7 +333,8 @@ When a card closes, the apps get an announcement of kind `answered` with the car
 "Allowed by Discord: restart the web server", so Updates drops the buttons of the card it closes and Android replaces
 that approval's notification. The Telegram and Discord bots follow `GET /v1/allow-cards`, send each new card to the
 owner with Allow and Deny buttons, and edit that message to "Allowed by ...", "Denied by ...", "Withdrawn" or
-"Expired" with no buttons when it closes anywhere. Their buttons carry `c:<card id>:allow` or `deny`; anything else,
+"Expired" with no buttons when it closes anywhere. A card too long for one message (1,800 characters on Discord, 3,500
+on Telegram) shows `short`, or the start of its text with a cut mark, says to open the app, and has only a Deny button. Their buttons carry `c:<card id>:allow` or `deny`; anything else,
 and any press by someone other than the owner, never reaches the brain.
 
 ### Which device you are holding
@@ -372,7 +376,7 @@ Each run becomes a background task. A one-off schedule that only comes due more 
 - `GET /v1/memory`: the long-term memory graph (entities and observations).
 - `GET /v1/hearing-words`: `{"words": [...]}`, at most 40 names and 480 characters: the names of memory entities of a people type (person, people, contact, family, friend, pet), approved device names and common app names, for the speech-to-text primer. Never facts or observations, and never other entity types. Any name containing a digit, or looking like a password, key, address or link, is left out. Any key the brain accepts may call it.
 - `POST /v1/memory/add` `{"entity", "fact", "type"?}` (201), `POST /v1/memory/edit` `{"entity", "old", "new"}` and `POST /v1/memory/delete` `{"entity", "fact"?}` (without `fact` the whole entity goes) change that same memory, which every chat reads, so the next chat anywhere (apps, starfire, ArtyCode, the bots) sees the change. Any key the brain accepts may call them: Arty's own keys (`BRAIN_API_KEY`, and `ARTY_API_KEY`, which the bots also use) and every approved device key, including a device with remote control off. There is no separate owner check; a missing, wrong or revoked key gets 401. An existing name or fact is found by its text with runs of spaces, tabs and line breaks read as one space, whatever its length (names whatever their case), so entries the chat or the model saved can always be edited or removed. Text that is written (the name, fact and type) is at most 60, 300 and 40 characters with spaces and line breaks tidied to single spaces, and is refused (400) when it holds control or invisible formatting characters (Unicode Cc and Cf) or when the name, type or fact looks like a password, key, code or card detail. An unknown entity or fact is 404, a fact already saved 409, the memory store being down 503. An edit saves the new fact before removing the old one, so a failure part way leaves the old fact (or both), never neither. A removed or replaced fact also leaves the learned log (so the weekly recap stops listing it), and the chat message it was learned from is left out of what new chats get as background (see "Forgetting and chat history" in [Using Arty](using-arty.md)). If that list could not be fully updated, or older forgets can no longer be checked word by word because the key for it changed, the answer also has `"warning"`: a plain sentence to show the user.
-- `GET /v1/memory/facts?offset=0&limit=50&q=words`: the memory page, one fact per item: `{"facts": [{"entity", "type", "fact", "learned", "source"}], "total", "offset", "limit", "next_offset"}`. Facts Arty noted the time of come first, newest first (`learned` is Unix time; `source` is `chat` for facts picked out of a chat or "remember that ...", `tool` for facts the model saved with its memory tools in a chat or a background job, `app` for `POST /v1/memory/add`); the rest follow with `learned` and `source` null. A name with no facts is one item with `fact` null. `q` keeps items whose name or fact contains it (any case). `limit` is 1 to 200; `next_offset` is null on the last page. Edit or delete an item with `POST /v1/memory/edit` and `POST /v1/memory/delete` above.
+- `GET /v1/memory/facts?offset=0&limit=50&q=words`: the memory page, one fact per item: `{"facts": [{"entity", "type", "fact", "learned", "source", "came_from"}], "total", "offset", "limit", "next_offset"}`. Facts Arty noted the time of come first, newest first (`learned` is Unix time; `source` is `chat` for facts picked out of a chat or "remember that ...", `tool` for facts the model saved with its memory tools in a chat or a background job, `app` for `POST /v1/memory/add`); the rest follow with `learned` and `source` null. `came_from` says in words where the fact came from, the day and how sure Arty is (`you said on 18 Dec 2026, sure`), or is null when Arty has no record of it. A name with no facts is one item with `fact` null. `q` keeps items whose name or fact contains it (any case). `limit` is 1 to 200; `next_offset` is null on the last page. Edit or delete an item with `POST /v1/memory/edit` and `POST /v1/memory/delete` above.
 - `POST /v1/memory/forget-recent` `{"minutes": 10}`: forgets everything Arty learned in the last `minutes` (a whole number from 1 to 1440, default 10), whichever path saved it: a chat, "remember that ...", the model's memory tools in a chat or a background job, or an app's `POST /v1/memory/add`. The facts are deleted from the memory store, and a name made in that window whose facts all went is deleted too. Answers `{"minutes", "removed": <count>, "facts": [{"entity", "fact"}], "entities_removed": [...], "group_facts_removed": <count>}`, plus `"warning"` when the list of what to leave out of recall could not be fully updated (see the memory calls above). A fact the model restated in the window but that was saved before it stays. Edits (`POST /v1/memory/edit`) and memory tidying are not learning and are left alone. If a fact is still being picked out of the last chat, the forget waits up to 30 s for it first, and facts picked out later from a chat inside a forgotten window are dropped when they arrive (windows are remembered for a day, until a restart). The times come from `LEARNED_LOG` (default `/srv/ai/brain/state/learned.jsonl`, the last 8 days, at most 5000 entries); if it can't be read, nothing is forgotten and the answer is 503. Saying "forget everything from the last 10 minutes" (or "forget what I said in the last hour") in any chat does the same and lists what went. Same keys as the memory calls above.
 - `GET /v1/conversations?q=key+words&limit=10`: past exchanges matching all the words (no `q`: the most recent).
 - `DELETE /v1/conversations/{chat_id}`: deletes one chat from Arty's history (owner keys only: the main key or a device key; a request marked as from another account is 403). `chat_id` is the id the app sent as `"chat_id"` or `X-Arty-Chat-Id`. It removes that chat's saved exchanges (so they no longer appear in `GET /v1/conversations`, recall or recent exchanges), the ratings made on them, the brain's kept replay records for the chat and any answer still waiting in the answer-later queue, the [jobs it sent to your PC](#jobs-on-your-pc) (409 while one runs), and answers `{"ok": true, "exchanges_removed", "ratings_removed", "queued_answers_cancelled", "pc_jobs_removed", "facts_learned": [{"entity", "fact"}]}`. `facts_learned` lists the facts Arty learned from that chat's messages that are still in its learned-facts log (kept 8 days; a message of fewer than three real words leaves no link), for an app to offer to forget them with `POST /v1/memory/forget-learned`. The delete first waits (up to 30 seconds) for a memory extraction still running, as `forget-recent` does. A fact is matched by the exact message that taught it, so a fact learned from a message that also appears in another chat is listed too; the list is only an offer, and nothing is forgotten until the user confirms. An id with nothing saved is 404. A chat that is still replying (a chat job or a direct completion, with or without a turn id) is 409 and nothing changes: stop the reply or wait, then delete. The archive files are rewritten under the lock that every new exchange also takes, so new replies wait for the rewrite (fine for archives below tens of megabytes), and a rewrite that fails halfway can simply be retried. What it does not reach: exchanges saved before this route existed (they carry no chat id), facts Arty saved from the chat that are older than the learned-facts log or came from a very short message (remove them with `POST /v1/memory/delete`); the delete itself leaves every fact in place, follow-ups and mood notes noted from it, the time of its newest message (for 72 hours, see the care check in [background-jobs.md](background-jobs.md)), the private add-on's persona chats, the writing-style examples until the next relearn, the own model's training copy of the conversations and the data already built from it, and weights already trained on it.
@@ -429,7 +433,7 @@ Thumbs up or down on a reply, kept with the turn it rates. Up-rated pairs can be
 | | |
 |---|---|
 | `POST /v1/ratings` `{"reply": "...", "rating": "up" \| "down", "message"?: "...", "note"?: "...", "client"?: "...", "private"?: false}` | rate a reply (201; 200 when that turn was rated before, which replaces the rating and note). The turn is found in Arty's history by its reply text (spaces and line breaks tidied, and a trailing "Sending in 10 s, say undo to stop." note left off); `message`, the user's message, picks between turns with the same reply. Answers `{"id", "rating", "note", "client", "created", "updated", "turn": {"time", "message", "reply", "model"}}` |
-| `GET /v1/ratings?rating=up&limit=30&offset=0` | list, newest first, with `total` |
+| `GET /v1/ratings?rating=up&limit=30&offset=0` | list, newest first, with `total`. A `note` is shown only to Arty's own keys and to the device that gave it; to any other device it is `""` |
 | `DELETE /v1/ratings/{id}` | remove a rating (the turn stays in the history) |
 | `GET /v1/ratings/export` | the up-rated pairs as JSON Lines (`application/x-ndjson`), one `{"time", "user", "assistant", "tools", "model", "source": "arty-rated", "rating": "up", "note"?}` per line: the record shape of Arty's conversation files, which the own model's training data reader takes as one more conversations folder. The `X-Arty-Left-Out` header counts what was held back (`private=N, remote=N, secrets=N`). Needs the main key (a device key gets 403) |
 
@@ -457,6 +461,18 @@ Ways of doing a job that worked, which you said yes to keeping. Arty offers one 
 - A skill holds no typed words, results or addresses: every input is a blank with where it comes from. `fixed` holds only yes/no choices and words from the tool's own list of choices.
 - The routes take the main key, the app key or an approved device key; a request marked as from another account is 403. An unknown id is 404.
 - At most 50 skills, 8 steps and 4,000 characters each. They live in `arty.db`, so backup and restore include them.
+
+## Plugins
+
+Tools and skills from a file somebody else made ([how they work and how to write one](plugins.md)). Off until switched on. Every route needs the main key (a device key gets 403).
+
+| | |
+|---|---|
+| `GET /v1/plugins` | `{"on": false, "plugins": [...], "waiting": [...]}`. A plugin is `{"name", "version", "about", "permissions", "may", "tools", "skills", "content_hash", "installed"}`, where `may` says the permissions in plain words. `waiting` holds `{"task_id", "name", "version", "card"}` for each one whose Allow card is open |
+| `PUT /v1/plugins` `{"on": true}` | switch plugins on or off; off keeps them installed but offers and runs nothing |
+| `POST /v1/plugins` `{"file": "dice.zip"}` | ask to install or update from a folder or `.zip` in the plugin folder on the brain's computer (`PLUGIN_FOLDER`, by default `plugins` next to `arty.db`). Answers 202 with `{"task_id", "name", "version", "card"}` and raises an Allow card, answered like any other; nothing is installed before the yes. 400 with the reason when the plugin can't be used, 409 when plugins are off or the version isn't newer |
+| `GET /v1/plugins/{name}` | one plugin |
+| `DELETE /v1/plugins/{name}` | remove it with its tools, skills, permissions and open card |
 
 ## Saved failure cases
 
@@ -554,6 +570,7 @@ Both routes take the main key or a device key, like the chat routes.
 
 - `busy` and `reason`: the GPU is busy when `/root/gpu-lock` exists (`/run/arty/gpu-lock` when the brain runs as its own account; `gpu_lock`, the path from `jobs.gpu_lock`; a lock the brain isn't allowed to look at doesn't count, and that is logged once), the own model is training (`training`: the training controller at `jobs.trainer_url` says so in its `/status`; when no controller is set or it doesn't answer, the `busy_gpu.training_hours` windows in `brain.json` count, e.g. `["12:00-17:00", "02:30-08:00"]`, none by default), a model that needs the PC is running (`pc_model`), or a background task is in a model call right now (`long_job`; a task waiting on web pages or other tools doesn't count). `message` says it in words. The brain checks in the background every 15 seconds; chats and this route only read the last result and never wait for a check (a result older than 45 seconds counts as not busy).
 - `free_at`: Unix time when the training window ends (from the controller's own hours, else from `busy_gpu.training_hours`); null when unknown.
+- `words`: the reason and the time as one sentence for every app to show as it is, such as "The GPU is training my own model, so replies are slow. A reply would take about 3 minutes." Only there while `delayed` is true.
 - `ahead`: chats being answered now. `delayed` is true when the GPU is busy or anything is ahead.
 - `estimate_seconds` and `estimate`: the median time of the last replies that used the home model in the same state (busy for the same reason, or not busy), times `ahead` plus one. Only replies that started while no other chat was being answered are timed, so the time doesn't already include waiting in line; agent mode and remote models are left out. With fewer than 3 such replies timed since the brain started there is no number: both are null, never a guess. `samples` is how many replies were timed in that state. Replies answered without the model (quick answers) are not timed.
 - `"wait_estimates": false` in `brain.json` leaves the numbers out (the busy fields stay).
@@ -704,10 +721,12 @@ When the GPU is busy (same check as `GET /v1/wait`), a chat message that would n
 
 | | |
 |---|---|
-| `GET /v1/later` | `{"items": [{"id", "message", "status", "answer", "tools_used", "client", "created", "finished"}], "waiting"}`, newest first (a question passed on from someone else starts with "Someone's message you passed on:"); `?status=waiting\|answering\|done\|failed\|cancelled\|expired`, `?limit=` (default 30) |
+| `GET /v1/later` | `{"items": [{"id", "message", "status", "state_words", "answer", "tools_used", "client", "created", "finished"}], "waiting", "jobs": [{"id", "title", "status", "state_words", "answer", "created"}]}`, newest first. `state_words` is the state as every app shows it ("Waiting, number 2 in line, starts in about 4 minutes"). `jobs` holds background tasks that wait, run or need an answer, and those that finished in the last day; it is empty when `status` is given (a question passed on from someone else starts with "Someone's message you passed on:"); `?status=waiting\|answering\|done\|failed\|cancelled\|expired`, `?limit=` (default 30) |
 | `POST /v1/later` | queue a message from an app's own "answer later" button: `{"message": "...", "client": "android", "context": [{"role": "user"\|"assistant", "content": "..."}]}` (context optional, the last 6 are kept). 201 with the item; 200 with the item already waiting when the same message is queued twice; 400 when it can't wait (says why), 409 when the queue is full, 403 when switched off |
 | `POST /v1/later/{id}/front` | answer it next: 200 with the item, 409 when it isn't waiting, 404 when unknown |
 | `DELETE /v1/later/{id}` | cancel one that is still waiting: 200 with the item, 409 once it is being answered or done, 404 when unknown |
+
+Arty's own keys see every question and job. A device key sees, cancels, moves and shares only the questions and sees only the jobs asked for from that device; the rest are 404 to it. Questions that were queued before the brain kept who asked show only with Arty's own keys. The same question asked from two devices is kept once for each.
 
 ## Share links
 
@@ -731,7 +750,7 @@ A read-only link to one finished result, for someone without a key. The brain co
 
 ## Announcements (what Arty tells you)
 
-- `GET /v1/announcements?after=<id>&wait=<seconds>`: everything Arty has notified you about since `after` (reminders, briefings, task results, approvals, Uptime Kuma alerts), oldest first, as `{"announcements": [{id, kind, category, title, message, task_id, actions, check_in, created}], "last": <id>}`. With `wait` (up to 55 s) it waits for one to arrive. Call with `after=0&wait=0` first to learn `last`, then follow from there. `kind` is `reminder`, `approval` (with `task_id` and `actions`, e.g. `approve`/`deny`), `answered` (an Allow card for `task_id` was answered, withdrawn or expired; see [Allow cards](#allow-cards)), `check_in` (see [Check-ins](#check-ins)), `opener` (see [Chats Arty starts](#chats-arty-starts)), `alert` or `message`. `category` is one of the `POST /v1/notify` categories, set by whatever sent it (announcements from before categories are `other`); older apps ignore it.
+- `GET /v1/announcements?after=<id>&wait=<seconds>`: everything Arty has notified you about since `after` (reminders, briefings, task results, approvals, Uptime Kuma alerts), oldest first, as `{"announcements": [{id, kind, category, title, message, task_id, actions, check_in, created}], "last": <id>}`. With `wait` (up to 55 s) it waits for one to arrive. Call with `after=0&wait=0` first to learn `last`, then follow from there. `kind` is `reminder`, `approval` (with `task_id` and `actions`, e.g. `approve`/`deny`), `answered` (an Allow card for `task_id` was answered, withdrawn or expired; see [Allow cards](#allow-cards)), `check_in` (see [Check-ins](#check-ins)), `opener` (see [Chats Arty starts](#chats-arty-starts)), `alert` or `message`. A `message` over 4,000 characters ends in a line that says it is cut. An approval is kept whole up to 20,000; a longer one ends in such a line too and has no `approve` in `actions`, and its whole text is in the `waiting.message` of its task. `category` is one of the `POST /v1/notify` categories, set by whatever sent it (announcements from before categories are `other`); older apps ignore it.
 - `POST /hooks/alert?token=<ALERT_TOKEN>`: Uptime Kuma's webhook (secret in brain.env). Recorded in the feed only.
 - `POST /hooks/notify?token=<ALERT_TOKEN>` `{title, message, urgent}`: alerts from the homelab (the Proxmox host's `arty-notify`, its notification target "arty", the security watch), shown as alerts.
 - Both hooks above are server alerts, which are held by default: kept (the newest 100, urgent ones too) and never pushed. Ask "any server problems?" or "server alerts" in any chat to see the new ones: urgent ones first, then the newest, ten at a time ("show more server alerts" for the rest). Alerts delivered live are kept too, already marked as seen. At most 100 are kept: seen ones are dropped first, then unseen ordinary ones, and unseen urgent ones last. If the state file cannot be read, new alerts are kept in memory (and the reply says the file cannot be read) until it is fixed or the brain restarts. Say "turn server alerts on" to get them as they happen, and "turn server alerts off" to hold them again; set `"server_alerts": "on"` or `"held"` in `brain.json` to fix it there, and the brain.json value wins over chat. They are kept in `SERVER_ALERTS_STATE` (default `/srv/ai/brain/state/server-alerts.json`). While they are held, a service going down starts no self-heal offer either.
@@ -762,6 +781,34 @@ Fields of a provider:
 | `timeout_seconds` | how long to wait without hearing anything, 1 to 600, 60 if left out. A reply never takes longer than 10 minutes |
 | `headers` | extra headers the service asks for, such as a version. Write only, kept and dropped like the key |
 | `reply_limit_field` | `max_tokens` (default) or `max_completion_tokens`, for `chat` services that want the newer name |
+
+## Settings
+
+All need Arty's own key; a device key gets a 403. What can be changed and what can't is in
+[Changing settings in the apps](settings-in-apps.md). Reading always works. Everything else answers 403 until
+`"settings_in_apps": true` is in `brain.json`. `<group>` is `models`, `rules` or `connections`.
+
+| Request | What it does |
+|---|---|
+| `GET /v1/settings` | `{"groups", "can_change", "why_not", "safety_floors", "file_only", "services"}`. A service only says `is_set` |
+| `GET /v1/settings/<group>` | `{"revision", "can_change", "why_not", "settings": [...]}`. A setting has `name`, `label`, `help`, `kind`, `value`, `is_set` (false: the value is the default), `limits`, `fixed` (entries that stay), `changed_by` and `needs_restart`. Models and rules also list the engine's `models` and `engine_answers`; connections list `styles` and `reply_limit_fields` |
+| `POST /v1/settings/<group>/check` | `{"values": {name: value}}` checks without saving: `{"changes", "asks", "needs_key"}` |
+| `PUT /v1/settings/<group>` | `{"revision", "values", "via"}` saves all or nothing and answers the new group with `saved` and `warning`. `null` goes back to the default. `via` is the app, as for Allow cards |
+| `POST /v1/settings/connections/test` | `{"id", "provider", "model"}` asks the service one short question with the fields sent, saved or not: `{"works", "model", "message"}`. The first model is used if `model` is left out. An address inside the home network answers 409 `needs_yes` first: send it again with `agreed`, no key needed. More than 6 a minute get a 429, before any such question |
+| `GET /v1/settings/versions` | the last 50 changes, newest first: `id`, `time`, `who`, `source` (`app`, `undo` or `outside`), `group` and `changes` |
+| `POST /v1/settings/versions/<id>/check` | what undoing it would change, with `group` and `revision`. `{"keys": {connection: key}}` gives back the key of a removed connection |
+| `POST /v1/settings/versions/<id>/undo` | `{"revision", "keys", "via"}` undoes it |
+
+| Answer | Meaning |
+|---|---|
+| 400 with `problems` | nothing was saved. Each key is a setting, or `setting/entry` for one entry of it, with the reason |
+| 409, `type` `changed_elsewhere` | the group changed since `revision`. Read it again |
+| 409, `type` `needs_yes` | `asks` holds a sentence for each risky change. Show them, then send the request again with `agreed`, the list of those exact sentences, and `owner_key`, Arty's own key typed again |
+| 403, `type` `needs_key` | the yes was given, but `owner_key` is missing or wrong |
+| 503 | `brain.json`, the saved connections or the list of changes can't be read or written, such as on a full disk. Nothing was changed |
+
+The changes are kept in `SETTINGS_VERSIONS_FILE` (default `/srv/ai/brain/state/settings-versions.json`), without keys or
+header values.
 
 ## Watchers and quiet hours
 
@@ -937,7 +984,7 @@ When it stays silent and how it avoids repeats: [background jobs](background-job
 - For apps: `GET /v1/calendar?days=30` (Arty's and Google's events as JSON: id (Arty's only), title, start, end, all_day, location, repeats, calendar), `POST /v1/calendar` with `{title, when, duration_minutes, location}`, `DELETE /v1/calendar/{id}`.
 - Google Calendar is optional and shown alongside: each calendar's "secret address in iCal format", stored root-only in `/srv/ai/secrets/calendar.env` by `bin/set-calendar` (run from the laptop; it never prints the links).
 - 15 minutes before each timed event, Arty sends "📅 Coming up" to Updates in the phone and desktop apps. The briefings include the day's events.
-- Your own Starfire Calendar app (over CalDAV), your own mailbox (IMAP and SMTP) and your own Starfire Drive app: `calendar_app_events` and `email_inbox` can be called with `POST /v1/tools/<name>`; the tools that send, change, save or share answer `400` there, because they only run in a chat after a yes. The Starfire Tasks, Read Later and Notes tools (`tasks_today`, `read_later_list`, `keep_search` and the rest) are not callable here at all. See [Email, Calendar and Drive](acting-in-your-apps.md).
+- Your own Starfire Calendar app (over CalDAV), your own mailbox (IMAP and SMTP) and your own Starfire Drive app: `calendar_app_events` and `email_inbox` can be called with `POST /v1/tools/<name>`; the tools that send, change, save or share answer `400` there, because they only run in a chat after a yes. The Starfire Tasks, Read Later and Notes tools (`tasks_today`, `read_later_list`, `keep_search` and the rest) and the Home Assistant tools (`home_devices`, `home_control`) are not callable here at all. See [Email, Calendar and Drive](acting-in-your-apps.md).
 
 ## Lectures
 
@@ -1056,6 +1103,20 @@ An app shows an Undo button by calling `GET /v1/held` after a reply and while an
 - Restarts fail safe: what is held lives in memory only and is never carried out after a restart. Each held item's summary is noted in `HELD_ACTIONS_STATE` (default `/srv/ai/brain/state/held-actions.json`) until it runs or is stopped; when the brain starts and finds items there, it drops them and tells the user in Updates ("Not done: Arty restarted", listing them). An item that was already running when the brain stopped is listed apart as "Check these: Arty restarted" (it may have gone through), never as not done. If that file can't be written, the hold still works, but a restart in those seconds would drop the item without the notice (logged).
 - `brain.json`: `"undo_window": {"seconds": 10}` (up to 120); `"undo_window": false`, `{"enabled": false}` or `{"seconds": 0}` turns it off, and sends and deletes run at once as before.
 
+## What can be undone
+
+The Undo page of the apps: what Arty added in the last two hours, and the sends and deletes above that are held or finished in the last 5 minutes.
+
+| | |
+|---|---|
+| `GET /v1/undo` | `{"items": [{"id", "kind", "what", "state", "can_undo", "created", "seconds_left"}], "window_minutes": 120}`, newest first. `what` and `state` are the words every app shows. `kind` is `send`, `delete`, `schedules`, `events`, `list_items`, `notes`, `deadlines` or `cards`; `seconds_left` is set only for a send or delete that can still be stopped |
+| `POST /v1/undo/{id}` | undo that one: 200 `{"undone": true, "message"}` with what happened in words, 409 when a send or delete already ran, 404 when it is gone, too old or not this device's |
+
+- List items added together, and revision cards on one topic added together, are one entry and go together.
+- An `id` names exactly the entry it was listed with. Once anything in that entry has changed since (a renamed event, a ticked list item), part of it is gone, or something new has its number, the id answers 404 and nothing is removed: load the list again.
+- Not listed: a note or reminder older than two hours, a reminder that has already gone off, the note of a meeting, anything added before this version, and what Arty did in the Starfire Calendar or Drive apps (ask for that in chat, where it needs a yes) or by email (it can't be unsent).
+- Arty's own keys see everything. A device key sees and undoes only what was added or held for that device, in a chat or by the app itself; what a background task added shows only with Arty's own keys. Who added what is kept as a fingerprint of the key in `arty.db`, never the key.
+
 ## Approved computers
 
 - `POST /v1/device/start` (no key) with `{"name"}` starts the "approve this computer" flow and returns a `device_code`, a `user_code` and a link for a signed-in app; `POST /v1/device/token` (no key) with `{"device_code"}` returns the computer's own key once the owner has approved it. Starting never shows the owner anything: a request is only seen when the owner opens the approve page and types the code the computer shows. At most 20 starts a minute, 50 waiting requests, and 3 waiting requests per address (per /64 network for IPv6, however the address is written), each running out after 10 minutes.
@@ -1064,8 +1125,18 @@ An app shows an Undo button by calling `GET /v1/held` after a reply and while an
 - `POST /v1/devices/{id}/remote-control` with `{"allow": true | false}` lets that device follow and steer Arty CLI sessions (below). It is off for every new key, and only the brain's own keys may change it.
 - A device key works everywhere the shared key does. Its `/v1/identity` proof is the HMAC keyed with the SHA-256 hex of the key.
 - `POST /v1/devices` with `{"name"}` makes a named device key straight away and returns `{"id", "name", "api_key"}`; the key is shown only in this answer. Only the brain's own keys (`BRAIN_API_KEY` or `ARTY_API_KEY`) may call it: a device key gets 403. At most 100 device keys can be live at once (429 after that).
-- `GET /v1/devices` also gives each device's `kind`: `"phone"` for a phone linked by QR code, `""` for the rest.
+- `GET /v1/devices` also gives each device's `kind`: `"phone"` for a phone linked by QR code, `"home_voice"` for a home voice key, `""` for the rest.
+- `POST /v1/devices` with `"kind": "home_voice"` as well makes a home voice key (below) instead. Any other `kind` is a 400.
 - `GET /v1/device/approver` (no key) returns `{"approve_page"}`: starfire's approve page when `BRAIN_STARFIRE_URL` is set, otherwise an empty string. The approve sheet uses it to send a browser with no Arty key to starfire.
+
+## Home voice
+
+For the [Home Assistant component](../extensions/home-assistant/README.md). A home voice key starts with `arty_home_` and opens only these two routes: every other `GET` or `POST` that needs a key answers 403, every `PUT` or `DELETE` 401. It is listed and turned off like the other device keys.
+
+- `GET /v1/home-voice` returns `{"ok": true}`: the key works.
+- `POST /v1/home-voice/chat` with `{"messages": [{"role": "user" | "assistant", "content"}]}`, the last one the user's, returns `{"reply"}` as plain words to be spoken. The last 12 messages count, each up to 4096 characters. System messages are dropped.
+- The model gets no tools, memories, earlier chats or facts about the owner, and is told to say that it can't change devices here. Nothing is saved, and the words are not logged. The safety checks and the crisis help of a group chat apply, with the owner's own `crisis_help`.
+- Each key gets 30 requests and 10 answers a minute and 120 answers an hour, and one home voice answer is written at a time; 429 after that. A body over 128 KB is a 413, and 503 means the model couldn't answer.
 
 ## Linking a phone by QR code
 

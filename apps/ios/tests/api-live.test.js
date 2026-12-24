@@ -36,8 +36,8 @@ test("held items are listed and one is undone by id", async () => {
 });
 
 test("the later queue is read and a waiting item cancelled", async () => {
-  const { api, calls } = apiAnswering(reply(200, { items: [{ id: 3 }], waiting: 1 }), reply(200, { id: 3 }));
-  assert.deepEqual(await api.later(), [{ id: 3 }]);
+  const { api, calls } = apiAnswering(reply(200, { items: [{ id: 3 }], waiting: 1, jobs: [{ id: 8 }] }), reply(200, { id: 3 }));
+  assert.deepEqual(await api.later(), { items: [{ id: 3 }], jobs: [{ id: 8 }] });
   await api.cancelLater(3);
   assert.equal(calls[0].url, "https://arty.example/v1/later");
   assert.equal(calls[1].url, "https://arty.example/v1/later/3");

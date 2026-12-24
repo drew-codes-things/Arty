@@ -856,7 +856,7 @@ class StepsOfTheOtherPlaces(unittest.TestCase):
             turn.time.pass_by(9)
             return "Sent to Sam."
         asked = unittest.mock.Mock(**{"run.background": False})
-        with Spoken() as turn, unittest.mock.patch.object(agent_loop.app_actions, "prepare", return_value=unittest.mock.Mock(card="email Sam")), \
+        with Spoken() as turn, unittest.mock.patch.object(agent_loop.app_actions, "prepare", return_value=unittest.mock.Mock(card="email Sam", needs_own_words=())), \
                 unittest.mock.patch.object(agent_loop, "typed_by_user", return_value=[]), \
                 unittest.mock.patch.object(agent_loop, "with_auto_ask", return_value="email Sam"), \
                 unittest.mock.patch.object(agent_loop, "holds_for_approval", return_value=False), \

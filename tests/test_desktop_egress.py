@@ -90,7 +90,7 @@ class Render(unittest.TestCase):
     def test_bad_settings_are_refused_before_anything_is_written(self):
         for settings in ({"DESKTOP_DNS": ""}, {"DESKTOP_DNS": "1.1.1.1; flush ruleset"},
                          {"DESKTOP_DNS": "1.1.1.1", "DESKTOP_TAP": "tap105i0\" accept"},
-                         {"DESKTOP_DNS": "1.1.1.1", "DESKTOP_LAN_ALLOW": "192.168.1.5"}):
+                         {"DESKTOP_DNS": "1.1.1.1", "DESKTOP_LAN_ALLOW": "192.168.7.5"}):
             done = rendered(**settings)
             self.assertNotEqual(done.returncode, 0, settings)
             self.assertEqual(done.stdout, "", settings)

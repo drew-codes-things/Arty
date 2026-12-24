@@ -73,8 +73,8 @@ class WakeToolTests(unittest.TestCase):
         original = wake_pc.send_magic_packet
         wake_pc.send_magic_packet = lambda mac, address, port=wake_pc.WOL_PORT: seen.append((mac, address, port))
         self.addCleanup(setattr, wake_pc, "send_magic_packet", original)
-        answer = wake_pc.wake_pc({}, {"wake_pc": {"mac": MAC, "broadcast": "192.168.1.255"}})
-        self.assertEqual(seen, [(MAC, "192.168.1.255", wake_pc.WOL_PORT)])
+        answer = wake_pc.wake_pc({}, {"wake_pc": {"mac": MAC, "broadcast": "192.168.7.255"}})
+        self.assertEqual(seen, [(MAC, "192.168.7.255", wake_pc.WOL_PORT)])
         self.assertIn("your PC", answer)
         self.assertIn("BIOS", answer)
 

@@ -18,6 +18,8 @@ MAX_PENDING = 50
 MAX_STARTS_PER_MINUTE = 20
 START_WINDOW_SECONDS = 60
 DEVICE_KEY_PREFIX = "arty_dev_"
+HOME_KEY_PREFIX = "arty_home_"
+HOME_VOICE_KIND = "home_voice"
 MAX_NAME_CHARS = 80
 UNNAMED = "A device"
 MAX_ACTIVE_DEVICES = 100
@@ -72,8 +74,8 @@ def address_group(address: str) -> str:
     return str(parsed)
 
 
-def new_device_key() -> str:
-    return DEVICE_KEY_PREFIX + secrets.token_urlsafe(32)
+def new_device_key(kind: str = "") -> str:
+    return (HOME_KEY_PREFIX if kind == HOME_VOICE_KIND else DEVICE_KEY_PREFIX) + secrets.token_urlsafe(32)
 
 
 def key_hash(key: str) -> str:

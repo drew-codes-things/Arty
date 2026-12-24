@@ -49,16 +49,20 @@ function findAll(element, test) {
   return element.children.flatMap((child) => (typeof child === "string" ? [] : [...(test(child) ? [child] : []), ...findAll(child, test)]));
 }
 
+function waiting(items, jobs = []) {
+  return { items, jobs };
+}
+
 const HOSTILE = "<img src=x onerror=alert(1)> Hi";
 
 test("later items show brain text as text, answers as safe markdown, and only waiting ones can be cancelled", async () => {
   installPage();
   const { renderLater } = await import("../js/laterpage.js");
   const container = new FakeElement("div");
-  const api = { later: async () => [
+  const api = { later: async () => waiting([
     { id: 1, message: HOSTILE, status: "waiting", answer: null, created: 1000 },
     { id: 2, message: "Done one", status: "done", answer: `**Weather:** dry\n\n- bins\n\n${HOSTILE}`, created: 900 },
-  ] };
+  ]) };
   const scheduled = [];
   await renderLater(container, api, { schedule: (work, delay) => scheduled.push(delay), cancel: () => {} });
   assert.equal(scheduled.length, 1);
@@ -85,7 +89,7 @@ test("only one refresh timer is ever pending, however often the page is refreshe
     schedule: () => { next += 1; pending.add(next); return next; },
     cancel: (timer) => pending.delete(timer),
   };
-  const api = { later: async () => [{ id: 1, message: "q", status: "waiting", answer: null, created: 1 }] };
+  const api = { later: async () => waiting([{ id: 1, message: "q", status: "waiting", answer: null, created: 1 }]) };
   await renderLater(container, api, options);
   const refresh = () => findAll(container, (element) => element.tag === "button" && allText(element).includes("Refresh"))[0];
   await refresh().listeners.click();
@@ -115,7 +119,7 @@ test("a tick while the page is off screen keeps the refresh going without loadin
   const { renderLater } = await import("../js/laterpage.js");
   const container = new FakeElement("div");
   let asked = 0;
-  const api = { later: async () => { asked += 1; return [{ id: 1, message: "q", status: "waiting", answer: null, created: 1 }]; } };
+  const api = { later: async () => { asked += 1; return waiting([{ id: 1, message: "q", status: "waiting", answer: null, created: 1 }]); } };
   const page = pageWithTimers();
   await renderLater(container, api, page.options);
   globalThis.document.visibilityState = "hidden";
@@ -137,7 +141,7 @@ test("coming back to the page reloads it at once", async () => {
   const { renderLater } = await import("../js/laterpage.js");
   const container = new FakeElement("div");
   let asked = 0;
-  const api = { later: async () => { asked += 1; return [{ id: 1, message: "q", status: "waiting", answer: null, created: 1 }]; } };
+  const api = { later: async () => { asked += 1; return waiting([{ id: 1, message: "q", status: "waiting", answer: null, created: 1 }]); } };
   const page = pageWithTimers();
   await renderLater(container, api, page.options);
   globalThis.document.visibilityState = "hidden";
@@ -152,7 +156,7 @@ test("a page that has been left stops refreshing for good", async () => {
   installPage();
   const { renderLater } = await import("../js/laterpage.js");
   const container = new FakeElement("div");
-  const api = { later: async () => [{ id: 1, message: "q", status: "waiting", answer: null, created: 1 }] };
+  const api = { later: async () => waiting([{ id: 1, message: "q", status: "waiting", answer: null, created: 1 }]) };
   const page = pageWithTimers();
   await renderLater(container, api, page.options);
   container.isConnected = false;
@@ -165,7 +169,7 @@ test("cancelling says plainly when it is too late", async () => {
   const { renderLater } = await import("../js/laterpage.js");
   const container = new FakeElement("div");
   const api = {
-    later: async () => [{ id: 1, message: "q", status: "waiting", answer: null, created: 1 }],
+    later: async () => waiting([{ id: 1, message: "q", status: "waiting", answer: null, created: 1 }]),
     cancelLater: async () => { throw Object.assign(new Error("too late to cancel: it is answering"), { status: 409 }); },
   };
   await renderLater(container, api, { schedule: () => 1, cancel: () => {} });
@@ -179,7 +183,7 @@ test("an empty later list says so and a failure offers to try again", async () =
   installPage();
   const { renderLater } = await import("../js/laterpage.js");
   const empty = new FakeElement("div");
-  await renderLater(empty, { later: async () => [] });
+  await renderLater(empty, { later: async () => waiting([]) });
   assert.ok(allText(empty).some((text) => text.includes("Nothing is waiting")));
   const broken = new FakeElement("div");
   await renderLater(broken, { later: async () => { throw new Error("Arty is off"); } });

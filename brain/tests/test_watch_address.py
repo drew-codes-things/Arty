@@ -54,13 +54,13 @@ class TheAddressRule(unittest.TestCase):
             self.refused(url)
 
     def test_ordinary_addresses_are_allowed(self):
-        for url in ("http://models.example:8090/api/tags", "https://models.example/", "http://192.168.1.20:8080/", "http://127.0.0.1:9/",
+        for url in ("http://models.example:8090/api/tags", "https://models.example/", "http://192.168.7.20:8080/", "http://127.0.0.1:9/",
                     "http://[::1]:8080/", "http://localhost:8080/", "http://10.0.0.5/"):
             self.assertIsNone(watch_address.url_problem(url), url)
 
     def test_every_address_a_name_gives_must_be_allowed(self):
         def lookup(host, port, **keywords):
-            return [(2, 1, 6, "", ("192.168.1.5", port)), (2, 1, 6, "", ("169.254.169.254", port))]
+            return [(2, 1, 6, "", ("192.168.7.5", port)), (2, 1, 6, "", ("169.254.169.254", port))]
 
         with unittest.mock.patch("socket.getaddrinfo", lookup):
             with self.assertRaises(watch_address.Refused):
@@ -68,10 +68,10 @@ class TheAddressRule(unittest.TestCase):
 
     def test_a_name_that_gives_only_allowed_addresses_is_pinned_to_the_first(self):
         def lookup(host, port, **keywords):
-            return [(2, 1, 6, "", ("192.168.1.5", port)), (2, 1, 6, "", ("10.0.0.7", port))]
+            return [(2, 1, 6, "", ("192.168.7.5", port)), (2, 1, 6, "", ("10.0.0.7", port))]
 
         with unittest.mock.patch("socket.getaddrinfo", lookup):
-            self.assertEqual(watch_address.checked_addresses("models.example", 80)[0], "192.168.1.5")
+            self.assertEqual(watch_address.checked_addresses("models.example", 80)[0], "192.168.7.5")
 
     def test_the_address_rule_covers_each_blocked_range(self):
         for text in ("169.254.1.1", "fe80::1", "224.0.0.9", "ff02::1", "0.0.0.0", "0.9.9.9", "::", "::ffff:169.254.169.254",

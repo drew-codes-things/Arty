@@ -1,4 +1,5 @@
-import { h, sectionHead, showToast, twoStepButton, withBusy } from "./dom.js";
+import { h, sectionHead, showToast, withBusy } from "./dom.js";
+import { forgetButton, forgetFactQuestion } from "./forgetask.js";
 import { forgetMinutes, forgetSummary, learnedLine, withMemoryWarning } from "./live.js";
 import { changeMemory, factEditor } from "./memoryedit.js";
 
@@ -18,9 +19,10 @@ function learnedItem(item, api, reload, now) {
     li.replaceChildren(factEditor({ name: item.entity }, item.fact, api, reload));
     li.querySelector("textarea").focus();
   });
-  const remove = twoStepButton("Delete", "Tap to delete", () => changeMemory(() => api.deleteMemory(item.entity, item.fact), "Forgotten", reload));
+  const remove = forgetButton("Forget", `Forget: ${item.fact}`, forgetFactQuestion(item.entity, item.fact),
+    () => changeMemory(() => api.deleteMemory(item.entity, item.fact), "Forgotten", reload));
   const meta = [item.entity, learnedLine(item, now())].filter(Boolean).join(" · ");
-  li.replaceChildren(h("span", {}, item.fact), h("small", { class: "learned-meta" }, meta), h("div", { class: "row" }, edit, remove));
+  li.replaceChildren(h("span", {}, item.fact), h("small", { class: "learned-meta" }, meta), h("div", { class: "row" }, edit, remove.open), remove.slot);
   return li;
 }
 

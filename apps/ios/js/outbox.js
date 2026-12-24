@@ -85,6 +85,12 @@ export function outboxIndex(messages) {
   return messages.findLastIndex((message) => HELD_STATES.has(message.delivery));
 }
 
+export function placeBeforeOpenMessage({ messages, pendingJobId }) {
+  const held = outboxIndex(messages);
+  if (held >= 0) return held;
+  return pendingJobId ? messages.length - 1 : messages.length;
+}
+
 export function blocksSending(messages) {
   const held = messages[outboxIndex(messages)];
   if (!held) return null;

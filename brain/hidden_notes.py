@@ -28,7 +28,7 @@ import revision_plan
 import run_requests
 import security_reference
 import sharing
-import shortcuts
+import shortcut_prompts
 import shown_output
 import steering
 import style
@@ -71,7 +71,7 @@ NOTE_TEMPLATES = (
 SIDE_PROMPT_TEMPLATES = (
     honesty.CLAIM_CHECK_PROMPT, honesty.CLAIM_CONFIRM_PROMPT, run_requests.RUN_REQUEST_PROMPT, reply_rules.ADDRESSED_PROMPT,
     research.PAGE_PROMPT, research.PREMISE_PROMPT, research.CORRECTION_PROMPT, research.SUBJECT_PROMPT,
-    research.ANSWER_PROMPT, shortcuts.RECAP_PROMPT, shortcuts.QUIZ_JUDGE_PROMPT, style.PROFILE_PROMPT, style.DRAFT_PROMPT,
+    research.ANSWER_PROMPT, shortcut_prompts.RECAP_PROMPT, shortcut_prompts.QUIZ_JUDGE_PROMPT, style.PROFILE_PROMPT, style.DRAFT_PROMPT,
     style.CHECK_PROMPT, lectures.SECTION_PROMPT, lectures.COMBINE_PROMPT, lectures.CARDS_PROMPT,
     meetings.SUMMARY_PROMPT, meetings.COMBINE_PROMPT, meetings.ACTION_ITEMS_PROMPT, check_in_words.QUESTION_PROMPT, opener_words.PROMPT,
     memory_tidy.REPLACED_PROMPT, memory_facts.EXTRACT_PROMPT, email_watch.JUDGE_PROMPT, desktop_look.PICK_PROMPT,

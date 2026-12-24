@@ -51,3 +51,17 @@ test("approving again after a failed try works without starting over", async () 
   assert.deepEqual(answers, [["ABCD-EFGH", true], ["ABCD-EFGH", true]]);
   assert.match(status.textContent, /^Approved/);
 });
+
+test("on the web page Approve stays off until the right code is typed", async () => {
+  const made = fakePage();
+  const { renderAuthorise } = await import("../js/authorise.js");
+  renderAuthorise(new FakeElement("div"), { pendingDevice: async () => ({ name: "laptop" }), answerDevice: async () => {} }, "ABCD-EFGH", () => {});
+  await settle();
+  const approve = lastButton(made, "Approve");
+  const input = made.find((element) => element.tag === "input");
+  assert.equal(approve.attributes.disabled, "");
+  input.listeners.input({ target: { value: "ABCD-EFGX" } });
+  assert.equal(approve.disabled, true);
+  input.listeners.input({ target: { value: "abcd efgh" } });
+  assert.equal(approve.disabled, false);
+});

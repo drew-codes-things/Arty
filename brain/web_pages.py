@@ -1,11 +1,8 @@
 import contextlib
 import contextvars
-import ipaddress
 import re
-import socket
 import threading
 import time
-import unicodedata
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -17,19 +14,12 @@ import sharing
 import turn_trace
 import web_host
 
+from home_addresses import is_home_address
+
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) Arty"
 REQUEST_HEADERS = {"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml;q=0.9,text/plain;q=0.8",
                    "Accept-Language": "en-GB,en;q=0.8"}
 PAGE_TYPES = {"text/html", "application/xhtml+xml", "text/plain"}
-WEB_SCHEMES = ("http", "https")
-HOME_NAME_ENDINGS = (".local", ".lan", ".home.arpa", ".home", ".internal", ".localdomain", ".localhost", ".ts.net")
-HOME_ROUTER_NAMES = frozenset({
-    "arcor.easybox", "asusrouter.com", "congstar.box", "dlinkrouter.com", "easy.box", "fritz.box", "fritz.nas", "fritz.repeater", "hi.link",
-    "homerouter.cpe", "linksyssmartwifi.com", "mafreebox.freebox.fr", "mobile.hotspot", "my.router", "mywifiext.net", "o2.box", "orbilogin.com",
-    "orbilogin.net", "pi.hole", "repeater.asus.com", "router.asus.com", "routerlogin.com", "routerlogin.net", "speedport.ip",
-    "tplinkap.net", "tplinkextender.net", "tplinklogin.net", "tplinkmodem.net", "tplinkrepeater.net", "tplinkwifi.net"})
-SHARED_ADDRESS_SPACE = ipaddress.ip_network("100.64.0.0/10")
-TRANSLATED_IPV4 = ipaddress.ip_network("64:ff9b::/96")
 PLAIN_WEB_ADDRESS = re.compile(r"https?://[^/?#@]+(?:[/?#].*)?", re.IGNORECASE | re.DOTALL)
 NOT_PLAIN = re.compile(r"[\\\s\x00-\x1f\x7f]")
 TIMEOUT_SECONDS = 15
@@ -149,39 +139,6 @@ def site_of(url: str) -> str:
         return ""
 
 
-def _literal_address(host: str):
-    try:
-        return ipaddress.ip_address(host.strip("[]").split("%")[0])
-    except ValueError:
-        pass
-    try:
-        return ipaddress.ip_address(socket.inet_ntoa(socket.inet_aton(host)))
-    except (OSError, UnicodeError, ValueError):
-        return None
-
-
-def _embedded_ipv4(address):
-    if address.version == 6 and address in TRANSLATED_IPV4:
-        return ipaddress.ip_address(int(address) & 0xFFFFFFFF)
-    return getattr(address, "ipv4_mapped", None) or getattr(address, "sixtofour", None) or address
-
-
-def is_home_address(url: str) -> bool:
-    try:
-        parts = urlsplit(str(url or "").strip())
-        host = unicodedata.normalize("NFKC", parts.hostname or "").translate(web_host.DOT_LOOKALIKES).rstrip(".")
-    except ValueError:
-        return False
-    if parts.scheme.lower() not in WEB_SCHEMES or not host:
-        return False
-    address = _literal_address(host)
-    if address is not None:
-        address = _embedded_ipv4(address)
-        return not address.is_global or address in SHARED_ADDRESS_SPACE
-    is_a_router = web_host.is_at_or_under(host.lower(), HOME_ROUTER_NAMES)
-    return host == "localhost" or "." not in host or host.endswith(HOME_NAME_ENDINGS) or is_a_router
-
-
 def is_plain_web_address(url: str) -> bool:
     text = str(url or "").strip()
     if NOT_PLAIN.search(text) or not PLAIN_WEB_ADDRESS.fullmatch(text):
@@ -229,8 +186,8 @@ def _redirect_handler(check):
     return CheckedRedirects
 
 
-def public_opener():
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _redirect_handler(check_public),
+def public_opener(check=check_public):
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _redirect_handler(check),
                                        sharing.PinnedHTTPHandler, sharing.PinnedHTTPSHandler)
 
 
@@ -245,17 +202,17 @@ def _decoded(data: bytes, charset: str | None) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def _is_download(response) -> str:
+def _is_download(response, readable=PAGE_TYPES) -> str:
     kind = (response.headers.get_content_type() or "").lower()
-    if kind not in PAGE_TYPES:
+    if kind not in readable:
         return kind or "unknown type"
     disposition = (response.headers.get("Content-Disposition") or "").lower()
     return "an attachment" if disposition.startswith("attachment") else ""
 
 
 class Fetcher:
-    def __init__(self, check=check_public, opener=None, pacing=None):
-        self.check = check
+    def __init__(self, check=check_public, opener=None, pacing=None, readable=PAGE_TYPES):
+        self.check, self.readable = check, readable
         self.opener = opener or (public_opener() if check is check_public else
                                  urllib.request.build_opener(urllib.request.ProxyHandler({}), _redirect_handler(check)))
         self.pacing = pacing
@@ -283,7 +240,7 @@ class Fetcher:
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
             raise PageRefused(f"the page didn't load ({getattr(error, 'reason', error)})") from None
         with response:
-            download = _is_download(response)
+            download = _is_download(response, self.readable)
             if download:
                 raise PageRefused(DOWNLOAD_REFUSAL.format(kind=download))
             try:

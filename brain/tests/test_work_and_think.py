@@ -68,7 +68,7 @@ WORD_PUZZLES = (
 NOT_SUMS = (
     "Hi Arty, how's it going?", "Write a Python function that adds 2 and 3",
     "(The user attached an image file called image.png, 10 KB, file id 1234.)",
-    "open http://192.168.1.243:7575/ please", "Give me three quick dinner ideas.",
+    "open http://192.168.7.243:7575/ please", "Give me three quick dinner ideas.",
     "How many days until Christmas?", "Tell me about the 1992 Olympics",
     "Summarise this in at most 20 words: The town council has approved a plan to plant 400 new trees and 25 benches.",
     "Give me a two sentence summary of this review: I stayed 3 nights, the room was clean and I rate it 8 out of 10.",

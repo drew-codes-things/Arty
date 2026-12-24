@@ -25,6 +25,7 @@ import agent_loop  # noqa: E402
 import app_actions  # noqa: E402
 import brain  # noqa: E402
 import held_actions  # noqa: E402
+import home_assistant  # noqa: E402
 import mail_box  # noqa: E402
 import media  # noqa: E402
 import own_calendar  # noqa: E402
@@ -262,7 +263,7 @@ class OfferedOnceConnected(AppTestCase):
         self.settings_file(own_drive, "drive.env", {})
         self.assertEqual(self.offered(), {"email_inbox", "email_read", "email_draft", "email_send", "email_reply"})
         self.own_apps()
-        self.assertEqual(self.offered(), set(app_actions.TOOLS) - set(web_app_tools.TOOLS))
+        self.assertEqual(self.offered(), set(app_actions.TOOLS) - set(web_app_tools.TOOLS) - set(home_assistant.TOOLS))
 
 
 SEND = {"to": SAM, "subject": "Late", "body": "Running late, sorry."}

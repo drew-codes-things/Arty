@@ -79,6 +79,10 @@ CARD_WAIT_SECONDS = 50
 CARD_RETRY_SECONDS = 5
 CARD_TEXT_CHARS = 1800
 CARD_HEADING = "Arty wants your OK (task #{task}):"
+CARD_CUT_MARK = "... [cut here]"
+CARD_OPEN_THE_APP = "This card is too long to show here, so it can't be allowed here. Open the Arty app to read all of it and answer."
+CARD_BUTTONS = (("Allow", "allow"), ("Deny", "deny"))
+CARD_BUTTONS_WHEN_CUT = (("Deny", "deny"),)
 TASK_CARD_KIND = "task"
 PENDING = "pending"
 VIA = "discord"
@@ -477,14 +481,27 @@ def answer_card(card_id: str, answer: str) -> tuple[str, dict | None]:
     return message or (card or {}).get("line") or f"Error {status}", card
 
 
+def is_too_long_to_show(card: dict) -> bool:
+    return len(str(card.get("text", ""))) > CARD_TEXT_CHARS
+
+
+def shown_words(card: dict) -> str:
+    if not is_too_long_to_show(card):
+        return str(card.get("text", ""))
+    words, room = str(card.get("short") or card["text"]), CARD_TEXT_CHARS - len(CARD_OPEN_THE_APP) - len("\n\n")
+    kept = words if len(words) <= room else words[:room - len(CARD_CUT_MARK)] + CARD_CUT_MARK
+    return f"{kept}\n\n{CARD_OPEN_THE_APP}"
+
+
 def card_text(card: dict) -> str:
-    text = f"{CARD_HEADING.format(task=card.get('task_id'))}\n{str(card.get('text', ''))[:CARD_TEXT_CHARS]}"
+    text = f"{CARD_HEADING.format(task=card.get('task_id'))}\n{shown_words(card)}"
     return text if card.get("state") == PENDING else f"{text}\n\n**{card.get('line', '')}**"
 
 
-def card_view(card_id: str):
+def card_view(card_id: str, buttons=CARD_BUTTONS):
     view = discord.ui.View(timeout=None)
-    for label, answer, style in (("Allow", "allow", discord.ButtonStyle.success), ("Deny", "deny", discord.ButtonStyle.secondary)):
+    for label, answer in buttons:
+        style = discord.ButtonStyle.success if answer == "allow" else discord.ButtonStyle.secondary
         view.add_item(discord.ui.Button(label=label, style=style, custom_id=f"c:{card_id}:{answer}"))
     return view
 
@@ -516,7 +533,8 @@ async def show_card(card: dict, sent: dict, owner) -> None:
     if not isinstance(card_id, str) or not CARD_ID.fullmatch(card_id):
         return
     if card.get("state") == PENDING and card.get("kind") == TASK_CARD_KIND and card_id not in sent:
-        message = await owner.send(card_text(card), view=card_view(card_id))
+        buttons = CARD_BUTTONS_WHEN_CUT if is_too_long_to_show(card) else CARD_BUTTONS
+        message = await owner.send(card_text(card), view=card_view(card_id, buttons))
         sent[card_id] = [message.channel.id, message.id]
     elif card.get("state") != PENDING and card_id in sent:
         channel_id, message_id = sent.pop(card_id)

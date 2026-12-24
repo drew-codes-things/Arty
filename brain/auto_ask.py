@@ -10,11 +10,13 @@ import address_check
 import app_actions
 import command_addresses
 import known_tools
+import memory_control
 import memory_recall
 import message_source
 import models
 import outbound_watch
 import page_keys
+import plugin_store
 import policy
 import prices
 import private_saves
@@ -91,6 +93,7 @@ PLAIN_FETCH = re.compile(r"(?:git clone|curl(?: -[sSLfI]+)*) (?P<url>https?://\S
 OPTION = re.compile(r"-{1,2}[a-zA-Z][\w-]*")
 SYMBOL = re.compile(r"[^\w\s]|(?<=\s)\s")
 END_OF_REMEMBERED = "\n\nIt is now "
+HEADINGS_OF_WHAT_IS_REMEMBERED = (prompting.MEMORY_HEADING, memory_control.CHAT_ONLY_HEADING, prompting.RECENT_HEADING)
 LOADING_TAGS = r"(?:img|image|picture|source|video|audio|track|iframe|frame|embed|object|link|input)\b"
 STYLING_TAGS = r"(?:style|script|svg|base|meta)\b"
 LOADING_ATTRIBUTES = r"\b(?:style|background|src|srcset|poster|data)\s*="
@@ -159,7 +162,7 @@ class Situation:
 
 def remembered_in(history: list) -> str:
     text = next((turn_sources.text_of(message) for message in reversed(history) if message.get("role") == "user"), "")
-    starts = [text.index(heading) for heading in (prompting.MEMORY_HEADING, prompting.RECENT_HEADING) if heading in text]
+    starts = [text.index(heading) for heading in HEADINGS_OF_WHAT_IS_REMEMBERED if heading in text]
     return text[min(starts):].split(END_OF_REMEMBERED, 1)[0] if starts else ""
 
 
@@ -546,6 +549,8 @@ def details(arguments: dict, already_shown: tuple[str, ...] = ()) -> str:
 
 
 def plain_action(name: str, arguments: dict) -> Action:
+    if plugin_store.is_plugin_tool(name):
+        return Action(message_source.plugin_card(name, arguments, plugin_store.call_mark(name, arguments)), tuple(arguments))
     given = details(arguments)
     text = f"using {message_source.short_tool_name(name).replace('_', ' ')}"
     return Action(f"{text} with {given}" if given else text, tuple(arguments))
@@ -592,7 +597,7 @@ def outside_action(name: str, arguments: dict, now: Situation) -> Action | None:
     if name in known_tools.ONLY_READS:
         return plain_action(name, arguments) if has_an_unknown_link(arguments, now) else None
     if message_source.is_sending_tool(name, now.definitions.get(name)):
-        return Action(message_source.confirm_card(name, arguments), tuple(arguments))
+        return Action(message_source.confirm_card(name, arguments, plugin_store.call_mark(name, arguments)), tuple(arguments))
     return plain_action(name, arguments)
 
 
@@ -614,7 +619,7 @@ def says_it_all_itself(name: str) -> bool:
 def shown_action(name: str, arguments: dict, action: Action, usual: str | None) -> Action:
     if not usual or usual.endswith(AFTER_READING) or name in TYPING or address_in(name, arguments):
         return action
-    return Action(usual, policy.shown_fields(name))
+    return Action(usual, tuple(arguments) if plugin_store.is_plugin_tool(name) else policy.shown_fields(name))
 
 
 def reason(name: str, arguments: dict, now: Situation, usual: str | None) -> str | None:

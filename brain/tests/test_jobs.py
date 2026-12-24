@@ -171,9 +171,9 @@ class SchedulerWiring(unittest.TestCase):
                 unittest.mock.patch.object(scheduler.connections, "hub", hub), \
                 unittest.mock.patch.object(scheduler.shopping, "fetch_tool_text", reader):
             built = scheduler.job_services()
-            built.call_tool("fetch__fetch", {"url": "http://192.168.1.1/admin"})
+            built.call_tool("fetch__fetch", {"url": "http://192.168.7.1/admin"})
             built.call_tool("homelab__service_status", {})
-        self.assertEqual(reader.call_args.args[0], {"url": "http://192.168.1.1/admin"})
+        self.assertEqual(reader.call_args.args[0], {"url": "http://192.168.7.1/admin"})
         self.assertEqual([call.args[0] for call in hub.call.call_args_list], ["homelab__service_status"])
 
 class DailyBriefing(unittest.TestCase):

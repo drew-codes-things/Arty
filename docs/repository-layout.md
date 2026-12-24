@@ -15,6 +15,7 @@
 | [**Arty CLI**](https://github.com/drew-codes-things/ArtyCode) | Arty in your terminal on Linux and Windows, its own repository (ArtyCode): reads, edits and runs code in your project, asking first. Runs on your Arty; `arty` starts it |
 | [`voice/`](../voice/) | The room mic and speakers hub, and the "Hey Arty" voice assistant |
 | [`extensions/gmail/`](../extensions/gmail/) | Chrome extension that lets Arty's PC read your Gmail |
+| [`extensions/home-assistant/`](../extensions/home-assistant/) | Home Assistant custom component that lets its voice devices talk to Arty |
 | [`extensions/browser/`](../extensions/browser/) | Browser extension (Chrome, Edge, Brave, Chromium, Firefox; Opera and Vivaldi from the unreleased 1.6) that lets Arty Desktop use your own browser |
 | [`chat-bots/telegram/`](../chat-bots/telegram/), [`chat-bots/discord/`](../chat-bots/discord/) | Arty on Telegram and Discord, owner-only unless group memory is on in a group |
 | `doclib/` | The docs library: official documentation (Python, MDN, Node.js, Rust, Go, Java, C# from Microsoft's .NET docs, PostgreSQL, Docker, Git, Linux man pages, Proxmox, Debian and more) downloaded into a local search index that coding answers read first, and public security reference text (OWASP, MITRE ATT&CK and CWE, NVD, CISA) for security questions |

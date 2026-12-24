@@ -20,6 +20,7 @@ import notify
 import online_models
 import pc_lease
 import reply_steps
+import settings_file
 import tryout_places
 from settings import CONFIG_FILE, ARTY_ENGINE_URL
 
@@ -723,13 +724,7 @@ def budget_for(config: dict, model_name: str) -> int:
 
 
 def _write_main_model(name: str):
-    with open(CONFIG_FILE) as handle:
-        raw = json.load(handle)
-    raw["model"] = name
-    temporary = f"{CONFIG_FILE}.tmp"
-    with open(temporary, "w") as handle:
-        handle.write(json.dumps(raw, indent=2) + "\n")
-    os.replace(temporary, CONFIG_FILE)
+    settings_file.change(CONFIG_FILE, lambda raw: {**raw, "model": name})
 
 
 def tell_pick_listeners(name: str):

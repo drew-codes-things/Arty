@@ -175,9 +175,9 @@ class PhoneLinkTest {
     @Test
     fun aLinkCodeGivesOnlyTheOfferAndTheAddresses() {
         val scanned = ScannedCode.parse(
-            """{"arty":2,"url":"https://arty.example.com","offer":"offer-id-123","code":"$code","home":"http://192.168.1.10:8081"}""",
+            """{"arty":2,"url":"https://arty.example.com","offer":"offer-id-123","code":"$code","home":"http://192.168.7.10:8081"}""",
         )
-        assertEquals(ScannedCode.Link(LinkCode("https://arty.example.com", "offer-id-123", code, "http://192.168.1.10:8081")), scanned)
+        assertEquals(ScannedCode.Link(LinkCode("https://arty.example.com", "offer-id-123", code, "http://192.168.7.10:8081")), scanned)
     }
 
     @Test

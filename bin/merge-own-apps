@@ -2,7 +2,7 @@
 import os
 import sys
 
-SHOWN_SUFFIXES = ("_URL", "_USER")
+SHOWN_SUFFIXES = ("_URL", "_USER", "_DEVICES", "_CHANGES", "_THERMOSTATS")
 SECRET_SUFFIXES = ("_PASSWORD", "_SECRET", "_KEY")
 SHOW_FLAG = "--show"
 PRIVATE_MODE = 0o600

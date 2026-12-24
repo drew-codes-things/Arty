@@ -54,7 +54,7 @@ KNOWN_SHAPES = re.compile("|".join((
     r"\bhf_[A-Za-z0-9]{30,}",
     r"\bAKIA[0-9A-Z]{16}\b",
     r"\bAIza[0-9A-Za-z_-]{35}",
-    r"\barty_dev_[A-Za-z0-9_-]{16,}",
+    r"\barty_(?:dev|home)_[A-Za-z0-9_-]{16,}",
     r"\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}",
     r"\bnpm_[A-Za-z0-9]{36}\b",
     r"\bcfast_[A-Za-z0-9_-]{20,}",

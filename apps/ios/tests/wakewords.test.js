@@ -151,5 +151,5 @@ test("More opens the Wake words page and the offline cache has the new script un
   assert.match(app, /wakewords: renderWakeWords/);
   assert.match(app, /page\("wakewords", "Wake words"\)/);
   assert.match(worker, /"js\/wakewords\.js"/);
-  assert.match(worker, /const CACHE = "arty-ios-v39";/);
+  assert.match(worker, /const CACHE = "arty-ios-v40";/);
 });

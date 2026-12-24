@@ -1,4 +1,5 @@
 import http.server
+import ipaddress
 import json
 import select
 import socket
@@ -21,7 +22,7 @@ import public_proxy  # noqa: E402
 import tool_hub  # noqa: E402
 
 SITE_ADDRESS = "127.0.0.1"
-NAMES = {"site.test": [SITE_ADDRESS], "home.test": ["192.168.1.10"], "mixed.test": [SITE_ADDRESS, "10.0.0.5"],
+NAMES = {"site.test": [SITE_ADDRESS], "home.test": ["192.168.7.10"], "mixed.test": [SITE_ADDRESS, "10.0.0.5"],
          "drive.example.org": [SITE_ADDRESS]}
 OWN_APPS = {"drive": "https://drive.example.org"}
 READ_SECONDS = 10
@@ -36,7 +37,7 @@ CLOSED_PORT = 9
 
 class Site(http.server.BaseHTTPRequestHandler):
     redirects = {"/to-home": "http://home.test:{port}/page", "/to-own-app": "http://drive.example.org:{port}/page",
-                 "/to-literal": "http://192.168.1.10/page", "/to-site": "/page"}
+                 "/to-literal": "http://192.168.7.10/page", "/to-site": "/page"}
 
     def do_GET(self):
         if self.path in self.redirects:
@@ -134,7 +135,7 @@ class PublicProxy(unittest.TestCase):
                 self.assertIn("home network", body)
 
     def test_a_home_address_written_any_way_is_refused(self):
-        for url in ("http://192.168.1.10/", "http://10.0.0.1:8080/", "http://[::ffff:192.168.1.10]/", "http://3232235786/",
+        for url in ("http://192.168.7.10/", "http://10.0.0.1:8080/", "http://[::ffff:192.168.7.10]/", "http://3232235786/",
                     "http://100.64.1.1/", "http://[64:ff9b::c0a8:10a]/"):
             with self.subTest(url=url):
                 self.assertEqual(self.read(url)[0], 403)
@@ -164,7 +165,7 @@ class PublicProxy(unittest.TestCase):
             while piece := connection.recv(4096):
                 reply += piece
         self.assertIn(b"hello from tunnelled via /page", reply)
-        for authority in ("home.test:443", "192.168.1.10:443", "127.0.0.1:22", "drive.example.org:443"):
+        for authority in ("home.test:443", "192.168.7.10:443", "127.0.0.1:22", "drive.example.org:443"):
             with self.subTest(authority=authority):
                 answer, connection = self.tunnel(authority)
                 connection.close()
@@ -180,7 +181,7 @@ class PublicProxy(unittest.TestCase):
         self.assertEqual(self.asked, [])
 
     def test_a_home_address_with_another_kind_of_dot_is_refused(self):
-        for request in ("GET http://192.168.1.10\u3002/ HTTP/1.1\r\n\r\n", "CONNECT 192\uff0e168.1.10:443 HTTP/1.1\r\n\r\n"):
+        for request in ("GET http://192.168.7.10\u3002/ HTTP/1.1\r\n\r\n", "CONNECT 192\uff0e168.1.10:443 HTTP/1.1\r\n\r\n"):
             with self.subTest(request=request), \
                     socket.create_connection(("127.0.0.1", self.proxy.server_address[1]), READ_SECONDS) as connection:
                 connection.sendall(request.encode())
@@ -280,14 +281,14 @@ class SlowAndManyClients(unittest.TestCase):
             connection.close()
         time.sleep(SETTLE_SECONDS)
         with socket.create_connection(("127.0.0.1", proxy.server_address[1]), READ_SECONDS) as connection:
-            connection.sendall(b"GET http://192.168.1.10/ HTTP/1.1\r\n\r\n")
+            connection.sendall(b"GET http://192.168.7.10/ HTTP/1.1\r\n\r\n")
             self.assertTrue(connection.recv(4096).startswith(b"HTTP/1.1 403"))
 
 
 class Addresses(unittest.TestCase):
     def test_addresses_that_are_not_public_are_refused(self):
         for address in ("::7f00:1", "::127.0.0.1", "::ffff:0:a00:1", "::ffff:0:7f00:1", "fec0::1", "ff02::1", "224.0.0.1",
-                        "239.255.255.250", "::1", "::", "fe80::1", "100.100.1.1", "::ffff:192.168.1.1", "64:ff9b::7f00:1"):
+                        "239.255.255.250", "::1", "::", "fe80::1", "100.100.1.1", "::ffff:192.168.7.1", "64:ff9b::7f00:1"):
             with self.subTest(address=address):
                 self.assertFalse(public_proxy.is_public_address(address))
 
@@ -295,6 +296,49 @@ class Addresses(unittest.TestCase):
         for address in ("1.1.1.1", "93.184.215.14", "2606:4700::1111", "::ffff:93.184.215.14"):
             with self.subTest(address=address):
                 self.assertTrue(public_proxy.is_public_address(address))
+
+
+def ipv6_hex(address: str) -> str:
+    return ipaddress.IPv6Address(address).packed.hex()
+
+
+def ipv4_hex(address: str) -> str:
+    return ipaddress.IPv4Address(address).packed[::-1].hex().upper()
+
+
+def ipv4_route(place: str, gateway: str, mask: str) -> str:
+    return f"eth0\t{ipv4_hex(place)}\t{ipv4_hex(gateway)}\t0003\t0\t0\t100\t{ipv4_hex(mask)}\t0\t0\t0"
+
+
+def ipv6_route(place: str, length: int, gateway: str) -> str:
+    return f"{ipv6_hex(place)} {length:02x} {ipv6_hex('::')} 00 {ipv6_hex(gateway)} 00000400 00000001 00000000 00000001 eth0"
+
+
+class HomeAddresses(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(unittest.mock.patch.object(public_proxy, "NETWORK_TABLES", self.folder))
+
+    def test_the_networks_this_computer_is_in_are_not_public(self):
+        routes = (("0.0.0.0", "8.8.4.4", "0.0.0.0"), ("9.9.9.0", "0.0.0.0", "255.255.255.0"), ("128.0.0.0", "0.0.0.0", "128.0.0.0"),
+                  ("23.1.2.0", "192.168.7.3", "255.255.255.0"))
+        (self.folder / "route").write_text("\n".join(["Iface\tDestination\tGateway", *(ipv4_route(*route) for route in routes)]) + "\n")
+        (self.folder / "fib_trie").write_text("Main:\n  |-- 5.6.7.8\n     /32 host LOCAL\n  |-- 5.6.7.9\n     /32 link BROADCAST\n")
+        (self.folder / "ipv6_route").write_text("\n".join([ipv6_route("::", 0, "2a00:3::1"), ipv6_route("2a00:1:2:3::", 64, "::"),
+                                                           ipv6_route("::", 0, "::"), ipv6_route("2a00:4::", 48, "fe80::1"),
+                                                           ipv6_route("2002:808:808:1::", 64, "::")]) + "\n")
+        (self.folder / "if_inet6").write_text(f"{ipv6_hex('2a00:2:2:2::5')} 02 40 00 80 eth0\n")
+        for address in ("9.9.9.77", "8.8.4.4", "5.6.7.8", "2a00:1:2:3::9", "2a00:2:2:2::9", "2a00:3::1", "::ffff:9.9.9.77", "64:ff9b::909:94d",
+                        "2002:909:94d::1", "2002:808:808:1::9"):
+            with self.subTest(address=address):
+                self.assertFalse(public_proxy.is_public_address(address))
+        for address in ("9.9.8.77", "8.8.4.5", "5.6.7.9", "23.1.2.3", "150.1.1.1", "2a00:1:2:4::9", "2a00:3::2", "2a00:4::1", "2002:808:808:2::9"):
+            with self.subTest(address=address):
+                self.assertTrue(public_proxy.is_public_address(address))
+
+    def test_a_computer_without_these_tables_still_reads_public_addresses(self):
+        self.assertTrue(public_proxy.is_public_address("9.9.9.9"))
+        self.assertTrue(public_proxy.is_public_address("2a00:1:2:3::9"))
 
 
 class ShippedConfig(unittest.TestCase):

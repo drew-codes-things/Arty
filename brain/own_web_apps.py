@@ -2,6 +2,7 @@ import contextlib
 import contextvars
 import http.client
 import json
+import re
 import socket
 import threading
 import urllib.error
@@ -16,13 +17,18 @@ SETTINGS_FILE = app_settings.settings_file("OWN_APPS_ENV", "/srv/ai/secrets/own-
 TIMEOUT_SECONDS = 30
 MOST_ANSWER_BYTES = 2 * 1024 * 1024
 MOST_ERROR_CHARS = 200
+NO_DETAILS = "no details"
+MOST_ERROR_WORD_CHARS = 24
+SIGN_OF_A_LINK = re.compile(r"//|\\|\.[^\W\d_]")
+NOT_PLAIN_TEXT = re.compile(r"[^\w .,;:'%()#/+-]+")
 TASKS = "TASKS"
 READ_LATER = "READ_LATER"
 KEEP = "KEEP"
 MAIL_SORTER = "MAIL_SORTER"
 API_WATCHTOWER = "API_WATCHTOWER"
+HOME_ASSISTANT = "HOME_ASSISTANT"
 APP_NAMES = {TASKS: "Starfire Tasks", READ_LATER: "Starfire Read Later", KEEP: "Starfire Notes",
-             MAIL_SORTER: "MailSorter", API_WATCHTOWER: "API Watchtower"}
+             MAIL_SORTER: "MailSorter", API_WATCHTOWER: "API Watchtower", HOME_ASSISTANT: "Home Assistant"}
 
 
 class WebAppError(RuntimeError):
@@ -118,11 +124,23 @@ def load_settings(app: str, values: dict[str, str] | None = None) -> WebAppSetti
     return WebAppSettings(app=app, url=url, key=key)
 
 
-def _error_text(raw: bytes) -> str:
+def _parsed(raw: bytes):
     try:
-        return str(json.loads(raw).get("error", ""))[:MOST_ERROR_CHARS]
-    except (ValueError, AttributeError, RecursionError):
-        return "no details"
+        return json.loads(raw)
+    except RecursionError:
+        raise ValueError("nested too deeply") from None
+
+
+def _error_text(error: urllib.error.HTTPError, key: str) -> str:
+    try:
+        said = _parsed(error.read(MOST_ANSWER_BYTES))
+    except (ValueError, OSError, http.client.HTTPException):
+        return NO_DETAILS
+    text = said.get("error") if isinstance(said, dict) else None
+    if not isinstance(text, str):
+        return NO_DETAILS
+    words = [word for word in text.replace(key, " ").split() if len(word) <= MOST_ERROR_WORD_CHARS and not SIGN_OF_A_LINK.search(word)]
+    return " ".join(NOT_PLAIN_TEXT.sub(" ", " ".join(words)).split())[:MOST_ERROR_CHARS] or NO_DETAILS
 
 
 def _whole_answer(settings: WebAppSettings, request: urllib.request.Request, seconds: float) -> bytes:
@@ -131,7 +149,7 @@ def _whole_answer(settings: WebAppSettings, request: urllib.request.Request, sec
             return response.read(MOST_ANSWER_BYTES + 1)
     except urllib.error.HTTPError as error:
         with error:
-            raise AnsweredWithAnError(settings.name, error.code, _error_text(error.read(MOST_ANSWER_BYTES))) from None
+            raise AnsweredWithAnError(settings.name, error.code, _error_text(error, settings.key)) from None
 
 
 def call(settings: WebAppSettings, method: str, path: str, payload: dict | None = None, query: dict | None = None,
@@ -154,6 +172,6 @@ def call(settings: WebAppSettings, method: str, path: str, payload: dict | None 
     if len(raw) > MOST_ANSWER_BYTES:
         raise WebAppError(f"the {settings.name} app sent back far more than expected")
     try:
-        return json.loads(raw)
-    except (ValueError, RecursionError):
+        return _parsed(raw)
+    except ValueError:
         raise WebAppError(f"the {settings.name} app sent back something that isn't JSON") from None

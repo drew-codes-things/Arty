@@ -4,6 +4,7 @@ import unicodedata
 from dataclasses import dataclass
 
 import named_model
+import plugin_names
 import policy
 import quick_first
 
@@ -93,6 +94,7 @@ NUMBER_WORDS = {"zero": "0", "one": "1", "two": "2", "three": "3", "four": "4", 
                 "nineteen": "19", "twenty": "20", "thirty": "30", "forty": "40", "fifty": "50", "sixty": "60",
                 "hundred": "100"}
 SHORT_FORMS = {"ok": "okay"}
+NOT_SEEN_ON_A_CARD = re.compile(r"(?<= ) |[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
 MANY_MESSAGES = "{count} messages, all sent on one yes: {cards}"
 
 
@@ -139,6 +141,14 @@ def is_content(token: str) -> bool:
 
 def short_tool_name(name: str) -> str:
     return (name or "").rsplit("__", 1)[-1]
+
+
+def plugin_named_in(name: str) -> str:
+    return name.split("__")[1].replace("_", "-")
+
+
+def plugin_tool_shown(name: str) -> str:
+    return f"{short_tool_name(name)} from the plugin {plugin_named_in(name)}"
 
 
 def name_parts(name: str) -> list[str]:
@@ -511,14 +521,39 @@ def shown(value) -> str:
     return f'"{value}"' if isinstance(value, str) else json.dumps(value)
 
 
-def confirm_card(name: str, arguments) -> str:
+def escaped(character: str) -> str:
+    return "\\u0020" if character == " " else json.dumps(character)[1:-1]
+
+
+def with_visible_marks(text: str) -> str:
+    shown_so_far = "".join(character if character.isprintable() else escaped(character) for character in text)
+    return NOT_SEEN_ON_A_CARD.sub(lambda found: escaped(found.group(0)), shown_so_far)
+
+
+def confirm_card(name: str, arguments, mark: str = "") -> str:
+    if not plugin_names.is_plugin_tool(name):
+        return sending_card(short_tool_name(name), arguments)
+    card = sending_card(plugin_tool_shown(name), arguments)
+    return with_visible_marks(card.replace("\\", "\\\\")) + mark
+
+
+def plugin_card(name: str, arguments: dict, mark: str) -> str:
+    given = f" with {exactly(arguments)}" if arguments else ""
+    return f"using {plugin_tool_shown(name)}{given}{mark}"
+
+
+def exactly(arguments: dict) -> str:
+    return with_visible_marks(json.dumps(arguments, ensure_ascii=False, sort_keys=True))
+
+
+def sending_card(tool: str, arguments) -> str:
     fields = arguments_fields(arguments)
     recipients = recipient_fields(fields)
     texts = text_fields(fields)
     message = texts[0] if texts else None
     details = [field for field in fields if field not in recipients and field is not message]
     who = ", ".join(f"{field.path} {field.value}" for field in recipients) or "to someone"
-    card = f"sending a message with {short_tool_name(name)} {who}"
+    card = f"sending a message with {tool} {who}"
     if details:
         card += " (" + "; ".join(f"{field.path} {shown(field.value)}" for field in details) + ")"
     return card + (f' and exactly this text: "{message.value}"' if message else "")

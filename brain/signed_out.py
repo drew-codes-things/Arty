@@ -13,7 +13,7 @@ def note(key_hash: str) -> None:
 
 def is_key_gone(authorization: str) -> bool:
     token = authorization.removeprefix("Bearer ")
-    if not token.startswith(devices.DEVICE_KEY_PREFIX):
+    if not token.startswith((devices.DEVICE_KEY_PREFIX, devices.HOME_KEY_PREFIX)):
         return False
     key_hash = devices.key_hash(token)
     with _lock:

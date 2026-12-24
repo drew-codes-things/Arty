@@ -84,11 +84,13 @@ import helper_jobs
 import group_chat
 import group_memory
 import hidden_notes
+import home_voice
 import inbox_tidy
 import keepalive
 import lectures
 import mail_box
 import request_target
+import made_things
 import main_calls
 import media
 import meetings
@@ -127,6 +129,7 @@ import picture_making
 import picture_routes
 import picture_service
 import picture_store
+import plugins
 import policy
 import private_check
 import private_log
@@ -157,6 +160,7 @@ import screen_review
 import server_alerts
 import secret_scrub
 import security_reference
+import settings_routes
 import share_links
 import signed_out
 import skill_offers
@@ -172,6 +176,7 @@ import style
 import thinking_choice
 import timetable_task
 import told_words
+import tool_arguments
 import tool_names
 import tool_sandbox
 import tryout_places
@@ -217,7 +222,7 @@ from model_choice import (MODEL_ID, ENGINE_DOWN, VISION_KEEP_ALIVE, VISION_MAIN_
 from native_calls import NATIVE_TOOL_ERRORS, NO_LOOKUP, LookedUp, look_up_first, declined_reply, run_native, convert_attachment
 from prompting import local_zone
 from attachments import vision_model, expand_attachments, has_new_picture, to_engine_messages, typed_texts
-from agent_loop import (know_the_page, private_upload, prompt_before_the_reply, turn_rounds, WindowOverflow, MessageTooLong, AgentRun, is_long_form_ask, run_agent,
+from agent_loop import (know_the_page, private_upload, prompt_before_the_reply, tool_definition, turn_rounds, WindowOverflow, MessageTooLong, AgentRun, is_long_form_ask, run_agent,
                         ROUNDS_KEY, SAID_BY_CODE, SCREEN_STOPPED, STOPPED_BY_THE_USER, TOLD_BY_CUES, USER_STOPPED_ANSWER, finished_answer,
                         ENGINE_FAILED_KEY, OUT_OF_TIME_ANSWER, TOO_MANY_STEPS_ANSWER, ANSWER_IF_STOPPED, close_the_turn_to_stops)
 from honesty import client_tool_runs, empty_reply, be_honest
@@ -228,7 +233,7 @@ from scheduler import gather_writing, scheduler_loop
 from background_tasks import FRONT, decide_task, public_tasks, report_after_a_restart, turn_takers, worker_loop
 from alerts import record_alert
 from api_keys import (issue_device_key, make_device_key, is_main_key, is_device_key, is_room_key, remote_caller, add_phone,
-                      refuse_a_shared_room_key, MAIN_CALLER, device_caller, device_key_hash)
+                      refuse_a_shared_room_key, MAIN_CALLER, device_caller, device_key_hash, home_voice_device)
 
 
 __all__ = ["APP_NOTES", "AgentRun", "NOT_A_FACT", "OFFER_SENTENCE", "ARTY_ENGINE_URL", "REMEMBER_REQUEST", "ROUNDS_KEY",
@@ -238,7 +243,8 @@ __all__ = ["APP_NOTES", "AgentRun", "NOT_A_FACT", "OFFER_SENTENCE", "ARTY_ENGINE
 
 ALERT_TOKEN = os.environ.get("ALERT_TOKEN", "")  # Uptime Kuma's webhook puts this in its URL
 MAX_BODY_BYTES = 64 * 1024 * 1024  # chat requests can carry full-size photos as base64
-TAKES_PUT = (["v1", "digests"], ["v1", "check-ins"], ["v1", "openers"], ["v1", "skills"])
+PLUGINS_ROUTE = ["v1", "plugins"]
+TAKES_PUT = (["v1", "digests"], ["v1", "check-ins"], ["v1", "openers"], ["v1", "skills"], PLUGINS_ROUTE)
 MEMORY_TEXT_ROUTE = ["v1", "memory", "text"]
 PERSONA_ROUTE = persona_share.ROUTE
 IN_USE_ROUTE = device_presence.ROUTE
@@ -288,6 +294,7 @@ REMINDER_TOOL = "schedule_task"
 REMINDER_TOOLS = frozenset({REMINDER_TOOL, "cancel_scheduled"})
 NO_TOKENS_USED = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 TESTS_ROUTE = ["v1", "tests"]
+APP_SETTINGS_ROUTE = settings_routes.ROUTE
 CHECK_UP_ROUTE = ["v1", "models", "check-up"]
 TEST_TASK_SEGMENTS = 6
 TURN_ID_HEADER = "X-Arty-Turn-Id"
@@ -359,7 +366,7 @@ def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on
     early_text_replaced (the app shows the answer in their place) and a false claim among them was taken back.
     client names the calling app when it says ("phone": the Arty phone app, which can open calls and texts)."""
     caller = caller or NO_CALLER
-    with archive.in_chat(caller.chat), pc_job_chat.asked_by(lambda: pc_job_asker(caller), turn_key), \
+    with archive.in_chat(caller.chat), made_things.made_for(caller.key), pc_job_chat.asked_by(lambda: pc_job_asker(caller), turn_key), \
             tryout_tools.noting_held() as noted:
         danger = crisis.heard(messages, client)
         look = crisis_look.Look(crisis.recent_words(messages, client), crisis.earlier_words(messages), danger,
@@ -2110,6 +2117,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_served(share_links.view(segments, self.caller_address()))
         if is_room_key(self.headers.get("Authorization", "")):
             return self.room_request("GET", segments)
+        if self.is_answered_as_a_home_voice("GET", segments):
+            return
         if not self.authorised():
             return
         try:
@@ -2148,6 +2157,22 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             log.exception("room request failed")
             return self.send_json(500, {"error": {"message": GENERIC_ERROR}})
+
+    def is_answered_as_a_home_voice(self, method, segments) -> bool:
+        device_id = home_voice_device(self.headers.get("Authorization", ""))
+        if device_id is None:
+            return False
+        self.was_let_in = True
+        try:
+            self.send_json(*home_voice.answer(method, segments, self.body, device_id))
+        except ApiError as error:
+            self.send_json(error.status, {"error": {"message": str(error)}})
+        except CLIENT_DROPPED_ERRORS:
+            log.info("%s hung up before the home voice answer", self.address_string())
+        except Exception:
+            log.exception("home voice request failed")
+            self.send_json(500, {"error": {"message": GENERIC_ERROR}})
+        return True
 
     def relay(self, method, segments, query, body):
         try:
@@ -2225,6 +2250,8 @@ class Handler(BaseHTTPRequestHandler):
         if segments[:2] == PERSONA_ROUTE:
             self.require_main_key(persona_share.NEEDS_MAIN_KEY)
             return self.send_answer(*persona_share.answer("GET", segments[2:], None, memory_hub))
+        if segments[:2] == PLUGINS_ROUTE:
+            self.require_main_key(plugins.NEEDS_MAIN_KEY)
         if segments == ["v1", "ratings", "export"]:
             self.require_main_key(ratings.EXPORT_NEEDS_MAIN_KEY)
         if segments[:2] == ["v1", "fail-cases"]:
@@ -2273,7 +2300,7 @@ class Handler(BaseHTTPRequestHandler):
             except (urllib.error.URLError, TimeoutError) as error:
                 log.warning("could not list the engine's models: %s", error)
             return self.send_json(200, {"object": "list", "data": listed, "auto": auto_choice.listing(connections.load_config())})
-        if self.answered_online_settings("GET", segments, None):
+        if self.answered_online_settings("GET", segments, None) or self.answered_app_settings("GET", segments, None):
             return
         if self.answered_by_addon("GET", segments, None):
             return
@@ -2392,6 +2419,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.picture_check(segments)
         if is_room_key(self.headers.get("Authorization", "")):
             return self.room_request("POST", segments)
+        if self.is_answered_as_a_home_voice("POST", segments):
+            return
         if not self.authorised():
             return
         try:
@@ -2401,7 +2430,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.hear_meeting(segments[2], query)
             request = self.body(persona_share.MAX_BODY_BYTES if segments[:2] == PERSONA_ROUTE else MAX_BODY_BYTES)
             listen_to_a_form(segments, request)
-            self.dispatch_post(segments, request)
+            with made_things.made_for(held_actions.key_caller(self.headers.get("Authorization", ""))):
+                self.dispatch_post(segments, request)
         except ApiError as error:
             self.send_json(error.status, {"error": {"message": str(error)}})
         except CLIENT_DROPPED_ERRORS:
@@ -2432,7 +2462,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(500, {"error": {"message": GENERIC_ERROR}})
 
     def dispatch_put(self, segments, request):
-        if self.answered_online_settings("PUT", segments, request):
+        if self.answered_online_settings("PUT", segments, request) or self.answered_app_settings("PUT", segments, request):
             return None
         if segments == ["v1", "wake-words"]:
             return self.send_json(*wake_words.answer_put(request))
@@ -2443,6 +2473,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(200, quiet_hours.replace(request))
             except quiet_hours.QuietHoursError as error:
                 raise ApiError(400, str(error)) from None
+        if segments[:2] == PLUGINS_ROUTE:
+            self.require_main_key(plugins.NEEDS_MAIN_KEY)
         if segments[:2] in TAKES_PUT and (answered := app_api.answer("PUT", segments, {}, request)) is not None:
             return self.send_answer(*answered)
         if len(segments) == 3 and segments[:2] == ["v1", "watchers"] and segments[2].isdigit():
@@ -2504,7 +2536,9 @@ class Handler(BaseHTTPRequestHandler):
             if not is_main_key(self.headers.get("Authorization", "")):
                 return self.send_json(403, {"error": {"message": fail_cases.NEEDS_MAIN_KEY}})
             return self.fail_case_delete(segments[2:])
-        if (answered := app_api.answer("DELETE", segments, {}, None)) is not None:
+        if segments[:2] == PLUGINS_ROUTE and not is_main_key(self.headers.get("Authorization", "")):
+            return self.send_json(403, {"error": {"message": plugins.NEEDS_MAIN_KEY}})
+        if (answered := app_api.answer("DELETE", segments, {}, None, self.held_viewer("DELETE", segments))) is not None:
             return self.send_answer(*answered)
         if self.answered_online_settings("DELETE", segments, None):
             return
@@ -2551,6 +2585,13 @@ class Handler(BaseHTTPRequestHandler):
             return False
         is_owner = is_main_key(self.headers.get("Authorization", ""))
         self.send_json(*online_settings.answer(method, segments[2:], request, is_owner))
+        return True
+
+    def answered_app_settings(self, method, segments, request) -> bool:
+        if segments[:2] != APP_SETTINGS_ROUTE:
+            return False
+        self.require_main_key(settings_routes.NEEDS_MAIN_KEY)
+        self.send_json(*settings_routes.answer(method, segments[2:], request, self.answer_label))
         return True
 
     def answered_by_addon(self, method, segments, request) -> bool:
@@ -2748,6 +2789,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.relay("POST", segments, {}, request)
         if segments[:2] == PC_JOBS_ROUTE:
             return self.pc_jobs_answer("POST", segments, {}, request)
+        if segments[:2] == PLUGINS_ROUTE:
+            self.require_main_key(plugins.NEEDS_MAIN_KEY)
         if (answered := app_api.answer("POST", segments, {}, request, self.held_viewer("POST", segments),
                                        self.share_creator(segments))) is not None:
             return self.send_answer(*answered)
@@ -2764,6 +2807,8 @@ class Handler(BaseHTTPRequestHandler):
         if segments[:2] == TESTS_ROUTE:
             self.require_main_key(tryouts.NEEDS_MAIN_KEY)
             return self.answer_tests("POST", segments, request)
+        if self.answered_app_settings("POST", segments, request):
+            return None
         if segments == SPEECH_ROUTE:
             return self.send_speech(request)
         if segments == ["v1", "watchers"]:
@@ -2782,7 +2827,7 @@ class Handler(BaseHTTPRequestHandler):
         if segments == ["v1", "devices"]:
             if not is_main_key(self.headers.get("Authorization", "")):
                 raise ApiError(403, "only Arty's own key can make device keys")
-            return self.send_json(201, make_device_key(text_field(request, "name"), self.caller_address()))
+            return self.send_json(201, make_device_key(text_field(request, "name"), self.caller_address(), text_field(request, "kind")))
         if segments == IN_USE_ROUTE:
             return self.note_in_use(request)
         if segments == ["v1", "device", "approve"]:
@@ -2919,6 +2964,7 @@ class Handler(BaseHTTPRequestHandler):
         connections.hub.refresh()
         if name not in connections.hub.routes:
             raise ApiError(404, f"unknown tool {name}")
+        arguments = tool_arguments.in_the_schema(arguments, tool_definition(name))
         if refused := private_upload(name, arguments):
             raise ApiError(403, refused)
         context: dict = {}

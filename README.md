@@ -67,6 +67,7 @@ covering how to install it, how to use it, and what it's been run and tested on.
 | [Telegram](chat-bots/telegram/README.md) and [Discord](chat-bots/discord/README.md) bots | Arty in chat apps, owner-only unless group memory is on in a group | Installed from this repository |
 | [Arty's PC](arty-pc/README.md) | Scripts for Arty's own computer: its browser agent, terminal, document reader and desktop look | Installed from this repository |
 | [Gmail Reader](extensions/gmail/README.md) | Chrome extension that lets Arty's PC read your Gmail | Installed from this repository |
+| [Arty for Home Assistant](extensions/home-assistant/README.md) | Custom component that lets Home Assistant voice devices talk to Arty | Installed from this repository |
 | `doclib/` and `code-runner/` | The docs library and the sandboxed code runner behind checked coding answers | Installed from this repository |
 
 The beta apps are built and unit-tested. Arty for Quest has run on a real headset (it connects and shows its panels) but not every feature has been tried.

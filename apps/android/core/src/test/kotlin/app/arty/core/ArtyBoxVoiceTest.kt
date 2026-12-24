@@ -9,7 +9,7 @@ class ArtyBoxVoiceTest {
     @Test
     fun theBridgeIsAllowedOnlyOnTheArtyBoxOrigin() {
         assertEquals(setOf("https://arty.example.com"), ArtyBoxVoice.allowedOrigins("https://arty.example.com/artybox/"))
-        assertEquals(setOf("http://192.168.1.20:8080"), ArtyBoxVoice.allowedOrigins("http://192.168.1.20:8080/artybox/"))
+        assertEquals(setOf("http://192.168.7.20:8080"), ArtyBoxVoice.allowedOrigins("http://192.168.7.20:8080/artybox/"))
     }
 
     @Test
@@ -22,7 +22,7 @@ class ArtyBoxVoiceTest {
 
     @Test
     fun theOriginRuleMatchesWhatIsSameHostAccepts() {
-        val page = "http://192.168.1.20:8080/artybox/"
+        val page = "http://192.168.7.20:8080/artybox/"
         val rule = ArtyBoxVoice.allowedOrigins(page).single()
         assertEquals(true, ArtyBoxLink.isSameHost(page, rule))
     }

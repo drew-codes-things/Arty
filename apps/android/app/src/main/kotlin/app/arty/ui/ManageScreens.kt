@@ -58,6 +58,7 @@ import app.arty.core.LearnedFact
 import app.arty.core.Lecture
 import app.arty.core.MemoryEntity
 import app.arty.core.MemorySearch
+import app.arty.core.QuestionText
 import app.arty.core.Schedule
 import app.arty.lectures.LectureRecorder
 import java.io.File
@@ -250,8 +251,6 @@ private fun updateColour(kind: String) = when (kind) {
     else -> ArtyColors.TextFaint
 }
 
-private const val UPDATE_PREVIEW_CHARS = 280
-
 /** Updates: everything Arty has sent (reminders, briefings, results, approvals, alerts), newest first. */
 @Composable
 fun UpdatesScreen(vm: ArtyViewModel) {
@@ -295,9 +294,8 @@ private fun UpdateCardBody(update: Announcement, vm: ArtyViewModel, modifier: Mo
         Text(update.title, style = MaterialTheme.typography.bodyLarge)
         if (update.message.isNotBlank()) {
             Spacer(Modifier.size(6.dp))
-            val long = update.message.length > UPDATE_PREVIEW_CHARS
-            MarkdownText(if (expanded || !long) update.message else update.message.take(UPDATE_PREVIEW_CHARS) + "…")
-            if (long) ArtyTextButton(if (expanded) "Show less" else "Show all", onClick = { expanded = !expanded })
+            MarkdownText(QuestionText.onCard(update.message, expanded, isQuestion))
+            if (QuestionText.canBeShortened(update.message, isQuestion)) ArtyTextButton(if (expanded) "Show less" else "Show all", onClick = { expanded = !expanded })
         }
         // Buttons only while the task is still waiting for an answer.
         if (isQuestion) {

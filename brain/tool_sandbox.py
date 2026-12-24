@@ -15,6 +15,7 @@ import zoneinfo
 
 import hub_policies
 import native_tools
+import plugin_store
 import sharing
 import turn_limits
 import turn_trace
@@ -99,6 +100,8 @@ def policy_for(name: str) -> ToolPolicy | None:
     explicit = explicit_policies()
     if name in explicit:
         return explicit[name]
+    if plugin_store.is_plugin_tool(name):
+        return plugin_store.policy_of(name)
     if name in native_tools.NATIVE_ON_DEFAULT:
         return None
     for pattern, policy in hub_policies.SERVER_POLICIES.items():
@@ -538,6 +541,8 @@ PAGE_INTRO = (
     "still run as before. Python reading its own code, the system's time zone and certificate files, and the brain "
     "writing its own logs are always allowed. Desktop folders are checked by name in the brain; links on the "
     "desktop itself are followed by the desktop tools' own checks there.\n\n"
+    "A [plugin](plugins.md)'s tool gets its policy from the permissions you allowed when it was installed: the code "
+    "runner, those web addresses, those folders and nothing else.\n\n"
     "This page is made from the code (`python3 tool_sandbox.py` in `brain/`), and a test fails when it differs.\n\n"
 )
 TABLE_HEAD = ("## The Policies\n\n| Tool | May read | May write | May reach | May start | Arguments checked |\n"

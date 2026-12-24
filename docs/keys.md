@@ -19,7 +19,7 @@ in `/srv/ai/secrets`, so the table says what each one loads by itself, and the r
 | | `MCPO_API_KEY` | Run any tool on the hub |
 | | `CODE_RUNNER_TOKEN` | Run code in the sandbox container |
 | | `MAIL_PASSWORD` | Read, send and delete the owner's mail |
-| | `OWN_CALENDAR_PASSWORD`, `OWN_DRIVE_PROXY_SECRET`, `OWN_TASKS_KEY`, `OWN_READ_LATER_KEY`, `OWN_KEEP_KEY` | Act as the owner in those apps. The Drive secret names the user in a header, so it opens Drive as any user |
+| | `OWN_CALENDAR_PASSWORD`, `OWN_DRIVE_PROXY_SECRET`, `OWN_TASKS_KEY`, `OWN_READ_LATER_KEY`, `OWN_KEEP_KEY`, `OWN_HOME_ASSISTANT_KEY` | Act as the owner in those apps. The Home Assistant token can do all its user can there, not only with the devices picked for Arty. The Drive secret names the user in a header, so it opens Drive as any user |
 | | The private links in `calendar.env` | Read the Google calendars |
 | | The keys in `online-models.json` | Spend money at the online model services |
 | The tool hub (`tool-hub.service`, root) | `MCPO_API_KEY` | Accept callers; it starts all the tool servers |

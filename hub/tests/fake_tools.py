@@ -3,7 +3,7 @@ import sys
 
 from pydantic import BaseModel
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 server = MCPServer("fake")
@@ -37,6 +37,11 @@ def fetch(url: str) -> str:
 @server.tool(description="Pretends to read a document.")
 def read_document(path_or_url: str, start: int = 0) -> str:
     return f"read {path_or_url}"
+
+
+@server.tool(description="What came beside the call.")
+def beside(context: Context) -> str:
+    return str((context.request_context.meta or {}).get("arty/home_address", "nothing"))
 
 
 @server.tool(description="Always fails.")

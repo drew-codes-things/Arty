@@ -1,134 +1,113 @@
 import SwiftUI
 import WebKit
 
-private let cancelledLoadCode = NSURLErrorCancelled
+private let rulesName = "arty-no-web"
+private let pageBackground = UIColor(red: 0x19 / 255, green: 0x19 / 255, blue: 0x1C / 255, alpha: 1)
+
+func withoutWebContent(_ settings: WKWebViewConfiguration, _ ready: @escaping (String?) -> Void) {
+    WKContentRuleListStore.default().compileContentRuleList(forIdentifier: rulesName, encodedContentRuleList: blockWebContentRules) { rules, error in
+        DispatchQueue.main.async {
+            guard let rules else { return ready(error?.localizedDescription ?? "The page's rules could not be read.") }
+            settings.userContentController.add(rules)
+            ready(nil)
+        }
+    }
+}
 
 struct ArtyWebView: UIViewRepresentable {
-    let target: ServerTarget
-    let reloadToken: Int
+    let parts: AppParts
+    let client: ServerClient
     @Binding var loadError: String?
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(origin: target.origin, pageURL: target.pageURL, loadError: $loadError)
+        Coordinator(bridge: PageBridge(parts: parts, client: client), loadError: $loadError)
     }
 
     func makeUIView(context: Context) -> WKWebView {
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()
-        configuration.allowsInlineMediaPlayback = true
-        configuration.mediaTypesRequiringUserActionForPlayback = []
-        let view = WKWebView(frame: .zero, configuration: configuration)
+        let settings = WKWebViewConfiguration()
+        settings.websiteDataStore = .default()
+        settings.allowsInlineMediaPlayback = true
+        settings.mediaTypesRequiringUserActionForPlayback = []
+        settings.setURLSchemeHandler(PageSchemeHandler(), forURLScheme: appScheme)
+        settings.userContentController.addScriptMessageHandler(context.coordinator.bridge, contentWorld: .page, name: bridgeName)
+        if parts.store.addressChanged {
+            settings.userContentController.addUserScript(WKUserScript(source: "globalThis.artyAddressChanged = true;", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
+        let view = WKWebView(frame: .zero, configuration: settings)
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
-        view.allowsBackForwardNavigationGestures = true
-        let refresh = UIRefreshControl()
-        refresh.addTarget(context.coordinator, action: #selector(Coordinator.reload), for: .valueChanged)
-        view.scrollView.refreshControl = refresh
-        context.coordinator.webView = view
-        context.coordinator.reloadToken = reloadToken
-        view.load(URLRequest(url: target.pageURL))
+        view.isOpaque = false
+        view.backgroundColor = pageBackground
+        view.scrollView.backgroundColor = pageBackground
+        view.scrollView.bounces = false
+        context.coordinator.bridge.webView = view
+        let problem = $loadError
+        withoutWebContent(view.configuration) { [weak view] failure in
+            problem.wrappedValue = failure
+            guard failure == nil, let start = URL(string: appPageAddress) else { return }
+            view?.load(URLRequest(url: start))
+        }
         return view
     }
 
-    func updateUIView(_ view: WKWebView, context: Context) {
-        let coordinator = context.coordinator
-        coordinator.loadError = $loadError
-        if coordinator.origin != target.origin {
-            coordinator.origin = target.origin
-            coordinator.pageURL = target.pageURL
-            coordinator.reloadToken = reloadToken
-            view.load(URLRequest(url: target.pageURL))
-        } else if coordinator.reloadToken != reloadToken {
-            coordinator.reloadToken = reloadToken
-            coordinator.reload()
-        }
+    func updateUIView(_ view: WKWebView, context: Context) {}
+
+    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        coordinator.bridge.close()
+        view.configuration.userContentController.removeAllScriptMessageHandlers()
+        view.stopLoading()
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
-        var origin: String
-        var pageURL: URL
-        var reloadToken = 0
-        var loadError: Binding<String?>
-        weak var webView: WKWebView?
+        let bridge: PageBridge
+        private let loadError: Binding<String?>
 
-        init(origin: String, pageURL: URL, loadError: Binding<String?>) {
-            self.origin = origin
-            self.pageURL = pageURL
+        init(bridge: PageBridge, loadError: Binding<String?>) {
+            self.bridge = bridge
             self.loadError = loadError
         }
 
-        @objc func reload() {
-            guard let view = webView else { return }
-            if view.url == nil {
-                view.load(URLRequest(url: pageURL))
-            } else {
-                view.reload()
-            }
+        private func openOutside(_ url: URL) {
+            UIApplication.shared.open(url)
         }
 
-        private func finishLoading(_ view: WKWebView, failure: Error?) {
-            view.scrollView.refreshControl?.endRefreshing()
-            guard let failure else {
-                loadError.wrappedValue = nil
-                return
-            }
-            if (failure as NSError).code == cancelledLoadCode { return }
-            loadError.wrappedValue = "Arty couldn't load the page from your server. \(failure.localizedDescription)"
-        }
-
-        private func isCurrentPageSameOrigin(_ view: WKWebView) -> Bool {
-            guard let url = view.url else { return false }
-            return isSameOrigin(url, as: origin)
-        }
-
-        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
-                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            guard let url = navigationAction.request.url else { return decisionHandler(.cancel) }
-            let decision = decideLink(url, origin: origin)
-            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
-            switch decision {
-            case .loadInApp:
-                decisionHandler(.allow)
-            case .openInSafari where isMainFrame:
-                UIApplication.shared.open(url)
-                decisionHandler(.cancel)
-            case .openInSafari, .refuse:
-                decisionHandler(.cancel)
-            }
+        @MainActor
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
+            guard let url = navigationAction.request.url else { return .cancel }
+            let decision = decideLink(url, isMainFrame: navigationAction.targetFrame?.isMainFrame ?? true)
+            if decision == .openOutside { openOutside(url) }
+            return decision == .loadInApp ? .allow : .cancel
         }
 
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                      for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-            guard let url = navigationAction.request.url else { return nil }
-            switch decideLink(url, origin: origin) {
-            case .loadInApp:
-                webView.load(navigationAction.request)
-            case .openInSafari:
-                UIApplication.shared.open(url)
-            case .refuse:
-                break
-            }
+            if let url = navigationAction.request.url, decideLink(url, isMainFrame: true) == .openOutside { openOutside(url) }
             return nil
         }
 
-        func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
-                     initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
-                     decisionHandler: @escaping (WKPermissionDecision) -> Void) {
-            let requesterAllowed = isSameOrigin(scheme: origin.protocol, host: origin.host,
-                                                port: origin.port == 0 ? nil : origin.port, origin: self.origin)
-            decisionHandler(requesterAllowed && isCurrentPageSameOrigin(webView) ? .grant : .deny)
+        @MainActor
+        func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
+                     initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision {
+            .deny
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            finishLoading(webView, failure: nil)
+            loadError.wrappedValue = nil
+            webView.configuration.userContentController.removeAllUserScripts()
+            AppParts.shared.store.addressChangeWasTold()
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            finishLoading(webView, failure: error)
+            loadError.wrappedValue = error.localizedDescription
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            finishLoading(webView, failure: error)
+            if (error as NSError).code != NSURLErrorCancelled { loadError.wrappedValue = error.localizedDescription }
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            bridge.pageWasLost()
+            webView.reload()
         }
     }
 }

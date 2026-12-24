@@ -3,6 +3,7 @@ import { renderComputers } from "./computers.js";
 import { formatMoment, h, sectionHead, showToast, twoStepButton, withBusy } from "./dom.js";
 import { renderCalendar, renderDevices, renderLectures, renderMemory, renderSchedules, renderTasks } from "./manage.js";
 import { renderLater } from "./laterpage.js";
+import { renderUndo } from "./undopage.js";
 import { renderNotificationSwitches } from "./notifications.js";
 import { renderConfidenceSetting } from "./confidencesetting.js";
 import { renderWakeWords } from "./wakewords.js";
@@ -10,21 +11,29 @@ import { renderPictureStatus } from "./pictures.js";
 import { renderQuietHours } from "./quiethours.js";
 import { renderWatchers } from "./watchersettings.js";
 import { renderPersonaFile } from "./personafilepage.js";
+import { renderSettingsHome } from "./settingspages.js";
 import { renderSetup } from "./setup.js";
 import { approveElsewhereLink, readAuthoriseCode, renderApproveElsewhere, renderAuthorise, setupHint, withoutAuthoriseCode } from "./authorise.js";
+import { renderApproveComputer } from "./approvecomputer.js";
 import { ArtyApi, approvePage } from "./api.js";
 import { forgetEverything, forgetSettings, loadPreferences, loadSettings, savePreferences } from "./settings.js";
 import { deletedFromArty, factsOfferLine, forgottenFactsLine } from "./live.js";
 import { UpdatesFeed } from "./updates.js";
 import { RELEASE_PAGE_PATH, createUpdateChecker } from "./appupdate.js";
 import { ARTYBOX_PATH } from "./artybox.js";
+import { createConnectionNotice } from "./connection.js";
+import { ConversationStore, droppedNotice } from "./conversations.js";
+import { NATIVE_SETTINGS, nativeApp } from "./native.js";
+import { NativeInbox } from "./nativeinbox.js";
 
 const storage = window.localStorage;
+const native = nativeApp();
 const byId = (id) => document.getElementById(id);
 const VIEWS = ["chat", "updates", "tasks", "calendar", "more"];
-const MORE_PAGES = { schedules: renderSchedules, lectures: renderLectures, memory: renderMemory, later: renderLater, devices: renderDevices,
+const MORE_PAGES = { schedules: renderSchedules, lectures: renderLectures, memory: renderMemory, later: renderLater, undo: renderUndo, devices: renderDevices,
   computers: renderComputers, wakewords: renderWakeWords, quiethours: renderQuietHours, watchers: renderWatchers,
-  personafile: renderPersonaFile };
+  personafile: renderPersonaFile, settings: renderSettingsHome,
+  approve: (page, api) => renderApproveComputer(page, api, byId("authorise")) };
 
 const state = { api: null, chat: null, updates: null, view: "chat", appUpdate: null };
 
@@ -53,29 +62,39 @@ function renderMore(container) {
       savePreferences(storage, { updateCheck: updateCheck.checked });
       state.appUpdate?.refresh();
     } });
-  const settings = loadSettings(storage);
   container.replaceChildren(
     sectionHead("More"),
     h("ul", { class: "menu" }, page("schedules", "Schedules"), page("lectures", "Lectures"), page("memory", "Memory"),
-      page("later", "Answer later"), page("devices", "Approved devices"), page("computers", "Computers"), page("wakewords", "Wake words"),
-      page("quiethours", "Quiet hours"), page("watchers", "Watchers"), page("personafile", "Persona file"),
-      h("li", {}, h("a", { href: ARTYBOX_PATH, class: "menu-link" }, "ArtyBox"))),
+      page("later", "Answer later"), page("undo", "Undo"), page("devices", "Approved devices"), page("computers", "Computers"), page("wakewords", "Wake words"),
+      page("quiethours", "Quiet hours"), page("watchers", "Watchers"), page("personafile", "Persona file"), page("settings", "Arty's settings"),
+      native ? page("approve", "Approve a computer") : "",
+      h("li", {}, native ? h("button", { type: "button", onclick: () => native.post({ kind: "openArtyBox" }).catch((error) => showToast(error.message)) }, "ArtyBox")
+        : h("a", { href: ARTYBOX_PATH, class: "menu-link" }, "ArtyBox"))),
     h("h3", { class: "kicker" }, "This iPhone"),
     h("label", { class: "toggle" }, h("span", {}, "Read Arty's replies aloud"), readAloud),
-    h("label", { class: "toggle" }, h("span", {}, "Tell me about new versions"), updateCheck),
+    native ? "" : h("label", { class: "toggle" }, h("span", {}, "Tell me about new versions"), updateCheck),
     ...renderConfidenceSetting(storage),
     ...renderNotificationSwitches(storage),
     renderPictureStatus(state.api),
-    h("p", { class: "notice" }, settings?.accessId ? "Connected with the app key and the Cloudflare access token." : "Connected with the app key only (home network)."),
-    twoStepButton("Forget the keys on this iPhone", "Tap again to forget them", async () => {
-      forgetSettings(storage);
-      window.location.reload();
-    }, "button"),
-    twoStepButton("Forget everything on this iPhone", "Tap again: keys, chats and settings go", async () => {
-      forgetEverything(storage);
-      window.location.reload();
-    }, "button"),
+    ...connectionNotes(),
+    twoStepButton("Forget the keys on this iPhone", "Tap again to forget them", () => forget(forgetSettings), "button"),
+    twoStepButton("Forget everything on this iPhone", native ? "Tap again: keys, chats, recordings and settings go" : "Tap again: keys, chats and settings go", () => forget(forgetEverything), "button"),
   );
+}
+
+function connectionNotes() {
+  if (native) {
+    return [h("p", { class: "notice" }, "The app key is in this iPhone's Keychain."),
+      h("button", { type: "button", class: "button", onclick: () => native.post({ kind: "openSettings" }) }, "Server settings")];
+  }
+  const settings = loadSettings(storage);
+  return [h("p", { class: "notice" }, settings?.accessId ? "Connected with the app key and the Cloudflare access token." : "Connected with the app key only (home network).")];
+}
+
+async function forget(clear) {
+  clear(storage);
+  if (native) return native.post({ kind: "forget", everything: clear === forgetEverything });
+  return window.location.reload();
 }
 
 function openMorePage(container, key, label) {
@@ -169,7 +188,7 @@ function startApp(api) {
   byId("setup").hidden = true;
   byId("shell").hidden = false;
   state.chat = new ChatView({
-    api, storage, container: byId("view-chat"), titleElement: byId("title"),
+    api, native, storage, container: byId("view-chat"), titleElement: byId("title"),
     onConversationsChanged: () => { if (!byId("drawer").hidden) renderChatList(); },
   });
   state.updates = new UpdatesFeed({
@@ -184,13 +203,47 @@ function startApp(api) {
     showView("chat");
   });
   document.addEventListener("visibilitychange", () => {
+    if (native) tellNativeHowItStands();
     if (document.hidden) return state.updates.stop();
     return state.updates.start();
   });
   state.chat.start();
   state.updates.start();
+  if (native) return startNativeParts();
   startUpdateChecks();
   offerAuthorise(api);
+}
+
+function tellNativeHowItStands() {
+  const { quietCategories } = loadPreferences(storage);
+  native.post({ kind: "standing", hidden: document.hidden, quietCategories, waiting: state.chat.waitingJob(), lastUpdate: state.updates.last })
+    .catch((error) => console.warn("The app could not be told how the page stands:", error.message));
+}
+
+function showUntilDismissed(text) {
+  const banner = byId("update-notice");
+  banner.replaceChildren(h("span", { class: "update-text" }, text),
+    h("button", { type: "button", class: "update-dismiss", "aria-label": "Dismiss", onclick: () => { banner.hidden = true; } }, "\u00d7"));
+  banner.hidden = false;
+}
+
+function startInApp() {
+  const notice = globalThis.artyAddressChanged ? droppedNotice(new ConversationStore(storage).dropHeldMessages()) : "";
+  startApp(new ArtyApi(NATIVE_SETTINGS, { fetchImpl: native.fetch }));
+  if (notice) showUntilDismissed(notice);
+}
+
+function comeBack() {
+  state.chat.flushOutbox(true);
+  if (!state.chat.modelsLoaded) state.chat.loadModels();
+}
+
+function startNativeParts() {
+  const notice = createConnectionNotice({ native, banner: byId("connection-notice"), onBack: comeBack });
+  native.on("lecture", ({ problem }) => { if (problem) showUntilDismissed(problem); });
+  notice.probe().catch((error) => showToast(error.message));
+  tellNativeHowItStands();
+  new NativeInbox({ native, chat: state.chat, showView }).open();
 }
 
 function offerAuthorise(api) {
@@ -208,6 +261,7 @@ function registerOfflineSupport() {
 
 function boot() {
   for (const [name, title] of [["updates", "Updates"], ["tasks", "Tasks"], ["calendar", "Calendar"], ["more", "More"]]) byId(`view-${name}`).dataset.title = title;
+  if (native) return startInApp();
   registerOfflineSupport();
   const settings = loadSettings(storage);
   if (settings) return startApp(new ArtyApi(settings));

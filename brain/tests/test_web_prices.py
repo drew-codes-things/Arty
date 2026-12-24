@@ -192,7 +192,7 @@ class Fetching(unittest.TestCase):
 
     def test_the_real_check_refuses_this_computer_and_the_home_network_without_connecting(self):
         with FixtureSite({"/": html_page("amazon_product.html")}) as site:
-            for url in (site.url("/"), site.url("/", "localhost"), "http://192.168.1.1/", "http://10.0.0.2:8080/",
+            for url in (site.url("/"), site.url("/", "localhost"), "http://192.168.7.1/", "http://10.0.0.2:8080/",
                         "http://100.64.0.1/", "http://[::1]/", "http://169.254.169.254/latest"):
                 with self.assertRaises(web_pages.PageRefused, msg=url) as refused:
                     web_pages.Fetcher(pacing=web_pages.SitePacing(sleep=lambda seconds: None)).fetch(url)
@@ -214,7 +214,7 @@ class Fetching(unittest.TestCase):
         self.assertTrue(said.startswith("Couldn't read") and "404" in said, said)
 
     def test_a_redirect_to_the_home_network_is_refused(self):
-        with FixtureSite({"/go": (302, {"Location": "http://192.168.1.1/admin"}, "")}) as site:
+        with FixtureSite({"/go": (302, {"Location": "http://192.168.7.1/admin"}, "")}) as site:
             with self.assertRaises(web_pages.PageRefused) as refused:
                 test_fetcher().fetch(site.url("/go"))
         self.assertIn("home network", str(refused.exception))
@@ -396,7 +396,7 @@ class ReadingPages(unittest.TestCase):
         self.assertNotIn("Enter the characters", text)
 
     def test_a_home_address_is_refused(self):
-        self.assertIn("home network", shopping.read_web_page("http://192.168.1.10/"))
+        self.assertIn("home network", shopping.read_web_page("http://192.168.7.10/"))
 
 
 class WatchInterface(unittest.TestCase):

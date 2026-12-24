@@ -140,18 +140,18 @@ class HomeAddresses(unittest.TestCase):
 
     def test_home_and_local_addresses_are_recognised_without_looking_names_up(self):
         for url in ("http://127.0.0.1:8080/", "http://localhost/", "http://router/", "http://nas.local/", "http://10.1.2.3",
-                    "http://192.168.1.1/admin", "http://[::1]/", "http://100.100.1.1/", "http://169.254.169.254/",
+                    "http://192.168.7.1/admin", "http://[::1]/", "http://100.100.1.1/", "http://169.254.169.254/",
                     "http://2130706433/", "http://0x7f.1/", "http://box.home.arpa/"):
             self.assertTrue(web_pages.is_home_address(url), url)
         for url in ("https://www.amazon.co.uk/", "https://8.8.8.8/", "file:///etc/passwd", "not a url"):
             self.assertFalse(web_pages.is_home_address(url), url)
 
 
-ODD_OR_HOME = ("http:///192.168.1.1/", "http:192.168.1.1", "http:/192.168.1.1/", "//192.168.1.1/", "192.168.1.1",
-               "http://192.168.1.1\\@example.com/", "http://192.168.1.1:80@example.com/", "http://user@192.168.1.1/",
-               "http://192.168.1.1%2f@example.com", "http://\t192.168.1.1/", "http://192.168.\n1.1/", "http://\u2460\u2461\u2466.0.0.1/",
+ODD_OR_HOME = ("http:///192.168.7.1/", "http:192.168.7.1", "http:/192.168.7.1/", "//192.168.7.1/", "192.168.7.1",
+               "http://192.168.7.1\\@example.com/", "http://192.168.7.1:80@example.com/", "http://user@192.168.7.1/",
+               "http://192.168.7.1%2f@example.com", "http://\t192.168.7.1/", "http://192.168.\n1.1/", "http://\u2460\u2461\u2466.0.0.1/",
                "http://[64:ff9b::c0a8:101]/", "http://[::ffff:10.99.0.5]/", "http://169.254.169.254/latest/meta-data/",
-               "http://100.100.100.100/", "http://localhost:3000/", "http://127.0.0.1:8081/v1/models", "ftp://192.168.1.1/")
+               "http://100.100.100.100/", "http://localhost:3000/", "http://127.0.0.1:8081/v1/models", "ftp://192.168.7.1/")
 
 
 def resolving_to(address):
@@ -209,7 +209,7 @@ class SearchResultLinks(unittest.TestCase):
         hub_calls, hub = self.hub_that_must_not_fetch()
         with hub, unittest.mock.patch.object(socket, "getaddrinfo", side_effect=AssertionError("looked up")):
             call_tool = self.research_tool_call(False)
-            for url in ("http://192.168.1.1/admin", "http://127.0.0.1:8081/v1/models", "http://169.254.169.254/latest/"):
+            for url in ("http://192.168.7.1/admin", "http://127.0.0.1:8081/v1/models", "http://169.254.169.254/latest/"):
                 self.assertTrue(call_tool("fetch__fetch", {"url": url, "max_length": research.PAGE_CHARS})
                                 .startswith("Couldn't read"), url)
         self.assertEqual(hub_calls, [])
@@ -225,7 +225,7 @@ class SearchResultLinks(unittest.TestCase):
     def test_a_home_address_as_the_top_docs_result_is_never_read(self):
         hub_calls, hub = self.hub_that_must_not_fetch()
         with hub, unittest.mock.patch.object(socket, "getaddrinfo", side_effect=AssertionError("looked up")):
-            for url in ("http://192.168.1.1/admin", "http://localhost:3000/", "http://192.168.1.1\\@example.com/"):
+            for url in ("http://192.168.7.1/admin", "http://localhost:3000/", "http://192.168.7.1\\@example.com/"):
                 self.assertTrue(docs_reading.fetch_page(url).startswith("Couldn't read"), url)
         self.assertEqual(hub_calls, [])
 
@@ -308,7 +308,7 @@ class InTheToolLoop(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_fetch_never_reaches_the_home_network(self):
-        steps = [("fetch__fetch", {"url": "http://192.168.1.1/admin"}), "Couldn't."]
+        steps = [("fetch__fetch", {"url": "http://192.168.7.1/admin"}), "Couldn't."]
         _, calls, _ = self.run_turn(steps)
         self.assertEqual(calls, [])
 
@@ -316,7 +316,7 @@ class InTheToolLoop(unittest.TestCase):
         reader = unittest.mock.Mock(return_value="Contents of https://shop.example.com/kettle:\nKettles")
         with unittest.mock.patch.object(shopping, "fetch_tool_text", reader):
             _, calls, _ = self.run_turn([("fetch__fetch", {"url": "https://shop.example.com/kettle"}), "Here."])
-            _, odd_calls, _ = self.run_turn([("fetch__fetch", {"url": "http://192.168.1.1\\@example.com/"}), "Couldn't."])
+            _, odd_calls, _ = self.run_turn([("fetch__fetch", {"url": "http://192.168.7.1\\@example.com/"}), "Couldn't."])
         self.assertEqual((calls, odd_calls), ([], []))
         self.assertEqual([call.args[0]["url"] for call in reader.call_args_list], ["https://shop.example.com/kettle"])
 

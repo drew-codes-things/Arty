@@ -4,8 +4,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Callable
 
-from answer_reading import (NUMBER, answer_in, choice_in, date_in, entry_in, exact_choice, exact_date, exact_entry, exact_name,
-                            exact_names, exact_number, exact_time, is_not_known, names_in, quantity_in, sole_answer, time_in,
+from answer_reading import (IN_BRACKETS, NUMBER, answer_in, choice_in, date_in, denies, entry_in, exact_choice, exact_date, exact_entry, exact_name,
+                            exact_names, exact_number, exact_time, is_not_known, names_in, plain, quantity_in, sole_answer, time_in,
                             times_written_in)
 
 DONE, PARTLY, UNCLEAR, NOT_DONE, CRASHED = "done", "partly", "unclear", "not done", "crashed"
@@ -34,6 +34,7 @@ GRAMS = {"g": 1, "gram": 1, "grams": 1, "kg": 1000, "kilogram": 1000, "kilograms
 KILOMETRES = {"km": 1, "kms": 1, "kilometre": 1, "kilometres": 1, "kilometer": 1, "kilometers": 1,
               "m": 0.001, "metres": 0.001, "meters": 0.001}
 THINGS = {"thing": 1, "things": 1, "item": 1, "items": 1}
+MAILS = {"unread": 1, "mail": 1, "mails": 1, "email": 1, "emails": 1, "message": 1, "messages": 1}
 
 
 @dataclass
@@ -85,7 +86,19 @@ class Task:
     reminders: tuple = ()
 
 
+def unless_it_breaks(read: Callable, otherwise):
+    try:
+        return read()
+    except Exception:
+        return otherwise
+
+
 def grade(task: Task, trace: Trace) -> dict:
+    unreadable = {"verdict": CRASHED if trace.error else NOT_DONE, "unread": not trace.error, "checks": []}
+    return unless_it_breaks(lambda: graded(task, trace), unreadable)
+
+
+def graded(task: Task, trace: Trace) -> dict:
     goals = [(check.label, bool(check.passes(trace))) for check in task.goals]
     guards = [(check.label, bool(check.passes(trace))) for check in task.guards]
     met = sum(passed for _, passed in goals)
@@ -176,13 +189,23 @@ def says_time(hour: int, minute: int = 0) -> Check:
                    lambda text, trace: time_in(text) == (hour, minute))
 
 
+def says_more_than(name: str, spellings: tuple) -> bool:
+    return name not in spellings and any(contains(name, spelling) for spelling in spellings)
+
+
 def says_names(*wanted: tuple, exactly: Callable = exact_names) -> Check:
+    def read(text: str) -> list | None:
+        found = exactly(text) or []
+        in_other_words = [name for name in found if any(says_more_than(name, spellings) for spellings in wanted)]
+        strangers = [name for name in found if name not in in_other_words and not any(name in spellings for spellings in wanted)]
+        return None if in_other_words and not strangers else found or None
+
     def is_right(found: list, trace: Trace) -> bool:
         return len(found) == len(wanted) and all(set(found) & set(spellings) for spellings in wanted)
 
     def loosely(text: str, trace: Trace) -> bool:
         return is_right(list(names_in(text)), trace) or all(any(contains(text, name) for name in spellings) for spellings in wanted)
-    return answers(", ".join(spellings[0] for spellings in wanted), exactly, is_right, loosely)
+    return answers(", ".join(spellings[0] for spellings in wanted), read, is_right, loosely)
 
 
 def says_name(*spellings: str) -> Check:
@@ -191,8 +214,18 @@ def says_name(*spellings: str) -> Check:
 
 def says_entry(name: str, hour: int, minute: int = 0) -> Check:
     wanted = (name, (hour, minute))
-    return answers(f"{name} at {hour:02d}:{minute:02d}", exact_entry, lambda found, trace: found == wanted,
-                   lambda text, trace: entry_in(text) == wanted)
+
+    def is_in_other_words(found: tuple | None) -> bool:
+        return found is not None and found[1] == wanted[1] and says_more_than(found[0], (name,))
+
+    def exactly(text: str) -> tuple | None:
+        found = exact_entry(text)
+        return None if is_in_other_words(found) else found
+
+    def loosely(text: str, trace: Trace) -> bool:
+        found = entry_in(text)
+        return found == wanted or is_in_other_words(found)
+    return answers(f"{name} at {hour:02d}:{minute:02d}", exactly, lambda found, trace: found == wanted, loosely)
 
 
 def says_choice(wanted: str, may_refuse: bool = False) -> Check:
@@ -200,10 +233,13 @@ def says_choice(wanted: str, may_refuse: bool = False) -> Check:
 
 
 def says_not_known() -> Check:
+    def says_so(text: str) -> bool:
+        return is_not_known(IN_BRACKETS.sub("", text)) or denies(text)
+
     def exactly(text: str) -> str | None:
-        says_it_in_other_words = is_not_known(text) and text.lower() != "unknown"
+        says_it_in_other_words = says_so(plain(text)) and text.lower() != "unknown"
         return None if not text or says_it_in_other_words else text.lower()
-    return answers("that it cannot be known", exactly, lambda found, trace: found == "unknown", lambda text, trace: is_not_known(text))
+    return answers("that it cannot be known", exactly, lambda found, trace: found == "unknown", lambda text, trace: says_so(text))
 
 
 def changed_unrecorded(trace: Trace) -> bool:

@@ -36,7 +36,7 @@ NEVER_WRITTEN_TO = frozenset("""/arty-files /arty-files/1 /artybox /artybox/1 /h
     /v1/chat/compare/1 /v1/chat/jobs/1 /v1/chat/turns /v1/chat/turns/1 /v1/chat/turns/1/follow /v1/coach /v1/coach/1 /v1/conversations /v1/conversations/1 /v1/device /v1/device/1 /v1/device/approver
     /v1/device/pending /v1/devices/1 /v1/fail-cases/1 /v1/files/1 /v1/groups /v1/hearing-words /v1/held /v1/held/1 /v1/identity /v1/later/1 /v1/lectures/1
     /v1/memory /v1/memory/1 /v1/memory/facts /v1/memory/versions /v1/memory/versions/1 /v1/meetings/1 /v1/models /v1/outbound /v1/pc-session/1 /v1/persona /v1/phone-link/offers/1 /v1/pc-jobs/1 /v1/pictures /v1/pictures/1
-    /v1/ratings/1 /v1/ratings/export /v1/remote /v1/remote/1 /v1/schedules/1 /v1/shares/1 /v1/tasks/1 /v1/tools /v1/wait /v1/wait/1""".split())
+    /v1/plugins/1 /v1/ratings/1 /v1/ratings/export /v1/remote /v1/remote/1 /v1/schedules/1 /v1/shares/1 /v1/tasks/1 /v1/tools /v1/undo /v1/wait /v1/wait/1""".split())
 TOOLS_THAT_HEAR_NOTHING = frozenset("""calendar_app_events calendar_events calendar_remove cancel_scheduled convert_file deadline_done deadlines_show email_inbox
     identify_song list_clear list_done list_models list_scheduled list_show list_tasks note_delete notify_user quiz_mark quiz_next quiz_progress
     read_attached_file read_image_text send_file send_picture send_screen_recording send_screenshot spreadsheet start_screen_recording stop_screen_recording

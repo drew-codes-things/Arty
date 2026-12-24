@@ -541,7 +541,7 @@ class Service(unittest.TestCase):
         self.assertTrue(server.is_allowed_client("127.0.0.1"))
         self.assertTrue(server.is_allowed_client("172.17.0.2", bridge))
         self.assertFalse(server.is_allowed_client("172.17.0.2"))
-        self.assertFalse(server.is_allowed_client("192.168.1.50", bridge))
+        self.assertFalse(server.is_allowed_client("192.168.7.50", bridge))
         self.assertFalse(server.is_allowed_client("not an address", bridge))
 
     def test_a_bridge_address_is_read_from_the_interface(self):

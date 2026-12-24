@@ -248,6 +248,11 @@ class OwnAppAddresses(unittest.TestCase):
         self.assertIn("192.0.2.9:.local/browser-agent/web_host.py", (self.logs / "scp.log").read_text())
         self.assertIn("192.0.2.9:.local/browser-agent/page_sight.py", (self.logs / "scp.log").read_text())
 
+    def test_the_desktop_agent_gets_the_website_grader(self):
+        self.assertEqual(self.run_result.returncode, 0, self.run_result.stderr)
+        for name in ("site_check.py", "site_measures.py", "site_gate.py", "site_window.py", "public_proxy.py"):
+            self.assertIn(f"192.0.2.9:.local/browser-agent/{name}", (self.logs / "scp.log").read_text())
+
     def test_the_cookie_check_asks_about_every_own_app_host(self):
         self.assertEqual(self.run_result.returncode, 0, self.run_result.stderr)
         ssh_log = (self.logs / "ssh.log").read_text()

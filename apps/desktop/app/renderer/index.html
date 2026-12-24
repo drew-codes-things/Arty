@@ -77,9 +77,10 @@
       </button>
     </div>
     <section id="log" class="log" aria-live="polite"></section>
-    <nav id="inbox-tabs" class="inbox-tabs" aria-label="Updates and later" hidden>
+    <nav id="inbox-tabs" class="inbox-tabs" aria-label="Updates, later and undo" hidden>
       <button id="tab-updates" type="button" class="inbox-tab" aria-pressed="true">Updates</button>
       <button id="tab-later" type="button" class="inbox-tab" aria-pressed="false" title="Questions Arty will answer when it is free">Later</button>
+      <button id="tab-undo" type="button" class="inbox-tab" aria-pressed="false" title="What Arty did for you that can be taken back">Undo</button>
     </nav>
     <section id="updates" class="log updates" hidden>
       <div id="update-list"></div>
@@ -97,6 +98,12 @@
       <div id="later-status" class="event-status" hidden></div>
       <div id="later-list"></div>
       <div id="later-shares"></div>
+    </section>
+    <section id="undo" class="log undo" hidden>
+      <p class="undo-help">What Arty added for you in the last two hours, and messages or deletes it is still holding. One tap takes one back.</p>
+      <div id="undo-status" class="event-status undo-status" role="status" tabindex="-1" hidden></div>
+      <div id="undo-list"></div>
+      <p class="undo-help">For Starfire Calendar and Drive, say "undo that" in the chat. Sent email can't be taken back.</p>
     </section>
     <section id="memory" class="log memory" hidden>
       <form id="memory-form" class="event-form">
@@ -294,9 +301,12 @@
   <script src="holds.js"></script>
   <script src="waitnote.js"></script>
   <script src="later.js"></script>
+  <script src="undolist.js"></script>
   <script src="recentmemory.js"></script>
   <script src="memorytext.js"></script>
+  <script src="memoryask.js"></script>
   <script src="ratings.js"></script>
+  <script src="ratingreason.js"></script>
   <script src="messagestamp.js"></script>
   <script src="presenting.js"></script>
   <script src="replymode.js"></script>

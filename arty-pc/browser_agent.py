@@ -8,6 +8,7 @@ thread-safe, and one browser should do one thing at a time.
 import base64
 import contextlib
 import hmac
+import ipaddress
 import json
 import os
 import queue
@@ -26,6 +27,10 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
 import page_sight
+import site_check
+import site_gate
+import site_measures
+import site_window
 import web_host
 
 PROFILE = os.path.expanduser("~/.browser-profile")
@@ -238,6 +243,10 @@ CALENDAR = "calendar"
 OWN_APP_NAMES = (DRIVE, CALENDAR)
 OWN_APP_LANDING = "/api/health"
 OWN_APP_ACTIONS = frozenset({"app_call", "app_upload"})
+GRADE_SITE = "grade_site"
+HOME_ADDRESS = "home_address"
+ON_THIS_MACHINE = "that address is on this computer itself, where Arty's own tools listen, so it isn't opened"
+HEADED_ARGUMENTS = ("--start-maximized",)
 NAVIGATING_ACTIONS = frozenset({"open", "linkedin_posts"})
 PLAIN_HOST = re.compile(r"[a-z0-9.-]+")
 OWN_APP_REFUSAL = ("{host} is one of your own apps behind the starfire sign-in, so Arty's browser never opens or works on "
@@ -782,6 +791,8 @@ class Browser:
         if action in OWN_APP_ACTIONS:
             return self.app_call(args) if action == "app_call" else self.app_upload(args)
         self.own_hosts = own_app_hosts()
+        if action == GRADE_SITE:
+            return self.grade_site(args)
         try:
             result = self.leave_own_app(self.act(action, args))
         except PlaywrightError:
@@ -906,6 +917,46 @@ class Browser:
         except PlaywrightError as error:
             print(f"could not read the page after a click by sight: {type(error).__name__}", flush=True)
             return {"title": "", "url": clicked.url}
+
+    def grade_site(self, args):
+        address = web_host.page_address(args["url"])
+        self.refuse_own_app(address.url)
+        if is_on_this_machine(address.url):
+            raise ValueError(ON_THIS_MACHINE)
+        typed = args.get(HOME_ADDRESS)
+        home = site_gate.site_of(web_host.page_address(typed)) if isinstance(typed, str) and typed else None
+        places = site_gate.Places(OWN_APPS_FILE, home if home == site_gate.site_of(address) else None)
+        with site_gate.Gate(places, site_gate.made_certificate()) as gate, site_window.GradingWindow(CHROME, gate, HEADED_ARGUMENTS) as window:
+            report = self.site_report(window, address.url)
+        return {"report": site_check.report_text(report), "pictures": report["pictures"]}
+
+    def site_report(self, window, url):
+        grading = self.playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{window.port}")
+        context = grading.new_context(no_viewport=True, accept_downloads=False)
+        try:
+            context.add_init_script(site_measures.WITHOUT_CALLS)
+            page = context.new_page()
+            context.on("page", self.close_popup)
+            own_hosts = self.own_hosts
+            tab = site_check.Tab(context.new_cdp_session(page), page.wait_for_timeout, window.close, (PlaywrightError,), window.gate,
+                                 lambda asked: is_own_or_unclear_address(asked, own_hosts), window.trouble)
+            return site_check.SiteCheck(tab, url, is_bot_check=lambda: shows_a_bot_check(page)).grade()
+        finally:
+            self.close_grading_browser(grading)
+
+    @staticmethod
+    def close_popup(popup):
+        try:
+            popup.close()
+        except PlaywrightError as error:
+            print(f"could not close a window a graded page opened: {first_line(error)}", flush=True)
+
+    @staticmethod
+    def close_grading_browser(grading):
+        try:
+            grading.close()
+        except PlaywrightError as error:
+            print(f"could not close the grading window: {first_line(error)}", flush=True)
 
     def play_media(self, page):
         page.wait_for_load_state("domcontentloaded")
@@ -1244,6 +1295,24 @@ def is_own_or_unclear_address(url, hosts) -> bool:
         return is_own_app_address(url, hosts)
     except web_host.UnclearAddress:
         return True
+
+
+def is_on_this_machine(url) -> bool:
+    host = web_host.host_of(url)
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
+
+
+def shows_a_bot_check(page) -> bool:
+    try:
+        return looks_like_bot_check(page, page.url.lower(), page.title(), page.inner_text("body"))
+    except PlaywrightError:
+        return False
 
 
 def own_app_requests(hosts):

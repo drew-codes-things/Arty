@@ -6,12 +6,15 @@ import logging
 import re
 from urllib.parse import urlparse, urlsplit
 
+import home_assistant
 import homelab_plan_store
 import installs
 import outside_commands
+import page_grading
 import prices
 import wake_pc
 import web_app_tools
+import web_host
 
 log = logging.getLogger("brain")
 
@@ -56,7 +59,8 @@ UNTRUSTED_READS = ["fetch__*", "research__web_search", "research__read_document"
                    "homelab__media_new", "homelab__media_playing", "homelab__media_search", "homelab__media_coming_up", "homelab__media_request",
                    "calendar_events", "note_search", "quiz_next", "quiz_progress", "list_show", "list_add", "list_done",
                    "deadlines_show", "deadline_done", "recall_conversations", "list_tasks", "list_scheduled",
-                   "week_recap", *web_app_tools.READS]
+                   "week_recap", "plugin__*", *web_app_tools.READS, *home_assistant.TOOLS]
+PLUGIN_TOOLS = ["plugin__*"]
 AFTER_UNTRUSTED = ["memory__create_*", "memory__add_*", "memory__delete_*", "workspace__run_command", "workspace__type_text",
                    "workspace__open_app", "workspace__press_keys", "workspace__click", "workspace__write_file", "workspace__edit_file",
                    "workspace__set_clipboard", "workspace__email_draft_link", "email_draft", "homelab__nextcloud_upload",
@@ -73,7 +77,7 @@ THINKING_SAFE_TOOLS = frozenset({
     "place_time", "convert_units", "list_clear", "note_save", "note_delete", "deadline_add", "card_add", "quiz_mark"})
 UNTRUSTED_NOTE = "asked for after reading outside content (a web page, email or file)"
 WEB_READS = {"read_web_page": "url", "check_price": "url", "fetch__fetch": "url", "read_later_add": "url",
-             "research__read_document": "path_or_url", "workspace__browser_open": "url", "workspace__youtube_info": "video",
+             "research__read_document": "path_or_url", "workspace__browser_open": "url", page_grading.TOOL: "url", "workspace__youtube_info": "video",
              "research__git": "repo"}
 ADDRESS_OR_SOMETHING_ELSE = frozenset({"research__read_document", "workspace__youtube_info", "research__git"})
 REMOTE_ADDRESS = re.compile(r"[a-z][a-z0-9+.-]*://|[^\s/@:]+@[^\s/:]+:", re.IGNORECASE)
@@ -143,7 +147,9 @@ def page_unknown(name: str, context: dict) -> bool:
 
 def remember_tool_result(context: dict, tool_name: str, result: str, rules: dict | None = None):
     """Track guest names from Proxmox status, and the browser's current page and numbered items."""
-    if matches(tool_name, configured_names(rules, "untrusted_reads", UNTRUSTED_READS)):
+    if matches(tool_name, PLUGIN_TOOLS):
+        context["untrusted"] = True
+    elif matches(tool_name, configured_names(rules, "untrusted_reads", UNTRUSTED_READS)):
         context["untrusted"] = True
         remember_links(context, result)
     if tool_name == "homelab__proxmox_status":
@@ -229,7 +235,7 @@ def client_result_reads_outside(name: str, arguments, rules: dict | None = None)
 def remember_client_links(context: dict, results: list[tuple[str, str]], rules: dict | None = None):
     reads = configured_names(rules, "untrusted_reads", UNTRUSTED_READS)
     for name, text in results:
-        if matches(name, reads):
+        if matches(name, reads) and not matches(name, PLUGIN_TOOLS):
             remember_links(context, text)
 
 
@@ -294,7 +300,18 @@ def address_read(name: str, arguments: dict) -> str:
     return value
 
 
+def grading_reason(arguments: dict, request_text: str) -> str | None:
+    if refused := page_grading.refusal(arguments, request_text):
+        return refused
+    page = web_host.page_address(arguments["url"])
+    if page_grading.is_typed(page, request_text) or link_key(page.url) in link_keys_in(request_text) or site_named_in(page.url, request_text):
+        return None
+    return page_grading.UNNAMED_ADDRESS_NOTE.format(url=page_grading.shown(page.url))
+
+
 def web_read_reason(name: str, arguments: dict, context: dict, request_text: str) -> str | None:
+    if name == page_grading.TOOL:
+        return grading_reason(arguments, request_text)
     url = address_read(name, arguments)
     if not url or not context.get("untrusted"):
         return None
@@ -596,7 +613,8 @@ def select_tools(all_tools: list[dict], config: dict, request_text: str, request
 
 
 def use_tools_definition(config: dict) -> dict:
-    groups = config.get("tool_groups", {})
+    groups = {name: spec for name, spec in config.get("tool_groups", {}).items()
+              if name != home_assistant.TOOL_GROUP or web_app_tools.is_set_up(home_assistant.HOME_ASSISTANT)}
     listing = "; ".join(f"{name}: {spec.get('description', '')}" for name, spec in groups.items())
     return {
         "type": "function",

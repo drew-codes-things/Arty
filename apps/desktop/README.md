@@ -64,7 +64,7 @@ itself and [Arty for your browser](../../extensions/browser/README.md).
   servers, CI runs, jobs, speed, graphics memory, queue and disk), through the local service's `/quiet-hours` and
   `/watchers` routes, which pass on to `/v1/quiet-hours` and `/v1/watchers`.
 - **Presentation mode** - for showing Arty to other people. The screen chip beside the orb, or **Ctrl+Shift+P** while
-  the window is in front, hides the Memory, Updates and Later views, the chat history on screen, the read-aloud chip, desktop
+  the window is in front, hides the Memory, Updates, Later and Undo views, the chat history on screen, the read-aloud chip, desktop
   notifications and spoken updates, models from the private add-on, addresses in error messages and tooltips, and the
   tray's connect, phone code and Chrome sites screens; the text is bigger and a **Presenting** badge shows. Arty answers
   as normal. It is remembered between runs and off by default.
@@ -122,17 +122,19 @@ itself and [Arty for your browser](../../extensions/browser/README.md).
 - **Models** - the menu next to Arty's name lists **Arty Auto** first (the default: it picks the model for each
   message, and each reply says which model and role it used), then every model Arty offers, once each. The bar
   above the message box shows turns, steps, speed, tokens, cache hit and how full the context window is.
-- **Memory** - the **MEM** chip lists what Arty remembers, with search, add, edit and delete; changes reach every
-  chat on every app. A **Recently learned** box on top shows what Arty picked up lately, when and from where, with
+- **Memory** - the **MEM** chip lists what Arty remembers, with search, add, edit and forget; changes reach every
+  chat on every app. Each fact says where it came from, and forgetting asks once and names what goes. A **Recently learned** box on top shows what Arty picked up lately, when and from where, with
   **Forget the last 10 minutes** to take back everything it learned in that time.
 - **Updates** - the **UPD** chip shows reminders, briefings, task results and approvals with a count of new ones.
   New ones are read out, and pop up as a desktop notification while the window isn't focused.
-  The **Later** tab beside Updates lists questions Arty is waiting to answer when the GPU is free, with Cancel,
-  and the ones it has answered. Say yes when Arty offers to answer later.
+  The **Later** tab beside Updates lists this device's questions and jobs, their place in line and when they
+  start, with **Answer next**, Cancel and **Open the answer**. Say yes when Arty offers to answer later. The desktop
+  notification for an answer leaves the question and the answer out.
 - **Undo** - when Arty sends an email or deletes something for you, a bar above the message box says what will
   happen, counts down the seconds and has an **Undo** button. It only checks while Arty is answering or something is
-  held. If the GPU is busy, a line under the orb says "Arty is busy, about 45 s" while the reply is on its way.
-- **Thumbs** - a thumbs up and thumbs down under each of Arty's replies. They are left off replies from private
+  held. If the GPU is busy, a line under the orb says why and how long a reply would take. The **Undo** tab
+  beside Later lists what Arty added in the last two hours or is still holding, each with one **Undo** button.
+- **Thumbs** - a thumbs up and thumbs down under each of Arty's replies, with a box for the reason you can skip. They are left off replies from private
   models, and Arty keeps nothing from a rating it refuses.
 - **Screen and clipboard** - "Ask about my screen" (**Ctrl+Alt+Space**) and "Explain what I copied"
   (**Ctrl+Alt+E**) from the tray.

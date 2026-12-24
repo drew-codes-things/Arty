@@ -95,6 +95,8 @@ GUIDE = (
     Line("- Websites: {browser_open}, then {browser_click} and {browser_type} using the numbered items or visible text "
          "they return, and {browser_read} to check the result. The browser keeps the user's logins.",
          ("browser_open", "browser_click", "browser_type", "browser_read")),
+    Line("- When the user asks to grade or check a website they name: {browser_grade}. Give both scores with their reasons, say what was not "
+         "tried, and give the picture model's number only as an opinion.", ("browser_grade",)),
     Line("- If a page says BLOCKED (a login wall, CAPTCHA or bot check), never try to get around it: call {ask_user} to "
          "ask the user to sign in or pass the check, then continue.", ("ask_user",)),
     Line("- Other apps: {find_on_screen} or {read_screen_text} to get exact click positions, {look_at_desktop} to "

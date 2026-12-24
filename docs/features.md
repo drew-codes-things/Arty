@@ -24,6 +24,10 @@
 - **See what it is doing** - while a reply is made, the iPhone app shows "Thinking... 9s"; tap it for a timeline of
   what really happens: searches with their words and pages, pages read, checks, waiting. The finished reply keeps it
   under "Thought for 12s" ([for app makers](steps.md)).
+- **Take it back, see what waits, see what is remembered** - on the iPhone and the desktop: a page that lists what
+  Arty added in the last two hours or is still holding, with one Undo button each; your questions and jobs in line with
+  their place and start time; where each remembered fact came from; a reason with a thumbs up or down, if you want to
+  give one ([using Arty](using-arty.md)).
 - **Test mode** - try Arty on the live server without leaving a mess: a chat marked as a test saves its reminders,
   notes, lists, memory and files apart from yours, sends nothing outside, says what it would have sent, and is cleared
   with one sentence or by itself after a day ([API](API.md#test-mode)).
@@ -53,6 +57,10 @@
   inbox label and archive suggestions that wait for your Allow ([background jobs](background-jobs.md)).
 - **Its own PC** - a Debian + XFCE virtual machine with a visible browser, a shared terminal you can watch, a
   searchable `~/library` of documents, and a desktop look it picks itself.
+- **Settings in the iPhone app** (changing is off by default) - models, rules and connections on pages instead of in a
+  file: every value is checked before it is saved, a connection can be tested first, a change that weakens a safety rule
+  asks for a yes and Arty's own key, and each of the last 50 changes can be undone
+  ([how it works](settings-in-apps.md)).
 - **Approvals** - anything that sends, buys, deletes or touches the homelab, or installs software on Arty's PC, waits
   for your Approve / Deny.
 - **Homelab plans** (off by default) - a job of several steps is shown whole on one card, every step is checked, and a
@@ -103,6 +111,9 @@
 - **Skills learned from experience** - when a job with several steps goes well, Arty offers once to keep how it did it
   and uses it as a suggestion next time. Private details are left out, every step has a check, and a skill never
   skips an OK. See [using Arty](using-arty.md).
+- **Plugins** - off by default. Add tools and skills somebody else made from a file on Arty's computer. A card shows in
+  plain words what a plugin may do before anything is installed, its tools run in the code sandbox with only that, and
+  removing it takes away everything it added. See [plugins](plugins.md).
 - **Search past chats** - "when did we talk about roses?" finds the date, the chat and the words.
 - **Safe browsing** - logins, CAPTCHAs and bot checks are reported back to you, never got around.
 - **Everywhere** - desktop app, Android, iPhone and Quest (beta: your own virtual reality AI), voice, Telegram and Discord, all sharing one memory.

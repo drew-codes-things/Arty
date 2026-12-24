@@ -109,7 +109,7 @@ function markPastMessages() {
 }
 
 function hideWhatTheAudienceMustNotSee() {
-  if (!$('memory').hidden || !$('updates').hidden || !$('later').hidden) showView(null);
+  if (!$('memory').hidden || !$('updates').hidden || !$('later').hidden || !$('undo').hidden) showView(null);
   if (!$('connect-cancel').hidden) hideConnect();
   hidePhoneCode();
   hideChromeSites();
@@ -119,8 +119,11 @@ function hideWhatTheAudienceMustNotSee() {
   $('update-list').replaceChildren();
   $('later-list').replaceChildren();
   $('later-shares').replaceChildren();
+  laterShown = '';
+  undoPage.clear();
   $('memory-search').value = '';
   memoryEntities = [];
+  openShares.clear();
   closeMemoryText();
   stepsView.close();
   markPastMessages();
@@ -977,6 +980,8 @@ async function showCalendar() {
   }
 }
 
+const INBOX_VIEWS = ['updates', 'later', 'undo'];
+
 /** One view at a time: the conversation (null), 'updates' or 'calendar'. */
 function showView(view) {
   if (!audienceMaySee(view, presentation.on)) return;
@@ -984,13 +989,17 @@ function showView(view) {
   $('calendar').hidden = view !== 'calendar';
   $('memory').hidden = view !== 'memory';
   $('later').hidden = view !== 'later';
+  $('undo').hidden = view !== 'undo';
   log.hidden = view !== null;
   $('cal').classList.toggle('on', view === 'calendar');
   $('mem').classList.toggle('on', view === 'memory');
-  $('upd').classList.toggle('on', view === 'updates' || view === 'later');
-  $('inbox-tabs').hidden = view !== 'updates' && view !== 'later';
+  $('upd').classList.toggle('on', INBOX_VIEWS.includes(view));
+  $('inbox-tabs').hidden = !INBOX_VIEWS.includes(view);
   $('tab-updates').setAttribute('aria-pressed', String(view === 'updates'));
   $('tab-later').setAttribute('aria-pressed', String(view === 'later'));
+  $('tab-undo').setAttribute('aria-pressed', String(view === 'undo'));
+  if (view === 'undo') undoPage.open();
+  else undoPage.clear();
   if (view === 'later') showLater();
   if (view === 'updates') showUpdates();
   if (view === 'calendar') showCalendar();
@@ -998,14 +1007,27 @@ function showView(view) {
 }
 
 $('cal').addEventListener('click', () => showView($('calendar').hidden ? 'calendar' : null));
-$('upd').addEventListener('click', () => showView($('updates').hidden && $('later').hidden ? 'updates' : null));
+$('upd').addEventListener('click', () => showView(INBOX_VIEWS.every((view) => $(view).hidden) ? 'updates' : null));
 $('mem').addEventListener('click', () => showView($('memory').hidden ? 'memory' : null));
 $('tab-updates').addEventListener('click', () => showView('updates'));
 $('tab-later').addEventListener('click', () => showView('later'));
+$('tab-undo').addEventListener('click', () => showView('undo'));
+
+const undoPage = createUndoPage({
+  api,
+  status: $('undo-status'),
+  list: $('undo-list'),
+  isOpen: () => !$('undo').hidden,
+  isHidden: () => document.hidden,
+  setTimer: (callback, ms) => setTimeout(callback, ms),
+  clearTimer: (timer) => clearTimeout(timer),
+});
 
 const CONFIRM_MS = 3000;
 const MAX_FACT_CHARS = 300;
 let memoryEntities = [];
+let factOrigins = new Map();
+let memoryRound = 0;
 
 function memoryStatus(text) {
   $('memory-status').textContent = text;
@@ -1075,12 +1097,18 @@ function factRow(entity, fact) {
   text.textContent = fact;
   const actions = document.createElement('span');
   actions.className = 'fact-actions';
-  actions.append(
-    textButton('Edit', () => { item.replaceChildren(factEditor(entity, fact)); item.querySelector('input').focus(); }),
-    confirmingButton('Delete', 'Sure?', () => changeMemory('delete', { entity: entity.name, fact })),
-  );
-  item.append(text, actions);
+  const forget = forgetButton('Forget', `Forget: ${fact}`, forgetFactQuestion(entity.name, fact), () => changeMemory('delete', { entity: entity.name, fact }));
+  actions.append(textButton('Edit', () => { item.replaceChildren(factEditor(entity, fact)); item.querySelector('input').focus(); }), forget.open);
+  const origin = document.createElement('span');
+  origin.className = 'fact-origin';
+  origin.dataset.fact = originKey(entity.name, fact);
+  showOrigin(origin);
+  item.append(text, actions, origin, forget.slot);
   return item;
+}
+
+function showOrigin(origin) {
+  origin.textContent = factOrigins.has(origin.dataset.fact) ? originSentence(factOrigins.get(origin.dataset.fact)) : '';
 }
 
 function memoryCard(entity) {
@@ -1094,10 +1122,12 @@ function memoryCard(entity) {
   const kind = document.createElement('span');
   kind.className = 'more';
   kind.textContent = entity.entityType || '';
-  head.append(name, kind, confirmingButton('Forget all', 'Forget all of it?', () => changeMemory('delete', { entity: entity.name })));
+  const forget = forgetButton('Forget all', `Forget all about ${entity.name}`, forgetNameQuestion(entity.name, (entity.observations ?? []).length),
+    () => changeMemory('delete', { entity: entity.name }));
+  head.append(name, kind, forget.open);
   const facts = document.createElement('ul');
   facts.append(...(entity.observations ?? []).map((fact) => factRow(entity, fact)));
-  card.append(head, facts);
+  card.append(head, forget.slot, facts);
   return card;
 }
 
@@ -1133,8 +1163,9 @@ function recentFactRow(item) {
   when.textContent = [learnedAgo(item.learned, Date.now() / MS_PER_SECOND), sourceLabel(item.source)].filter(Boolean).join(' · ');
   const actions = document.createElement('span');
   actions.className = 'fact-actions';
-  actions.append(confirmingButton('Forget', 'Sure?', () => changeMemory('delete', { entity: item.entity, fact: item.fact })));
-  row.append(text, when, actions);
+  const forget = forgetButton('Forget', `Forget: ${item.fact}`, forgetFactQuestion(item.entity, item.fact), () => changeMemory('delete', { entity: item.entity, fact: item.fact }));
+  actions.append(forget.open);
+  row.append(text, when, actions, forget.slot);
   return row;
 }
 
@@ -1164,13 +1195,18 @@ function renderRecentMemory(facts) {
   const title = document.createElement('span');
   title.className = 'what';
   title.textContent = 'Recently learned';
-  head.append(title, confirmingButton(`Forget the last ${FORGET_RECENT_MINUTES} minutes`, 'Forget them?', forgetRecentMemory));
+  const forgetLabel = `Forget the last ${FORGET_RECENT_MINUTES} minutes`;
+  const forget = forgetButton(forgetLabel, forgetLabel, forgetRecentQuestion(FORGET_RECENT_MINUTES), forgetRecentMemory);
+  head.append(title, forget.open);
   const list = document.createElement('ul');
   list.append(...facts.map(recentFactRow));
-  box.replaceChildren(head, list);
+  box.replaceChildren(head, forget.slot, list);
 }
 
 async function showMemory() {
+  memoryRound += 1;
+  const mine = memoryRound;
+  const isWanted = () => mine === memoryRound && !$('memory').hidden;
   try {
     const answer = await (await api('/memory')).json();
     memoryEntities = answer.entities ?? [];
@@ -1178,9 +1214,13 @@ async function showMemory() {
   } catch {
     memoryStatus('Couldn’t load Arty’s memory.');
   }
+  if (!isWanted()) return;
+  factOrigins = new Map();
   if (!$('memory-about').value) $('memory-about').value = likelyOwner(memoryEntities);
   renderMemory();
-  renderRecentMemory(await loadRecentFacts());
+  readOrigins(readFromBrain, factOrigins, () => $('memory-list').querySelectorAll('.fact-origin').forEach(showOrigin), isWanted).catch(() => {});
+  const recent = await loadRecentFacts();
+  if (isWanted()) renderRecentMemory(recent);
 }
 
 $('memory-search').addEventListener('input', renderMemory);
@@ -1353,11 +1393,60 @@ function laterStatus(text) {
 async function cancelLater(item) {
   try {
     const response = await api(`/later/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-    laterStatus(response.ok ? '' : laterFailureText(response.status));
+    await showLater();
+    laterStatus(response.ok ? 'Cancelled.' : laterFailureText(response.status));
   } catch {
     laterStatus('Couldn’t reach the local Arty service.');
   }
-  await showLater();
+}
+
+async function answerNext(item) {
+  try {
+    const response = await api(`/later/${encodeURIComponent(item.id)}/front`, { method: 'POST' });
+    await showLater();
+    laterStatus(response.ok ? 'Moved to the front.' : laterFailureText(response.status));
+  } catch {
+    laterStatus('Couldn’t reach the local Arty service.');
+  }
+}
+
+async function cancelJob(job) {
+  try {
+    const response = await api(`/task/${encodeURIComponent(job.id)}/cancel`, { method: 'POST' });
+    const { message, error } = await response.json().catch(() => ({}));
+    await showLater();
+    laterStatus(message || error || (response.ok ? '' : laterFailureText(response.status)));
+  } catch {
+    laterStatus('Couldn’t reach the local Arty service.');
+  }
+}
+
+const openAnswers = new Set();
+
+function answerToOpen(key, text) {
+  const details = document.createElement('details');
+  details.className = 'later-open';
+  details.open = openAnswers.has(key);
+  details.addEventListener('toggle', () => (details.open ? openAnswers.add(key) : openAnswers.delete(key)));
+  const summary = document.createElement('summary');
+  summary.textContent = 'Open the answer';
+  const answer = document.createElement('div');
+  answer.className = 'later-answer';
+  answer.textContent = text;
+  details.append(summary, answer);
+  return details;
+}
+
+function jobCard(job) {
+  const card = document.createElement('div');
+  card.className = 'later-card';
+  const title = document.createElement('div');
+  title.className = 'later-question';
+  title.textContent = job.title;
+  card.append(title, shareNote(job.state_words || job.status));
+  if (job.answer) card.append(answerToOpen(`job-${job.id}`, job.answer));
+  if (canCancelJob(job)) card.append(confirmingButton('Cancel', 'Click again to cancel', () => cancelJob(job)));
+  return card;
 }
 
 function laterCard(item) {
@@ -1368,16 +1457,17 @@ function laterCard(item) {
   question.textContent = item.message;
   const state = document.createElement('div');
   state.className = 'later-state';
-  state.textContent = laterStatusText(item.status);
+  state.textContent = laterStateLine(item);
   card.append(question, state);
-  if (item.answer) {
-    const answer = document.createElement('div');
-    answer.className = 'later-answer';
-    answer.textContent = item.answer;
-    card.append(answer);
+  if (item.answer) card.append(answerToOpen(`question-${item.id}`, item.answer));
+  if (canAnswerNext(item)) {
+    const next = textButton('Answer next', () => answerNext(item));
+    next.setAttribute('aria-label', `Answer next: ${item.message}`);
+    card.append(next);
   }
   if (canCancelLater(item)) card.append(textButton('Cancel', () => cancelLater(item)));
   if (canShareLater(item)) card.append(textButton('Share', () => openShare(card, item)));
+  if (openShares.has(item.id)) card.append(openShares.get(item.id));
   return card;
 }
 
@@ -1401,14 +1491,36 @@ function shareNote(text) {
   return note;
 }
 
+const openShares = new Map();
+
 function openShare(card, item) {
-  if (card.querySelector('.later-share')) return;
+  if (openShares.has(item.id)) return;
+  card.querySelector('.later-share')?.remove();
   const panel = document.createElement('div');
   panel.className = 'later-share';
   const picker = shareLengthPicker();
   panel.append(shareNote('Only this answer is shared: no chat, memory or files.'), picker,
     textButton('Make link', () => makeShare(panel, item, Number(picker.value))));
   card.append(panel);
+  openShares.set(item.id, panel);
+}
+
+function closeShare(itemId, panel) {
+  if (openShares.get(itemId) === panel) openShares.delete(itemId);
+}
+
+async function readShares() {
+  const withLinks = [...openShares].filter(([, panel]) => panel.dataset.share);
+  const response = await api('/shares');
+  const { shares } = await response.json().catch(() => ({}));
+  if (!shares) return [];
+  const live = new Set(shares.map((share) => String(share.id)));
+  for (const [itemId, panel] of withLinks) {
+    if (live.has(panel.dataset.share)) continue;
+    closeShare(itemId, panel);
+    panel.remove();
+  }
+  return shares;
 }
 
 async function makeShare(panel, item, hours) {
@@ -1417,7 +1529,7 @@ async function makeShare(panel, item, hours) {
     const made = await response.json().catch(() => ({}));
     if (!response.ok) { laterStatus(shareFailureText(response.status)); return; }
     laterStatus('');
-    showMadeShare(panel, made);
+    showMadeShare(panel, made, () => closeShare(item.id, panel));
   } catch {
     laterStatus('Couldn’t reach the local Arty service.');
   }
@@ -1433,14 +1545,15 @@ async function copyShareLink(url) {
   }
 }
 
-function showMadeShare(panel, made) {
+function showMadeShare(panel, made, forgetPanel) {
   const link = document.createElement('input');
   link.className = 'share-url';
   link.readOnly = true;
   link.value = made.url;
   link.setAttribute('aria-label', 'Share link');
+  panel.dataset.share = String(made.id);
   panel.replaceChildren(link, textButton('Copy', () => copyShareLink(made.url)),
-    confirmingButton('Revoke', 'Click again to revoke', () => revokeShare(made, () => panel.replaceChildren(shareNote('Link revoked.')))),
+    confirmingButton('Revoke', 'Click again to revoke', () => revokeShare(made, () => { forgetPanel(); panel.replaceChildren(shareNote('Link revoked.')); })),
     shareNote(shareUntilText(made.expires)), shareNote(shareReachText(made.reach)),
     shareNote('Copy it now: Arty keeps only a fingerprint of the link, so it can’t show it again.'));
 }
@@ -1448,8 +1561,9 @@ function showMadeShare(panel, made) {
 async function revokeShare(share, afterRevoke) {
   try {
     const response = await api(`/shares/${encodeURIComponent(share.id)}`, { method: 'DELETE' });
-    if (response.ok) afterRevoke();
-    laterStatus(response.ok ? '' : laterFailureText(response.status));
+    const isGone = response.ok || response.status === SHARE_ALREADY_GONE;
+    if (isGone) afterRevoke();
+    laterStatus(isGone ? '' : laterFailureText(response.status));
   } catch {
     laterStatus('Couldn’t reach the local Arty service.');
   }
@@ -1469,9 +1583,7 @@ function sharedCard(share) {
 
 async function showShares() {
   try {
-    const response = await api('/shares');
-    const answer = await response.json().catch(() => ({}));
-    const shares = response.ok ? answer.shares ?? [] : [];
+    const shares = await readShares();
     const parts = [laterHeading('Shared links')];
     if (shares.length) parts.push(...shares.map(sharedCard));
     else parts.push(shareNote('No live share links.'));
@@ -1488,11 +1600,14 @@ function laterHeading(text) {
   return heading;
 }
 
-function renderLater(items) {
+function renderLater(items, jobs = []) {
   const { waiting, answered } = laterSections(items);
   const parts = [];
   if (waiting.length) parts.push(laterHeading('Waiting'), ...waiting.map(laterCard));
   if (answered.length) parts.push(laterHeading('Answered'), ...answered.map(laterCard));
+  const ended = laterEnded(items);
+  if (ended.length) parts.push(laterHeading('Not answered'), ...ended.map(laterCard));
+  if (jobs.length) parts.push(laterHeading('Jobs'), ...jobs.map(jobCard));
   if (!parts.length) {
     const empty = document.createElement('div');
     empty.className = 'empty';
@@ -1502,15 +1617,35 @@ function renderLater(items) {
   $('later-list').replaceChildren(...parts);
 }
 
+let laterShown = '';
+let laterGoing = false;
+
+async function loadLater() {
+  const response = await api('/later');
+  const answer = await response.json().catch(() => ({}));
+  if ($('later').hidden) return;
+  if (openShares.size) readShares().catch(() => {});
+  laterGoing = response.ok && laterStillGoing(answer);
+  if (!response.ok) laterStatus(laterFailureText(response.status));
+  const now = JSON.stringify([response.ok, answer.items, answer.jobs]);
+  if (now === laterShown) return;
+  laterShown = now;
+  renderLater(response.ok ? answer.items : [], response.ok ? answer.jobs : []);
+}
+
+const laterWatch = createPoller({
+  tick: loadLater,
+  keepGoing: () => laterGoing && !$('later').hidden && !document.hidden,
+  onError: () => laterStatus('Couldn’t reach the local Arty service.'),
+  everyMs: LATER_REFRESH_MS,
+  setTimer: (callback, ms) => setTimeout(callback, ms),
+  clearTimer: (timer) => clearTimeout(timer),
+});
+
 async function showLater() {
-  try {
-    const response = await api('/later');
-    const answer = await response.json().catch(() => ({}));
-    laterStatus(response.ok ? '' : laterFailureText(response.status));
-    renderLater(response.ok ? answer.items : []);
-  } catch {
-    laterStatus('Couldn’t reach the local Arty service.');
-  }
+  laterStatus('');
+  laterShown = '';
+  await laterWatch.start();
   await showShares();
 }
 
@@ -1608,6 +1743,8 @@ const waitWatch = createWaitWatch({
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   holdWatch.start();
+  undoPage.resume();
+  if (!$('later').hidden) laterWatch.start();
   if (waitingForReply && current && current.engaged) waitWatch.start();
 });
 
@@ -1663,8 +1800,26 @@ function showRatingNote(row, note) {
   row.append(text);
 }
 
+function closeReason(row) {
+  const next = row.nextElementSibling;
+  if (next?.classList.contains('rate-reason')) next.remove();
+}
+
+function askForReason(rating, row, request) {
+  const form = reasonForm(rating, {
+    skip: () => closeReason(row),
+    send: async (note) => {
+      const { outcome } = await replyRater.rate({ ...request, note });
+      showRatingNote(row, outcome === 'saved' ? 'Thanks, Arty kept your reason.' : ratingNote(outcome === 'refused' ? 'missing' : outcome));
+      if (outcome !== 'failed') closeReason(row);
+    },
+  });
+  row.after(form);
+}
+
 async function rateReply(rating, row, reply) {
   if (row.dataset.busy) return;
+  closeReason(row);
   row.dataset.busy = 'true';
   const buttons = [...row.querySelectorAll('button')];
   buttons.forEach((button) => { button.disabled = true; });
@@ -1680,7 +1835,8 @@ async function rateReply(rating, row, reply) {
       showRatingNote(row, removed === 'removed' ? '' : ratingNote('failed'));
       return;
     }
-    const { outcome, id } = await replyRater.rate({ reply: reply.dataset.reply ?? reply.textContent, message: messageBefore(reply), rating });
+    const request = { reply: reply.dataset.reply ?? reply.textContent, message: messageBefore(reply), rating };
+    const { outcome, id } = await replyRater.rate(request);
     if (outcome === 'refused') {
       for (const shown of replyRater.off() ? log.querySelectorAll('.msg-rate') : [row]) shown.remove();
       return;
@@ -1689,6 +1845,7 @@ async function rateReply(rating, row, reply) {
     if (outcome === 'saved' && id !== null) row.dataset.ratingId = String(id);
     else delete row.dataset.ratingId;
     showRatingNote(row, ratingNote(outcome));
+    if (outcome === 'saved') askForReason(rating, row, request);
   } finally {
     delete row.dataset.busy;
     buttons.forEach((button) => { button.disabled = false; });
@@ -1707,6 +1864,7 @@ function addRatingButtons(reply, arty) {
 
 const UPDATE_KINDS = { alert: 'Alert', approval: 'Approval', answered: 'Answered', reminder: 'Reminder', message: 'Update' };
 let unseenUpdates = 0;
+const ANSWERED_LATER_TITLE = 'Arty got back to you';
 let updateNotification = null;
 
 function setUnseen(count) {
@@ -1768,8 +1926,10 @@ function newUpdate(note) {
   else setUnseen(unseenUpdates + 1);
   if (document.hasFocus()) return;
   updateNotification?.close();
-  updateNotification = new Notification(note.summary || 'Arty', { body: (note.body || '').slice(0, 160), silent: true });
-  updateNotification.onclick = () => { window.arty?.show(); showView('updates'); };
+  const answeredLater = note.summary === ANSWERED_LATER_TITLE;
+  const body = answeredLater ? 'Open Later to read the answer.' : (note.body || '').slice(0, 160);
+  updateNotification = new Notification(note.summary || 'Arty', { body, silent: true });
+  updateNotification.onclick = () => { window.arty?.show(); showView(answeredLater ? 'later' : 'updates'); };
 }
 
 $('event-form').addEventListener('submit', async (event) => {

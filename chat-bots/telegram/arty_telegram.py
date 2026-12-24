@@ -78,7 +78,10 @@ CARD_CALLBACK = re.compile(rf"c:({CARD_ID.pattern}):(allow|deny)")
 CARD_TEXT_CHARS = 3500
 CARD_WAIT_SECONDS = 50
 CARD_BUTTONS = (("Allow", "allow"), ("Deny", "deny"))
+CARD_BUTTONS_WHEN_CUT = (("Deny", "deny"),)
 CARD_HEADING = "Arty wants your OK (task #{task}):"
+CARD_CUT_MARK = "... [cut here]"
+CARD_OPEN_THE_APP = "This card is too long to show here, so it can't be allowed here. Open the Arty app to read all of it and answer."
 TASK_CARD_KIND = "task"
 PENDING = "pending"
 VIA = "telegram"
@@ -204,13 +207,25 @@ def answer_card(card_id: str, answer: str) -> tuple[str, dict | None]:
     return message or (card or {}).get("line") or f"Error {status}", card
 
 
+def is_too_long_to_show(card: dict) -> bool:
+    return len(str(card.get("text", ""))) > CARD_TEXT_CHARS
+
+
+def shown_words(card: dict) -> str:
+    if not is_too_long_to_show(card):
+        return str(card.get("text", ""))
+    words, room = str(card.get("short") or card["text"]), CARD_TEXT_CHARS - len(CARD_OPEN_THE_APP) - len("\n\n")
+    kept = words if len(words) <= room else words[:room - len(CARD_CUT_MARK)] + CARD_CUT_MARK
+    return f"{kept}\n\n{CARD_OPEN_THE_APP}"
+
+
 def card_text(card: dict) -> str:
-    text = f"{CARD_HEADING.format(task=card.get('task_id'))}\n{str(card.get('text', ''))[:CARD_TEXT_CHARS]}"
+    text = f"{CARD_HEADING.format(task=card.get('task_id'))}\n{shown_words(card)}"
     return text if card.get("state") == PENDING else f"{text}\n\n{card.get('line', '')}"
 
 
-def card_markup(card_id: str) -> dict:
-    return {"inline_keyboard": [[{"text": label, "callback_data": f"c:{card_id}:{answer}"} for label, answer in CARD_BUTTONS]]}
+def card_markup(card_id: str, buttons=CARD_BUTTONS) -> dict:
+    return {"inline_keyboard": [[{"text": label, "callback_data": f"c:{card_id}:{answer}"} for label, answer in buttons]]}
 
 
 def load_sent_cards() -> dict:
@@ -241,7 +256,8 @@ def show_card(card: dict, sent: dict, owner: int) -> None:
     if not isinstance(card_id, str) or not CARD_ID.fullmatch(card_id):
         return
     if card.get("state") == PENDING and card.get("kind") == TASK_CARD_KIND and card_id not in sent:
-        message = telegram("sendMessage", chat_id=owner, text=card_text(card), reply_markup=card_markup(card_id))
+        buttons = CARD_BUTTONS_WHEN_CUT if is_too_long_to_show(card) else CARD_BUTTONS
+        message = telegram("sendMessage", chat_id=owner, text=card_text(card), reply_markup=card_markup(card_id, buttons))
         sent[card_id] = [owner, message["message_id"]]
     elif card.get("state") != PENDING and card_id in sent:
         chat_id, message_id = sent.pop(card_id)

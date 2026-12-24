@@ -61,6 +61,29 @@ def test_listed_hosts_are_read_the_same_way():
         web_host.canonical_host("*.example.org")
 
 
+@pytest.mark.parametrize(("url", "plain", "host", "port"), [
+    ("garden.example", "https://garden.example/", "garden.example", 443),
+    ("HTTP://Garden.example:80/a?b=1#c", "http://garden.example/a?b=1#c", "garden.example", 80),
+    ("https://garden.example:8443", "https://garden.example:8443/", "garden.example", 8443),
+    ("http://127.1/", "http://127.0.0.1/", "127.0.0.1", 80),
+    ("http://[fd00::1]:81/x", "http://[fd00::1]:81/x", "fd00::1", 81),
+    ("https://garden.example/\u202eb", "https://garden.example/%E2%80%AEb", "garden.example", 443),
+])
+def test_a_page_address_has_one_reading(url, plain, host, port):
+    page = loaded(BRAIN_COPY).page_address(url)
+    assert (page.url, page.host, page.port) == (plain, host, port)
+    assert loaded(BRAIN_COPY).page_address(page.url) == page
+
+
+@pytest.mark.parametrize("url", [
+    "evil.example://garden.example/", "ftp://garden.example/", "https://user@garden.example/", "https://garden.example\\@evil.example/",
+    "https://garden.example/a b", "https://garden.example:0/", "https://garden.example:99999/", "javascript:alert(1)", "https://", "", None])
+def test_what_is_not_a_plain_page_address_is_refused(url):
+    web_host = loaded(BRAIN_COPY)
+    with pytest.raises(web_host.UnclearAddress):
+        web_host.page_address(url)
+
+
 @pytest.mark.parametrize(("url", "local"), [
     ("http://127.0.0.1:11438", True), ("http://127.9.9.9", True), ("http://localhost:1", True), ("http://[::1]:11438", True),
     ("http://[::ffff:127.0.0.1]", True), ("http://192.0.2.20", False), ("http://0.0.0.0", False), ("", False),

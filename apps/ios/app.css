@@ -389,6 +389,12 @@ input:disabled, textarea:disabled { opacity: .5; }
 .form label { display: grid; gap: var(--s-2); color: var(--text); font-size: var(--fs-sm); font-weight: 500; }
 .notice { margin: var(--s-2) 0 var(--s-4); color: var(--muted); font-size: var(--fs-md); }
 .error-text { color: var(--danger); }
+.settings-form .form { min-width: 0; margin: 0; padding: 0; border: 0; border-radius: 0; }
+.settings-form legend { padding: var(--s-3) 0 0; font-weight: 600; }
+.settings-form .toggle { display: flex; }
+.settings-form .toggle span { min-width: 0; overflow-wrap: anywhere; }
+.settings-form summary { padding: var(--s-3) 0; font-weight: 500; cursor: pointer; overflow-wrap: anywhere; }
+.settings-form .card { margin: 0; }
 .day { margin: var(--s-4) 0 var(--s-2) var(--s-1); }
 .menu { list-style: none; margin: 0 0 var(--s-5); padding: var(--s-2); border: 1px solid var(--line); border-radius: var(--r-lg); background: transparent; }
 .menu li + li { margin-top: 2px; }
@@ -431,6 +437,12 @@ input:disabled, textarea:disabled { opacity: .5; }
 .learned-list .memory-fact { display: grid; gap: 2px; padding: var(--s-3); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
 .learned-meta { color: var(--faint); font-size: var(--fs-xs); }
 .forget-recent input { width: 100%; }
+.fact-origin { display: block; }
+.forget-ask .row { gap: var(--s-2); }
+.rating-reason { display: grid; gap: var(--s-2); width: 100%; }
+.rating-reason label { display: grid; gap: var(--s-1); color: var(--muted); font-size: var(--fs-sm); }
+.rating-reason textarea { width: 100%; }
+.later-answer summary { min-height: var(--touch); display: flex; align-items: center; color: var(--accent-text); cursor: pointer; }
 .forget-confirm .notice { margin-top: 0; }
 .later-item .card-body { margin-top: var(--s-2); }
 .wait-note, .held-bar { margin: 0 var(--s-2) var(--s-2); padding: var(--s-2) var(--s-3); border-radius: var(--r-md); font-size: var(--fs-sm); }

@@ -140,6 +140,33 @@ class Routes(Server):
             self.assertEqual(response.status, 403)
             self.assertEqual(self.call("GET", "/v1/ratings")[0], 200)
 
+    def reasons(self, key=None):
+        headers = {"Authorization": f"Bearer {key}"} if key else None
+        status, reply = self.request("GET", "/v1/ratings", headers=headers, authorised=key is None)
+        self.assertEqual(status, 200)
+        return {item["turn"]["reply"]: item["note"] for item in json.loads(reply)["ratings"]}
+
+    def rate_from(self, key, reply, note):
+        return self.request("POST", "/v1/ratings", body={"reply": reply, "rating": "down", "note": note},
+                            headers={"Authorization": f"Bearer {key}"}, authorised=False)[0]
+
+    def test_a_reason_is_read_only_by_the_device_that_gave_it_and_the_main_key(self):
+        phone, tablet = (brain.make_device_key(name, "127.0.0.1")["api_key"] for name in ("Sam's phone", "Robin's tablet"))
+        self.assertEqual(self.rate_from(phone, "4.", "too short"), 201)
+        self.rate("Done.", "down", message="and again", note="from the main key")
+        self.assertEqual(self.reasons(phone), {"4.": "too short", "Done.": ""})
+        self.assertEqual(self.reasons(tablet), {"4.": "", "Done.": ""})
+        self.assertEqual(self.reasons(), {"4.": "too short", "Done.": "from the main key"})
+        self.assertEqual(self.rate_from(tablet, "4.", "wrong sum"), 200)
+        self.assertEqual((self.reasons(phone)["4."], self.reasons(tablet)["4."]), ("", "wrong sum"))
+
+    def test_a_reason_from_before_the_record_shows_only_with_the_main_key(self):
+        phone = brain.make_device_key("Sam's phone", "127.0.0.1")["api_key"]
+        self.rate_from(phone, "4.", "too short")
+        with store.write_lock, store.connect() as connection:
+            connection.execute("DELETE FROM made_by")
+        self.assertEqual((self.reasons(phone), self.reasons()), ({"4.": ""}, {"4.": "too short"}))
+
     def test_ratings_are_listed_filtered_and_deleted(self):
         up = self.rate("4.")[1]
         self.rate("Done.", "down")

@@ -8,20 +8,49 @@ FOLDER = Path(__file__).resolve().parent
 TARGET = "Arty"
 PROJECT_DIR = FOLDER / "Arty.xcodeproj"
 SOURCES = [
+    "Arty/AppParts.swift",
     "Arty/ArtyApp.swift",
-    "Arty/RootView.swift",
-    "Arty/SetupView.swift",
-    "Arty/SettingsView.swift",
-    "Arty/ServerStore.swift",
-    "Arty/WebView.swift",
+    "Arty/ArtyBoxView.swift",
+    "Arty/ArtyIntents.swift",
+    "Arty/AudioOwner.swift",
+    "Arty/CallController.swift",
+    "Arty/CallView.swift",
+    "Arty/Inbox.swift",
+    "Arty/KeychainStore.swift",
+    "Arty/LectureRecorder.swift",
+    "Arty/Notifier.swift",
+    "Arty/PageBridge.swift",
+    "Arty/PageSchemeHandler.swift",
+    "Arty/PhoneLinker.swift",
     "Arty/QRScannerView.swift",
+    "Arty/RootView.swift",
+    "Arty/ServerClient.swift",
+    "Arty/ServerStore.swift",
+    "Arty/SettingsView.swift",
+    "Arty/SetupView.swift",
+    "Arty/Speaker.swift",
+    "Arty/SpeechListener.swift",
+    "Arty/WebView.swift",
+    "Arty/Logic/Announcements.swift",
+    "Arty/Logic/AppPage.swift",
+    "Arty/Logic/ArtyBoxRules.swift",
+    "Arty/Logic/AudioUsers.swift",
+    "Arty/Logic/BigNumber.swift",
+    "Arty/Logic/CallLogic.swift",
+    "Arty/Logic/IdentityProof.swift",
+    "Arty/Logic/LectureState.swift",
+    "Arty/Logic/PageRequest.swift",
+    "Arty/Logic/PhoneLink.swift",
     "Arty/Logic/ServerAddress.swift",
+    "Arty/Logic/SetupCode.swift",
 ]
-RESOURCES = ["Arty/Assets.xcassets"]
+PAGE_FILES = ["../ios/index.html", "../ios/app.css", "../ios/js", "../ios/fonts", "../ios/icons"]
+RESOURCES = ["Arty/Assets.xcassets", *PAGE_FILES]
 INFO_PLIST = "Arty/Info.plist"
 CONFIG_FILE = "Config.xcconfig"
 ICON_PATH = "Arty/Assets.xcassets/AppIcon.appiconset/icon-1024.png"
 DEPLOYMENT_TARGET = "16.0"
+FOLDER_SUFFIX = "/"
 ICON_SIZE = 1024
 ICON_BACKGROUND = (0x14, 0x1B, 0x2D)
 ICON_MARK = (0xF2, 0xF5, 0xFA)
@@ -38,12 +67,15 @@ def quoted(text):
 
 
 def file_type(path):
-    suffix = Path(path).suffix
+    suffix = Path(path).suffix or FOLDER_SUFFIX
     return {
         ".swift": "sourcecode.swift",
         ".plist": "text.plist.xml",
         ".xcassets": "folder.assetcatalog",
         ".xcconfig": "text.xcconfig",
+        ".html": "text.html",
+        ".css": "text.css",
+        FOLDER_SUFFIX: "folder",
     }[suffix]
 
 

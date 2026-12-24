@@ -24,7 +24,7 @@ KEEPS_NOTHING = frozenset({
     "weather", "week_recap", "list_show", "note_search", "deadlines_show", "quiz_next", "quiz_progress", "calculate", "date_maths",
     "date_facts", "place_time", "clock_maths", "convert_units", "convert_currency", "currency_facts", "work_out", "security_reference",
     "read_web_page", "check_price", "read_attached_file", "spreadsheet", "identify_song", "analyse_sound", "read_image_text", "look_at_attachment",
-    "email_inbox", "email_read", "tasks_today", "read_later_list", "keep_search"})
+    "email_inbox", "email_read", "tasks_today", "read_later_list", "keep_search", "home_devices"})
 RUNS_WHEN_ASKED = {
     "memory__create_entities": ("keep",), "memory__add_observations": ("keep",), "memory__create_relations": ("keep",),
     "memory__delete_observations": ("forget",), "memory__delete_entities": ("forget",), "memory__delete_relations": ("forget",),
@@ -48,12 +48,14 @@ RUNS_WHEN_ASKED = {
     "research__read_document": ("read document",), "send_file": ("send file",), "send_picture": ("send picture",),
     "send_screenshot": ("screenshot",), "send_screen_recording": ("recording",), "start_screen_recording": ("recording",),
     "stop_screen_recording": ("recording",), "undo_app_action": ("undo",), "wake_pc": ("wake pc",),
+    "home_control": ("home device",),
     "switch_model": ("switch model",), "ask_other_model": ("ask model",),
     "workspace__write_file": ("write file",), "workspace__edit_file": ("write file",), "workspace__run_command": ("computer",),
     "workspace__open_app": ("computer",), "workspace__window_action": ("computer",), "workspace__set_clipboard": ("clipboard",),
     "workspace__click": ("computer", "browser"), "workspace__type_text": ("computer", "browser"),
     "workspace__press_keys": ("computer", "browser"), "workspace__browser_open": ("browser",), "workspace__browser_click": ("browser",),
     "workspace__browser_sight_click": ("browser",),
+    "workspace__browser_grade": ("browser",),
     "workspace__browser_type": ("browser",), "workspace__browser_press": ("browser",), "workspace__browser_upload": ("browser",),
     "workspace__browser_download": ("browser",), "workspace__browser_play": ("play",), "workspace__youtube_play": ("play",),
     "workspace__youtube_info": ("video",), "workspace__linkedin_posts": ("linkedin",), "research__git": ("repo",), "research__reindex_library": ("reindex",),

@@ -16,6 +16,10 @@ Device keys start with `arty_dev_`. The brain keeps only a SHA-256 hash of each 
 the address it asked from and when it was last used. `GET /v1/devices` lists them and `DELETE /v1/devices/{id}` turns
 one off at once; the shared keys keep working.
 
+Home voice keys are the exception to "the same power". They start with `arty_home_`, are made with the shared key for the
+[Home Assistant component](../extensions/home-assistant/README.md), and open only a chat without tools, memories or
+anything of the owner's ([Home voice](API.md#home-voice)). They are listed and turned off with the device keys.
+
 ## Routes That Need No Key
 
 | Route | What it gives | What protects it |
@@ -205,6 +209,14 @@ What the brain checks whatever the caller says:
   holds anything else is ignored. When one is used, the model gets the steps as a note that says it gives no
   permission, every call goes through the same rules, and an earlier yes counts for nothing. A skill made after
   reading outside text marks each turn that uses it as having read outside text.
+
+- **A plugin gets only what its card said.** Its code runs in the code runner, which has no network, no home folder and no
+  keys. What it may reach beyond that it has to ask the brain for, one web address, file or memory search at a time, and
+  the brain checks each against the permissions you allowed. An action on the PC is never done by a plugin: the model has
+  to call the normal tool, which asks you. What a plugin says counts as outside text, and a link in it is not
+  one you have seen. A plugin that may not read memory gets only words from your newest message or its own answers: for
+  anything else a card shows you the exact inputs first. Its skills are only suggested after the same check as [learned skills](using-arty.md). See
+  [plugins](plugins.md).
 
 ## Limits of the Checks
 

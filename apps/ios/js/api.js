@@ -5,6 +5,7 @@ export const PICTURES_FEATURE = "pictures";
 export const ANSWERED_VIA = "iphone";
 export const POLL_MS = 1500;
 export const GIVE_UP_MS = 20 * 60 * 1000;
+const ANSWER_KEPT_MS = 60 * 60 * 1000;
 
 const REQUEST_TIMEOUT_MS = 45000;
 const HELD_TIMEOUT_MS = 3000;
@@ -22,6 +23,7 @@ const MEMORY_VERSION_ID = /^\d{1,9}$/;
 const FORBIDDEN = 403;
 const GONE = 410;
 const NETWORK_FAILURE = 0;
+const NOT_SENT_TO_THIS_SERVER = -1;
 const TOO_MANY_REQUESTS = 429;
 const SERVER_ERROR = 500;
 const CLOUDFLARE_ORIGIN_ERRORS = [520, 521, 522, 523, 524, 525, 526, 527, 528, 529, 530];
@@ -124,6 +126,7 @@ export class ArtyApi {
   }
 
   authHeaders() {
+    if (this.settings.native) return {};
     const headers = { Authorization: `Bearer ${this.settings.apiKey}` };
     if (this.settings.accessId) {
       headers["CF-Access-Client-Id"] = this.settings.accessId;
@@ -147,8 +150,9 @@ export class ArtyApi {
         method, headers: sent, body: payload, signal: controller.signal, redirect: "manual", cache: "no-store",
       });
     } catch (error) {
+      if (error?.refused) throw Object.assign(new ArtyError(NOT_SENT_TO_THIS_SERVER, error.message), { isAway: true });
       throw Object.assign(new ArtyError(NETWORK_FAILURE, `Can't reach Arty (${error?.message || "no connection"}). Check your connection.`),
-        { timedOut: controller.signal.aborted });
+        { timedOut: controller.signal.aborted, ...(error?.neverSent ? { neverSent: true } : {}) });
     } finally {
       clearTimeout(timer);
     }
@@ -214,6 +218,38 @@ export class ArtyApi {
 
   async saveQuietHours(settings) {
     return this.request("PUT", "/v1/quiet-hours", settings);
+  }
+
+  withKey(apiKey) {
+    return new ArtyApi({ ...this.settings, apiKey }, { base: this.base, fetchImpl: this.fetchImpl });
+  }
+
+  async settingsOverview() {
+    return this.request("GET", "/v1/settings");
+  }
+
+  async settingsGroup(group) {
+    return this.request("GET", `/v1/settings/${encodeURIComponent(group)}`);
+  }
+
+  async saveSettings(group, change) {
+    return this.request("PUT", `/v1/settings/${encodeURIComponent(group)}`, { ...change, via: ANSWERED_VIA });
+  }
+
+  async testConnection(id, provider, agreed) {
+    return this.request("POST", "/v1/settings/connections/test", { id, provider, ...(agreed ? { agreed } : {}) });
+  }
+
+  async settingsVersions() {
+    return (await this.request("GET", "/v1/settings/versions")).versions ?? [];
+  }
+
+  async checkSettingsUndo(id, keys) {
+    return this.request("POST", `/v1/settings/versions/${encodeURIComponent(id)}/check`, { keys });
+  }
+
+  async undoSettings(id, change) {
+    return this.request("POST", `/v1/settings/versions/${encodeURIComponent(id)}/undo`, { ...change, via: ANSWERED_VIA });
   }
 
   async personaImports() {
@@ -287,13 +323,16 @@ export class ArtyApi {
     return this.request("POST", this.remotePath(sessionId, "interrupt"), {});
   }
 
-  async startChat(messages, model, chatId = "", thinking = null, confidence = null, turnId = "", fix = null) {
+  chatBody(messages, model, chatId = "", thinking = null, confidence = null, turnId = "", fix = null) {
     const history = messages.map((message) => ({ role: message.role, content: messageContent(message), ...sentTime(message) }));
     if (fix && history.at(-1)?.role === "user") history[history.length - 1] = { ...history.at(-1), fix };
-    const body = { model, messages: history, client: CLIENT_NAME, features: [PICTURES_FEATURE], arty_named_model: true, arty_steps: true, ...(chatId ? { chat_id: chatId } : {}),
+    return { model, messages: history, client: CLIENT_NAME, features: [PICTURES_FEATURE], arty_named_model: true, arty_steps: true, ...(chatId ? { chat_id: chatId } : {}),
       ...(typeof thinking === "boolean" ? { arty_thinking: thinking } : {}),
       ...(Number.isInteger(confidence) ? { arty_confidence: confidence } : {}), ...(turnId ? { turn_id: turnId } : {}) };
-    const reply = await this.request("POST", "/v1/chat/jobs", body);
+  }
+
+  async startChat(...asked) {
+    const reply = await this.request("POST", "/v1/chat/jobs", this.chatBody(...asked));
     return reply.id;
   }
 
@@ -324,16 +363,24 @@ export class ArtyApi {
     };
   }
 
-  async waitForAnswer(id, { onPartial = () => {}, onPick = () => {}, onWait = () => {}, onSteps = () => {}, isCancelled = () => false, sleep = realSleep, now = Date.now } = {}) {
+  async waitForAnswer(id, { onPartial = () => {}, onPick = () => {}, onWait = () => {}, onSteps = () => {}, onAway = () => {}, isCancelled = () => false, sleep = realSleep, now = Date.now } = {}) {
     const started = now();
-    while (now() - started < GIVE_UP_MS) {
+    let awayMs = 0;
+    while (now() - started - awayMs < GIVE_UP_MS && now() - started < ANSWER_KEPT_MS) {
       if (isCancelled()) return { cancelled: true };
+      const asked = now();
       let job = null;
       try {
         job = await this.chatJob(id);
       } catch (error) {
         if (error.status === NOT_FOUND) return { failed: true, text: RESTARTED_MESSAGE };
         if (error.status === GONE) return { failed: true, text: EXPIRED_MESSAGE };
+        if (error.isAway) {
+          onAway(error.message);
+          await sleep(POLL_MS);
+          awayMs += now() - asked;
+          continue;
+        }
         if (!TUNNEL_BLIPS.has(error.status)) return { failed: true, text: error.message };
       }
       if (job && job.status === "done") {
@@ -461,8 +508,22 @@ export class ArtyApi {
     return this.request("POST", `/v1/held/${encodeURIComponent(id)}/undo`, {});
   }
 
+  async undoList() {
+    const answer = await this.request("GET", "/v1/undo");
+    return { items: answer.items ?? [] };
+  }
+
+  async undo(id) {
+    return this.request("POST", `/v1/undo/${encodeURIComponent(id)}`, {});
+  }
+
   async later() {
-    return (await this.request("GET", "/v1/later")).items ?? [];
+    const answer = await this.request("GET", "/v1/later");
+    return { items: answer.items ?? [], jobs: answer.jobs ?? [] };
+  }
+
+  async answerNext(id) {
+    return this.request("POST", `/v1/later/${encodeURIComponent(id)}/front`, {});
   }
 
   async cancelLater(id) {

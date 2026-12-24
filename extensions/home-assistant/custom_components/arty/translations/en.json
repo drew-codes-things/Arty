@@ -1,0 +1,26 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect Arty",
+        "description": "Use the home voice key made for this Home Assistant. It can only chat.",
+        "data": {
+          "address": "Arty's address",
+          "key": "Home voice key"
+        },
+        "data_description": {
+          "address": "For example http://arty.local:8081. Plain http works only for an address on your own network.",
+          "key": "It starts with arty_home_."
+        }
+      }
+    },
+    "error": {
+      "bad_address": "Give only http:// or https://, the host and the port. Plain http works only on your own network.",
+      "invalid_auth": "Arty doesn't accept that key.",
+      "cannot_connect": "Couldn't reach Arty at that address."
+    },
+    "abort": {
+      "already_configured": "This Arty is already connected."
+    }
+  }
+}

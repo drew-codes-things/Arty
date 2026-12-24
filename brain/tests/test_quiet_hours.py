@@ -281,6 +281,14 @@ class FullPayload(QuietHoursBase):
         saved = json.loads(quiet_hours.STATE_FILE.read_text())["held"]
         self.assertEqual(saved[0]["actions"], self.BUTTONS)
 
+    def test_a_long_question_is_held_whole_next_to_its_buttons(self):
+        quiet_hours.replace(settings())
+        question = "Reads your notes. " * 1000 + "Reads your files."
+        quiet_hours.gate("Install it?", question, False, notify.APPROVALS, None, self.BUTTONS, now=utc(2026, 12, 19, 2, 0))
+        send = unittest.mock.Mock(return_value="sent")
+        self.assertTrue(quiet_hours.deliver_summary(send, utc(2026, 12, 19, 8, 0)))
+        self.assertEqual(send.call_args.args, ("Install it?", question, self.BUTTONS))
+
     def test_the_gate_receives_the_buttons_from_notify_send(self):
         quiet_hours.replace(settings())
         now = utc(2026, 12, 19, 2, 0)

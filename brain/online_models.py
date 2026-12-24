@@ -1,6 +1,5 @@
 import json
 import logging
-import math
 import os
 import re
 import tempfile
@@ -260,7 +259,7 @@ def cleaned_money(raw, what: str) -> float | None:
     if raw is None:
         return None
     is_number = isinstance(raw, (int, float)) and not isinstance(raw, bool)
-    if not is_number or not math.isfinite(raw) or not 0 <= raw <= MOST_MONEY:
+    if not is_number or not 0 <= raw <= MOST_MONEY:
         raise OnlineModelError(f"{what} must be a number from 0 to {MOST_MONEY}, or null")
     return raw
 
@@ -294,7 +293,7 @@ def cleaned_timeout(raw) -> float:
 def cleaned_provider(raw, earlier: dict | None) -> dict:
     raw = only_known_fields(raw, PROVIDER_FIELDS, "an online model provider")
     style = raw.get("style")
-    if style not in STYLE_PATHS:
+    if not isinstance(style, str) or style not in STYLE_PATHS:
         raise OnlineModelError(f"style must be one of: {', '.join(STYLE_PATHS)}")
     address = cleaned_address(raw.get("address"), style)
     kept = earlier if earlier and origin_of(earlier["address"]) == origin_of(address) else {}
@@ -313,6 +312,11 @@ def with_choices_that_exist(saved: dict) -> dict:
     known = {full_name(provider_id, model["model"]) for provider_id, provider in usable_providers(saved).items()
              for model in provider["models"]}
     return {**saved, **{name: saved.get(name) if saved.get(name) in known else "" for name in CHOICE_FIELDS}}
+
+
+def change_saved(changed) -> None:
+    with _lock:
+        write_saved(with_choices_that_exist(changed(read_saved())))
 
 
 def save_provider(provider_id: str, raw) -> None:

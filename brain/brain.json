@@ -690,6 +690,34 @@
         "my to-do app"
       ]
     },
+    "home_assistant": {
+      "description": "the user's home through Home Assistant: read or change lights, heating, locks and other devices he picked",
+      "tools": [
+        "home_devices",
+        "home_control"
+      ],
+      "keywords": [
+        "home assistant",
+        "smart home",
+        "lights",
+        "lamp",
+        "brightness",
+        "dim the",
+        "heating",
+        "thermostat",
+        "smart plug",
+        "the scene",
+        "lock the",
+        "unlock",
+        "front door",
+        "garage",
+        "blinds",
+        "turn on the",
+        "turn off the",
+        "switch on the",
+        "switch off the"
+      ]
+    },
     "read_later_app": {
       "description": "the user's own Starfire Read Later app: save a link to read later, see the reading list",
       "tools": [
@@ -1259,6 +1287,9 @@
       }
     }
   ],
+  "site_grading": {
+    "enabled": false
+  },
   "expiry_watch": {
     "domains": [],
     "certificates": []

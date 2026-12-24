@@ -7,14 +7,17 @@ import { confidenceFor, shownTools } from "./confidence.js";
 import { ConversationStore, historyToSend, newChatModel, randomId, titleFor } from "./conversations.js";
 import { h, showToast } from "./dom.js";
 import { HeldWatcher } from "./heldwatch.js";
+import { reasonForm } from "./ratingreason.js";
 import { canRateReply, chatIdFor, heldLine, heldSummary, ratingRequest, undoFailure, undoneMessage, usesArtyBrain, waitNote } from "./live.js";
 import { fileNameFromPath, mediaKind } from "./links.js";
 import { renderMarkdown, speakableText } from "./markdown.js";
-import { RETRY_NOTE, SENDING, UNSURE, WAITING, blocksSending, classifyFailure, deliveryLabel, dueForRetry, markSending, markSent, markUnsure, queueAfterFailure, recoverAfterRestart, replyNeverCame, retryWarning, expireIfStale, mayHaveBeenTaken, AUTO_RETRY_LIMIT_MS } from "./outbox.js";
+import { RETRY_NOTE, SENDING, UNSURE, WAITING, blocksSending, classifyFailure, deliveryLabel, dueForRetry, markSending, markSent, markUnsure, queueAfterFailure, recoverAfterRestart, replyNeverCame, retryWarning, expireIfStale, mayHaveBeenTaken, placeBeforeOpenMessage, AUTO_RETRY_LIMIT_MS } from "./outbox.js";
 import { stampLabel } from "./messagestamp.js";
+import { callBody } from "./nativecall.js";
 import { PictureCards, pictureOf } from "./pictures.js";
 import { allowCard, isCameraAction, phoneLink, photoQuestion, splitPhoneAction } from "./phone.js";
 import { CANT_THINK_NOTE, REPLY_MODES, THINKING_NOT_USED_NOTE, nextReplyMode, shownReplyMode, thinkingAvailable, thinkingNotUsed, thinksFor } from "./replymode.js";
+import { copyText, saveFile } from "./savefile.js";
 import { loadPreferences, savePreferences } from "./settings.js";
 import { hasSteps, readTimeline, storedTimeline, thoughtLine } from "./steps.js";
 import { StepSheet, chevron } from "./stepsheet.js";
@@ -35,6 +38,9 @@ const OTHER_CHAT_NOTE = "Arty is busy with a message from another chat.";
 const COMPARE_UNAVAILABLE = "Comparing models isn't available right now.";
 const SAME_CONTEXT_NOTE = "Both models got exactly the same context.";
 const COMPARE_GIVE_UP_MS = 60 * 60 * 1000;
+const STILL_ANSWERING = "Arty is still busy with your last message.";
+const MICROPHONE_SHAPE = "M12 4a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V7a3 3 0 0 1 3-3zM6 11v1a6 6 0 0 0 12 0v-1M12 18v3";
+const CALL_SHAPE = "M6 4h4l2 5-3 2a11 11 0 0 0 4 4l2-3 5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 4 6a2 2 0 0 1 2-2z";
 const COMPARE_GAVE_UP = "No comparison result after an hour.";
 
 const isOnline = () => globalThis.navigator?.onLine !== false;
@@ -42,8 +48,12 @@ const isOnline = () => globalThis.navigator?.onLine !== false;
 const sendIcon = () => h("span", { "aria-hidden": "true" }, "↑");
 
 export class ChatView {
-  constructor({ api, storage, container, titleElement, onConversationsChanged }) {
+  constructor({ api, native = null, storage, container, titleElement, onConversationsChanged }) {
     this.api = api;
+    this.native = native;
+    this.listening = false;
+    this.draft = "";
+    this.answerAloud = false;
     this.storage = storage;
     this.store = new ConversationStore(storage);
     this.titleElement = titleElement;
@@ -55,6 +65,7 @@ export class ChatView {
     this.tick = null;
     this.modelsLoaded = false;
     this.ratingBusy = new Set();
+    this.ratingReason = null;
     this.heldRows = new Map();
     this.heldTick = null;
     this.held = new HeldWatcher({ api, onChange: (items) => this.renderHeld(items) });
@@ -68,6 +79,7 @@ export class ChatView {
     this.openSteps = null;
     this.buildLayout(container);
     globalThis.addEventListener?.("online", () => this.flushOutbox(true));
+    native?.on("listening", (event) => this.hear(event));
   }
 
   buildLayout(container) {
@@ -88,9 +100,11 @@ export class ChatView {
     const attachButton = h("button", { type: "button", class: "icon-button", "aria-label": "Attach files", onclick: () => this.fileInput.click() },
       h("span", { "aria-hidden": "true" }, "+"));
     this.replyModeSwitch = this.buildReplyModeSwitch();
-    const composer = h("form", { class: "composer" }, this.pendingList, this.replyModeSwitch, this.replyModeNote,
-      h("div", { class: "composer-row" }, attachButton, this.textInput, this.sendButton), this.fileInput, this.cameraInput);
-    composer.addEventListener("submit", (event) => {
+    const talkButtons = this.native ? [this.voiceButton("Talk to Arty", MICROPHONE_SHAPE, () => this.listen()),
+      this.voiceButton("Call Arty", CALL_SHAPE, () => this.startCall())] : [];
+    this.composer = h("form", { class: "composer" }, this.pendingList, this.replyModeSwitch, this.replyModeNote,
+      h("div", { class: "composer-row" }, attachButton, this.textInput, talkButtons, this.sendButton), this.fileInput, this.cameraInput);
+    this.composer.addEventListener("submit", (event) => {
       event.preventDefault();
       this.send();
     });
@@ -103,7 +117,73 @@ export class ChatView {
     this.branchRow = h("div", { class: "branch-row", hidden: true });
     this.deliveryStatus = h("p", { class: "visually-hidden", role: "status", "aria-live": "polite" });
     container.replaceChildren(h("div", { class: "model-row" }, h("label", { for: "model" }, "Model"), this.modelButton, this.modelPanel), this.snoozeRow, this.branchRow, this.deliveryStatus, this.messageList,
-      this.waitNote, this.heldBar, composer, this.statusBar);
+      this.waitNote, this.heldBar, this.composer, this.statusBar);
+  }
+
+  voiceButton(label, shape, onclick) {
+    const made = h("button", { type: "button", class: "icon-button", "aria-label": label, onclick });
+    made.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${shape}"/></svg>`;
+    return made;
+  }
+
+  async listen() {
+    if (this.busy && !this.listening) return showToast(STILL_ANSWERING);
+    this.listening = !this.listening;
+    if (this.listening) this.draft = this.textInput.value.trim();
+    return this.tellNative({ kind: this.listening ? "listen" : "stopListening" });
+  }
+
+  async tellNative(message) {
+    try {
+      return await this.native.post(message);
+    } catch (error) {
+      if (message.kind === "listen") this.listening = false;
+      return showToast(error.message);
+    }
+  }
+
+  hear({ state, text }) {
+    const heard = state === "error" ? "" : text;
+    this.textInput.value = [this.draft, heard].filter(Boolean).join(" ");
+    this.resizeComposer();
+    if (state === "partial") return undefined;
+    this.listening = false;
+    if (state === "error") return showToast(text);
+    if (heard) this.send(true);
+    return undefined;
+  }
+
+  addText(text) {
+    this.textInput.value = [this.textInput.value.trim(), text].filter(Boolean).join("\n");
+    this.resizeComposer();
+  }
+
+  async startCall() {
+    if (this.busy) return showToast(STILL_ANSWERING);
+    const blocked = blocksSending(this.current.messages);
+    if (blocked) return showToast(blocked);
+    this.current = this.store.save(this.current);
+    const body = callBody(this.api, historyToSend(this.current.messages), this.current.model, chatIdFor(this.current.id),
+      confidenceFor(loadPreferences(this.storage)));
+    return this.tellNative({ kind: "startCall", chat: this.current.id, body });
+  }
+
+  keepCallTurn({ chat, said, answer, failed = false, time }) {
+    const stored = this.store.get(chat);
+    if (!stored) return;
+    const { text, action } = splitPhoneAction(answer);
+    const turn = [{ role: "user", content: said, sent: time }, { role: "assistant", content: text, failed, phone: action, sent: time }];
+    const saved = this.store.save({ ...stored, title: stored.messages.length ? stored.title : titleFor(said),
+      messages: stored.messages.toSpliced(placeBeforeOpenMessage(stored), 0, ...turn) });
+    if (this.current.id === chat) this.current = saved;
+    this.onConversationsChanged();
+    this.render();
+  }
+
+  waitingJob() {
+    const waiting = this.store.list().find((conversation) => conversation.pendingJobId);
+    if (!waiting || isSnoozed(waiting, Date.now())) return null;
+    return { id: waiting.pendingJobId, title: waiting.title };
   }
 
   buildReplyModeSwitch() {
@@ -314,12 +394,13 @@ export class ChatView {
     this.textInput.style.height = `${Math.min(this.textInput.scrollHeight, MAX_COMPOSER_HEIGHT)}px`;
   }
 
-  send() {
+  send(spoken = false) {
     const text = this.textInput.value.trim();
     const attachments = this.pendingFiles.map((file) => file.attachment).filter(Boolean);
     if (this.busy || (!text && attachments.length === 0)) return;
     const blocked = blocksSending(this.current.messages);
     if (blocked) return showToast(blocked);
+    this.answerAloud = spoken;
     this.unlockSpeech();
     const title = this.current.messages.length ? this.current.title : titleFor(text, attachments);
     this.current = this.store.save({
@@ -480,7 +561,10 @@ export class ChatView {
   }
 
   showWait(wait) {
-    const note = waitNote(wait);
+    this.showWaitNote(waitNote(wait));
+  }
+
+  showWaitNote(note) {
     this.waitNote.textContent = note;
     this.waitNote.hidden = note === "";
   }
@@ -547,6 +631,7 @@ export class ChatView {
         if (this.current.id === conversationId) this.render();
       },
       onWait: (wait) => this.noteWait(conversationId, wait),
+      onAway: (reason) => { if (this.turn) this.showWaitNote(reason); },
       onSteps: (timeline) => this.noteSteps(conversationId, timeline),
       onPick: (pick) => {
         if (this.turn.pick?.model === pick.model && this.turn.pick?.role === pick.role) return;
@@ -626,7 +711,9 @@ export class ChatView {
     this.render();
     if (this.current.id === conversationId) this.settleOpenSteps(updated);
     this.flushOutbox(false);
-    if (!reply.failed && loadPreferences(this.storage).readAloud) this.speak(reply.content);
+    const aloud = this.answerAloud || loadPreferences(this.storage).readAloud;
+    this.answerAloud = false;
+    if (!reply.failed && aloud) this.speak(reply.content);
   }
 
   updateElapsed() {
@@ -645,7 +732,9 @@ export class ChatView {
     if (showingTurn) items.push(this.thinkingElement());
     if (items.length === 0) items.push(this.emptyState());
     const focusedSteps = document.activeElement?.dataset?.steps;
+    const typing = this.ratingReason?.form.contains(document.activeElement) ? document.activeElement : null;
     this.messageList.replaceChildren(...items);
+    typing?.focus();
     if (focusedSteps !== undefined) this.stepsButton(focusedSteps)?.focus();
     this.sendButton.disabled = this.busy;
     this.renderStatus();
@@ -717,7 +806,8 @@ export class ChatView {
       message.tools?.includes("later_queued") ? h("p", { class: "notice" }, "Saved to answer later. Find it under More > Answer later.") : null,
       shownTools(message.tools).length ? h("div", { class: "message-tools" }, shownTools(message.tools).map((tool) => h("span", { class: "chip" }, tool))) : null,
       message.timing ? h("p", { class: "notice" }, message.timing) : null,
-      h("div", { class: "message-actions" }, actions, h("span", { class: "message-time" }, stampLabel(message.sent))));
+      h("div", { class: "message-actions" }, actions, h("span", { class: "message-time" }, stampLabel(message.sent))),
+      this.ratingReason?.key === this.ratingKey(index) ? this.ratingReason.form : null);
   }
 
   userMessageElement(message, index) {
@@ -957,6 +1047,20 @@ export class ChatView {
     }
   }
 
+  askForReason(conversationId, index, rating) {
+    const close = () => {
+      this.ratingReason = null;
+      this.render();
+    };
+    const send = async (reason) => {
+      const messages = this.store.get(conversationId)?.messages ?? [];
+      const answer = await this.api.rate(ratingRequest(messages, index, rating, reason));
+      showToast(answer.refused ? CANT_RATE_NOTE : "Thanks, Arty kept your reason");
+      close();
+    };
+    this.ratingReason = { key: `${conversationId}:${index}`, form: reasonForm(rating, { send, skip: close }) };
+  }
+
   ratingKey(index) {
     return `${this.current.id}:${index}`;
   }
@@ -969,6 +1073,7 @@ export class ChatView {
     const reply = this.current.messages[index];
     const previous = { rating: reply.rating ?? null, ratingId: reply.ratingId ?? null };
     const chosen = previous.rating === value ? null : value;
+    if (this.ratingReason?.key === key) this.ratingReason = null;
     this.patchMessage(conversationId, index, { rating: chosen });
     try {
       await this.sendRating(conversationId, index, chosen, previous);
@@ -988,7 +1093,10 @@ export class ChatView {
       return;
     }
     const answer = await this.api.rate(ratingRequest(this.store.get(conversationId)?.messages ?? [], index, chosen));
-    if (!answer.refused) return this.patchMessage(conversationId, index, { rating: chosen, ratingId: answer.id ?? null });
+    if (!answer.refused) {
+      this.askForReason(conversationId, index, chosen);
+      return this.patchMessage(conversationId, index, { rating: chosen, ratingId: answer.id ?? null });
+    }
     this.patchMessage(conversationId, index, { rating: null, ratingId: null, noRating: true });
     if (answer.status === NOT_IN_HISTORY) showToast(CANT_RATE_NOTE);
     return undefined;
@@ -1034,19 +1142,12 @@ export class ChatView {
     const kind = mediaKind(path, blob.type.startsWith("image/"));
     if (kind === "picture") return link.replaceWith(h("img", { src: url, alt: name }));
     if (kind === "video") return link.replaceWith(h("video", { src: url, controls: true, playsinline: true }));
-    const file = new File([blob], name, { type: blob.type });
-    try {
-      if (navigator.canShare?.({ files: [file] })) return await navigator.share({ files: [file] });
-    } catch (error) {
-      if (error.name === "AbortError") return undefined;
-    }
-    h("a", { href: url, download: name }).click();
-    return undefined;
+    return saveFile(blob, name, url);
   }
 
   async copy(text) {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       showToast("Copied");
     } catch (error) {
       showToast(`Couldn't copy: ${error.message}`);
@@ -1054,11 +1155,12 @@ export class ChatView {
   }
 
   unlockSpeech() {
-    if (!loadPreferences(this.storage).readAloud || !("speechSynthesis" in window)) return;
+    if (this.native || !loadPreferences(this.storage).readAloud || !("speechSynthesis" in window)) return;
     window.speechSynthesis.speak(new SpeechSynthesisUtterance(""));
   }
 
   speak(markdown) {
+    if (this.native) return this.tellNative({ kind: "speak", text: speakableText(markdown) });
     if (!("speechSynthesis" in window)) return showToast("This browser can't read aloud.");
     const utterance = new SpeechSynthesisUtterance(speakableText(markdown));
     utterance.lang = SPEECH_LANGUAGE;

@@ -14,6 +14,7 @@ import inbox_tidy
 import later_queue
 import notify
 import pc_jobs
+import plugins
 import policy
 import private_saves
 import reply_wait
@@ -199,6 +200,8 @@ def process_task(task: dict):
         return end_too_late(task)
     if task.get("source") == inbox_tidy.SOURCE:
         return settle_inbox_card(task, task["waiting"] or {})
+    if task.get("source") == plugins.SOURCE:
+        return plugins.settle(task, task["waiting"] or {})
     config = connections.load_config()
     state = task["history"] or {"messages": [{"role": "user", "content": f"Background task #{task['id']}: {task['title']}\n\n{task['instructions']}"}],
                                 "context": turn_sources.job_context(task["instructions"])}

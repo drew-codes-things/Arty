@@ -78,6 +78,7 @@ WAITS_FOR_ENGINE = Words(OTHER, "Waiting for the engine", "Waited for the engine
 LOOKS_IN_MEMORY = Words(MEMORY, "Looking in my memory", "Looked in my memory", is_own=True)
 SEARCHES = Words(SEARCH, "Searching the web", "Searched the web", joins=False)
 LOOKS_IN_SECURITY_LIBRARY = Words(SEARCH, "Looking in the security library", "Looked in the security library")
+GRADES_WEBSITE = Words(READ, "Checking a website", "Checked a website", "Checked {count} websites")
 READS_PAGE = Words(READ, "Reading a page", "Read a page", "Read {count} pages")
 READS_FILE = Words(FILE, "Reading a file", "Read a file", "Read {count} files", is_own=True)
 LOOKS_AT_PICTURE = Words(FILE, "Looking at the picture", "Looked at the picture", is_own=True)
@@ -101,6 +102,8 @@ RUNS_COMMAND = Words(CODE, "Running a command", "Ran a command", "Ran {count} co
 LOOKS_AT_CODE = Words(CODE, "Looking at the project's history", "Looked at the project's history", is_own=True)
 CHECKS_SERVER = Words(HOME, "Checking the home server", "Checked the home server", is_own=True)
 WORKS_ON_SERVER = Words(HOME, "Working on the home server", "Worked on the home server", is_own=True)
+LOOKS_AT_HOME = Words(HOME, "Checking your home devices", "Checked your home devices", is_own=True)
+WORKS_ON_HOME = Words(HOME, "Working on a home device", "Worked on a home device", "Worked on {count} home devices", is_own=True)
 WORKS_IT_OUT = Words(OTHER, "Working it out", "Worked it out")
 CHECKS_WEATHER = Words(OTHER, "Checking the weather", "Checked the weather")
 CHECKS_TIME = Words(OTHER, "Checking the date and time", "Checked the date and time")
@@ -119,6 +122,7 @@ TOOLS_BY_WORDS = {
     LOOKS_IN_SECURITY_LIBRARY: ("security_reference",),
     READS_PAGE: ("fetch__fetch", "read_web_page", "workspace__browser_open", "workspace__browser_read", "workspace__youtube_info",
                  "workspace__linkedin_posts"),
+    GRADES_WEBSITE: ("workspace__browser_grade",),
     CHECKS_PRICE: ("check_price",),
     READS_FILE: ("workspace__read_file", "research__read_document", "read_attached_file", "homelab__nextcloud_get"),
     SEARCHES_FILES: ("workspace__list_files", "research__search_library", "homelab__nextcloud_list", "homelab__nextcloud_search"),
@@ -161,6 +165,8 @@ TOOLS_BY_WORDS = {
                     "homelab__media_search", "homelab__media_coming_up", "homelab__media_scan_status", "homelab__plan_state"),
     WORKS_ON_SERVER: ("homelab__start_guest", "homelab__restart_guest", "homelab__stop_guest", "homelab__pufferpanel_power",
                       "homelab__snapshot_desktop", "homelab__media_scan", "homelab__media_request", "homelab_plan_make", "homelab_plan_run"),
+    LOOKS_AT_HOME: ("home_devices",),
+    WORKS_ON_HOME: ("home_control",),
     WORKS_IT_OUT: ("calculate", "calculator", "date_maths", "clock_maths", "convert_units", "work_out"),
     CHECKS_WEATHER: ("weather",),
     CHECKS_TIME: ("date_facts", "place_time", "time__get_current_time", "time__convert_time"),

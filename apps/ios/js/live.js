@@ -33,12 +33,14 @@ const NOT_FOUND = 404;
 const CONFLICT = 409;
 
 export const WAIT_PAGE_HINT = "More > Answer later";
+const ANSWER_LATER_HINT = `Arty may offer to answer later: say yes and the answer shows up under ${WAIT_PAGE_HINT}.`;
 
 export function waitNote(wait) {
   if (!wait || wait.delayed !== true) return "";
+  if (typeof wait.words === "string" && wait.words) return wait.busy === false ? wait.words : `${wait.words} ${ANSWER_LATER_HINT}`;
   const reason = BUSY_REASONS[wait.reason] ?? BUSY_DEFAULT;
   const estimate = typeof wait.estimate === "string" && wait.estimate ? ` A reply would take ${wait.estimate}.` : "";
-  return `${reason}, so replies are slow.${estimate} Arty may offer to answer later: say yes and the answer shows up under ${WAIT_PAGE_HINT}.`;
+  return `${reason}, so replies are slow.${estimate} ${ANSWER_LATER_HINT}`;
 }
 
 function plural(count, word) {
@@ -165,9 +167,9 @@ export function canRateReply(message, conversationModel, models, modelsLoaded) {
   return !isPrivateModel(models, conversationModel) && !isPrivateModel(models, message.arty?.model);
 }
 
-export function ratingRequest(messages, index, rating) {
+export function ratingRequest(messages, index, rating, note = "") {
   const reply = messages[index];
   if (reply?.role !== "assistant" || !RATINGS.has(rating)) return null;
   const asked = messages.slice(0, index).reverse().find((message) => message.role === "user");
-  return { reply: reply.rawContent ?? reply.content, rating, ...(asked?.content ? { message: asked.content } : {}), client: CLIENT_NAME };
+  return { reply: reply.rawContent ?? reply.content, rating, ...(asked?.content ? { message: asked.content } : {}), ...(note ? { note } : {}), client: CLIENT_NAME };
 }

@@ -35,6 +35,7 @@ import sharing
 import secret_scrub
 import shopping
 import store
+import tool_arguments
 import tool_names
 import tool_sandbox
 import tryout_tools
@@ -93,7 +94,7 @@ NO_LOOKUP = LookedUp([], "", None)
 
 WAITS_ON_ANOTHER_COMPUTER = frozenset({
     "analyse_sound", "ask_other_model", "calendar_app_events", "calendar_events", "convert_currency", "currency_facts", "email_inbox",
-    "email_read", "identify_song", "list_models", "look_at_attachment", "read_attached_file", "read_image_text", "security_reference", "spreadsheet", "weather",
+    "email_read", "home_devices", "identify_song", "list_models", "look_at_attachment", "read_attached_file", "read_image_text", "security_reference", "spreadsheet", "weather",
     "work_out"})
 NATIVE_TOOL_ERRORS = (ValueError, TypeError, KeyError, AttributeError, OSError, sqlite3.Error, urllib.error.URLError)
 
@@ -238,6 +239,7 @@ def weather_for(arguments: dict, home: dict | None) -> str:
 
 
 def run_native(name, arguments, config, background, task):
+    arguments = tool_arguments.in_the_schema(arguments, NATIVE_TOOLS.get(name))
     if refused := tool_sandbox.refusal(name, arguments):
         return refused, None
     if kept_inside := tryout_tools.held(name, arguments):

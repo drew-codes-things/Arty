@@ -39,6 +39,7 @@ NOTIFICATION_LINK_LABEL = "a notification link"
 CHAT_YES_LABEL = "a yes in the chat"
 CHAT_YES_ON_A_DEVICE = CHAT_YES_LABEL + " on {device}"
 CLOSED_TITLE = "Allow card answered"
+OUTSIDE_WORDS = "Everything below was written by whoever made it, and I have not checked it:"
 CLOSED_LINES = {ALLOWED: "Allowed by {who}", DENIED: "Denied by {who}", WITHDRAWN: "Withdrawn", EXPIRED: "Expired"}
 NO_SUCH_CARD = "There's no such Allow card. It may be for another account, or too old to answer."
 WITHDRAWN_MESSAGE = "That request was withdrawn, so it can't be allowed now. Nothing was done."
@@ -266,8 +267,14 @@ def answer_label(caller: remote_sessions.Caller, via) -> str:
     return surface if is_main_key else f"{surface} ({caller.name})"
 
 
+def without_outside_words(text: str) -> str:
+    own, heading, _ = text.partition(f"\n{OUTSIDE_WORDS}\n")
+    return own if heading else ""
+
+
 def public(card: dict) -> dict:
-    return {"id": card["id"], "kind": card["kind"], "task_id": card["task_id"], "text": card["text"], "state": card["state"],
+    return {"id": card["id"], "kind": card["kind"], "task_id": card["task_id"], "text": card["text"],
+            "short": without_outside_words(card["text"]), "state": card["state"],
             "answered_by": card["answered_by"], "line": closed_line(card), "created": card["created"],
             "closed": card["closed"], "expires": card["expires"], "version": card["version"]}
 

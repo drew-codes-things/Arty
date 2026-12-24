@@ -742,7 +742,7 @@ button.steps-page:hover { background: var(--press); }
 }
 html.presenting { font-size: 125%; }
 .presenting .presenting-badge { display: inline-flex; }
-.presenting #mem, .presenting #upd, .presenting #read, .presenting #memory, .presenting #updates, .presenting #inbox-tabs, .presenting #later, .presenting .past { display: none !important; }
+.presenting #mem, .presenting #upd, .presenting #read, .presenting #memory, .presenting #updates, .presenting #inbox-tabs, .presenting #later, .presenting #undo, .presenting .past { display: none !important; }
 
 .wait-note { margin-top: var(--s-1); color: var(--warn); font-size: var(--fs-xs); }
 .wait-note[hidden] { display: none; }
@@ -772,6 +772,15 @@ html.presenting { font-size: 125%; }
 .later-share .later-state { flex-basis: 100%; }
 .share-url { flex: 1 1 100%; font-size: var(--fs-xs); }
 #later-shares { margin-top: var(--s-3); }
+.later-open summary { margin-top: var(--s-2); color: var(--accent-text); font-size: var(--fs-sm); cursor: pointer; }
+.undo-help { margin: 0; color: var(--muted); font-size: var(--fs-xs); }
+.undo-status:not(.error) { color: var(--muted); }
+.forget-ask p { margin: var(--s-1) 0; color: var(--muted); font-size: var(--fs-sm); }
+.fact-origin { display: block; color: var(--faint); font-size: var(--fs-xs); }
+.rate-reason { align-self: flex-start; width: min(100%, 26rem); }
+.rate-reason label { display: grid; gap: var(--s-1); color: var(--muted); font-size: var(--fs-xs); }
+.rate-reason textarea { padding: var(--s-2) var(--s-3); border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--bg-sunken); color: var(--text); font: inherit; resize: vertical; }
+.rate-reason textarea:focus-visible { outline: none; border-color: var(--focus); box-shadow: var(--ring); }
 
 .memory-recent { padding: var(--s-3) var(--s-4); border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); }
 .memory-recent[hidden] { display: none; }

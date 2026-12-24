@@ -119,6 +119,8 @@ SWITCH_MODEL = rf"(?:switch|change|use|swap|move|set|go|run|download|install) {A
 ASK_MODEL = rf"(?:ask|get|use|let|have|try|hand|give|see|check|compare) {ANY_GAP}(?:{MODEL_NAME}|\b(?:another|other|different) ai\b|\bsecond opinion\b)"
 UNDO = r"(?:undo|reverse|revert)\b|(?:put|take|move) (?:it|that|them) back\b|take back (?:it|that)\b"
 WAKE = rf"(?:wake|turn on|switch on|start|boot|power (?:on|up)|fire up|turn) {ANY_GAP}\b(?:pc|computer|machine|desktop)\b"
+HOME_DEVICE = (r"(?:turn|switch|put|set|dim|brighten|lower|raise) \w|(?:lock|unlock|open|close|shut|arm|disarm) \w"
+               r"|(?:run|start|activate) [^;]{0,60}?\bscene\b")
 LINKEDIN = (rf"(?:show|read|get|fetch|find|check|look|list|save|summari[sz]e|tell me|download|open) {ANY_GAP}\blinkedin\b"
             rf"|(?:what|which|how many) {ANY_GAP}\blinkedin\b")
 ADD_TASK = (rf"(?:add|create|make|put|set|start|log|open|stick|pop|new) {ANY_GAP}\b(?:tasks?|to-?dos?|to do)\b")
@@ -143,7 +145,7 @@ WORDINGS = {
     "screenshot": SCREENSHOT, "recording": RECORDING, "snapshot": SNAPSHOT, "computer": USE_COMPUTER, "clipboard": SET_CLIPBOARD,
     "browser": USE_BROWSER, "play": PLAY, "video": VIDEO_INFO, "repo": REPO, "server power": SERVER_POWER, "reindex": REINDEX,
     "scan library": SCAN_LIBRARY, "request title": REQUEST_TITLE,
-    "switch model": SWITCH_MODEL, "ask model": ASK_MODEL, "undo": UNDO, "wake pc": WAKE, "linkedin": LINKEDIN, "voice note": VOICE_NOTE,
+    "switch model": SWITCH_MODEL, "ask model": ASK_MODEL, "undo": UNDO, "wake pc": WAKE, "home device": HOME_DEVICE, "linkedin": LINKEDIN, "voice note": VOICE_NOTE,
 }
 REQUESTS = {kind: re.compile(rf"{LEAD}(?P<asked>{wording})", re.IGNORECASE) for kind, wording in WORDINGS.items()}
 TOLD_TO_REMEMBER = re.compile(rf"{LEAD}(?P<asked>{TOLD})", re.IGNORECASE)

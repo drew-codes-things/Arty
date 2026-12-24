@@ -142,6 +142,16 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   "This week I started ..." and other things that happened still are; "remember that ..."
   is always saved unless it says "just for this chat". The memory page in starfire and the apps can also edit or
   remove any fact.
+- **Where a fact came from**: on the memory page of the iPhone and desktop apps each fact says what it was picked up
+  from, the day and how sure Arty is, or that there is no record. Forget asks once and names what goes.
+- **Undo page**: More, then Undo on the iPhone, or the Undo tab beside Later on the desktop. It lists the reminders,
+  list items, cards and other things Arty added in the last two hours, and messages and deletes it is still holding. One
+  tap takes one back and says what happened. A phone or computer sees only what was made from it. For Starfire Calendar
+  and Drive say "undo that" in the chat.
+- **Answer later page**: More, then Answer later on the iPhone, or the Later tab on the desktop. It lists the questions
+  and jobs this device is waiting for, their place in line and when they start. Answer next moves a question to the
+  front, and Open the answer shows a finished one.
+- **Why a reply was good or bad**: after a thumbs up or down you can add a reason, or skip it.
 - **Persona file**: More, then Persona file in the iPhone web app saves Arty's persona, how it talks and, if you tick the
   box, its memory as one file, or loads one from someone else. You see everything the file would change before you use
   it, and Undo puts it back. While someone's style is in use Arty doesn't think first and asks you more often. It needs Arty's own key, not a phone's. Read a file before you share it. More in

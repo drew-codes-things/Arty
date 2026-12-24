@@ -1,4 +1,5 @@
 import { fill, formatMoment, fromUnixSeconds, h, sectionHead, showToast, twoStepButton } from "./dom.js";
+import { copyText } from "./savefile.js";
 
 export const SHARE_LENGTHS = [
   { label: "1 day", hours: 24 },
@@ -60,7 +61,7 @@ function revokeButton(api, share, afterRevoke) {
 
 async function copyLink(url) {
   try {
-    await navigator.clipboard.writeText(url);
+    await copyText(url);
     showToast("Copied");
   } catch (error) {
     showToast(`Couldn't copy: ${error.message}`);

@@ -177,6 +177,38 @@ def test_a_new_card_goes_to_the_owner_with_allow_and_deny_buttons(bot):
     assert sent == {CARD_ID: [5, 99]}
 
 
+LONG_WORDS = "words of the plugin " * 200
+MAY_DO = "If you allow it, it may:\n- Read what I remember about you."
+
+
+def shown_for(bot, **changes):
+    owner = FakeOwner()
+    bot.asyncio.run(bot.show_card(pending_card(**changes), {}, owner))
+    return owner.sent[0][0], [call.kwargs["custom_id"] for call in bot.discord.ui.Button.call_args_list]
+
+
+def test_a_card_too_long_to_show_keeps_the_permissions_and_offers_no_allow(bot):
+    text, custom_ids = shown_for(bot, text=f"{MAY_DO}\n{LONG_WORDS}", short=MAY_DO)
+    assert MAY_DO in text and bot.CARD_OPEN_THE_APP in text
+    assert "words of the plugin" not in text
+    assert custom_ids == [f"c:{CARD_ID}:deny"]
+
+
+@pytest.mark.parametrize("short", ["", LONG_WORDS])
+def test_a_card_that_has_to_be_cut_says_so_and_offers_no_allow(bot, short):
+    text, custom_ids = shown_for(bot, text=LONG_WORDS, short=short)
+    assert bot.CARD_CUT_MARK in text and bot.CARD_OPEN_THE_APP in text
+    assert len(text) <= bot.DISCORD_LIMIT
+    assert custom_ids == [f"c:{CARD_ID}:deny"]
+
+
+def test_a_card_that_just_fits_is_whole_and_can_be_allowed(bot):
+    whole = "x" * bot.CARD_TEXT_CHARS
+    text, custom_ids = shown_for(bot, text=whole, short="less")
+    assert text.endswith(whole)
+    assert custom_ids == [f"c:{CARD_ID}:allow", f"c:{CARD_ID}:deny"]
+
+
 def test_a_card_answered_elsewhere_is_edited_and_loses_its_buttons(bot, monkeypatch):
     message = FakeMessage()
     channel = unittest.mock.Mock()

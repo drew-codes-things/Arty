@@ -21,6 +21,8 @@
      first. Allow the camera when asked.
 3. **Android** asks "Link this phone with Arty at *address*?". Check it's your Arty, then tap **Link**. The
    **iPhone** links straight away, because it only talks to the place it was opened from.
+   The **iPhone app** ([apps/ios-native](../apps/ios-native/README.md)) asks like Android, tries the home address when
+   Cloudflare stops it, and keeps the key in the Keychain.
 4. Arty's window says **Linked** with the phone's name, and the phone is in the **Linked phones** list. Tap **Done**.
 
 ### Why the code is safe to show

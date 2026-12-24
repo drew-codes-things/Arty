@@ -192,7 +192,7 @@ def test_numbers_written_as_a_site_name_are_refused(url):
 
 
 @pytest.mark.parametrize("url", ["http://127.0.0.1:8765/link", "http://localhost:8765/", "http://[::1]:8765/",
-                                 "http://192.168.1.1/apply.cgi?reboot=1"])
+                                 "http://192.168.7.1/apply.cgi?reboot=1"])
 def test_the_card_says_when_the_page_is_on_this_computer_or_the_home_network(url):
     assert link_browser.checked_address(url) == url
     assert link_browser.HOME_NETWORK_LINE in link_browser.card("starfire Desktop", "Firefox", url).splitlines()
@@ -222,7 +222,7 @@ def test_a_site_that_looks_up_to_the_internet_has_neither_line(monkeypatch):
 
 @pytest.mark.parametrize("url, site", [("https://\u0430pple.com/login", "xn--pple-43d.com"),
                                        ("https://google.com\u3002evil.example/", "google.com.evil.example"),
-                                       ("http://192.168.1.1/a", "http://192.168.1.1")],
+                                       ("http://192.168.7.1/a", "http://192.168.7.1")],
                          ids=["cyrillic letter", "ideographic full stop", "home address"])
 def test_the_card_shows_the_real_site_as_the_browser_will_read_it(url, site):
     assert f"site: {site}" in link_browser.card("starfire Desktop", "Firefox", link_browser.checked_address(url)).splitlines()

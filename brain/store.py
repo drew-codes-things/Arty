@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+import made_things
 import notify
 import tryout_places
 
@@ -211,6 +212,7 @@ def init():
     with write_lock, connect() as connection:
         connection.executescript(SCHEMA)
         connection.executescript(ALLOW_CARDS_SCHEMA)
+        connection.executescript(made_things.SCHEMA)
         connection.execute("BEGIN IMMEDIATE")
         # Added later: plain reminders store the exact text to send, and need no model when they fire.
         columns = {row["name"] for row in connection.execute("PRAGMA table_info(schedules)")}
@@ -271,6 +273,7 @@ def create_task(title: str, instructions: str, source: str, schedule_id: int | N
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (title[:120], instructions, source, schedule_id, secrets.token_urlsafe(24), now, now, shown_title, chat),
         )
+        made_things.note(connection, "tasks")
         return get_task(cursor.lastrowid, connection)
 
 
@@ -421,17 +424,32 @@ def finish_running_task(task_id: int, status: str, result: str) -> bool:
 
 
 ANNOUNCEMENTS_KEPT = 500
+MOST_ANNOUNCED_CHARS = 4_000
+MOST_QUESTION_CHARS = 20_000
+APPROVE = "approve"
+CUT_MARK = "\n... [cut here]"
+QUESTION_CUT_MARK = CUT_MARK + ("\nThis is too long to show here, so it can't be approved here. Open Tasks in the Android app to read all of it "
+                               "and answer.")
 CHECK_IN_KIND = "check_in"
 OPENER_KIND = "opener"
+
+
+def fitted(message: str, actions: list[str] | None) -> tuple[str, list[str] | None]:
+    is_question = APPROVE in (actions or [])
+    most, mark = (MOST_QUESTION_CHARS, QUESTION_CUT_MARK) if is_question else (MOST_ANNOUNCED_CHARS, CUT_MARK)
+    if len(message) <= most:
+        return message, actions
+    return message[:most - len(mark)] + mark, [action for action in actions or [] if action != APPROVE]
 
 
 def add_announcement(kind: str, title: str, message: str, task_id: int | None = None, actions: list[str] | None = None,
                      category: str = notify.OTHER) -> int:
     """Records something Arty told the user (reminder, task result, alert), for the apps' feeds."""
+    message, actions = fitted(message, actions)
     with write_lock, connect() as connection:
         cursor = connection.execute(
             "INSERT INTO announcements (kind, title, message, task_id, actions, created, category) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (kind, title[:200], message[:4000], task_id, json.dumps(actions) if actions else None, time.time(),
+            (kind, title[:200], message, task_id, json.dumps(actions) if actions else None, time.time(),
              notify.known_category(category)),
         )
         connection.execute("DELETE FROM announcements WHERE id <= ?", (cursor.lastrowid - ANNOUNCEMENTS_KEPT,))
@@ -495,6 +513,7 @@ def add_event(title: str, starts: float, ends: float, all_day: bool, repeat: str
             "INSERT INTO events (title, starts, ends, all_day, repeat, location, notes, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (title[:200], starts, ends, int(all_day), repeat, location[:200], notes[:1000], time.time()),
         )
+        made_things.note(connection, "events")
         return dict(connection.execute("SELECT * FROM events WHERE id = ?", (cursor.lastrowid,)).fetchone())
 
 
@@ -535,6 +554,7 @@ def create_schedule(title: str, instructions: str, cron: str | None, description
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (title[:120], instructions, cron, description, next_run, time.time(), message, json.dumps(job) if job else None, shown_title, enabled),
         )
+        made_things.note(connection, "schedules")
         return _schedule(connection.execute("SELECT * FROM schedules WHERE id = ?", (cursor.lastrowid,)).fetchone())
 
 

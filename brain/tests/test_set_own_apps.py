@@ -9,7 +9,9 @@ BIN = Path(__file__).resolve().parents[2] / "bin"
 FIELDS = ("OWN_CALENDAR_URL", "OWN_CALENDAR_USER", "OWN_CALENDAR_PASSWORD", "OWN_DRIVE_URL", "OWN_DRIVE_USER",
           "OWN_DRIVE_PROXY_SECRET", "OWN_DRIVE_PUBLIC_URL", "OWN_TASKS_URL", "OWN_TASKS_KEY", "OWN_READ_LATER_URL",
           "OWN_READ_LATER_KEY", "OWN_KEEP_URL", "OWN_KEEP_KEY",
-          "OWN_MAIL_SORTER_URL", "OWN_MAIL_SORTER_KEY", "OWN_API_WATCHTOWER_URL", "OWN_API_WATCHTOWER_KEY")
+          "OWN_MAIL_SORTER_URL", "OWN_MAIL_SORTER_KEY", "OWN_API_WATCHTOWER_URL", "OWN_API_WATCHTOWER_KEY",
+          "OWN_HOME_ASSISTANT_URL", "OWN_HOME_ASSISTANT_KEY", "OWN_HOME_ASSISTANT_DEVICES",
+          "OWN_HOME_ASSISTANT_CHANGES", "OWN_HOME_ASSISTANT_THERMOSTATS")
 SAVED = """OWN_CALENDAR_URL=http://calendar.example.test/dav/robin/personal/
 OWN_CALENDAR_USER=robin
 OWN_CALENDAR_PASSWORD=calendar-secret
@@ -58,6 +60,16 @@ class SetOwnApps(unittest.TestCase):
         self.assertIn("OWN_CALENDAR_TIME_ZONE=Europe/London", lines)
         self.assertIn("# kept by hand", lines)
         self.assertIn("SOMETHING_ELSE=left-alone", lines)
+
+    def test_home_assistant_is_saved_with_the_picked_devices_and_its_token_is_not_printed(self):
+        output = self.run_script(OWN_HOME_ASSISTANT_URL="http://home.example.test:8123", OWN_HOME_ASSISTANT_KEY="home-secret",
+                                 OWN_HOME_ASSISTANT_DEVICES="light.desk,climate.study", OWN_HOME_ASSISTANT_CHANGES="lock.front",
+                                 OWN_HOME_ASSISTANT_THERMOSTATS="climate.study:17-21")
+        self.assertEqual(self.saved_lines(), ["OWN_HOME_ASSISTANT_URL=http://home.example.test:8123", "OWN_HOME_ASSISTANT_KEY=home-secret",
+                                              "OWN_HOME_ASSISTANT_DEVICES=light.desk,climate.study", "OWN_HOME_ASSISTANT_CHANGES=lock.front",
+                                              "OWN_HOME_ASSISTANT_THERMOSTATS=climate.study:17-21"])
+        self.assertNotIn("home-secret", output)
+        self.assertIn("WARNING: heating, cooking, water, gas, locks", output)
 
     def test_changing_one_secret_keeps_the_others_and_replaces_in_place(self):
         self.file.write_text(SAVED)
@@ -113,6 +125,12 @@ class WhatLeavesTheBrainContainer(unittest.TestCase):
         text = "\n".join(shown)
         for secret in ("calendar-secret", "drive-secret", "tasks-secret", "left-alone", "Europe/London"):
             self.assertNotIn(secret, text)
+
+    def test_the_view_shows_which_home_devices_were_picked_but_not_the_token(self):
+        picked = ["OWN_HOME_ASSISTANT_DEVICES=light.desk,climate.study", "OWN_HOME_ASSISTANT_CHANGES=lock.front",
+                  "OWN_HOME_ASSISTANT_THERMOSTATS=climate.study:17-21"]
+        self.file.write_text("\n".join(["OWN_HOME_ASSISTANT_KEY=home-secret", *picked]) + "\n")
+        self.assertEqual(self.shown(), ["OWN_HOME_ASSISTANT_KEY=<set>", *picked])
 
     def test_the_merge_runs_without_the_script_file_when_given_as_a_command(self):
         script = (BIN / "merge-own-apps").read_text()

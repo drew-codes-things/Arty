@@ -362,7 +362,7 @@ class Privacy(Turns):
         self.assertEqual(hub.queries, [])
 
     def test_a_secret_an_email_or_a_home_address_is_never_searched(self):
-        for request in ("who is behind the address gwen.example@mail.example", "what is the name of the device at 192.168.1.40",
+        for request in ("who is behind the address gwen.example@mail.example", "what is the name of the device at 192.168.7.40",
                         "who owns the key sk-abcdefghijklmnopqrstuvwx1234"):
             with self.subTest(request=request):
                 self.assertEqual(self.queries_for(request), [])

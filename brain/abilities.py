@@ -5,7 +5,10 @@ tool that's removed never shows as something Arty can do.
 import fnmatch
 import re
 
+import home_assistant
+import own_web_apps
 import wake_pc
+import web_app_tools
 
 QUESTION = re.compile(r"\bwhat (?:else )?(?:can|could) you do\b|\bwhat are you (?:able|capable)\b|"
                       r"\bwhat are your (?:abilities|capabilities|skills|features)\b|\bwhat can i (?:ask|get) you\b|"
@@ -22,6 +25,7 @@ FOR_THE_USER = {
     "tasks_app": "your own Starfire Tasks app, once it's connected: what is due, add a task, tick one off (after you say yes)",
     "read_later_app": "your own Starfire Read Later app, once it's connected: save a link, see your reading list",
     "keep_app": "your own Starfire Notes app, once it's connected: save a note, find notes",
+    "home_assistant": "your home through Home Assistant: read the devices you picked, and change one only after you say yes",
     "lists": "lists: shopping, to-do or any other list",
     "notes": "notes: save things and find them again",
     "study": "study: deadlines with reminders, and revision quizzes with flashcards",
@@ -57,8 +61,9 @@ ALWAYS = [
     "check in with you on days you pick and ask how things are, with one question (\"check in with me every evening at 8\")",
     "in the phone app: open a call or a ready-written text for you to press call or send (\"text Sam saying I'm late\")",
 ]
-CANT = ("place calls or send texts myself (in the phone app I'll open them for you to press call or send), control "
-        "smart-home devices, order, book or pay for things, or send emails or post anything without your OK")
+CANT = ("place calls or send texts myself (in the phone app I'll open them for you to press call or send), {home}order, book or "
+        "pay for things, or send emails or post anything without your OK")
+CANT_RUN_THE_HOME = "control smart-home devices, "
 
 
 def is_question(text: str) -> bool:
@@ -73,7 +78,13 @@ def available_groups(tool_groups: dict, installed: set[str]) -> list[str]:
 
 
 def _is_ready(group: str, config: dict | None) -> bool:
+    if group == home_assistant.TOOL_GROUP:
+        return runs_the_home()
     return group != "wake_pc" or wake_pc.is_set_up(config)
+
+
+def runs_the_home() -> bool:
+    return web_app_tools.is_set_up(own_web_apps.HOME_ASSISTANT)
 
 
 def _for_the_user(group: str, tool_groups: dict, config: dict | None) -> str:
@@ -87,4 +98,5 @@ def describe(tool_groups: dict, installed: set[str], config: dict | None = None)
     lines = [f"- {_for_the_user(group, tool_groups, config)}" for group in groups]
     lines += [f"- {thing}" for thing in ALWAYS]
     return ("Here's what I can do right now:\n\n" + "\n".join(lines)
-            + f"\n\nWhat I can't do: {CANT}. If something isn't working, I'll tell you rather than pretend.")
+            + f"\n\nWhat I can't do: {CANT.format(home='' if runs_the_home() else CANT_RUN_THE_HOME)}. "
+              "If something isn't working, I'll tell you rather than pretend.")

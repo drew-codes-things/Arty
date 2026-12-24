@@ -68,7 +68,7 @@ SAVE_WORDS = {
 }
 CARRIES_THE_MARK = ("carrying(", "copy_context().run", "keeping_the_tool(", "limits)", "self._run,", "start_thread")
 THREADS_THAT_NEED_NO_MARK = {
-    "alerts.py": 1, "brain.py": 9, "crisis_meaning.py": 1, "engine_guard.py": 1, "fail_cases.py": 1, "held_actions.py": 1, "keepalive.py": 1, "model_choice.py": 3,
+    "alerts.py": 1, "brain.py": 9, "connection_test.py": 1, "crisis_meaning.py": 1, "engine_guard.py": 1, "fail_cases.py": 1, "held_actions.py": 1, "keepalive.py": 1, "model_choice.py": 3,
     "model_check_up.py": 1, "models.py": 1, "online_calls.py": 1, "pc_turn.py": 1, "picture_service.py": 1, "reply_wait.py": 1, "scheduler.py": 1,
     "speaking_voice.py": 1, "turn_compare.py": 1}
 

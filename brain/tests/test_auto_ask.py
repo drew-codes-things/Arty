@@ -24,6 +24,7 @@ import auto_ask  # noqa: E402
 import background_tasks  # noqa: E402
 import command_addresses  # noqa: E402
 import connections  # noqa: E402
+import memory_control  # noqa: E402
 import passed_on  # noqa: E402
 import page_keys  # noqa: E402
 import person_memory  # noqa: E402
@@ -229,6 +230,10 @@ class WhatIsRememberedIsPrivate(ScriptedWorld):
                  ("workspace__browser_press", {"keys": "Enter"}), ("workspace__browser_click", {"target": "Next"})]
         self.loop("look for garden shoes on https://news.example.org/gardens", self.OPEN, *steps, "Done.")
         self.assertEqual(self.hub.changes(), steps)
+
+
+class WhatIsSaidJustForThisChatIsPrivate(WhatIsRememberedIsPrivate):
+    memories = f"{prompting.NO_MEMORIES}{memory_control.CHAT_ONLY_HEADING}- Robin is pregnant\n\nIt is now Monday."
 
 
 class ANoStaysANo(ScriptedWorld):
@@ -1012,7 +1017,7 @@ class EveryWayOut(ScriptedWorld):
 
     def test_an_email_from_the_users_own_app_says_why_and_one_yes_sends_it(self):
         email = ("email_send", {"to": OWNER, "subject": "hi", "body": "see you at six"})
-        prepared = types.SimpleNamespace(card=f"sending an email to {OWNER}")
+        prepared = types.SimpleNamespace(card=f"sending an email to {OWNER}", needs_own_words=())
         with unittest.mock.patch.object(app_actions, "connected_apps", return_value={"email"}), \
                 unittest.mock.patch.object(app_actions, "prepare", return_value=prepared), \
                 unittest.mock.patch.object(app_actions, "carry_out", return_value="Sent.") as carried:

@@ -201,8 +201,8 @@ test("only finished tasks and answered later items get a Share button", async ()
   assert.equal(findAll(tasks, (child) => child.tag === "button" && allText(child).includes("Share")).length, 1);
   const later = new FakeElement("div");
   await renderLater(later, {
-    later: async () => [{ id: 4, status: "done", message: "Q", answer: "A", created: 1 },
-      { id: 5, status: "waiting", message: "Q2", answer: null, created: 1 }],
+    later: async () => ({ items: [{ id: 4, status: "done", message: "Q", answer: "A", created: 1 },
+      { id: 5, status: "waiting", message: "Q2", answer: null, created: 1 }], jobs: [] }),
     shares: async () => [],
   }, { schedule: () => 0, cancel: () => {} });
   assert.equal(findAll(later, (child) => child.tag === "button" && allText(child).includes("Share")).length, 1);

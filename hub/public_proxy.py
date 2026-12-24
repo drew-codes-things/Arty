@@ -1,5 +1,6 @@
 import ipaddress
 import json
+import re
 import selectors
 import socket
 import socketserver
@@ -25,6 +26,9 @@ SHARED_ADDRESS_SPACE = ipaddress.ip_network("100.64.0.0/10")
 TRANSLATED_IPV4 = ipaddress.ip_network("64:ff9b::/96")
 UNROUTED_IPV6 = (ipaddress.ip_network("::/96"), ipaddress.ip_network("::ffff:0:0:0/96"), ipaddress.ip_network("fec0::/10"))
 LAST_32_BITS = 0xFFFFFFFF
+NETWORK_TABLES = Path("/proc/net")
+OWN_IPV4 = re.compile(r"\|-- ([\d.]+)\s+/32 host LOCAL")
+WIDEST_OWN_NETWORK = {4: 8, 6: 32}
 HOP_HEADERS = frozenset({"proxy-connection", "proxy-authorization", "connection", "keep-alive", "te", "trailer", "upgrade"})
 TUNNEL_OPEN = b"HTTP/1.1 200 Connection established\r\n\r\n"
 NOT_PUBLIC = ("{host} is on this computer or the home network (or can't be found), and the tools only read public "
@@ -51,14 +55,51 @@ def is_unrouted_ipv6(address) -> bool:
     return address.version == 6 and any(address in network for network in UNROUTED_IPV6)
 
 
+def rows_of(table: str) -> list[list[str]]:
+    try:
+        return [line.split() for line in (NETWORK_TABLES / table).read_text().splitlines()]
+    except OSError:
+        return []
+
+
+def ipv4_of(written: str) -> ipaddress.IPv4Address:
+    return ipaddress.IPv4Address(bytes.fromhex(written)[::-1])
+
+
+def own_ipv4_networks() -> list:
+    try:
+        own = OWN_IPV4.findall((NETWORK_TABLES / "fib_trie").read_text())
+    except OSError:
+        own = []
+    routes = [(ipv4_of(row[1]), ipv4_of(row[2]), ipv4_of(row[7])) for row in rows_of("route")[1:]]
+    here = [ipaddress.ip_network(f"{place}/{mask}", strict=False) for place, gateway, mask in routes if gateway.is_unspecified]
+    return here + [ipaddress.ip_network(gateway) for _, gateway, _ in routes if not gateway.is_unspecified] + [ipaddress.ip_network(one) for one in own]
+
+
+def ipv6_network(address: str, length: str):
+    return ipaddress.ip_network((bytes.fromhex(address), int(length, 16)), strict=False)
+
+
+def own_ipv6_networks() -> list:
+    routes = rows_of("ipv6_route")
+    here = [ipv6_network(row[0], row[1]) for row in routes if not int(row[4], 16)]
+    gateways = [ipaddress.ip_network(bytes.fromhex(row[4])) for row in routes if int(row[4], 16)]
+    return here + gateways + [ipv6_network(row[0], row[2]) for row in rows_of("if_inet6")]
+
+
+def is_in_an_own_network(address) -> bool:
+    networks = own_ipv4_networks() if address.version == 4 else own_ipv6_networks()
+    return any(address in network for network in networks if network.prefixlen >= WIDEST_OWN_NETWORK[address.version])
+
+
 def is_public_address(text: str) -> bool:
     address = ipaddress.ip_address(text.split("%")[0])
-    if is_unrouted_ipv6(address):
+    if is_unrouted_ipv6(address) or is_in_an_own_network(address):
         return False
     if address.version == 6 and address in TRANSLATED_IPV4:
         address = ipaddress.ip_address(int(address) & LAST_32_BITS)
     address = getattr(address, "ipv4_mapped", None) or getattr(address, "sixtofour", None) or address
-    return address.is_global and not address.is_multicast and address not in SHARED_ADDRESS_SPACE
+    return address.is_global and not address.is_multicast and address not in SHARED_ADDRESS_SPACE and not is_in_an_own_network(address)
 
 
 def own_app_hosts(path: Path | None) -> frozenset:

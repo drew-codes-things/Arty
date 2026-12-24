@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import app_settings
 import browser_apps
 import calendar_feed
+import home_assistant
 import mail_box
 import media
 import named_model
@@ -63,8 +64,8 @@ DRIVE_NOT_SET_UP = ("The Starfire Drive app can't be reached right now: Arty's d
                     "tell the user to save it in the Starfire Drive app.")
 GMAIL_SIGNATURE_NOTE = " (Gmail adds your signature, if you have one)"
 VIA_BROWSER = "browser"
-BACKGROUND_REFUSAL = ("Can't do that in a background job: sending email, changing the calendar and saving or sharing "
-                      "in Drive only happen in a chat with the user, after he says yes to exactly what will happen. "
+BACKGROUND_REFUSAL = ("Can't do that in a background job: sending email, changing the calendar or a device at home, and saving or "
+                      "sharing in Drive only happen in a chat with the user, after he says yes to exactly what will happen. "
                       "Put what you would have done in the result instead (a draft is fine).")
 NEEDS_A_CHAT = "Can't do that here: it only runs in a chat, after the user says yes to exactly what will happen."
 NOTHING_TO_UNDO = "There's nothing I did in the email, Starfire Calendar or Starfire Drive apps in the last couple of hours for me to undo."
@@ -86,6 +87,7 @@ class Refused(ValueError):
 class Prepared:
     card: str
     carry_out: Callable[[], str]
+    needs_own_words: tuple = ()
 
 
 def _tool(name: str, description: str, properties: dict, required: list[str]) -> dict:
@@ -184,8 +186,10 @@ TOOL_APPS = {"email_inbox": {"email"}, "email_read": {"email"}, "email_draft": {
              "always_allow_inbox_change": {"email"}}
 TOOLS.update(web_app_tools.TOOLS)
 TOOL_APPS.update({name: {f"web_{web_app_tools.TOOL_APP[name].lower()}"} for name in web_app_tools.TOOLS})
+TOOLS.update(home_assistant.TOOLS)
+TOOL_APPS.update(dict.fromkeys(home_assistant.TOOLS, {f"web_{own_web_apps.HOME_ASSISTANT.lower()}"}))
 ASKS_FIRST = frozenset({"email_send", "email_reply", "calendar_app_add", "calendar_app_move", "calendar_app_cancel",
-                        "drive_save", "drive_share", "undo_app_action"}) | web_app_tools.ASKS_FIRST
+                        "drive_save", "drive_share", "undo_app_action"}) | web_app_tools.ASKS_FIRST | home_assistant.ASKS_FIRST
 
 
 def _is_set_up(load) -> bool:
@@ -734,6 +738,11 @@ def prepare_undo(config: dict) -> Prepared:
     return Prepared(_undo_card_for(action), lambda: _undo(action, config))
 
 
+def prepare_home_control(arguments: dict) -> Prepared:
+    change = home_assistant.prepare_home_control(arguments)
+    return Prepared(change.card, change.carry_out, change.needs_own_words)
+
+
 PREPARERS = {
     "email_send": lambda arguments, words, config: prepare_email_send(arguments, words),
     "email_reply": lambda arguments, words, config: prepare_email_reply(arguments, words),
@@ -744,13 +753,14 @@ PREPARERS = {
     "drive_share": lambda arguments, words, config: prepare_drive_share(arguments),
     "undo_app_action": lambda arguments, words, config: prepare_undo(config),
     "tasks_done": lambda arguments, words, config: Prepared(*web_app_tools.prepare_tasks_done(arguments)),
+    "home_control": lambda arguments, words, config: prepare_home_control(arguments),
 }
 QUIET_RUNNERS = {
     "email_inbox": lambda arguments, config: email_inbox(arguments),
     "email_read": lambda arguments, config: email_read(arguments),
     "email_draft": lambda arguments, config: email_draft(arguments),
     "calendar_app_events": calendar_app_events,
-    **{name: (lambda arguments, config, run=run: run(arguments)) for name, run in web_app_tools.RUNNERS.items()},
+    **{name: (lambda arguments, config, run=run: run(arguments)) for name, run in {**web_app_tools.RUNNERS, **home_assistant.RUNNERS}.items()},
 }
 APP_ERRORS = (Refused, WebAppError, mail_box.MailError, own_calendar.CalendarAppError, own_drive.DriveAppError,
               browser_apps.BrowserAppError, OSError, ValueError, KeyError, TypeError)

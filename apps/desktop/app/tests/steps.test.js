@@ -217,7 +217,7 @@ test('a step in a state the window does not know is never shown as done', () => 
 test('a page on a port that is not the usual one shows the port beside the host', () => {
   const steps = loadSteps();
   const shown = (url) => steps.readTimeline({ steps: [step(1, { pages: [{ title: 'A page', url }] })] }).steps[0].pages[0].host;
-  assert.equal(shown('http://192.168.1.1:8080/reboot'), '192.168.1.1:8080');
+  assert.equal(shown('http://192.168.7.1:8080/reboot'), '192.168.7.1:8080');
   assert.equal(shown('https://sea.example:80/list'), 'sea.example:80');
   assert.equal(shown('http://sea.example:443/list'), 'sea.example:443');
   assert.equal(shown('http://sea.example:80/list'), 'sea.example');
@@ -242,7 +242,7 @@ test('a title nobody can see falls back to the usual words', () => {
 });
 
 test('addresses in the steps are hidden while presenting', async () => {
-  const addressed = step(1, { label: 'Read 10.0.0.5', detail: '10.0.0.6', pages: [{ title: 'Router 10.0.0.7', url: 'http://192.168.1.1:8080/reboot' }] });
+  const addressed = step(1, { label: 'Read 10.0.0.5', detail: '10.0.0.6', pages: [{ title: 'Router 10.0.0.7', url: 'http://192.168.7.1:8080/reboot' }] });
   const { world, line, sheet } = await chat({ history: [{ role: 'assistant', content: 'First.', time: 1, timeline: { steps: [addressed], ms: 2000 } }] });
   world.run('presentation.set(true)');
   await line().click();

@@ -199,14 +199,21 @@ def is_switched_on(config: dict) -> bool:
     return config.get(SWITCH, True) is not False
 
 
+def slow_words(busy: Busy | None, in_words_now: str | None) -> str:
+    why = f"{busy.words[0].upper()}{busy.words[1:]}, so replies are slow." if busy else "Arty is answering another chat first."
+    return f"{why} A reply would take {in_words_now}." if in_words_now else f"{why} Can't tell yet how long a reply would take."
+
+
 def estimate(config: dict, ahead: int | None = None) -> dict:
     busy = busy_check.known()
     waiting = ahead_now() if ahead is None else ahead
     per_reply, samples = reply_times.typical(busy)
     seconds = round(per_reply * (waiting + 1)) if per_reply and is_switched_on(config) else None
+    delayed, said = busy is not None or waiting > 0, in_words(seconds) if seconds is not None else None
     return {"busy": busy is not None, "reason": busy.reason if busy else None, "message": busy.words if busy else None,
-            "free_at": busy.free_at if busy else None, "ahead": waiting, "delayed": busy is not None or waiting > 0,
-            "estimate_seconds": seconds, "estimate": in_words(seconds) if seconds is not None else None, "samples": samples}
+            "free_at": busy.free_at if busy else None, "ahead": waiting, "delayed": delayed,
+            "estimate_seconds": seconds, "estimate": said, "samples": samples,
+            **({"words": slow_words(busy, said)} if delayed else {})}
 
 
 busy_check = BusyCheck()

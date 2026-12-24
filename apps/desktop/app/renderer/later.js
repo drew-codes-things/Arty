@@ -16,6 +16,31 @@ function laterSections(items) {
   };
 }
 
+const LATER_REFRESH_MS = 15000;
+const JOB_IN_PROGRESS = ['queued', 'running', 'waiting'];
+const JOB_CAN_CANCEL = ['queued', 'running'];
+const LATER_ENDED_TEXT = { failed: 'Couldn\'t be answered', cancelled: 'Cancelled', expired: 'Dropped after waiting too long' };
+
+function laterEnded(items) {
+  return (items ?? []).filter((item) => item.status in LATER_ENDED_TEXT);
+}
+
+function laterStateLine(item) {
+  return item.state_words || LATER_ENDED_TEXT[item.status] || laterStatusText(item.status);
+}
+
+function canAnswerNext(item) {
+  return canCancelLater(item) && item.place > 1;
+}
+
+function canCancelJob(job) {
+  return JOB_CAN_CANCEL.includes(job.status);
+}
+
+function laterStillGoing({ items = [], jobs = [] }) {
+  return items.some((item) => LATER_WAITING_STATUSES.includes(item.status)) || jobs.some((job) => JOB_IN_PROGRESS.includes(job.status));
+}
+
 function laterStatusText(status) {
   return LATER_STATUS_TEXT[status] ?? status;
 }
@@ -44,6 +69,7 @@ const SHARE_LENGTHS = [
   { label: '30 days', hours: 720 },
 ];
 const DEFAULT_SHARE_HOURS = 168;
+const SHARE_ALREADY_GONE = 404;
 const SHARE_HOME_TEXT = 'Only opens on your home network';
 const SHARE_REACH_TEXT = { anywhere: 'Works anywhere', home: SHARE_HOME_TEXT };
 const SHARE_FAILURES = {

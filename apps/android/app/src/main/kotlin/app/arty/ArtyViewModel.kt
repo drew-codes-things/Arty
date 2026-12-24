@@ -64,6 +64,7 @@ import app.arty.core.WaitNote
 import app.arty.core.Lecture
 import app.arty.lectures.LectureRecorder
 import app.arty.core.ChatMessage
+import app.arty.core.AnswerWait
 import app.arty.core.ChatWait
 import app.arty.core.MemoryEntity
 import app.arty.core.MemoryText
@@ -676,11 +677,24 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         ?.let { Snooze.label(it, nowMs, ZoneId.systemDefault()) }
 
     private suspend fun awaitReply(conversationId: String, jobId: String) {
-        val started = System.currentTimeMillis()
-        while (System.currentTimeMillis() - started < GIVE_UP_MS) {
+        val wait = AnswerWait(System.currentTimeMillis(), GIVE_UP_MS)
+        var isAway = false
+        while (!wait.isOver(System.currentTimeMillis())) {
+            val asked = System.currentTimeMillis()
             val job = try {
                 withContext(Dispatchers.IO) { client.chatJob(jobId) }
             } catch (error: ArtyException) {
+                val awayReason = ChatWait.awayReason(error)
+                if (awayReason != null) {
+                    isAway = true
+                    if (current.id == conversationId) {
+                        waitCheck.jobSpoke()
+                        waitNote = awayReason
+                    }
+                    delay(POLL_MS)
+                    wait.wasAway(System.currentTimeMillis() - asked)
+                    continue
+                }
                 val failure = ChatWait.failure(error)
                 if (failure != null && Outbox.replyNeverCame(failure)) {
                     holdLastMessage(conversationId, Delivery.UNSURE)
@@ -691,6 +705,10 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
                     return
                 }
                 null // offline for a moment: keep waiting
+            }
+            if (job != null && isAway) {
+                isAway = false
+                if (current.id == conversationId) waitNote = null
             }
             if (job != null && !job.finished) {
                 if (current.id == conversationId && Ratings.usesArtyBrain(current.model) && job.wait != null) {

@@ -18,10 +18,10 @@ import agent_loop  # noqa: E402
 import connections  # noqa: E402
 import web_pages  # noqa: E402
 
-HOME_DOCUMENTS = ("http://192.168.1.10:5002/", "http://127.0.0.1:11438/", "HTTP://localhost:8000/health",
+HOME_DOCUMENTS = ("http://192.168.7.10:5002/", "http://127.0.0.1:11438/", "HTTP://localhost:8000/health",
                   "https://nas.local/report.pdf", "http://[::1]/x.pdf", "http://3232235786/x.pdf")
-DOT_LOOKALIKE_HOMES = ("http://192.168.1.10。:5002/", "http://192。168。1。10/", "http://192．168.1.10/",
-                       "http://192.168.1.10｡/", "http://localhost。/", "http://nas。local/")
+DOT_LOOKALIKE_HOMES = ("http://192.168.7.10。:5002/", "http://192。168。1。10/", "http://192．168.1.10/",
+                       "http://192.168.7.10｡/", "http://localhost。/", "http://nas。local/")
 LEFT_ALONE = ("notes/plan.docx", "~/Downloads/report.pdf", "https://example.com/report.pdf", "")
 
 
@@ -52,9 +52,9 @@ class DocumentAddresses(unittest.TestCase):
     def test_the_fetch_tool_reads_through_the_pinned_reader_and_never_asks_the_hub(self):
         hub = connections.ToolHub()
         hub.routes = {connections.PAGE_FETCH_TOOL: "http://127.0.0.1:9/fetch/fetch"}
-        with unittest.mock.patch.object(socket, "getaddrinfo", resolving_to("192.168.1.10")), \
+        with unittest.mock.patch.object(socket, "getaddrinfo", resolving_to("192.168.7.10")), \
                 unittest.mock.patch.object(connections, "http_json", side_effect=AssertionError("the hub was asked")):
-            said = hub.call(connections.PAGE_FETCH_TOOL, {"url": "http://192.168.1.10.nip.io:5002/"})
+            said = hub.call(connections.PAGE_FETCH_TOOL, {"url": "http://192.168.7.10.nip.io:5002/"})
         self.assertTrue(said.startswith("Couldn't read") and "home network" in said, said)
 
 

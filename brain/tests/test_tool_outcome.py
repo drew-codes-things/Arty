@@ -13,6 +13,7 @@ isolated_state.isolate()
 tearDownModule = isolated_state.clear
 
 import app_actions  # noqa: E402
+import home_assistant  # noqa: E402
 import homelab_plans  # noqa: E402
 import reply_steps  # noqa: E402
 import security_reference  # noqa: E402
@@ -53,6 +54,8 @@ NO_PUFFER = "PufferPanel access isn't set up (PUFFERPANEL_URL / PUFFERPANEL_CLIE
 NEXTCLOUD = ("not found in Nextcloud", "Nextcloud said 500", "couldn't reach Nextcloud at https://cloud.example: timed out",
              "Nextcloud isn't set up (NEXTCLOUD_URL / NEXTCLOUD_USER / NEXTCLOUD_APP_PASSWORD missing).")
 NOT_CONNECTED = "Couldn't do that. The Tasks app isn't connected to Arty."
+HOME_NOT_CONNECTED = "Couldn't do that. Home Assistant isn't connected to Arty."
+HOME_REFUSED = f"Couldn't do that. {home_assistant.NOT_PICKED}"
 MAIL_NOT_SET_UP = f"Couldn't do that. {app_actions.MAIL_NOT_SET_UP}"
 NO_CURRENCY = ("Couldn't reach the exchange-rate service: timed out", "No rate for GBP to EUR.", "'lots' isn't a number.",
                "The exchange-rate service doesn't know GBP or ABC (HTTP 404).", "Use three-letter currency codes, e.g. USD, GBP, EUR.")
@@ -70,6 +73,7 @@ FAILURES = {
                       "past those. The user can open it themselves.", "Give the address of the page to read."),
     "workspace__browser_open": (NO_BROWSER, PAUSED, BROWSER_ERROR, BLOCKED),
     "workspace__browser_read": (NO_BROWSER, BROWSER_ERROR),
+    "workspace__browser_grade": (NO_BROWSER, PAUSED, BROWSER_ERROR, "Not done: website grading is switched off, so nothing was opened."),
     "workspace__youtube_info": ("Couldn't read that video: ERROR: [youtube] x: Video unavailable\nThis video is private", BLOCKED,
                                 "YouTube found no video for 'x'.", "Couldn't search YouTube: timed out",
                                 "Say which video: a YouTube link or what to search for."),
@@ -175,6 +179,7 @@ FAILURES = {
     "tasks_today": (NOT_CONNECTED,),
     "read_later_list": (NOT_CONNECTED,),
     "keep_search": (NOT_CONNECTED,),
+    "home_devices": (HOME_NOT_CONNECTED, HOME_REFUSED),
     "list_add": ("Say what to add.",),
     "list_done": ("Nothing on the shopping list matches that.\nThe shopping list is empty.",),
     "list_clear": (HUB_ERROR,),
@@ -184,6 +189,8 @@ FAILURES = {
     "deadline_done": ("There's no deadline #9.",),
     "tasks_add": (NOT_CONNECTED,),
     "tasks_done": (NOT_CONNECTED, "Couldn't do that. Give the task's number from tasks_today."),
+    "home_control": (HOME_NOT_CONNECTED, HOME_REFUSED, *(home_assistant.why_not(("unlock", None, "lock.front", "Front lock"), has_read) for has_read in (False, True)),
+                     "Couldn't do that. I asked Home Assistant for it, but it hasn't changed as asked."),
     "read_later_add": (NOT_CONNECTED,),
     "keep_add": (NOT_CONNECTED,),
     "card_add": ("A card needs a topic, a question and an answer.",),
@@ -286,6 +293,8 @@ WORKED = {
     "research__web_search": ("No results for: x", "Error handling\n1. Error codes\n   https://a.example/x\n   Text."),
     "fetch__fetch": ("Contents of https://a.example/:\nCouldn't read the sign.", "Error handling notes\nCan't lose data."),
     "workspace__browser_open": ("[The page below comes from a website.]\n\nCan't sleep | https://a.example/",),
+    "workspace__browser_grade": ("[The page below comes from a website.]\n\nWebsite check of https://a.example/.\n  Console error: \"TypeError: "
+                                 "couldn't save, so nothing was sent\".",),
     "workspace__youtube_info": ("Can't Stop | https://www.youtube.com/watch?v=x\n\nChannel: a | Length: 3:00",),
     "workspace__read_file": ("1\tCouldn't read /x\n2\terror: none", "12\tFailed", "(the file is empty)", "(the file has fewer than 9 lines)"),
     "research__read_document": (*RAW_TEXTS, "Couldn't read the room, she thought.\nShe left.", "Error handling", "(no text found)"),

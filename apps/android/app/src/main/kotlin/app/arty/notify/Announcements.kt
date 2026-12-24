@@ -32,6 +32,7 @@ import app.arty.core.ArtyException
 import app.arty.core.LegacyChannels
 import app.arty.core.LockScreen
 import app.arty.core.NotificationCategory
+import app.arty.core.QuestionText
 import app.arty.core.TaskNotifications
 import app.arty.Connection
 import app.arty.newArtyClient
@@ -122,11 +123,12 @@ object Announcements {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val channel = item.category.channelId
+        val text = QuestionText.inNotification(item)
         val builder = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(item.title)
-            .setContentText(item.message)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(item.message))
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(open)
             .setAutoCancel(true)
             .setPriority(if (urgent) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
@@ -142,7 +144,7 @@ object Announcements {
         val taskId = item.taskId
         if (taskId != null && LockScreen.allowsActions(Build.VERSION.SDK_INT)) {
             val postedAt = SystemClock.elapsedRealtime()
-            item.actions.filter { it in DecisionReceiver.ACTIONS }.forEach { action ->
+            QuestionText.notificationActions(item).filter { it in DecisionReceiver.ACTIONS }.forEach { action ->
                 builder.addAction(
                     NotificationCompat.Action.Builder(0, action.replaceFirstChar { it.uppercase() }, DecisionReceiver.intent(context, item.id.toInt(), taskId, action, postedAt))
                         .setAuthenticationRequired(true)

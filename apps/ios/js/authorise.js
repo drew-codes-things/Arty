@@ -76,7 +76,7 @@ export function codesMatch(expected, typed) {
   return wanted.length > 0 && lettersOf(typed) === wanted;
 }
 
-export function renderAuthorise(container, api, code, onClose) {
+export function renderAuthorise(container, api, code, onClose, { isTyped = false } = {}) {
   const status = h("p", { class: "notice" }, "Checking the request...");
   const buttons = h("div", { class: "row" });
   const close = () => {
@@ -103,17 +103,18 @@ export function renderAuthorise(container, api, code, onClose) {
     h("h2", {}, "Approve a device"),
     h("p", { class: "code" }, code),
     status,
-    h("p", { class: "notice" }, "Only approve this if you started it yourself. Type the code your terminal shows: Approve only works when it matches."),
+    h("p", { class: "notice" }, isTyped ? "Only approve this if you started it yourself."
+      : "Only approve this if you started it yourself. Type the code your terminal shows: Approve only works when it matches."),
     buttons));
   api.pendingDevice(code).then((pending) => {
     status.textContent = deviceSummary(pending);
-    const approve = h("button", { type: "button", class: "button primary", disabled: true, onclick: () => answer(true) }, "Approve");
+    const approve = h("button", { type: "button", class: "button primary", disabled: !isTyped, onclick: () => answer(true) }, "Approve");
     const typed = h("input", {
       type: "text", class: "input", autocomplete: "off", autocapitalize: "characters", spellcheck: "false",
       placeholder: "Code from your terminal", "aria-label": "Type the code your terminal shows",
       oninput: (event) => { approve.disabled = !codesMatch(code, event.target.value); },
     });
-    buttons.replaceChildren(typed, approve,
+    buttons.replaceChildren(...(isTyped ? [] : [typed]), approve,
       h("button", { type: "button", class: "button", onclick: () => answer(false) }, "Deny"));
   }).catch((error) => {
     status.textContent = error.status === 404 ? "That code has run out or was never made. Start again in the terminal." : error.message;

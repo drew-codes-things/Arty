@@ -78,6 +78,7 @@ Wyoming port, and the voice assistant needs the brain's address in `SATELLITE_AL
 | Desktop | Tray menu > **ArtyBox** opens `/artybox/?native=1` of the brain the app is using in its own window |
 | Android | More > **ArtyBox** opens `/artybox/?native=1` in a WebView inside the app (text chat and hold-to-talk; when the WebView has no browser speech API, the app's own speech recogniser listens through a bridge, see below) |
 | iPhone | More > **ArtyBox** is a plain link to `/artybox/` on the same address as the web app |
+| iPhone app | More > **ArtyBox** opens `/artybox/?native=1` in a view of its own; Swift fetches every file and adds the key by the same path list as Android, and the phone's speech recogniser answers as `ArtyBoxVoice` |
 
 No key or Cloudflare token is ever put in an ArtyBox address, fragment included. Browsers keep visited addresses in
 their history even after a page rewrites them, and follow redirects with the fragment attached.

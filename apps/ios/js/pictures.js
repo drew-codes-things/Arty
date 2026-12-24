@@ -1,4 +1,5 @@
 import { h, showToast } from "./dom.js";
+import { saveFile } from "./savefile.js";
 
 export const PICTURE_POLL_MS = 3000;
 export const GONE_NOTE = "This picture is no longer there.";
@@ -97,15 +98,7 @@ export class PictureCards {
   }
 
   async save(url, picture, blob) {
-    const name = pictureFileName(picture);
-    const file = new File([blob], name, { type: PNG });
-    try {
-      if (navigator.canShare?.({ files: [file] })) return await navigator.share({ files: [file] });
-    } catch (error) {
-      if (error.name === "AbortError") return undefined;
-    }
-    h("a", { href: url, download: name }).click();
-    return undefined;
+    return saveFile(new Blob([blob], { type: PNG }), pictureFileName(picture), url);
   }
 }
 

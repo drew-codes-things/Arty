@@ -19,6 +19,7 @@ import gpu_queue
 import gpu_wait
 import follow_ups
 import held_actions
+import made_things
 import memory_tidy
 import mood_notes
 import notify
@@ -218,15 +219,21 @@ def public(row) -> dict:
             "finished": row["finished"]}
 
 
-def get(item_id: int) -> dict | None:
+def row_seen_by(connection, item_id: int, viewer: str | None):
+    seen, values = made_things.seen_by("later", viewer)
+    return connection.execute(f"SELECT * FROM later WHERE id = ? AND {seen}", (item_id, *values)).fetchone()
+
+
+def get(item_id: int, viewer: str | None = made_things.EVERYONE) -> dict | None:
     with store.connect() as connection:
-        row = connection.execute("SELECT * FROM later WHERE id = ?", (item_id,)).fetchone()
+        row = row_seen_by(connection, item_id, viewer)
     return public(row) if row is not None else None
 
 
-def waiting_count() -> int:
+def waiting_count(viewer: str | None = made_things.EVERYONE) -> int:
+    seen, values = made_things.seen_by("later", viewer)
     with store.connect() as connection:
-        return connection.execute("SELECT COUNT(*) FROM later WHERE status IN (?, ?)", (WAITING, ANSWERING)).fetchone()[0]
+        return connection.execute(f"SELECT COUNT(*) FROM later WHERE status IN (?, ?) AND {seen}", (WAITING, ANSWERING, *values)).fetchone()[0]
 
 
 def is_full(config: dict) -> bool:
@@ -251,9 +258,10 @@ def with_stricter_rules(connection, row, asked: int | None, shared: bool):
 
 def add(config: dict, message: str, context: list[dict], client: str, asked: float | None = None,
         confidence: int | None = None, shared: bool = False) -> tuple[dict, bool]:
+    own, values = made_things.seen_by("later", made_things.current())
     with store.write_lock, store.connect() as connection:
-        same = connection.execute("SELECT * FROM later WHERE message = ? AND status IN (?, ?) ORDER BY id LIMIT 1",
-                                  (message, WAITING, ANSWERING)).fetchone()
+        same = connection.execute(f"SELECT * FROM later WHERE message = ? AND status IN (?, ?) AND {own} ORDER BY id LIMIT 1",
+                                  (message, WAITING, ANSWERING, *values)).fetchone()
         if same is not None:
             log.info("that message is already waiting to be answered later (%s)", same["id"])
             return public(with_stricter_rules(connection, same, confidence, shared)), False
@@ -265,6 +273,7 @@ def add(config: dict, message: str, context: list[dict], client: str, asked: flo
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (message, json.dumps(context, ensure_ascii=False), client[:32], WAITING, time.time(), asked, confidence,
              archive.current_chat.get(), int(shared)))
+        made_things.note(connection, "later")
         row = connection.execute("SELECT * FROM later WHERE id = ?", (cursor.lastrowid,)).fetchone()
     log.info("queued a message to answer when the GPU is free (%s)", row["id"])
     return public(row), True
@@ -283,15 +292,17 @@ def cancel_for_chat(chat_key: str) -> int:
                                   (CANCELLED, time.time(), chat_key, WAITING)).rowcount
 
 
-def listed(query: dict) -> dict:
+def listed(query: dict, viewer: str | None = made_things.EVERYONE) -> dict:
     limit = list_limit(query, DEFAULT_LISTED)
     wanted = (query.get("status") or [""])[0]
     if wanted and wanted not in STATES:
         raise ApiError(400, f"status must be one of {', '.join(STATES)}")
-    where, values = ("WHERE status = ?", (wanted,)) if wanted else ("", ())
+    where, values = made_things.seen_by("later", viewer)
+    if wanted:
+        where, values = f"{where} AND status = ?", (*values, wanted)
     with store.connect() as connection:
-        rows = connection.execute(f"SELECT * FROM later {where} ORDER BY id DESC LIMIT ?", (*values, limit)).fetchall()
-    return {"items": gpu_queue.with_places(gpu_queue.LATER, [public(row) for row in rows]), "waiting": waiting_count()}
+        rows = connection.execute(f"SELECT * FROM later WHERE {where} ORDER BY id DESC LIMIT ?", (*values, limit)).fetchall()
+    return {"items": gpu_queue.with_places(gpu_queue.LATER, [public(row) for row in rows]), "waiting": waiting_count(viewer)}
 
 
 def waiting_items(chat_key: str | None = None) -> list[dict]:
@@ -300,21 +311,21 @@ def waiting_items(chat_key: str | None = None) -> list[dict]:
     return [public(row) for row in rows if chat_key is None or (chat_key and row[CHAT_COLUMN] == chat_key)]
 
 
-def move_to_front(item_id: int) -> tuple[int, dict]:
+def move_to_front(item_id: int, viewer: str | None = made_things.EVERYONE) -> tuple[int, dict]:
+    if get(item_id, viewer) is None:
+        return 404, {"error": {"message": "not found"}}
     with store.write_lock, store.connect() as connection:
         moved = connection.execute(f"UPDATE later SET {FRONT_COLUMN} = ? WHERE id = ? AND status = ?",
                                    (time.time(), item_id, WAITING)).rowcount
     item = get(item_id)
-    if item is None:
-        return 404, {"error": {"message": "not found"}}
     if not moved:
         return 409, {"error": {"message": f"only a waiting question can move: it is {item['status']}"}}
     return 200, gpu_queue.with_place(gpu_queue.LATER, item)
 
 
-def cancel(item_id: int) -> tuple[int, dict]:
+def cancel(item_id: int, viewer: str | None = made_things.EVERYONE) -> tuple[int, dict]:
     with store.write_lock, store.connect() as connection:
-        row = connection.execute("SELECT * FROM later WHERE id = ?", (item_id,)).fetchone()
+        row = row_seen_by(connection, item_id, viewer)
         if row is None:
             return 404, {"error": {"message": "not found"}}
         if row["status"] not in (WAITING, CANCELLED):

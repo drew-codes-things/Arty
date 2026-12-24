@@ -54,7 +54,7 @@ class SetupCodeTest {
 
     @Test
     fun anAddressWithAUsernameInItIsRefusedBecauseItCanHideTheRealHost() {
-        for (url in listOf("https://arty.example.com@evil.example", "http://user:pass@192.168.1.5:8081")) {
+        for (url in listOf("https://arty.example.com@evil.example", "http://user:pass@192.168.7.5:8081")) {
             val text = """{"arty":1,"url":"$url","key":"k"}"""
             val error = assertFailsWith<SetupCodeException>(url) { SetupCode.parse(text) }
             assertTrue(error.message!!.contains("username"), error.message)

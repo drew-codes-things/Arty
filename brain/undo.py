@@ -66,6 +66,9 @@ def undo_last(now: float | None = None, made_between: tuple[float, float] | None
     if table == "schedules":
         reminder_replies.note_cancelled()
     noun = next(noun for name, _, noun in KINDS if name == table)
+    return f'Undone: I removed {noun} "{shown_label(label)}".'
+
+
+def shown_label(label) -> str:
     text = " ".join(str(label).split())
-    shown = text if len(text) <= LABEL_CHARS else text[:LABEL_CHARS].rstrip() + "..."
-    return f'Undone: I removed {noun} "{shown}".'
+    return text if len(text) <= LABEL_CHARS else text[:LABEL_CHARS].rstrip() + "..."

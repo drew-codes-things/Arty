@@ -286,6 +286,11 @@ REMOTE
 scp -q arty-pc/page_sight.py "$DESKTOP:.local/browser-agent/page_sight.py"
 scp -q arty-pc/browser_agent.py "$DESKTOP:.local/browser-agent/browser_agent.py"
 scp -q arty-pc/web_host.py "$DESKTOP:.local/browser-agent/web_host.py"
+scp -q arty-pc/site_check.py "$DESKTOP:.local/browser-agent/site_check.py"
+scp -q arty-pc/site_measures.py "$DESKTOP:.local/browser-agent/site_measures.py"
+scp -q arty-pc/site_gate.py "$DESKTOP:.local/browser-agent/site_gate.py"
+scp -q arty-pc/site_window.py "$DESKTOP:.local/browser-agent/site_window.py"
+scp -q hub/public_proxy.py "$DESKTOP:.local/browser-agent/public_proxy.py"
 doc2text_upload=$(ssh "$DESKTOP" mktemp)
 scp -q arty-pc/doc2text "$DESKTOP:$doc2text_upload"
 scp -q arty-pc/run.sh "$DESKTOP:.local/browser-agent/run.sh"

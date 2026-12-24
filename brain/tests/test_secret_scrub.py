@@ -93,6 +93,7 @@ class Shapes(Remembered):
             "X-Drive-Proxy-Secret: madeUpProxy42": "madeUpProxy42",
             "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.madeUpSignature0123": "madeUpSignature0123",
             "device arty_dev_madeUpDeviceKey123456 refused": "madeUpDeviceKey123456",
+            "device arty_home_madeUpHomeKey1234567 refused": "madeUpHomeKey1234567",
         }
         for text, secret in cases.items():
             masked = secret_scrub.scrubbed(text)

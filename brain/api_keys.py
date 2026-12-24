@@ -16,12 +16,14 @@ def issue_device_key(request: devices.Request) -> str:
     return key
 
 
-def make_device_key(name: str, address: str) -> dict:
+def make_device_key(name: str, address: str, kind: str = "") -> dict:
+    if kind not in ("", devices.HOME_VOICE_KIND):
+        raise ApiError(400, f"kind must be left out or {devices.HOME_VOICE_KIND}")
     if len(store.list_devices()) >= devices.MAX_ACTIVE_DEVICES:
         raise ApiError(429, "too many device keys are live; turn some off in Approved devices first")
     named = devices.cleaned_name(name)
-    key = devices.new_device_key()
-    made = store.add_device(named, address, devices.key_hash(key))
+    key = devices.new_device_key(kind)
+    made = store.add_device(named, address, devices.key_hash(key), kind)
     return {"id": made, "name": named, "api_key": key}
 
 
@@ -53,6 +55,14 @@ def is_device_key(supplied: str) -> bool:
     if not token.startswith(devices.DEVICE_KEY_PREFIX):
         return False
     return store.active_device(devices.key_hash(token)) is not None
+
+
+def home_voice_device(supplied: str) -> int | None:
+    token = supplied.removeprefix("Bearer ")
+    if not token.startswith(devices.HOME_KEY_PREFIX):
+        return None
+    device = store.active_device(devices.key_hash(token))
+    return device["id"] if device is not None and device["kind"] == devices.HOME_VOICE_KIND else None
 
 
 def device_key_hash(supplied: str) -> str:

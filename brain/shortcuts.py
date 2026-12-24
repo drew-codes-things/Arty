@@ -16,6 +16,7 @@ import email_watch
 import greetings
 import memory_tidy
 import models
+import own_web_apps
 import thinking_choice
 import personal
 import phone
@@ -33,10 +34,12 @@ import style
 import tryout_places
 import undo
 import weather
+import web_app_tools
 import writing_voice
 
 from archive import message_text, archive_records, is_from_a_remote_model
 from settings import ARTY_ENGINE_URL
+from shortcut_prompts import QUIZ_JUDGE_PROMPT, RECAP_PROMPT
 from native_tools import NATIVE_TOOLS
 from reply_rules import (REMIND_REQUEST, CHAT_APP, reminder_ask, DO_REQUEST, ADDRESSED_PROMPT, APP_NOTES,
     without_app_notes, user_words, VOICE_MODE, ON_A_PHONE_CALL)
@@ -87,14 +90,6 @@ def addressed_to_arty(config, heard: str, conversation: list[dict]) -> bool:
 TALKED_ABOUT = re.compile(r"\bwhat (did|have) (we|i) (talk|chat|ask|say)(ed)?( you)?( about)?\b|\bwhat were we (talking|chatting) about\b"
                           r"|\bwhat (did|have) (we|i) (get|got|been) up to\b|\bwhat (did|have) we (do|done|get done)\b", re.IGNORECASE)
 THIS_WEEK = re.compile(r"\b(this|the past|the last) week\b", re.IGNORECASE)
-RECAP_PROMPT = """You are Arty, an assistant. Below is what the user said to you {when} (USER) and what you replied (ARTY),
-oldest first:
-
-{turns}
-
-Write 2 to 5 short bullet points for the user, saying what they asked about and anything you did or set up for
-them, like "- You asked about the weather" or "- I set a reminder to stretch at 20:18". Only use what's above.
-Reply with the bullet points only."""
 RECAP_TURN_CHARS = 200
 RECAP_MAX_TURNS = 30
 RECAP_MAX_BULLETS = 5
@@ -218,7 +213,8 @@ def quick_action(said: str, after_a_question: bool = False) -> tuple[str, str] |
         return calendar_feed.add(*found), "calendar_add"
     if found := quick.list_add(said):
         return personal.list_add(found[1], found[0]), "list_add"
-    if not REMIND_REQUEST.search(said) and not quick.MORE_THAN_ONE_THING.search(said) and (honest := quick.cant_do(said)):
+    if not REMIND_REQUEST.search(said) and not quick.MORE_THAN_ONE_THING.search(said) and \
+            (honest := quick.cant_do(said, web_app_tools.is_set_up(own_web_apps.HOME_ASSISTANT))):
         return honest, "cant_do"
     return None
 
@@ -235,14 +231,6 @@ def is_answered_at_once(said: str, client: str = "", after_a_question: bool = Fa
     asks = (CANCEL_REMINDER.match, undo.is_request, abilities.is_question, quick.calculate, quick.asks_for_ips, quick.calendar_add,
             quick.list_add, quick.unclear_request, said_to_them.tell_request, camera_action, lambda text: phone_action(text, client))
     return is_greeting or is_reminder or is_weather or any(ask(said) for ask in asks)
-
-
-QUIZ_JUDGE_PROMPT = """You mark a student's answer to a revision question. Be fair: accept answers that mean the same thing,
-even if worded differently or missing minor detail. Reply with JSON only: {"correct": true or false, "feedback": "one short sentence"}.
-
-Question: %s
-Correct answer: %s
-Student's answer: %s"""
 
 
 def judge_answer(config, question: str, expected: str, given: str) -> tuple[bool, str]:

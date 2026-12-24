@@ -74,7 +74,8 @@ NOT_HEARD = {
         "/v1/held/undo", "/v1/held/*/undo", "/v1/warm", "/v1/devices", "/v1/devices/*/remote-control", "/v1/device/approve", "/v1/device/start",
         "/v1/device/token", "/v1/device/in-use", "/v1/coach/*/*", "/v1/meetings/*/*", "/v1/pictures/*/*", "/v1/models/check-up", "/v1/models/check-up/*",
         "/link/phone/begin", "/link/phone/finish", "/v1/phone-link/offers", "/v1/chat/turns/*/trace", "/v1/digests/*/*",
-        "/v1/check-ins/app", "/v1/check-ins/*/*", "/v1/online-models", "/v1/online-models/*", "/v1/remote/sessions/*/answers",
+        "/v1/check-ins/app", "/v1/check-ins/*/*", "/v1/online-models", "/v1/online-models/*", "/v1/settings", "/v1/settings/*", "/v1/settings/*/*",
+        "/v1/settings/*/*/*", "/v1/remote/sessions/*/answers", "/v1/plugins", "/v1/undo/*",
         "/v1/remote/sessions/*/interrupt", "/v1/memory/versions/*/rollback", "/hooks/tasks/*/*"),
     "what is taken out of the memory, not something told": (
         "/v1/memory/delete", "/v1/memory/forget-learned", "/v1/memory/forget-recent"),

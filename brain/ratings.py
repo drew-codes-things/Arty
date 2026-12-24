@@ -4,6 +4,7 @@ import re
 import time
 
 import held_actions
+import made_things
 import store
 from api_support import ApiError, list_limit
 from archive import archive_records, is_from_a_remote_model
@@ -122,6 +123,7 @@ def saved(record: dict, rating: str, note: str, client: str) -> tuple[int, dict]
                                (key, record["time"], record["user"], record["assistant"], tools, str(record.get("model") or ""),
                                 rating, note, client, now, now))
         row = connection.execute("SELECT * FROM ratings WHERE turn_key = ?", (key,)).fetchone()
+        made_things.note_row(connection, "ratings", row["id"])
     return (200 if existing else 201), public(row)
 
 
@@ -131,7 +133,7 @@ def public(row) -> dict:
                                                 "model": row["model"]}}
 
 
-def listed(query: dict) -> dict:
+def listed(query: dict, viewer: str | None = made_things.EVERYONE) -> dict:
     limit = list_limit(query, DEFAULT_LISTED)
     offset_text = (query.get("offset") or ["0"])[0]
     if not offset_text.isdigit():
@@ -140,11 +142,12 @@ def listed(query: dict) -> dict:
     if wanted and wanted not in RATINGS:
         raise ApiError(400, "rating must be up or down")
     where, values = ("WHERE rating = ?", (wanted,)) if wanted else ("", ())
+    seen, viewers = made_things.seen_by("ratings", viewer)
     with store.connect() as connection:
         total = connection.execute(f"SELECT COUNT(*) FROM ratings {where}", values).fetchone()[0]
-        rows = connection.execute(f"SELECT * FROM ratings {where} ORDER BY updated DESC, id DESC LIMIT ? OFFSET ?",
-                                  (*values, limit, int(offset_text))).fetchall()
-    return {"ratings": [public(row) for row in rows], "total": total}
+        rows = connection.execute(f"SELECT *, {seen} AS shows_note FROM ratings {where} ORDER BY updated DESC, id DESC LIMIT ? OFFSET ?",
+                                  (*viewers, *values, limit, int(offset_text))).fetchall()
+    return {"ratings": [public(row) if row["shows_note"] else {**public(row), "note": ""} for row in rows], "total": total}
 
 
 def stored(rating_id: int) -> dict | None:

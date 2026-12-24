@@ -32,10 +32,11 @@ ABOUT_THE_SERVERS = re.compile(r"\b(servers?|homelab|guests?|containers?|vms?|ct
 NOT_THE_SERVERS = re.compile(r"\b(public|external|wan|website'?s?|site'?s?|domain|router'?s?|phone'?s?|what is an)\b", re.IGNORECASE)
 # Things Arty has no way to do, answered plainly by code: a small model asked these tends to pretend, or
 # reaches for an unrelated tool. (Calls and texts are phone.py's: the phone app can open them.)
+SMART_HOME = (
+    re.compile(ASKING + r"(?:turn|switch|put|set)\s+(?:on\s+|off\s+|up\s+|down\s+)?(?:the\s+|my\s+)?(?:[\w-]+\s+){0,2}"
+               r"(?:lights?|lamps?|heating|thermostat|boiler|kettle|plugs?|fans?|air ?con)\b", re.IGNORECASE),
+    "I can't do that: I'm not connected to any smart-home devices (lights, heating, plugs and so on), so nothing has changed.")
 CANT_DO = [
-    (re.compile(ASKING + r"(?:turn|switch|put|set)\s+(?:on\s+|off\s+|up\s+|down\s+)?(?:the\s+|my\s+)?(?:[\w-]+\s+){0,2}"
-                r"(?:lights?|lamps?|heating|thermostat|boiler|kettle|plugs?|fans?|air ?con)\b", re.IGNORECASE),
-     "I can't do that: I'm not connected to any smart-home devices (lights, heating, plugs and so on), so nothing has changed."),
     (re.compile(ASKING + r"(?:book|reserve)\s+(?:me\s+|us\s+)?(?:a\s+)?(?:table|restaurant|hotel|room|flight|train|taxi|"
                 r"appointment|haircut|ticket)", re.IGNORECASE),
      "I can't make bookings for you: I can't contact businesses or pay for anything. Once you've booked it, tell me "
@@ -176,6 +177,7 @@ def unclear_request(text: str) -> str | None:
     return DIDNT_CATCH.format(heard=heard)
 
 
-def cant_do(text: str) -> str | None:
+def cant_do(text: str, runs_the_home: bool = False) -> str | None:
     """A plain "I can't" for a request Arty has no way to carry out, or None."""
-    return next((reply for pattern, reply in CANT_DO if pattern.search(text or "")), None)
+    refusals = CANT_DO if runs_the_home else [SMART_HOME, *CANT_DO]
+    return next((reply for pattern, reply in refusals if pattern.search(text or "")), None)

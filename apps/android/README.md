@@ -93,6 +93,7 @@ internet, a fake server on another Wi-Fi could pass the challenge on to the real
   alerts, with Approve / Deny on anything waiting for you. New ones also arrive as notifications. On the lock screen
   an approval notice only says Arty needs your answer; Approve and Deny buttons on the notice itself appear on
   Android 12 and later, which asks for the unlock first. On older Android, tap the notice and decide in the app.
+  A question too long for a notice says it is cut there and can only be approved in the app, which always shows all of it.
   A new question in the app shows a short **New question** label and its buttons stay off until it has been on
   screen for one second; a button on a notice is ignored in the first second after the notice appears.
 - **Tasks**, **Schedules** and **Memory** - what Arty's working on, what's planned, and what it remembers about you.
@@ -178,6 +179,8 @@ Release builds are signed with `~/.arty-release.jks` (password in `~/.arty-relea
   any, otherwise the personal build's built-in ones.
 - Chat turns run as brain jobs that the app polls, because Cloudflare ends any request that waits more than 100
   seconds. The wait rides out a dropped connection, 429, 500, 502 to 504 and Cloudflare's 520 to 530 (`ChatWait`).
+  On another Wi-Fi, where the server can't prove it's your Arty, or while the access page refuses the phone, the
+  reason shows and the wait goes on, for up to the hour the brain keeps an answer.
 - `ui/Theme.kt` and `ui/Controls.kt` - the look shared with starfire.ai: colour, shape and motion tokens, and the buttons, fields, cards
   and list arrivals every screen shares. Motion stops when the phone's animations are turned off.
 - `design/` - the Arty logo source and icon previews. Fonts are IBM Plex Sans and Mono (SIL Open Font License).

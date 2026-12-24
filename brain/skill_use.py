@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 import agent_loop
 import connections
+import plugin_store
 import policy
 import skill_checks
 import skill_match
@@ -37,7 +38,9 @@ def offered_now() -> dict:
 
 
 def for_request(said: str, offered, has_a_file: bool) -> Found:
-    skill = skill_match.best(said, [skill for skill in skill_store.listed() if skill["state"] == skill_store.READY])
+    ready = [skill for skill in skill_store.listed() if skill["state"] == skill_store.READY]
+    resting = plugin_store.resting_skills() if ready else frozenset()
+    skill = skill_match.best(said, [skill for skill in ready if skill["id"] not in resting])
     if skill is None or (skill_checks.needs_a_file(skill["steps"]) and not has_a_file):
         return Found()
     if reason := recheck(skill, offered()):

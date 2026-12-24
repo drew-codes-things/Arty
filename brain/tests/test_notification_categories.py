@@ -64,6 +64,23 @@ class Feed(unittest.TestCase):
         self.assertEqual((newest["kind"], newest["category"], newest["task_id"], newest["actions"]),
                          ("approval", "server", 41, ["approve", "deny"]))
 
+    def test_a_question_too_long_for_the_feed_says_it_is_cut_and_offers_no_approve(self):
+        buttons = [{"label": "Allow", "callback": "t:42:approve"}, {"label": "Deny", "callback": "t:42:deny"}]
+        for extra, actions in ((0, ["approve", "deny"]), (1, ["deny"])):
+            message = "x" * (store.MOST_QUESTION_CHARS + extra)
+            announcements.record_announcement("Allow this?", message, buttons, True, "approvals")
+            newest = store.list_announcements(0)[-1]
+            with self.subTest(extra=extra):
+                self.assertEqual(newest["actions"], actions)
+                self.assertEqual(newest["message"].endswith(store.QUESTION_CUT_MARK), bool(extra))
+                self.assertEqual(len(newest["message"]), store.MOST_QUESTION_CHARS)
+
+    def test_any_other_long_message_says_it_is_cut(self):
+        announcements.record_announcement("Arty: task #3 done", "x" * (store.MOST_ANNOUNCED_CHARS + 1), [], False, "tasks")
+        newest = store.list_announcements(0)[-1]
+        self.assertTrue(newest["message"].endswith(store.CUT_MARK))
+        self.assertEqual(len(newest["message"]), store.MOST_ANNOUNCED_CHARS)
+
     def test_an_old_style_client_still_reads_every_field_it_knew(self):
         announcements.record_announcement("Arty: task #3 failed", "boom", [], False, "tasks")
         newest = store.list_announcements(0)[-1]

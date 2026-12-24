@@ -7,7 +7,8 @@ Nothing goes online until you do. A model you already reach through starfire kee
 
 ## Adding One
 
-There is no app screen yet, so use the [API](API.md#online-models) with Arty's own key:
+In the iPhone app: **More > Arty's settings > Connections**, once [changing settings in the apps](settings-in-apps.md) is on.
+Or use the [API](API.md#online-models) with Arty's own key:
 
 ```sh
 curl -X PUT "http://<AI_ADDRESS>:8081/v1/online-models/example" \

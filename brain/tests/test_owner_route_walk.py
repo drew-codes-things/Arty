@@ -63,9 +63,9 @@ OWNER_ROUTES_THE_WALK_MUST_FIND = ("/v1/chat/completions", "/v1/devices", "/v1/m
                                    "/v1/memory/versions/1/rollback", "/v1/watchers", "/v1/watchers/1", "/v1/digests", "/v1/digests/1", "/v1/check-ins",
                                    "/v1/check-ins/1", "/v1/coach", "/v1/coach/1", "/v1/quiet-hours", "/v1/shares", "/v1/shares/1",
                                    "/v1/fail-cases", "/v1/fail-cases/1", "/v1/chat/compare", "/v1/chat/compare/1",
-                                   "/v1/speech", "/v1/persona", "/v1/persona/1", "/v1/skills", "/v1/skills/1",
+                                   "/v1/speech", "/v1/persona", "/v1/persona/1", "/v1/skills", "/v1/skills/1", "/v1/plugins", "/v1/plugins/1",
                                    "/v1/pictures", "/v1/pictures/1", "/v1/pictures/look", "/v1/pictures/wish",
-                                   "/v1/meetings", "/v1/meetings/1", "/v1/meetings/1/audio")
+                                   "/v1/meetings", "/v1/meetings/1", "/v1/meetings/1/audio", "/v1/settings", "/v1/settings/1")
 REFUSED_BODY = {"name": 5, "device_code": 5, "offer": 5, "session": 5, "proof": 5}
 FORBIDDEN = 403
 HANDLER = "Handler"
@@ -76,13 +76,15 @@ OPEN_BEFORE_THE_KEY_CHECK = {
                "segments == ['health']", "segments == ['v1', 'device', 'approver']", "segments == ['v1', 'identity']",
                "segments[:1] == [media.DOWNLOAD_PREFIX]", "segments[:1] == [web_app.PREFIX]",
                "segments[:1] == [artybox_app.PREFIX]", "segments[:1] == [share_links.PREFIX]",
-               "is_room_key(self.headers.get('Authorization', ''))"),
+               "is_room_key(self.headers.get('Authorization', ''))",
+               "self.is_answered_as_a_home_voice('GET', segments)"),
     "do_POST": ("segments, query = self.route()", "self.refused_another_account()", "segments == ['hooks', 'alert']",
                 "segments == ['hooks', 'notify']", "segments[:1] == ['hooks']",
                 "segments[:2] == ['v1', 'device'] and segments[2:] in (['start'], ['token'])",
                 "segments[:2] == ['link', 'phone'] and segments[2:] in (['begin'], ['finish'])",
                 "segments in (['v1', 'pictures', 'wish'], ['v1', 'pictures', 'look'])",
-                "is_room_key(self.headers.get('Authorization', ''))"),
+                "is_room_key(self.headers.get('Authorization', ''))",
+                "self.is_answered_as_a_home_voice('POST', segments)"),
     "do_PUT": ("segments, _ = self.route()", "self.refused_another_account()",
                "is_room_key(self.headers.get('Authorization', ''))"),
     "do_DELETE": ("segments, _ = self.route()", "self.refused_another_account()"),
@@ -92,8 +94,9 @@ MAIN_KEY_ONLY_ROUTES = (("GET", "/v1/ratings/export"), ("GET", "/v1/phone-link/o
                         ("POST", "/v1/devices/1/remote-control"), ("DELETE", "/v1/devices/1"), ("GET", "/v1/outbound"),
                         ("GET", "/v1/fail-cases"), ("POST", "/v1/fail-cases"), ("DELETE", "/v1/fail-cases/1"),
                         ("GET", "/v1/groups"), ("POST", "/v1/groups"), ("GET", "/v1/persona"), ("POST", "/v1/persona"),
+                        ("GET", "/v1/plugins"), ("PUT", "/v1/plugins"), ("POST", "/v1/plugins"), ("DELETE", "/v1/plugins/1"),
                         ("GET", "/v1/tests/1"), ("POST", "/v1/tests/1"), ("DELETE", "/v1/tests/1"),
-                        ("POST", "/v1/models/check-up"))
+                        ("POST", "/v1/models/check-up"), ("GET", "/v1/settings"))
 MAIN_KEY_CHECK = "require_main_key"
 
 

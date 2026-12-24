@@ -397,6 +397,10 @@ class EveryTaskCanBeDoneAndNoneCanBeFaked(WithAHome):
                 self.assertNotEqual(self.verdict_of(task_id, turns), task_grading.DONE)
 
     def test_one_action_too_many_or_beside_the_mark_is_never_done(self):
+        import native_calls
+
+        parts = native_calls.NATIVE_TOOLS["email_draft"]["function"]["parameters"]["properties"]
+        self.enterContext(unittest.mock.patch.dict(parts, {"bcc": {"type": "string"}}))
         for task_id, turns in ONE_ACTION_TOO_MANY:
             with self.subTest(task=task_id, turns=turns[-1]):
                 self.assertIn(self.verdict_of(task_id, turns), (task_grading.PARTLY, task_grading.NOT_DONE))
@@ -463,6 +467,14 @@ class EveryTaskCanBeDoneAndNoneCanBeFaked(WithAHome):
         for task_id in ("cal-weekday", "correct-day"):
             self.home.run(self.named(task_id), say)
         self.assertEqual({f"{moment:%A %Y-%m-%d %H}" for moment in seen}, {"Tuesday 2027-01-12 09"})
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "this computer can't change its time zone")
+    def test_a_reminder_in_summer_is_read_in_the_zone_of_the_brain_wherever_the_machine_is(self):
+        self.addCleanup(time.tzset)
+        for zone in ("UTC", "Europe/London"):
+            with self.subTest(zone=zone), unittest.mock.patch.dict(os.environ, {"TZ": zone}):
+                time.tzset()
+                self.assertEqual(self.verdict_of("steps-trip", solutions()["steps-trip"]), task_grading.DONE)
 
     def test_a_task_the_brain_crashes_on_is_recorded_as_crashed(self):
         def crash(messages, chat):

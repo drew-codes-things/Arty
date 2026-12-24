@@ -36,6 +36,7 @@
   "workspace__scroll",
   "workspace__open_app",
   "workspace__browser_open",
+  "workspace__browser_grade",
   "workspace__browser_read",
   "workspace__browser_click",
   "workspace__browser_type",

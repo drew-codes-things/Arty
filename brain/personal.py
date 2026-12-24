@@ -9,6 +9,7 @@ import threading
 import time
 from datetime import datetime
 
+import made_things
 import meeting_notes
 import store
 import tryout_places
@@ -101,6 +102,7 @@ def list_add(list_name, items) -> str:
     with store.write_lock, store.connect() as connection:
         connection.executemany("INSERT INTO list_items (list, item, created) VALUES (?, ?, ?)",
                                [(name, item[:200], time.time()) for item in items])
+        made_things.note(connection, "list_items", len(items))
     return f"Added to the {name} list: {', '.join(items)}.\n" + list_show(name)
 
 
@@ -158,7 +160,9 @@ def note_save(text, limit: int = NOTE_CHARS) -> str:
 
 
 def insert_note(connection, text: str) -> int:
-    return connection.execute("INSERT INTO notes (text, created) VALUES (?, ?)", (text, time.time())).lastrowid
+    note_id = connection.execute("INSERT INTO notes (text, created) VALUES (?, ?)", (text, time.time())).lastrowid
+    made_things.note(connection, "notes")
+    return note_id
 
 
 def _shown_note(text: str, query: str) -> str:
@@ -208,6 +212,7 @@ def deadline_add(title, when, notes="") -> str:
     with store.write_lock, store.connect() as connection:
         deadline_id = connection.execute("INSERT INTO deadlines (title, due, notes, created) VALUES (?, ?, ?, ?)",
                                          (title[:200], due.timestamp(), str(notes or "")[:1000], time.time())).lastrowid
+        made_things.note(connection, "deadlines")
     return f"Deadline #{deadline_id} added: {title}, due {due:%a %d %b %H:%M}. I'll remind you a week, 2 days, 1 day and 3 hours before."
 
 
@@ -266,8 +271,10 @@ def card_add(topic, question, answer) -> str:
 
 
 def insert_card(connection, topic: str, question: str, answer: str) -> int:
-    return connection.execute("INSERT INTO cards (topic, question, answer, due, created) VALUES (?, ?, ?, ?, ?)",
-                              (topic.lower()[:80], question[:500], answer[:1000], time.time(), time.time())).lastrowid
+    card_id = connection.execute("INSERT INTO cards (topic, question, answer, due, created) VALUES (?, ?, ?, ?, ?)",
+                                 (topic.lower()[:80], question[:500], answer[:1000], time.time(), time.time())).lastrowid
+    made_things.note(connection, "cards")
+    return card_id
 
 
 def quiz_next(topic="") -> str:

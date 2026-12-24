@@ -55,7 +55,7 @@ ASKED = (
     ("workspace__youtube_info", "what does this video say about whales?"), ("research__git", "clone the lighthouse repo"),
     ("homelab__media_scan", "scan my media library"), ("homelab__media_request", "ask for the film Dune"),
     ("homelab__restart_guest", "restart the media server"), ("send_screenshot", "take a screenshot"),
-    ("send_picture", "show me a picture of a heron"), ("switch_model", "switch to qwen3:14b"), ("wake_pc", "turn on my pc"),
+    ("send_picture", "show me a picture of a heron"), ("switch_model", "switch to qwen3:14b"), ("home_control", "turn off the desk lamp"), ("wake_pc", "turn on my pc"),
     ("undo_app_action", "undo that"), ("voice_note", "record a voice memo about the bins"), ("voice_note", "record me a bedtime story about a fox"),
     ("garden__water_beds", "start the garden sprinkler"),
     ("notes__append_line", "add buy a ladder to the notes"), ("workspace__linkedin_posts", "show me my last LinkedIn posts"), (MEMORY, "Remember: I'm allergic to nuts"),

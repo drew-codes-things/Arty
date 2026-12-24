@@ -68,6 +68,11 @@ function withoutOldestSteps(newestFirst, count) {
   }).toReversed();
 }
 
+export function droppedNotice(count) {
+  if (count === 0) return "";
+  return `Arty's address changed, so the ${count === 1 ? "message that was" : "messages that were"} waiting to send ${count === 1 ? "was" : "were"} dropped.`;
+}
+
 export class ConversationStore {
   constructor(storage, { now = Date.now, newId = randomId } = {}) {
     this.storage = storage;
@@ -97,6 +102,18 @@ export class ConversationStore {
       if (stepsKept === 0) throw error;
       this.writeDroppingStepsWhenFull(withoutOldestSteps(newestFirst, Math.ceil(stepsKept / 2)));
     }
+  }
+
+  dropHeldMessages() {
+    let dropped = 0;
+    for (const conversation of this.readAll()) {
+      const kept = conversation.messages.filter((message) => !message.delivery);
+      const held = conversation.messages.length - kept.length;
+      if (held === 0 && !conversation.pendingJobId) continue;
+      dropped += held;
+      this.save({ ...conversation, messages: kept, pendingJobId: null, pendingThinking: null });
+    }
+    return dropped;
   }
 
   list() {

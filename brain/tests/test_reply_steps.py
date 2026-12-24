@@ -478,7 +478,7 @@ class WhatStaysOut(WithATimeline):
                 self.assertEqual(step_words.plain(words), words)
 
     def test_looking_for_addresses_in_a_long_text_takes_time_that_grows_with_its_length(self):
-        for piece in ("a", "a:", "a@", "a:a@", "1.", "%25", "%253A", "\u200b", "\uff11", "192.168.1.1", "a.", "/token", "password-", "login/magic", "\u6771"):
+        for piece in ("a", "a:", "a@", "a:a@", "1.", "%25", "%253A", "\u200b", "\uff11", "192.168.7.1", "a.", "/token", "password-", "login/magic", "\u6771"):
             text = (piece * 100_000)[:100_000]
             with self.subTest(piece=piece):
                 began = time.process_time()

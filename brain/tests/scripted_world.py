@@ -61,6 +61,7 @@ class RecordingHub:
         self.results = {**READS, **(results or {})}
         self.routes = {name: "x" for name in (*self.results, *CHANGES)}
         self.calls = []
+        self.home_addresses = []
 
     @property
     def tools(self):
@@ -70,8 +71,9 @@ class RecordingHub:
     def refresh(self):
         pass
 
-    def call(self, name, arguments, limit=8000):
+    def call(self, name, arguments, limit=8000, home_address=""):
         self.calls.append((name, arguments))
+        self.home_addresses.append(home_address)
         return self.results.get(name, "done")
 
     def changes(self):

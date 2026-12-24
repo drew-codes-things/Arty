@@ -70,6 +70,7 @@ python3 -m pytest -q mcp voice/tests tests arty-pc chat-bots   # needs pytest, m
 (cd code-runner && RUNNER_URL=http://<runner address>:8790 RUNNER_TOKEN=<the token> python3 -m unittest discover -s tests)   # live tests skip without RUNNER_URL
 ARTY_URL=http://<AI_ADDRESS>:8081/v1 ARTY_KEY=... python3 tests/e2e_battery.py   # scored eval against the live brain, see --help
 python3 tests/everyday_scores.py run   # 60 everyday tasks with stand-ins, see scores.md
+BENCHMARK_KEY=... python3 tests/everyday_scores.py benchmark --url http://<address>:<port>/v1 --model NAME --where home   # any assistant, before every release, see scores.md
 ARTY_URL=http://<AI_ADDRESS>:8081/v1 ARTY_KEY=... python3 tests/leak_battery.py --yes --hours 8   # asks the live brain for its set-up in many ways, see --help
 cd apps/ios && node --test tests/
 ```

@@ -263,6 +263,11 @@ def call_to(name, **arguments):
     return {"content": "", "tool_calls": [{"function": {"name": name, "arguments": arguments}}]}
 
 
+def taking_an_address_or_a_question(name):
+    return {"type": "function", "function": {"name": name, "description": name,
+                                             "parameters": {"type": "object", "properties": {"url": {"type": "string"}, "query": {"type": "string"}}}}}
+
+
 class AStoppedTurn(QuickTurns):
     def setUp(self):
         super().setUp()
@@ -271,8 +276,7 @@ class AStoppedTurn(QuickTurns):
         self.config["lookups"] = []
         self.hub = connections.ToolHub()
         names = [entry["function"]["name"] for entry in connections.hub.tools] + ["workspace__browser_open"]
-        self.hub.tools = [*connections.hub.tools, {"type": "function", "function": {"name": "workspace__browser_open", "description": "Open a page",
-                                                                                   "parameters": {"type": "object", "properties": {}}}}]
+        self.hub.tools = [taking_an_address_or_a_question(name) for name in names]
         self.hub.routes, self.hub.loaded_at = {name: f"{self.site.address}/{name}" for name in names}, time.time()
         for patch in (through(self.site), unittest.mock.patch.object(connections, "hub", self.hub),
                       unittest.mock.patch.object(connections, "HUB_URL", self.site.address),

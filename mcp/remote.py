@@ -35,6 +35,9 @@ PRIVATE_REFUSAL = ("Refused: Arty's signed-in browser profiles (~/.browser-profi
                    "~/.apps-browser-profile), the browser "
                    "agent's folder and ~/.ssh are off limits to tools.")
 PRIVATE_EXIT = 86
+OUTSIDE_REFUSAL = "Refused: that file is really a hidden one, has a second name, or is in another place than the folders allowed for it."
+OUTSIDE_EXIT = 87
+OPENED_FILE = "/proc/self/fd/3"
 PATH_SEPARATORS = re.compile(r"[/=:\s()`;|&<>]+")
 GLOB_CHARACTERS = re.compile(r"[*?\[{]")
 BRACE_GROUP = re.compile(r"\{[^{}]*\}")
@@ -366,6 +369,26 @@ def refuse_private_target() -> str:
 def resolve_outside_private_folders(path_expr: str, must_exist: bool = True) -> str:
     existence = "-e" if must_exist else "-m"
     return f"target=$(realpath {existence} -- {path_expr}) || exit 1; {refuse_private_target()}"
+
+
+def in_the_real_home(folder: str) -> str:
+    return quoted(folder).replace('"$HOME"', '"$home"', 1)
+
+
+def refuse_target_outside(folders) -> str:
+    if not folders:
+        return ""
+    allowed = "|".join(f"{in_the_real_home(folder)}/*" for folder in folders)
+    return (f" home=$(realpath -e -- \"$HOME\") || exit 1; case \"$target/\" in \"$home\"/.*|\"$home\"/*/.*) exit {OUTSIDE_EXIT};;"
+            f" {allowed}) ;; *) exit {OUTSIDE_EXIT};; esac;")
+
+
+def open_the_checked_target(folders) -> str:
+    if not folders:
+        return ""
+    return (" test -f \"$target\" || { echo 'no such file'; exit 0; }; exec 3< \"$target\" || exit 1;"
+            f" [ \"$(readlink {OPENED_FILE})\" = \"$target\" ] && [ \"$(stat -L -c %h {OPENED_FILE})\" = 1 ] || exit {OUTSIDE_EXIT};"
+            f" target={OPENED_FILE};")
 
 
 def load_env_file(path: str):

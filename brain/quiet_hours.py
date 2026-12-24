@@ -29,7 +29,6 @@ URGENT_ALERTS = (
 ON_TIME_CATEGORIES = frozenset({notify.REMINDERS})
 HOMELAB_PLAN = "homelab_plan"
 TOLD_IN_FULL = frozenset({HOMELAB_PLAN})
-MESSAGE_CHARS = 4000
 SUMMARY_TITLE = "While you were away: {count} held"
 SUMMARY_HEAD = "These came in during your quiet hours:"
 SUMMARY_MORE = "\n...and {count} more."
@@ -167,7 +166,7 @@ def gate(title: str, message: str, urgent: bool, category: str, alert_kind: str 
         if not is_quiet(settings_of(state), now) or passes_straight_through(urgent, category):
             return False
         item = {"id": secrets.token_hex(6), "time": time.time() if now is None else now.timestamp(), "title": str(title)[:200],
-                "message": str(message)[:MESSAGE_CHARS], "category": category, "urgent": False, "alert_kind": alert_kind,
+                "message": str(message), "category": category, "urgent": False, "alert_kind": alert_kind,
                 "actions": list(actions or [])}
         try:
             write_state({**state, "held": [*held_of(state), item][-MOST_HELD:]})

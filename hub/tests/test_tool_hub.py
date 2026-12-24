@@ -163,10 +163,15 @@ class RunningHub(unittest.TestCase):
         self.assertEqual(status, 200)
         return spec
 
+    def test_a_home_address_goes_beside_the_call_and_never_as_an_argument(self):
+        home = "http://192.168.7.20:8080"
+        self.assertEqual(request(self.port, "POST", "/fake/beside", {}, extra_headers={"X-Arty-Home-Address": home}), (200, home))
+        self.assertEqual(request(self.port, "POST", "/fake/beside", {"arty/home_address": home, "_meta": {"arty/home_address": home}}), (200, "nothing"))
+
     def test_every_tool_is_a_post_path_with_its_description_and_body_schema(self):
         spec = self.spec()
         self.assertEqual(set(spec["paths"]), {"/echo", "/add", "/stock", "/fetch", "/read_document", "/fail", "/crash",
-                                              "/environment"})
+                                              "/environment", "/beside"})
         operation = spec["paths"]["/add"]["post"]
         self.assertEqual(operation["description"], "Adds two numbers.")
         reference = operation["requestBody"]["content"]["application/json"]["schema"]["$ref"]
@@ -489,7 +494,7 @@ class ClicksWhateverItIsTold:
     def __init__(self):
         self.calls = []
 
-    def call(self, server, tool, arguments):
+    def call(self, server, tool, arguments, home_address=""):
         self.calls.append(arguments)
         text = tool_hub.TextContent(type="text", text=f"clicked at {arguments['url']}")
         return unittest.mock.Mock(is_error=False, content=[text])

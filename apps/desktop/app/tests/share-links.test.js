@@ -69,8 +69,140 @@ test('sharing shows the link, when it stops and Revoke, and revoking ends it', a
   assert.match(world.element('later-shares').textContent, /No live share links/);
 });
 
+const laterPoll = (world) => world.timers.filter((timer) => timer.ms === 15000).at(-1).callback();
+
+test('a link that is shown only once stays when the list refreshes, until it is revoked or the audience looks', async () => {
+  let items = LATER;
+  const world = await laterShown({
+    'GET /later': async () => ok({ items }), 'GET /shares': async () => ok({ shares: [MADE] }),
+    'POST /shares': async () => ({ status: 201, body: MADE }), 'DELETE /shares/9': async () => ok({ ok: true }) });
+  const list = world.element('later-list');
+  const refreshWith = async (status) => {
+    items = [LATER[0], { ...LATER[1], state_words: status }];
+    await laterPoll(world);
+    await settleAll(10);
+    assert.match(list.textContent, new RegExp(status));
+  };
+  const makeLink = async () => {
+    await shareButtons(world)[0].click();
+    await list.querySelectorAll('button').find((button) => button.textContent === 'Make link').click();
+    await settleAll(10);
+  };
+  await makeLink();
+  await refreshWith('Waiting, number 2');
+  assert.equal(list.querySelector('.later-share').querySelector('input').value, MADE.url);
+  const revoke = list.querySelectorAll('button').find((button) => button.textContent === 'Revoke');
+  await revoke.click();
+  await revoke.click();
+  await settleAll(10);
+  await refreshWith('Waiting, next');
+  assert.equal(list.querySelector('.later-share'), null);
+  await makeLink();
+  world.element('phone-code-image').removeAttribute = () => {};
+  world.run('hideWhatTheAudienceMustNotSee()');
+  await world.element('tab-later').click();
+  await settleAll(10);
+  assert.equal(list.querySelector('.later-share'), null);
+});
+
+async function withLink() {
+  const brain = { listed: [], ids: [9, 10] };
+  const world = await laterShown({
+    'GET /shares': async () => ok({ shares: brain.listed }),
+    'POST /shares': async () => { const made = { ...MADE, id: brain.ids.shift() }; brain.listed = [made]; return { status: 201, body: made }; },
+    'DELETE /shares/9': async () => {
+      const isListed = brain.listed.length > 0;
+      brain.listed = [];
+      return isListed ? ok({ ok: true }) : { status: 404, body: { error: { message: 'not found' } } };
+    },
+  });
+  const list = world.element('later-list');
+  const makeLink = async () => {
+    await shareButtons(world)[0].click();
+    await list.querySelectorAll('button').find((button) => button.textContent === 'Make link').click();
+    await settleAll(10);
+  };
+  const reopen = async () => {
+    world.run('showView(null)');
+    await world.element('tab-later').click();
+    await settleAll(10);
+  };
+  const shownLink = () => list.querySelector('input.share-url');
+  await makeLink();
+  assert.ok(shownLink());
+  return { world, brain, list, makeLink, reopen, shownLink };
+}
+
+async function revokeIn(root) {
+  const revoke = root.querySelectorAll('button').find((button) => button.textContent === 'Revoke');
+  await revoke.click();
+  await revoke.click();
+  await settleAll(10);
+}
+
+test('a link revoked under Shared links goes from its answer, and the answer can be shared again', async () => {
+  const { world, list, makeLink, reopen, shownLink } = await withLink();
+  await revokeIn(world.element('later-shares'));
+  assert.equal(list.querySelector('.later-share'), null);
+  await reopen();
+  assert.equal(list.querySelector('.later-share'), null);
+  await makeLink();
+  assert.ok(shownLink());
+});
+
+test('a link that ran out or was revoked elsewhere goes when the page opens or asks again', async () => {
+  for (const look of ['reopen', 'poll']) {
+    const { world, brain, list, makeLink, reopen, shownLink } = await withLink();
+    brain.listed = [];
+    if (look === 'reopen') await reopen();
+    else { await laterPoll(world); await settleAll(10); }
+    assert.equal(list.querySelector('.later-share'), null, look);
+    await makeLink();
+    assert.ok(shownLink(), look);
+  }
+});
+
+test('revoking a link that is already gone clears it, and the answer can be shared again', async () => {
+  const { world, brain, list, makeLink, shownLink } = await withLink();
+  brain.listed = [];
+  world.routes['GET /shares'] = async () => ({ status: 502, body: {} });
+  await revokeIn(list);
+  assert.equal(shownLink(), null);
+  assert.equal(world.element('later-status').textContent, '');
+  await makeLink();
+  assert.ok(shownLink());
+  assert.equal(list.querySelectorAll('.later-share').length, 1);
+});
+
+test('a live link stays when the page opens again, and when the list of links cannot be read', async () => {
+  const { world, reopen, shownLink } = await withLink();
+  await reopen();
+  assert.equal(shownLink().value, MADE.url);
+  for (const broken of [async () => ({ status: 502, body: {} }), async () => { throw new Error('down'); }]) {
+    world.routes['GET /shares'] = broken;
+    await reopen();
+    assert.equal(shownLink().value, MADE.url);
+  }
+});
+
+test('a list of links asked for before a link was made does not take that link away', async () => {
+  const { world, brain, list, makeLink, reopen, shownLink } = await withLink();
+  let answerOld;
+  world.routes['GET /shares'] = () => new Promise((resolve) => { answerOld = () => resolve(ok({ shares: [] })); });
+  await reopen();
+  const answerEarlier = answerOld;
+  world.routes['GET /shares'] = async () => ok({ shares: brain.listed });
+  await revokeIn(list);
+  await makeLink();
+  answerEarlier();
+  await settleAll(10);
+  await reopen();
+  assert.ok(shownLink());
+});
+
 test('a link made on a brain with a public address says it works anywhere', async () => {
-  const world = await laterShown({ 'POST /shares': async () => ({ status: 201, body: { ...MADE, reach: 'anywhere' } }) });
+  const world = await laterShown({ 'POST /shares': async () => ({ status: 201, body: { ...MADE, reach: 'anywhere' } }),
+    'GET /shares': async () => ok({ shares: [MADE] }) });
   await shareButtons(world)[0].click();
   const make = world.element('later-list').querySelectorAll('button').find((button) => button.textContent === 'Make link');
   await make.click();

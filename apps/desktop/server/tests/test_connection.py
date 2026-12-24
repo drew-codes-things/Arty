@@ -78,14 +78,14 @@ def test_a_starter_config_without_a_key_is_not_connected(config_file):
 
 
 def test_the_address_gets_v1_and_loses_a_trailing_slash():
-    entered = connection.cleaned(connection.Connection(" http://192.168.1.50:8081/ ", f" {KEY} "))
-    assert entered.base_url == "http://192.168.1.50:8081/v1"
+    entered = connection.cleaned(connection.Connection(" http://192.168.7.50:8081/ ", f" {KEY} "))
+    assert entered.base_url == "http://192.168.7.50:8081/v1"
     assert entered.api_key == KEY
     kept = connection.cleaned(connection.Connection("http://arty.lan:8081/v1/", KEY))
     assert kept.base_url == "http://arty.lan:8081/v1"
 
 
-@pytest.mark.parametrize("address", ["", "192.168.1.50:8081", "ftp://arty.lan/v1", "http:///v1", "javascript:alert(1)"])
+@pytest.mark.parametrize("address", ["", "192.168.7.50:8081", "ftp://arty.lan/v1", "http:///v1", "javascript:alert(1)"])
 def test_an_address_that_is_not_http_is_refused(address):
     with pytest.raises(connection.ConnectionProblem, match="http"):
         connection.cleaned(connection.Connection(address, KEY))
@@ -159,7 +159,7 @@ def test_plain_http_is_only_for_home_network_addresses(address):
         connection.cleaned(connection.Connection(address, KEY))
 
 
-@pytest.mark.parametrize("address", ["http://192.168.1.50:8081/v1", "http://arty-server:8081/v1", "http://arty.lan/v1",
+@pytest.mark.parametrize("address", ["http://192.168.7.50:8081/v1", "http://arty-server:8081/v1", "http://arty.lan/v1",
                                      "http://127.0.0.1:8081/v1", "https://arty.example.com/v1", "http://[fd12:3456::8]:8081/v1",
                                      "http://[::1]:8081/v1", "http://100.101.102.103:8081/v1", "http://arty.tail1234.ts.net/v1",
                                      "http://arty.internal/v1", "http://arty.home/v1"])
@@ -168,17 +168,17 @@ def test_home_and_https_addresses_are_accepted(address):
 
 
 def test_a_plain_http_server_that_cannot_prove_it_knows_the_key_never_gets_it():
-    brain = FakeBrain({"http://192.168.1.66:8081/v1": Answer(200, ARTY_MODELS)}, knows=("someone-elses-key",))
+    brain = FakeBrain({"http://192.168.7.66:8081/v1": Answer(200, ARTY_MODELS)}, knows=("someone-elses-key",))
     with pytest.raises(connection.ConnectionProblem, match="prove"):
-        connection.check(connection.Connection("http://192.168.1.66:8081/v1", KEY), get=brain)
+        connection.check(connection.Connection("http://192.168.7.66:8081/v1", KEY), get=brain)
     assert brain.asked == []
     assert all("Authorization" not in headers for _url, headers in brain.identity_checks)
 
 
 def test_a_device_key_is_proven_through_its_sha256():
     hashed = hashlib.sha256(KEY.encode()).hexdigest()
-    brain = FakeBrain({"http://192.168.1.66:8081/v1": Answer(200, ARTY_MODELS)}, knows=(hashed,))
-    assert connection.check(connection.Connection("http://192.168.1.66:8081/v1", KEY), get=brain) == "http://192.168.1.66:8081/v1"
+    brain = FakeBrain({"http://192.168.7.66:8081/v1": Answer(200, ARTY_MODELS)}, knows=(hashed,))
+    assert connection.check(connection.Connection("http://192.168.7.66:8081/v1", KEY), get=brain) == "http://192.168.7.66:8081/v1"
 
 
 def test_save_writes_every_field_and_keeps_the_rest(config_file):

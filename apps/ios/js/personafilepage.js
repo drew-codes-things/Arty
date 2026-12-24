@@ -1,5 +1,6 @@
 import { fill, formatMoment, fromUnixSeconds, h, sectionHead, showToast, twoStepButton, withBusy } from "./dom.js";
 import { exportSummary, importSummary, readPersonaFile } from "./personafile.js";
+import { saveFile } from "./savefile.js";
 
 const TITLE = "Persona file";
 const SAVE_HELP = "Saves Arty's persona and how it talks as one file you can keep or give to someone.";
@@ -11,14 +12,7 @@ const REMOVED = "All imported memory was removed.";
 const FILE_TYPE = "application/json";
 
 async function saveToPhone(answer) {
-  const blob = new Blob([JSON.stringify(answer.file, null, 2)], { type: FILE_TYPE });
-  const file = new File([blob], answer.filename, { type: FILE_TYPE });
-  try {
-    if (navigator.canShare?.({ files: [file] })) return await navigator.share({ files: [file] });
-  } catch (error) {
-    if (error.name === "AbortError") return undefined;
-  }
-  return h("a", { href: URL.createObjectURL(blob), download: answer.filename }).click();
+  return saveFile(new Blob([JSON.stringify(answer.file, null, 2)], { type: FILE_TYPE }), answer.filename);
 }
 
 function tick(label) {

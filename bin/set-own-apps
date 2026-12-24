@@ -74,6 +74,15 @@ ask_setting OWN_MAIL_SORTER_URL "MailSorter address Arty can reach"
 ask_secret OWN_MAIL_SORTER_KEY "MailSorter key"
 ask_setting OWN_API_WATCHTOWER_URL "API Watchtower address Arty can reach"
 ask_secret OWN_API_WATCHTOWER_KEY "API Watchtower key"
+echo
+echo "Home Assistant: make a long-lived access token on your profile page there (see docs/setup.md)."
+ask_setting OWN_HOME_ASSISTANT_URL "Home Assistant address Arty can reach, e.g. http://<server>:8123"
+ask_secret OWN_HOME_ASSISTANT_KEY "Home Assistant long-lived access token"
+ask_setting OWN_HOME_ASSISTANT_DEVICES "Entity ids Arty may see, separated by commas, e.g. light.kitchen,climate.hall"
+echo "WARNING: heating, cooking, water, gas, locks, doors, alarms, cameras, medical devices, mains power and anything Arty can't recognise"
+echo "are read only. A device you name on the next line can hurt someone or let someone in if Arty gets it wrong or is tricked."
+ask_setting OWN_HOME_ASSISTANT_CHANGES "Entity ids of such devices Arty may change after your yes (none for no device)"
+ask_setting OWN_HOME_ASSISTANT_THERMOSTATS "Thermostats Arty may set after your yes, each with its range, e.g. climate.hall:17-21 (none for no device)"
 
 if [ ! -s "$CHANGES" ]; then
   echo "Nothing changed."

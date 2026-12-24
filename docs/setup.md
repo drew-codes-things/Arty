@@ -206,6 +206,12 @@ pct exec 104 -- systemctl is-active arty-engine tool-hub brain docs-library
 pct exec 104 -- cat /srv/ai/secrets/arty-api.txt
 ```
 
+#### Website grading
+
+Off by default. To let Arty grade a page you name ("grade example.com"), set `"site_grading": {"enabled": true}` in
+`brain/brain.json` and deploy. Until then the tool is not offered and the tool hub refuses it. What it does, its limits and
+what it never presses are in [Grading a website](website-grading.md).
+
 #### The security sources in the docs library
 
 The same download, index and service also hold the reference text for security questions. Each file is fetched only from
@@ -257,6 +263,8 @@ from Arty Desktop's tray menu > **Link a phone…**, or type the details in
 
 ### 8. Optional
 
+- The [benchmark](scores.md#benchmark-for-any-assistant) of everyday tasks, honesty and speed, for Arty or any other assistant. It runs only when you start
+  it, needs nothing installed, and takes the assistant's address and `BENCHMARK_KEY` from you.
 - [Voice](../voice/README.md): the room mic and speakers hub, "Hey Arty", and the Quest headset socket.
 - The [Telegram](../chat-bots/telegram/README.md) and [Discord](../chat-bots/discord/README.md) bots.
 - Code checking: make a small Debian container, put its id in `hosts.env` as `RUNNER_CT` (and the brain's as
@@ -297,6 +305,11 @@ from Arty Desktop's tray menu > **Link a phone…**, or type the details in
   run `arty-key-proxy on` again so it lets a clean shutdown through. This also gives Arty a tool to shut one guest down,
   which asks first every time. The Proxmox token must be allowed to start and stop the guests (`HEAL_GUESTS`); Proxmox
   refuses the others, and Arty's own container is never touched.
+- Home Assistant, both ways (off until set up). Arty reads and changes the devices you pick once `OWN_HOME_ASSISTANT_URL`,
+  `OWN_HOME_ASSISTANT_KEY` and `OWN_HOME_ASSISTANT_DEVICES` are set with `bin/set-own-apps`; locks, heaters and other
+  devices that can do harm stay read only until you turn each one on
+  ([steps and rules](acting-in-your-apps.md#home-assistant)). Home Assistant voice devices talk to Arty through a small
+  custom component with its own key that may only chat ([steps](../extensions/home-assistant/README.md)).
 - Backups: `arty-backup` makes an encrypted, timestamped copy of everything Arty remembers and proves it by restoring it.
   See [Backups](#backups) below.
 

@@ -43,7 +43,7 @@ JOB_POLL_SECONDS = 0.02
 
 def hub_tool(name, description):
     return {"type": "function", "function": {"name": name, "description": description,
-                                             "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}}
+                                             "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "vmid": {"type": "integer"}}}}}
 
 
 def calls(name, arguments):

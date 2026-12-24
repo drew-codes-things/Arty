@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 const RENDERER = path.join(__dirname, '..', 'renderer');
 const SCRIPTS = ['bridge.js', 'sites.js', 'phones.js', 'questions.js', 'resultcards.js', 'pictures.js', 'turnstatus.js', 'steps.js', 'stepsview.js', 'messagestamp.js', 'presenting.js', 'replymode.js', 'poller.js',
-  'holds.js', 'waitnote.js', 'later.js', 'recentmemory.js', 'ratings.js', 'wakewords.js', 'watchsettings.js', 'app.js'];
+  'holds.js', 'waitnote.js', 'later.js', 'undolist.js', 'recentmemory.js', 'memoryask.js', 'ratings.js', 'ratingreason.js', 'wakewords.js', 'watchsettings.js', 'app.js'];
 
 function matches(element, compound) {
   const negated = [...compound.matchAll(/:not\(([^)]*)\)/g)];
@@ -75,6 +75,7 @@ class FakeElement {
   getAttribute(name) { return this.attrs[name] ?? null; }
   addEventListener(type, handler) { (this.listeners[type] ||= []).push(handler); }
   focus() { this.focused = (this.focused ?? 0) + 1; }
+  contains(other) { return other === this || this.descendants().includes(other); }
   closest() { return null; }
   descendants() { return this.children.flatMap((child) => [child, ...child.descendants()]); }
   querySelectorAll(selector) { return this.descendants().filter((node) => selector.split(',').some((compound) => matches(node, compound.trim()))); }
@@ -117,7 +118,7 @@ function createWorld({ routes = {}, hidden = false, storage = {} } = {}) {
     Audio: class {},
     performance: { now: () => world.clock },
     setTimeout: (callback, ms) => { timers.push({ callback, ms }); return timers.length; },
-    clearTimeout: () => {},
+    clearTimeout: (timer) => { if (timers[timer - 1]) timers[timer - 1].cleared = true; },
     setInterval: () => 0,
     clearInterval: () => {},
     queueMicrotask,

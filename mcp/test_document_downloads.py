@@ -10,18 +10,18 @@ pytest.importorskip("mcp.server.fastmcp")
 import research_server as research
 
 PUBLIC_ADDRESS = "93.184.215.14"
-NAMES = {"192.168.1.10.nip.io": ["192.168.1.10"], "localtest.me": ["127.0.0.1"], "mixed.example": [PUBLIC_ADDRESS, "10.0.0.5"],
-         "cgnat.example": ["100.64.1.1"], "mapped.example": ["::ffff:192.168.1.10"], "nat64.example": ["64:ff9b::c0a8:10a"],
+NAMES = {"192.168.7.10.nip.io": ["192.168.7.10"], "localtest.me": ["127.0.0.1"], "mixed.example": [PUBLIC_ADDRESS, "10.0.0.5"],
+         "cgnat.example": ["100.64.1.1"], "mapped.example": ["::ffff:192.168.7.10"], "nat64.example": ["64:ff9b::c0a8:10a"],
          "example.com": [PUBLIC_ADDRESS], "xn--bcher-kva.example": [PUBLIC_ADDRESS], "v6.example": ["2606:2800:220:1::1"],
          "two.example": [PUBLIC_ADDRESS, "2606:2800:220:1::1"]}
-HOME_DOCUMENTS = ("http://192.168.1.10:5002/", "http://127.0.0.1:11438/", "http://localhost:8000/health", "http://[::1]/x.pdf",
-                  "http://3232235786/x.pdf", "http://192.168.1.10.nip.io:5002/", "http://localtest.me:8000/",
+HOME_DOCUMENTS = ("http://192.168.7.10:5002/", "http://127.0.0.1:11438/", "http://localhost:8000/health", "http://[::1]/x.pdf",
+                  "http://3232235786/x.pdf", "http://192.168.7.10.nip.io:5002/", "http://localtest.me:8000/",
                   "https://mixed.example/a.pdf", "https://cgnat.example/a.pdf", "https://mapped.example/a.pdf",
-                  "https://nat64.example/a.pdf", "http://192.168.1.10。:5002/", "http://192．168.1.10/",
-                  "https://unknown.example/a.pdf", "http://[::ffff:192.168.1.10]/a.pdf", "http://[::127.0.0.1]/a.pdf",
+                  "https://nat64.example/a.pdf", "http://192.168.7.10。:5002/", "http://192．168.1.10/",
+                  "https://unknown.example/a.pdf", "http://[::ffff:192.168.7.10]/a.pdf", "http://[::127.0.0.1]/a.pdf",
                   "http://[::7f00:1]/a.pdf", "http://[::ffff:0:7f00:1]/a.pdf", "http://[fec0::1]/a.pdf",
                   "http://[ff02::1]/a.pdf", "http://224.0.0.1/a.pdf")
-UNCLEAR_DOCUMENTS = ("https://example.com\\@192.168.1.10/a.pdf", "https://user@example.com/a.pdf", "https://exa mple.com/a.pdf",
+UNCLEAR_DOCUMENTS = ("https://example.com\\@192.168.7.10/a.pdf", "https://user@example.com/a.pdf", "https://exa mple.com/a.pdf",
                      "https://example.com:99999/a.pdf", "https://\x01example.com/a.pdf")
 
 

@@ -1,52 +1,48 @@
 import SwiftUI
 
 struct RootView: View {
+    let parts: AppParts
     @EnvironmentObject private var server: ServerStore
-    @State private var showingSettings = false
+    @ObservedObject var screen: Screen
+    @ObservedObject var call: CallController
     @State private var loadError: String?
-    @State private var reloadToken = 0
 
     var body: some View {
-        if let target = server.target {
-            ZStack(alignment: .topTrailing) {
-                ArtyWebView(target: target, reloadToken: reloadToken, loadError: $loadError)
-                    .ignoresSafeArea(edges: .bottom)
-                if let loadError {
-                    LoadFailureView(message: loadError, retry: { reloadToken += 1 }, changeServer: { showingSettings = true })
+        Group {
+            if let client = server.client {
+                ZStack {
+                    ArtyWebView(parts: parts, client: client, loadError: $loadError)
+                        .ignoresSafeArea(edges: .bottom)
+                        .id(ObjectIdentifier(client))
+                    if let loadError { Text("Arty's page can't be shown. \(loadError)").padding(24) }
                 }
-                Button {
-                    showingSettings = true
-                } label: {
-                    Image(systemName: "gearshape.fill")
-                        .padding(10)
-                        .background(.ultraThinMaterial, in: Circle())
+                .fullScreenCover(isPresented: $screen.isArtyBoxOpen) {
+                    ArtyBoxView(client: client, close: { screen.isArtyBoxOpen = false })
                 }
-                .padding(.trailing, 8)
-                .accessibilityLabel("Server settings")
+            } else {
+                SetupView()
             }
-            .sheet(isPresented: $showingSettings) {
-                SettingsView(target: target)
+        }
+        .sheet(item: $screen.sheet) { sheet in
+            switch sheet {
+            case .settings: SettingsView().environmentObject(server)
+            case .share(let file): ShareSheet(file: file)
             }
-            .onChange(of: target.origin) { _ in loadError = nil }
-        } else {
-            SetupView()
+        }
+        .overlay {
+            if call.isActive { CallView(call: call).frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(UIColor.systemBackground)) }
         }
     }
 }
 
-private struct LoadFailureView: View {
-    let message: String
-    let retry: () -> Void
-    let changeServer: () -> Void
+private struct ShareSheet: UIViewControllerRepresentable {
+    let file: URL
 
-    var body: some View {
-        VStack(spacing: 16) {
-            Text(message).multilineTextAlignment(.center)
-            Button("Retry", action: retry).buttonStyle(.borderedProminent)
-            Button("Change server", action: changeServer)
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(UIColor.systemBackground))
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        sheet.completionWithItemsHandler = { _, _, _, _ in try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        return sheet
     }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

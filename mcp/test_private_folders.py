@@ -152,3 +152,65 @@ def test_a_new_file_gets_the_usual_mode_not_the_temporary_one(tmp_path):
 
 def test_writes_replace_with_mv_that_never_enters_a_folder(monkeypatch):
     assert "mv -fT" in ws.atomic_write_script("x")
+
+
+def read_here(monkeypatch, home, path, only_inside=(), before=""):
+    def here(command, **_keywords):
+        done = subprocess.run(["bash", "-c", before + command], env={**os.environ, "HOME": home.as_posix()}, capture_output=True, text=True)
+        return done.returncode, done.stdout
+    monkeypatch.setattr(ws, "remote_text", here)
+    return ws.read_file(path, only_inside=only_inside)
+
+
+@pytest.fixture
+def home_with_links(tmp_path):
+    for folder in ("Notes/old", "Notes2", "Papers"):
+        (tmp_path / folder).mkdir(parents=True)
+    for file in ("Notes/list.txt", "Notes/old/first.txt", "Notes/.env", "Notes2/list.txt", "Papers/will.txt"):
+        (tmp_path / file).write_text(f"words of {file}")
+    try:
+        os.symlink(tmp_path / "Papers" / "will.txt", tmp_path / "Notes" / "file-link.txt")
+        os.symlink(tmp_path / "Papers", tmp_path / "Notes" / "folder-link", target_is_directory=True)
+        os.symlink(tmp_path / "Notes" / "old", tmp_path / "Notes" / "inner-link", target_is_directory=True)
+        os.symlink(tmp_path / "Papers", tmp_path / "Linked", target_is_directory=True)
+        os.symlink(tmp_path / "Notes" / ".env", tmp_path / "Notes" / "hidden-link.txt")
+    except OSError:
+        pytest.skip("this computer can't make links")
+    return tmp_path
+
+
+@pytest.mark.parametrize("path", ["~/Notes/file-link.txt", "~/Notes/folder-link/will.txt", "~/Notes2/list.txt", "~/Notes/../Papers/will.txt",
+                                  "~/Linked/will.txt", "~/Notes/folder-link/missing.txt", "~/Notes/hidden-link.txt"])
+def test_a_read_kept_inside_folders_never_follows_a_link_out(monkeypatch, home_with_links, path):
+    assert read_here(monkeypatch, home_with_links, path, ["~/Notes", "~/Linked"]) == remote.OUTSIDE_REFUSAL
+
+
+@pytest.mark.parametrize("path", ["~/Notes/list.txt", "~/Notes/inner-link/first.txt"])
+def test_a_read_kept_inside_folders_still_reads_there(monkeypatch, home_with_links, path):
+    assert "words of Notes" in read_here(monkeypatch, home_with_links, path, ["~/Notes"])
+
+
+def test_a_read_without_folders_follows_links_as_before(monkeypatch, home_with_links):
+    assert "words of Papers" in read_here(monkeypatch, home_with_links, "~/Notes/file-link.txt")
+
+
+def test_a_read_kept_inside_folders_refuses_a_file_with_a_second_name(monkeypatch, home_with_links):
+    os.link(home_with_links / "Papers" / "will.txt", home_with_links / "Notes" / "second-name.txt")
+    assert read_here(monkeypatch, home_with_links, "~/Notes/second-name.txt", ["~/Notes"]) == remote.OUTSIDE_REFUSAL
+    assert "words of Papers" in read_here(monkeypatch, home_with_links, "~/Notes/second-name.txt")
+
+
+@pytest.mark.parametrize("swap", ["mv -fT file-link.txt list.txt", "mv -T old older && mv -T folder-link old"])
+def test_a_file_swapped_for_a_link_after_the_check_is_not_read(monkeypatch, home_with_links, swap):
+    (home_with_links / "Papers" / "first.txt").write_text("words of Papers")
+    path = "~/Notes/list.txt" if "list.txt" in swap else "~/Notes/old/first.txt"
+    checks_then_swaps = f'realpath() {{ command realpath "$@"; (cd "$HOME/Notes" && {swap}) 2>/dev/null || true; }}; '
+    answer = read_here(monkeypatch, home_with_links, path, ["~/Notes"], before=checks_then_swaps)
+    assert answer == remote.OUTSIDE_REFUSAL
+
+
+def test_a_file_swapped_for_a_link_after_it_was_opened_and_checked_is_still_the_checked_one(monkeypatch, home_with_links):
+    swaps_after_the_last_check = 'stat() { command stat "$@"; (cd "$HOME/Notes" && mv -fT file-link.txt list.txt) 2>/dev/null || true; }; '
+    answer = read_here(monkeypatch, home_with_links, "~/Notes/list.txt", ["~/Notes"], before=swaps_after_the_last_check)
+    assert "words of Notes" in answer
+    assert read_here(monkeypatch, home_with_links, "~/Notes/list.txt", ["~/Notes"]) == remote.OUTSIDE_REFUSAL

@@ -12,10 +12,13 @@ import meetings
 import models
 import openers
 import pc_lease
+import plugins
 import ratings
 import share_links
 import skill_requests
 import skill_use
+import undo_list
+import waiting_list
 
 JSON_LINES = "application/x-ndjson"
 
@@ -31,11 +34,11 @@ NOT_FOUND = 404, {"error": {"message": "not found"}}
 TOO_LATE = "Too late to undo: it already ran or is running."
 
 
-def ratings_answer(method: str, rest: list[str], query: dict, body) -> tuple[int, object] | None:
+def ratings_answer(method: str, rest: list[str], query: dict, body, viewer: str | None) -> tuple[int, object] | None:
     if method == "POST" and not rest:
         return ratings.rate(connections.load_config(), body or {})
     if method == "GET" and not rest:
-        return 200, ratings.listed(query)
+        return 200, ratings.listed(query, viewer)
     if method == "GET" and rest == ["export"]:
         text, left_out = ratings.export_lines()
         counted = ", ".join(f"{reason}={count}" for reason, count in left_out.items())
@@ -79,15 +82,15 @@ def wait_answer(method: str, rest: list[str], query: dict, body) -> tuple[int, o
     return 200, gpu_wait.estimate(connections.load_config())
 
 
-def later_answer(method: str, rest: list[str], query: dict, body) -> tuple[int, object] | None:
+def later_answer(method: str, rest: list[str], query: dict, body, viewer: str | None) -> tuple[int, object] | None:
     if method == "GET" and not rest:
-        return 200, later_queue.listed(query)
+        return 200, waiting_list.listed(query, viewer)
     if method == "POST" and not rest:
         return later_queue.queued_from_app(connections.load_config(), body or {})
     if method == "DELETE" and len(rest) == 1:
-        return later_queue.cancel(int(rest[0])) if rest[0].isdigit() else NOT_FOUND
+        return later_queue.cancel(int(rest[0]), viewer) if rest[0].isdigit() else NOT_FOUND
     if moves_one_to_the_front(method, rest):
-        return later_queue.move_to_front(int(rest[0]))
+        return later_queue.move_to_front(int(rest[0]), viewer)
     return None
 
 
@@ -152,9 +155,20 @@ def skills_answer(method: str, rest: list[str], query: dict, body) -> tuple[int,
     return skill_requests.answer(method, rest, body, skill_use.offered_now)
 
 
-ROUTES = {"ratings": ratings_answer, "wait": wait_answer, "later": later_answer, "lectures": lecture_answer, "digests": digests_answer,
+def plugins_answer(method: str, rest: list[str], query: dict, body) -> tuple[int, object] | None:
+    return plugins.answer(method, rest, body)
+
+
+ROUTES = {"wait": wait_answer, "lectures": lecture_answer, "digests": digests_answer,
           "check-ins": check_ins_answer, "coach": coach_answer, "openers": openers_answer,
-          "shares": share_links.answer, "skills": skills_answer, "meetings": meetings.answer}
+          "shares": share_links.answer, "skills": skills_answer, "meetings": meetings.answer, "plugins": plugins_answer}
+
+
+def shares_an_answer_of_another_device(method: str, rest: list[str], body, viewer: str | None) -> bool:
+    wanted = body if isinstance(body, dict) else {}
+    source = wanted.get("id")
+    return (method == "POST" and not rest and wanted.get("kind") == share_links.LATER and type(source) is int
+            and later_queue.get(source, viewer) is None)
 
 
 def answer(method: str, segments: list[str], query: dict, body,
@@ -162,10 +176,18 @@ def answer(method: str, segments: list[str], query: dict, body,
            creator: str = share_links.MAIN_CREATOR) -> tuple[int, object] | None:
     if segments[:2] == ["v1", "held"]:
         return held_answer(method, segments[2:], viewer)
+    if segments[:2] == ["v1", "later"]:
+        return later_answer(method, segments[2:], query, body, viewer)
+    if segments[:2] == ["v1", "ratings"]:
+        return ratings_answer(method, segments[2:], query, body, viewer)
+    if segments[:2] == ["v1", "undo"]:
+        return undo_list.answer(method, segments[2:], viewer)
     if segments[:2] == ["v1", "pc-session"]:
         return pc_session_answer(method, segments[2:], body, viewer)
     if len(segments) < 2 or segments[0] != "v1" or segments[1] not in ROUTES:
         return None
     if segments[1] == "shares":
+        if shares_an_answer_of_another_device(method, segments[2:], body, viewer):
+            return 404, {"error": {"message": share_links.NO_SUCH_SOURCE[share_links.LATER]}}
         return share_links.answer(method, segments[2:], query, body, creator)
     return ROUTES[segments[1]](method, segments[2:], query, body)

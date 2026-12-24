@@ -108,8 +108,8 @@ class PageWatcher(Setup):
 
     def test_home_addresses_and_odd_forms_cannot_be_watched(self):
         import watchers
-        for url in ("http://192.168.1.1/admin", "http://127.0.0.1:8081/v1/models", "http://169.254.169.254/latest/meta-data/",
-                    "http://localhost:3000/", "http://100.64.0.1/", "http://192.168.1.1\\@example.com/", "http:192.168.1.1"):
+        for url in ("http://192.168.7.1/admin", "http://127.0.0.1:8081/v1/models", "http://169.254.169.254/latest/meta-data/",
+                    "http://localhost:3000/", "http://100.64.0.1/", "http://192.168.7.1\\@example.com/", "http:192.168.7.1"):
             self.assertIsNotNone(watchers.link_problem(url), url)
         self.assertIsNone(watchers.link_problem(PAGE_URL))
 

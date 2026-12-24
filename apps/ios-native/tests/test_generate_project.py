@@ -1,3 +1,4 @@
+import plistlib
 import re
 import sys
 import tempfile
@@ -22,6 +23,65 @@ class GenerateProjectTest(unittest.TestCase):
     def test_every_swift_file_on_disk_is_in_the_project(self):
         on_disk = {p.relative_to(FOLDER).as_posix() for p in (FOLDER / "Arty").rglob("*.swift")}
         self.assertEqual(on_disk, set(generate_project.SOURCES))
+
+    def test_the_app_carries_the_page_but_not_its_tests_or_offline_worker(self):
+        web = FOLDER.parent / "ios"
+        carried = {(FOLDER / path).resolve() for path in generate_project.PAGE_FILES}
+        for path in generate_project.PAGE_FILES:
+            self.assertTrue((FOLDER / path).exists(), path)
+            self.assertIn(f"{Path(path).name} in Resources", self.text)
+        self.assertEqual({web / name for name in ("tests", "sw.js", "README.md")} & carried, set())
+        page = (web / "index.html").read_text()
+        wanted = [name for name in re.findall(r'(?:src|href)="([^"#]+)"', page) if name != "manifest.webmanifest"]
+        for name in wanted:
+            self.assertTrue(any((web / name).resolve().is_relative_to(place) for place in carried), name)
+        swift = (FOLDER / "Arty" / "Logic" / "AppPage.swift").read_text()
+        for place in carried:
+            self.assertIn(f'"{place.name}"', swift.replace('appStartPath, "app.css"', '"index.html", "app.css"'))
+
+    def test_the_info_file_names_what_the_code_asks_for(self):
+        info = plistlib.loads((FOLDER / generate_project.INFO_PLIST).read_bytes())
+        self.assertEqual(set(info["UIBackgroundModes"]), {"audio", "fetch"})
+        notifier = (FOLDER / "Arty" / "Notifier.swift").read_text()
+        for name in info["BGTaskSchedulerPermittedIdentifiers"]:
+            self.assertIn(f'refreshTaskName = "{name}"', notifier)
+        for need in ("NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription", "NSCameraUsageDescription", "NSLocalNetworkUsageDescription"):
+            self.assertTrue(info[need], need)
+        self.assertNotIn("NSAllowsArbitraryLoads", info["NSAppTransportSecurity"])
+
+    def swift_files(self):
+        return {path.name: path.read_text() for path in (FOLDER / "Arty").rglob("*.swift")}
+
+    def test_only_one_place_changes_the_shared_sound(self):
+        changing = {name for name, text in self.swift_files().items() if re.search(r"setCategory\(|setActive\(", text)}
+        self.assertEqual(changing, {"AudioOwner.swift"})
+
+    def test_web_view_delegates_have_the_shape_every_sdk_calls(self):
+        for name in ("WebView.swift", "ArtyBoxView.swift"):
+            text = self.swift_files()[name]
+            self.assertNotIn("decisionHandler", text, name)
+            self.assertIn("decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy", text, name)
+
+    def test_the_page_and_the_app_agree_on_the_shape_of_a_request_id(self):
+        shape = re.search(r'requestIdPattern = "(.+)"', self.swift_files()["PageRequest.swift"]).group(1)
+        page_test = (FOLDER.parent / "ios" / "tests" / "native.test.js").read_text()
+        self.assertIn(f"/{shape}/", page_test)
+
+    def test_a_link_question_waits_until_the_scanner_has_closed(self):
+        self.assertIn(".sheet(isPresented: $isScanning, onDismiss: readScanned)", self.swift_files()["SetupView.swift"])
+
+    def test_forgetting_everything_takes_the_recordings_along(self):
+        forget = self.swift_files()["AppParts.swift"].split("func forget(everything")[1].split("} else {")[0]
+        self.assertIn("lectures.forgetAll()", forget)
+
+    def test_the_page_and_the_app_speak_the_same_bridge(self):
+        page = "".join(path.read_text() for path in (FOLDER.parent / "ios" / "js").glob("*.js"))
+        bridge = (FOLDER / "Arty" / "PageBridge.swift").read_text()
+        asked = set(re.findall(r'(?:post|tellNative)\(\{ kind: "(\w+)"', page)) | {"listen", "stopListening"}
+        taken = set(re.findall(r'^        case "(\w+)":', bridge.split("private func lecture")[0], re.M))
+        self.assertEqual(asked, taken)
+        self.assertIn('const HANDLER_NAME = "arty";', page)
+        self.assertIn('let bridgeName = "arty"', bridge)
 
     def test_braces_and_parentheses_balance(self):
         self.assertEqual(self.text.count("{"), self.text.count("}"))

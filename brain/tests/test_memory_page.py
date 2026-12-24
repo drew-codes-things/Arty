@@ -5,6 +5,7 @@ import tempfile
 import time
 import unittest
 import unittest.mock
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -22,6 +23,7 @@ from test_review_brain import Server  # noqa: E402
 import brain  # noqa: E402
 import connections  # noqa: E402
 import memory_edits  # noqa: E402
+import memory_evidence  # noqa: E402
 import memory_facts  # noqa: E402
 from api_support import ApiError  # noqa: E402
 
@@ -234,6 +236,13 @@ class ThePage(WithAJournal):
         second = memory_edits.page(self.memory, {"limit": ["3"], "offset": ["3"]})
         self.assertEqual([item["fact"] for item in second["facts"]], ["Supports Leeds United", "Lives in Leeds"])
         self.assertIsNone(second["next_offset"])
+
+    def test_each_fact_says_where_it_came_from(self):
+        noon = datetime(2026, 12, 18, 12).timestamp()
+        memory_evidence.note([("Robin", "Lives in Leeds")], memory_evidence.OWNER_SAID, now=noon)
+        self.addCleanup(memory_evidence.forget, [("Robin", "Lives in Leeds")])
+        said = {item["fact"]: item["came_from"] for item in memory_edits.page(self.memory, {})["facts"]}
+        self.assertEqual((said["Lives in Leeds"], said["The home server"]), ("you said on 18 Dec 2026, sure", None))
 
     def test_a_search_and_an_empty_name_are_listed(self):
         self.memory("create_entities", {"entities": [{"name": "Empty", "entityType": "topic", "observations": []}]})

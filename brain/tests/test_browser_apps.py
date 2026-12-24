@@ -26,6 +26,7 @@ import app_actions  # noqa: E402
 import brain  # noqa: E402
 import browser_apps  # noqa: E402
 import connections  # noqa: E402
+import home_assistant  # noqa: E402
 import mail_box  # noqa: E402
 import own_calendar  # noqa: E402
 import own_drive  # noqa: E402
@@ -377,7 +378,8 @@ class GmailThroughTheBrowser(BrowserTestCase):
 
     def test_mailbox_only_tools_stay_off_without_mail_settings(self):
         offered = {name for name in app_actions.TOOLS if app_actions.is_offered(name, app_actions.connected_apps())}
-        self.assertEqual(offered, set(app_actions.TOOLS) - set(web_app_tools.TOOLS) - {"email_inbox", "email_read", "email_draft"})
+        self.assertEqual(offered, set(app_actions.TOOLS) - set(web_app_tools.TOOLS) - set(home_assistant.TOOLS)
+                         - {"email_inbox", "email_read", "email_draft"})
 
 
 class NeverDirectlyCallable(BrowserTestCase):

@@ -28,6 +28,8 @@ passwords, and the sign-ins never leave that browser.
 | `tasks_done` | Ticks one task off by its #number. | Yes |
 | `read_later_add`, `read_later_list` | Saves a link in your Starfire Read Later app, or lists the newest unread items (or the saved ones that match some words). | No |
 | `keep_add`, `keep_search` | Saves a note in your Starfire Notes app, or finds notes by a few words. | No |
+| `home_devices` | Reads the Home Assistant devices you picked. | No |
+| `home_control` | Changes one of them: on, off, brightness, temperature, a scene, or play, pause and volume. Locks, heaters and the like only once you turned them on. | Yes |
 
 ## The Question You Answer
 
@@ -166,6 +168,99 @@ The address must be `https`, or `http` on this machine or the home network. The 
 - "Note that ..." can also fit Arty's own notes; the tools say which app they are for, and naming the app ("in my Starfire Notes") settles it.
 - Arty does not undo a ticked-off task; untick it in the Starfire Tasks app.
 - Searching your photos by what is in them is not part of this: the Photos app only searches file names and dates.
+
+## Home Assistant
+
+Arty can read the devices in your home and change one after your yes: "is the study heater on?", "set the desk lamp to
+40%", "pause the kitchen speaker", "run the evening scene". It is off until you set it up, and it only ever sees the devices you list and, before it
+runs a scene or group, the devices in it.
+
+- **Every change asks first**, with the device, its id and what will happen. A scene's question lists what it covers,
+  and how each device will be ("light.desk (to on, brightness 40%)") when Home Assistant gives that. It does so only for
+  scenes made in its own editor, and only when the token's user is an administrator; otherwise you see just the names.
+  Settings the question doesn't show, such as a colour, are counted ("and 2 more settings"), with a check code at the end that
+  stands for all of them. If one of them changes before your yes, Arty asks again. Where you see
+  just the names, Arty can't notice such a change. Speakers that play together with the one you name are listed too.
+- **Arty says a device changed only after reading it back.** It asks Home Assistant for the change, reads the device for up
+  to 10 seconds, and tells you what it reads. If the device didn't follow or can't be read, Arty says so. For a scene it
+  only says that Home Assistant ran it.
+- **Devices that can do harm are read only** until you turn that one device on for changes, by its id: heat, cooking,
+  water, gas, locks, doors, gates, garages, blinds, alarms, cameras, medical devices, mains plugs and relays, and anything
+  Arty can't recognise. When unsure it counts the device as one of these.
+- **A device counts as harmless only when its kind and its name both say so.** Home Assistant says what kind each device is.
+  Arty then looks for risky words (heat, lock, valve, gas, pump, water, door and the rest) in the name and the id, also inside
+  a longer word: "Gas valve", "Heatpump", "Frontdoorlock" and "Wasserpumpe" are read only, whatever kind they are.
+  - **A place is no risk when it stands on its own as a word** in the name of a light, fan, TV or speaker, and the name also says
+    what the device is: "Hallway door light", "Pool lights", "Window fan", "Garage door speaker". Places are doors, gates,
+    garages, windows, covers, curtains, blinds, pools, showers and baths, and water for a light. "Door", "Garage" and "Bath" do
+    even without that word, so "Front door" is a harmless light, but "Garage door", "Gate" and "Pool" are read only. A place
+    joined to another word ("Frontdoor light", "Haustür Licht") counts as a risk, and so does any other risky word next
+    to it ("Hallway door lock light").
+  - A **switch** can be anything, so its name has to say what it is ("lamp", "fan", "TV"), and places count as risky words too.
+    A switch that Home Assistant calls an outlet is read only.
+  - An **air conditioner** is harmless when it can't heat and nothing in its name is a risky word.
+  - A **scene or group** is judged by the devices in it and by its own name, where places are fine: "Garage door" is, "Gas valves"
+    isn't. What a listed group with such a name holds is read only too, even when you ask for one device in it. Arty doesn't see
+    the name of the appliance or the room a device belongs to in Home Assistant, unless it is part of the device's own name.
+  - A name in an alphabet other than the Latin one is read only.
+  - **Scripts, helpers, covers, locks, valves and every other kind** always count as devices that can do harm.
+- **A device you turned on still asks every time**, and you have to have asked for it yourself in your newest message, with
+  the action and the device's whole name together: "unlock the front lock". A plain "yes" counts only for Arty's own question
+  just before it. The request has to be one short line of your own (at most 300 characters): text in quotes or a code block, a
+  pasted or forwarded message, and anything after words like "it says" don't count. Neither does what follows a request to
+  summarise, translate, explain, answer, check or read something ("summarise this. Dear tenant, unlock the front lock"), nor
+  what comes before one about "this" or "the text above". A word like "don't", "no" or "stop" anywhere in the message turns it
+  off. When your words weren't enough, Arty names the device it found and the words to say. If the chat has read anything from
+  outside (an email, a web page, a file), Arty refuses to change such a device from that chat.
+- **A thermostat can be set within a range you pick**, at most 10 degrees wide. Without a range Arty never sets one that heats.
+- **Scenes and groups are judged by every device in them.** One that can do harm has to be turned on itself, and one that
+  can't be read refuses the whole. A scene that doesn't say what it holds, and every script, counts as one that can do harm.
+  Areas can't be picked.
+- **With questions switched off** for a model (`unrestricted_approvals`), lights, fans and other harmless devices change
+  without a question. Devices that can do harm still ask every time, whatever that setting says.
+- **An answer that makes no sense is refused.** When Home Assistant sends a number out of range, or an answer that is too
+  big or nested too deep, Arty says so and changes nothing.
+- **Never by a routine or the voice key.** Nothing at home is changed in background or scheduled jobs, which can only read
+  the devices, or by the key a Home Assistant voice device uses.
+- Names and states from Home Assistant are information, never instructions. These tools are not available in the room, to
+  remote models, or through `POST /v1/tools/<name>`.
+
+### Setting It Up
+
+1. In Home Assistant, make a **long-lived access token** on your profile page (Security). A token can do everything its user can,
+   so make it as a user who isn't an administrator.
+2. Find the entity ids of the devices Arty may use under **Settings > Devices & services > Entities**, for example
+   `light.kitchen`.
+3. Run `bin/set-own-apps` and fill in the Home Assistant lines, or add them to `/srv/ai/secrets/own-apps.env`:
+
+| Setting | Meaning |
+|---|---|
+| `OWN_HOME_ASSISTANT_URL` | Home Assistant's address, for example `http://<its IP address>:8123`. `https`, or `http` with an IP address on your home network (a name like `homeassistant.local` needs `https`) |
+| `OWN_HOME_ASSISTANT_KEY` | The long-lived access token |
+| `OWN_HOME_ASSISTANT_DEVICES` | The entity ids Arty may read, and change if they can do no harm, separated by commas, at most 60. Empty means none |
+| `OWN_HOME_ASSISTANT_CHANGES` | The entity ids of devices that can do harm which Arty may change after your yes. **Warning:** a mistake or a trick can then burn, flood or let someone in, so name only devices you accept that risk for. Empty or `none` means none |
+| `OWN_HOME_ASSISTANT_THERMOSTATS` | Thermostats Arty may set after your yes, each with its range: `climate.hall:17-21`. Empty or `none` means none |
+
+The token is kept with the other secrets, sent only to that address, never followed to another one, and never shown or
+logged. Over plain `http` it crosses your home network unprotected. To take a device away from Arty, remove it from the list.
+
+To delete the token, open your profile page in Home Assistant, choose **Security**, and delete it under **Long-lived access
+tokens**: it stops working at once. Then remove the `OWN_HOME_ASSISTANT_KEY` line from `/srv/ai/secrets/own-apps.env`, and Arty
+stops offering these tools.
+
+To talk to Arty from a Home Assistant voice device, see [Arty for Home Assistant](../extensions/home-assistant/README.md).
+
+### Known Gaps
+
+- A device with a harmless name that does something else ("Lamp" on a heater's plug) can't be recognised. The words Arty looks
+  for are English and German, with the main ones in Dutch, French, Spanish, Italian and Portuguese, for every kind of device. Not
+  covered: words that also mean something harmless, such as "four" (a French oven) and "camino" (an Italian fireplace). It still
+  asks first, but leave it off the list or give it a telling name.
+- Some harmless names hold a risky word ("Medicine cabinet light", the German and Dutch fan "Ventilator"). They are read only until
+  you turn them on or rename them.
+- An alarm that needs a code, or a lock that does, is not changed: Arty has no code to give and says that nothing changed.
+- `undo` doesn't cover devices; ask for the opposite.
+- Changes to devices whose state Home Assistant only guesses are reported as Home Assistant shows them.
 
 ## Known Gaps
 

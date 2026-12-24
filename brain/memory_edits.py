@@ -196,7 +196,12 @@ def query_number(query: dict, name: str, default: int) -> int:
     return int(text)
 
 
-def listed_facts(entities: list[dict], learned: dict) -> list[dict]:
+def came_from(records: dict, name: str, fact: str | None) -> str | None:
+    record = memory_evidence.of(records, name, fact) if fact is not None else None
+    return memory_evidence.described(record) or None
+
+
+def listed_facts(entities: list[dict], learned: dict, records: dict) -> list[dict]:
     known, unknown = [], []
     for entity in reversed(entities):
         name, kind = str(entity.get("name", "")), str(entity.get("entityType", ""))
@@ -204,7 +209,8 @@ def listed_facts(entities: list[dict], learned: dict) -> list[dict]:
         for fact in reversed(facts) if facts else [None]:
             noted = learned.get(memory_facts.learned_key(name, fact)) if fact is not None else None
             item = {"entity": name, "type": kind, "fact": fact, "learned": noted["time"] if noted else None,
-                    "source": noted.get("source") if noted else None}
+                    "source": noted.get("source") if noted else None,
+                    "came_from": came_from(records, name, fact)}
             (known if noted else unknown).append(item)
     return sorted(known, key=lambda item: item["learned"], reverse=True) + unknown
 
@@ -213,7 +219,7 @@ def page(call, query: dict) -> dict:
     offset = query_number(query, "offset", 0)
     limit = list_limit(query, DEFAULT_PAGE_SIZE)
     wanted = folded((query.get("q") or [""])[0]).casefold()
-    listed = listed_facts(entities_of(call), memory_facts.learned_details())
+    listed = listed_facts(entities_of(call), memory_facts.learned_details(), memory_evidence.loaded())
     if wanted:
         listed = [item for item in listed if wanted in f"{item['entity']} {item['fact'] or ''}".casefold()]
     end = offset + limit

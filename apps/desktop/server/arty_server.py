@@ -1128,6 +1128,23 @@ def cancel_later(item_id: int):
     return _brain_answer(brain.cancel_later, item_id)
 
 
+@app.post("/later/{item_id}/front")
+def answer_next(item_id: int):
+    return _brain_answer(brain.answer_next, item_id)
+
+
+@app.get("/undo")
+def undo_list():
+    return _brain_answer(brain.undo_list)
+
+
+@app.post("/undo/{undo_id}")
+def undo_one(undo_id: str):
+    if not brain.UNDO_ID_PATTERN.fullmatch(undo_id):
+        return JSONResponse({"error": {"message": "not found"}}, status_code=404)
+    return _brain_answer(brain.undo_one, undo_id)
+
+
 SHARE_HOURS_LEAST = 1
 SHARE_HOURS_MOST = 720
 

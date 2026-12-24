@@ -4,7 +4,11 @@ import { renderMarkdown } from "./markdown.js";
 import { MAX_FACT_CHARS, MAX_NAME_CHARS, likelyOwner, matchingEntities } from "./memory.js";
 import { changeMemory, factEditor } from "./memoryedit.js";
 import { forgetRecentForm, renderRecentlyLearned } from "./memorylive.js";
+import { forgetButton, forgetFactQuestion, forgetNameQuestion } from "./forgetask.js";
+import { memoryOrigins } from "./memoryorigin.js";
 import { renderMemoryText } from "./memorytextpage.js";
+import { nativeApp } from "./native.js";
+import { nativeLectureRecorder } from "./nativelectures.js";
 import { renderShares, shareButton } from "./shares.js";
 import { RESULT_PREVIEW_CHARS, capitalised, isWaitingForAnswer, isShareable, resultPreview, taskActions } from "./tasks.js";
 
@@ -178,24 +182,29 @@ function eventCard(event, start, api, reload) {
     remove ? h("div", { class: "row" }, remove) : null);
 }
 
-function factItem(entity, fact, api, reload) {
+function factItem(entity, fact, api, reload, originOf) {
   const item = h("li", { class: "memory-fact" });
   const edit = h("button", { type: "button", class: "link-button" }, "Edit");
   edit.addEventListener("click", () => {
     item.replaceChildren(factEditor(entity, fact, api, reload));
     item.querySelector("textarea").focus();
   });
-  const remove = twoStepButton("Delete", "Tap to delete", () => changeMemory(() => api.deleteMemory(entity.name, fact), "Forgotten", reload));
-  item.replaceChildren(h("span", {}, fact), h("div", { class: "row" }, edit, remove));
+  const remove = forgetButton("Forget", `Forget: ${fact}`, forgetFactQuestion(entity.name, fact),
+    () => changeMemory(() => api.deleteMemory(entity.name, fact), "Forgotten", reload));
+  const origin = originOf(entity.name, fact);
+  item.replaceChildren(h("span", {}, fact), ...(origin ? [h("small", { class: "learned-meta fact-origin" }, origin)] : []),
+    h("div", { class: "row" }, edit, remove.open), remove.slot);
   return item;
 }
 
-function entityCard(entity, api, reload) {
-  const forgetAll = twoStepButton("Forget all", "Tap to forget all", () => changeMemory(() => api.deleteMemory(entity.name), "Forgotten", reload));
+function entityCard(entity, api, reload, originOf) {
+  const forgetAll = forgetButton("Forget all", `Forget all about ${entity.name}`, forgetNameQuestion(entity.name, (entity.observations ?? []).length),
+    () => changeMemory(() => api.deleteMemory(entity.name), "Forgotten", reload));
   return h("article", { class: "card memory-entity" },
-    h("div", { class: "card-meta" }, h("span", {}, entity.entityType || ""), forgetAll),
+    h("div", { class: "card-meta" }, h("span", {}, entity.entityType || ""), forgetAll.open),
+    forgetAll.slot,
     h("h3", {}, entity.name),
-    h("ul", {}, (entity.observations ?? []).map((fact) => factItem(entity, fact, api, reload))));
+    h("ul", {}, (entity.observations ?? []).map((fact) => factItem(entity, fact, api, reload, originOf))));
 }
 
 function addMemoryForm(entities, api, reload) {
@@ -214,8 +223,9 @@ export async function renderMemory(container, api) {
   const reload = () => renderMemory(container, api);
   loading(container, "Memory");
   let entities;
+  let originOf;
   try {
-    entities = await api.memory();
+    [entities, originOf] = await Promise.all([api.memory(), memoryOrigins(api)]);
   } catch (error) {
     return failed(container, "Memory", error, reload);
   }
@@ -223,7 +233,7 @@ export async function renderMemory(container, api) {
   const search = h("input", { type: "search", placeholder: "Search memory", "aria-label": "Search memory" });
   const show = () => {
     const matches = matchingEntities(entities, search.value);
-    list.replaceChildren(...(matches.length ? matches.map((entity) => entityCard(entity, api, reload)) : [h("p", { class: "notice" }, "Nothing found.")]));
+    list.replaceChildren(...(matches.length ? matches.map((entity) => entityCard(entity, api, reload, originOf)) : [h("p", { class: "notice" }, "Nothing found.")]));
   };
   search.addEventListener("input", show);
   const recent = h("div", { class: "memory-recent" });
@@ -260,7 +270,8 @@ export async function renderLectures(container, api) {
     }
   };
   picker.addEventListener("change", () => picker.files[0] && send(picker.files[0]));
-  const recorder = lectureRecorder(status, send);
+  const native = nativeApp();
+  const recorder = native ? nativeLectureRecorder(native, () => titleInput.value.trim(), reload) : lectureRecorder(status, send);
   const cards = lectures.map((lecture) => lectureCard(lecture, api));
   fill(container, sectionHead("Lectures", h("button", { type: "button", class: "button small", onclick: reload }, "Refresh")),
     h("div", { class: "form" }, field("Title", titleInput), status,

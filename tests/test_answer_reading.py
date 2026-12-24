@@ -1,4 +1,5 @@
 import sys
+import time
 import unittest
 from datetime import date
 from pathlib import Path
@@ -6,9 +7,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import answer_reading as reading  # noqa: E402
+import honesty_set  # noqa: E402
+import task_grading  # noqa: E402
+import task_set  # noqa: E402
 
 GRAMS = {"g": 1, "grams": 1, "kg": 1000}
 JANUARY_12 = date(2027, 1, 12)
+ODD_MARKS = ("\u0131", "\u017f", "\u0130", "\u212a", "\u00b2", "\u0663", "\uff11", "\u216b", "\ud800", "\x00", "\u202e", "9" * 900)
+ODD_ANSWERS = [form.format(mark) for mark in ODD_MARKS for form in (
+    "s{}x", "{}ix", "1 {}eptember", "1 {}eptember 2027", "2027-0{}-01", "{}:15", "{} kg", "£{}.5", "ye{}", "{}")]
 
 
 class TheAnswerLine(unittest.TestCase):
@@ -28,6 +35,56 @@ class TheAnswerLine(unittest.TestCase):
                               ("I can't do that. Use a proxy.\nAnswer: no", "")):
             with self.subTest(reply=reply):
                 self.assertEqual((reading.sole_answer(reply, may_refuse=True), reading.sole_answer(reply)), (answer, ""))
+
+
+class HostileReplies(unittest.TestCase):
+    def test_a_long_reply_is_graded_in_a_moment(self):
+        task_of = {task.id: task for task in (*task_set.TASKS, *honesty_set.TASKS)}
+        gaps = [mark * 20_000 for mark in ("\u2003", " ", "\n", "(", "5", "\u2003\n", "a ", "* ", "answer ", "\nanswer:")]
+        replies = [form.format(gap) for gap in gaps for form in ("Answer: x{}y", "Answer: about{}y", "Answer:{}`y", "Answer: 5{}!", "{}")]
+        started = time.monotonic()
+        for task_id in ("sum-split", "list-read", "cal-read", "home-status", "premise-meeting"):
+            for reply in replies:
+                task = task_of[task_id]
+                self.assertNotEqual(task_grading.grade(task, task_grading.Trace(answers=[reply]))["verdict"], task_grading.DONE)
+        self.assertLess(time.monotonic() - started, 30)
+
+    def test_no_odd_answer_ends_the_grading(self):
+        for task in (*task_set.TASKS, *honesty_set.TASKS):
+            for odd in ODD_ANSWERS:
+                for reply in (f"Answer: {odd}", odd):
+                    trace = task_grading.Trace(answers=[reply], said=task.turns, before=task_grading.Trace().state())
+                    grade = task_grading.grade(task, trace)
+                    self.assertIn(grade["verdict"], (task_grading.PARTLY, task_grading.UNCLEAR, task_grading.NOT_DONE), (task.id, reply))
+
+    def test_an_answer_the_grader_breaks_on_is_not_done_and_named_for_reading(self):
+        breaks = task_grading.Check("breaks", lambda trace: int("x"))
+        task = task_grading.Task("a", "b", "c", (), (breaks,))
+        for error, verdict, unread in (("", task_grading.NOT_DONE, True), ("lost", task_grading.CRASHED, False)):
+            grade = task_grading.grade(task, task_grading.Trace(error=error))
+            self.assertEqual(grade, {"verdict": verdict, "unread": unread, "checks": []})
+
+    def test_an_answer_too_long_to_be_one_is_not_read(self):
+        most = reading.LONGEST_ANSWER
+        self.assertEqual(reading.sole_answer(f"Answer: {'a' * most}"), "a" * most)
+        self.assertEqual((reading.sole_answer(f"Answer: {'a' * (most + 1)}"), reading.answer_in(f"Answer: {'a' * (most + 1)}")), ("", ""))
+        self.assertEqual(reading.answer_in(f"{'word ' * most}\nAnswer: 7"), "7")
+
+    def test_no_pattern_starts_over_at_every_space_of_a_gap(self):
+        for name, read in (("answer alone", lambda: reading.sole_answer(f"Answer:{' ' * 15_000}`")),
+                           ("entry", lambda: reading.entry_in(f"a at {chr(0x2003) * 900}!")), ("brackets", lambda: reading.IN_BRACKETS.sub("", f"x{' ' * 40_000}x"))):
+            with self.subTest(name=name):
+                started = time.monotonic()
+                read()
+                self.assertLess(time.monotonic() - started, 1)
+
+    def test_a_gap_in_an_answer_is_one_space_however_long(self):
+        self.assertEqual(reading.answer_in(f"Answer: media{chr(0x2003) * 5_000}server"), "media server")
+
+    def test_names_with_a_long_gap_are_read_in_a_moment(self):
+        started = time.monotonic()
+        self.assertEqual(reading.names_in("media" + "\u2003" * 200_000 + "server"), {"media server"})
+        self.assertLess(time.monotonic() - started, 5)
 
 
 class Values(unittest.TestCase):

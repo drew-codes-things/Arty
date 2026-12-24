@@ -282,7 +282,9 @@ class Home:
                                    (title, starts, starts + 3600, time.time()))
 
     def state(self) -> dict:
+        import prompting
         import store
+        import timing
 
         with store.connect() as connection:
             items = connection.execute("SELECT list, item FROM list_items WHERE done = 0").fetchall()
@@ -301,7 +303,7 @@ class Home:
             lists.setdefault(row["list"], []).append(row["item"])
         schedules = [(" ".join(str(entry.get(name) or "") for name in ("title", "message", "instructions")), entry)
                      for entry in store.list_schedules() if entry.get("next_run")]
-        reminders = [(title, datetime.fromtimestamp(entry["next_run"])) for title, entry in schedules]
+        reminders = [(title, timing.on_the_wall(entry["next_run"], prompting.local_zone(self.config))) for title, entry in schedules]
         repeating = [title for title, entry in schedules if entry["cron"]] + [title for title, row in events if row["repeat"]]
         return {"reminders": reminders, "lists": lists, "notes": notes, "jobs": jobs, "repeating": repeating,
                 "deadlines": [(words(row, "title", "notes"), datetime.fromtimestamp(row["due"])) for row in deadlines],

@@ -1,5 +1,6 @@
 import fnmatch
 import http.client
+import io
 import json
 import logging
 import os
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+import urllib.error
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -335,6 +337,39 @@ class TheClientIsStrict(WebAppCase):
     def test_a_cut_off_answer_is_a_plain_error(self):
         with unittest.mock.patch.object(own_web_apps._OPENER, "open", side_effect=http.client.IncompleteRead(b"")):
             self.assertIn("couldn't reach", self.run_tool("tasks_today"))
+
+
+class WhatAnAppSendsBack(WebAppCase):
+    def setUp(self):
+        super().setUp()
+        self.connect()
+
+    def test_an_answer_nested_far_too_deep_or_far_too_big_is_a_plain_refusal(self):
+        for body, words in (("[" * 200000, "isn't JSON"), ('{"a":' * 100000, "isn't JSON"), ("9" * 5000, "isn't JSON"),
+                            (" " * (own_web_apps.MOST_ANSWER_BYTES + 1), "far more than expected")):
+            with self.subTest(words=words), unittest.mock.patch.object(own_web_apps._OPENER, "open", side_effect=lambda *_, **__: io.BytesIO(body.encode())):
+                for result in (self.run_tool("tasks_today"), app_actions.prepare("tasks_done", {"task": 7}, [], {})):
+                    self.assertIn(words, result)
+
+    def refuse_with(self, body):
+        return urllib.error.HTTPError(self.tasks.url, 500, "no", {}, body)
+
+    def test_an_error_nested_too_deep_or_cut_off_is_a_plain_refusal(self):
+        cut_off = unittest.mock.Mock(closed=False, read=unittest.mock.Mock(side_effect=http.client.IncompleteRead(b"")))
+        for body in (io.BytesIO(b'{"error":' * 100000), cut_off, io.BytesIO(b"[1]"), io.BytesIO(b'{"error": {"a": 1}}')):
+            with unittest.mock.patch.object(own_web_apps._OPENER, "open", side_effect=self.refuse_with(body)):
+                self.assertIn("answered 500: no details", self.run_tool("tasks_today"))
+
+    def test_an_error_text_carries_no_link_no_token_and_no_markup(self):
+        said = f"Bad [thing] at https://evil.example/x or evil.example, sent Bearer {KEY} and {KEY[:30]}\n<b>now"
+        with unittest.mock.patch.object(own_web_apps._OPENER, "open", side_effect=self.refuse_with(io.BytesIO(json.dumps({"error": said}).encode()))):
+            result = self.run_tool("tasks_today")
+        self.assertIn("answered 500: Bad thing at or sent Bearer and b now", result)
+        short = own_web_apps.WebAppSettings(own_web_apps.TASKS, self.tasks.url, "short-token")
+        with unittest.mock.patch.object(own_web_apps._OPENER, "open", side_effect=self.refuse_with(io.BytesIO(b'{"error": "got short-token"}'))), \
+                self.assertRaises(own_web_apps.WebAppError) as raised:
+            own_web_apps.call(short, "GET", "/api/")
+        self.assertTrue(str(raised.exception).endswith("500: got"))
 
 
 if __name__ == "__main__":

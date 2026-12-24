@@ -1,7 +1,7 @@
 ONLY_READS = frozenset({
     "use_tools", "recall_conversations", "week_recap", "list_tasks", "list_scheduled", "list_jobs", "list_models", "calendar_events",
     "calendar_app_events", "note_search", "keep_search", "list_show", "deadlines_show", "quiz_next", "quiz_progress", "tasks_today",
-    "read_later_list", "read_web_page", "read_attached_file", "read_image_text", "look_at_attachment", "analyse_sound",
+    "read_later_list", "home_devices", "read_web_page", "read_attached_file", "read_image_text", "look_at_attachment", "analyse_sound",
     "identify_song", "spreadsheet", "email_inbox", "email_read", "check_price", "weather", "calculate", "work_out", "date_maths",
     "date_facts", "clock_maths", "place_time", "convert_units", "convert_currency", "currency_facts", "security_reference",
     "time__get_current_time", "time__convert_time", "sequential_thinking__sequentialthinking",
@@ -14,7 +14,7 @@ ONLY_READS = frozenset({
     "workspace__read_file", "workspace__list_files", "workspace__read_terminal", "workspace__look_at_desktop",
     "workspace__read_screen_text", "workspace__find_on_screen", "workspace__screen_size", "workspace__active_window",
     "workspace__list_windows", "workspace__get_clipboard", "workspace__browser_open", "workspace__browser_read",
-    "workspace__browser_scroll", "workspace__browser_back", "workspace__youtube_info", "workspace__youtube_play",
+    "workspace__browser_scroll", "workspace__browser_back", "workspace__browser_grade", "workspace__youtube_info", "workspace__youtube_play",
     "workspace__gmail_unread", "workspace__gmail_search", "workspace__gmail_read", "workspace__gmail_message",
     "workspace__linkedin_posts",
     "read_file", "list_files", "glob", "grep", "search", "command_output", "web_search", "web_fetch",

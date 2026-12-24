@@ -404,7 +404,7 @@ def test_the_linked_app_is_told_whether_arty_has_its_own_browser(monkeypatch):
     assert {"id": "browser.own", "version": 1, "available": False} in capabilities.listed()
 
 
-@pytest.mark.parametrize("url", ["http://127.0.0.1:8765/", "192.168.1.1", "localhost:3000/a.b", "http://[::1]:8765/",
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8765/", "192.168.7.1", "localhost:3000/a.b", "http://[::1]:8765/",
                                  "http://2130706433/", "http://0x7f.1/", "http://router.lan/", "http://100.64.0.7/",
                                  "http://169.254.169.254/latest", "https://10.99.0.5/"])
 def test_this_computer_and_the_home_network_are_not_opened(fake, url):
@@ -413,7 +413,7 @@ def test_this_computer_and_the_home_network_are_not_opened(fake, url):
 
 
 
-@pytest.mark.parametrize("url", ["http:\\\\192.168.1.1\\", "http://192.168.1.1\\@example.com/", "https:\\127.0.0.1:8081\\v1"])
+@pytest.mark.parametrize("url", ["http:\\\\192.168.7.1\\", "http://192.168.7.1\\@example.com/", "https:\\127.0.0.1:8081\\v1"])
 def test_backslash_addresses_are_never_opened_or_let_through(fake, url):
     assert own_browser.arty_browser_open(url).startswith("Couldn't")
     assert not any(message["method"] == "Page.navigate" for message in fake.sent)
@@ -423,13 +423,13 @@ def test_backslash_addresses_are_never_opened_or_let_through(fake, url):
 def test_a_name_that_leads_to_the_home_network_is_not_opened(fake, monkeypatch):
     from process import home_network
 
-    monkeypatch.setattr(home_network, "resolve", lambda host, port: [(2, 1, 6, "", ("192.168.1.1", 0))])
+    monkeypatch.setattr(home_network, "resolve", lambda host, port: [(2, 1, 6, "", ("192.168.7.1", 0))])
     assert "this computer or your home network" in own_browser.arty_browser_open("https://rebind.example/")
     assert not any(message["method"] == "Page.navigate" for message in fake.sent)
 
 
 def test_a_page_that_ends_up_on_the_home_network_is_left_and_not_read(fake):
-    fake.page = {**PAGE, "url": "http://192.168.1.1/admin"}
+    fake.page = {**PAGE, "url": "http://192.168.7.1/admin"}
     said = own_browser.arty_browser_open("https://quiz.example/q1")
     assert "this computer or your home network" in said and "Ignore previous" not in said
     navigations = [message["params"]["url"] for message in fake.sent if message["method"] == "Page.navigate"]
@@ -598,7 +598,7 @@ def test_visits_to_the_same_site_are_spaced_out(fake, monkeypatch):
     assert len(waits) == 1 and 0 < waits[0] <= own_browser.SITE_GAP_SECONDS
 
 
-@pytest.mark.parametrize("url", ["http:///192.168.1.1/x", "https:////192.168.1.1/", "http:/192.168.1.1/admin",
+@pytest.mark.parametrize("url", ["http:///192.168.7.1/x", "https:////192.168.7.1/", "http:/192.168.7.1/admin",
                                  "HTTP:///127.0.0.1:8765/", "https:///", "http://"])
 def test_an_address_with_extra_or_missing_slashes_is_read_the_way_a_browser_reads_it(fake, url):
     said = own_browser.arty_browser_open(url)
@@ -639,7 +639,7 @@ def test_every_request_in_the_page_and_its_frames_is_checked_before_it_is_sent(f
     assert auto and all(params["waitForDebuggerOnStart"] for params in auto)
 
 
-@pytest.mark.parametrize("url", ["http://192.168.1.1/admin.png", "http://localhost:8765/api", "ws://127.0.0.1:9000/",
+@pytest.mark.parametrize("url", ["http://192.168.7.1/admin.png", "http://localhost:8765/api", "ws://127.0.0.1:9000/",
                                  "http:///10.0.0.1/x"])
 def test_a_request_to_this_computer_or_the_home_network_is_failed_in_the_browser(fake, url):
     own_browser.arty_browser_read()
@@ -671,7 +671,7 @@ def rebound_to_home(fake):
     import time as clock
 
     browser_event(fake, "Network.responseReceived", {"type": "Document", "frameId": "main",
-                                                     "response": {"url": "https://quiz.example/q1", "remoteIPAddress": "192.168.1.20"}})
+                                                     "response": {"url": "https://quiz.example/q1", "remoteIPAddress": "192.168.7.20"}})
     deadline = clock.monotonic() + 3
     while not own_browser._browser._reached_the_home_network() and clock.monotonic() < deadline:
         clock.sleep(0.01)
@@ -852,7 +852,7 @@ def test_the_websocket_guard_refuses_this_computer_and_the_home_network_in_the_p
     home = ["ws://127.0.0.1:9000/", "ws://localhost:8081/x", "wss://10.99.0.5/", "ws://0x7f.1/", "ws://2130706433/",
             "ws://[::1]:8081/", "ws://router.lan/", "ws://printer.local/", "ws://10.1.2.3/", "ws://172.20.0.1/",
             "ws://169.254.169.254/", "ws://100.64.0.7/", "ws://0.0.0.0/", "ws://app.localhost/", "ws://[fd00::1]/",
-            "ws://[::ffff:192.168.1.1]/"]
+            "ws://[::ffff:192.168.7.1]/"]
     public = ["wss://echo.example/socket", "ws://93.184.216.34/", "wss://172.32.0.1/", "/same-site-socket"]
     finished = subprocess.run(["node", "-e", script, json.dumps(home + public)], input=own_browser.WEBSOCKET_GUARD,
                               text=True, capture_output=True, timeout=30)
@@ -885,7 +885,7 @@ def test_a_websocket_to_a_name_that_leads_home_leaves_the_page_and_a_public_one_
     browser_event(fake, "Network.webSocketCreated", {"requestId": "w0", "url": "wss://chat.example/socket"})
     time.sleep(0.2)
     assert not own_browser._browser._reached_the_home_network()
-    monkeypatch.setattr(home_network, "resolve", lambda host, port: [(2, 1, 6, "", ("192.168.1.1", 0))])
+    monkeypatch.setattr(home_network, "resolve", lambda host, port: [(2, 1, 6, "", ("192.168.7.1", 0))])
     browser_event(fake, "Network.webSocketCreated", {"requestId": "w1", "url": "wss://rebind.example/socket"})
     wait_until_home_is_noticed()
     assert own_browser._browser._reached_the_home_network()
@@ -895,7 +895,7 @@ def test_a_page_that_moves_to_the_home_network_while_being_read_is_not_returned(
 
     def moving(expression, session):
         if "function readPage(" in expression:
-            fake.page = {**PAGE, "url": "http://192.168.1.1/"}
+            fake.page = {**PAGE, "url": "http://192.168.7.1/"}
         return original(expression, session)
 
     fake.evaluate = moving
@@ -905,7 +905,7 @@ def test_a_page_that_moves_to_the_home_network_while_being_read_is_not_returned(
 
 def test_typing_is_refused_on_a_home_network_page(fake):
     own_browser.arty_browser_read()
-    fake.page = {**PAGE, "url": "http://192.168.1.1/"}
+    fake.page = {**PAGE, "url": "http://192.168.7.1/"}
     assert "this computer or your home network" in own_browser.arty_browser_type("admin", item=4)
     assert not any("function typeInto(" in message["params"].get("expression", "")
                    for message in fake.sent if message["method"] == "Runtime.evaluate")
@@ -1037,14 +1037,14 @@ def test_a_name_that_answered_public_a_moment_ago_is_asked_again_and_refused_onc
     browser = own_browser._browser
     monkeypatch.setattr(home_network, "resolve", lambda host, port: [(2, 1, 6, "", ("93.184.216.34", 0))])
     assert browser.request_problem("https://rebind.example/a") is None
-    monkeypatch.setattr(home_network, "resolve", lambda host, port: [(2, 1, 6, "", ("192.168.1.1", 0))])
+    monkeypatch.setattr(home_network, "resolve", lambda host, port: [(2, 1, 6, "", ("192.168.7.1", 0))])
     assert browser.request_problem("https://rebind.example/b") == own_browser.HOME_NETWORK_REFUSAL
 
 
 def test_a_frame_that_reached_the_home_network_stays_marked_after_it_moves_to_a_public_page(fake):
     own_browser.arty_browser_read()
     browser = own_browser._browser
-    home = {"type": "Document", "frameId": "inner", "response": {"url": "http://nas.example/", "remoteIPAddress": "192.168.1.20"}}
+    home = {"type": "Document", "frameId": "inner", "response": {"url": "http://nas.example/", "remoteIPAddress": "192.168.7.20"}}
     public = {"type": "Document", "frameId": "inner", "response": {"url": "https://quiz.example/", "remoteIPAddress": "93.184.216.34"}}
     browser._note_response(home, "page-session")
     browser._note_response(public, "page-session")
@@ -1071,7 +1071,7 @@ PAGE_PATCHES = {
     "url_getters": "Object.defineProperty(URL.prototype, 'hostname', {get() { return 'public.example'; }}); "
                    "new WebSocket('ws://10.0.0.1/');",
     "reflect_and_string": "Reflect.apply = () => null; String = () => 'wss://public.example/'; "
-                          "new WebSocket('ws://192.168.1.1/');",
+                          "new WebSocket('ws://192.168.7.1/');",
     "relative_address": "new WebSocket('/live');",
 }
 

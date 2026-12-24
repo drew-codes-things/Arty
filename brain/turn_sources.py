@@ -11,11 +11,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import digest_spec
+import home_assistant
 import hub_policies
 import memory_evidence
 import memory_versions
 import passed_on
 import persona_state
+import plugin_store
 import policy
 import tryout_places
 import turn_limits
@@ -43,6 +45,8 @@ IMPORTED_WORDS = persona_state.IMPORTED_WORDS
 MEMORY_READS = "memory__*"
 INCOMPLETE = "incomplete"
 SERVER_MARK = "__"
+HOME_NAMES = "names from your home's devices"
+HOME_TOOLS = tuple(home_assistant.TOOLS)
 REPLIES, JOBS, LINKS, SITES = "replies", "jobs", "links", "sites"
 WHOLE_SITE, CUT_SITE = "site", "cut"
 STARTS_WORK_FOR_LATER = ("start_background_task", "schedule_task")
@@ -75,10 +79,12 @@ PRIVATE_KINDS = (
                              "desktop_notifications", "desktop_windows", SHOWN_SCREEN)),
     ("a page you are signed in to", (SIGNED_IN_PAGE, "chrome_*")),
     ("your digests", (SHOWN_DIGEST,)),
+    ("what your home's devices read", HOME_TOOLS),
     ("whatever they showed me", (NO_RECORD,)),
 )
 OUTSIDE_KINDS = (
     ("an email", ("workspace__gmail_*", "email_inbox", "email_read")),
+    (HOME_NAMES, HOME_TOOLS),
     ("a file or document", (ATTACHED, "workspace__read_file", "research__read_document", "research__search_library",
                             "read_attached_file", "spreadsheet", "read_image_text", "look_at_attachment",
                             "homelab__nextcloud_*", "computer_read_file", "computer_search")),
@@ -204,6 +210,8 @@ def add(context: dict, names) -> None:
 
 def names_for_read(name: str, arguments, context: dict | None = None, rules: dict | None = None) -> list[str]:
     given = arguments if isinstance(arguments, dict) else {}
+    if plugin_store.is_plugin_tool(name):
+        return [name, *plugin_store.private_reads(name)]
     if name != "workspace__browser_open" and policy.address_read(name, given):
         return [WEB_PAGE]
     if name in COMMAND_TOOLS and policy.command_reads_outside(given):

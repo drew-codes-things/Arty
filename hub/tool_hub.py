@@ -55,6 +55,7 @@ WEB_READING_TOOLS = {("fetch", "fetch"): "url", ("research", "read_document"): "
 WEB_SCHEMES = ("http://", "https://")
 CLICK_BY_SIGHT = ("workspace", "browser_sight_click")
 OWN_APP_REFUSAL = "{host} is one of the user's own apps behind the starfire sign-in, so the tools never read it"
+HOME_ADDRESS_HEADER, HOME_ADDRESS_META = "X-Arty-Home-Address", "arty/home_address"
 PUBLIC_PROXY_MARK = "{public_proxy}"
 ENGINE_URL = "http://127.0.0.1:11438"
 ENGINE_URL_VARIABLE, ENGINE_KEY_VARIABLE = "ARTY_ENGINE_URL", "ARTY_ENGINE_KEY"
@@ -419,7 +420,7 @@ class ToolServer:
             raise ServerUnavailable(self.name)
         return openapi_document(self.name, self.tools)
 
-    async def call(self, tool: str, arguments: dict):
+    async def call(self, tool: str, arguments: dict, home_address: str = ""):
         session = self.session
         if session is None:
             raise ServerUnavailable(self.name)
@@ -427,7 +428,8 @@ class ToolServer:
             raise UnknownTool(tool)
         self.calls_running += 1
         try:
-            return await session.call_tool(tool, arguments, read_timeout_seconds=CALL_TIMEOUT_SECONDS)
+            return await session.call_tool(tool, arguments, read_timeout_seconds=CALL_TIMEOUT_SECONDS,
+                                           meta={HOME_ADDRESS_META: home_address} if home_address else None)
         except MCPError as error:
             if error.code == CONNECTION_CLOSED:
                 self.broken.set()
@@ -465,8 +467,8 @@ class Hub:
     def openapi(self, server: str) -> dict:
         return self.servers[server].openapi()
 
-    def call(self, server: str, tool: str, arguments: dict):
-        return self.run(self.servers[server].call(tool, arguments), CALL_TIMEOUT_SECONDS + CALL_GRACE_SECONDS)
+    def call(self, server: str, tool: str, arguments: dict, home_address: str = ""):
+        return self.run(self.servers[server].call(tool, arguments, home_address), CALL_TIMEOUT_SECONDS + CALL_GRACE_SECONDS)
 
 
 def host_of(url) -> str:
@@ -604,7 +606,7 @@ def handler_for(hub: Hub, key: str, own_apps: Path | None = None):
                 return 200, refusal
             log.info("calling %s/%s", server, tool)
             try:
-                return result_response(hub.call(server, tool, arguments))
+                return result_response(hub.call(server, tool, arguments, self.headers.get(HOME_ADDRESS_HEADER, "")))
             except ServerUnavailable:
                 return 503, error_body(f"tool server {server} is not running")
             except UnknownTool:

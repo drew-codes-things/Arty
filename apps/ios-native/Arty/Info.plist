@@ -6,6 +6,25 @@
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
 	<string>Arty</string>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>arty.refresh</string>
+	</array>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Files to send to Arty</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.data</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -20,6 +39,8 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSAppTransportSecurity</key>
@@ -32,12 +53,21 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Arty connects to your Arty server on your local network.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Arty uses the microphone so you can talk to Arty.</string>
+	<string>Arty uses the microphone so you can talk to Arty, call it and record lectures.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Arty saves a picture to your photos when you choose Save Image.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Arty turns what you say into text, on this iPhone when it can.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
 		<false/>
 	</dict>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+		<string>fetch</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

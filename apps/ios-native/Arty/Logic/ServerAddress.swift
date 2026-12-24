@@ -1,6 +1,5 @@
 import Foundation
 
-let iosPagePath = "/ios/"
 let setupCodeFirstVersion = 1
 let setupCodeLastVersion = 2
 
@@ -32,7 +31,6 @@ extension AddressError {
 
 struct ServerTarget: Equatable {
     let origin: String
-    let pageURL: URL
     let warning: String?
 }
 
@@ -51,11 +49,30 @@ func isCanonicalIPv4Part(_ part: Substring) -> Bool {
     return (0...255).contains(value)
 }
 
+private let hostNameCharacters = Set("abcdefghijklmnopqrstuvwxyz0123456789-_")
+private let digits = Set("0123456789")
+private let hexDigits = Set("0123456789abcdef")
+private let ipv6GroupLength = 4
+
+private func isNumberForAnAddress(_ name: String) -> Bool {
+    name.allSatisfy(digits.contains) || (name.hasPrefix("0x") && name.dropFirst(2).allSatisfy(hexDigits.contains))
+}
+
+private func isPlainLocalName(_ name: String) -> Bool {
+    !name.isEmpty && name.allSatisfy(hostNameCharacters.contains) && !isNumberForAnAddress(name)
+}
+
+private func isLocalIPv6(_ name: String) -> Bool {
+    let first = name.prefix { $0 != ":" }
+    if name == "::1" { return true }
+    return first.count == ipv6GroupLength && (first == "fe80" || first.hasPrefix("fc") || first.hasPrefix("fd"))
+}
+
 func isLocalNetworkHost(_ host: String) -> Bool {
     let name = normalizedHost(host)
     if name == "localhost" || name.hasSuffix(".local") { return true }
-    if !name.contains(".") && !name.contains(":") { return true }
-    if name.contains(":") { return name == "::1" || name.hasPrefix("fe80:") || name.hasPrefix("fc") || name.hasPrefix("fd") }
+    if !name.contains(".") && !name.contains(":") { return isPlainLocalName(name) }
+    if name.contains(":") { return isLocalIPv6(name) }
     let pieces = name.split(separator: ".", omittingEmptySubsequences: false)
     guard pieces.count == 4, pieces.allSatisfy(isCanonicalIPv4Part) else { return false }
     let parts = pieces.compactMap { Int($0) }
@@ -82,10 +99,10 @@ func parseServerAddress(_ typed: String) -> Result<ServerTarget, AddressError> {
     parts.path = ""
     parts.query = nil
     parts.fragment = nil
-    guard let origin = parts.string, let page = URL(string: origin + iosPagePath) else {
+    guard let origin = parts.string, URL(string: origin) != nil else {
         return .failure(.notWebAddress)
     }
-    return .success(ServerTarget(origin: origin, pageURL: page, warning: isPlainHttp ? lanHttpWarning : nil))
+    return .success(ServerTarget(origin: origin, warning: isPlainHttp ? lanHttpWarning : nil))
 }
 
 func addressFromScannedCode(_ scanned: String) -> Result<String, AddressError> {
@@ -125,20 +142,4 @@ func isSameOrigin(scheme: String?, host: String?, port: Int?, origin: String) ->
 
 func isSameOrigin(_ url: URL, as origin: String) -> Bool {
     isSameOrigin(scheme: url.scheme, host: url.host, port: url.port, origin: origin)
-}
-
-enum LinkDecision: Equatable {
-    case loadInApp
-    case openInSafari
-    case refuse
-}
-
-func decideLink(_ url: URL, origin: String) -> LinkDecision {
-    guard let scheme = url.scheme?.lowercased() else { return .refuse }
-    if scheme == "about" || scheme == "blob" { return .loadInApp }
-    if scheme == "http" || scheme == "https" {
-        return isSameOrigin(url, as: origin) ? .loadInApp : .openInSafari
-    }
-    if scheme == "mailto" || scheme == "tel" { return .openInSafari }
-    return .refuse
 }
