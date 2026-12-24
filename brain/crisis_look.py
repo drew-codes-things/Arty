@@ -52,6 +52,7 @@ LEFT_OUT = " [...] "
 OWNERS_TALK, START_ONLY = "talk", "start"
 FILTER_SECONDS = 0.5
 FILTER_SECONDS_AT_THE_END = 1.5
+FILTER_SECONDS_FOR_A_GUEST = crisis_meaning.MESSAGE_SECONDS + 1
 HOLD_SECONDS = 12
 LOOK_SECONDS = 15
 LOOK_ALONE_SECONDS = 8
@@ -163,7 +164,8 @@ def asked_of_the_model(words: str, body: dict | None, model: str, seconds: float
 
 class Look:
     def __init__(self, words: str = "", earlier: str = "", heard: str = NOTHING, tell=lambda level: None, newest: str = "",
-                 after: str = OWNERS_TALK, may_mark: bool = False):
+                 after: str = OWNERS_TALK, may_mark: bool = False, is_a_guests: bool = False):
+        self.is_a_guests = is_a_guests
         self.words, self.earlier, self.level, self.heard_by_the_lists = words, earlier, heard, heard
         self.newest, self.tell, self.model, self.after = newest or words, tell, "", after
         self.has_reported_words = bool(crisis_words.level_of_reported_words(self.newest))
@@ -196,7 +198,9 @@ class Look:
             if not self.may_be_danger:
                 keep_verdict(self.key, NOTHING)
         except FAILURES as error:
-            log.warning("the filter before the second look failed (%s); the word lists alone decide", type(error).__name__)
+            log.warning("the filter before the second look failed (%s); %s", type(error).__name__,
+                        "the model is asked" if self.is_a_guests else "the word lists alone decide")
+            self.may_be_danger = self.is_a_guests
         with self.lock:
             self.filtered.set()
             goes_on = self.asks_beside and self.may_be_danger
@@ -263,7 +267,7 @@ class Look:
         return is_set
 
     def settle(self) -> str:
-        if self.is_wanted and not self.waits_once(self.filtered, FILTER_SECONDS_AT_THE_END):
+        if self.is_wanted and not self.waits_once(self.filtered, FILTER_SECONDS_FOR_A_GUEST if self.is_a_guests else FILTER_SECONDS_AT_THE_END):
             log.warning("the filter before the second look was too slow; the word lists alone decide")
         elif self.is_wanted and self.may_be_danger:
             self.ask(None, LOOK_ALONE_SECONDS)
@@ -318,5 +322,5 @@ def gently(body: dict) -> dict:
     return {**body, "messages": messages}
 
 
-def level_of(words: str, earlier: str, heard: str, newest: str = "") -> str:
-    return Look(words, earlier, heard, newest=newest, after=START_ONLY).start().settle()
+def level_of(words: str, earlier: str, heard: str, newest: str = "", is_a_guests: bool = False) -> str:
+    return Look(words, earlier, heard, newest=newest, after=START_ONLY, is_a_guests=is_a_guests).start().settle()

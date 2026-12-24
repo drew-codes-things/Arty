@@ -2144,7 +2144,9 @@ class Handler(BaseHTTPRequestHandler):
             group_chat.refuse_a_speaker(body)
             tryouts.refuse_here(body)
             messages, limits = valid_messages(body.get("messages")), turn_limits.requested(body)
-            with room_gate.turn(room.turn_seconds(messages), room.hourly_allowance()) as turn_time, turn_limits.for_turn(limits):
+            is_a_guest = engine_guard.engine_version.carries_on()
+            with (room_gate.turn(room.turn_seconds(messages), room.hourly_allowance(), is_a_guest) as turn_time,
+                  turn_limits.for_turn(limits)):
                 reply = room.room_turn(messages, room_gate.owner, turn_time, body.get("max_tokens"))
             log.info("answered the room after %s", ", ".join(reply.tools_used) or "no steps")
             self.send_json(200, room.completion(reply.answer))

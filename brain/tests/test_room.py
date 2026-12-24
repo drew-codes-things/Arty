@@ -689,13 +689,18 @@ class RoomKeyOverHttp(Server):
         self.assertEqual((status, body), (401, wrong_body))
         self.assertEqual(wrong_status, 401)
 
-    def test_an_owner_chat_holds_room_turns_back(self):
-        with unittest.mock.patch.object(brain, "turn_answer", side_effect=lambda *a, **k: (
+    def status_of_a_room_turn_during_an_owner_chat(self, carries_on):
+        with unittest.mock.patch.object(brain.engine_guard.engine_version, "carries_on", return_value=carries_on), \
+                unittest.mock.patch.object(brain, "turn_answer", side_effect=lambda *a, **k: (
                 (self.as_room("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}]})[0], [], {}, None))), \
                 unittest.mock.patch.object(brain, "room_gate", room.Gate(owner=brain.owner_activity)), \
                 unittest.mock.patch.object(room, "room_turn", return_value=room.RoomReply("Hi.", [])):
             status_during, _, _, _ = brain.run_turn([{"role": "user", "content": "hello"}])
-        self.assertEqual(status_during, 429)
+        return status_during
+
+    def test_an_owner_chat_holds_room_turns_back_unless_the_engine_carries_them_on(self):
+        self.assertEqual(self.status_of_a_room_turn_during_an_owner_chat(carries_on=False), 429)
+        self.assertEqual(self.status_of_a_room_turn_during_an_owner_chat(carries_on=True), 200)
 
     def test_a_room_key_equal_to_a_main_key_is_refused(self):
         with unittest.mock.patch.object(api_keys, "BRAIN_KEY", "same-key"):

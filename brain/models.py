@@ -306,13 +306,17 @@ def _engine(path: str, body: dict | None = None, timeout: int = 30):
     if body is not None and path in ("/api/chat", "/api/generate"):
         import engine_guard
         import online_sharing
-        body = online_sharing.on_its_way_out(path, body)
+        body = engine_guard.marked_for_its_asker(path, online_sharing.on_its_way_out(path, body))
         engine_guard.wait_for_manual_rpc(str(body.get("model") or ""))
     data = json.dumps(body).encode() if body is not None else None
     request = engine_key.sign(urllib.request.Request(f"{ARTY_ENGINE_URL}{path}", data=data,
                                                      headers={"Content-Type": "application/json"}))
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.loads(response.read() or b"{}")
+
+
+def engine_version(timeout: int) -> dict:
+    return _engine("/api/version", timeout=timeout)
 
 
 def _parameter_billions(details: dict) -> float:

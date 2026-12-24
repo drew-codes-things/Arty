@@ -3,6 +3,8 @@ import importlib
 import urllib.error
 from dataclasses import dataclass
 
+import models
+
 from api_support import ApiError
 
 ADDON = "local_addon"
@@ -46,6 +48,10 @@ def choose(config: dict, kind: str, skill: str, needed_tokens: int, seconds_left
     if found := router():
         return found.choose(config, kind, skill, needed_tokens, seconds_left, reply_tokens)
     return RoomPick(config["model"], MAIN, NO_ROUTER_REASON)
+
+
+def needs_a_load(config: dict, pick: RoomPick) -> bool:
+    return pick.model != config["model"] and not models.is_loaded(pick.model)
 
 
 def safe_main(config: dict) -> str:

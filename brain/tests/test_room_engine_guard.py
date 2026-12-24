@@ -43,10 +43,22 @@ class FakeEngine(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        self.server.engine.asked.append(self.path)
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(self.server.engine.version).encode())
+
     def do_POST(self):
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
         engine = self.server.engine
+        engine.posted.append((self.path, body))
+        if self.path == "/api/embed":
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"embeddings": [engine.meaning for _ in body["input"]]}).encode())
+            return
         engine.bodies.append(body)
         engine.outside_busy.append(engine_guard.outside_work.is_busy())
         script = engine.scripts.pop(0) if engine.scripts else [(0, chat_line("ok", True))]
@@ -70,6 +82,8 @@ class FakeEngine(http.server.BaseHTTPRequestHandler):
 class Engine:
     def __init__(self):
         self.bodies, self.outside_busy, self.scripts = [], [], []
+        self.version, self.asked = {"version": "1"}, []
+        self.posted, self.meaning = [], [1.0, 0.0]
         self.hung_up = threading.Event()
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeEngine)
         self.server.daemon_threads = True

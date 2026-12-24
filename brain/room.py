@@ -80,6 +80,7 @@ ROOM_CONFIG_KEY = "room"
 RESUME_QUIET_SECONDS = 10
 RESUME_POLL_SECONDS = 1.0
 MOST_PAUSES = 3
+PAUSE_SECONDS_IN_DANGER = 5
 OWNER_QUIET_SECONDS = 300
 ROOM_TIME_ZONE = "UTC"
 CRISIS_TOOL = "safety_self_harm"
@@ -255,18 +256,38 @@ class TurnTime:
     clock: object = time.monotonic
     started: float = 0.0
     paused: float = 0.0
+    is_a_guest: bool = False
+    pause_began: float | None = None
 
     def __post_init__(self):
         self.started = self.started or self.clock()
 
     def used(self) -> float:
-        return max(0.0, self.clock() - self.started - self.paused)
+        return max(0.0, self.clock() - self.started - self.paused_for())
 
     def left(self) -> float:
         return max(0.0, self.seconds - self.used())
 
     def charge(self) -> float:
         return min(self.used(), self.seconds)
+
+    def is_paused(self) -> bool:
+        return self.pause_began is not None
+
+    def this_pause(self) -> float:
+        began = self.pause_began
+        return self.clock() - began if began is not None else 0.0
+
+    def paused_for(self) -> float:
+        began = self.pause_began
+        return self.paused + (self.clock() - began if began is not None else 0.0)
+
+    def note_engine_pause(self, is_paused: bool) -> None:
+        if is_paused and self.pause_began is None:
+            self.pause_began = self.clock()
+            log.info("a room turn waits while the owner uses the model")
+        elif not is_paused and self.pause_began is not None:
+            self.paused, self.pause_began = self.paused_for(), None
 
     @contextlib.contextmanager
     def pause(self):
@@ -328,7 +349,7 @@ class Gate:
             self.requests.add()
 
     @contextlib.contextmanager
-    def turn(self, most_seconds: float = ROOM_TURN_SECONDS, per_hour: float = ROOM_SECONDS_PER_HOUR):
+    def turn(self, most_seconds: float = ROOM_TURN_SECONDS, per_hour: float = ROOM_SECONDS_PER_HOUR, is_a_guest: bool = False):
         with self.lock:
             self.spent.most_seconds = per_hour
             if (full := next((window for window in self.turns if window.is_full()), None)) is not None:
@@ -339,13 +360,13 @@ class Gate:
                 raise refused(429, TOO_MUCH_TIME, logging.WARNING,
                               "room turn refused: hourly time budget used (%.0f of %.0f s)",
                               self.spent.seconds_spent(), self.spent.most_seconds)
-            if self.owner.is_active():
+            if engine_guard.manual_rpc_busy() if is_a_guest else self.owner.is_active():
                 raise refused(429, OWNER_BUSY, logging.INFO, "%s", owner_busy_reason(self.owner))
             if not self.answering.acquire(blocking=False):
                 raise refused(429, BUSY, logging.INFO, "room turn refused: another room turn is still running")
             for window in self.turns:
                 window.add()
-            turn_time = TurnTime(min(most_seconds, self.spent.seconds_left()), self.clock)
+            turn_time = TurnTime(min(most_seconds, self.spent.seconds_left()), self.clock, is_a_guest=is_a_guest)
         try:
             yield turn_time
         finally:
@@ -553,6 +574,8 @@ class RoomTurn:
     works_without_tools: bool = False
     person_notes: str = ""
     newest_question: str = ""
+    is_on_another_model: bool = False
+    longest_pause: float = float("inf")
 
     @functools.cached_property
     def thread_stems(self) -> frozenset:
@@ -585,7 +608,18 @@ class RoomTurn:
     def kind(self) -> str:
         return self.app.kind
 
+    @property
+    def is_a_guest(self) -> bool:
+        return self.turn_time.is_a_guest and not self.is_on_another_model
+
+    def leaves_the_card_alone(self) -> bool:
+        if not self.turn_time.is_a_guest:
+            return False
+        return self.owner.is_active() if self.owner else engine_guard.outside_work.is_busy()
+
     def busy(self) -> bool:
+        if self.is_a_guest:
+            return engine_guard.manual_rpc_busy()
         return self.owner.is_busy() if self.owner else engine_guard.outside_work.is_busy()
 
     def hold_until(self) -> float:
@@ -630,12 +664,21 @@ def turn_model(config: dict, turn: RoomTurn, conversation: list[dict], seconds: 
             tokens = needed_tokens(config, conversation, turn.kind) if room_models.is_on(config) else 0
             turn.pick = room_models.choose(config, turn.kind, turn.app.skill, tokens, seconds, config["options"]["num_predict"])
         pick = turn.pick
+        if turn.leaves_the_card_alone() and room_models.needs_a_load(config, pick):
+            pick = pick_on_the_card(config)
         switched = room_models.use(config, pick)
     except room_models.SWITCH_ERRORS as error:
         log.warning("switching the room model failed, staying on the main model: %s", error)
         return use_safe_main(config)
     log.info("room %s turn on %s: %s", turn.kind, config["model"], pick.reason)
     return switched
+
+
+def pick_on_the_card(config: dict) -> room_models.RoomPick:
+    pick = room_models.RoomPick(room_models.safe_main(config), room_models.FALLBACK, "the owner uses the model on the card")
+    if room_models.needs_a_load(config, pick):
+        raise room_models.NoSafeModel("the owner uses the card and no model allowed in the room is on it")
+    return pick
 
 
 def use_safe_main(config: dict) -> bool:
@@ -657,7 +700,9 @@ def turn_tools(app: room_text.AppTurn, searches: bool = True) -> frozenset:
 def attempt(config: dict, turn: RoomTurn) -> RoomReply:
     main_config = dict(turn.held.get("main_config") or config)
     config = dict(turn.held.get("config") or config)
-    guard = engine_guard.Guard(turn.deadline(), turn.busy, turn.turn_time.clock)
+    turn.is_on_another_model = bool(turn.held)
+    guard = engine_guard.Guard(turn.deadline(), turn.busy, turn.turn_time.clock, longest=turn.hold_until(),
+                               longest_pause=turn.longest_pause, pauses=turn.turn_time if turn.turn_time.is_a_guest else None, paused_before=turn.turn_time.paused_for())
     conversation = with_focus(with_person_notes(with_scratchpad(turn.conversation, turn.pad), turn.person_notes), turn.focus)
     state = {"messages": conversation, "context": {"untrusted": True}, "groups": []}
     switched = False
@@ -665,7 +710,7 @@ def attempt(config: dict, turn: RoomTurn) -> RoomReply:
 
     def interrupted() -> bool:
         guard.interrupted = guard.interrupted or turn.busy()
-        return guard.interrupted
+        return guard.interrupted or guard.is_out_of_time()
     try:
         with engine_guard.guarded(guard), web_pages.paced_by(web_pages.ROOM_PACING):
             guard.check()
@@ -674,9 +719,10 @@ def attempt(config: dict, turn: RoomTurn) -> RoomReply:
             if looked_up[2]:
                 return RoomReply(looked_up[2], list(looked_up[0]))
             switched = turn_model(config, turn, conversation, guard.seconds_left())
+            turn.is_on_another_model = turn.is_on_another_model or switched
             run = agent_loop.AgentRun(client_system=room_system(turn.kind), looked_up=looked_up, allowed_tools=tools,
-                                      room=True, room_question=turn.newest_question, deadline=guard.deadline,
-                                      is_interrupted=interrupted)
+                                      room=True, room_question=turn.newest_question,
+                                      deadline=None if guard.pauses else guard.deadline, is_interrupted=interrupted)
             outcome = agent_loop.run_agent(config, state, run=run)
             if outcome.get("out_of_time") and guard.interrupted:
                 raise engine_guard.Preempted("outside work started between steps")
@@ -744,6 +790,9 @@ def answer_with_pauses(config: dict, turn: RoomTurn) -> RoomReply:
             if not resumed:
                 break
             log.info("picking the room %s turn back up", turn.kind)
+        except engine_guard.PausedTooLong:
+            log.info("gave up a room %s turn: the owner used the model for longer than the room waits", turn.kind)
+            break
     keep_for_later(turn)
     return RoomReply(room_text.PASS, [])
 
@@ -841,6 +890,8 @@ def given_up_late(turn: RoomTurn, reply: RoomReply) -> RoomReply:
 
 def answered_turn(messages: list, turn: RoomTurn) -> RoomReply:
     danger = danger_heard(messages, turn)
+    if danger:
+        turn.longest_pause = PAUSE_SECONDS_IN_DANGER
     try:
         if danger in safety.FIXED_REPLIES:
             return RoomReply(help_in_a_room(messages, danger), [CRISIS_TOOL])
@@ -868,7 +919,22 @@ def danger_heard(messages: list, turn: RoomTurn) -> str:
     screened = text_to_screen(newest)
     heard = crisis_words.worst(crisis_words.level_after(text, earlier) for text in (screened, latest))
     speaker = IS_A_PERSON.match(latest)
-    return crisis_look.level_of(latest[speaker.end():], earlier, heard, screened) if speaker else heard
+    return looked_at_closely(turn, latest[speaker.end():], earlier, heard, screened) if speaker else heard
+
+
+def looked_at_closely(turn: RoomTurn, words: str, earlier: str, heard: str, screened: str) -> str:
+    if not engine_guard.is_for_a_guest():
+        return crisis_look.level_of(words, earlier, heard, screened)
+    time_of = turn.turn_time
+    guard = engine_guard.Guard(time_of.clock() + crisis_look.LOOK_ALONE_SECONDS + crisis_look.FILTER_SECONDS_FOR_A_GUEST, clock=time_of.clock,
+                               pauses=time_of, paused_before=time_of.paused_for(), longest=turn.hold_until(),
+                               longest_pause=PAUSE_SECONDS_IN_DANGER if heard else float("inf"))
+    try:
+        with engine_guard.guarded(guard):
+            return crisis_look.level_of(words, earlier, heard, screened, is_a_guests=True)
+    except engine_guard.TurnStopped as error:
+        log.warning("the second look at a guest's message was given up (%s); the word lists alone decide", error)
+        return heard
 
 
 def help_in_a_room(messages: list, danger: str, written: str = "") -> str:
@@ -956,7 +1022,8 @@ def room_turn(messages: list, owner: OwnerActivity | None = None, turn_time: Tur
                     works_without_tools=turn_limits.answers_only(), newest_question=newest_question(messages, app.me),
                     room_messages=sum(1 for message in messages if message.get("role") != "system"))
     try:
-        reply = answered_turn(messages, turn)
+        with engine_guard.for_a_guest(turn.turn_time.is_a_guest):
+            reply = answered_turn(messages, turn)
     except TURN_FAILURES as error:
         log.warning("a room %s turn could not finish, passing instead: %r", app.kind, error)
         reply = RoomReply(room_text.PASS, [])
