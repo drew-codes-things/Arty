@@ -168,7 +168,7 @@ pct exec "$1" -- bash -c 'set -e
 [ ! -e /var/backups/arty-own-account/now/unfinished ] || { echo "deploy stopped before installing anything: a change of the account the brain runs as is unfinished. In the container, run arty-own-account --undo to go back to root or arty-own-account --apply to give it its own account, and deploy again" >&2; exit 1; }
 [ -x /opt/ai-hub/bin/python ] || { echo "the tool hub needs its venv first: python3 -m venv /opt/ai-hub && /opt/ai-hub/bin/pip install mcp==2.3.0" >&2; exit 1; }
 cd /root && rm -rf deploy && mkdir deploy && tar xzf ai-deploy.tgz -C deploy && rm ai-deploy.tgz
-home_owned=".model, .allow_toolless_models, .arty_models, .coding_model, .vision_model, .audio_model, .helper_models, .solo_models, .model_strengths, .model_labels, .model_aliases, .model_windows.num_ctx, .agent_options.models, .manual_rpc_models"
+home_owned=".model, .allow_toolless_models, .arty_models, .coding_model, .vision_model, .audio_model, .helper_models, .solo_models, .model_strengths, .model_labels, .model_aliases, .model_windows.num_ctx, .agent_options.models, .manual_rpc_models, .site_grading.enabled"
 extra_home_owned=deploy/home-owned-extra.txt
 if [ -s "$extra_home_owned" ]; then
   ! LC_ALL=C grep -aqvxE "\.[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*" "$extra_home_owned" || { echo "deploy stopped before installing anything: $extra_home_owned has a line that is not a setting path such as .name or .name.part" >&2; exit 1; }

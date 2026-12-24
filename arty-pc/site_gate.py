@@ -26,6 +26,7 @@ MOST_BYTES = 200 * MEGABYTE
 MOST_REQUESTS = 5000
 WAIT_SECONDS = 15
 LINGER_SECONDS = 1
+PAUSES_AFTER_A_RESET = (0.3, 1)
 CUT_SECONDS, TEAR_SECONDS = 0.5, 1
 LOOK_SECONDS = 0.1
 CHUNK_BYTES = 64 * 1024
@@ -103,9 +104,9 @@ class Places(public_proxy.Destinations):
         self.home = home
         self.at_home = public_proxy.Destinations(own_apps, resolve, lambda address: is_public(address) or is_on_the_home_network(address))
 
-    def address_of(self, page: web_host.PageAddress) -> str:
+    def addresses_of(self, page: web_host.PageAddress) -> list[str]:
         places = self.at_home if site_of(page) == self.home else self
-        return places.address_for(page.host, page.port)
+        return places.addresses_for(page.host, page.port)
 
 
 def cut(line: socket.socket) -> None:
@@ -286,9 +287,23 @@ class GateHandler(public_proxy.ProxyHandler):
             self.say_no(Stop(ADDRESS, method, url, ""))
             return
         refuse_what_is_not_reading(method, {name.lower(): value for name, value in headers})
-        address = self.server.address_of(page)
+        addresses = self.server.addresses_of(page)
         packing = "identity" if any(name.lower() == "range" for name, _ in headers) else "gzip"
-        site = self.connected(page, address)
+        answer = self.answer_to(method, page, addresses, packing, headers)
+        self.give_back(method, url, answer)
+
+    def answer_to(self, method: str, page: web_host.PageAddress, addresses: list[str], packing: str, headers: list[tuple[str, str]]) -> http.client.HTTPResponse:
+        for pause in PAUSES_AFTER_A_RESET:
+            try:
+                return self.first_answer(method, page, addresses, packing, headers)
+            except ConnectionResetError:
+                time.sleep(pause)
+                self.server.count_request()
+                self.server.refuse_past_a_limit()
+        return self.first_answer(method, page, addresses, packing, headers)
+
+    def first_answer(self, method: str, page: web_host.PageAddress, addresses: list[str], packing: str, headers: list[tuple[str, str]]) -> http.client.HTTPResponse:
+        site = self.connected(page, addresses)
         upstream = http.client.HTTPConnection(page.host, page.port)
         upstream.auto_open, upstream.sock = 0, site
         upstream.putrequest(method, AFTER_THE_HOST.match(page.url)["rest"], skip_host=True, skip_accept_encoding=True)
@@ -298,10 +313,11 @@ class GateHandler(public_proxy.ProxyHandler):
         upstream.endheaders()
         answer = http.client.HTTPResponse(site, method=method)
         answer.begin()
-        self.give_back(method, url, answer)
+        return answer
 
-    def connected(self, page: web_host.PageAddress, address: str) -> SiteStream:
-        line = self.server.keep(self.server.connect((address, page.port), WAIT_SECONDS))
+    def connected(self, page: web_host.PageAddress, addresses: list[str]) -> SiteStream:
+        line = self.server.keep(public_proxy.first_that_answers(addresses, page.port, WAIT_SECONDS, self.server.connect))
+        line.settimeout(WAIT_SECONDS)
         if page.scheme == "http":
             return SiteStream(line, self.server.count_bytes)
         return SecureSiteStream(line, self.server.count_bytes, self.server.trusted, page.host)
@@ -360,11 +376,14 @@ class Gate(public_proxy.PublicProxy):
                 thread.join(max(0.0, ends - time.monotonic()))
 
     def process_request(self, request, client_address):
+        self.count_request()
+        super().process_request(request, client_address)
+
+    def count_request(self) -> None:
         with self.counting:
             self.requests += 1
             if self.requests > MOST_REQUESTS:
                 self.limit = self.limit or TOO_MANY_REQUESTS.format(requests=MOST_REQUESTS)
-        super().process_request(request, client_address)
 
     def process_request_thread(self, request, client_address):
         thread = threading.current_thread()
@@ -389,7 +408,7 @@ class Gate(public_proxy.PublicProxy):
         line.close()
         raise Stopped(FULL, self.limit)
 
-    def address_of(self, page: web_host.PageAddress) -> str:
+    def addresses_of(self, page: web_host.PageAddress) -> list[str]:
         lookup = concurrent.futures.Future()
         with self.counting:
             if self.is_over:
@@ -407,14 +426,18 @@ class Gate(public_proxy.PublicProxy):
     def look_up(self, page: web_host.PageAddress, lookup: concurrent.futures.Future) -> None:
         with contextlib.suppress(concurrent.futures.InvalidStateError):
             try:
-                lookup.set_result(self.destinations.address_of(page))
+                lookup.set_result(self.destinations.addresses_of(page))
             except Exception as error:
                 lookup.set_exception(error)
 
     def reach(self, place: tuple[str, int], seconds: float) -> socket.socket:
         line = self.keep(socket.socket(socket.AF_INET6 if ":" in place[0] else socket.AF_INET))
         line.settimeout(seconds)
-        line.connect(place)
+        try:
+            line.connect(place)
+        except OSError:
+            line.close()
+            raise
         return line
 
     def note(self, stop: Stop) -> None:

@@ -123,6 +123,16 @@ class PublicProxy(unittest.TestCase):
         self.assertEqual((status, body), (200, f"hello from site.test:{self.port} via /page"))
         self.assertEqual(self.asked, ["site.test"])
 
+    def test_the_next_checked_address_is_used_when_the_first_does_not_answer(self):
+        silent = "127.0.0.9"
+        proxy = public_proxy.started(public_proxy.Destinations(None, lambda host, port, **named: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port)) for address in (silent, SITE_ADDRESS)], lambda address: True))
+        self.addCleanup(proxy.server_close)
+        self.addCleanup(proxy.shutdown)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy.url}))
+        with opener.open(f"http://site.test:{self.port}/page", timeout=READ_SECONDS) as response:
+            self.assertEqual(response.status, 200)
+
     def test_a_redirect_within_public_sites_is_followed(self):
         self.assertEqual(self.read(f"http://site.test:{self.port}/to-site")[0], 200)
 
@@ -348,6 +358,64 @@ class ShippedConfig(unittest.TestCase):
         routed = tool_hub.through_the_public_proxy(servers, "http://127.0.0.1:1234")
         self.assertEqual(routed["fetch"].args, ["--proxy-url", "http://127.0.0.1:1234"])
         self.assertEqual(routed["workspace"].args, servers["workspace"].args)
+
+
+
+class EveryCheckedAddress(unittest.TestCase):
+    def tried(self, addresses, answering, seconds=8, slow=()):
+        asked, now = [], [100.0]
+
+        def connect(place, share):
+            asked.append((place[0], share))
+            if place[0] in slow:
+                now[0] += share
+                raise TimeoutError
+            if place[0] not in answering:
+                raise PermissionError("closed by the firewall")
+            return place
+
+        with unittest.mock.patch.object(public_proxy.time, "monotonic", lambda: now[0]):
+            try:
+                return public_proxy.first_that_answers(addresses, 443, seconds, connect), asked
+            except OSError as error:
+                return type(error), asked
+
+    def test_an_address_the_firewall_closes_is_passed_over(self):
+        found, asked = self.tried(["2001:db8::1", "198.51.100.1"], {"198.51.100.1"})
+        self.assertEqual(found, ("198.51.100.1", 443))
+        self.assertEqual(len(asked), 2)
+
+    def test_no_address_is_tried_once_the_time_is_over(self):
+        found, asked = self.tried(["2001:db8::1", "198.51.100.1"], {"198.51.100.1"}, 0)
+        self.assertEqual((found, asked), (TimeoutError, []))
+
+    def test_a_line_that_took_long_to_open_gets_its_full_time_again(self):
+        handler = object.__new__(public_proxy.ProxyHandler)
+        handler.server = unittest.mock.Mock()
+        handler.server.destinations.addresses_for.return_value = ["198.51.100.1", "198.51.100.2"]
+        with unittest.mock.patch.object(public_proxy, "first_that_answers") as opened:
+            handler.upstream("site.test", 443)
+        opened.return_value.settimeout.assert_called_once_with(public_proxy.CONNECT_SECONDS)
+
+    def test_the_first_address_that_answers_is_the_only_one_asked(self):
+        self.assertEqual(self.tried(["198.51.100.1", "198.51.100.2"], {"198.51.100.1", "198.51.100.2"})[1], [("198.51.100.1", 4)])
+
+    def test_a_silent_address_leaves_time_for_the_others_within_one_limit(self):
+        found, asked = self.tried(["2001:db8::1", "2001:db8::2", "198.51.100.1"], {"198.51.100.1"}, 9, {"2001:db8::1", "2001:db8::2"})
+        self.assertEqual((found, asked), (("198.51.100.1", 443), [("2001:db8::1", 3), ("2001:db8::2", 3), ("198.51.100.1", 3)]))
+
+    def test_when_none_answers_the_last_reason_is_told(self):
+        self.assertIs(self.tried(["2001:db8::1", "198.51.100.1"], set())[0], PermissionError)
+
+    def test_both_kinds_of_address_come_early_and_few_are_tried(self):
+        many = [f"2001:db8::{number}" for number in range(1, 6)] + ["198.51.100.1", "198.51.100.2"]
+        self.assertEqual(public_proxy.one_of_each_kind_first(many), ["2001:db8::1", "198.51.100.1", "2001:db8::2", "198.51.100.2"])
+        self.assertEqual(public_proxy.one_of_each_kind_first(["198.51.100.1", "2001:db8::1"]), ["198.51.100.1", "2001:db8::1"])
+
+    def test_one_address_at_home_refuses_the_whole_name(self):
+        found = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 443)) for address in ("93.184.216.34", "10.20.30.40")]
+        with self.assertRaises(public_proxy.Refused):
+            public_proxy.Destinations(None, lambda *place, **named: found).addresses_for("site.test", 443)
 
 
 if __name__ == "__main__":

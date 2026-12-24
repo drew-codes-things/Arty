@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import ssl
+import struct
 import sys
 import threading
 import time
@@ -310,13 +311,17 @@ class AtTheGate(Sites):
             return whole_answer(connection)
         return b""
 
+    def assert_it_was_cut_off(self, gate: site_gate.Gate, words: str, is_body: bool) -> None:
+        python_stopped_it = not is_body and [stop.kind for stop in gate.stopped] == [site_gate.NO_ANSWER]
+        self.assertTrue(words in gate.limit or python_stopped_it, (gate.limit, gate.stopped))
+
     def test_every_byte_a_site_sends_counts(self):
         for name, talk in (("continue", forever(b"", b"HTTP/1.1 100 Continue\r\n\r\n")),
                            ("trailers", forever(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n", b"X-More: y\r\n")),
                            ("body", forever(b"HTTP/1.1 200 OK\r\n\r\n", b"x"))):
             with self.subTest(name), unittest.mock.patch.object(site_gate, "MOST_BYTES", 2 * site_gate.MEGABYTE), self.gate_to(talk) as gate:
                 self.answer_through(gate, b"GET http://garden.test/ HTTP/1.1\r\n\r\n")
-                self.assertIn("the site sent more than 2 MB", gate.limit)
+                self.assert_it_was_cut_off(gate, "the site sent more than 2 MB", is_body=name == "body")
                 self.assertLess(gate.bytes, 3 * site_gate.MEGABYTE)
                 self.assertTrue(self.site.has_ended.wait(PATIENCE_SECONDS))
                 self.assertLess(self.site.sent, 20 * site_gate.MEGABYTE)
@@ -333,9 +338,71 @@ class AtTheGate(Sites):
                     received = 0
                     while received < MOST_READ_BYTES and (part := connection.recv(65536)):
                         received += len(part)
-                self.assertIn("the site sent more than 32 MB", gate.limit)
+                self.assert_it_was_cut_off(gate, "the site sent more than 32 MB", is_body=name != "trailers")
                 self.assertLess(tracemalloc.get_traced_memory()[1], MOST_GATE_MEMORY)
                 tracemalloc.stop()
+
+    def answer_after_resets(self, resets: int, talk=WHOLE_PAGE) -> tuple[bytes, int, list]:
+        listener, dialled = socket.create_server(("127.0.0.1", 0)), []
+        self.addCleanup(listener.close)
+
+        def serve():
+            with contextlib.suppress(OSError):
+                while True:
+                    line = listener.accept()[0]
+                    dialled.append(line)
+                    line.recv(65536)
+                    if len(dialled) <= resets:
+                        line.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    else:
+                        line.sendall(talk)
+                    line.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        places = site_gate.Places(None, None, self.browser.resolve)
+        with site_gate.Gate(places, self.browser.certificate, None, lambda place, seconds: socket.create_connection(listener.getsockname(), seconds)) as gate:
+            answer = self.answer_through(gate, b"GET http://garden.test/ HTTP/1.1\r\n\r\n")
+        return answer, len(dialled), [stop.kind for stop in gate.stopped]
+
+    def test_a_site_that_drops_a_connection_is_asked_again(self):
+        with unittest.mock.patch.object(site_gate, "PAUSES_AFTER_A_RESET", (0, 0)):
+            for resets in (0, 1, 2):
+                with self.subTest(resets=resets):
+                    answer, dialled, stopped = self.answer_after_resets(resets)
+                    self.assertTrue(answer.endswith(b"hi\r\n0\r\n\r\n"), answer)
+                    self.assertEqual((dialled, stopped), (resets + 1, []))
+            answer, dialled, stopped = self.answer_after_resets(9)
+            self.assertIn(b"502", answer)
+            self.assertEqual((dialled, stopped), (3, [site_gate.NO_ANSWER]))
+
+    def test_asking_again_counts_as_a_request(self):
+        with unittest.mock.patch.multiple(site_gate, PAUSES_AFTER_A_RESET=(0, 0), MOST_REQUESTS=2):
+            self.assertEqual(self.answer_after_resets(9)[1], 2)
+
+    def test_the_next_address_is_used_and_waited_for_when_the_first_is_closed(self):
+        site, asked = RawSite([WHOLE_PAGE]), []
+        self.addCleanup(site.listener.close)
+
+        def connect(place, seconds):
+            asked.append(place[0])
+            if place[0] == "2606:4700::1":
+                raise PermissionError("closed by the firewall")
+            self.line = site.connect(place, seconds)
+            return self.line
+
+        def resolve(host, port, **named):
+            return [(None, None, None, None, (address, port)) for address in ("2606:4700::1", "93.184.216.34")]
+
+        with site_gate.Gate(site_gate.Places(None, None, resolve), self.browser.certificate, None, connect) as gate:
+            answer = self.answer_through(gate, b"GET http://garden.test/ HTTP/1.1\r\n\r\n")
+            self.assertEqual(self.line.gettimeout(), site_gate.WAIT_SECONDS)
+        self.assertIn(b"200 OK", answer)
+        self.assertEqual(asked, ["2606:4700::1", "93.184.216.34"])
+
+    def test_an_answer_that_has_begun_is_never_asked_for_twice(self):
+        with unittest.mock.patch.object(site_gate, "PAUSES_AFTER_A_RESET", (0, 0)):
+            _, dialled, stopped = self.answer_after_resets(0, b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhalf")
+        self.assertEqual((dialled, stopped), (1, [site_gate.NO_ANSWER]))
 
     def test_what_a_secure_site_sends_counts_as_it_arrives(self):
         self.sites.pages["x"] = (200, "a page")
@@ -389,7 +456,7 @@ class AtTheGate(Sites):
             may_end.set()
             self.assertTrue(has_ended.wait(PATIENCE_SECONDS))
             with self.assertRaises(site_gate.Stopped):
-                gate.address_of(site_gate.web_host.page_address("http://garden.test/"))
+                gate.addresses_of(site_gate.web_host.page_address("http://garden.test/"))
         connect.assert_not_called()
 
     def test_a_request_that_starts_after_the_gate_has_closed_is_cut(self):

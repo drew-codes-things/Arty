@@ -176,7 +176,8 @@ first and the add-on straight after it, every time either changes, so the runnin
   `model`, `coding_model`, `vision_model`, `audio_model`, `allow_toolless_models`, `arty_models`, `helper_models`,
   `solo_models` and `manual_rpc_models`. `model_labels`, `model_aliases`, `model_strengths`, `model_windows.num_ctx`
   and `agent_options.models` keep each live entry and take only the repo's entries for models the live file doesn't
-  name. `unrestricted_models` is not one of them: the repo's list always wins. `exact_name_words` keeps the live
+  name. `site_grading.enabled` keeps the live value too, so website grading stays as you switched it.
+  `unrestricted_models` is not one of them: the repo's list always wins. `exact_name_words` keeps the live
   list's words and gains every repo word it lacks; a live value that is not a list takes the repo list. An add-on can add its own home-owned
   model settings, one path per line such as `.name.models`, in `brain/local_addon/home-owned-settings.txt`. Each path
   must end in `models`, `model`, `roles` or `exclude` and must not name an approval, permission, safety, tool or

@@ -110,6 +110,15 @@ class LiveSettingsSurviveADeploy(unittest.TestCase):
         result = self.deployed(LIVE, SHIPPED)
         self.assertEqual({key: result[key] for key in HOME_OWNED_WHOLE}, {key: LIVE[key] for key in HOME_OWNED_WHOLE})
 
+    def test_website_grading_stays_as_the_owner_switched_it(self):
+        for live, shipped in ((True, False), (False, True)):
+            with self.subTest(live=live):
+                result = self.deployed({"model": BIG, "site_grading": {"enabled": live, "old": 1}},
+                                       {"model": BIG, "site_grading": {"enabled": shipped, "new": 2}})
+                self.assertEqual((result["site_grading"]["enabled"], result["site_grading"]["new"]), (live, 2))
+        self.assertEqual(self.deployed({"model": BIG}, {"model": BIG, "site_grading": {"enabled": False}})["site_grading"], {"enabled": False})
+        self.assertNotIn("site_grading", self.deployed({"model": BIG}, {"model": BIG}))
+
     def test_every_other_setting_both_files_have_takes_the_shipped_value(self):
         result = self.deployed(LIVE, SHIPPED)
         self.assertEqual((result["max_tool_rounds"], result["side_jobs"]["every_minutes"]), (8, 30))

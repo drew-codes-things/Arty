@@ -1,4 +1,5 @@
 import ipaddress
+import itertools
 import json
 import re
 import selectors
@@ -17,6 +18,7 @@ MOST_CONNECTIONS = 64
 TUNNEL_PORTS = frozenset({443})
 FORWARD_PORTS = frozenset({80, 443})
 CONNECT_SECONDS = 15
+MOST_ADDRESSES_TRIED = 4
 IDLE_SECONDS = 120
 RELAY_MOST_SECONDS = 900
 CHUNK_BYTES = 64 * 1024
@@ -119,7 +121,7 @@ class Destinations:
     def __init__(self, own_apps: Path | None, resolve=socket.getaddrinfo, is_public=is_public_address):
         self.own_apps, self.resolve, self.is_public = own_apps, resolve, is_public
 
-    def address_for(self, host: str, port: int) -> str:
+    def addresses_for(self, host: str, port: int) -> list[str]:
         try:
             plain = web_host.canonical_host(host)
         except web_host.UnclearAddress:
@@ -135,7 +137,26 @@ class Destinations:
         addresses = list(dict.fromkeys(info[4][0] for info in found))
         if not addresses or not all(self.is_public(address) for address in addresses):
             raise Refused(NOT_PUBLIC.format(host=plain))
-        return addresses[0]
+        return one_of_each_kind_first(addresses)
+
+
+def one_of_each_kind_first(addresses: list[str]) -> list[str]:
+    newer, older = [address for address in addresses if ":" in address], [address for address in addresses if ":" not in address]
+    kinds = (newer, older) if ":" in addresses[0] else (older, newer)
+    return [address for pair in itertools.zip_longest(*kinds) for address in pair if address][:MOST_ADDRESSES_TRIED]
+
+
+def first_that_answers(addresses: list[str], port: int, seconds: float, connect=socket.create_connection) -> socket.socket:
+    ends, failed = time.monotonic() + seconds, TimeoutError("no address was tried in time")
+    for left, address in zip(range(len(addresses), 0, -1), addresses):
+        share = (ends - time.monotonic()) / left
+        if share <= 0:
+            break
+        try:
+            return connect((address, port), share)
+        except OSError as error:
+            failed = error
+    raise failed
 
 
 def end_of_head(buffer: bytearray, line_start: int) -> tuple[int | None, int]:
@@ -231,8 +252,9 @@ class ProxyHandler(socketserver.StreamRequestHandler):
             return
 
     def upstream(self, host: str, port: int) -> socket.socket:
-        address = self.server.destinations.address_for(host, port)
-        return socket.create_connection((address, port), CONNECT_SECONDS)
+        upstream = first_that_answers(self.server.destinations.addresses_for(host, port), port, CONNECT_SECONDS)
+        upstream.settimeout(CONNECT_SECONDS)
+        return upstream
 
     def tunnel(self, target: str, early_bytes: bytes):
         host, port = host_and_port(target, None)

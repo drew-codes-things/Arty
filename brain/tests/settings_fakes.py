@@ -39,7 +39,7 @@ class SettingsCase(OnlineCase, Server):
         for name in ("system-prompt.md", "safety-prompt.md"):
             (folder / name).write_text("Be kind.")
         shipped = json.loads(SHIPPED.read_text(encoding="utf-8"))
-        self.write_config({**shipped, "settings_in_apps": True, "model": MAIN, "arty_models": [MAIN, SEER], "vision_model": SEER,
+        self.write_config({**shipped, "settings_in_apps": True, "unrestricted_models": ["*-abl"], "model": MAIN, "arty_models": [MAIN, SEER], "vision_model": SEER,
                            "coding_model": MAIN, "helper_models": [], "manual_rpc_models": [], "model_labels": {MAIN: "Home"},
                            "model_windows": {"enabled": True, "num_ctx": {MAIN: 8192}}, "agent_options": {"models": {}},
                            "system_prompt_file": str(folder / "system-prompt.md"), "persona_file": ""})
