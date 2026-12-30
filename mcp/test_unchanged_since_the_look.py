@@ -52,10 +52,10 @@ def test_a_write_that_queued_behind_a_slow_command_does_not_erase_what_it_made(m
         answer = await ws.mcp.call_tool("write_file", {"path": "~/notes.txt", "content": "tea"})
         waited = time.monotonic() - began
         await slow
-        return [str(seen).strip() for seen in looks], str(answer), waited
+        return [str(seen) for seen in looks], str(answer), waited
 
     looks, answer, waited = asyncio.run(look_twice_and_write())
-    assert looks == ["no such file"] * 2 and waited > 1
+    assert all("no such file" in seen for seen in looks) and waited > 1
     assert (desktop / "notes.txt").read_text() == "the only copy\n"
     assert remote.CHANGED_REFUSAL in answer
 

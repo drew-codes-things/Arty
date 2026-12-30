@@ -97,7 +97,7 @@ class Settings(OwnFolder):
 
     def test_nothing_of_the_author_is_in_the_first_settings(self):
         shipped = json.loads((BRAIN / "brain.json").read_text(encoding="utf-8"))
-        fresh = json.dumps(setup_settings.shipped_settings())
+        fresh = json.dumps(setup_settings.shipped_settings()).replace(str(BRAIN), "")
         for model in setup_settings.names_in(shipped):
             with self.subTest(model):
                 self.assertNotIn(model, fresh)

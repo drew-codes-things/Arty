@@ -26,6 +26,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ghostscript poppler-utils
       - name: Run the brain tests
+        env:
+          ARTY_BROWSER: /usr/bin/google-chrome
         run: python tests/run_each_alone.py tests --part ${{ matrix.part }} --parts 6
 
   repo-tests:
@@ -57,6 +59,8 @@ jobs:
           python -m venv .venv
           .venv/bin/pip install -r server/requirements-linux.txt -r server/requirements-dev.txt
       - name: Run the desktop server tests
+        env:
+          ARTY_BROWSER: /usr/bin/google-chrome
         run: .venv/bin/python -m pytest -q server/tests
 
   arty-pc:

@@ -50,6 +50,9 @@ class FastMCP:
 
     def tool(self, *arguments, **options):
         return lambda function: function
+
+    def get_context(self):
+        raise ValueError("no call is running")
 """
 
 WALK = """

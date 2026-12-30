@@ -304,6 +304,7 @@ class RunningHub(unittest.TestCase):
         sys.path.insert(0, str(REPO / "brain"))
         import connections
         import hub_policies
+        import leak_guard
         connections.HUB_URL = os.environ["HUB_URL"]
         connections.HUB_KEY = KEY
         connections.SERVERS = ["fake"]
@@ -315,8 +316,9 @@ class RunningHub(unittest.TestCase):
         self.assertIn("fake__stock", names)
         stock = next(tool for tool in hub.tools if tool["function"]["name"] == "fake__stock")["function"]
         self.assertEqual(set(stock["parameters"]["properties"]["item"]["properties"]), {"name", "count"})
-        self.assertEqual(hub.call("fake__add", {"first": 1, "second": 1}), "2")
-        self.assertIn("the fake tool broke", hub.call("fake__fail", {}))
+        with leak_guard.watching([]):
+            self.assertEqual(hub.call("fake__add", {"first": 1, "second": 1}), "2")
+            self.assertIn("the fake tool broke", hub.call("fake__fail", {}))
 
 
 class ToolServerErrors(unittest.TestCase):

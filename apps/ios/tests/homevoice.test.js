@@ -48,7 +48,10 @@ const make = async (container, name) => {
   input.value = name;
   await submitWith(container, input);
 };
-const clipboard = (writeText) => Object.defineProperty(globalThis.navigator, "clipboard", { configurable: true, value: { writeText } });
+const clipboard = (writeText) => {
+  globalThis.navigator ??= {};
+  Object.defineProperty(globalThis.navigator, "clipboard", { configurable: true, value: { writeText } });
+};
 
 test("only the voice keys are listed, with when each was last used", async () => {
   const { container } = await opened(new FakeArty({ devices: [phone, speaker, { ...speaker, id: 6, name: "Hall", last_used: null }] }));
