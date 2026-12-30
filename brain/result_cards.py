@@ -5,6 +5,7 @@ import json
 import re
 import uuid
 
+import policy
 import secret_scrub
 import turn_manner
 from archive import message_text
@@ -12,7 +13,7 @@ from archive import message_text
 SPOKEN_FLAG = "arty_spoken"
 DIFF, TESTS, FILES, OUTPUT, PROPOSED = "diff", "tests", "files", "output", "proposed"
 TITLES = {DIFF: "Changes", TESTS: "Test results", FILES: "Files", OUTPUT: "Result", PROPOSED: "Waiting for your OK"}
-NOT_SHOWN_TOOLS = frozenset({"use_tools"})
+NOT_SHOWN_TOOLS = frozenset({"use_tools", "ask_user"})
 CARD_ID_CHARS = 16
 CALL_ID_PREFIX = "call_"
 CALL_ID_CHARS = 12
@@ -108,7 +109,7 @@ def clipped(text: str) -> tuple[str, bool]:
 
 
 def card(call_id: str, tool: str, kind: str, text: str, step: int | None = None, **extra) -> dict:
-    shown, cut = clipped(secret_scrub.scrubbed(text))
+    shown, cut = clipped(secret_scrub.without_keys(text))
     made = {"id": uuid.uuid4().hex[:CARD_ID_CHARS], "call_id": call_id, "tool": tool, "kind": kind, "title": TITLES[kind],
             "text": shown, "cut": cut, **extra}
     if step is not None:
@@ -160,7 +161,7 @@ def show_proposed(call_id: str, tool: str, arguments, reason: str) -> dict | Non
     if on_card is None:
         return None
     arguments = arguments if isinstance(arguments, dict) else {}
-    made = card(call_id, tool, PROPOSED, proposed_text(reason, arguments), reason=reason)
+    made = card(call_id, tool, PROPOSED, policy.with_marks(proposed_text(reason, arguments)), reason=reason)
     on_card(made)
     return made
 

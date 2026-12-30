@@ -14,6 +14,7 @@ import honesty
 import policy
 import private_text
 import window_fit
+from proven_model import setUpModule  # noqa: E402, F401
 
 tearDownModule = small_window.tearDownModule
 GROUPS = SHIPPED["tool_groups"]

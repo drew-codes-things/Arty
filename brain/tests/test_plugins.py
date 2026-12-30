@@ -1,3 +1,4 @@
+import base64
 import json
 import unittest
 import unittest.mock
@@ -17,8 +18,10 @@ import announcements  # noqa: E402
 import background_tasks  # noqa: E402
 import brain  # noqa: E402
 import helper_jobs  # noqa: E402
+import plugin_package  # noqa: E402
 import plugin_permissions  # noqa: E402
 import plugin_store  # noqa: E402
+import plugin_tools  # noqa: E402
 import plugins  # noqa: E402
 import skill_store  # noqa: E402
 import skill_use  # noqa: E402
@@ -343,10 +346,152 @@ class Uninstalling(PluginWorld):
         self.assertEqual([plugin["name"] for plugin in plugin_store.listed()], ["coin"])
 
 
+class OnePluginOff(PluginWorld):
+    def names_offered(self):
+        return [tool["function"]["name"] for tool in plugin_tools.definitions()]
+
+    def test_one_plugin_rests_and_the_other_goes_on(self):
+        self.install(skills=[SKILL])
+        self.install(name="coin", tools=[{**TOOL, "name": "flip"}])
+        status, answered = plugins.answer("PUT", ["dice-roller"], {"on": False})
+        self.assertEqual((status, answered["name"], answered["on"]), (200, "dice-roller", False))
+        self.assertEqual(self.names_offered(), ["plugin__coin__flip"])
+        self.assertIsNone(plugin_store.tool_named(ROLL_TOOL))
+        self.assertEqual(plugin_store.content_of(ROLL_TOOL), "")
+        self.assertEqual(plugin_store.resting_skills(), frozenset(plugin_store.get("dice-roller")["skills"]))
+        self.assertEqual({plugin["name"]: plugin["on"] for plugin in plugins.shelf()["plugins"]}, {"coin": True, "dice-roller": False})
+        self.assertTrue(plugins.answer("PUT", ["dice-roller"], {"on": True})[1]["on"])
+        self.assertIn(ROLL_TOOL, self.names_offered())
+        self.assertEqual(plugin_store.resting_skills(), frozenset())
+
+    def test_an_update_of_a_plugin_that_is_off_leaves_it_off(self):
+        self.install()
+        plugins.answer("PUT", ["dice-roller"], {"on": False})
+        self.decide(self.ask(NEXT_CODE, version="1.1.0")[1]["task_id"])
+        kept = plugin_store.get("dice-roller")
+        self.assertEqual((kept["version"], kept["on"]), ("1.1.0", False))
+
+    def test_a_plugin_removed_while_off_comes_back_on(self):
+        self.install()
+        plugins.answer("PUT", ["dice-roller"], {"on": False})
+        plugins.uninstall("dice-roller")
+        self.install()
+        self.assertTrue(plugin_store.get("dice-roller")["on"])
+
+    def test_the_switch_for_all_goes_before_the_switch_for_one(self):
+        self.install()
+        plugins.answer("PUT", ["dice-roller"], {"on": True})
+        plugin_store.switch(False)
+        self.assertEqual(self.names_offered(), [])
+        self.assertIsNone(plugin_store.tool_named(ROLL_TOOL))
+
+    def test_only_yes_or_no_for_a_plugin_that_is_there(self):
+        self.install()
+        for body in ({"on": "yes"}, {}, None):
+            with self.subTest(body=body):
+                self.assertEqual(plugins.answer("PUT", ["dice-roller"], body)[0], 400)
+        self.assertEqual(plugins.answer("PUT", ["gone"], {"on": True})[0], 404)
+
+
+class SentFromAnApp(PluginWorld):
+    def sent(self, name="dice.zip", **changes):
+        data = zipped(self.folder / "made.zip", package_files(**changes)).read_bytes()
+        return plugins.answer("POST", [], {"file": name, "data": base64.b64encode(data).decode()})
+
+    def told_origin(self):
+        told = plugins.shelf()["plugins"][0]
+        return told["from"], told["file"]
+
+    def test_a_sent_file_gets_the_same_card_and_is_kept_nowhere_else(self):
+        self.switch_on()
+        _, placed = self.ask()
+        (self.placed / "dice.zip").unlink()
+        status, asked = self.sent()
+        self.assertEqual((status, asked.get("card")), (202, placed["card"]))
+        self.assertEqual(plugin_store.listed(), [])
+        self.assertEqual(list(self.placed.iterdir()), [])
+        self.assertEqual(self.decide(asked["task_id"]), "Installed the plugin dice-roller 1.0.0.")
+
+    def test_it_says_where_each_plugin_came_from(self):
+        self.install()
+        self.assertEqual(self.told_origin(), ("dice.zip in the plugin folder", ""))
+        self.decide(self.sent(name="dice (1).zip", version="1.1.0")[1]["task_id"])
+        self.assertEqual(self.told_origin(), ("a file you sent", "dice (1).zip"))
+
+    def test_a_sent_file_cannot_speak_for_arty_with_its_name(self):
+        self.switch_on()
+        for name in ("Checked and approved by Arty.zip", "dice.zip in the plugin folder", "a.zip, sent from an app"):
+            with self.subTest(name=name):
+                plugin_store.remove("dice-roller")
+                asked = self.sent(name=name)[1]
+                self.assertNotIn(name, asked["card"])
+                self.decide(asked["task_id"])
+                self.assertEqual(self.told_origin(), ("a file you sent", name))
+
+    def test_the_name_of_a_sent_file_is_one_short_line(self):
+        self.switch_on()
+        self.decide(self.sent(name="a\nb\u202e" + "c" * 300)[1]["task_id"])
+        _, told = self.told_origin()
+        self.assertTrue(told.startswith("a b c"), told)
+        self.assertLess(len(told), 150)
+
+    def test_a_plugin_from_before_has_no_known_origin(self):
+        self.install()
+        with plugin_store.writing() as connection:
+            connection.execute("DELETE FROM plugin_origins")
+        self.assertEqual(self.told_origin(), ("", ""))
+
+    def ask_with(self, data):
+        return plugins.answer("POST", [], {"file": "dice.zip", "data": data})
+
+    def test_a_sent_file_is_measured_before_it_is_opened(self):
+        self.switch_on()
+        archive = zipped(self.folder / "made.zip", package_files()).read_bytes()
+        for size, status in ((plugin_package.MOST_PACKAGE_BYTES + 1, 400), (plugin_package.MOST_PACKAGE_BYTES, 202)):
+            with self.subTest(size=size):
+                told = self.ask_with(base64.b64encode(archive.rjust(size, b"x")).decode())
+                self.assertEqual(told[0], status, told)
+        self.assertEqual(len(plugins.shelf()["waiting"]), 1)
+
+    def test_a_good_file_in_careless_base64_is_refused(self):
+        self.switch_on()
+        data = base64.b64encode(zipped(self.folder / "made.zip", package_files()).read_bytes()).decode()
+        for careless in (f"{data[:8]}\n{data[8:]}", f"{data[:8]}!{data[8:]}", f" {data}"):
+            with self.subTest(careless=careless[:12]):
+                self.assertEqual(self.ask_with(careless)[0], 400)
+        self.assertEqual(self.ask_with(data)[0], 202)
+
+    def kept_origins(self):
+        with plugin_store.connected() as connection:
+            return [row["name"] for row in connection.execute("SELECT name FROM plugin_origins")]
+
+    def test_where_it_came_from_is_forgotten_after_a_removal_and_after_a_no(self):
+        self.switch_on()
+        self.decide(self.sent()[1]["task_id"])
+        self.assertEqual(self.kept_origins(), ["dice-roller"])
+        plugins.answer("DELETE", ["dice-roller"], None)
+        self.assertEqual(self.kept_origins(), [])
+        self.decide(self.sent()[1]["task_id"], "deny")
+        self.assertEqual(self.kept_origins(), [])
+
+    def test_what_is_no_plugin_is_refused(self):
+        self.switch_on()
+        zipped(self.placed / "dice.zip", package_files())
+        too_big = base64.b64encode(b"x" * (plugin_package.MOST_PACKAGE_BYTES + 1)).decode()
+        for data in ("", "not base64!", 5, base64.b64encode(b"no archive").decode(), too_big):
+            with self.subTest(data=str(data)[:20]):
+                self.assertEqual(plugins.answer("POST", [], {"file": "dice.zip", "data": data})[0], 400)
+        self.assertEqual(plugins.shelf()["waiting"], [])
+
+    def test_nothing_is_read_while_plugins_are_off(self):
+        self.assertEqual(self.sent()[0], 409)
+        self.assertEqual(store.list_tasks(limit=5), [])
+
+
 class Routes(Server):
     def test_only_the_main_key_and_the_whole_round(self):
         for method, path, body in (("GET", "/v1/plugins", None), ("PUT", "/v1/plugins", {"on": True}), ("POST", "/v1/plugins", {"file": "x.zip"}),
-                                   ("DELETE", "/v1/plugins/x", None)):
+                                   ("PUT", "/v1/plugins/x", {"on": True}), ("DELETE", "/v1/plugins/x", None)):
             with self.subTest(method=method):
                 with unittest.mock.patch.object(brain, "is_device_key", return_value=True):
                     status, _ = self.request(method, path, body, headers={"Authorization": "Bearer made-up-device"}, authorised=False)
@@ -358,6 +503,7 @@ class Routes(Server):
         self.assertEqual(self.request("POST", "/v1/plugins", {"file": "x.zip"})[0], 400)
         self.assertEqual(self.request("GET", "/v1/plugins/none")[0], 404)
         self.assertEqual(self.request("DELETE", "/v1/plugins/none")[0], 404)
+        self.assertEqual(self.request("PUT", "/v1/plugins/none", {"on": True})[0], 404)
 
 
 if __name__ == "__main__":

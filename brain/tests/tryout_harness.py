@@ -78,7 +78,7 @@ class TryoutTurns(ScriptedEngine):
             self.enterContext(unittest.mock.patch.object(module, constant, path))
         self.enterContext(unittest.mock.patch.dict(os.environ, {
             "MEMORY_VERSIONS_FILE": str(self.state / "versions.jsonl"), "MEMORY_EVIDENCE_FILE": str(self.state / "evidence.json"),
-            "MEMORY_DOUBTS_FILE": str(self.state / "doubts.json"), "PERSON_MEMORY_FILE": str(self.state / "person.json"),
+            "MEMORY_DOUBTS_FILE": str(self.state / "doubts.json"), "MEMORY_FACT_IDS_FILE": str(self.state / "fact-ids.json"), "PERSON_MEMORY_FILE": str(self.state / "person.json"),
             "RECALL_LEFT_OUT_FILE": str(self.state / "left-out.json"), "TURN_SOURCES_FILE": str(self.state / "turn-sources.json")}))
         (self.state / "turn-sources.json").write_text("{}")
         super().setUp()

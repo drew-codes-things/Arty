@@ -18,6 +18,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -35,6 +37,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import app.arty.core.AppMatch
 import app.arty.core.PhoneAction
+import app.arty.core.ScreenPlan
+import app.arty.core.ScreenReading
+import app.arty.core.ScreenReadings
 import app.arty.ui.ArtyButton
 import app.arty.ui.ArtyColors
 import app.arty.ui.ArtyTextButton
@@ -146,8 +151,10 @@ private fun openApp(context: Context, app: InstalledApp): Boolean {
     return startedOk(context, launch)
 }
 
+class ScreenCards(val readingOf: (ScreenPlan) -> ScreenReading?, val allow: (ScreenPlan, InstalledApp) -> Unit, val lookAgain: (ScreenPlan) -> Unit)
+
 @Composable
-fun PhoneActionHandler(request: PhoneAction?, onHandled: () -> Unit, onNotice: (String) -> Unit) {
+fun PhoneActionHandler(request: PhoneAction?, onHandled: () -> Unit, onNotice: (String) -> Unit, screenCards: ScreenCards) {
     val context = LocalContext.current
     var pending by remember { mutableStateOf<PhoneAction?>(null) }
     var choices by remember { mutableStateOf<List<Contact>>(emptyList()) }
@@ -201,7 +208,7 @@ fun PhoneActionHandler(request: PhoneAction?, onHandled: () -> Unit, onNotice: (
         }
     }
 
-    asking?.let { action -> AllowCardDialog(action, onDone = { asking = null }, onNotice = onNotice) }
+    asking?.let { action -> AllowCardDialog(action, onDone = { asking = null }, onNotice = onNotice, screenCards = screenCards) }
 
     val choosing = pending
     if (choosing != null && choices.isNotEmpty()) {
@@ -238,14 +245,18 @@ private fun Choice(label: String, chosen: Boolean, onChoose: () -> Unit) {
 }
 
 @Composable
-private fun AllowCardDialog(action: PhoneAction, onDone: () -> Unit, onNotice: (String) -> Unit) {
+private fun AllowCardDialog(action: PhoneAction, onDone: () -> Unit, onNotice: (String) -> Unit, screenCards: ScreenCards) {
     val context = LocalContext.current
     val hold = rememberAnswerHold(action)
     var contact by remember(action) { mutableStateOf<Contact?>(null) }
     val contacts = remember(action) { if (action.kind == PhoneAction.TEXT) findContacts(context, action.who) else emptyList() }
+    val wantedApp = action.screen?.app ?: action.app
+    val reading = remember(action) { action.screen?.let(screenCards.readingOf) }
+    val isOutOfDate = action.screen?.steps.orEmpty().isNotEmpty() && reading == null
     val apps = remember(action) {
-        if (action.kind != PhoneAction.APP) emptyList()
-        else launchableApps(context).let { installed -> AppMatch.rank(action.app, installed.map { it.label }).mapNotNull { label -> installed.firstOrNull { it.label == label } } }
+        if (wantedApp.isEmpty()) emptyList()
+        else launchableApps(context).let { installed -> AppMatch.rank(wantedApp, installed.map { it.label }).mapNotNull { label -> installed.firstOrNull { it.label == label } } }
+            .filter { reading == null || it.packageName == reading.app.packageName }
     }
     var app by remember(action) { mutableStateOf(apps.singleOrNull()) }
     val pickContact = rememberLauncherForActivityResult(PickPhoneNumber()) { picked ->
@@ -286,14 +297,25 @@ private fun AllowCardDialog(action: PhoneAction, onDone: () -> Unit, onNotice: (
                 if (startTimer(context, action)) "Timer started for ${PhoneAction.timerWords(action.seconds)}." else "No clock app on this phone takes timers.",
             )
             PhoneAction.APP -> app?.let { if (!openApp(context, it)) onNotice("${it.label} couldn't be opened.") }
+            PhoneAction.SCREEN -> screenCards.allow(action.screen ?: return, app ?: return)
         }
         onDone()
     }
 
-    val card = action.card(contact?.shown ?: app?.label)
+    val whatIsOpen = reading?.let { it.screen.nameOfWhatIsOpen(it.app) }
+    val card = action.screen?.card(app?.label, whatIsOpen.orEmpty(), reading?.screen) ?: action.card(contact?.shown ?: app?.label)
+    val whyNot = remember(action, app) { when {
+        action.kind != PhoneAction.SCREEN -> null
+        isOutOfDate -> ScreenReadings.OUT_OF_DATE
+        else -> ScreenSwitch.whyNot(context, app) ?: ScreenReadings.NAMELESS.takeIf { whatIsOpen?.isEmpty() == true && action.screen?.steps.orEmpty().any { !it.isAScroll } }
+    } }
+    val scroll = rememberScrollState()
+    var hasSeenTheEnd by remember(action) { mutableStateOf(false) }
+    LaunchedEffect(action, hold.ready, scroll.canScrollForward) { if (hold.ready && !scroll.canScrollForward) hasSeenTheEnd = true }
     val canAllow = hold.ready && when (action.kind) {
         PhoneAction.TEXT -> contact != null
         PhoneAction.APP -> app != null
+        PhoneAction.SCREEN -> app != null && whyNot == null && hasSeenTheEnd
         else -> true
     }
     AlertDialog(
@@ -301,20 +323,27 @@ private fun AllowCardDialog(action: PhoneAction, onDone: () -> Unit, onNotice: (
         title = { Text(card.title) },
         text = {
             HeldQuestion(hold) {
-                Column {
+                Column(Modifier.verticalScroll(scroll)) {
                     card.lines.forEach { Text(it, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium) }
                     if (action.kind == PhoneAction.TEXT) {
                         contacts.forEach { found -> Choice(found.shown, contact == found) { contact = found } }
                         ArtyTextButton("Pick from contacts", onClick = { pickContact.launch(Unit) })
                     }
-                    if (action.kind == PhoneAction.APP) {
-                        if (apps.isEmpty()) Text("No app called ${action.app} on this phone.", color = ArtyColors.SignalText)
+                    if (wantedApp.isNotEmpty()) {
+                        whyNot?.let { Text(it, color = ArtyColors.SignalText) }
+                        if (apps.isEmpty()) Text("No app called $wantedApp on this phone.", color = ArtyColors.SignalText)
                         apps.forEach { found -> Choice(found.label, app == found) { app = found } }
                     }
                 }
             }
         },
-        confirmButton = { ArtyButton(onClick = ::allow, enabled = canAllow) { Text(card.allow) } },
+        confirmButton = {
+            if (isOutOfDate) {
+                ArtyButton(onClick = { action.screen?.let(screenCards.lookAgain); onDone() }, enabled = hold.ready) { Text(ScreenReadings.LOOK_AGAIN) }
+            } else {
+                ArtyButton(onClick = ::allow, enabled = canAllow) { Text(card.allow) }
+            }
+        },
         dismissButton = { ArtyTextButton("Cancel", onClick = onDone, colour = ArtyColors.TextDim) },
     )
 }

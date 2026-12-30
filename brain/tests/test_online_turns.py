@@ -20,6 +20,7 @@ import archive  # noqa: E402
 import brain  # noqa: E402
 import connections  # noqa: E402
 import content_rules  # noqa: E402
+import fixed_start  # noqa: E402
 import main_calls  # noqa: E402
 import models  # noqa: E402
 import online_calls  # noqa: E402
@@ -31,6 +32,7 @@ import prompting  # noqa: E402
 import quick_first  # noqa: E402
 import reply_tags  # noqa: E402
 import turn_limits  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 HOME_NAME = "home:14b"
 HOME = {"name": HOME_NAME, "billions": 14.0, "tools": True, "vision": False, "embedding": False, "thinking": False,
@@ -127,6 +129,18 @@ class Picked(TurnCase):
                 for kept_home in (PERSONA, SECRET_MEMORY, "workspace__run_command", "memory__add_observations", "homelab__restart_guest", KEY):
                     self.assertNotIn(kept_home, sent)
                 self.assertEqual(self.home.chats(), [])
+
+    def test_the_mark_of_the_fixed_start_goes_to_the_home_engine_and_never_online(self):
+        self.config.update({"mark_fixed_prompt": True, "persona": ""})
+        self.enterContext(unittest.mock.patch.object(fixed_start, "_keeps_prompts", True))
+        self.turn(model="Arty")
+        self.assertEqual([("fixed_prompt" in body) for body in self.home.chats()], [True])
+        for style in STYLES:
+            with self.subTest(style=style):
+                fake = self.provider(style, Script("Otters hold hands."))
+                self.turn()
+                self.assertTrue(fake.bodies())
+                self.assertNotIn("fixed_prompt", json.dumps(fake.bodies()))
 
     def test_core_tools_it_does_not_need_are_not_shown_to_it(self):
         self.config["always_tools"] = ["research__web_search", "calculate"]

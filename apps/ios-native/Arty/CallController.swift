@@ -3,6 +3,7 @@ import Combine
 import UIKit
 
 private let pollSeconds: UInt64 = 1
+private let callReportSeconds: UInt64 = 4 * 60
 private let nanosecondsPerSecond: UInt64 = 1_000_000_000
 private let millisecondsPerSecond: Double = 1000
 private let longestAnswer: TimeInterval = 20 * 60
@@ -29,6 +30,8 @@ final class CallController: ObservableObject {
     private var answering: Task<Void, Never>?
     private var turnId = ""
     private var isAnswerComplete = true
+    private var callReports: Task<Void, Never>?
+    private var reportsTo: ServerClient?
     private var observers: [NSObjectProtocol] = []
 
     init(inbox: Inbox, store: ServerStore) {
@@ -51,6 +54,8 @@ final class CallController: ObservableObject {
         isActive = true
         UIApplication.shared.isIdleTimerDisabled = true
         observe()
+        reportsTo = client
+        reportCall(isGoingOn: true)
         listener.isPaused = false
         listener.start(.call)
     }
@@ -66,6 +71,21 @@ final class CallController: ObservableObject {
         turnId = ""
         UIApplication.shared.isIdleTimerDisabled = false
         AudioOwner.shared.end(.call)
+        reportCall(isGoingOn: false)
+        reportsTo = nil
+    }
+
+    private func reportCall(isGoingOn: Bool) {
+        guard let client = reportsTo else { return }
+        let earlier = callReports
+        earlier?.cancel()
+        callReports = Task {
+            await earlier?.value
+            repeat {
+                _ = try? await client.ask("POST", "/v1/check-ins/app", json: callReport(isInCall: isGoingOn))
+                if isGoingOn { try? await Task.sleep(nanoseconds: callReportSeconds * nanosecondsPerSecond) }
+            } while isGoingOn && !Task.isCancelled
+        }
     }
 
     func dropAnswers() {
@@ -172,7 +192,9 @@ final class CallController: ObservableObject {
         var spoken = SpokenAnswer()
         while Date().timeIntervalSince(started) < longestAnswer {
             switch try await poll(job, server(at: origin)) {
-            case .running(let speech): say(spoken.newWords(in: speech), turn: turn)
+            case .running(let speech, let busyLine):
+                say(spoken.newWords(in: speech), turn: turn)
+                sayWhileThinking(spoken.newBusyLine(busyLine), turn: turn)
             case .done(let answer, let speech):
                 say(spoken.newWords(in: speech), turn: turn)
                 return answer
@@ -212,6 +234,12 @@ final class CallController: ObservableObject {
         askedAt = nil
         lastReply = words
         state.speak(words)
+        speaker.say(words)
+    }
+
+    private func sayWhileThinking(_ words: String?, turn: String) {
+        guard let words, isActive, turn == turnId else { return }
+        state.speakWhileThinking(words)
         speaker.say(words)
     }
 

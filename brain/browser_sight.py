@@ -231,9 +231,8 @@ def with_a_marked_cut(plain: str) -> str:
 
 
 def wanted_in(arguments: dict, context: dict) -> str:
-    target = str(arguments.get("target") or "").strip()
-    named = (context.get("elements") or {}).get(target, "") if target.isdigit() else target
-    return named if words_in(named) - FILLER else ""
+    named, is_known = policy.named_target(arguments.get("target"), context)
+    return named if is_known and words_in(named) - FILLER else ""
 
 
 def has_letters_nobody_knows(text: str) -> bool:
@@ -587,12 +586,12 @@ def bound_mark(spot: Spot) -> str:
 
 
 def why_ask(spot: Spot, context: dict, rules: dict, approved: str | None = None) -> str | None:
-    usual = policy.own_approval_reason(CLICK_TOOL, {"target": spot.says}, {**context, "url": spot.url, "elements": {}}, rules)
+    usual = policy.own_approval_reason(CLICK_TOOL, {"target": spot.says}, {**context, "url": spot.url, "elements": {}, "has_no_items": True}, rules)
     reasons = reasons_to_ask(spot, rules)
     if not (usual or approved or reasons):
         return None
     bound = f"{description(spot)}{tail(spot.wanted)}{BOUND_TO.format(mark=bound_mark(spot))}"
-    if approved and policy.same_words(approved).startswith(policy.same_words(auto_ask.inert(bound))):
+    if approved and policy.same_words(approved).startswith(policy.same_words(auto_ask.inert(policy.with_marks(bound)))):
         return approved
     told = reasons[:MOST_REASONS] or ["the page was not like this when you were asked before" if approved else "it is a click that always needs your yes"]
     return f"{bound}{ASKS_BECAUSE.format(reasons='; '.join(told))}"
@@ -600,7 +599,7 @@ def why_ask(spot: Spot, context: dict, rules: dict, approved: str | None = None)
 
 def was_agreed(approved: str | None, arguments: dict, context: dict) -> bool:
     wanted = wanted_in(arguments, context)
-    return bool(approved and wanted) and policy.same_words(auto_ask.inert(f"{tail(wanted)}{BOUND_START}")) in policy.same_words(approved)
+    return bool(approved and wanted) and policy.same_words(auto_ask.inert(policy.with_marks(f"{tail(wanted)}{BOUND_START}"))) in policy.same_words(approved)
 
 
 def press(spot: Spot, context: dict, is_agreed: bool = False) -> Pressed:

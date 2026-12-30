@@ -1,0 +1,19 @@
+{
+  "levels": {"same": 0.8, "different": 0.4, "speech_seconds": 2.0},
+  "taught": {"model": "stand-in", "vector": [3.0, 4.0, 0.0]},
+  "cases": [
+    {"name": "the taught voice", "model": "stand-in", "speech_seconds": 2.5, "pieces": [[3.0, 4.0, 0.0]], "answer": "same"},
+    {"name": "the taught voice, louder", "model": "stand-in", "speech_seconds": 2.5, "pieces": [[30.0, 40.0, 1.0]], "answer": "same"},
+    {"name": "another voice", "model": "stand-in", "speech_seconds": 2.5, "pieces": [[0.0, 0.0, 1.0]], "answer": "different"},
+    {"name": "between the two levels", "model": "stand-in", "speech_seconds": 2.5, "pieces": [[1.0, 0.0, 0.0]], "answer": "not_sure"},
+    {"name": "too short", "model": "stand-in", "speech_seconds": 1.9, "pieces": [[3.0, 4.0, 0.0]], "answer": "not_sure"},
+    {"name": "another voice, too short", "model": "stand-in", "speech_seconds": 1.9, "pieces": [[0.0, 0.0, 1.0]], "answer": "not_sure"},
+    {"name": "just long enough", "model": "stand-in", "speech_seconds": 2.0, "pieces": [[3.0, 4.0, 0.0]], "answer": "same"},
+    {"name": "another person joins in", "model": "stand-in", "speech_seconds": 6.0, "pieces": [[3.0, 4.0, 0.0], [3.0, 4.0, 0.0], [0.0, 0.0, 1.0]], "answer": "not_sure"},
+    {"name": "a print of another sound model", "model": "newer", "speech_seconds": 2.5, "pieces": [[3.0, 4.0, 0.0]], "answer": "not_sure"},
+    {"name": "no speech", "model": "stand-in", "speech_seconds": 0.0, "pieces": [], "answer": "not_sure"},
+    {"name": "no pieces though it was long", "model": "stand-in", "speech_seconds": 3.0, "pieces": [], "answer": "not_sure"},
+    {"name": "silence as a vector", "model": "stand-in", "speech_seconds": 2.5, "pieces": [[0.0, 0.0, 0.0]], "answer": "not_sure"},
+    {"name": "a vector of another length", "model": "stand-in", "speech_seconds": 2.5, "pieces": [[3.0, 4.0]], "answer": "not_sure"}
+  ]
+}

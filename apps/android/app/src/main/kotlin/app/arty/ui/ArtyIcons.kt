@@ -105,10 +105,24 @@ object ArtyIcons {
         moveTo(12f, 3f); curveTo(15f, 6f, 15f, 18f, 12f, 21f); curveTo(9f, 18f, 9f, 6f, 12f, 3f)
     }
 
+    val Undo = lineIcon("undo") {
+        moveTo(8f, 5f); lineTo(4f, 9f); lineTo(8f, 13f)
+        moveTo(4f, 9f); lineTo(14.5f, 9f); curveTo(17.5f, 9f, 20f, 11.2f, 20f, 14.2f); curveTo(20f, 17.2f, 17.5f, 19.5f, 14.5f, 19.5f); lineTo(9f, 19.5f)
+    }
+
     val Computer = lineIcon("computer") {
         moveTo(4f, 5f); lineTo(20f, 5f); lineTo(20f, 16f); lineTo(4f, 16f); close()
         moveTo(9f, 20f); lineTo(15f, 20f); moveTo(12f, 16f); lineTo(12f, 20f)
         moveTo(7.5f, 9f); lineTo(9.5f, 10.5f); lineTo(7.5f, 12f); moveTo(11f, 12f); lineTo(14f, 12f)
+    }
+
+    val Sliders = lineIcon("sliders") {
+        moveTo(4f, 8f); lineTo(13f, 8f)
+        moveTo(17f, 8f); lineTo(20f, 8f)
+        moveTo(15f, 6f); lineTo(15f, 10f)
+        moveTo(4f, 16f); lineTo(7f, 16f)
+        moveTo(11f, 16f); lineTo(20f, 16f)
+        moveTo(9f, 14f); lineTo(9f, 18f)
     }
 
     val Save = lineIcon("save") {

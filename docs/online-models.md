@@ -5,6 +5,12 @@
 Arty can also answer with a model that runs on an online service, if you add one by its address, key and model name.
 Nothing goes online until you do. A model you already reach through starfire keeps working as before.
 
+**Where to find it:**
+
+- **Adding, testing or removing one:** on the iPhone, **More > Arty's settings > Connections**. Arty Desktop and the Android app have no page for it.
+- **Using one:** pick it in the list of models of a chat.
+- **[Trusting](#trusting-a-model) one:** in no app yet, only by the [API](API.md#online-models).
+
 ## Adding One
 
 In the iPhone app: **More > Arty's settings > Connections**, once [changing settings in the apps](settings-in-apps.md) is on.
@@ -21,6 +27,10 @@ curl -X PUT "http://<AI_ADDRESS>:8081/v1/online-models/example" \
  "monthly_cap": 10}
 ```
 
+Later changes that carry a risk ask first, the same way as [in the apps](settings-in-apps.md#how-a-change-is-saved):
+another address, key or extra header, more possible costs, removing a connection, and letting Arty choose the model by
+itself. Nothing is changed until you send the request again with the sentences you agree to and Arty's own key.
+
 `style` is `chat` for the common chat-completions format and `messages` for the format with a separate system field and
 content blocks. The service's own documentation says which it speaks. If it asks for an extra header, such as a
 version, put it in `headers`; without it the service refuses every request.
@@ -32,7 +42,7 @@ user. It is never shown again, is masked in the logs, and is only sent to the ad
 
 ## What an Online Model May See and Do
 
-Every request to an online or other [remote model](API.md) passes one filter, however it came about: a model you picked,
+This is for every model you have not [trusted](#trusting-a-model). Every request to an online or other [remote model](API.md) passes one filter, however it came about: a model you picked,
 Arty Auto, taking over, a corrected message, a retry or a job. Only this may leave:
 
 - The words you typed in the chat, in every message of it. See below for what counts as typed.
@@ -72,6 +82,73 @@ use any other tool: if it tries, nothing is done, and the reply ends with a line
 can do it. A page or search result that tells it to do something doesn't change that. A service that refuses a request with
 tools (400 or 422) is asked again without them, and gets none for the next hour. If you asked for a web search, Arty does it
 first and sends the results along. The safety, privacy and honesty checks run on the home model.
+
+## Trusting a Model
+
+You can let one online model work with the same tools, memory, computer and approval cards as the home model. This is off
+until you switch it on, one model at a time. Only Arty's own key can: a device key, a guest, a message in a chat and the
+model itself can't.
+
+In the iPhone app: **More > Arty's settings > Trusted online models**. Tap the switch, read who gets what, and type Arty's
+own key again. Tap it once more to take the trust back. Or use the API:
+
+```sh
+curl -X PUT "http://<AI_ADDRESS>:8081/v1/online-models/example/trust" \
+  -H "Authorization: Bearer $ARTY_API_KEY" -H "Content-Type: application/json" -d '{"model": "big-model", "trusted": true}'
+```
+
+The first answer is a `409` with a note that names who gets your data, and a code in `error.agree`. Read the note, then send
+the same request again with `"agreed": "<that code>"` and Arty's own key typed again as `"owner_key"`. `"trusted": false` switches it off at once, also half way through a reply.
+
+**What a trusted model can see.** Everything the home model would be shown for that reply goes to the provider, who may keep it:
+
+- the whole chat, with earlier replies, tool results and the text Arty made of files, pictures and recordings
+- the persona with what it says about you, your writing style, saved memories, recent conversations and check-in notes
+- screen and app notes, and an app's own instructions
+- whatever its tools bring back: mail, calendar, lists, files, documents, pages in your browser, command output, server status
+- the names and descriptions of the tools
+
+The keys in Arty's settings aren't sent. A picture or recording goes as text, never as the file itself.
+
+**What stays the same:**
+
+- **You are told.** A reply it was asked for ends with a line saying that this chat, and what was remembered or looked up for
+  it, was sent to that provider. So does a safety reply, and the message you get when neither that model nor the home model
+  could answer, and a reply you stop after it was sent. When Arty asks for your OK, the line comes before the question. A
+  reply that is JSON, or was asked for as JSON, stays as it is: the line is then in the steps of the reply and in
+  `online_notes` of the `arty` report, and the Telegram and Discord bots show it under the reply. A list with only texts in
+  it counts as words unless JSON was asked for. The report also says it as `online_trust`, also for a step that only calls
+  an app's tools.
+- **The checks run at home.** The home model judges honesty, privacy and safety, never the trusted one.
+- **It asks first.** An action that needs your OK with the home model needs it here, with the same card, also when the model
+  is on the `unrestricted_models` list. A result or a "yes" that the provider makes up counts for nothing.
+- **Your marks hold.** When one of your ["never online" rules](using-arty.md#which-rules-send-something-online) is about a
+  message in the chat, or keeps everything home, the model has only the usual few rights in that turn. Otherwise each line
+  about that topic is left out of everything else that goes: the persona, your writing style, an app's own instructions,
+  memories, notes, earlier replies, results, files and the names of files and pictures. A tool of an app that is about the
+  topic isn't offered. Arty's own fixed instructions and tools go whole, and so do the model's own words from this turn. The
+  rules go by words, so a line that says it in other words still goes. The word is also found
+  [when it sticks to others](using-arty.md#which-rules-send-something-online), as in `ChessClub.pdf`, but not in `mychess`.
+  Each text part of a message is looked at on its own, so a word cut over two parts isn't found, and a service that joins
+  the parts gets the whole word.
+- **Very deep data is left out.** What an earlier tool call was asked, and an app's tool, stay home when they are nested more
+  than 50 levels deep, also when you have no "never online" rule. The model then sees the call without what it was asked.
+
+**When it has only the usual few rights:** private chats, chats with others in them, a message that passes on somebody
+else's words, groups, the room, test mode, a question answered later, and whenever you didn't pick the model by hand (Arty
+Auto, the request router, taking over).
+
+**When the home model isn't there** to check it, a trusted model loses the extra rights for that turn and the reply says so.
+Arty looks before each step and again before a tool runs. What was sent earlier in the turn can't be taken back.
+
+**What ends the trust.** Another address, key, header, style or model name, or removing the provider. Putting the old value
+back doesn't bring it back, and neither does putting back an older `online-models.json`: the brain keeps its own mark of each
+trust you gave, apart from that file, and asks again when the two don't match. A trust given before the brain kept that mark
+has to be given once more. It also ends when the service says that another model answered: the extra tools that reply asks
+for don't run, and Arty says the trust is gone. A date after the name (`big-model-2026-05-01`) is the same model until the
+date changes. Arty only knows what the service reports: one that names no model, or a wrong one, isn't noticed.
+
+The brain's log says which model asked for which tool, also when the tool was refused.
 
 ## Letting Arty Choose
 

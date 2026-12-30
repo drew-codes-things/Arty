@@ -47,6 +47,20 @@ test("a call to the API goes through the native part with no key in it", async (
   assert.doesNotMatch(JSON.stringify(posted), /Bearer|CF-Access/i);
 });
 
+test("a key typed on a page goes with that page's calls alone, named as typed and not as a header", async () => {
+  const { app, posted } = answering(401, JSON.stringify({ error: { message: "invalid API key" } }));
+  const heard = [];
+  app.on("connection", ({ reason }) => heard.push(reason));
+  const api = new ArtyApi(NATIVE_SETTINGS, { fetchImpl: app.fetch });
+  await assert.rejects(api.withKey("typed-key").settingsOverview(), /invalid API key/);
+  assert.equal(posted[0].typedKey, "typed-key");
+  assert.deepEqual(Object.keys(posted[0].headers), ["Accept"]);
+  assert.deepEqual(heard, ["ok"]);
+  await assert.rejects(api.settingsOverview(), /invalid API key/);
+  assert.equal(posted[1].typedKey, undefined);
+  assert.deepEqual(heard, ["ok", "refused"]);
+});
+
 test("json goes along as text and an error keeps the brain's words", async () => {
   const { app, posted } = answering(409, JSON.stringify({ error: { message: "That already went through." } }));
   const api = new ArtyApi(NATIVE_SETTINGS, { fetchImpl: app.fetch });

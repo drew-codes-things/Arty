@@ -1,7 +1,9 @@
 import codecs
+import contextvars
 import email.message
 import http.server
 import io
+import itertools
 import json
 import sqlite3
 import threading
@@ -17,6 +19,7 @@ import isolated_state
 isolated_state.isolate()
 tearDownModule = isolated_state.clear
 
+from watched_calls import set_up_with_a_proven_model as setUpModule  # noqa: E402, F401
 from plugin_world import HOST, ROLL_TOOL, TOOL, PluginWorld, run_here, saying  # noqa: E402
 from scripted_world import MARKER, READS, THIEF, arty, user  # noqa: E402
 
@@ -36,11 +39,13 @@ import sharing  # noqa: E402
 import tool_sandbox  # noqa: E402
 import turn_fixes  # noqa: E402
 import turn_sources  # noqa: E402
+import turn_trace  # noqa: E402
 import web_pages  # noqa: E402
 
 REAL_CHECKED_UNIT = code_sandbox.checked_unit
 ROLL = ROLL_TOOL, {"sides": 6}
 NOTES = "/home/robin/Notes/list.txt"
+HANG_SECONDS = 10
 ASKS_MEMORY = """import json, sys
 given = json.load(sys.stdin)
 if given["answers"]:
@@ -315,6 +320,75 @@ class HostilePlugins(ToolWorld):
     def test_what_it_read_counts_as_read_in_the_turn(self):
         self.install(permissions={"memory_read": True, "files": ["~/Notes"]})
         self.assertEqual(turn_sources.names_for_read(ROLL_TOOL, {}), [ROLL_TOOL, "workspace__read_file", "memory__search_nodes"])
+
+
+class SwitchedOffWhileItRuns(ToolWorld):
+    WAYS = {"its own switch": lambda: plugins.answer("PUT", ["dice-roller"], {"on": False}),
+            "the main switch": lambda: plugins.answer("PUT", [], {"on": False}),
+            "remove": lambda: plugins.answer("DELETE", ["dice-roller"], None)}
+
+    def during_the_run(self, change, *answers):
+        says = saying(*answers)
+
+        def run(unit, seconds):
+            if self.runner.call_count == 1:
+                self.addCleanup(threading.current_thread().join)
+                contextvars.Context().run(change)
+            return says(unit, seconds)
+        self.runner.reset_mock()
+        self.runner.side_effect = run
+
+    def assertEnded(self, result):
+        self.assertEqual(result, plugin_tools.SWITCHED_OFF)
+        self.assertIn("was switched off", result)
+
+    def test_nothing_more_is_fetched_for_it(self):
+        asks = {"url": f"https://{HOST}/roll"}, {"memory": "alarm"}
+        for (way, change), ask in itertools.product(self.WAYS.items(), asks):
+            with self.subTest(way=way, ask=ask), unittest.mock.patch.object(web_pages, "public_opener") as opener, \
+                    unittest.mock.patch.object(web_pages, "check_public"), unittest.mock.patch.object(web_pages.SitePacing, "wait_for"):
+                plugin_store.remove("dice-roller")
+                self.install(permissions={"network": [HOST], "memory_read": True})
+                self.during_the_run(change, {"ask": ask}, {"result": "a six"})
+                self.assertEnded(self.run_tool())
+                opener.return_value.open.assert_not_called()
+                self.assertEqual((self.hub.calls, self.runner.call_count), ([], 1))
+
+    def test_its_result_is_thrown_away(self):
+        for way, change in self.WAYS.items():
+            with self.subTest(way=way):
+                plugin_store.remove("dice-roller")
+                self.install()
+                self.during_the_run(change, {"result": "a six"})
+                self.assertEnded(self.run_tool())
+
+    def test_switched_on_again_at_once_it_still_ends(self):
+        self.install()
+        self.during_the_run(lambda: (plugin_store.switch(False), plugin_store.switch(True)), {"result": "a six"})
+        self.assertEnded(self.run_tool())
+
+    def test_the_answer_does_not_wait_for_the_code_runner(self):
+        self.install()
+        is_running, may_end = threading.Event(), threading.Event()
+        self.addCleanup(may_end.set)
+        self.runner.side_effect = lambda *_: (is_running.set(), may_end.wait(HANG_SECONDS), {})[-1]
+        switching = threading.Thread(target=lambda: (is_running.wait(HANG_SECONDS), plugin_store.switch_one("dice-roller", False)))
+        switching.start()
+        self.assertEnded(self.run_tool())
+        self.assertFalse(may_end.is_set())
+        switching.join()
+
+    def test_another_plugin_that_is_switched_off_ends_nothing(self):
+        self.install()
+        self.during_the_run(lambda: plugin_store.switch_one("dice", False), {"result": "a six"})
+        self.assertIn("a six", self.run_tool())
+
+    def test_a_stop_of_the_whole_turn_is_still_a_stop(self):
+        self.install()
+        with turn_trace.tracing(turn_trace.TurnTrace()) as trace, self.assertRaises(turn_trace.StoppedByTheUser):
+            self.during_the_run(trace.cancel, {"result": "a six"})
+            self.run_tool()
+        self.assertEqual(trace.hang_ups, [])
 
 
 class TheWeb(ToolWorld):

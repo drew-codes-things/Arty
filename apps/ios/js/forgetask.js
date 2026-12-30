@@ -11,7 +11,7 @@ export function forgetNameQuestion(name, count) {
   return `Forget ${name} and ${count === 1 ? "the 1 fact" : `all ${count} facts`} Arty has under that name? ${FOR_GOOD}`;
 }
 
-export function forgetButton(label, name, question, forget) {
+export function forgetButton(label, name, question, forget, { yes: yesWords = "Forget it", no: noWords = "Keep it" } = {}) {
   const slot = h("div", { class: "forget-ask" });
   const open = h("button", { type: "button", class: "link-button", "aria-label": name, onclick: () => ask() }, label);
   const close = () => {
@@ -20,8 +20,8 @@ export function forgetButton(label, name, question, forget) {
     open.focus();
   };
   const ask = () => {
-    const yes = h("button", { type: "button", class: "button small confirm", onclick: () => withBusy(yes, forget) }, "Forget it");
-    const no = h("button", { type: "button", class: "button small", onclick: close }, "Keep it");
+    const yes = h("button", { type: "button", class: "button small confirm", onclick: () => withBusy(yes, forget) }, yesWords);
+    const no = h("button", { type: "button", class: "button small", onclick: close }, noWords);
     slot.replaceChildren(h("div", { class: "forget-confirm", role: "group", "aria-label": question },
       h("p", { class: "notice" }, question), h("div", { class: "row" }, yes, no)));
     open.hidden = true;

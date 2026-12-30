@@ -1,6 +1,12 @@
 #!/bin/bash
 set -euo pipefail
+umask 022
 
+LIST_ONLY=
+if [ "${1:-}" = --list ]; then
+  LIST_ONLY=yes
+  shift
+fi
 TARGET=${1:-/opt/ai-arty/models}
 SMART_TURN_URL=https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx
 SMART_TURN_SHA=2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f
@@ -18,30 +24,73 @@ MOONSHINE_FILES=(
   "streaming_config.json 74fe5ddebd63b17caf59e8a3b18c17547ff7bce1642050edbb1c3962674f8950"
   "tokenizer.bin 6884b35fd6377d4c4d32336a0bc152f36b64d1e45b6503683cdc238250a8472d"
 )
+WHISPER_TINY_URL=https://huggingface.co/Systran/faster-whisper-tiny.en/resolve/0d3d19a32d3338f10357c0889762bd8d64bbdeba
+WHISPER_TINY_FILES=(
+  "config.json 2317 14b1b421a90349bc551b881461426b561a874049cb9e4c4864f2ca384f6a7cc5"
+  "tokenizer.json 2128466 929c5252409436dce1b38a75d1abbcb5e132d170d8e324e4e04ed915fa2d22df"
+  "vocabulary.txt 422309 ff77588746d3a2595d32ab5b69ffd7b95ce2441ac57533cb66fc3eb575a115cf"
+  "model.bin 75537502 1a5afae06a4db91c975c9a9d78be5cc110ee4ea022ad57d55492e4550e936b2a"
+)
+WHISPER_SMALL_URL=https://huggingface.co/Systran/faster-whisper-small.en/resolve/d1d751a5f8271d482d14ca55d9e2deeebbae577f
+WHISPER_SMALL_FILES=(
+  "config.json 2657 666a9605530ac1f61fa8177f3702b4dacec9966749e42610839fcc32661d5fae"
+  "tokenizer.json 2128466 929c5252409436dce1b38a75d1abbcb5e132d170d8e324e4e04ed915fa2d22df"
+  "vocabulary.txt 422309 ff77588746d3a2595d32ab5b69ffd7b95ce2441ac57533cb66fc3eb575a115cf"
+  "model.bin 483545366 62b2a45b05ee59acb4a5341b33ee35e041395d378d418a18acfe4c9e768ee37a"
+)
+PIPER_URL=https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_GB/alan/medium
+PIPER_FILES=(
+  "en_GB-alan-medium.onnx 63201294 0a309668932205e762801f1efc2736cd4b0120329622adf62be09e56339d3330"
+  "en_GB-alan-medium.onnx.json 4888 c0f0d124e5895c00e7c03b35dcc8287f319a6998a365b182deb5c8e752ee8c1e"
+)
+
+matches() {
+  [ -f "$1" ] && echo "$2  $1" | sha256sum -c --quiet - >/dev/null 2>&1
+}
 
 fetch() {
-  local url=$1 sha=$2 name=$3
-  if [ -f "$TARGET/$name" ] && echo "$sha  $TARGET/$name" | sha256sum -c --quiet - 2>/dev/null; then
+  local url=$1 sha=$2 name=$3 size=${4:-unknown}
+  if [ -n "$LIST_ONLY" ]; then
+    echo "$name $size $sha $url"
+    return
+  fi
+  if matches "$TARGET/$name" "$sha"; then
     echo "$name already in place"
     return
   fi
-  local download
-  download=$(mktemp)
-  curl -fsSL -o "$download" "$url"
-  if ! echo "$sha  $download" | sha256sum -c --quiet -; then
-    rm -f "$download"
+  mkdir -p "$(dirname "$TARGET/$name")"
+  local part=$TARGET/$name.part
+  if ! matches "$part" "$sha"; then
+    if [ -f "$part" ] && { [ "$size" = unknown ] || [ "$(stat -c %s "$part")" -ge "$size" ]; }; then
+      rm -f "$part"
+    fi
+    curl -fsSL -C - -o "$part" "$url"
+  fi
+  if ! matches "$part" "$sha"; then
+    rm -f "$part"
     echo "$name did not match its pinned SHA-256, not installed" >&2
     exit 1
   fi
-  install -m 644 "$download" "$TARGET/$name"
-  rm -f "$download"
+  chmod 644 "$part"
+  mv "$part" "$TARGET/$name"
   echo "$name installed"
 }
 
-mkdir -p "$TARGET/$MOONSHINE_DIR"
-fetch "$SMART_TURN_URL" "$SMART_TURN_SHA" smart-turn-v3.2-cpu.onnx
-fetch "$SILERO_URL" "$SILERO_SHA" silero_vad.onnx
+fetch_all() {
+  local base=$1 folder=$2 file size sha
+  shift 2
+  for entry in "$@"; do
+    read -r file size sha <<< "$entry"
+    fetch "$base/$file" "$sha" "$folder$file" "$size"
+  done
+}
+
+fetch "$SMART_TURN_URL" "$SMART_TURN_SHA" smart-turn-v3.2-cpu.onnx 8679182
+fetch "$SILERO_URL" "$SILERO_SHA" silero_vad.onnx 2327524
 for entry in "${MOONSHINE_FILES[@]}"; do
   read -r file sha <<< "$entry"
   fetch "$MOONSHINE_URL/$file" "$sha" "$MOONSHINE_DIR/$file"
 done
+fetch_all "$WHISPER_TINY_URL" faster-whisper-tiny.en/ "${WHISPER_TINY_FILES[@]}"
+fetch_all "$WHISPER_SMALL_URL" faster-whisper-small.en/ "${WHISPER_SMALL_FILES[@]}"
+fetch_all "$PIPER_URL" "" "${PIPER_FILES[@]}"

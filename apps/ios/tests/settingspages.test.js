@@ -21,6 +21,7 @@ class FakeElement {
   append(child) { this.children.push(child); }
   replaceChildren(...children) { this.children = children; }
   focus() { globalThis.document.focused = this; }
+  scrollIntoView() { globalThis.document.broughtUp = this; }
   get innerHTML() { throw new Error("settings must not go through innerHTML"); }
   set innerHTML(value) { throw new Error("settings must not go through innerHTML"); }
 }
@@ -330,6 +331,98 @@ test("More opens the settings and the worker caches the new scripts under the ne
   const worker = readFileSync(new URL("../sw.js", import.meta.url), "utf8");
   assert.match(app, /settings: renderSettingsHome/);
   assert.match(app, /page\("settings", "Arty's settings"\)/);
-  for (const name of ["settingspages", "settingsfields", "connectionfields"]) assert.ok(worker.includes(`"js/${name}.js"`), name);
-  assert.match(worker, /const CACHE = "arty-ios-v40";/);
+  for (const name of ["settingspages", "settingsfields", "connectionfields", "extraruntimes", "homedevices"]) assert.ok(worker.includes(`"js/${name}.js"`), name);
+  assert.match(worker, /const CACHE = "arty-ios-v44";/);
+});
+
+const TRUST = "Trusted online models";
+const NOTE = "If you trust Big, everything a reply of it needs goes to Acme at https://api.example.com/v1: this chat. Acme may keep it.";
+const listing = (trusted) => ({ providers: [{ id: "acme", name: "Acme", models: [{ model: "big", label: "Big", trusted }, { model: "small", label: "", trusted: false }] }] });
+const asksForTrust = (message = NOTE, agree = "code1") => ({ status: 409, answer: { error: { message, type: "needs_approval", agree } } });
+
+class ArtyWithModels extends FakeArty {
+  constructor(trusted, answers) {
+    super({}, { answers });
+    this.models = listing(trusted);
+  }
+  async onlineModels() { return this.models; }
+  async trustOnlineModel(provider, change) { return this.next({ provider, ...change }); }
+}
+
+const switches = (container) => inside(container).filter((element) => element.attributes.type === "checkbox");
+const flip = async (container, place = 0) => { switches(container)[place].listeners.change(); await settle(); };
+
+test("trusting a model shows the server's own words first and needs the key typed again", async () => {
+  const arty = new ArtyWithModels(false, [asksForTrust(), listing(true)]);
+  const { container } = await opened(arty, TRUST);
+  assert.match(wordsOf(container), /Big.*Acme.*small/);
+  await flip(container);
+  assert.deepEqual(arty.sent, [{ provider: "acme", model: "big", trusted: true }]);
+  assert.ok(wordsOf(container).includes(NOTE));
+  assert.equal(switches(container)[0].checked, false);
+  assert.match(wordsOf(document.broughtUp), /^Are you sure\?If you trust Big/);
+  labelled(container, "Type Arty's own key").value = OWNER_KEY;
+  await submit(container);
+  assert.deepEqual(arty.sent[1], { provider: "acme", model: "big", trusted: true, agreed: "code1", owner_key: OWNER_KEY });
+  assert.equal(switches(container)[0].attributes.checked, "");
+  assert.ok(!wordsOf(container).includes(NOTE));
+});
+
+test("a wrong key is told at the field, and words that changed are shown anew", async () => {
+  const wrong = { status: 403, answer: { type: "needs_key", asks: [], error: { message: "That isn't Arty's own key." } } };
+  const arty = new ArtyWithModels(false, [asksForTrust(), wrong, asksForTrust("Another address.", "code2"), listing(true)]);
+  const { container } = await opened(arty, TRUST);
+  await flip(container);
+  labelled(container, "Type Arty's own key").value = "wrong";
+  await submit(container);
+  assert.ok(wordsOf(container).includes(NOTE));
+  assert.match(wordsOf(container), /That isn't Arty's own key/);
+  labelled(container, "Type Arty's own key").value = OWNER_KEY;
+  await submit(container);
+  assert.match(wordsOf(container), /Another address\./);
+  assert.ok(!wordsOf(container).includes(NOTE));
+  labelled(container, "Type Arty's own key").value = OWNER_KEY;
+  await submit(container);
+  assert.equal(arty.sent.at(-1).agreed, "code2");
+});
+
+test("taking the trust back is one tap", async () => {
+  const arty = new ArtyWithModels(true, [listing(false)]);
+  const { container } = await opened(arty, TRUST);
+  await flip(container);
+  assert.deepEqual(arty.sent, [{ provider: "acme", model: "big", trusted: false }]);
+  assert.equal(switches(container)[0].attributes.checked, undefined);
+});
+
+test("saying no to the words changes nothing", async () => {
+  const arty = new ArtyWithModels(false, [asksForTrust()]);
+  const { container } = await opened(arty, TRUST);
+  await flip(container);
+  await press(container, "No, leave it");
+  assert.equal(arty.sent.length, 1);
+  assert.ok(!wordsOf(container).includes(NOTE));
+});
+
+test("without an online model the page says where to add one", async () => {
+  const arty = new ArtyWithModels(false, []);
+  arty.models = { providers: [] };
+  const { container } = await opened(arty, TRUST);
+  assert.match(wordsOf(container), /Connections/);
+});
+
+test("the trust goes to the server's own address", async () => {
+  const { ArtyApi } = await import("../js/api.js");
+  const calls = [];
+  const api = new ArtyApi({ apiKey: "k" }, { fetchImpl: async (url, { method, body }) => {
+    calls.push([method, url, body && JSON.parse(body)]);
+    return new Response("{}");
+  } });
+  await api.onlineModels();
+  await api.trustOnlineModel("acme", { model: "big", trusted: false });
+  assert.deepEqual(calls, [["GET", "/v1/online-models", undefined], ["PUT", "/v1/online-models/acme/trust", { model: "big", trusted: false }]]);
+});
+
+test("the README names the switch that trusts an online model", () => {
+  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+  assert.match(readme, /\*\*Arty's settings\*\* \([^)]*a switch to trust an online model/);
 });

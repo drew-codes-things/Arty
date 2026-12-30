@@ -23,6 +23,7 @@ import connections  # noqa: E402
 import honesty  # noqa: E402
 import model_choice  # noqa: E402
 import models  # noqa: E402
+from watched_calls import setUpModule  # noqa: E402,F401
 
 WINDOW = 24576
 MAIN = "qwen3:14b"

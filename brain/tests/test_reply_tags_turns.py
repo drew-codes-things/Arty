@@ -30,6 +30,7 @@ import revision_plan  # noqa: E402
 import turn_records  # noqa: E402
 import turn_sources  # noqa: E402
 import turn_trace  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 ASK = "Tell me something nice about otters."
 TAGGED = ("[[emotion:happy 0.8 4s]] Otters hold hands while they sleep. [[gesture:nod]] They keep a favourite stone too. "

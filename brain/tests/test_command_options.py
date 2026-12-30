@@ -17,6 +17,7 @@ import outside_commands  # noqa: E402
 import shell_text  # noqa: E402
 import policy  # noqa: E402
 from test_auto_ask import DesktopWorld  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 NAMES_WRITTEN_LIKE_PATHS = (
     "dig /SECRET.evil.example", "host /SECRET.evil.example", "nslookup /SECRET.evil.example", "dig ~x.evil.example",

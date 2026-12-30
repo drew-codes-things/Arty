@@ -20,6 +20,7 @@ import crisis_words
 import engine_guard
 import honesty
 import hidden_notes
+import leak_guard
 import model_choice
 import native_calls
 import person_memory
@@ -712,7 +713,8 @@ def attempt(config: dict, turn: RoomTurn) -> RoomReply:
         guard.interrupted = guard.interrupted or turn.busy()
         return guard.interrupted or guard.is_out_of_time()
     try:
-        with engine_guard.guarded(guard), web_pages.paced_by(web_pages.ROOM_PACING):
+        with engine_guard.guarded(guard), web_pages.paced_by(web_pages.ROOM_PACING), \
+                leak_guard.set_to(leak_guard.for_a_room(said_here(turn), main_config)):
             guard.check()
             tools = frozenset() if turn.works_without_tools else turn_tools(turn.app, turn.searches)
             looked_up = native_calls.look_up_first(config, turn.said) if tools else NO_LOOKUP
@@ -720,7 +722,7 @@ def attempt(config: dict, turn: RoomTurn) -> RoomReply:
                 return RoomReply(looked_up[2], list(looked_up[0]))
             switched = turn_model(config, turn, conversation, guard.seconds_left())
             turn.is_on_another_model = turn.is_on_another_model or switched
-            run = agent_loop.AgentRun(client_system=room_system(turn.kind), looked_up=looked_up, allowed_tools=tools,
+            run = agent_loop.AgentRun(client_system=room_system(turn.kind), looked_up=looked_up, allowed_tools=tools, fixed_tools=ROOM_TOOLS,
                                       room=True, room_question=turn.newest_question,
                                       deadline=None if guard.pauses else guard.deadline, is_interrupted=interrupted)
             outcome = agent_loop.run_agent(config, state, run=run)
@@ -866,10 +868,15 @@ def echo_guard_for(turn) -> room_voice.EchoGuard:
     return room_voice.echo_guard(room_voice_texts(), [message.text for message in turn.spoken])
 
 
+def said_here(turn: RoomTurn) -> list[str]:
+    return [turn.said, turn.person_notes, *(message_text(message) for message in turn.conversation if message["role"] != "assistant")]
+
+
 def hidden_text_removed(config: dict, reply: RoomReply, turn: RoomTurn | None = None,
                         guard: room_voice.EchoGuard | None = None) -> str:
     earlier = own_earlier_replies(turn) if turn is not None else ()
-    cleaned = private_text.without_hidden_text(reply.answer, room_private_text(config, earlier))
+    guarding = leak_guard.for_a_room(said_here(turn) if turn else [], config)
+    cleaned = guarding.finished(private_text.without_hidden_text(reply.answer, room_private_text(config, earlier)))
     if turn is None or turn.kind != room_text.CHAT:
         return cleaned
     kept = room_voice.without_echoed_sentences(cleaned, [], [], guard or echo_guard_for(turn))

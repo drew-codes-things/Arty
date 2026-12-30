@@ -13,7 +13,7 @@ ONLY_READS = frozenset({
     "homelab__media_coming_up", "homelab__media_scan_status", "homelab__plan_state",
     "workspace__read_file", "workspace__list_files", "workspace__read_terminal", "workspace__look_at_desktop",
     "workspace__read_screen_text", "workspace__find_on_screen", "workspace__screen_size", "workspace__active_window",
-    "workspace__list_windows", "workspace__get_clipboard", "workspace__browser_open", "workspace__browser_read",
+    "workspace__list_windows", "workspace__get_clipboard", "workspace__browser_open", "workspace__browser_read", "workspace__browser_listed",
     "workspace__browser_scroll", "workspace__browser_back", "workspace__browser_grade", "workspace__youtube_info", "workspace__youtube_play",
     "workspace__gmail_unread", "workspace__gmail_search", "workspace__gmail_read", "workspace__gmail_message",
     "workspace__linkedin_posts",
@@ -43,6 +43,7 @@ CHANGES_NOTHING_KEPT = frozenset({
     "arty_browser_close",
 })
 TELLS_THE_OWNER = frozenset({"notify_user", "desktop_notify"})
+CHANGES_NOTHING = ONLY_READS | TELLS_THE_OWNER | {"ask_user", "todo_write"}
 GIVES_ADDRESSES = (
     "fetch__fetch", "read_web_page", "research__web_search", "web_search", "web_fetch", "check_price", "security_reference", "workspace__youtube_info",
     "workspace__youtube_play", "workspace__linkedin_posts", "identify_song", "homelab__proxmox_status", "homelab__service_status",

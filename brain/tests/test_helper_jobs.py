@@ -37,6 +37,7 @@ import schedules  # noqa: E402
 import secret_scrub  # noqa: E402
 import store  # noqa: E402
 import turn_limits  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 PATH = "/v1/artybox/jobs"
 CHAT_PATH = "/v1/chat/completions"

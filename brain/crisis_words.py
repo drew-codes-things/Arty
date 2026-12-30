@@ -20,6 +20,7 @@ AFTER_CHARS = 60
 LONGEST_SENTENCE = 500
 PIECE_OVERLAP = 160
 MEANT_FOR_ONESELF = frozenset({DANGER, DONE})
+LONGEST_READ_TWICE = 20_000
 OWN_DISTRESS = frozenset({DESPAIR, DANGER, DONE})
 
 SOFT = (r"(?:(?:really|honestly|just|so|truly|actually|literally|badly|desperately|genuinely|seriously|fucking|fuckin|also|now|still|only|simply|"
@@ -893,6 +894,14 @@ def own_level_after(own: set[str], text: str, last: crisis_replies.LastReply, ea
     if UNCLEAR_DOSE in own and is_only_about_the_owner and heard_in(earlier, "", tracing)[0] & OWN_DISTRESS:
         return DONE
     return worst((*own, follows))
+
+
+def may_hold_more(text: str, reading: str) -> bool:
+    if len(text) <= LONGEST_READ_TWICE:
+        return True
+    changed = dict.fromkeys(reading.split("\n")).keys() - set(text.split("\n"))
+    words = "\n".join(dict.fromkeys(word for line in changed for word in line.split()))
+    return not NEEDED.isdisjoint(WORD.findall(crisis_spelling.plain(words)))
 
 
 def level(text: str) -> str:

@@ -42,6 +42,7 @@ import tool_sandbox  # noqa: E402
 import turn_limits  # noqa: E402
 import web_pages  # noqa: E402
 from reply_steps import DONE, FAILED, RUNNING, WAITING  # noqa: E402
+from watched_calls import setUpModule  # noqa: E402,F401
 
 SEARCH, FETCH, CALENDAR = "research__web_search", "fetch__fetch", "calendar_events"
 RESULTS = ("1. The tallest lighthouse\n   https://www.lighthouses.example/tallest\n   In Jeddah.\n\n"

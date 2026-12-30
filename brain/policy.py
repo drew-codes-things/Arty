@@ -4,13 +4,19 @@ import hashlib
 import json
 import logging
 import re
+import unicodedata
 from urllib.parse import urlparse, urlsplit
 
+import click_rules
 import home_assistant
 import homelab_plan_store
 import installs
+import known_tools
 import outside_commands
 import page_grading
+import page_keys
+import page_problems
+import page_target
 import prices
 import wake_pc
 import web_app_tools
@@ -19,7 +25,9 @@ import web_host
 log = logging.getLogger("brain")
 
 URL_LINE = re.compile(r"^(?P<title>.*) \| (?P<url>https?://\S+)$", re.MULTILINE)
-ELEMENT_LINE = re.compile(r'^\[(\d+)\] \S+ "(.*)"$', re.MULTILINE)
+OPEN_PAGE = re.compile(rf"(?:{page_problems.BROWSER_START})?[^\n]* \| (?P<url>\S+)(?=\n|\Z)")
+WEB_START = ("http://", "https://")
+BROWSER_ERROR = "browser error:"
 GUEST_LINE = re.compile(r"^(?P<kind>VM|CT) (?P<vmid>\d+) (?P<name>[^\s(:]*)", re.MULTILINE)
 ACTION_WORDS = {
     "homelab__start_guest": "start",
@@ -37,6 +45,7 @@ PLAIN_APPROVAL = re.compile(rf"\s*(?:{APPROVAL_START})(?:[\s,]+(?:{APPROVAL_MORE
 COMMAND_TOOLS = {"workspace__run_command": "command", "workspace__open_app": "command", "workspace__type_text": "text"}
 PAGE_ACTIONS = {"workspace__browser_click", "workspace__browser_type", "workspace__browser_press", "workspace__browser_upload",
                 "workspace__browser_download"}
+CLICKING_ACTIONS = frozenset({"workspace__browser_click", "workspace__browser_upload"})
 SHOWN_ON_A_USUAL_CARD = {"workspace__browser_click": ("target",), "workspace__browser_type": ("text", "target", "submit"),
                          "workspace__browser_press": ("keys",), "workspace__browser_upload": ("path",),
                          "workspace__browser_download": ("target",), "workspace__press_keys": ("keys",),
@@ -76,6 +85,31 @@ THINKING_SAFE_TOOLS = frozenset({
     "use_tools", "time__get_current_time", "time__convert_time", "calculate", "date_maths", "date_facts", "clock_maths",
     "place_time", "convert_units", "list_clear", "note_save", "note_delete", "deadline_add", "card_add", "quiz_mark"})
 UNTRUSTED_NOTE = "asked for after reading outside content (a web page, email or file)"
+UNPROVEN_NOTE = ("asked because the model in use hasn't passed its check-up (say \"run the model check-up\" to start it; "
+                 "these questions end when it passes)")
+ELSEWHERE_NOTE = ("asked because the model in use runs on another server, where Arty can't check it (these questions end with a "
+                  "model on this server that passes its check-up)")
+MOST_UNPROVEN_TOOLS = 24
+UNPROVEN_SHOWN_CHARS = 600
+LEAST_SHOWN_CHARS = 40
+MOST_OTHER_DETAILS = 15
+LONGEST_TOUCHED_CHARS = 4096
+LONG_TEXT_LABELS = frozenset({"text", "content", "contents", "body", "data"})
+LABEL_WORD = re.compile(r"[a-z]+")
+TOUCHED_FIRST = tuple(map(frozenset, (
+    ("path", "paths", "file", "files", "filename", "folder", "directory", "dir", "target", "source", "destination", "dest", "dst", "src", "output"),
+    ("command", "commands", "cmd", "script", "sql", "query"),
+    ("url", "urls", "uri", "link", "address", "host", "domain", "repo", "repository"),
+    ("to", "recipient", "recipients", "cc", "bcc", "email", "emails", "phone", "contact", "from", "account", "user"),
+    ("name", "names", "title", "subject", "id", "vmid", "event", "list", "server", "device"),
+    ("amount", "price", "total", "cost", "sum", "currency", "quantity"))))
+LOOKS_LIKE_A_PLACE = re.compile(r'(?:^|")(?:~?/|\.{1,2}/|[a-z]:\\|[a-z][a-z0-9+.-]*://)|^[^\s@]+@[^\s@]+$', re.IGNORECASE)
+UNSEEN_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Zl", "Zp"})
+UNSEEN_LETTERS = frozenset(["\u034f", "\u115f", "\u1160", "\u17b4", "\u17b5", "\u2800", "\u2065", "\u3164", "\uffa0", *map(chr, range(0x180b, 0x1810)),
+                            *map(chr, range(0xfe00, 0xfe10)), *map(chr, range(0xfff0, 0xfff9)), *map(chr, range(0xe0000, 0xe1000))])
+SEEN_AS_SPACE = "\t\n\r"
+UNSEEN_MARK = "[U+{code:04X}]"
+MARK_OF_AN_UNSEEN = re.compile(r"\[U\+[0-9A-F]{4,6}\]", re.IGNORECASE)
 WEB_READS = {"read_web_page": "url", "check_price": "url", "fetch__fetch": "url", "read_later_add": "url",
              "research__read_document": "path_or_url", "workspace__browser_open": "url", page_grading.TOOL: "url", "workspace__youtube_info": "video",
              "research__git": "repo"}
@@ -94,19 +128,42 @@ MOST_NAMED_SITE_PATH_CHARS = 40
 MOST_REQUEST_CHARS_SCANNED = 4000
 MAX_SEEN_LINKS = 600
 SHOWN_LINK_CHARS = 200
+SHOWN_PATH_CHARS = 80
 UNSEEN_LINK_NOTE = ("reading {url}, a web address that didn't come from you or from a page read for this reply (after "
                     "reading outside content, a made-up address could carry what was read to another site)")
+
+PHONE_APPS_NEVER_WORKED = re.compile(
+    r"^android$|^com\.android\.(?:systemui|vending|providers|keyguard)|^com\.google\.android\.gms|^app\.arty(?:\.|$)|^arty$|settings|"
+    r"permission|installer|securitycenter|safecenter|devicepolicy|accessibility|samsungapps|fdroid|appmarket|appstore|play store|"
+    r"bank(?!sy)|wallet|paypal|pay(?:\.|$)|\.pay|\bpay\b|payment|revolut|monzo|starling|n26|transferwise|\bwise\b|venmo|squareup\.cash|"
+    r"cash app|klarna|clearpay|coinbase|binance|kraken|metamask|crypto|bitcoin|trading ?212|robinhood|etoro|barclay|hsbc|lloyds|natwest|"
+    r"santander|halifax|nationwide|\bchase\b|amex|american ?express|mastercard|\bvisa\b|sparkasse|credit|finance|money|keepass|bitwarden|"
+    r"1password|onepassword|agilebits|lastpass|dashlane|enpass|nordpass|proton ?pass|proton\.android\.pass|passwords?|passkey|authenticator|"
+    r"authy|\botp|\b2fa|yubi|duosecurity|twofas|aegis", re.IGNORECASE)
+PHONE_APP_REFUSED = ("I never work {app} through the screen: banks, payment, password and code apps, Android's settings, permission and "
+                     "install screens and my own app are always refused.")
+PHONE_APP_NOT_TICKED = ("{app} isn't ticked on the phone, so I can't see or press anything in it. Only the owner can tick it, on the phone itself, "
+                        "under More, Work other apps.")
+
+
+def phone_app_refusal(names: list[str], is_ticked: bool) -> str | None:
+    if any(PHONE_APPS_NEVER_WORKED.search(name.strip()) for name in names):
+        return PHONE_APP_REFUSED.format(app=names[0])
+    return None if is_ticked else PHONE_APP_NOT_TICKED.format(app=names[0])
 
 
 def is_plain_approval(text: str) -> bool:
     return bool(PLAIN_APPROVAL.fullmatch(text or ""))
 
 
+def fingerprint(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+
+
 def shown_command(command: str) -> str:
     if len(command) <= SHOWN_COMMAND_CHARS:
         return command
-    fingerprint = hashlib.sha256(command.encode("utf-8", "surrogateescape")).hexdigest()[:12]
-    return f"{command[:SHOWN_COMMAND_CHARS]}... (full command {fingerprint})"
+    return f"{command[:SHOWN_COMMAND_CHARS]}... (full command {fingerprint(command)})"
 
 
 def looks_like_a_command(line: str) -> bool:
@@ -158,17 +215,53 @@ def remember_tool_result(context: dict, tool_name: str, result: str, rules: dict
         return
     if not tool_name.startswith("workspace__browser_"):
         return
-    page = URL_LINE.search(result)
-    if page:
-        context["url"] = page.group("url")
+    if tool_name != page_grading.TOOL and not result.startswith(BROWSER_ERROR) and (page := OPEN_PAGE.match(result)):
+        remember_address(context, page["url"])
     # Remember an unresolved login wall / bot check, so a background task can't just give up on it.
     if result.startswith("BLOCKED:"):
         context["blocked"] = urlparse(context.get("url", "")).hostname or "the website"
     else:
         context.pop("blocked", None)
-    elements = dict(ELEMENT_LINE.findall(result))
-    if elements:
-        context["elements"] = elements
+
+
+def remember_address(context: dict, url: str) -> None:
+    context["url"] = url if url.startswith(WEB_START) else ""
+
+
+def remember_listing(context: dict, listing: str) -> None:
+    context["elements"], context["element_kinds"], context["has_no_items"], context["focus"] = {}, {}, False, {}
+    try:
+        page = json.loads(listing)
+    except ValueError:
+        return
+    if not isinstance(page, dict) or not isinstance(page.get("url"), str):
+        return
+    names, kinds = page.get("names"), page.get("kinds")
+    if not isinstance(names, dict) or not isinstance(kinds, dict):
+        return
+    remember_address(context, page["url"])
+    listed = [number for number, name in names.items() if isinstance(name, str) and isinstance(kinds.get(number), str)]
+    context["elements"] = {number: names[number] for number in listed}
+    context["element_kinds"] = {number: kinds[number] for number in listed}
+    context["has_no_items"] = not names and not page.get("moved")
+    context["focus"] = page["focus"] if isinstance(page.get("focus"), dict) else {}
+
+
+def named_target(target, context: dict) -> tuple[str, bool]:
+    try:
+        read = page_target.read(target)
+    except page_target.UnclearTarget:
+        return str(target), False
+    names = context.get("elements") or {}
+    if read.is_item:
+        return names.get(read.text, read.text), read.text in names
+    named = called_the_same(read.text, names)
+    return names[named[0]] if len(named) == 1 else read.text, True
+
+
+def called_the_same(label: str, elements: dict) -> list[str]:
+    wanted = click_rules.same_name(label)
+    return [number for number, name in elements.items() if wanted and click_rules.same_name(name) == wanted]
 
 
 def starting_context(has_attachment: bool) -> dict:
@@ -321,8 +414,130 @@ def web_read_reason(name: str, arguments: dict, context: dict, request_text: str
     return UNSEEN_LINK_NOTE.format(url=url[:SHOWN_LINK_CHARS])
 
 
-def _words(text: str) -> set[str]:
-    return set(re.findall(r"[a-z]+", (text or "").lower()))
+def same_named(target: str, elements: dict) -> list[str]:
+    wanted = click_rules.same_name(target)
+    names = {number: click_rules.same_name(name) for number, name in elements.items()}
+    exact = [number for number, name in names.items() if name == wanted]
+    return exact or [number for number, name in names.items() if wanted and wanted in name]
+
+
+def button_words(rules: dict) -> list[str]:
+    return [*rules.get("commit_words", []), *rules.get("money_words", [])]
+
+
+def shown_place(url: str) -> str:
+    try:
+        there = urlsplit(url)
+        host = f"{(there.hostname or '').lower()}{f':{there.port}' if there.port else ''}"
+    except ValueError:
+        return ""
+    if host and there.scheme == "http":
+        host = f"http://{host}"
+    if not host or there._replace(scheme="", netloc="").geturl() in ("", "/"):
+        return host
+    if len(there.path) <= SHOWN_PATH_CHARS and not there.query and not there.fragment:
+        return f"{host}{there.path}"
+    return f"{host}{there.path[:SHOWN_PATH_CHARS]}... (address {hashlib.sha256(url.encode('utf-8', 'surrogateescape')).hexdigest()[:12]})"
+
+
+def meant_items(target, context: dict) -> list[str]:
+    elements = context.get("elements") or {}
+    if not named_target(target, context)[1]:
+        return []
+    return [target] if target in elements else same_named(target, elements)
+
+
+def what_it_is(target, context: dict) -> tuple[str, bool, list[str]]:
+    kinds = context.get("element_kinds") or {}
+    return *named_target(target, context), sorted(kinds.get(number, "") for number in meant_items(target, context))
+
+
+def only_item(name: str, arguments: dict, context: dict) -> str:
+    label, is_known = named_target(arguments.get("target"), context)
+    named = called_the_same(label, context.get("elements") or {}) if is_known else []
+    if len(named) != 1:
+        return ""
+    is_typed_into = name == "workspace__browser_type" and click_rules.is_field((context.get("element_kinds") or {}).get(named[0], ""))
+    return named[0] if name in CLICKING_ACTIONS or is_typed_into else ""
+
+
+def names_around_a_twin(target, elements: dict) -> list[str]:
+    if not isinstance(target, str) or target not in elements:
+        return []
+    twins = [number for number, name in elements.items() if click_rules.same_name(name) == click_rules.same_name(elements[target])]
+    if len(twins) < 2:
+        return []
+    listed, place = list(elements), twins.index(target)
+    start = listed.index(twins[place - 1]) if place else 0
+    end = listed.index(twins[place + 1]) if place + 1 < len(twins) else len(listed)
+    return [elements[number] for number in listed[start:end]]
+
+
+def what_a_call_is_about(name: str, arguments: dict, context: dict) -> list:
+    if name not in PAGE_ACTIONS:
+        return []
+    if "target" not in arguments:
+        return [context.get("url"), context.get("focus") or {}]
+    target = arguments["target"]
+    return [context.get("url"), *what_it_is(target, context), names_around_a_twin(target, context.get("elements") or {})]
+
+
+def click_reason(target, context: dict, rules: dict, where: str) -> str | None:
+    label, is_known = named_target(target, context)
+    if not is_known:
+        return f'clicking "{label}" on {where}'
+    elements, kinds = context.get("elements") or {}, context.get("element_kinds") or {}
+    is_numbered, meant = target in elements, meant_items(target, context)
+    words = button_words(rules)
+    asks = any(click_rules.click_asks(elements[number], kinds.get(number, ""), words) for number in meant) if meant else click_rules.words_ask(label, words)
+    twins = [number for number in same_named(label, elements) if click_rules.same_name(elements[number]) == click_rules.same_name(label)]
+    is_one_of_many = len(twins) > 1 and not all(click_rules.is_plain_link(kinds.get(number, "")) for number in twins)
+    is_not_listed = not meant and not context.get("has_no_items")
+    if not asks and not is_not_listed and not (is_one_of_many and not is_numbered):
+        return None
+    if not label.strip():
+        return f"clicking item {target}, which has no name to say what it does, on {where}"
+    which = f"item {target}, one of {len(twins)} with that name" if is_numbered else f"{len(twins)} things have that name"
+    return f'clicking "{label}"{f" ({which})" if is_one_of_many else ""} on {where}'
+
+
+def field_kind(target, context: dict) -> str:
+    kinds = context.get("element_kinds") or {}
+    found = [kinds[number] for number in meant_items(target, context) if click_rules.is_field(kinds.get(number, ""))]
+    return max(found, key=lambda kind: bool(click_rules.enter_presses(kind)), default="")
+
+
+def typing_reason(arguments: dict, context: dict, sensitive: bool, where: str) -> str | None:
+    target, text, submit = (arguments.get(part) for part in ("target", "text", "submit"))
+    label, is_known = named_target(target, context)
+    kind = field_kind(target, context)
+    is_a_search = click_rules.SEARCHES in click_rules.marks_of(kind)
+    is_not_listed = not kind
+    submits = click_rules.submits(text, submit)
+    enter_acts = click_rules.presses_enter(text, submit, kind) and (
+        is_not_listed or click_rules.enter_asks(kind))
+    if is_known and not enter_acts and not (sensitive and submits and not is_a_search):
+        return None
+    does = click_rules.what_enter_does(kind)
+    told = f", where {does}," if does and submits else ""
+    return f'typing{" and submitting" if submits else ""} "{str(text or "")[:300]}" into "{label}"{told} on {where}'
+
+
+def pressing_reason(keys: str, context: dict, where: str) -> str:
+    focus = context.get("focus") or {}
+    name, enter = (str(focus.get(part) or "") for part in ("name", "enter"))
+    does = click_rules.what_enter_does(f"{click_rules.MARK}{click_rules.ENTER_PRESSES}{enter}") if enter else ""
+    return f"pressing {keys}{f' in "{name}"' if name else ''}{f', where {does},' if does else ''} on {where}"
+
+
+def approved_press(name: str, arguments: dict, context: dict, rules: dict) -> str:
+    if own_approval_reason(name, arguments, context, rules) is None:
+        return ""
+    if name in CLICKING_ACTIONS:
+        return "" if meant_items(arguments.get("target"), context) else click_rules.ENTER_UNCLEAR
+    if name == "workspace__browser_press":
+        return click_rules.ENTER_UNCLEAR
+    return click_rules.enter_presses(field_kind(arguments.get("target"), context)) if name == "workspace__browser_type" else ""
 
 
 def untrusted_reason(name: str, arguments: dict, context: dict, rules: dict) -> str | None:
@@ -339,6 +554,109 @@ def untrusted_reason(name: str, arguments: dict, context: dict, rules: dict) -> 
 def approval_reason(name: str, arguments: dict, context: dict, rules: dict) -> str | None:
     """A sentence describing why this call needs approval, or None if it can go ahead."""
     return own_approval_reason(name, arguments, context, rules) or untrusted_reason(name, arguments, context, rules)
+
+
+def with_its_target_named(arguments: dict, context: dict) -> dict:
+    if "target" not in arguments:
+        return arguments
+    label, is_known = named_target(arguments["target"], context)
+    return {**arguments, "target": label if is_known else arguments["target"]}
+
+
+def is_unseen(letter: str) -> bool:
+    return letter in UNSEEN_LETTERS or (letter not in SEEN_AS_SPACE and unicodedata.category(letter) in UNSEEN_CATEGORIES)
+
+
+def with_marks(text: str) -> str:
+    return "".join(UNSEEN_MARK.format(code=ord(letter)) if is_unseen(letter) else letter for letter in text)
+
+
+def shown_value(value) -> str:
+    if isinstance(value, str):
+        return with_marks(value)
+    seen = [with_marks(item) if isinstance(item, str) else item for item in value] if isinstance(value, list) else value
+    return with_marks(json.dumps(seen, sort_keys=True, ensure_ascii=False, default=str))
+
+
+def details_in(value, label: str = "") -> list[tuple[str, str]]:
+    has_parts = isinstance(value, dict) or (isinstance(value, list) and any(isinstance(item, (dict, list)) for item in value))
+    if not value or not has_parts:
+        return [(with_marks(label), shown_value(value))]
+    parts = value.items() if isinstance(value, dict) else enumerate(value, 1)
+    return [detail for key, part in parts for detail in details_in(part, f"{label} {key}".strip())]
+
+
+def words_of(label: str) -> set[str]:
+    return set(LABEL_WORD.findall(re.sub(r"(?<=[a-z])(?=[A-Z])", " ", label).lower()))
+
+
+def rank_of(words: set[str]) -> int | None:
+    return min((rank for rank, names in enumerate(TOUCHED_FIRST) if names.intersection(words)), default=None)
+
+
+def looks_like_a_place(text: str) -> bool:
+    is_one_word_with_a_slash = ("/" in text or "\\" in text) and len(text.split()) == 1
+    return is_one_word_with_a_slash or bool(LOOKS_LIKE_A_PLACE.search(text))
+
+
+def own_words_of(label: str) -> set[str]:
+    return words_of(label.rstrip(" 0123456789").rpartition(" ")[2])
+
+
+def is_a_text(label: str) -> bool:
+    return bool(LONG_TEXT_LABELS.intersection(own_words_of(label)))
+
+
+def touched_rank(label: str, text: str) -> int | None:
+    if is_a_text(label):
+        return None
+    own_rank = rank_of(own_words_of(label))
+    rank = rank_of(words_of(label)) if own_rank is None else own_rank
+    return len(TOUCHED_FIRST) if rank is None and looks_like_a_place(text) else rank
+
+
+def shortened(text: str, most_chars: int) -> str:
+    left_out = len(text) - most_chars
+    return f"{text[:most_chars]}... ({left_out:,} more characters)" if left_out > 0 else text
+
+
+def shown_details(arguments: dict, context: dict) -> str:
+    details = sorted(details_in(with_its_target_named(arguments, context))) if arguments else []
+    touched = sorted((detail for detail in details if touched_rank(*detail) is not None), key=lambda detail: touched_rank(*detail))
+    others = sorted((detail for detail in details if touched_rank(*detail) is None), key=lambda detail: len(detail[1]))
+    shown = [f"{label} {shortened(text, LONGEST_TOUCHED_CHARS)}" for label, text in touched]
+    texts = [detail for detail in others if is_a_text(detail[0])]
+    small = [detail for detail in others if not is_a_text(detail[0])]
+    room_left, listed = UNPROVEN_SHOWN_CHARS, [*small[:MOST_OTHER_DETAILS], *texts]
+    for index, (label, text) in enumerate(listed):
+        room = max(LEAST_SHOWN_CHARS, room_left // (len(listed) - index))
+        shown.append(f"{label} {shortened(text, room)}")
+        room_left -= min(room, len(text))
+    if len(small) > MOST_OTHER_DETAILS:
+        shown.append(f"and {len(small) - MOST_OTHER_DETAILS:,} more details")
+    whole = ", ".join(f"{label} {text}" for label, text in [*touched, *small, *texts])
+    return ", ".join(shown) if ", ".join(shown) == whole else f"{', '.join(shown)}, full text {fingerprint(whole)}"
+
+
+def why_unproven(runs_elsewhere: bool) -> str:
+    return ELSEWHERE_NOTE if runs_elsewhere else UNPROVEN_NOTE
+
+
+def unproven_reason(name: str, arguments: dict, context: dict, runs_elsewhere: bool = False) -> str | None:
+    if name in known_tools.CHANGES_NOTHING:
+        return None
+    details = shown_details(arguments, context)
+    server, _, tool = name.rpartition("__")
+    verb = f"{server}: {tool.replace('_', ' ')}" if server else tool.replace("_", " ")
+    return f"{f'{verb} ({details})' if details else verb}, {why_unproven(runs_elsewhere)}"
+
+
+def asks_only_as_unproven(reason: str | None) -> bool:
+    return bool(reason) and reason.endswith((UNPROVEN_NOTE, ELSEWHERE_NOTE))
+
+
+def budget_for_unproven(budget: int) -> int:
+    return min(budget, MOST_UNPROVEN_TOOLS) if budget > 0 else MOST_UNPROVEN_TOOLS
 
 
 def inbox_rule_reason(arguments: dict) -> str | None:
@@ -373,32 +691,24 @@ def own_approval_reason(name: str, arguments: dict, context: dict, rules: dict) 
     if not name.startswith("workspace__browser_"):
         return None
 
-    host = (urlparse(context.get("url", "")).hostname or "").lower()
     sensitive = page_unknown(name, context) or is_sensitive_host(context, rules)
-    commit_words = set(rules.get("commit_words", []))
-    money_words = set(rules.get("money_words", []))
-    target = str(arguments.get("target", ""))
-    elements = context.get("elements", {})
-    label = elements.get(target, target)
-    label_known = target in elements or not target.isdigit()
-    label_words = _words(label)
-    where = host or "a page I haven't read this turn"
+    target = arguments.get("target")
+    label, label_known = named_target(target, context)
+    where = shown_place(context.get("url", "")) or "a page I haven't read this turn"
 
     if name == "workspace__browser_click":
-        opens_editor = bool(label_words & set(rules.get("draft_words", [])))
-        if label_words & money_words or (sensitive and (not label_known or label_words & commit_words and not opens_editor)):
-            return f'clicking "{label}" on {where}'
-    elif name == "workspace__browser_type":
-        if sensitive and arguments.get("submit") and "search" not in label_words:
-            return f'typing and submitting "{str(arguments.get("text", ""))[:300]}" into "{label}" on {where}'
-    elif name == "workspace__browser_press":
-        if sensitive and ACTIVATING_KEYS.search(str(arguments.get("keys", ""))):
-            return f"pressing {arguments.get('keys')} on {where}"
+        return click_reason(target, context, rules, where)
+    if name == "workspace__browser_type":
+        return typing_reason(arguments, context, sensitive, where)
+    if name == "workspace__browser_press":
+        keys = str(arguments.get("keys", ""))
+        if sensitive and (page_keys.read(keys).sends or ACTIVATING_KEYS.search(keys)):
+            return pressing_reason(keys, context, where)
     elif name == "workspace__browser_download":
-        if sensitive:
+        if not label_known or sensitive:
             return f'downloading from "{label}" on {where}'
     elif name == "workspace__browser_upload":
-        return f"uploading {arguments.get('path')} on {where}"
+        return f'uploading {arguments.get("path")} with "{label}" on {where}'
     return None
 
 
@@ -425,7 +735,7 @@ def describe_action(name: str, arguments: dict, context: dict) -> str:
 
 APPROVAL_QUESTION = "Before I do that, I need your OK: {reason}. Shall I go ahead?"
 QUESTION_START = "Before I do that, I need your OK: "
-APPROVAL_ASKED = re.compile(r"^Before I do that, I need your OK: (?P<reason>.+)\. Shall I go ahead\?$", re.DOTALL)
+APPROVAL_ASKED = re.compile(r"^Before I do that, I need your OK: (?P<reason>.+)\. Shall I go ahead\?(?:\s+\(I left out something private: [^()\n]+\))?$", re.DOTALL)
 PRETEND_QUESTION_REFUSAL = ("I haven't done that: its details contain the words I use to ask for your OK, so a yes could "
                             "end up approving something else. Nothing was sent or changed.")
 
@@ -434,8 +744,13 @@ def approval_question(reason: str) -> str:
     return APPROVAL_QUESTION.format(reason=reason)
 
 
+def only_what_is_read(text: str) -> str:
+    seen = "".join(letter for letter in MARK_OF_AN_UNSEEN.sub("", text) if not is_unseen(letter))
+    return "".join(seen.split()).lower()
+
+
 def pretends_to_ask(reason: str) -> bool:
-    return same_words(QUESTION_START).lower() in same_words(str(reason or "")).lower()
+    return only_what_is_read(QUESTION_START) in only_what_is_read(str(reason or ""))
 
 
 def approved_reason(messages: list[dict], text_of) -> str | None:

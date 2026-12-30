@@ -1,0 +1,131 @@
+#!/bin/sh
+set -eu
+HERE=$(cd "$(dirname "$0")" && pwd -P)
+AGENT="$HOME/.local/browser-agent"
+VENV="$AGENT/venv"
+UNIT=arty-browser.service
+UNIT_FILE="$HOME/.config/systemd/user/$UNIT"
+CHROME=/usr/bin/google-chrome
+PINS=requirements-browser.txt
+INSTALLED_PINS="$VENV/.arty-requirements"
+STARTED_WITH="$AGENT/.started-with"
+CODE="browser_agent.py page_sight.py page_target.py web_host.py click_rules.py site_check.py site_gate.py site_measures.py site_window.py public_proxy.py run.sh setup-browser $PINS $UNIT"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+
+fail() { printf 'setup-browser: %s\n' "$*" >&2; exit 1; }
+
+other_starter() {
+  grep -rlF "browser-agent/run.sh" "$HOME/.config/autostart" "$HOME/.config/systemd/user" "$HOME/.xprofile" "$HOME/.xsessionrc" \
+    "$HOME/.xsession" "$HOME/.profile" 2>/dev/null | grep -vF "/$UNIT" | head -n 1 | grep . && return
+  systemctl --user is-active --quiet "$UNIT" 2>/dev/null && return
+  { pgrep -u "$(id -u)" -f "$AGENT/[r]un.sh"; loops_by_another_name; } | head -n 1 | sed 's/^/process /'
+}
+
+loops_by_another_name() {
+  for pid in $(pgrep -u "$(id -u)" -f '[r]un\.sh'); do
+    for file in "/proc/$pid/fd"/*; do
+      case "$(readlink "$file")" in */run.sh | */run.sh' (deleted)') ;; *) continue ;; esac
+      if grep -qsF "browser-agent/browser_agent.py" "$file"; then echo "$pid"; fi
+    done
+  done
+}
+
+missing_parts() {
+  [ -x "$CHROME" ] || echo "Google Chrome ($CHROME): install it from https://www.google.com/chrome/ (Chromium and Firefox can't stand in for it)"
+  if ! command -v python3 >/dev/null; then
+    echo "Python 3: sudo apt install python3 python3-venv"
+  elif ! python3 -c 'import ensurepip, venv' 2>/dev/null; then
+    echo "Python's venv module: sudo apt install python3-venv"
+  fi
+  command -v pgrep >/dev/null || echo "pgrep and pkill: sudo apt install procps"
+  systemctl --user show-environment >/dev/null 2>&1 || echo "systemd for this user (systemctl --user doesn't answer): sign in to the PC as $(id -un) itself, not through su or sudo"
+}
+
+code_file() {
+  if [ -e "$HERE/$1" ]; then echo "$HERE/$1"; else echo "$HERE/../hub/$1"; fi
+}
+
+copy_code() {
+  mkdir -p "$HOME/.local"
+  [ -d "$AGENT" ] || mkdir -m 700 "$AGENT"
+  if [ "$HERE" != "$(cd "$AGENT" && pwd -P)" ]; then
+    for name in $CODE; do install -m 644 "$(code_file "$name")" "$AGENT/$name"; done
+  fi
+  chmod 755 "$AGENT/run.sh" "$AGENT/setup-browser"
+}
+
+has_playwright() { "$VENV/bin/python" -c 'from playwright.sync_api import sync_playwright' 2>/dev/null; }
+
+install_packages() {
+  if has_playwright; then
+    if [ ! -e "$INSTALLED_PINS" ]; then
+      echo "kept the Python environment that was already in $VENV; for the versions in $PINS, delete that folder and run this again"
+      return
+    fi
+    if cmp -s "$AGENT/$PINS" "$INSTALLED_PINS"; then return; fi
+  fi
+  python3 -m venv "$VENV"
+  "$VENV/bin/pip" install -q -r "$AGENT/$PINS" || fail "the packages in $PINS could not be installed; run this again once the internet is back"
+  has_playwright || fail "the packages were installed, but Playwright doesn't load in $VENV"
+  cp "$AGENT/$PINS" "$INSTALLED_PINS"
+}
+
+restart_agent() { pkill -u "$(id -u)" -f "$AGENT/[b]rowser_agent.py" || true; }
+
+start_service() {
+  mkdir -p "$(dirname "$UNIT_FILE")"
+  install -m 644 "$AGENT/$UNIT" "$UNIT_FILE"
+  systemctl --user daemon-reload
+  systemctl --user enable --quiet "$UNIT"
+  start_files=$(cat "$AGENT/run.sh" "$UNIT_FILE" | sha256sum)
+  if systemctl --user is-active --quiet "$UNIT" && [ "$start_files" = "$(cat "$STARTED_WITH" 2>/dev/null)" ]; then
+    restart_agent
+  else
+    systemctl --user restart "$UNIT"
+    printf '%s\n' "$start_files" > "$STARTED_WITH"
+  fi
+  systemctl --user is-active --quiet "$UNIT" || fail "$UNIT did not start: see systemctl --user status $UNIT"
+}
+
+set_up() {
+  missing=$(missing_parts)
+  [ -z "$missing" ] || fail "nothing was set up. Missing on this PC:
+$missing"
+  starter=$(other_starter || true)
+  copy_code
+  install_packages
+  if [ -n "$starter" ]; then
+    restart_agent
+    echo "the browser agent is up to date. $starter already starts run.sh, so $UNIT was not added: to use the service, remove that starter and run this again"
+    return
+  fi
+  start_service
+  echo "the browser agent is set up and $UNIT is running (log: $AGENT/agent.log)"
+}
+
+remove() {
+  starter=$(other_starter || true)
+  [ -z "$starter" ] || fail "nothing was removed: $starter still starts run.sh. Stop and remove that first"
+  if [ -e "$UNIT_FILE" ]; then
+    systemctl --user disable --now "$UNIT"
+    rm -f "$UNIT_FILE"
+    systemctl --user daemon-reload
+  fi
+  for name in $CODE; do rm -f "$AGENT/$name"; done
+  rm -rf "$VENV" "$AGENT/__pycache__"
+  rm -f "$STARTED_WITH"
+  rmdir "$AGENT" 2>/dev/null || true
+  echo "removed the browser agent, its Python environment and $UNIT"
+  echo "these stay, delete them yourself if you want them gone:"
+  for kept in "$AGENT" "$UNIT_FILE.d" "$HOME/.browser-profile" "$HOME/.apps-browser-profile" "$HOME/.gmail-chrome" /etc/arty/own-apps.json \
+    /usr/local/bin/sign-in-browser /usr/local/bin/sign-in-apps /usr/local/bin/sign-in-google; do
+    [ ! -e "$kept" ] || echo "  $kept"
+  done
+}
+
+[ "$(id -u)" != 0 ] || fail "run this as the person whose desktop Arty's browser opens on, not as root"
+case "${1:-}" in
+  "") set_up ;;
+  remove) remove ;;
+  *) fail "unknown word $1: run it alone to set up or update, or with remove" ;;
+esac

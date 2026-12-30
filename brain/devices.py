@@ -26,6 +26,9 @@ MAX_ACTIVE_DEVICES = 100
 APPROVE_PAGE_PATH = "/arty-devices.html"
 WEB_SCHEMES = ("http", "https")
 PENDING, APPROVED, DENIED = "pending", "approved", "denied"
+EXPIRED, USED, REFUSED, UNKNOWN = "expired", "used", "refused", "unknown"
+ENDINGS = {PENDING: EXPIRED, APPROVED: USED, DENIED: REFUSED}
+ENDED_KEPT_SECONDS = 3600
 NOT_PRINTABLE = re.compile(r"[\x00-\x1f\x7f]+")
 
 
@@ -93,13 +96,20 @@ class Requests:
         self.lock = threading.Lock()
         self.by_device = {}
         self.recent_starts = collections.deque()
+        self.ended = {}
 
     def expired(self, request: Request) -> bool:
         return self.clock() - request.created > LIFETIME_SECONDS
 
     def prune(self) -> None:
         for device_code in [code for code, request in self.by_device.items() if self.expired(request)]:
-            del self.by_device[device_code]
+            self.end(device_code)
+        for user_code in [code for code, (_, ended) in self.ended.items() if self.clock() - ended > ENDED_KEPT_SECONDS]:
+            del self.ended[user_code]
+
+    def end(self, device_code: str) -> None:
+        request = self.by_device.pop(device_code)
+        self.ended[request.user_code] = ENDINGS[request.state], self.clock()
 
     def by_user_code(self, user_code: str) -> Request | None:
         wanted = normalised_code(user_code)
@@ -121,7 +131,7 @@ class Requests:
             if sum(address_group(request.address) == group for request in self.by_device.values()) >= MAX_PER_ADDRESS:
                 raise DeviceError(429, "this device already has requests waiting; approve or let them run out first")
             user_code = new_user_code()
-            while self.by_user_code(user_code):
+            while self.by_user_code(user_code) or user_code in self.ended:
                 user_code = new_user_code()
             request = Request(secrets.token_urlsafe(32), user_code, cleaned_name(name), address, self.clock())
             self.by_device[request.device_code] = request
@@ -133,6 +143,15 @@ class Requests:
             self.prune()
             request = self.by_user_code(user_code)
             return request if request and request.state == PENDING else None
+
+    def how_it_ended(self, user_code: str) -> str:
+        with self.lock:
+            self.prune()
+            request = self.by_user_code(user_code)
+            if request is not None:
+                return ENDINGS[request.state]
+            ending, _ = self.ended.get(normalised_code(user_code), (UNKNOWN, None))
+            return ending
 
     def answer(self, user_code: str, approve: bool) -> bool:
         with self.lock:
@@ -151,10 +170,13 @@ class Requests:
                 return 410, {"error": "expired"}
             if request.state == PENDING:
                 return 202, {"status": "pending"}
-            del self.by_device[device_code]
+            self.end(device_code)
             if request.state == DENIED:
                 return 403, {"error": "denied"}
             return 200, {"api_key": key(request) if callable(key) else key}
 
     def seconds_left(self, request: Request) -> int:
         return max(0, int(LIFETIME_SECONDS - (self.clock() - request.created)))
+
+    def seconds_waited(self, request: Request) -> int:
+        return int(self.clock() - request.created)

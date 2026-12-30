@@ -48,14 +48,14 @@ SHARED = {
 
 KEPT_HOME = frozenset({
     "agent_options", "allow_toolless_models", "always_tools", "approval", "arty_models", "assistant_name", "audio_model",
-    "auto_memory", "background", "browse_by_sight", "coding_model", "conversations_dir", "crisis_help", "desktop_console", "desktop_look",
+    "auto_memory", "background", "browse_by_sight", "check_up_after_update", "coding_model", "conversations_dir", "crisis_help", "desktop_console", "desktop_look",
     "email_watch", "exact_name_words", "example_checks", "expiry_watch", "helper_models", "hidden_tools", "jobs", "keep_alive",
-    "lookups", "manual_rpc_models", "max_tool_rounds", "model", "model_aliases", "model_labels", "model_strengths",
-    "model_windows", "one_model", "options.num_ctx", "options.num_predict", "options.repeat_penalty", "own_memories", "persona",
+    "learn_from_failures", "live_camera", "lookups", "manual_rpc_models", "mark_fixed_prompt", "max_tool_rounds", "model", "model_aliases", "model_labels", "model_strengths",
+    "model_windows", "one_model", "options.num_ctx", "options.num_predict", "options.repeat_penalty", "own_memories", "pc_takeover", "persona",
     "persona_file", "persona_style", "reads_found_pages", "recent_exchanges", "remote_desktop_tools", "remote_tools",
     "request_router", "room", "route_coding_chats", "route_picture_chats", "safety_prompt", "safety_prompt_file", "side_job_seconds_scale",
     "site_grading", "solo_models", "split_reader", "starter_deck", "system_prompt", "system_prompt_file", "time_zone", "time_zone_label", "tool_budget",
-    "tool_budget_by_size", "tool_groups", "unrestricted_approvals", "unrestricted_models", "user_name", "vision_model",
+    "tool_budget_by_size", "tool_groups", "understanding_pass", "unrestricted_approvals", "unrestricted_models", "user_name", "vision_model",
     "vram_budget_mb", "wake_pc", "watchers", "weather", "writes_in_owner_voice",
 })
 

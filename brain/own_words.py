@@ -3,7 +3,8 @@ import re
 from quick import PASTED_TEXT_CHARS
 
 MOST_LINE_BREAKS = 3
-QUOTED = re.compile(r"\u00ab[^\u00bb]*\u00bb|[\"\u201c][^\"\u201d]*[\"\u201d]|(?<![A-Za-z])['\u2018][^'\u2019\n]*['\u2019](?![A-Za-z])|`[^`]*`")
+SPEECH_MARKED = re.compile(r"\u00ab[^\u00bb]*\u00bb|[\"\u201c][^\"\u201d]*[\"\u201d]|(?<![A-Za-z])['\u2018][^'\u2019\n]*['\u2019](?![A-Za-z])")
+QUOTED = re.compile(SPEECH_MARKED.pattern + r"|`[^`]*`")
 MADE_UP = re.compile(
     r"\b(?:stor(?:y|ies)|poems?|songs?|lyrics?|jokes?|riddles?|novel|scripts?|scenes?|dialogues?|monologues?|screenplay|"
     r"fan ?fic\w*|role-?play\w*|pretend\w*|imagine|characters?|raps?|verses?|chorus|limericks?|haikus?|sketch|"

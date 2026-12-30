@@ -105,7 +105,7 @@ def said_excerpt(config: dict, mark: str) -> str:
     if not mark:
         return ""
     for _, record in zip(range(ARCHIVE_SEARCHED), archive_records(config)):
-        if recall_left_out.message_mark(record["user"]) == mark:
+        if mark in recall_left_out.marks_of_saved(record["user"]):
             text = " ".join(record["user"].split())
             return text if len(text) <= EXCERPT_CHARS else text[:EXCERPT_CHARS].rstrip() + "..."
     return ""
@@ -186,6 +186,7 @@ def forget_that_reply(said: str, messages: list) -> str | None:
     if not FORGET_THAT.match(said or ""):
         return None
     with memory_facts.edits_lock:
+        memory_facts.finish_edits(memory_facts.memory_hub)
         explained = facts_explained(messages)
         if explained is None:
             return None

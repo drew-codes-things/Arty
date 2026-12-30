@@ -33,12 +33,14 @@
 
 ## What Arty is
 
-Arty is a personal assistant that runs entirely on your own hardware - the models, its memory, your chats and its
-tools all stay at home. It's calm, practical and a bit dry, and it actually does things rather than explaining how
-you could: it checks your servers, reads your email, keeps reminders and deadlines, sends a morning and evening
-briefing, searches the web privately, and has its own virtual machine to browse and work on.
+Arty is a personal assistant that runs on your own hardware - the models, its memory, your chats and its tools are at
+home, and an [online model](docs/online-models.md) only answers if you add one. It's calm, practical and a bit dry, and it
+actually does things rather than explaining how you could: it checks your servers, reads your email and sends one after your
+yes, keeps reminders and deadlines, sends a morning or evening briefing if you ask for one, and with the full
+setup searches the web through your own search server and has its own virtual machine to browse and work on.
 
-The brain runs one main model (the `model` setting in `brain.json`) on ArtyEngine, Arty's own model server. Any model
+The brain runs one main model (the `model` setting in `brain.json`) on ArtyEngine, Arty's own model server, or on another
+engine with an OpenAI-style address. Any model
 that supports tool calling works, so you pick one that fits your GPU: it was built and tested on a 12 GB card, and
 [Requirements](docs/setup.md#requirements) covers smaller and bigger ones. Everything else - the desktop app, the phone apps, the
 voice assistant, the chat bots - talks to it through one API. Every app asks for your own server's address on first
@@ -57,14 +59,16 @@ covering how to install it, how to use it, and what it's been run and tested on.
 | [Brain](docs/setup.md) (`brain/`, `mcp/`, `bin/`, `services/`) | Persona, memory, the model and tool loop, tasks, schedules, briefings, the Arty API and its MCP tool servers | Installed from this repository |
 | [Arty Desktop](apps/desktop/README.md) for Linux | Voice, a small window and hands on your Linux PC | Released: AppImage |
 | [Arty Desktop](apps/desktop/README.md) for Windows | The same app for Windows 10 and 11 | Released: installer |
+| [Arty Desktop](apps/desktop/README.md#macos) for Mac | The same app for Intel Macs and Apple Silicon, tried on an Intel Mac only | Built from source, on a Mac |
 | [Arty for Android](apps/android/README.md) | Chat, Updates, tasks, schedules and memory | Released: APK |
 | [Arty for iPhone](apps/ios/README.md) | A Home Screen web app, served by the brain at `/ios/` | Nothing to download |
-| [Arty for your browser](extensions/browser/README.md) | Lets Arty Desktop use your own browser (Chrome, Edge, Brave, Chromium, Firefox) | Released: 1.5.1 |
+| [Arty for your browser](extensions/browser/README.md) | Lets Arty Desktop use your own browser (Chrome, Edge, Brave, Chromium, Firefox) | Released: 1.8 |
 | [Arty for Quest](apps/beta/quest/README.md) | **Beta.** Your own virtual reality AI, an orb and panels in passthrough | Built from source |
 | [Arty CLI](https://github.com/drew-codes-things/ArtyCode) | Arty in your terminal on Linux and Windows, its own repository (ArtyCode) | Own repository |
 | [ArtyBox](https://github.com/drew-codes-things/ArtyBox) | Talk with Arty through an animated character in your browser, served by the brain at `/artybox/`; its own repository (ArtyBox), built with [`apps/artybox/`](apps/artybox/README.md) | Own repository |
 | [Voice](voice/README.md) | The room mic and speakers hub, and the "Hey Arty" voice assistant | Installed from this repository |
 | [Telegram](chat-bots/telegram/README.md) and [Discord](chat-bots/discord/README.md) bots | Arty in chat apps, owner-only unless group memory is on in a group | Installed from this repository |
+| [WhatsApp](chat-bots/whatsapp/README.md) bot | Off until you set it up; other people only after you allow their pairing code | Installed from this repository, not yet tried with a real account |
 | [Arty's PC](arty-pc/README.md) | Scripts for Arty's own computer: its browser agent, terminal, document reader and desktop look | Installed from this repository |
 | [Gmail Reader](extensions/gmail/README.md) | Chrome extension that lets Arty's PC read your Gmail | Installed from this repository |
 | [Arty for Home Assistant](extensions/home-assistant/README.md) | Custom component that lets Home Assistant voice devices talk to Arty | Installed from this repository |
@@ -94,6 +98,11 @@ Everything to install is on the [Releases](../../releases) page. The latest rele
 
 > **On Linux, Arty Desktop works properly on Debian 13 with KDE Plasma. On Windows it targets Windows 10 and 11, and the installer is not code-signed, so SmartScreen asks you to confirm.**
 
+There is no Mac file in this release. `apps/desktop/build-app-mac.sh` builds `Arty-<version>-x64.dmg` on an Intel Mac and
+`Arty-<version>-arm64.dmg` on an Apple Silicon one, and the download pages offer them once they are in
+the release folder. The app was tried on an Intel Mac, not on Apple Silicon, and it isn't notarised:
+[how to open it](apps/desktop/README.md#macos).
+
 The iPhone app needs no download: your own brain serves it at `/ios/`. The Quest app is built from source while it's
 in beta. The brain itself is installed from this repository (see the quick start).
 
@@ -110,7 +119,10 @@ Earlier release notes: [all releases](docs/README.md#release-notes).
 
 ## Quick start
 
-You need a Proxmox VE 9 host, a Debian 13 container for the brain with a GPU passed through (built and tested on an
+**Only the brain, on an ordinary Linux machine, a Mac or Windows, or in Docker:** one command, `sudo ./install/install.sh` on Linux and
+macOS, then a few setup pages in your browser. See [installing Arty the easy way](docs/easy-install.md).
+
+**Everything, on your own homelab:** you need a Proxmox VE 9 host, a Debian 13 container for the brain with a GPU passed through (built and tested on an
 NVIDIA RTX 3060 with 12 GB) and a Debian 13 VM with XFCE for Arty's own PC. The full list is in
 [requirements](docs/setup.md#requirements). Then, in this order:
 
@@ -132,7 +144,7 @@ Once it runs, [using Arty](docs/using-arty.md) covers models, pictures, approval
 
 - **Local models** - runs on ArtyEngine on your own GPU; switch models with one command or by asking.
 - **Real actions, checked in code** - email, calendar, reminders, deadlines, dates, sums, units, currency and server
-  status are handled by code before the model sees them, so the model can't make results up.
+  status are handled by code before the model sees them, so the model answers from real results.
 - **Honesty check** - a reply that claims it did something when no tool ran (or every tool failed) is replaced with
   what really happened.
 - **Unknowable-question gate** - lottery numbers, coin flips, matches still to come, tomorrow's prices or what
@@ -142,13 +154,17 @@ Once it runs, [using Arty](docs/using-arty.md) covers models, pictures, approval
 - **Fact check** - a question that hangs on a name, number, date, price or place is looked up on the web before the
   answer, however sure the model sounds, and what the reply then says is compared with what was found. A claim the
   source contradicts is corrected with the source's own words, and one no source backs is marked as not checked.
-  Chat, opinions, writing, code, sums and your own things skip it, and nothing private is sent out as a search.
-- **Briefings** - a morning and evening summary built from your real servers, weather, calendar, reminders,
+  Chat, opinions, writing, code, sums and your own things skip it as far as Arty recognises them; what is left goes out as a web search.
+- **Briefings** - a morning or evening summary, once you ask for one, built from your real servers, weather, calendar, reminders,
   deadlines and email.
-- **Its own PC** - a Debian + XFCE virtual machine with a visible browser, a shared terminal you can watch and a
+- **Your home** - reads and changes the [Home Assistant](docs/acting-in-your-apps.md#home-assistant) devices you tick in the
+  app, after your yes; a lock, garage door, alarm or oven needs a second tick and still asks every time. Home Assistant's own voice
+  devices can [talk to Arty](extensions/home-assistant/README.md) too.
+- **Its own PC** (full setup only) - a Debian + XFCE virtual machine with a visible browser, a shared terminal you can watch and a
   searchable document library.
-- **Approvals** - anything that sends, buys, deletes or touches the homelab, or installs software on Arty's PC, waits
-  for your Approve / Deny.
+- **Approvals** - an email, a message Arty worded itself, a buying or deleting click on a website, a change to the homelab
+  and new software on Arty's PC wait for your Approve / Deny. A message goes without a question only when it is exactly what you typed.
+  Your own notes and lists change when you ask, without a card ([the rules](docs/using-arty.md)).
 - **Everywhere** - desktop app, Android, iPhone and Quest (beta), voice, Telegram and Discord, all sharing one memory.
 
 The whole list, including checked coding answers, safe browsing and starfire.ai: [features](docs/features.md).
@@ -159,10 +175,11 @@ The whole list, including checked coding answers, safe browsing and starfire.ai:
 
 It can still be wrong outside the things handled in code, so check anything important. It writes about 76 to 85 tokens a
 second with the Bonsai 2.5 27B main on an RTX 3060, keeps 32,768 tokens of context in a chat, runs one model on the GPU at a time, needs the home
-network for most things, and is built for a single owner. Email is read-only. The details: [limitations](docs/limitations.md).
+network for most things, and is built for a single owner. It sends an email only after your yes, and a sent one can't be
+taken back. The details: [limitations](docs/limitations.md).
 
-**Model size:** use a main model of about 7B or above. Smaller models are easier to trick into the wrong action, so
-Arty is not meant for them. Models from that size up are the recommended range; the ones it runs on now are
+**Model tiers:** a model that hasn't passed Arty's check-up on your server asks before every step that changes something and gets
+fewer tools, whatever its size ([the tiers](docs/limitations.md)). Arty now runs on
 Bonsai 2.5 27B PTQ1 (`bonsai2.5-27b-ptq1:latest`, a ternary build and the main model for chat, code and pictures),
 with the Qwen3.8 27B Q2 (`qwen3.8-27b-q2:latest`) and the Qwen3.6 35B (`qwen3.6-35b-moe-a3b-iq4xs:latest`) run only
 when you pick them. It was first tested with `qwen3:14b` as the main model and `mimo-v2.6:9b` for code and pictures. No model is immune
@@ -178,6 +195,7 @@ to a cleverly worded page or email, which is why Arty's approval checks stay on 
 | [Using Arty](docs/using-arty.md) | Models, pictures, approvals, documents, memory, safety |
 | [The Arty API](docs/API.md) | Every route for your own apps and code |
 | [Connecting a phone](docs/connecting-a-phone.md), [a Quest headset](docs/connecting-a-headset.md) and [Cloudflare](docs/cloudflare.md) | Reaching Arty from your devices, and from away from home |
+| [Where Arty stands](docs/product.md) | Who it is for, what it needs and what is missing today |
 | [Everything else](docs/README.md) | How it works, features, limitations, tested on, trust boundary, release notes |
 
 ---

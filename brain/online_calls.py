@@ -12,6 +12,7 @@ import main_calls
 import online_budget
 import online_models
 import online_sharing
+import online_trust
 import online_wire
 import secret_scrub
 import turn_trace
@@ -113,6 +114,7 @@ class Line:
         self.sock = self.connection.sock
         if trace is not None:
             trace.hang_up_on_cancel(self.hang_up)
+            turn_trace.end_if_stopped(trace)
         self.was_sent = True
         self.connection.request("POST", self.path, body=data, headers=headers)
         return self.connection.getresponse()
@@ -213,10 +215,11 @@ def opened(choice: online_models.Choice, line: Line, data: bytes, trace, held) -
     try:
         with failures_named(choice, line, trace):
             response = line.send(data, headers, trace)
-    except OnlineFailure:
-        if not line.was_sent:
+    finally:
+        if line.was_sent:
+            online_trust.note_sent(choice)
+        else:
             online_budget.settle(held, 0)
-        raise
     if response.status == OK:
         return response
     if response.status not in MAYBE_BILLED_STATUSES:
@@ -297,6 +300,7 @@ def one_call(choice: online_models.Choice, body: dict, zone, on_text=None) -> di
                 log.warning("%s ended its reply before it was finished", choice.name)
                 raise OnlineFailure(SLOW if line.ran_out_of_time else CUT)
         reply = reader.reply
+        online_trust.note_who_answered(choice, reply.answered_as)
         reply.usage = online_budget.checked_usage(reply.usage, most, online_budget.likely_usage(len(data), reply.written_bytes()))
         online_budget.settle_usage(held, choice, reply.usage)
         with failures_named(choice, line, trace):

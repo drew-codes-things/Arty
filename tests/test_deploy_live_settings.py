@@ -119,6 +119,12 @@ class LiveSettingsSurviveADeploy(unittest.TestCase):
         self.assertEqual(self.deployed({"model": BIG}, {"model": BIG, "site_grading": {"enabled": False}})["site_grading"], {"enabled": False})
         self.assertNotIn("site_grading", self.deployed({"model": BIG}, {"model": BIG}))
 
+    def test_the_home_devices_ticked_in_the_app_stay_ticked(self):
+        shipped = json.loads((DEPLOY.parent / "brain" / "brain.json").read_text())
+        for ticked in ({"light.desk": "allowed", "lock.front": "risky"}, {}):
+            with self.subTest(ticked=ticked):
+                self.assertEqual(self.deployed({"model": BIG, "home_devices": ticked}, shipped)["home_devices"], ticked)
+
     def test_every_other_setting_both_files_have_takes_the_shipped_value(self):
         result = self.deployed(LIVE, SHIPPED)
         self.assertEqual((result["max_tool_rounds"], result["side_jobs"]["every_minutes"]), (8, 30))

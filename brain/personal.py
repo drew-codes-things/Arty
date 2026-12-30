@@ -4,6 +4,8 @@ Each is a few small tools for the model (see TOOLS at the bottom) plus, for dead
 scheduler sends as a deadline approaches. Revision cards use a simple Leitner scheme: a card answered
 right moves up a box and comes back later; one answered wrong goes back to box 1 and comes back soon.
 """
+import contextlib
+import contextvars
 import re
 import threading
 import time
@@ -55,6 +57,8 @@ def init(starter_deck=None):
         connection.executescript(SCHEMA)
         if "meeting_id" not in {row["name"] for row in connection.execute("PRAGMA table_info(notes)")}:
             connection.execute("ALTER TABLE notes ADD COLUMN meeting_id TEXT")
+        if "from_outside" not in {row["name"] for row in connection.execute("PRAGMA table_info(notes)")}:
+            connection.execute("ALTER TABLE notes ADD COLUMN from_outside INTEGER NOT NULL DEFAULT 0")
         connection.execute("CREATE INDEX IF NOT EXISTS notes_meeting ON notes(meeting_id)")
         cards = deck_cards(starter_deck)
         if cards and connection.execute("SELECT COUNT(*) FROM cards").fetchone()[0] == 0:
@@ -148,6 +152,16 @@ def list_clear(list_name) -> str:
 
 NOTE_CHARS = 4000
 NO_NOTES_MATCH = "No notes match that."
+_saves_outside_text: contextvars.ContextVar[bool] = contextvars.ContextVar("note_text_from_outside", default=False)
+
+
+@contextlib.contextmanager
+def saving_outside_text(is_from_outside: bool):
+    token = _saves_outside_text.set(is_from_outside)
+    try:
+        yield
+    finally:
+        _saves_outside_text.reset(token)
 
 
 def note_save(text, limit: int = NOTE_CHARS) -> str:
@@ -155,12 +169,13 @@ def note_save(text, limit: int = NOTE_CHARS) -> str:
     if not text:
         return "Say what to note."
     with store.write_lock, store.connect() as connection:
-        note_id = insert_note(connection, text[:limit])
+        note_id = insert_note(connection, text[:limit], _saves_outside_text.get())
     return f"Noted (#{note_id})."
 
 
-def insert_note(connection, text: str) -> int:
-    note_id = connection.execute("INSERT INTO notes (text, created) VALUES (?, ?)", (text, time.time())).lastrowid
+def insert_note(connection, text: str, from_outside: bool = False) -> int:
+    note_id = connection.execute("INSERT INTO notes (text, created, from_outside) VALUES (?, ?, ?)",
+                                 (text, time.time(), int(from_outside))).lastrowid
     made_things.note(connection, "notes")
     return note_id
 
@@ -177,7 +192,8 @@ def note_search(query="") -> str:
     query = str(query or "")
     words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2]
     with store.connect() as connection:
-        rows = connection.execute("SELECT id, text, created FROM notes ORDER BY id DESC").fetchall()
+        rows = connection.execute("SELECT id, text, created, from_outside = 1 OR meeting_id IS NOT NULL AS is_from_outside "
+                                  "FROM notes ORDER BY id DESC").fetchall()
     found = [r for r in rows if all(w in r["text"].lower() for w in words)] if words else rows
     by_number = {r["id"]: r for r in rows}
     meetings = meeting_notes.asked_about({number: r["text"] for number, r in by_number.items()}, query, datetime.now())
@@ -186,13 +202,30 @@ def note_search(query="") -> str:
     found = found[:NOTE_RESULTS]
     if not found:
         return NO_NOTES_MATCH if words else "There are no notes yet."
+    import leak_guard
+
+    leak_guard.hear_words_of_others([r["text"] for r in found if r["is_from_outside"]])
     opening = f"Notes:\n{meeting_notes.WHO_IS_WHO}\n" if any(meeting_notes.is_meeting(r["text"]) for r in found) else "Notes:\n"
     return opening + "\n".join(f"#{r['id']} ({datetime.fromtimestamp(r['created']):%d %b}): {_shown_note(r['text'], query)}" for r in found)
 
 
+def notes_by_number() -> dict[int, str]:
+    with store.connect() as connection:
+        return {row["id"]: row["text"] for row in connection.execute("SELECT id, text FROM notes")}
+
+
+def notes_from_outside() -> set[int]:
+    with store.connect() as connection:
+        return {row["id"] for row in connection.execute("SELECT id FROM notes WHERE from_outside = 1 OR meeting_id IS NOT NULL")}
+
+
+def note_number(note_id) -> int:
+    return _number(note_id) or 0
+
+
 def note_delete(note_id) -> str:
     with store.write_lock, store.connect() as connection:
-        removed = connection.execute("DELETE FROM notes WHERE id = ?", (_number(note_id) or 0,)).rowcount
+        removed = connection.execute("DELETE FROM notes WHERE id = ?", (note_number(note_id),)).rowcount
     return "Deleted that note." if removed else f"There's no note #{note_id}."
 
 

@@ -24,7 +24,7 @@ CASES = [
     ("i think (probably) yes.", ["probably"], [], None),
 
     ("**bold** and `code` and \U0001F642 done.", ["done"], ["`", "*"], None),
-    ("*unclosed action here", [], ["unclosed"], None),
+    ("*unclosed action here", ["unclosed action here"], ["*"], None),
 
     ("\\*sighs\\* fine, whatever.", ["fine"], ["sighs", "\\"], "sigh"),
 ]
@@ -120,3 +120,11 @@ def test_dashes_from_the_model_still_count_as_places_to_pause():
     from process.text_func import speech
     for dash in ("\u2014", "\u2013"):
         assert speech._SOFT_BREAK.match(f"{dash} ") is not None
+
+
+def test_a_star_between_numbers_is_a_times_sign_and_not_a_mark_to_drop():
+    for said, shown in (("12*7 = 84.", "12×7 = 84."), ("2 * 3 * 4 is 24.", "2 × 3 × 4 is 24.")):
+        parts = split_reply(said)
+        assert (parts["display"], parts["speech"], parts["cues"]) == (shown, shown, [])
+    assert split_reply("That is **12** eggs.")["display"] == "That is 12 eggs."
+    assert SentenceSplitter().feed("The answer is 12*7. And then some") == ["The answer is 12*7."]

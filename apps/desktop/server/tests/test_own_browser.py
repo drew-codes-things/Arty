@@ -18,7 +18,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from conftest import HAS_POSIX_MODES
+from conftest import HAS_POSIX_MODES, run_in_a_reply
 from process import browser, cdp, own_browser
 from process.tools import computer, registry
 
@@ -47,6 +47,7 @@ class FakeChromium:
         self.extra_targets = []
         self.tab_url = own_browser.BLANK_PAGE
         self.blank_page_trouble = None
+        self.presses = None
         self.closed = False
 
     def send(self, text):
@@ -58,13 +59,13 @@ class FakeChromium:
             "id": message["id"], "error": {"message": str(result)}}
         if session:
             reply["sessionId"] = session
-        self.answers.put(json.dumps(reply))
-        if method == "Page.navigate" and self.loads(params["url"]):
-            self.answers.put(json.dumps({"method": "Page.loadEventFired", "params": {}, "sessionId": session}))
         if method == "Target.setAutoAttach" and session == ARTY_TAB_SESSION:
             self.answers.put(json.dumps({"method": "Target.attachedToTarget", "sessionId": session,
                                          "params": {"sessionId": "frame-1", "waitingForDebugger": True,
                                                     "targetInfo": {"type": "iframe", "targetId": "frame-1"}}}))
+        self.answers.put(json.dumps(reply))
+        if method == "Page.navigate" and self.loads(params["url"]):
+            self.answers.put(json.dumps({"method": "Page.loadEventFired", "params": {}, "sessionId": session}))
 
     def loads(self, url):
         return url != own_browser.BLANK_PAGE or self.blank_page_trouble not in ("aborted", "never loads", "times out")
@@ -110,6 +111,8 @@ class FakeChromium:
             return RuntimeError("Cannot find context")
         if expression == own_browser.WHERE_EXPRESSION:
             value = {"title": self.page["title"], "url": self.page["url"]}
+        elif expression.startswith(own_browser.PRESSES_ON_PAGE_JS):
+            value = {"url": self.page["url"], "items": self.presses if self.presses is not None else self.presses_now()}
         elif "function readPage(" in expression:
             value = self.page
         elif "function privateFieldFilled(" in expression:
@@ -123,6 +126,10 @@ class FakeChromium:
         else:
             value = None
         return {"result": {"value": value}}
+
+    def presses_now(self):
+        kinds = {"link": "a+opens-a-page", "field": "input:text"}
+        return [{"n": item["n"], "name": item["label"], "kind": kinds.get(item["kind"], "button")} for item in self.page.get("items") or []]
 
     def receive(self):
         return self.answers.get()
@@ -1582,6 +1589,7 @@ def looking(fake, monkeypatch):
     monkeypatch.setattr(computer, "ask_vision", lambda prompt, picture: "A quiz question with four answers.")
     monkeypatch.setattr(browser, "picture_for_vision", lambda data_url: "jpeg")
     own_browser.arty_browser_read()
+    assert "frame-1" in resumed_sessions(fake, "frame-1")
     return fake
 
 
@@ -1618,6 +1626,21 @@ def test_a_frame_of_another_site_nested_in_one_is_checked_in_its_own_session(loo
     assert "password or payment field" in own_browser.arty_browser_look()
 
 
+@pytest.fixture
+def frames_are_noticed_late(monkeypatch):
+    notice = own_browser.OwnBrowser._guard_new_target
+
+    def notice_late(browser, params, parent):
+        threading.Event().wait(0.3)
+        notice(browser, params, parent)
+    monkeypatch.setattr(own_browser.OwnBrowser, "_guard_new_target", notice_late)
+
+
+def test_a_look_in_these_tests_starts_only_once_the_frame_of_another_site_is_known(frames_are_noticed_late, looking):
+    assert own_browser._browser._frame_targets == {"frame-1": "frame-1"}
+    test_the_private_field_check_runs_in_its_own_world_and_skips_frames_with_their_own_session(looking)
+
+
 def test_the_private_field_check_runs_in_its_own_world_and_skips_frames_with_their_own_session(looking):
     looking.frame_children = {"page-session": {"frame-1": {}, "srcdoc": {}}}
     looking.sent.clear()
@@ -1630,7 +1653,74 @@ def test_the_private_field_check_runs_in_its_own_world_and_skips_frames_with_the
     assert len(checks) == 3 and all("contextId" in params for params in checks)
 
 
+class HeldFrame:
+    def __init__(self, monkeypatch, session):
+        self.is_guarding, self.may_go_on = threading.Event(), threading.Event()
+        guard = own_browser._browser._guard
+
+        def guard_slowly(guarded, kind=own_browser.PAGE_TARGET):
+            if guarded == session:
+                self.is_guarding.set()
+                self.may_go_on.wait(HELD_SECONDS)
+            guard(guarded, kind)
+
+        monkeypatch.setattr(own_browser._browser, "_guard", guard_slowly)
+
+
+HELD_SECONDS = 10
+LOOKING_SECONDS = 0.5
+
+
+def look_beside(held):
+    said = []
+    looking = threading.Thread(target=lambda: said.append(own_browser.arty_browser_look()), daemon=True)
+    looking.start()
+    looking.join(LOOKING_SECONDS)
+    assert said == []
+    held.may_go_on.set()
+    looking.join(HELD_SECONDS)
+    return said[0]
+
+
+def frame_arrives(fake, session, is_waiting=True):
+    browser_event(fake, "Target.attachedToTarget", {"sessionId": session, "waitingForDebugger": is_waiting,
+                                                    "targetInfo": {"type": "iframe", "targetId": session}})
+
+
+@pytest.mark.parametrize("is_waiting", [True, False])
+def test_a_filled_field_in_a_frame_whose_arrival_is_not_handled_yet_stops_the_picture(looking, monkeypatch, is_waiting):
+    held = HeldFrame(monkeypatch, "slow-frame")
+    frame_arrives(looking, "slow-frame")
+    assert held.is_guarding.wait(HELD_SECONDS)
+    looking.private_in = {"late-frame"}
+    frame_arrives(looking, "late-frame", is_waiting)
+    said = look_beside(held)
+    assert ("password or payment field" if is_waiting else "could not be checked") in said
+    assert not [message for message in looking.sent if message["method"] == "Page.captureScreenshot"]
+
+
+def test_a_frame_that_goes_away_while_its_arrival_is_handled_is_not_kept(looking, monkeypatch):
+    held = HeldFrame(monkeypatch, "short-frame")
+    frame_arrives(looking, "short-frame")
+    assert held.is_guarding.wait(HELD_SECONDS)
+    browser_event(looking, "Target.detachedFromTarget", {"sessionId": "short-frame", "targetId": "short-frame"})
+    looking.broken_frames = {"short-frame"}
+    assert "A quiz question" in look_beside(held)
+    assert "short-frame" not in own_browser._browser._tab_of
+
+
+def test_no_picture_is_taken_when_the_frames_are_not_handled_in_time(looking, monkeypatch):
+    monkeypatch.setattr(own_browser, "FRAME_NEWS_SECONDS", 0.05)
+    held = HeldFrame(monkeypatch, "slow-frame")
+    frame_arrives(looking, "slow-frame")
+    assert held.is_guarding.wait(HELD_SECONDS)
+    said = own_browser.arty_browser_look()
+    held.may_go_on.set()
+    assert "could not be checked" in said
+
+
 def test_a_frame_that_went_away_is_no_longer_checked(looking):
+    resumed_sessions(looking, "frame-1")
     browser_event(looking, "Target.detachedFromTarget", {"sessionId": "frame-1", "targetId": "frame-1"})
     deadline = time.monotonic() + 3
     while "frame-1" in own_browser._browser._tab_of and time.monotonic() < deadline:
@@ -1835,3 +1925,14 @@ def test_a_trip_right_after_opening_checks_its_mark_is_kept_and_the_new_page_ref
     monkeypatch.setattr(browser, "_left_after_an_unguarded_part", a_trip_right_after_the_check)
     with pytest.raises(own_browser.OwnBrowserError, match="started running before"):
         browser.navigate("https://quiz.example/q2")
+
+
+def test_no_page_is_opened_when_stop_is_pressed_while_visits_are_spaced_out(fake, monkeypatch):
+    is_stopped = threading.Event()
+    registry.start_reply("look around")
+    own_browser.arty_browser_open("https://quiz.example/q1")
+    monkeypatch.setattr(own_browser.time, "sleep", lambda seconds: is_stopped.set())
+    said = run_in_a_reply(lambda: own_browser.arty_browser_open("https://quiz.example/q2"), is_stopped)
+    assert said.startswith("Couldn't") and browser.STOPPED_FIRST in said
+    navigations = [message["params"]["url"] for message in fake.sent if message["method"] == "Page.navigate"]
+    assert navigations == ["https://quiz.example/q1"]

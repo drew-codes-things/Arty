@@ -4,6 +4,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "hub"))
 
+from aiohttp import WSCloseCode
 from aiohttp.test_utils import TestClient, TestServer
 
 import voice_hub
@@ -155,6 +156,27 @@ def test_only_the_assistant_switches_by_voice_and_the_mic_stream_hears_it(tmp_pa
         return first["wake_enabled"], refused.status, allowed.status, pushed
 
     assert run_with_client(tmp_path, monkeypatch, scenario) == (True, 403, 200, {"wake_enabled": False})
+
+
+def test_the_hub_stops_soon_while_the_mic_and_speaker_streams_are_open(tmp_path, monkeypatch):
+    async def scenario(client):
+        _, key = client.app["devices"].add("Arty", "assistant", "assistant")
+        microphone = client.app["microphone"]
+
+        async def quiet_subscribe():
+            return asyncio.Queue()
+
+        monkeypatch.setattr(microphone, "subscribe", quiet_subscribe)
+        monkeypatch.setattr(microphone, "unsubscribe", lambda queue: None)
+        mic = await client.ws_connect("/ws/mic", headers={"Authorization": f"Bearer {key}"})
+        speaker = await client.ws_connect("/ws/speaker", headers={"Authorization": f"Bearer {key}"})
+        await mic.receive_json()
+        told = [asyncio.create_task(ws.receive()) for ws in (mic, speaker)]
+        stopping = asyncio.create_task(client.server.runner.cleanup())
+        finished, _ = await asyncio.wait({stopping}, timeout=3)
+        return stopping in finished, [task.result().data for task in told if task.done()]
+
+    assert run_with_client(tmp_path, monkeypatch, scenario) == (True, [WSCloseCode.GOING_AWAY, WSCloseCode.GOING_AWAY])
 
 
 def test_the_listening_mode_is_set_from_the_page_saved_and_sent_to_the_mic_stream(tmp_path, monkeypatch):

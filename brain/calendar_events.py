@@ -27,6 +27,11 @@ def when(value):
     return datetime.combine(value, datetime.min.time(), LOCAL), True
 
 
+def is_from_someone_else(event, calendar_name: str) -> bool:
+    organizer = str(event.get("ORGANIZER", "")).lower().removeprefix("mailto:")
+    return bool(organizer) and organizer != calendar_name.lower()
+
+
 def main() -> int:
     days = float(sys.argv[1]) if len(sys.argv) > 1 else 1
     urls = [u.strip() for u in os.environ.get("CALENDAR_ICS_URLS", "").split(",") if u.strip()]
@@ -49,7 +54,7 @@ def main() -> int:
             events.append({
                 "uid": str(event.get("UID", "")), "title": str(event.get("SUMMARY", "(no title)")),
                 "start": begins.isoformat(), "end": finishes.isoformat(), "all_day": all_day,
-                "location": str(event.get("LOCATION", "")), "calendar": name,
+                "location": str(event.get("LOCATION", "")), "calendar": name, "from_someone_else": is_from_someone_else(event, name),
             })
     events.sort(key=lambda e: e["start"])
     print(json.dumps({"events": events, "problems": problems}))

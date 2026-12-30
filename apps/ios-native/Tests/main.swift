@@ -94,6 +94,11 @@ expect(!isSameOrigin(url("https://evil.example/arty.example.com"), as: origin), 
 expect(isSameOrigin(scheme: "https", host: "arty.example.com", port: nil, origin: origin), "nil port is default")
 expect(!isSameOrigin(scheme: nil, host: "arty.example.com", port: nil, origin: origin), "nil scheme")
 
+expect(mayWatchThroughCamera(scheme: appScheme, isMainFrame: true, isCameraOnly: true), "the app's own page may use the camera")
+expect(!mayWatchThroughCamera(scheme: "https", isMainFrame: true, isCameraOnly: true), "a web page may not use the camera")
+expect(!mayWatchThroughCamera(scheme: appScheme, isMainFrame: false, isCameraOnly: true), "a frame may not use the camera")
+expect(!mayWatchThroughCamera(scheme: appScheme, isMainFrame: true, isCameraOnly: false), "the page may not use the microphone")
+
 func opens(_ text: String, main: Bool = true) -> LinkDecision { decideLink(url(text), isMainFrame: main) }
 expect(opens(appPageAddress) == .loadInApp, "own page in app")
 expect(opens("arty-app://app/?x=1") == .loadInApp, "own page by its folder")
@@ -151,7 +156,12 @@ expect(credentialHeaders(owned, for: .open, isPlainHttp: true).isEmpty, "the que
 expect(credentialHeaders(Credentials(key: "k", accessId: "", accessSecret: ""), for: .withKey, isPlainHttp: false) == ["Authorization": "Bearer k"], "no access pair, no access headers")
 let passed = request(["headers": ["Authorization": "Bearer x", "CF-Access-Client-Id": "x", "Host": "x", "Cookie": "x", "X-Filename": "a.txt", "Accept": "a\r\nb"]])
 expect(passed?.headers == ["X-Filename": "a.txt"], "only harmless headers pass")
+expect(request([:])?.typedKey == nil && request(["typedKey": "typed"])?.typedKey == "typed", "a key typed on a page goes with that call")
+for bad in ["", "a b", "a\r\nHost: x", "caf\u{E9}"] { expect(request(["typedKey": bad]) == nil, "no key can be \(bad)") }
+expect(credentialsToSend(owned, typedKey: "typed") == Credentials(key: "typed", accessId: "i", accessSecret: "s") && credentialsToSend(owned, typedKey: nil) == owned, "a typed key takes the place of the key alone")
 expect(headersForPage(["Set-Cookie": "a", "Content-Type": "image/png", "Server": "x"]) == ["Content-Type": "image/png"], "only harmless headers come back")
+expect(request(["headers": ["X-Arty-Pc-Session": "s1"]])?.headers == ["X-Arty-Pc-Session": "s1"], "the session of Arty's PC goes along")
+expect(headersForPage(["X-Arty-Pc-Picture": "m1", "Server": "x"]) == ["X-Arty-Pc-Picture": "m1"], "the mark of its picture comes back")
 expect(serverURL(origin: "http://[::1]:8081", path: "/v1/tasks")?.absoluteString == "http://[::1]:8081/v1/tasks", "address of a call")
 expect(serverURL(origin: "https://arty.example.com", path: "@evil.example/") == nil, "path can't change the host")
 expect(serverURL(origin: "https://arty.example.com", path: ".evil.example/v1/") == nil, "path can't lengthen the host")
@@ -240,6 +250,17 @@ expect(Announcement(["kind": "alert"]) == nil, "no id")
 expect(replyPreview(String(repeating: "word ", count: 30)).count <= 60, "short preview")
 expect(replyPreview("Hi\n<phone-action>{\"kind\":\"camera\"}</phone-action>") == "Hi", "preview without actions")
 
+let announced: [String: Any] = ["id": 8, "kind": "check_in", "title": "Your check-in is ready", "message": "Open it.", "category": "arty", "check_in": 3]
+let ready = WaitingCheckIn(id: 3, due: 500, title: "Your check-in is ready", isPastDue: false)
+let late = WaitingCheckIn(id: 3, due: 500, title: "A check-in is past due", isPastDue: true)
+let readyEntry: [String: Any] = ["id": 3, "due": 500.0, "title": "Your check-in is ready", "phase": "ready"]
+expect(readWaitingCheckIns(["waiting": [readyEntry, ["id": 4]]]) == [ready], "what waits is read, half an entry is not")
+expect(checkInNotice(for: Announcement(announced)!, waiting: [ready])?.isSilent == false, "a ready one makes a sound")
+expect(checkInNotice(for: Announcement(announced)!, waiting: [late]) == CheckInNotice(text: NoticeText(title: "A check-in is past due", body: "Open it."), entry: late, isSilent: true), "a past-due one is quiet")
+expect(checkInNotice(for: Announcement(announced)!, waiting: []) == nil, "one that was answered is not shown")
+expect(checkInNotice(for: Announcement(announced)!, waiting: nil)?.entry == nil, "no buttons when it can't be looked up")
+expect(callReport(isInCall: true)["calls"] as? Bool == false && callReport(isInCall: true)["in_call"] as? Bool == true, "the iPhone never says that it can ring")
+
 var call = CallState()
 expect(call.hear("what's the", isWhole: false) == .show("what's the"), "partial words show")
 expect(call.hear("  ", isWhole: true) == .none && call.phase == .listening, "silence is not sent")
@@ -269,6 +290,19 @@ expect(answer.newWords(in: "") == nil, "a missed poll changes nothing")
 expect(answer.newWords(in: "One. Two.") == "Two.", "next sentence")
 expect(answer.newWords(in: "Sorry, three.") == "Sorry, three.", "words taken back are replaced")
 
+var waiting = SpokenAnswer()
+expect(waiting.newBusyLine(nil) == nil, "nothing to say yet")
+expect(waiting.newBusyLine(BusyLine(id: 1, text: "Reading.")) == "Reading.", "a busy line breaks the silence")
+expect(waiting.newBusyLine(BusyLine(id: 1, text: "Reading.")) == nil, "each line once")
+expect(waiting.newWords(in: "One.") == "One." && waiting.newBusyLine(BusyLine(id: 2, text: "Still.")) == nil, "no busy line after the answer has begun")
+
+var patient = CallState()
+_ = patient.hear("What's on today?", isWhole: true)
+patient.speakWhileThinking("Looking at your calendar.")
+expect(patient.phase == .thinking && patient.hear("looking at your calendar", isWhole: true) == .none, "a busy line is no answer")
+patient.speak("Nothing.")
+expect(patient.hear("looking at your calendar", isWhole: false) == .none, "the echo of a busy line does not stop the answer")
+
 let callBody: [String: Any] = ["model": "Arty", "client": "ios", "messages": [["role": "system", "content": "call"], ["role": "user", "content": "old"], ["role": "assistant", "content": "reply"]]]
 var talk = CallTalk(chat: "c1", body: callBody)!
 for turn in 0..<10 { talk.keep(said: "q\(turn)", answer: "a\(turn)") }
@@ -276,8 +310,15 @@ let sent = talk.body(asking: "now", turnId: "t1", at: start)
 let roles = (sent["messages"] as! [[String: Any]]).map { $0["role"] as! String }
 expect(roles.prefix(2) == ["system", "user"] && roles.last == "user" && roles.count <= 15, "instructions stay first and the history is short")
 expect((sent["messages"] as! [[String: Any]]).last?["content"] as? String == "now" && sent["turn_id"] as? String == "t1", "the question comes last")
+let checkInBody: [String: Any] = ["model": "Arty", "messages": [["role": "system", "content": "call"], ["role": "assistant", "content": "How was your day?"]]]
+let checkInRoles = (CallTalk(chat: "c2", body: checkInBody)!.body(asking: "Fine", turnId: "t2", at: start)["messages"] as! [[String: Any]]).map { $0["role"] as! String }
+expect(checkInRoles == ["system", "assistant", "user"], "a call keeps the question a check-in began with")
 expect(CallTalk(chat: "", body: callBody) == nil && CallTalk(chat: "c", body: [:]) == nil, "half a call is refused")
 expect(readJob(["status": "running", "speech": "One."]) == .running(speech: "One."), "running job")
+let line: [String: Any] = ["id": 2, "text": "Reading."]
+expect(readJob(["status": "running", "busy_line": line]) == .running(speech: "", busyLine: BusyLine(id: 2, text: "Reading.")), "busy job")
+expect(readJob(["status": "running", "busy_line": line, "speech": "One."]) == .running(speech: "One."), "never a busy line with the answer")
+expect(readJob(["status": "running", "busy_line": line, "partial": "Hal"]) == .running(speech: ""), "nor after it has begun")
 expect(readJob(["status": "done", "answer": "**A**", "speech": "A"]) == .done(answer: "**A**", speech: "A"), "done job")
 expect(readJob(["status": "done", "answer": "A"]) == .done(answer: "A", speech: "A"), "done job without speech")
 expect(readJob(["status": "error", "error": "off"]) == .failed("Arty hit an error: off"), "failed job")
@@ -293,6 +334,25 @@ for (method, path, hasQuery) in [("GET", "/v1/artybox/jobs", true), ("POST", "/v
                                  ("GET", "/artybox/../v1/memory", false), ("GET", "/v1/artybox/characters/XYZ", false), ("POST", stopPath.uppercased(), false)] {
     expect(artyBoxAccess(method: method, path: path, hasQuery: hasQuery) == .refuse, "\(method) \(path) refused")
 }
+let addonList = "/v1/artybox/addons"
+let oneAddon = "\(addonList)/0123456789abcdef"
+for path in [addonList, oneAddon] {
+    expect(artyBoxAccess(method: "GET", path: path, hasQuery: false) == .keyed, "\(path) is keyed")
+    expect(artyBoxAccess(method: "GET", path: path, hasQuery: true) == .refuse, "\(path) with a query refused")
+    for method in ["POST", "PUT", "PATCH", "DELETE", "HEAD", "get"] {
+        expect(artyBoxAccess(method: method, path: path, hasQuery: false) == .refuse, "\(method) \(path) refused")
+    }
+    for near in ["\(path)/", "\(path)/x", "\(path)x", path.uppercased()] {
+        expect(artyBoxAccess(method: "GET", path: near, hasQuery: false) == .refuse, "\(near) refused")
+    }
+}
+for (method, path) in [("GET", "/v1/artybox/memory"), ("GET", "/v1/artybox/memory/facts"), ("POST", "/v1/artybox/memory/undo"),
+                       ("DELETE", "/v1/artybox/memory/facts/0123456789abcdef0123456789abcdef")] {
+    expect(artyBoxAccess(method: method, path: path, hasQuery: false) == .refuse, "the memory panel is not for this app: \(method) \(path)")
+}
+expect(artyBoxHeaders(["Accept": "*/*", "X-ArtyBox-Own-Page": "1", "If-Match": "\"v\"", "X-Other": "1"]) == ["Accept": "*/*", "X-ArtyBox-Own-Page": "1"], "ArtyBox says it is the owner's page")
+expect(artyBoxHeaders(["x-artybox-own-page": "yes"]).isEmpty, "no other mark is passed on")
+expect(passableHeaders(["X-ArtyBox-Own-Page": "1"]).isEmpty, "only ArtyBox may say it is the owner's page")
 expect(ArtyBoxAccess.file.keyUse == .provenServer && ArtyBoxAccess.keyed.keyUse == .withKey, "ArtyBox's files come from the proven server without the key")
 expect(passableStatus(302) == 502 && passableStatus(200) == 200 && passableStatus(999) == 502, "statuses for ArtyBox")
 expect(isArtyBoxPage(url(artyBoxAddress)) && !isArtyBoxPage(url(appPageAddress)), "ArtyBox's own page")

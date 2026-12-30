@@ -1,19 +1,29 @@
 import json
 import logging
 import time
+from typing import NamedTuple
 
 import allow_cards
 import auto_ask
 import connections
 import engine_guard
 import gpu_queue
+import guest_pairing
 import held_actions
 import homelab_plans
 import models
 import inbox_tidy
 import later_queue
+import leak_guard
+import named_note
 import notify
+import open_page
+import outbound_watch
+import page_grading
 import pc_jobs
+import pc_pause
+import personal
+import plugin_store
 import plugins
 import policy
 import private_saves
@@ -28,11 +38,12 @@ import turn_limits
 import turn_sources
 
 from native_tools import NATIVE_TOOLS
-from reply_rules import trim_offers, NOT_RUN, SAID_BY_ARTY, TOOL_FAILED
+from reply_rules import FAILED_NOTE, trim_offers, NOT_RUN, NotRun, SAID_BY_ARTY, TOOL_FAILED
 from steering import on_my_desktop, task_links
 from replies import tidy_answer
 from native_calls import run_native_safely
-from agent_loop import AgentRun, MessageTooLong, run_agent
+from agent_loop import (FAILED_AFTER_A_YES, AgentRun, MessageTooLong, refusal_after_a_yes, run_agent, run_agreed_hub_call, run_at_once, situation,
+                        turn_after_a_yes, was_not_run, with_failure_noted)
 from archive import archive_turn
 
 log = logging.getLogger("brain")
@@ -69,24 +80,52 @@ def fix_still_needed(waiting: dict) -> tuple[bool, str]:
     return True, ""
 
 
-def run_approved_call(call: dict) -> str:
-    return held_actions.scrubbed_result(approved_call_result(call))
+class Job(NamedTuple):
+    state: dict
+    question: str = ""
+    task: dict | None = None
 
 
-def approved_call_result(call: dict) -> str:
+PLUGIN_NEEDS_A_CHAT = "I couldn't run that: a plugin only runs in your own chat, never in a background job, so ask me for it there."
+
+
+def tell_that_a_plugin_needs_a_chat(task: dict | None) -> str:
+    notify.send("Arty: a plugin was not run", f"{task['title']}\n\n{PLUGIN_NEEDS_A_CHAT}" if task else PLUGIN_NEEDS_A_CHAT, category=notify.TASKS)
+    return NotRun(PLUGIN_NEEDS_A_CHAT)
+
+
+def run_approved_call(call: dict, job: Job | None = None) -> str:
+    with leak_guard.agreed_call(call["name"], call.get("arguments")):
+        result = approved_call_result(call, job or Job({"messages": []}))
+    scrubbed = held_actions.scrubbed_result(result)
+    return NotRun(scrubbed) if was_not_run(call["name"], result) else scrubbed
+
+
+def approved_call_result(call: dict, job: Job) -> str:
     name, arguments = call["name"], call.get("arguments") or {}
     if name == inbox_tidy.APPLY_TOOL:
         return inbox_tidy.apply_approved(inbox_tidy.connected(), arguments)
-    if name in NATIVE_TOOLS:
-        return run_native_safely(name, arguments, connections.load_config(), True, None)[0]
-    return connections.hub.call(name, arguments)
+    config = connections.load_config()
+    turn = turn_after_a_yes(config, job.state, job.task)
+    if refused := refusal_after_a_yes(turn, name, arguments):
+        return NotRun(refused)
+    if plugin_store.is_plugin_tool(name):
+        return tell_that_a_plugin_needs_a_chat(job.task)
+    if name == page_grading.TOOL:
+        arguments = page_grading.checked_arguments(arguments)
+    auto_ask.note_call(name, arguments, situation(turn))
+    with outbound_watch.for_tool(name), personal.saving_outside_text(name == named_note.SAVES_A_NOTE):
+        result = run_native_safely(name, arguments, config, True, job.task)[0] if name in NATIVE_TOOLS else \
+            run_agreed_hub_call(turn, name, arguments, job.question, hold_or_run=run_at_once)
+    auto_ask.note_done(name, arguments, turn.context)
+    return result
 
 
 APPROVED = "The user approved. {note}Result:\n{outcome}"
 DENIED = "The user said no to this. Don't do it; carry on without it, or finish and report."
 SEND_FAILED = "The user approved, but this one failed, so it was not sent: {error}"
 NOT_SENT_AFTER_A_FAILURE = "Not sent: an earlier message on the same approval failed first. Ask the user before trying again."
-NOT_RUN_WHILE_ASKING = ("Not run: the user was asked about the messages in this step first. Call it again if it is "
+NOT_RUN_WHILE_ASKING = ("Not run: the user was asked about another call of this step first. Call it again if it is "
                         "still needed.")
 
 
@@ -94,6 +133,10 @@ MARKED_NOT_RUN = {NOT_RUN: True}
 MARKED_SAID_BY_ARTY = {SAID_BY_ARTY: True}
 STOPPED_BY_A_RECHECK = ("Not done: by the time the user approved, things had changed or it no longer needed fixing. Nothing was restarted. "
                         "Tell them, and ask again before doing anything.")
+
+
+PAGE_HAS_CHANGED = ("Not done: the page in the browser is no longer the one the user approved this for, or that item is something else now. "
+                    "Nothing was pressed. Read the page, and ask again before doing anything.")
 
 
 def tool_result(state: dict, name: str, content: str, **mark):
@@ -104,11 +147,11 @@ def held_kinds(calls: list) -> bool:
     return any(held_actions.kind_of(call["name"]) is not None for call in calls)
 
 
-def run_in_order(calls: list) -> str:
+def run_in_order(calls: list, job: Job) -> str:
     results = []
     for index, call in enumerate(calls):
         try:
-            outcome = run_approved_call(call)
+            outcome = run_approved_call(call, job)
         except Exception as error:  # noqa: BLE001
             log.exception("an approved %s failed after its undo window", call["name"])
             outcome = f"failed, so it was not sent: {secret_scrub.error_text(error)}"
@@ -119,36 +162,44 @@ def run_in_order(calls: list) -> str:
     return "\n".join(results)
 
 
-def hold_approved_calls(state: dict, calls: list, note: str, keep_record, config: dict) -> None:
+def hold_approved_calls(state: dict, calls: list, note: str, keep_record, config: dict, job: Job) -> None:
     summary = "; ".join(held_actions.describe(call["name"], call.get("arguments") or {}) for call in calls)
     tool = next(call["name"] for call in calls if held_actions.kind_of(call["name"]) is not None)
-    held = held_actions.hold_or_run(tool, {}, lambda: run_in_order(calls), config, summary)
+    held = held_actions.hold_or_run(tool, {}, lambda: run_in_order(calls, job), config, summary)
     for index, call in enumerate(calls):
         tool_result(state, call["name"], APPROVED.format(note=note if index == 0 else "", outcome=held))
     keep_record(state)
 
 
-def run_approved_calls(state: dict, calls: list, note: str, keep_record) -> None:
+def run_approved_calls(state: dict, calls: list, note: str, keep_record, question: str = "", task: dict | None = None) -> None:
+    job = Job(state, question, task)
     if held_kinds(calls) and held_actions.window_seconds(config := connections.load_config()):
-        return hold_approved_calls(state, calls, note, keep_record, config)
+        return hold_approved_calls(state, calls, note, keep_record, config, job)
+    failed = state.setdefault("context", {}).setdefault(FAILED_AFTER_A_YES, [])
     for index, call in enumerate(calls):
         try:
-            outcome = run_approved_call(call)
+            outcome = run_approved_call(call, job)
         except Exception as error:
             log.exception("an approved %s failed", call["name"])
-            tool_result(state, call["name"], SEND_FAILED.format(error=secret_scrub.error_text(error)))
+            told = SEND_FAILED.format(error=secret_scrub.error_text(error))
+            failed.append((call["name"], told))
+            tool_result(state, call["name"], told + FAILED_NOTE)
             for left in calls[index + 1:]:
                 tool_result(state, left["name"], NOT_SENT_AFTER_A_FAILURE, **MARKED_NOT_RUN)
             keep_record(state)
             return
-        policy.remember_tool_result(state.setdefault("context", {}), call["name"], outcome)
+        policy.remember_tool_result(state["context"], call["name"], outcome)
         turn_sources.note_read(state["context"], call["name"], call.get("arguments") or {})
         turn_sources.keep_work_for_later(call["name"], call.get("arguments") or {}, state["context"])
-        tool_result(state, call["name"], APPROVED.format(note=note if index == 0 else "", outcome=outcome))
+        told = with_failure_noted(failed, call["name"], outcome)
+        tool_result(state, call["name"], APPROVED.format(note=note if index == 0 else "", outcome=told),
+                    **(MARKED_NOT_RUN if isinstance(outcome, NotRun) else {}))
         keep_record(state)
 
 
-def apply_decision(state: dict, waiting: dict, decision: str, note: str, keep_record=lambda state: None):
+def apply_decision(state: dict, waiting: dict, decision: str, note: str, keep_record=lambda state: None, task: dict | None = None):
+    if pc_pause.is_paused_for_the_pc(waiting):
+        return pc_pause.note_not_run(state, waiting)
     call = waiting.get("call") or {}
     calls = [call, *waiting.get("also", [])]
     if waiting.get("kind") != "approval":
@@ -158,11 +209,13 @@ def apply_decision(state: dict, waiting: dict, decision: str, note: str, keep_re
         auto_ask.note_refused(state.setdefault("context", {}), waiting.get("message") or "", calls)
         for refused in calls:
             tool_result(state, refused.get("name", "ask_user"), DENIED, **MARKED_SAID_BY_ARTY)
+    elif not all(open_page.is_as_agreed(agreed, state.setdefault("context", {})) for agreed in calls):
+        tool_result(state, call.get("name", "ask_user"), PAGE_HAS_CHANGED, **{SAID_BY_ARTY: PAGE_HAS_CHANGED})
     else:
         still_needed, recheck_note = fix_still_needed(waiting)
         if still_needed:
             with voice_notes.asked_in(state["messages"]), homelab_plans.on_a_yes_to(auto_ask.action_on(waiting.get("message"))):
-                run_approved_calls(state, calls, recheck_note, keep_record)
+                run_approved_calls(state, calls, recheck_note, keep_record, waiting.get("message") or "", task)
         else:
             tool_result(state, call.get("name", "ask_user"), recheck_note, **{SAID_BY_ARTY: STOPPED_BY_A_RECHECK})
     for name in waiting.get("not_run", []):
@@ -188,14 +241,45 @@ def end_too_late(task: dict) -> None:
     notify.send(f"Arty: task #{task['id']} was not done", f"{task['title']}\n\n{allow_cards.RAN_OUT_TASK_RESULT}", category=notify.TASKS)
 
 
+ASKED_ALREADY = "Not done: an earlier run of this job (task #{id}) still waits for the user's answer about exactly this step."
+
+
+def calls_waiting_in(waiting: dict) -> list[str]:
+    return [auto_ask.call_key(call.get("name") or "", call.get("arguments") or {}) for call in [waiting.get("call") or {}, *waiting.get("also", [])]]
+
+
+def run_that_asks_the_same(task: dict, pending: dict) -> int | None:
+    if task.get("schedule_id") is None:
+        return None
+    asked = calls_waiting_in(pending)
+    return next((earlier["id"] for earlier in store.waiting_runs(task["schedule_id"])
+                 if (earlier["waiting"] or {}).get("kind") == "approval" and calls_waiting_in(earlier["waiting"]) == asked), None)
+
+
 def settle_inbox_card(task: dict, waiting: dict):
+    if pc_pause.is_outdated(waiting, {}):
+        allow_cards.hold_task_on_card(task["id"], pc_pause.without_the_answer(waiting), status="waiting")
+        return ask_for_approval(task, waiting["message"])
     approved = waiting.get("decision") == "approve"
     result = run_approved_call(waiting["call"]) if approved else inbox_tidy.DENIED_TEXT
     store.update_task(task["id"], status="done", waiting=None, result=result)
     notify.send(f"Arty: {task['title']}", result, category=notify.EMAIL)
 
 
+def ask_for_approval(task: dict, message: str) -> None:
+    buttons = task_links(store.get_task(task["id"]), [("Approve", "approve"), ("Deny", "deny"), ("Cancel task", "cancel")])
+    notify.send(f"Arty wants approval (task #{task['id']})", f"{task['title']}\n\nArty wants to: {message}", buttons, urgent=True,
+                category=notify.APPROVALS)
+
+
 def process_task(task: dict):
+    if task.get("source") == guest_pairing.SOURCE:
+        return guest_pairing.settle(task)
+    with leak_guard.watching([task["instructions"]]) as guard:
+        work_on(task, guard)
+
+
+def work_on(task: dict, guard: leak_guard.Guard):
     if is_too_late_to_carry_out(task["waiting"] or {}):
         return end_too_late(task)
     if task.get("source") == inbox_tidy.SOURCE:
@@ -209,12 +293,14 @@ def process_task(task: dict):
     if waiting.get("decision") and waiting.get("applying"):
         state["messages"].append({"role": "tool", "content": INTERRUPTED_DECISION,
                                   "tool_name": (waiting.get("call") or {}).get("name", "ask_user"), **MARKED_SAID_BY_ARTY})
+    elif pc_pause.is_outdated(waiting, state):
+        pc_pause.note_not_run(state, waiting)
     elif waiting.get("decision"):
         if carries_out_an_approval(waiting):
             store.update_task(task["id"], waiting={**waiting, "applying": True})
         connections.hub.refresh()
         apply_decision(state, waiting, waiting["decision"], waiting.get("note", ""),
-                       lambda done: store.update_task(task["id"], history=done))
+                       lambda done: store.update_task(task["id"], history=done), task)
     store.update_task(task["id"], history=state, waiting=None)
     outcome = run_agent(config, state, run=AgentRun(background=True, task=task))
     tools_used = (task["tools_used"] or []) + outcome["tools_used"]
@@ -224,25 +310,31 @@ def process_task(task: dict):
         return
     if outcome["status"] == "waiting":
         pending = outcome["waiting"]
+        if pending["kind"] == "approval" and (asked_in := run_that_asks_the_same(task, pending)) is not None:
+            store.update_task(task["id"], status="cancelled", waiting=None, tools_used=tools_used, result=ASKED_ALREADY.format(id=asked_in),
+                              history=allow_cards.not_run_history({"history": state, "waiting": pending}, ASKED_ALREADY.format(id=asked_in)))
+            log.info("task %s asks what task %s already waits for, so no second card was made", task["id"], asked_in)
+            return
         if pending["kind"] == "approval":
             allow_cards.hold_task_on_card(task["id"], pending, status="waiting", history=state, tools_used=tools_used)
         else:
             store.update_task(task["id"], status="waiting", history=state, waiting=pending, tools_used=tools_used)
-        refreshed = store.get_task(task["id"])
         if pending["kind"] == "approval":
-            buttons = task_links(refreshed, [("Approve", "approve"), ("Deny", "deny"), ("Cancel task", "cancel")])
-            notify.send(f"Arty wants approval (task #{task['id']})", f"{task['title']}\n\nArty wants to: {pending['message']}", buttons, urgent=True,
-                        category=notify.APPROVALS)
+            ask_for_approval(task, pending["message"])
+        elif pc_pause.is_paused_for_the_pc(pending):
+            pc_pause.carry_on_tasks()
         else:
-            buttons = task_links(refreshed, [("Done", "done"), ("Cancel task", "cancel")])
+            buttons = task_links(store.get_task(task["id"]), [("Done", "done"), ("Cancel task", "cancel")])
             notify.send(f"Arty needs you (task #{task['id']})", f"{task['title']}\n\n{pending['message']}\n\n{on_my_desktop(config)}, "
                         "double-click \"Sign in to websites\", sign in, close that window, then tap Done.", buttons, urgent=True,
                         category=notify.TASKS)
         log.info("task %s waiting for the user: %s", task["id"], turn_limits.for_the_log(pending["message"]))
         return
     answer = tidy_answer(trim_offers(outcome["answer"])) or "(Arty finished without writing a report.)"
-    answer = tryout_tools.with_held_note(answer, tryout_tools.held_so_far())
-    store.update_task(task["id"], status="done", history=state, result=answer, tools_used=tools_used)
+    answer = guard.finished(tryout_tools.with_held_note(answer, tryout_tools.held_so_far()))
+    with secret_scrub.may_show([*guard.here, *guard.read]):
+        kept = leak_guard.saying_what_was_left_out(secret_scrub.scrubbed_for_the_owner(answer), answer)
+        store.update_task(task["id"], status="done", history=state, result=kept, tools_used=tools_used)
     archive_turn(config, f"[background task #{task['id']}] {task['title']}: {task['instructions'][:500]}", answer, tools_used)
     # A short report ("done", "triggered") is meaningless on its own, e.g. for reminders, so include the job itself.
     message = answer if len(answer) >= SHORT_REPORT_CHARS else f"{task['instructions'][:1000]}\n\n{answer}".strip()
@@ -386,15 +478,20 @@ def line_step() -> bool:
     return any(took_a_turn(job, takers[job]) for job in dict.fromkeys([*jobs_in_order(), gpu_queue.TASK]) if job in takers)
 
 
+def look_over_waiting_jobs() -> None:
+    for look in (allow_cards.expire_due, close_what_was_left_running, pc_jobs.sweep_or_log, homelab_plans.expire_due, pc_pause.carry_on_tasks):
+        try:
+            look()
+        except Exception:
+            log.exception("one look over the waiting jobs failed; the others and the jobs themselves go on: %s", look)
+
+
 def worker_loop():
     swept = 0.0
     while True:
         try:
             if time.monotonic() - swept >= CARD_SWEEP_SECONDS:
-                allow_cards.expire_due()
-                close_what_was_left_running()
-                pc_jobs.sweep_or_log()
-                homelab_plans.expire_due()
+                look_over_waiting_jobs()
                 swept = time.monotonic()
             busy = line_step() or tests_worker_step()
         except Exception:
@@ -407,6 +504,8 @@ def worker_loop():
 ANSWERS = {"approve": "Approved, Arty is carrying on.", "deny": "Denied, Arty will carry on without it.",
            "done": "Thanks, Arty is carrying on."}
 ALREADY_ANSWERED_TASK = "That task was already answered, so this answer changed nothing."
+NAME_THE_CARD = ("ArtyCode's questions are answered one by one, and this answer didn't say which one it is for, so nothing was done. Answer on the "
+                 "newest Allow card. If that doesn't help, update the app.")
 CARD_NOT_FOR_THIS_TASK = "That Allow card isn't the one this task is waiting on, so nothing was done."
 
 
@@ -432,8 +531,11 @@ def answer_approval(task: dict, waiting: dict, action: str, note: str, by: str, 
     if card_id is not None and card_id != current:
         refused = allow_cards.refusal(allow_cards.owned_card(card_id, allow_cards.OWNER))
         return (refused.status, refused.message) if refused.card is not None else (409, CARD_NOT_FOR_THIS_TASK)
-    decided = {**waiting, "card": current, "decision": action, "note": note[:500]}
+    decided = pc_pause.with_its_time({**waiting, "card": current, "decision": action, "note": note[:500]})
     answered = allow_cards.answer_task_card(task["id"], current, action == "approve", by, decided)
+    if answered.status == 200 and task["source"] == guest_pairing.SOURCE:
+        guest_pairing.settle({**task, "waiting": decided})
+        return 200, store.get_task(task["id"])["result"]
     return (200, ANSWERS[action]) if answered.status == 200 else (answered.status, answered.message)
 
 
@@ -469,9 +571,13 @@ def decide_task(task_id: int, action: str, note: str = "", by: str = allow_cards
     waiting = task["waiting"] or {}
     if task["status"] != "waiting":
         return not_waiting(task)
+    if pc_pause.is_paused_for_the_pc(waiting):
+        return 409, pc_pause.HAND_IT_BACK
     expected = ("approve", "deny") if waiting.get("kind") == "approval" else ("done",)
     if action not in expected:
         return 409, f"This task is waiting for: {' or '.join(expected)}."
+    if waiting.get("kind") == "approval" and card_id is None and task["source"] == store.ARTY_CODE:
+        return 409, NAME_THE_CARD
     if waiting.get("kind") == "approval":
         return answer_approval(task, waiting, action, note, by, card_id)
     if not store.answer_waiting_task(task_id, {**waiting, "decision": action, "note": note[:500]}):

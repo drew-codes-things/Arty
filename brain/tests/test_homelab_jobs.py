@@ -10,6 +10,7 @@ import isolated_state
 isolated_state.isolate()
 
 import homelab_jobs as jobs
+from proven_model import setUpModule  # noqa: F401
 
 tearDownModule = isolated_state.clear
 

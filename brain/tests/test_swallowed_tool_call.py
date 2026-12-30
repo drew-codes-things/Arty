@@ -19,6 +19,7 @@ import brain  # noqa: E402
 import agent_loop  # noqa: E402
 import connections  # noqa: E402
 import written_calls  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 CHROME_OPEN = {"type": "function", "function": {"name": "chrome_open", "description": "Open a page in the user's browser.",
                                                 "parameters": {"type": "object", "properties": {"url": {"type": "string"}}}}}

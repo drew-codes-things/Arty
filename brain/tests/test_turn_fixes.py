@@ -28,6 +28,7 @@ import schedules  # noqa: E402
 import store  # noqa: E402
 import turn_fixes  # noqa: E402
 import turn_records  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 WRITE = "workspace__write_file"
 RESTART = "homelab__restart_guest"
@@ -135,6 +136,12 @@ class FixedTurns(unittest.TestCase):
                  {"role": "user", "content": "yes"}]
         self.turn(later, calls(WRITE, {"path": "notes.txt"}), answer("Saved."))
         self.assertEqual(self.hub_calls, [WRITE])
+
+    def test_a_yes_to_a_corrected_write_covers_no_other_file(self):
+        (question, _, _, _), _ = self.turn([fixed(CORRECTED, tools=[WRITE])], calls(WRITE, {"path": "notes.txt"}))
+        later = [{"role": "user", "content": CORRECTED}, {"role": "assistant", "content": question}, {"role": "user", "content": "yes"}]
+        self.turn(later, calls(WRITE, {"path": "other.txt"}), answer("Saved."))
+        self.assertEqual(self.hub_calls, [])
 
     def test_a_yes_from_before_the_correction_does_not_carry_over(self):
         request = [{"role": "user", "content": "restart CT 103"}]

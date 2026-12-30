@@ -13,6 +13,8 @@ struct InboxItem: Codable {
     var answer: String?
     var failed: Bool?
     var time: Double?
+    var checkIn: Int?
+    var due: Double?
 
     var forPage: [String: Any] {
         let encoded = try? JSONEncoder().encode(self)

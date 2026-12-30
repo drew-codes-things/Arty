@@ -14,6 +14,7 @@ import main_calls
 import models
 import online_typed
 import passed_on
+import secret_scrub
 import turn_manner
 import unread_time
 
@@ -73,7 +74,8 @@ def own_records_since(config: dict, oldest: str):
 def can_be_read(config: dict, said: str, noted: str) -> bool:
     try:
         sent = datetime.fromisoformat(noted).isoformat(timespec="seconds")
-        return any(said in record["user"] for record in own_records_since(config, sent))
+        saved = secret_scrub.scrubbed_for_saving(said)
+        return any(said in record["user"] or saved in record["user"] for record in own_records_since(config, sent))
     except (OSError, KeyError, ValueError) as error:
         log.warning("couldn't see whether the message was saved: %s", type(error).__name__)
         return False

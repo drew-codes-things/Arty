@@ -20,6 +20,7 @@ import code_sandbox  # noqa: E402
 import connections  # noqa: E402
 import drafts  # noqa: E402
 import settings  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 RUNNER = "http://runner.test:8790"
 QUESTION = "write a python function that checks whether a string is a palindrome, ignoring case and spaces"

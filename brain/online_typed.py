@@ -3,6 +3,7 @@ import re
 import passed_on
 
 NOT_TYPED = "not_typed"
+VOUCHED_FOR = "own_words"
 NOT_THEIR_OWN_MARKS = (NOT_TYPED, passed_on.PASSED_ON_FIELD, "pasted", "attached", "quoted")
 CONTEXT_START = re.compile("<context>", re.IGNORECASE)
 CONTEXT_END = re.compile("</context>", re.IGNORECASE)
@@ -161,7 +162,7 @@ def only_typed_text(message: dict) -> str:
 
 
 def without_the_mark(message: dict) -> dict:
-    return {key: value for key, value in message.items() if key != NOT_TYPED}
+    return {key: value for key, value in message.items() if key not in (NOT_TYPED, VOUCHED_FOR)}
 
 
 def in_each_message(messages: list[dict]) -> list[list[str]]:

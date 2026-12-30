@@ -1,4 +1,5 @@
 import app_settings
+import arty_code
 import connections
 import expiry
 import local_docs
@@ -38,7 +39,7 @@ def service_addresses(config: dict) -> list[str]:
     return [HUB_URL, ARTY_ENGINE_URL, PUBLIC_URL, STARFIRE_URL, CODE_RUNNER_URL, media.FILES_PUBLIC_URL,
             local_docs.LIBRARY_URL, sharing.SEARXNG_URL, *BUILT_IN_SERVICES, *own_app_addresses(), *mail_hosts(),
             *online_models.addresses(), VOICE_CHECKER_URL,
-            *connections.listed_own_apps(OWN_APPS_FILE), trainer_address(config), *OUTBOUND_KNOWN_HOSTS]
+            *connections.listed_own_apps(OWN_APPS_FILE), trainer_address(config), arty_code.address_in(config), *OUTBOUND_KNOWN_HOSTS]
 
 
 def configured_service_addresses() -> list[str]:

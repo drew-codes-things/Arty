@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 
 import main_calls
 import models
+import online_trust
+import policy
 import store
 import tryout_places
 import turn_limits
@@ -20,6 +22,7 @@ from reply_rules import NOTES_HEADER
 log = logging.getLogger("brain.online_sharing")
 
 LEFT_OUT = "(Something was left out here: it stays on the home server.)"
+NAME_LEFT_OUT = "left_out"
 KEPT_BACK = ("({kinds} came with this message but stayed on the home server, so you can't see it. Say so if it matters and don't "
              "guess what is in it.)")
 ATTACHED = re.compile(r"\(The user attached an? (\w+) file called |<(file)\b|\[An (attachment) (?:couldn't|has expired)", re.IGNORECASE)
@@ -28,13 +31,18 @@ OTHER_KIND = "file"
 SCREEN_NOTE = "<screen>"
 BATTERY_NOTE_SENT = re.compile(r"\n\n<context>the phone is at \d{1,3}% battery(?: and charging|, not charging)</context>")
 WRAPPERS = (f"<notes>\n{NOTES_HEADER}", "</notes>", *LEADS_BEFORE_TYPED_WORDS)
-NOTE_START = "\n\n("
+ROUND_BREAK = "\n\n"
+NOTE_START = f"{ROUND_BREAK}("
 LEFT_OUT_END = " as private things stay at home.)"
 OWN_MODEL_START = " Your own model "
 REFUSED_ENDS = (" pick it and ask again.)", " ask again then.)")
 PICKED_AGAINST_A_RULE = "One of your rules keeps this topic at home, but you picked an online model for it.)"
-NOTE_ENDS = (", so I finished this on the home model.)", " answered this one.)", LEFT_OUT_END, PICKED_AGAINST_A_RULE, *REFUSED_ENDS)
+TRUSTED_END = " is a model you trust.)"
+TRUST_LOST_END = " only the web tools were left for it.)"
+NOTE_ENDS = (", so I finished this on the home model.)", " answered this one.)", LEFT_OUT_END, PICKED_AGAINST_A_RULE, TRUSTED_END, TRUST_LOST_END,
+             *REFUSED_ENDS)
 WRITTEN_AT_HOME = ""
+MOST_NESTED_VALUES = 50
 MOST_REMEMBERED_REPLIES = 20_000
 MOST_PRIVATE_REPLIES = 2_000
 _private_replies: OrderedDict[tuple[str, str], None] = OrderedDict()
@@ -60,6 +68,8 @@ class ClearedBody(dict):
 class Sharing:
     typed: list = field(default_factory=list)
     allowed: set = field(default_factory=lambda: set(WRAPPERS))
+    instruction_lines: set = field(default_factory=set)
+    app_tools: set = field(default_factory=set)
     made_here: list = field(default_factory=list)
     model: str = ""
     left_out: bool = False
@@ -69,6 +79,7 @@ class Sharing:
     refused: str = ""
     said: list = field(default_factory=list)
     allowed_model: str = ""
+    saw_all: bool = False
 
 
 _sharing: contextvars.ContextVar = contextvars.ContextVar("online_sharing", default=None)
@@ -97,6 +108,17 @@ def rules_let_it_go_to(model: str) -> None:
 def allow(*texts: str) -> None:
     if (sharing := _sharing.get()) is not None:
         sharing.allowed.update(text.strip() for text in texts if text and text.strip())
+
+
+def allow_instructions(*texts: str) -> None:
+    allow(*texts)
+    if (sharing := _sharing.get()) is not None:
+        sharing.instruction_lines.update(line.strip() for text in texts if text for line in text.split("\n"))
+
+
+def offered_by_the_app(names: set[str]) -> None:
+    if (sharing := _sharing.get()) is not None:
+        sharing.app_tools |= names
 
 
 def tell_the_person(refused: str) -> None:
@@ -209,7 +231,7 @@ def remember_reply(answer: str, tools_are_harmless) -> None:
     sharing = _sharing.get()
     if sharing is None or not (sharing.model or sharing.home_wrote) or not sharing.typed or not (answer or "").strip():
         return
-    if sharing.home_wrote and sharing.home_read_private or not tools_are_harmless():
+    if sharing.saw_all or sharing.home_wrote and sharing.home_read_private or not tools_are_harmless():
         return
     question = "\n".join(sharing.typed[-1])
     if not question:
@@ -229,9 +251,29 @@ def remember_reply(answer: str, tools_are_harmless) -> None:
         log.warning("couldn't note who wrote a reply, so it stays home from now on: %s", type(error).__name__)
 
 
-def without_notes_to_the_person(text: str) -> str:
+def without_notes_at_the_end(text: str) -> str:
     before, start, note = text.rpartition(NOTE_START)
-    return without_notes_to_the_person(before) if start and note.endswith(NOTE_ENDS) else text
+    return without_notes_at_the_end(before) if start and note.endswith(NOTE_ENDS) else text
+
+
+def before_and_question(text: str) -> tuple[str, str]:
+    asked_at = text.find(policy.QUESTION_START) if policy.asked_reason(text) is not None else 0
+    return text[:asked_at].rstrip(), text[asked_at:].strip() if asked_at else text
+
+
+def with_note_to_the_person(text: str, note: str) -> str:
+    if policy.asked_reason(text) is None:
+        return f"{text}{NOTE_START}{note}"
+    before, question = before_and_question(text)
+    return f"{before}{NOTE_START}{note}{ROUND_BREAK}{question}".lstrip()
+
+
+def without_notes_to_the_person(text: str) -> str:
+    before, question = before_and_question(text)
+    if not before:
+        return without_notes_at_the_end(text)
+    kept = without_notes_at_the_end(f"{ROUND_BREAK}{before}").strip()
+    return f"{kept}{ROUND_BREAK}{question}" if kept else question
 
 
 def without_the_own_model_s_name(reply: str) -> str:
@@ -318,6 +360,88 @@ def a_rule_keeps_it_home(body: dict, sharing: Sharing) -> bool:
     return online_choice.a_rule_keeps_it_home(config, [*asked, *body["messages"]])
 
 
+def without_lines_the_rules_keep_home(text: str, stays_home, may_go: set) -> str:
+    return "\n".join(LEFT_OUT if line.strip() and line.strip() not in may_go and stays_home(line) else line for line in text.split("\n"))
+
+
+def texts_in(value, layers_left: int = MOST_NESTED_VALUES) -> list[str]:
+    if not isinstance(value, dict | list):
+        return [str(value)]
+    if not layers_left:
+        raise RecursionError("nested too deep to look through")
+    parts = [part for pair in value.items() for part in pair] if isinstance(value, dict) else value
+    return [text for part in parts for text in texts_in(part, layers_left - 1)]
+
+
+def is_kept_home_whole(value, stays_home) -> bool:
+    try:
+        with contextlib.suppress(ValueError):
+            value = json.loads(value) if isinstance(value, str) else value
+        return stays_home("\n".join(texts_in(value)))
+    except RecursionError:
+        return True
+
+
+def calls_without_what_the_rules_keep_home(calls: list, stays_home) -> list:
+    kept = []
+    for call in calls:
+        function = call.get("function") or {}
+        shown = {"name": NAME_LEFT_OUT} if stays_home(str(function.get("name"))) else {}
+        shown = {**shown, "arguments": {}} if shown or is_kept_home_whole(function.get("arguments"), stays_home) else {}
+        kept.append({**call, "function": {**function, **shown}} if shown else call)
+    return kept
+
+
+def tools_without_what_the_rules_keep_home(tools: list, sharing: Sharing, stays_home) -> list:
+    return [tool for tool in tools if tool["function"]["name"] not in sharing.app_tools or not is_kept_home_whole(tool, stays_home)]
+
+
+def instructions_without_tools_kept_home(lines: set, offered: list, shown: list) -> set:
+    kept_home = {tool["function"]["name"] for tool in offered if tool not in shown}
+    return {line for line in lines if not any(name in line for name in kept_home)}
+
+
+def part_without_what_the_rules_keep_home(part, without_lines):
+    return {**part, "text": without_lines(part["text"])} if isinstance(part, dict) and isinstance(part.get("text"), str) else part
+
+
+def without_what_the_rules_keep_home(message: dict, sharing: Sharing, stays_home, instructions: set) -> dict:
+    is_own_step = message.get("role") == "assistant" and any(message is made for made in sharing.made_here)
+    if is_own_step:
+        return message
+    typed = {line.strip() for pieces in sharing.typed for piece in pieces for line in piece.split("\n")}
+    may_go = instructions if message.get("role") == "system" else typed
+
+    def without_lines(text: str) -> str:
+        return without_lines_the_rules_keep_home(text, stays_home, may_go)
+    content, calls = message.get("content") or "", message.get("tool_calls") or []
+    kept = without_lines(content) if isinstance(content, str) else [part_without_what_the_rules_keep_home(part, without_lines) for part in content]
+    kept_calls = calls_without_what_the_rules_keep_home(calls, stays_home)
+    if kept == content and kept_calls == calls:
+        return message
+    return {**message, "content": kept, **({"tool_calls": kept_calls} if calls else {})}
+
+
+def all_but_what_the_rules_keep_home(body: dict, sharing: Sharing) -> ClearedBody:
+    import connections
+    import online_choice
+
+    try:
+        keep_home = online_choice.rules_that_keep_home(connections.load_config())
+    except (OSError, ValueError, KeyError):
+        raise MustStayHome(KEPT_HOME) from None
+
+    def stays_home(text: str) -> bool:
+        return keep_home([text])
+    offered = body.get("tools") or []
+    tools = tools_without_what_the_rules_keep_home(offered, sharing, stays_home)
+    instructions = instructions_without_tools_kept_home(sharing.instruction_lines, offered, tools)
+    messages = [without_what_the_rules_keep_home(message, sharing, stays_home, instructions) for message in body["messages"]]
+    sharing.model, sharing.saw_all = body["model"], True
+    sharing.left_out = sharing.left_out or messages != body["messages"] or tools != offered
+    return ClearedBody({**body, "messages": messages, **({"tools": tools} if offered else {})})
+
+
 def cleared_for(body: dict, sharing: Sharing) -> ClearedBody:
     if body.get("prompt"):
         raise MustStayHome("a prompt written out whole can't be checked, so it stays home")
@@ -325,6 +449,8 @@ def cleared_for(body: dict, sharing: Sharing) -> ClearedBody:
         return ClearedBody(body)
     if a_rule_keeps_it_home(body, sharing):
         raise MustStayHome(KEPT_HOME)
+    if online_trust.is_still_trusted(body["model"]):
+        return all_but_what_the_rules_keep_home(body, sharing)
     kept = filtered(body["messages"], sharing, body["model"])
     sharing.model, sharing.left_out = body["model"], sharing.left_out or kept.of_the_person
     sharing.kept_back = list(dict.fromkeys([*sharing.kept_back, *kept.kept_back]))

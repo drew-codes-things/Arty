@@ -475,3 +475,16 @@ def test_an_allow_card_answered_here_names_arty_desktop(monkeypatch):
     assert brain.decide_task(7, "approve") == "Approved, Arty is carrying on."
     assert sent[0][0].endswith("/tasks/7/approve")
     assert sent[0][1] == {"via": "desktop"}
+    brain.decide_task(7, "deny", "0123456789abcdef")
+    assert sent[1][1] == {"via": "desktop", "card": "0123456789abcdef"}
+
+
+def test_no_step_runs_once_the_caller_stopped_reading_after_the_brains_answer(fake, monkeypatch):
+    monkeypatch.setattr(brain.tools, "describe", lambda name, arguments: ("", "computer"))
+    fake["replies"] += [{"content": "On it.", "tool_calls": [call("computer_open", {"app": "Dolphin"}), call("computer_open", {"app": "Kate"})]}]
+    pieces = brain.llm_stream("open dolphin and kate")
+    assert next(pieces) == "On it."
+    assert next(pieces) == brain.STOP_POINT and fake["ran"] == []
+    assert next(pieces) == brain.STOP_POINT and fake["ran"] == [("computer_open", {"app": "Dolphin"})]
+    pieces.close()
+    assert len(fake["ran"]) == 1

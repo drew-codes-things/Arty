@@ -23,10 +23,16 @@ FOLDER_NAME = "plugins"
 PLACED_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
 STILL_ASKED = frozenset({"waiting", "queued", "running"})
 SHOWN_HASH_CHARS = 23
+MOST_ORIGIN_CHARS = 100
+PLACED = "{file} in the plugin folder"
+SENT_ENDING = ", sent from an app"
+SENT = "{file}" + SENT_ENDING
+SENT_BY_THE_OWNER = "a file you sent"
 MARKUP = re.compile(r"[\[\]<>*_~`|\\]+")
 WEB_ADDRESS_MARK = re.compile(r":(?=//)")
 NEEDS_MAIN_KEY = "only Arty's own key can see or change plugins"
-BAD_REQUEST = 'send {"file": "..."}, the name of a folder or .zip archive in the plugin folder on the computer Arty runs on'
+BAD_REQUEST = ('send {"file": "..."}, the name of a folder or .zip archive in the plugin folder on the computer Arty runs on, or '
+               '{"file": "...", "data": "..."} with a .zip archive as base64')
 BAD_SWITCH = 'send {"on": true} or {"on": false}'
 SWITCHED_OFF = "Plugins are switched off, so nothing was installed."
 DENIED = "You said no, so nothing was installed."
@@ -138,12 +144,12 @@ def waiting_requests() -> list[dict]:
     return waiting
 
 
-def raise_card(package: plugin_package.Package, earlier: dict | None) -> dict:
+def raise_card(package: plugin_package.Package, earlier: dict | None, origin: str) -> dict:
     asked = {"manifest": package.manifest, "permissions": package.permissions}
     text = card_text(asked, earlier)
     title = f"Plugin: {package.name} {package.version}"
     task = store.create_task(title, "Install the plugin you allow.", SOURCE)
-    plugin_store.keep_request(task["id"], package.name, package.manifest, package.files)
+    plugin_store.keep_request(task["id"], package.name, package.manifest, package.files, origin)
     call = {"name": INSTALL_TOOL, "arguments": {"name": package.name, "version": package.version, "content_hash": package.content_hash}}
     allow_cards.hold_task_on_card(task["id"], {"kind": "approval", "message": text, "call": call}, status="waiting")
     buttons = task_links(store.get_task(task["id"]), [("Allow", "approve"), ("Deny", "deny")])
@@ -151,14 +157,19 @@ def raise_card(package: plugin_package.Package, earlier: dict | None) -> dict:
     return {"task_id": task["id"], "name": package.name, "version": package.version, "card": text}
 
 
+def one_line(name: str) -> str:
+    return " ".join("".join(letter if letter.isprintable() else " " for letter in name).split())[:MOST_ORIGIN_CHARS]
+
+
 def ask_to_install(body) -> tuple[int, dict]:
-    file = body.get("file") if isinstance(body, dict) else None
-    if not isinstance(file, str) or not PLACED_NAME.fullmatch(file):
+    file, data = (body.get("file"), body.get("data")) if isinstance(body, dict) else (None, None)
+    is_sent = isinstance(data, str)
+    if not isinstance(file, str) or not (is_sent or data is None and PLACED_NAME.fullmatch(file)):
         return refused(400, BAD_REQUEST)
     if not plugin_store.is_on():
         return refused(409, SWITCHED_OFF)
     try:
-        package = plugin_package.read(plugin_folder() / file)
+        package = plugin_package.read_sent(data) if is_sent else plugin_package.read(plugin_folder() / file)
     except PluginError as error:
         return refused(400, f"I can't install that plugin: {error}.")
     with changing:
@@ -166,7 +177,7 @@ def ask_to_install(body) -> tuple[int, dict]:
         if is_not_newer(package.version, earlier):
             return refused(409, f"{package.name} {earlier['version']} is installed already, and this isn't newer.")
         withdraw_requests(package.name)
-        return 202, raise_card(package, earlier)
+        return 202, raise_card(package, earlier, (SENT if is_sent else PLACED).format(file=one_line(file)))
 
 
 def refusal_to_install(asked: dict | None, task_id: int, content_hash: str) -> str | None:
@@ -247,6 +258,12 @@ def uninstall(name: str) -> tuple[int, dict]:
         return 200, {"ok": True}
 
 
+def shown_origin(origin: str) -> dict:
+    if origin.endswith(SENT_ENDING):
+        return {"from": SENT_BY_THE_OWNER, "file": origin.removesuffix(SENT_ENDING)}
+    return {"from": origin, "file": ""}
+
+
 def public(plugin: dict) -> dict:
     manifest = plugin["manifest"]
     kept = [skill for skill in skill_store.listed() if skill["id"] in plugin["skills"]]
@@ -254,7 +271,7 @@ def public(plugin: dict) -> dict:
             "may": plugin_permissions.lines(plugin["permissions"]) or [plugin_permissions.NOTHING],
             "tools": [{"name": plugin_store.tool_name(plugin["name"], tool["name"]), "about": tool["about"]} for tool in manifest["tools"]],
             "skills": [{field: skill[field] for field in ("id", "name", "state", "reason")} for skill in kept],
-            "content_hash": manifest["content_hash"], "installed": plugin["installed"]}
+            "content_hash": manifest["content_hash"], "installed": plugin["installed"], "on": plugin["on"], **shown_origin(plugin["origin"])}
 
 
 def shelf() -> dict:
@@ -263,19 +280,35 @@ def shelf() -> dict:
     return {"on": plugin_store.is_on(), "plugins": [public(plugin) for plugin in plugin_store.listed()], "waiting": waiting}
 
 
+def is_a_switch(body) -> bool:
+    return isinstance(body, dict) and isinstance(body.get("on"), bool)
+
+
 def switched(body) -> tuple[int, dict]:
-    if not isinstance(body, dict) or not isinstance(body.get("on"), bool):
+    if not is_a_switch(body):
         return refused(400, BAD_SWITCH)
     plugin_store.switch(body["on"])
     return 200, shelf()
+
+
+def switched_one(name: str, body) -> tuple[int, dict]:
+    if not is_a_switch(body):
+        return refused(400, BAD_SWITCH)
+    with changing:
+        if plugin_store.get(name) is None:
+            return NOT_FOUND
+        plugin_store.switch_one(name, body["on"])
+        return 200, public(plugin_store.get(name))
 
 
 def answer(method: str, rest: list[str], body) -> tuple[int, object] | None:
     if not rest:
         return {"GET": lambda: (200, shelf()), "PUT": lambda: switched(body),
                 "POST": lambda: ask_to_install(body)}.get(method, lambda: None)()
-    if len(rest) != 1 or method not in ("GET", "DELETE"):
+    if len(rest) != 1 or method not in ("GET", "PUT", "DELETE"):
         return None
+    if method == "PUT":
+        return switched_one(rest[0], body)
     if method == "DELETE":
         return uninstall(rest[0])
     plugin = plugin_store.get(rest[0])

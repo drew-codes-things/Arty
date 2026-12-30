@@ -100,7 +100,7 @@ class GreetingsInChat(unittest.TestCase):
                 unittest.mock.patch.object(brain, "archive_turn"), \
                 unittest.mock.patch.object(brain, "quick_action", return_value=("Set for 6 pm.", "schedule_task")) as quick:
             brain.run_turn(ASKED)
-        quick.assert_called_once_with("evening", after_a_question=True)
+        quick.assert_called_once_with("evening", after_a_question=True, may_change=True)
 
     def test_a_greeting_with_a_request_is_not_a_quick_greeting(self):
         done = shortcuts.quick_action("hi arty, can you explain what a VLAN is?")

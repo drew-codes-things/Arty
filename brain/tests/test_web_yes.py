@@ -27,6 +27,7 @@ import turn_limits  # noqa: E402
 import turn_sources  # noqa: E402
 import web_paths  # noqa: E402
 import web_yes  # noqa: E402
+import yes_proof  # noqa: E402
 
 FORTNITE = "https://fortnite.gg/island/"
 MADE, MADE_TOO = (FORTNITE + code for code in ("6421-9379-2192", "6163-6465-2983"))
@@ -116,6 +117,31 @@ class TheRealConversation(WebYesWorld):
         answer, _ = self.say(chat, "check that island once more", SEARCH, read(MADE), "Same.")
         self.assertEqual(self.opened(), [MADE])
         self.assertNotIn(QUESTION, answer)
+
+
+class AYesThatWasNoProof(WebYesWorld):
+    only_named_apps = True
+
+    def opened_later(self, answer, client):
+        chat = [*self.asked(MADE), user(answer), arty("Sorry, something went wrong."), user("thanks, check it once more")]
+        self.hub.calls.clear()
+        with unittest.mock.patch.object(yes_proof, "only_named_apps_approve", lambda: self.only_named_apps):
+            marked = yes_proof.with_marks_as_system_text(chat, client)
+        self.chat(marked, SEARCH, read(MADE), read(FIRST), "Checked.", client=client)
+        return self.opened()
+
+    def test_it_opens_nothing_later_even_when_the_refusal_never_arrived(self):
+        for answer in ("yes", "any website"):
+            for client, said in (("", answer), ("voice", answer), ("desktop", f"{answer} {yes_proof.SPOKEN_YES_IS_NO_PROOF}")):
+                with self.subTest(client=client, said=said):
+                    self.assertEqual([], self.opened_later(said, client))
+
+    def test_a_yes_over_the_plain_api_still_counts_later_unless_only_named_apps_approve(self):
+        self.only_named_apps = False
+        self.assertEqual([MADE, FIRST], self.opened_later("any website", ""))
+
+    def test_a_yes_typed_in_an_app_that_names_itself_still_counts_later(self):
+        self.assertEqual([MADE, FIRST], self.opened_later("any website", "desktop"))
 
 
 class OneYesCoversTheSite(WebYesWorld):

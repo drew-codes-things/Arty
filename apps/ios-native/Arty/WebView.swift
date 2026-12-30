@@ -17,6 +17,7 @@ func withoutWebContent(_ settings: WKWebViewConfiguration, _ ready: @escaping (S
 struct ArtyWebView: UIViewRepresentable {
     let parts: AppParts
     let client: ServerClient
+    let isCovered: Bool
     @Binding var loadError: String?
 
     func makeCoordinator() -> Coordinator {
@@ -50,7 +51,9 @@ struct ArtyWebView: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: WKWebView, context: Context) {}
+    func updateUIView(_ view: WKWebView, context: Context) {
+        if isCovered { view.setCameraCaptureState(.none, completionHandler: nil) }
+    }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
         coordinator.bridge.close()
@@ -88,7 +91,7 @@ struct ArtyWebView: UIViewRepresentable {
         @MainActor
         func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
                      initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision {
-            .deny
+            mayWatchThroughCamera(scheme: origin.protocol, isMainFrame: frame.isMainFrame, isCameraOnly: type == .camera) ? .grant : .deny
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

@@ -1,4 +1,5 @@
 import os
+import threading
 
 import pytest
 
@@ -10,6 +11,27 @@ HAS_POSIX_MODES = os.name == "posix"
 
 def pytest_configure(config):
     config.addinivalue_line("markers", f"{REAL_SCREEN_CONTROL}: run with the real screen control session and field checks")
+
+
+STEP_SECONDS = 5
+
+
+def run_in_a_reply(step, is_stopped):
+    from process import stoppable
+
+    results, is_over = [], threading.Event()
+
+    def act():
+        try:
+            results.append(step())
+        finally:
+            is_over.set()
+
+    try:
+        stoppable.StoppableWork(is_stopped.is_set).do(act)
+    except stoppable.Stopped:
+        assert is_over.wait(STEP_SECONDS)
+    return results[0]
 
 
 class PassThroughControl:

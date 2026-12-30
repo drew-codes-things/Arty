@@ -14,7 +14,7 @@ isolated_state.isolate()
 tearDownModule = isolated_state.clear
 
 from online_fakes import CHAT, KEY, MESSAGES, MODEL, NAME, PROVIDER, OnlineCase, provider_settings  # noqa: E402
-from test_review_brain import Server  # noqa: E402
+from test_review_brain import KEY as OWN_KEY, Server  # noqa: E402
 
 import brain  # noqa: E402
 import connections  # noqa: E402
@@ -124,6 +124,14 @@ class Routes(OnlineCase, Server):
         self.assertNotIn(KEY.encode(), answer)
         return status, json.loads(answer)
 
+    def ask_agreed(self, method, path=ROUTE, body=None):
+        status, answer = self.ask(method, path, body)
+        self.assertEqual((status, answer.get("type")), (409, "needs_yes"), answer)
+        agreed = {**(body or {}), "agreed": [ask["sentence"] for ask in answer["asks"]]}
+        self.assertEqual(self.ask(method, path, agreed)[1].get("type"), "needs_key")
+        self.assertEqual(self.ask(method, path, {**agreed, "owner_key": "not-the-key"})[1].get("type"), "needs_key")
+        return self.ask(method, path, {**agreed, "owner_key": OWN_KEY})
+
     def test_a_provider_is_added_listed_and_removed_and_its_key_never_comes_back(self):
         self.assertEqual(self.ask("GET")[1]["providers"], [])
         status, listed = self.ask("PUT", f"{ROUTE}/{PROVIDER}", provider_settings(
@@ -135,9 +143,32 @@ class Routes(OnlineCase, Server):
         self.assertEqual((provider["models"][0]["id"], provider["spent_this_month"]), (NAME, 0.0))
         self.assertIn(MODEL, provider["warnings"][0])
         self.assertNotIn("made-up-team", json.dumps(listed))
-        self.assertEqual(self.ask("PUT", body={"auto_model": NAME, "takeover_model": None})[1]["auto_model"], NAME)
-        self.assertEqual(self.ask("DELETE", f"{ROUTE}/{PROVIDER}")[1]["providers"], [])
+        self.assertEqual(self.ask_agreed("PUT", body={"auto_model": NAME, "takeover_model": None})[1]["auto_model"], NAME)
+        self.assertEqual(self.ask_agreed("DELETE", f"{ROUTE}/{PROVIDER}")[1]["providers"], [])
         self.assertEqual(self.ask("DELETE", f"{ROUTE}/{PROVIDER}")[0], 404)
+
+    def test_a_risky_change_asks_like_the_settings_and_saves_nothing_before_the_yes(self):
+        start = provider_settings(ADDRESS, CHAT, headers={"X-Team": "made-up-team"}, monthly_cap=5, input_price=2, output_price=2)
+        self.assertEqual(self.ask("PUT", f"{ROUTE}/{PROVIDER}", start)[0], 200)
+        moved = {**start, "address": "https://other.example.com/v1"}
+        for changed, told in (({**start, "key": OTHER_KEY}, "another key"), ({**start, "headers": {"X-Team": "other"}}, "other extra headers"),
+                              (moved, "https://other.example.com/v1"), ({**start, "monthly_cap": None}, "spend more")):
+            with self.subTest(told):
+                kept = self.settings_file.read_text()
+                status, answer = self.ask("PUT", f"{ROUTE}/{PROVIDER}", changed)
+                self.assertEqual((status, answer.get("type")), (409, "needs_yes"), answer)
+                self.assertIn(told, answer["asks"][0]["sentence"])
+                self.assertNotIn(OTHER_KEY, json.dumps(answer))
+                self.assertEqual(self.settings_file.read_text(), kept)
+                self.assertEqual(self.ask_agreed("PUT", f"{ROUTE}/{PROVIDER}", changed)[0], 200)
+                self.assertNotIn("owner_key", self.settings_file.read_text())
+                online_models.save_provider(PROVIDER, start)
+
+    def test_a_harmless_change_does_not_ask(self):
+        start = provider_settings(ADDRESS, CHAT, monthly_cap=5)
+        for changed in (start, {**start, "name": "Renamed"}, {**start, "monthly_cap": 4}):
+            self.assertEqual(self.ask("PUT", f"{ROUTE}/{PROVIDER}", changed)[0], 200)
+        self.assertEqual(self.ask("PUT", body={"auto_model": None})[0], 200)
 
     def test_bad_requests_say_why_without_the_key(self):
         status, answer = self.ask("PUT", f"{ROUTE}/{PROVIDER}", provider_settings("http://api.example.com", CHAT))
@@ -146,6 +177,7 @@ class Routes(OnlineCase, Server):
         self.assertEqual(self.ask("PUT", f"{ROUTE}/Bad_Id", provider_settings(ADDRESS, CHAT))[0], 400)
         self.assertEqual(self.ask("PUT", body={"auto_model": "remote/online/none/x"})[0], 400)
         self.assertEqual(self.ask("GET", f"{ROUTE}/{PROVIDER}")[0], 404)
+        self.assertEqual(self.ask("DELETE", f"{ROUTE}/{PROVIDER}", ["not an object"])[0], 400)
 
     def test_only_the_main_key_may_look_or_change(self):
         with unittest.mock.patch.object(brain, "is_device_key", return_value=True):

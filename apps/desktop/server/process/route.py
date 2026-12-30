@@ -23,8 +23,32 @@ _route = {"checked": float("-inf"), "base": LOCAL_URL, "reachable": True}
 _probe = threading.local()
 
 
+REFUSED_KEY_STATUS = 401
+KEY_REFUSED = "Arty's brain refused the API key. Change it under Connect to another Arty in the tray menu."
+
+
 class UnprovenBrain(requests.ConnectionError):
     pass
+
+
+def refused_key(response):
+    return response.status_code == REFUSED_KEY_STATUS
+
+
+def trouble(error):
+    if isinstance(error, UnprovenBrain):
+        return str(error)
+    if isinstance(error, requests.Timeout):
+        return "Arty's brain took too long to answer"
+    if isinstance(error, requests.HTTPError) and error.response is not None:
+        if refused_key(error.response):
+            return KEY_REFUSED
+        return f"Arty's brain answered {error.response.status_code}"
+    if isinstance(error, (requests.exceptions.ChunkedEncodingError, requests.exceptions.ContentDecodingError)):
+        return "Arty's brain stopped answering partway"
+    if isinstance(error, (ValueError, KeyError)):
+        return "Arty's brain sent an answer this app can't read"
+    return "Couldn't reach Arty's brain. Is Arty's server on, and is this PC online?"
 
 
 def _identity_answer(nonce):

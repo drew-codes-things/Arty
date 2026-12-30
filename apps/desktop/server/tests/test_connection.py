@@ -175,6 +175,12 @@ def test_a_plain_http_server_that_cannot_prove_it_knows_the_key_never_gets_it():
     assert all("Authorization" not in headers for _url, headers in brain.identity_checks)
 
 
+def test_a_wrong_key_for_a_home_server_says_to_check_the_key():
+    brain = FakeBrain({"http://192.168.7.66:8081/v1": Answer(200, ARTY_MODELS)}, knows=("the-right-key",))
+    with pytest.raises(connection.ConnectionProblem, match="check the API key"):
+        connection.check(connection.Connection("http://192.168.7.66:8081/v1", KEY), get=brain)
+
+
 def test_a_device_key_is_proven_through_its_sha256():
     hashed = hashlib.sha256(KEY.encode()).hexdigest()
     brain = FakeBrain({"http://192.168.7.66:8081/v1": Answer(200, ARTY_MODELS)}, knows=(hashed,))

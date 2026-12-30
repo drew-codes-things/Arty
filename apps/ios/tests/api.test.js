@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  ArtyApi, ArtyError, CLIENT_NAME, EXPIRED_MESSAGE, GAVE_UP_MESSAGE, GIVE_UP_MS, MAX_UPLOAD_BYTES, RESTARTED_MESSAGE, errorMessage, messageContent,
+  ArtyApi, ArtyError, CLIENT_NAME, EXPIRED_MESSAGE, GAVE_UP_MESSAGE, GIVE_UP_MS, LOST_WHILE_WAITING, MAX_UPLOAD_BYTES, RESTARTED_MESSAGE, errorMessage, messageContent,
 } from "../js/api.js";
 
 function reply(status, body, extra = {}) {
@@ -333,4 +333,46 @@ test("an Allow card answer names the iPhone app as where it was answered", async
   const { calls, fetchImpl } = fakeFetch(reply(200, { message: "Approved." }));
   await new ArtyApi(KEYS, { fetchImpl }).decideTask(12, "approve");
   assert.deepEqual(JSON.parse(calls[0].body), { message: "", via: "iphone" });
+});
+
+test("an answer names the Allow card it is for", async () => {
+  const { calls, fetchImpl } = fakeFetch(reply(200, { message: "Approved." }));
+  await new ArtyApi(KEYS, { fetchImpl }).decideTask(12, "approve", "", "0123456789abcdef");
+  assert.deepEqual(JSON.parse(calls[0].body), { message: "", via: "iphone", card: "0123456789abcdef" });
+});
+
+test("an error of the tunnel while waiting is not called a lost connection", async () => {
+  for (const status of [429, 500, 502, 503, 504, 530]) {
+    const { fetchImpl } = fakeFetch(reply(status, "<html>"), reply(200, { status: "done", answer: "ok" }));
+    const told = [];
+    const result = await new ArtyApi(KEYS, { fetchImpl }).waitForAnswer("x", { onAway: (why) => told.push(why), sleep: async () => {} });
+    assert.deepEqual(told, [], String(status));
+    assert.equal(result.text, "ok");
+  }
+});
+
+test("a connection lost while waiting is told, and the answer still arrives", async () => {
+  const { fetchImpl } = fakeFetch(reply(200, { status: "done", answer: "Hello." }));
+  let isFirst = true;
+  const told = [];
+  const result = await new ArtyApi(KEYS, { fetchImpl: async (...call) => {
+    if (!isFirst) return fetchImpl(...call);
+    isFirst = false;
+    throw new TypeError("Failed to fetch");
+  } }).waitForAnswer("x", { onAway: (why) => told.push(why), sleep: async () => {} });
+  assert.deepEqual(told, [LOST_WHILE_WAITING]);
+  assert.equal(result.text, "Hello.");
+});
+
+test("a key typed for one page leaves the first key and the way to Arty as they are", async () => {
+  const { calls, fetchImpl } = fakeFetch(reply(200, { data: [] }), reply(200, { data: [] }));
+  const first = new ArtyApi(KEYS, { base: "https://arty.example/", fetchImpl });
+  const keyed = first.withKey("typed-key");
+  await keyed.models();
+  await first.models();
+  const [typed, own] = calls;
+  assert.equal(typed.headers.Authorization, "Bearer typed-key");
+  assert.equal(own.headers.Authorization, `Bearer ${KEYS.apiKey}`);
+  assert.equal(typed.url, own.url);
+  assert.deepEqual({ ...typed.headers, Authorization: "" }, { ...own.headers, Authorization: "" });
 });

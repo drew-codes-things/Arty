@@ -20,6 +20,7 @@ import engine_guard
 import group_memory
 import memory_doubts
 import memory_evidence
+import memory_fact_ids
 import memory_recall
 import memory_tidy
 import memory_versions
@@ -49,6 +50,8 @@ _learned_lock = threading.Lock()
 edits_lock = connections.MEMORY_WRITES_LOCK
 _forgotten_lock = threading.Lock()
 forgotten_windows: list[tuple[float, float, str]] = []
+gone_listeners: list = []
+finishers_of_edits: list = []
 CHAT_SOURCE = "chat"
 TOOL_SOURCE = "tool"
 APP_SOURCE = "app"
@@ -160,7 +163,7 @@ def save_facts(facts, said_mark: str = "", source: str = memory_evidence.INFERRE
     saved_any = False
     for item in facts:
         about = str(item.get("about") or USER_NAME).strip()[:60] or USER_NAME
-        fact = str(item.get("fact") or "").strip()[:300]
+        fact = str(item.get("fact") or "").strip()[:MOST_FACT_CHARS]
         if source not in memory_evidence.OWNER_SOURCES:
             fact = memory_evidence.without_tags(fact)
         if not fact or SECRET_PATTERN.search(fact) or NOT_A_FACT.search(fact):
@@ -255,13 +258,25 @@ def learned_key(about, fact) -> tuple[str, str]:
     return str(about).casefold().strip(), " ".join(str(fact).split()).casefold()
 
 
-def said_mark_of(line: str) -> str:
-    entry = learned_entry(line)
+def said_mark_in(entry: dict | None) -> str:
     mark = entry.get("said") if entry else None
     return mark if isinstance(mark, str) else ""
 
 
+def said_mark_of(line: str) -> str:
+    return said_mark_in(learned_entry(line))
+
+
+def note_gone(pairs: list[tuple[str, str]]) -> None:
+    if not pairs:
+        return
+    memory_fact_ids.retire(pairs)
+    for listener in gone_listeners:
+        listener(pairs)
+
+
 def drop_learned_lines(forgotten: list[tuple[str, str]]) -> list[str] | None:
+    note_gone(forgotten)
     wanted_gone = {learned_key(about, fact) for about, fact in forgotten}
     try:
         with _learned_lock:
@@ -656,9 +671,15 @@ def extraction_paused():
             memory_lock.release()
 
 
+def finish_edits(call) -> None:
+    for finish in finishers_of_edits:
+        finish(call)
+
+
 def forget_learned(call, entries: list[dict], outcomes: list | None = None) -> tuple[list[tuple[str, str]], list[str]]:
     wanted = {learned_key(entry.get("about"), entry.get("fact")) for entry in entries}
     made = {str(entry.get("about")).casefold().strip() for entry in entries if entry.get("made_entity")}
+    finish_edits(call)
     removed, deletions, emptied = [], {}, []
     for entity in (call("read_graph", {}) or {}).get("entities") or []:
         name = str(entity.get("name", ""))
@@ -704,6 +725,9 @@ def forget_recent(call, minutes: int, now: float | None = None, outcomes: list |
 
 REMEMBER_REQUEST = re.compile(r"^\W*(?:(?:hey |hi )?arty,?\s*)?(?:please |can you |could you )*remember (?:that |this:?\s*)(?P<fact>.+?)[.!]?\s*$",
                               re.IGNORECASE | re.DOTALL)
+POLITE_END = re.compile(r"(?:^|[\s,]+)(?:please|thanks|thank you)\s*(?=:?$)", re.IGNORECASE)
+MOST_FACT_CHARS = 300
+SHORTENED_TO_REMEMBER = "That was too long to keep whole, so I shortened it to the first {most} characters: {kept}"
 FORGET_REQUEST = re.compile(r"^\W*(?:(?:hey |hi )?arty,?\s*)?(?:please |can you |could you )*forget (?!it\b|i said)(?:about |that )?(?P<what>.+?)[.!?]?\s*$",
                             re.IGNORECASE | re.DOTALL)
 FORGET_FILLER = {"the", "that", "fact", "about", "what", "said", "told", "you", "your", "know", "thing", "facts", "and", "for",
@@ -733,13 +757,31 @@ def as_fact(text: str, name: str | None = None) -> str:
     return fact[0].upper() + fact[1:] if fact else fact
 
 
-def remember_reply(said: str) -> str | None:
+def without_a_polite_end(what: str) -> str:
+    return POLITE_END.sub("", what)
+
+
+def points_at_a_quote(what: str) -> bool:
+    return what.endswith(":") or bool(re.fullmatch(r"\w+", what))
+
+
+def with_the_quote(what: str, quote: str) -> str:
+    return ": ".join(filter(None, [what.rstrip(": "), quote]))
+
+
+def remember_reply(said: str, quote: str = "") -> str | None:
     match = REMEMBER_REQUEST.match(said)
     if not match or SECRET_PATTERN.search(said) or NOT_A_FACT.search(match.group("fact")) or is_for_this_chat(said):
         return None
-    fact = as_fact(match.group("fact"))
+    what, plain = match.group("fact").strip(), without_a_polite_end(match.group("fact").strip())
+    kept = quote if not plain or points_at_a_quote(plain) else ""
+    if not plain and not kept or kept and (SECRET_PATTERN.search(kept) or NOT_A_FACT.search(kept)):
+        return None
+    fact = with_the_quote(as_fact(plain), kept) if kept else as_fact(what)
     save_facts([{"about": USER_NAME, "fact": fact}], recall_left_out.message_mark(said), memory_evidence.OWNER_SAID)
-    return f"Got it, I'll remember that: {match.group('fact').strip()}."
+    if len(fact) > MOST_FACT_CHARS:
+        return SHORTENED_TO_REMEMBER.format(most=MOST_FACT_CHARS, kept=fact[:MOST_FACT_CHARS].strip())
+    return f"Got it, I'll remember that: {with_the_quote(plain, kept) if kept else what}."
 
 
 def asked_minutes(window: re.Match) -> int:
@@ -808,8 +850,13 @@ def forget_reply(said: str) -> str | None:
     words = {word for word in re.findall(r"[a-z0-9']{3,}", match.group("what").lower()) if word not in FORGET_FILLER}
     if not words:
         return None
-    headers = {"Authorization": f"Bearer {HUB_KEY}"}
-    graph = connections.http_json(f"{HUB_URL}/memory/read_graph", body={}, headers=headers, timeout=20) or {}
+    with edits_lock:
+        finish_edits(memory_hub)
+        return forget_what_matches(words)
+
+
+def forget_what_matches(words: set[str]) -> str:
+    graph = memory_hub("read_graph", {}) or {}
     matches = [(entity["name"], observation) for entity in graph.get("entities") or []
                for observation in entity.get("observations") or [] if all(word in observation.lower() for word in words)]
     if not matches:
@@ -820,8 +867,7 @@ def forget_reply(said: str) -> str | None:
     deletions = {}
     for name, observation in matches:
         deletions.setdefault(name, []).append(observation)
-    connections.http_json(f"{HUB_URL}/memory/delete_observations", headers=headers, timeout=20,
-              body={"deletions": [{"entityName": name, "observations": items} for name, items in deletions.items()]})
+    memory_hub("delete_observations", {"deletions": [{"entityName": name, "observations": items} for name, items in deletions.items()]})
     log.info("forgot %d fact(s) on request", len(matches))
     keep_version(memory_versions.FORGET_SOURCE)
     outcome = drop_forgotten(matches)
@@ -891,11 +937,14 @@ def extract_memories(config, user_text, answer, save=None, prefix=None, asked_at
 
 
 def memory_graph():
+    import leak_guard
     try:
         with reply_steps.step(step_words.LOOKS_IN_MEMORY):
-            return connections.http_json(f"{HUB_URL}/memory/read_graph", body={}, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=20)
+            graph = connections.http_json(f"{HUB_URL}/memory/read_graph", body={}, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=20)
     except (urllib.error.URLError, TimeoutError):
         return None
+    leak_guard.hear(graph)
+    return graph
 
 
 def without_facts(graph: dict, left_out) -> dict:

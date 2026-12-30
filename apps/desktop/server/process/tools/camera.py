@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import time
 
+from process import stoppable
 from process.config import setting
 from process.tools import computer, mac_system, session, shell, win_system
 
@@ -327,6 +328,8 @@ def computer_camera(question="", burst=False):
         return why_not()
     burst = wants_burst(burst)
     announce(burst)
+    if stoppable.is_stopped():
+        return "No photo was taken: you pressed Stop first."
     try:
         frames = take_photos(burst)
         reply = describe_photos(frames, question)

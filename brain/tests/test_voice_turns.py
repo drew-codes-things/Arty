@@ -38,6 +38,7 @@ from made_up_writers import WRITERS  # noqa: E402
 from test_app_actions import SAM, AppTestCase, answer, call, sent_message  # noqa: E402
 from test_round_timings import TimedEngine, offline_turns  # noqa: E402
 from test_voice_check import DRAFT, LIKE_ROBIN, OTHER_DAY, Writer, learned, nearer_sentences  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 ASK_FOR_A_REPLY = "Help me compose a reply to Sam, I can't make Thursday"
 ASK_TO_SEND = f"send {SAM} an email, I can't make Thursday, I'm in Leeds, ask for the week after"

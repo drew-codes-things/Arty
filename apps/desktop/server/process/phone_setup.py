@@ -79,7 +79,7 @@ def brain_call(method: str, path: str, body=None, send=None) -> dict:
     try:
         response = send(method, f"{route.base()}{path}", json=body, headers=headers, timeout=BRAIN_TIMEOUT_SECONDS)
     except requests.RequestException as error:
-        raise BrainRefused(f"Couldn't reach Arty's brain: {error}") from None
+        raise BrainRefused(route.trouble(error)) from None
     if response.status_code >= FIRST_ERROR_STATUS:
         raise BrainRefused(refusal_of(response))
     try:

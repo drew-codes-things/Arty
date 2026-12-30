@@ -25,7 +25,8 @@ MAX_CUES_PER_EVENT = 8
 CUES_KEY = "cues"
 CUT_OFF = "length"
 PLAIN_FORMATS = (None, "", "text")
-STRUCTURED_FIELDS = ("format", "tools", "functions")
+PLAIN_WIRE_FORMATS = (None, "text", {"type": "text"})
+TOOL_FIELDS = ("tools", "functions")
 
 FEELING_RULES = """Before a sentence that carries a feeling, write one tag: [[emotion:NAME STRENGTH]].
 NAME is one of: {emotions}.
@@ -98,7 +99,7 @@ def is_a_version(value) -> bool:
 def wants_structured_output(request: dict) -> bool:
     shape = request.get("response_format")
     kind = shape.get("type") if isinstance(shape, dict) else shape
-    return kind not in PLAIN_FORMATS or any(request.get(name) for name in STRUCTURED_FIELDS)
+    return kind not in PLAIN_FORMATS or (request.get("format") or None) not in PLAIN_WIRE_FORMATS or any(request.get(name) for name in TOOL_FIELDS)
 
 
 @contextlib.contextmanager

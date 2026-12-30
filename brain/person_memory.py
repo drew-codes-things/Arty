@@ -11,6 +11,7 @@ import memory_facts
 import memory_versions
 import passed_on
 import tryout_places
+import who_typed
 from archive import SHARED_PLACE, message_text
 
 log = logging.getLogger("brain")
@@ -25,8 +26,9 @@ MOST_PLACE_CHARS = 120
 MOST_PERSON_CHARS = 40
 KEY_JOIN = "\n"
 SHARED_PLACE_NOTE = "This chat is shared: other people can read Arty's replies here."
-OTHER_PERSON_NOTE = "This message passes on words written by someone other than the owner."
+OTHER_PERSON_NOTE = who_typed.OTHER_PERSON_NOTE
 OWNER_MEMORY_TOOLS = "memory__*"
+OTHER_CHATS_TOOLS = ("recall_conversations", "week_recap")
 PASSED_ON_WORDS = passed_on.PASSED_ON_WORDS
 SPEAKER_LINE = re.compile(rf"(?P<name>[\w .'-]{{1,{MOST_PERSON_CHARS}}}?)(?P<person> \[person\])?: (?P<said>.+)", re.DOTALL)
 REMEMBER = re.compile(r"^\W*(?:@?[\w .'-]{1,40}[,:]\s*)?(?:please |can you |could you )*remember (?:that |this:?\s*)"
@@ -59,8 +61,8 @@ def holds_passed_on_words(messages: list) -> bool:
 
 
 def passes_on_other_words(messages: list) -> bool:
-    newest = user_texts(messages)[-1:]
-    return any(OTHER_PERSON_NOTE in text for text in system_texts(messages)) or any(passed_on.is_quoted(text) for text in newest)
+    newest = [message for message in messages or [] if isinstance(message, dict) and message.get("role") == "user"][-1:]
+    return any(OTHER_PERSON_NOTE in text for text in system_texts(messages)) or any(map(who_typed.holds_only_others_words, newest))
 
 
 def turn_config(config: dict, messages: list) -> dict:
@@ -68,7 +70,8 @@ def turn_config(config: dict, messages: list) -> dict:
     if passes_on_other_words(messages):
         config = {**config, "auto_memory": False, "hidden_tools": hidden, PASSED_ON_WORDS: True}
     if is_shared_place(messages):
-        return {**config, "own_memories": "", "recent_exchanges": 0, "auto_memory": False, "hidden_tools": hidden, SHARED_PLACE: True}
+        return {**config, "own_memories": "", "recent_exchanges": 0, "auto_memory": False,
+                "hidden_tools": [*hidden, *OTHER_CHATS_TOOLS], SHARED_PLACE: True}
     return config
 
 

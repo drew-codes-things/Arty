@@ -1,4 +1,5 @@
 import { answerGuard, flashNewQuestion } from "./answerguard.js";
+import { waitingButtons } from "./checkins.js";
 import { fill, formatMoment, fromUnixSeconds, h, sectionHead, showToast, withBusy } from "./dom.js";
 import { isAlerting } from "./notifications.js";
 import { loadPreferences, savePreferences } from "./settings.js";
@@ -8,16 +9,20 @@ const LONG_POLL_SECONDS = 50;
 const MIN_BACKOFF_MS = 5000;
 const MAX_BACKOFF_MS = 300000;
 const KEEP_UPDATES = 100;
+const CHECK_IN = "check_in";
+const NOTHING_WAITS = "Nothing is waiting for you here any more.";
 
 export class UpdatesFeed {
-  constructor({ api, storage, container, badge, isShowing }) {
+  constructor({ api, storage, container, badge, isShowing, checkIns }) {
     this.api = api;
     this.storage = storage;
     this.container = container;
     this.badge = badge;
     this.isShowing = isShowing;
     this.items = [];
+    this.checkIns = checkIns;
     this.waitingTaskIds = new Set();
+    this.waitingCheckIns = null;
     this.last = 0;
     this.backoff = MIN_BACKOFF_MS;
     this.running = false;
@@ -33,6 +38,7 @@ export class UpdatesFeed {
       this.items = first.announcements.reverse();
       this.last = first.last;
       await this.refreshWaitingTasks();
+      await this.refreshCheckIns();
       this.render();
     } catch (error) {
       this.renderError(error);
@@ -63,6 +69,7 @@ export class UpdatesFeed {
   async receive(announcements) {
     this.items = [...announcements.slice().reverse(), ...this.items].slice(0, KEEP_UPDATES);
     if (announcements.some((item) => item.task_id != null)) await this.refreshWaitingTasks();
+    if (announcements.some((item) => item.kind === CHECK_IN)) await this.refreshCheckIns();
     const { quietCategories } = loadPreferences(this.storage);
     const newest = announcements.filter((item) => isAlerting(item, quietCategories)).at(-1);
     if (newest && !this.isShowing()) showToast(`${newest.title || "Arty"}: ${newest.message}`.slice(0, 160));
@@ -76,6 +83,29 @@ export class UpdatesFeed {
     } catch {
       this.waitingTaskIds = new Set();
     }
+  }
+
+  async refreshCheckIns() {
+    if (!this.items.some((item) => item.kind === CHECK_IN)) return;
+    try {
+      this.waitingCheckIns = await this.api.waitingCheckIns();
+    } catch {
+      this.waitingCheckIns = null;
+    }
+  }
+
+  checkInCard(item) {
+    const isNewest = this.items.find((other) => other.kind === CHECK_IN && other.check_in === item.check_in) === item;
+    const waiting = isNewest ? this.waitingCheckIns?.find((one) => one.id === item.check_in) : null;
+    const refresh = async () => {
+      await this.refreshCheckIns();
+      this.render();
+    };
+    const isOpen = item.check_in === null && isNewest && this.waitingCheckIns?.length > 0;
+    const buttons = waiting ? waitingButtons(this.api, waiting, { onStarted: this.checkIns.open, refresh })
+      : isOpen ? [h("button", { type: "button", class: "button small", onclick: this.checkIns.show }, "Open")] : [];
+    const isOver = this.waitingCheckIns !== null && buttons.length === 0;
+    return this.plainCard({ ...item, kind: "check-in", title: waiting?.title ?? item.title, message: isOver ? NOTHING_WAITS : item.message }, buttons);
   }
 
   unseenCount() {
@@ -109,6 +139,7 @@ export class UpdatesFeed {
   }
 
   card(item) {
+    if (item.kind === CHECK_IN) return this.checkInCard(item);
     const guard = answerGuard();
     const buttons = approvalButtons(item, this.waitingTaskIds).map(({ action, label }) => h("button", {
       type: "button", class: `button small${action === "approve" ? " primary" : ""}`,
@@ -116,7 +147,7 @@ export class UpdatesFeed {
         if (!guard.isReady()) return undefined;
         return withBusy(event.currentTarget, async () => {
           try {
-            showToast(await this.api.decideTask(item.task_id, action) || `${label}: sent`);
+            showToast(await this.api.decideTask(item.task_id, action, "", item.card) || `${label}: sent`);
           } finally {
             this.waitingTaskIds.delete(item.task_id);
             await this.refreshWaitingTasks();
@@ -125,11 +156,15 @@ export class UpdatesFeed {
         });
       },
     }, label));
-    const card = h("article", { class: `card kind-${item.kind}` },
+    const card = this.plainCard(item, buttons);
+    return buttons.length ? flashNewQuestion(card, buttons, guard) : card;
+  }
+
+  plainCard(item, buttons) {
+    return h("article", { class: `card kind-${item.kind}` },
       h("div", { class: "card-meta" }, h("span", {}, item.kind), h("span", {}, formatMoment(fromUnixSeconds(item.created)))),
       item.title ? h("div", { class: "card-title" }, item.title) : null,
       h("div", { class: "card-body" }, item.message),
       buttons.length ? h("div", { class: "row" }, buttons) : null);
-    return buttons.length ? flashNewQuestion(card, buttons, guard) : card;
   }
 }

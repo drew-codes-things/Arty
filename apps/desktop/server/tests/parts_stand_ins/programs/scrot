@@ -1,0 +1,4 @@
+#!/bin/sh
+echo "picture taken" >> "$STAND_IN_NOTES"
+sleep "${STAND_IN_PICTURE_SECONDS:-0}"
+echo picture > "$2"

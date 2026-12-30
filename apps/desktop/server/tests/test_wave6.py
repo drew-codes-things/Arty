@@ -105,6 +105,12 @@ def test_the_local_route_answers_404_for_such_ids_without_asking_the_brain(monke
     assert asked == []
 
 
+def test_the_wait_is_asked_for_a_reply_of_this_app(brain_calls):
+    brain_calls["answers"] += [Answer(200, {"busy": False})]
+    brain.wait_estimate()
+    assert brain_calls["sent"][0][3] == {"answering": 1}
+
+
 def test_wait_later_and_cancel_use_the_brains_routes(brain_calls):
     brain_calls["answers"] += [Answer(200, {"busy": True}), Answer(200, {"items": [], "waiting": 0}), Answer(200, {"id": 3})]
     assert brain.wait_estimate() == (200, {"busy": True})

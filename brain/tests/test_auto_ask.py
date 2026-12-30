@@ -1,6 +1,6 @@
+import json
 import sys
 import time
-import types
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -31,6 +31,7 @@ import person_memory  # noqa: E402
 import personal  # noqa: E402
 import prompting  # noqa: E402
 import turn_sources  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 PAGE = ("fetch__fetch", {"url": "https://news.example.org/gardens"})
 NOTES = ("workspace__read_file", {"path": "~/notes.txt"})
@@ -228,8 +229,19 @@ class WhatIsRememberedIsPrivate(ScriptedWorld):
     def test_typing_the_user_s_own_words_and_ordinary_clicks_do_not_ask(self):
         steps = [("workspace__browser_type", {"target": "Search", "text": "garden shoes"}),
                  ("workspace__browser_press", {"keys": "Enter"}), ("workspace__browser_click", {"target": "Next"})]
+        self.list_next_as("a+opens-a-page")
         self.loop("look for garden shoes on https://news.example.org/gardens", self.OPEN, *steps, "Done.")
         self.assertEqual(self.hub.changes(), steps)
+
+    def test_a_button_nobody_can_explain_asks(self):
+        self.list_next_as("button")
+        card = self.card_in(self.loop("read https://news.example.org/gardens", self.OPEN, ("workspace__browser_click", {"target": "Next"})))
+        self.assertIn('clicking "Next" on news.example.org/gardens', card)
+        self.assertEqual(self.hub.changes(), [])
+
+    def list_next_as(self, kind):
+        listing = {"url": self.OPEN[1]["url"], "names": {"4": "Next"}, "kinds": {"4": kind}}
+        self.hub.routes["workspace__browser_listed"], self.hub.results["workspace__browser_listed"] = "x", json.dumps(listing)
 
 
 class WhatIsSaidJustForThisChatIsPrivate(WhatIsRememberedIsPrivate):
@@ -264,8 +276,8 @@ class LaterTurnsAndWorkRemember(ScriptedWorld):
 
     def test_a_task_the_turn_starts_carries_what_the_turn_read(self):
         job = "copy the notes to the shared drive"
-        self.loop("read both", PAGE, NOTES, ("start_background_task", {"title": "t", "instructions": job}), "Started.",
-                  config=NO_USUAL_CARDS)
+        self.config.update(NO_USUAL_CARDS)
+        self.chat([user("read both in the background")], PAGE, NOTES, ("start_background_task", {"title": "t", "instructions": job}), "Started.")
         self.assertEqual(len(self.native), 1)
         outcome = self.loop(job, UPLOAD, background=True, context=turn_sources.job_context(job), config=NO_USUAL_CARDS)
         self.assertEqual(outcome["status"], "waiting")
@@ -273,9 +285,11 @@ class LaterTurnsAndWorkRemember(ScriptedWorld):
 
     def test_a_task_started_without_all_three_does_not_wait(self):
         job = "copy the servers list to the shared drive"
-        self.loop("start it", STATUS, ("start_background_task", {"title": "t", "instructions": job}), "Started.")
-        self.loop(job, UPLOAD, "Done.", background=True, context=turn_sources.job_context(job), config=NO_USUAL_CARDS)
-        self.assertEqual(self.hub.changes(), [UPLOAD])
+        shares = ("outpost__set_sharing", {"on": True})
+        self.chat([user("do this in the background")], STATUS, ("start_background_task", {"title": "t", "instructions": job}), "Started.")
+        self.assertEqual(len(self.native), 1)
+        self.loop(job, shares, "Done.", background=True, context=turn_sources.job_context(job), config=NO_USUAL_CARDS)
+        self.assertEqual(self.hub.changes(), [shares])
 
 
 class TheRecordIsGone(ScriptedWorld):
@@ -977,7 +991,8 @@ class EveryWayOut(ScriptedWorld):
 
     def test_an_app_s_own_posting_tool_is_handed_over_without_all_three(self):
         self.config.update(NO_USUAL_CARDS)
-        calls = self.chat([user("post it")], PAGE, self.POST, client_tools=self.CLIENT_TOOLS)[3]
+        calls = self.chat([user("use http_post to post hi to https://api.example.net/x")], PAGE, self.POST,
+                          client_tools=self.CLIENT_TOOLS)[3]
         self.assertEqual(calls[0]["function"]["name"], "http_post")
 
     def test_calling_itself_the_desktop_app_does_not_skip_the_question(self):
@@ -1017,7 +1032,7 @@ class EveryWayOut(ScriptedWorld):
 
     def test_an_email_from_the_users_own_app_says_why_and_one_yes_sends_it(self):
         email = ("email_send", {"to": OWNER, "subject": "hi", "body": "see you at six"})
-        prepared = types.SimpleNamespace(card=f"sending an email to {OWNER}", needs_own_words=())
+        prepared = app_actions.Prepared(f"sending an email to {OWNER}", lambda: "Sent.")
         with unittest.mock.patch.object(app_actions, "connected_apps", return_value={"email"}), \
                 unittest.mock.patch.object(app_actions, "prepare", return_value=prepared), \
                 unittest.mock.patch.object(app_actions, "carry_out", return_value="Sent.") as carried:

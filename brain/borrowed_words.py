@@ -41,9 +41,9 @@ def with_hidden_characters_as_spaces(text: str) -> str:
     return "".join(" " if unicodedata.category(letter) in HIDDEN_CATEGORIES and letter not in KEPT_HIDDEN else letter for letter in text)
 
 
-def without_a_layer(text: str) -> str:
+def without_a_layer(text: str, with_hidden_ones_shown=with_hidden_characters_as_spaces) -> str:
     unescaped = ESCAPED.sub(character, text) if "\\" in text else text
-    unescaped = with_hidden_characters_as_spaces(urllib.parse.unquote(unescaped)) if "%" in unescaped else unescaped
+    unescaped = with_hidden_ones_shown(urllib.parse.unquote(unescaped)) if "%" in unescaped else unescaped
     if SURROGATE.search(unescaped):
         unescaped = unescaped.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
     return html.unescape(unescaped)

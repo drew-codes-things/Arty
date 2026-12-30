@@ -27,6 +27,7 @@
   "vram_budget_mb": 11500,
   "system_prompt_file": "/srv/ai/brain/system-prompt.md",
   "keep_alive": -1,
+  "mark_fixed_prompt": false,
   "exact_name_words": [
     "unfiltered",
     "unaligned",
@@ -1060,6 +1061,7 @@
     }
   },
   "approval": {
+    "only_named_apps_approve": false,
     "domains": [
       "linkedin.com",
       "facebook.com",
@@ -1145,19 +1147,6 @@
       "workspace__own_app_request",
       "workspace__drive_upload",
       "workspace__gmail_send"
-    ],
-    "draft_words": [
-      "start",
-      "new",
-      "create",
-      "write",
-      "draft",
-      "open",
-      "view",
-      "show",
-      "see",
-      "more",
-      "edit"
     ]
   },
   "background": {
@@ -1348,10 +1337,19 @@
     "seconds": 30,
     "model": ""
   },
+  "pc_takeover": {
+    "enabled": false
+  },
+  "live_camera": {
+    "enabled": false,
+    "minutes": 10,
+    "online_models": []
+  },
   "helper_models": [
     "qwen2.5-vl-7b-q4km:latest"
   ],
   "manual_rpc_models": [
     "qwen3.6-35b-moe-a3b-iq4xs-dual-gpu:latest"
-  ]
+  ],
+  "check_up_after_update": true
 }

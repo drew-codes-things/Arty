@@ -41,7 +41,8 @@ def read_document(path_or_url: str, start: int = 0) -> str:
 
 @server.tool(description="What came beside the call.")
 def beside(context: Context) -> str:
-    return str((context.request_context.meta or {}).get("arty/home_address", "nothing"))
+    meta = context.request_context.meta or {}
+    return str(meta.get("arty/home_address") or meta.get("arty/approved_press") or meta.get("arty/last_seen") or "nothing")
 
 
 @server.tool(description="Always fails.")

@@ -1,6 +1,35 @@
 #!/bin/sh
 . "$(dirname "$0")/ai-engine-lib"
 
+show_fixed_start() {
+  settings=$(CONFIG=$(brain_settings_file) && read_brain_settings) 2>/dev/null
+  printf 'Fixed start of a prompt on disk: '
+  if [ -z "$settings" ]; then
+    echo "unknown, brain.json can't be read"
+    return
+  fi
+  if ! printf '%s' "$settings" | jq -e '.mark_fixed_prompt == true' >/dev/null 2>&1; then
+    echo "not used, mark_fixed_prompt is off in brain.json"
+    return
+  fi
+  if printf '%s' "$settings" | jq -e '(.assistant_name // "") as $name | $name != "" and $name != "Arty"' >/dev/null 2>&1; then
+    echo "not used, nothing is marked while assistant_name in brain.json is a name of its own"
+    return
+  fi
+  engine_call GET /api/status 30 2>/dev/null
+  if [ "$status" != 200 ] || ! printf '%s' "$reply" | jq -e '.saved_prompts | type == "object"' >/dev/null 2>&1; then
+    echo "not used, this engine doesn't say that it keeps prompts, so the brain leaves the mark out"
+    return
+  fi
+  printf '%s' "$reply" | jq -r '.saved_prompts
+    | (if (.on_for // []) == [] then "the brain marks it, but the engine keeps it for no loaded model (prompt_on_disk in the engine'"'"'s settings)"
+       else "the brain marks it, and the engine keeps it for " + (.on_for | join(", ")) end),
+      (if (.saved // []) == [] then "  nothing saved yet" else .saved[]
+       | "  \(.model): \(.tokens) tokens saved, " + (if .restored_at then "last put back \(.restored_at)" else "not put back yet" end) end),
+      ((.problems // {}) | if type == "object" then to_entries[] | "  \(.key): \(.value)" else .[] | "  \(.)" end),
+      "  chats with a persona file are never marked, so they gain nothing"'
+}
+
 if [ "${1:-}" = rm ]; then
   if [ $# -ne 2 ]; then
     echo "Usage: ai-models rm <model>"
@@ -25,3 +54,5 @@ printf '%s' "$reply" | jq -r '.models | sort_by(.name)[]
   | @tsv' | awk -F '\t' '{printf "%-44s %9s  %s\n", $1, $2, $3}'
 echo
 echo "Remove one with: ai-models rm <model> (the engine removes only the models it downloaded itself)"
+echo
+show_fixed_start

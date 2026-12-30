@@ -32,6 +32,11 @@ NAMED_SOURCE = "hf.co/Someone/Vision-GGUF:Q4_K_M"
 
 
 ENGINE_KEY = "made-up-engine-key-0123456789"
+SAVED = {"on_for": ["qwen3:14b"], "problems": {"gemma3:4b": "the write took too long"},
+         "saved": [{"model": "qwen3:14b", "tokens": 2100, "restored_at": "2026-12-24T06:00:00Z"},
+                   {"model": "gemma3:4b", "tokens": 1500, "restored_at": None}]}
+
+PERSONA_FILE_NOTE = "  chats with a persona file are never marked, so they gain nothing"
 
 
 class FakeEngine:
@@ -41,6 +46,8 @@ class FakeEngine:
         self.keys_sent = []
         self.pull_mode = "quick"
         self.listing_fails = False
+        self.state = None
+        self.suggestion = None
         self.pull_started = threading.Event()
         self.client_left = threading.Event()
         engine = self
@@ -135,6 +142,8 @@ class FakeEngine:
                     return self.answer(200, {"models": [{"name": name, "model": name, "size": model["size"],
                                                          "capabilities": model["capabilities"]}
                                                         for name, model in engine.models.items()]})
+                if self.path == "/api/status" and engine.state is not None:
+                    return self.answer(200, engine.state)
                 self.answer(404, {"error": f"no route GET {self.path}"})
 
             def do_POST(self):
@@ -149,6 +158,8 @@ class FakeEngine:
                                              "runnable": model.get("runnable", True)})
                 if self.path == "/api/pull":
                     return self.pull(body, name)
+                if self.path == "/api/suggest" and engine.suggestion is not None:
+                    return self.answer(200, engine.suggestion)
                 self.answer(404, {"error": f"no route POST {self.path}"})
 
             def do_DELETE(self):
@@ -241,6 +252,49 @@ class AiScripts(unittest.TestCase):
         for name in ("qwen3:14b", "qwen3.6-35b-moe-a3b-iq4xs:latest", "gemma3:4b"):
             self.assertIn(name, finished.stdout)
         self.assertIn("ai-models rm <model>", finished.stdout)
+
+    def fixed_start_lines(self, saved_prompts=None, **settings):
+        self.write_config({"model": "qwen3:14b", **settings})
+        self.engine.state = {"saved_prompts": saved_prompts} if saved_prompts else {}
+        finished = self.run_script("ai-models")
+        self.assertEqual(0, finished.returncode, finished.stderr)
+        self.assertIn("gemma3:4b", finished.stdout)
+        self.assertEqual("", finished.stderr)
+        return finished.stdout.partition("Fixed start of a prompt on disk: ")[2].splitlines()
+
+    def test_ai_models_says_the_fixed_start_is_not_used_when_the_brain_does_not_mark_it(self):
+        for settings in ({}, {"mark_fixed_prompt": False}, {"mark_fixed_prompt": "true"}):
+            with self.subTest(settings=settings):
+                self.assertEqual(["not used, mark_fixed_prompt is off in brain.json"], self.fixed_start_lines(SAVED, **settings))
+
+    def test_ai_models_shows_the_saved_starts_and_when_they_were_put_back(self):
+        self.assertEqual(["the brain marks it, and the engine keeps it for qwen3:14b",
+                          "  qwen3:14b: 2100 tokens saved, last put back 2026-12-24T06:00:00Z",
+                          "  gemma3:4b: 1500 tokens saved, not put back yet",
+                          "  gemma3:4b: the write took too long", PERSONA_FILE_NOTE], self.fixed_start_lines(SAVED, mark_fixed_prompt=True))
+
+    def test_ai_models_says_when_the_engine_keeps_nothing(self):
+        nothing = {"on_for": [], "saved": [], "problems": {}}
+        self.assertEqual(["the brain marks it, but the engine keeps it for no loaded model (prompt_on_disk in the engine's settings)",
+                          "  nothing saved yet", PERSONA_FILE_NOTE], self.fixed_start_lines(nothing, mark_fixed_prompt=True))
+
+    def test_ai_models_says_when_the_engine_does_not_tell(self):
+        self.assertEqual(["not used, this engine doesn't say that it keeps prompts, so the brain leaves the mark out"],
+                         self.fixed_start_lines(mark_fixed_prompt=True))
+
+    def test_ai_models_says_the_fixed_start_is_not_used_for_a_character_with_its_own_name(self):
+        self.assertEqual(["not used, nothing is marked while assistant_name in brain.json is a name of its own"],
+                         self.fixed_start_lines(SAVED, mark_fixed_prompt=True, assistant_name="Juniper"))
+        for name in ("Arty", "", None):
+            with self.subTest(name=name):
+                self.assertIn("  nothing saved yet", self.fixed_start_lines({"on_for": []}, mark_fixed_prompt=True, assistant_name=name))
+
+    def test_ai_models_still_lists_the_models_when_the_settings_cannot_be_read(self):
+        self.config.unlink()
+        finished = self.run_script("ai-models")
+        self.assertEqual(0, finished.returncode)
+        self.assertIn("gemma3:4b", finished.stdout)
+        self.assertIn("Fixed start of a prompt on disk: unknown, brain.json can't be read", finished.stdout)
 
     def test_ai_models_rm_deletes_through_the_engine_and_reports_a_refusal(self):
         removed = self.run_script("ai-models", "rm", "gemma3:4b")

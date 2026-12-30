@@ -9,12 +9,14 @@ from urllib.parse import urlsplit
 import address_check
 import app_actions
 import command_addresses
+import file_loss
 import known_tools
 import memory_control
 import memory_recall
 import message_source
 import models
 import outbound_watch
+import owner_named
 import page_keys
 import plugin_store
 import policy
@@ -25,8 +27,10 @@ import shopping
 import turn_sources
 import web_host
 import web_yes
+import yes_covers
 
 from connections import USER_NAME
+from native_tools import NATIVE_TOOLS
 
 WHY_START = " (I always ask here, because this chat has read "
 WHY_MIDDLE = " and also holds "
@@ -36,6 +40,9 @@ WHY = re.compile(re.escape(WHY_START) + r"[A-Za-z',\- ]+(?:" + re.escape(WHY_END
 SOURCES_START = " (where this comes from: "
 SOURCES = re.compile(re.escape(SOURCES_START) + r"(?P<listed>[^()]*)\)$")
 SOMETHING_READ = "something from outside"
+MORE_THAN_AN_ORDER = "a message that is more than one plain order"
+MORE_THAN_THE_QUESTION = "a yes to a question that didn't name this"
+A_JOBS_INSTRUCTIONS = "the instructions of a background job"
 RECENT_CHAT = "an earlier chat"
 REMEMBERED = "what I remember about you"
 AFTER_READING = f", {policy.UNTRUSTED_NOTE}"
@@ -62,6 +69,8 @@ MOST_LINKS_KEPT = 200
 MOST_OWN_SYMBOLS = 3
 COMMANDS = {"workspace__run_command": "command", "workspace__open_app": "command", "run_command": "command"}
 DESKTOP_COMMAND = "computer_run_command"
+OWN_COMPUTERS = ("workspace__", "computer_")
+KNOWN_TOOLS = known_tools.ONLY_READS | known_tools.STAYS_AT_HOME | owner_named.TOUCHES_A_TARGET | private_saves.KEEPS_NOTHING | private_saves.RUNS_WHEN_ASKED.keys()
 SEARCHES = {"research__web_search": ("query",), "workspace__youtube_play": ("query",),
             "workspace__youtube_info": ("video",), "send_picture": ("query",),
             "weather": ("place",), "check_price": ("product", "shops"), "workspace__linkedin_posts": ("profile",),
@@ -72,7 +81,6 @@ TYPING = ("workspace__browser_type", "workspace__type_text", "arty_browser_type"
 APP_BROWSER_TYPING = ("arty_browser_type", "chrome_type")
 NAMES_ONLY_WHAT_IS_KNOWN = ("homelab__diagnose", "switch_model")
 LOOKS_ONLY = re.compile(r"(?:ls|pwd|df|du|free|uptime|date|whoami|ps)(?: [\w./~ -]*)?")
-APP_NAME = re.compile(r"[a-z][\w-]*")
 OTHER_MODEL = "ask_other_model"
 WORD = re.compile(r"\w+")
 DAY_OR_TIME = re.compile(r"\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d)?)?|\d\d?:\d\d")
@@ -142,6 +150,12 @@ class Situation:
     recent_tools: tuple = ()
     follows_a_recent_chat: bool = False
     reading_yes: web_yes.WebYes = web_yes.NO_YES
+    is_passed_on: bool = False
+    holds_a_quote: bool = False
+    asked_alone: str | None = None
+    said_yes_to: yes_covers.Answered | None = None
+    is_a_job: bool = False
+    looks: file_loss.Looks = field(default_factory=file_loss.Looks)
 
     def names(self) -> list[str]:
         return turn_sources.touched(self.context)
@@ -394,10 +408,10 @@ def about_the_yes(name: str, arguments: dict, now: Situation) -> str:
 
 def command_action(name: str, arguments: dict, now: Situation) -> Action | None:
     command = str(arguments.get(COMMANDS[name]) or "")
-    is_harmless = (APP_NAME if name == "workspace__open_app" else LOOKS_ONLY).fullmatch(command.strip())
+    is_harmless = owner_named.is_a_program_to_open(command.strip()) if name == "workspace__open_app" else LOOKS_ONLY.fullmatch(command.strip())
     if is_harmless and not now.context.get("untrusted"):
         return None
-    return Action(f"running `{policy.shown_command(command)}`", (COMMANDS[name],))
+    return Action(f"running `{command}`", (COMMANDS[name],))
 
 
 def names_what_is_private(text: str, now: Situation) -> bool:
@@ -454,14 +468,17 @@ def page_host(now: Situation) -> str:
 
 
 def button_label(arguments: dict, now: Situation) -> str:
-    target = str(arguments.get("target") or "")
-    return str((now.context.get("elements") or {}).get(target, target))
+    return named_button(arguments, now)[0]
+
+
+def named_button(arguments: dict, now: Situation) -> tuple[str, bool]:
+    return policy.named_target(arguments.get("target") or "", now.context)
 
 
 def click_action(arguments: dict, now: Situation) -> Action | None:
-    label = button_label(arguments, now)
+    label, is_known = named_button(arguments, now)
     telling = {*now.rules.get("commit_words", []), *now.rules.get("money_words", [])}
-    if label and not label.isdigit() and not words_in(label) & telling:
+    if is_known and label and not label.isdigit() and not words_in(label) & telling:
         return None
     return Action(f'clicking "{label}" on {page_host(now)}', ("target",))
 
@@ -603,9 +620,12 @@ def outside_action(name: str, arguments: dict, now: Situation) -> Action | None:
 
 def why(now: Situation) -> str:
     private = now.private() or ([REMEMBERED] if now.remembered else [])
+    is_only_unclear = (now.is_a_job or now.asked_alone is not None or now.said_yes_to is not None) and not (now.holds_a_quote or now.is_passed_on)
+    unclear = A_JOBS_INSTRUCTIONS if now.is_a_job else MORE_THAN_AN_ORDER if now.said_yes_to is None else MORE_THAN_THE_QUESTION
+    outside = now.outside() or ([unclear] if is_only_unclear else turn_sources.outside_kinds([turn_sources.PASSED_ON], now.rules))
     if not private:
-        return WHY_START + listed(now.outside()) + WHY_END_ALONE
-    return WHY_START + listed(now.outside()) + WHY_MIDDLE + listed(private) + WHY_END
+        return WHY_START + listed(outside) + WHY_END_ALONE
+    return WHY_START + listed(outside) + WHY_MIDDLE + listed(private) + WHY_END
 
 
 def listed(kinds: list[str]) -> str:
@@ -622,18 +642,68 @@ def shown_action(name: str, arguments: dict, action: Action, usual: str | None) 
     return Action(usual, tuple(arguments) if plugin_store.is_plugin_tool(name) else policy.shown_fields(name))
 
 
+def is_beyond_the_yes(name: str, arguments: dict, now: Situation) -> bool:
+    return now.said_yes_to is not None and not (yes_covers.is_named(name, arguments, now.said_yes_to, now.looks)
+                                                 and file_loss.keeps_everything(name, arguments, now.looks))
+
+
+def is_beyond_a_job(name: str, arguments: dict, now: Situation) -> bool:
+    changes_a_target = name in owner_named.TOUCHES_A_TARGET and not owner_named.only_runs_what_is_harmless(name, arguments)
+    return now.is_a_job and (changes_a_target or bool(now.context.get(turn_sources.STARTED_UNCLEARLY)))
+
+
+def is_an_unknown_tool(name: str, now: Situation) -> bool:
+    is_known = name in NATIVE_TOOLS or name in KNOWN_TOOLS or plugin_store.is_plugin_tool(name) or name.startswith(OWN_COMPUTERS)
+    return not is_known and not message_source.is_sending_tool(name, now.definitions.get(name))
+
+
+def is_beyond_the_owners_words(name: str, arguments: dict, now: Situation) -> bool:
+    if now.holds_a_quote or is_beyond_the_yes(name, arguments, now) or is_beyond_a_job(name, arguments, now):
+        return True
+    if name == owner_named.STARTS_A_BACKGROUND_JOB and now.said_yes_to is None:
+        said = now.asked_alone or ""
+        return not owner_named.asks_for_a_job(said) or owner_named.is_a_job_others_asked_for(said)
+    is_a_change_elsewhere = name not in known_tools.STAYS_AT_HOME | owner_named.TOUCHES_A_TARGET and not name.startswith(OWN_COMPUTERS)
+    if is_a_change_elsewhere and now.asked_alone and owner_named.only_asks_to_open(now.asked_alone):
+        return True
+    if now.asked_alone is not None and is_an_unknown_tool(name, now) and not owner_named.names_the_tool_and_its_inputs(name, arguments, now.asked_alone):
+        return True
+    is_unclear_alone = now.asked_alone is not None and name in owner_named.TOUCHES_A_TARGET
+    return is_unclear_alone and not owner_named.is_ordered(name, arguments, now.asked_alone)
+
+
+def unasked_change(name: str, arguments: dict, now: Situation) -> Action | None:
+    changes_nothing = name in known_tools.ONLY_READS | known_tools.CHANGES_NOTHING_KEPT | known_tools.TELLS_THE_OWNER
+    if changes_nothing and now.said_yes_to is not None and not file_loss.keeps_everything(name, arguments, now.looks):
+        return plain_action(name, arguments)
+    if changes_nothing or not (now.is_passed_on or is_beyond_the_owners_words(name, arguments, now)):
+        return None
+    if name in known_tools.STAYS_AT_HOME or name == owner_named.TYPES_TEXT:
+        return plain_action(name, arguments)
+    return outside_action(name, arguments, now)
+
+
+def asks_about_what_leaves(name: str, arguments: dict, now: Situation) -> bool:
+    now = looking_at(arguments, now)
+    return now.is_mixed() and outside_action(name, arguments, now) is not None
+
+
+def action_to_ask_about(name: str, arguments: dict, now: Situation, usual: str | None = None) -> Action | None:
+    action = outside_action(name, arguments, now) if now.is_mixed() else None
+    return action or (None if usual else unasked_change(name, arguments, now))
+
+
 def reason(name: str, arguments: dict, now: Situation, usual: str | None) -> str | None:
     now = looking_at(arguments, now)
-    if not now.is_mixed():
-        return usual
-    if says_it_all_itself(name) and usual and not usual.endswith(AFTER_READING):
+    if now.is_mixed() and says_it_all_itself(name) and usual and not usual.endswith(AFTER_READING):
         return inert(usual) + why(now)
-    if not (action := outside_action(name, arguments, now)):
-        return usual and inert(usual)
+    if not (action := action_to_ask_about(name, arguments, now, usual)):
+        return inert(usual) if usual and now.is_mixed() else usual
     shown = shown_action(name, arguments, action, usual)
     left = details(arguments, shown.shown)
     after_reading = AFTER_READING if usual and usual.endswith(AFTER_READING) else ""
-    return inert(shown.text + (f" ({left})" if left else "")) + after_reading + why(now)
+    card = inert(shown.text + (f" ({left})" if left else "")) + after_reading + why(now)
+    return with_a_reason(card, file_loss.warning(name, arguments, now.looks))
 
 
 def together(reasons: list[str]) -> str:
@@ -648,7 +718,7 @@ def together(reasons: list[str]) -> str:
 
 def must_ask(name: str, arguments: dict, now: Situation) -> bool:
     now = looking_at(arguments, now)
-    return now.is_mixed() and outside_action(name, arguments, now) is not None
+    return action_to_ask_about(name, arguments, now) is not None
 
 
 def is_auto_ask(card: str | None) -> bool:
@@ -664,8 +734,20 @@ def with_sources(card: str, listed: str, now: Situation) -> str:
     return f"{inert(without_why(card))}{SOURCES_START}{listed}){ending}"
 
 
+def with_a_reason(card: str, reason: str) -> str:
+    action = without_why(card).removesuffix(AFTER_READING)
+    for note in (policy.UNPROVEN_NOTE, policy.ELSEWHERE_NOTE):
+        action = action.removesuffix(f", {note}")
+    return f"{action}{reason}{card[len(action):]}"
+
+
 def inert(text: str) -> str:
     return MARKUP_START.sub(r"\g<0> ", text)
+
+
+def in_sight(card: str) -> str:
+    marked = policy.with_marks(card)
+    return card if marked == card else inert(marked)
 
 
 def action_on(card: str | None) -> str | None:

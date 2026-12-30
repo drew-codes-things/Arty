@@ -49,6 +49,9 @@ WINDOW_OWNER_PID = "kCGWindowOwnerPID"
 WINDOW_OWNER_NAME = "kCGWindowOwnerName"
 WINDOW_NAME = "kCGWindowName"
 WINDOW_LAYER = "kCGWindowLayer"
+WINDOW_BOUNDS = "kCGWindowBounds"
+WINDOW_ALPHA = "kCGWindowAlpha"
+SEE_THROUGH_OWNERS = frozenset({"Dock", "Window Server"})
 SCREEN_LOCKED_KEY = "CGSSessionScreenIsLocked"
 SYSTEM_PROMPT_OWNERS = frozenset({"SecurityAgent", "coreautha", "CoreServicesUIAgent"})
 
@@ -181,6 +184,12 @@ def _controller():
     return _quartz()
 
 
+def cursor_position():
+    quartz = _quartz()
+    place = quartz.CGEventGetLocation(quartz.CGEventCreate(None))
+    return place.x, place.y
+
+
 def _post(quartz, event):
     quartz.CGEventPost(HID_EVENT_TAP, event)
 
@@ -301,6 +310,18 @@ def _listed_window(info):
 def windows_front_to_back():
     listed = _quartz().CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | EXCLUDE_DESKTOP_ELEMENTS, NULL_WINDOW_ID)
     return [_listed_window(info) for info in listed or []]
+
+
+def _place(info):
+    bounds = info.get(WINDOW_BOUNDS) or {}
+    return tuple(float(bounds.get(name) or 0) for name in ("X", "Y", "Width", "Height"))
+
+
+def placed_windows():
+    listed = _quartz().CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | EXCLUDE_DESKTOP_ELEMENTS, NULL_WINDOW_ID)
+    return [(_text(info.get(WINDOW_OWNER_NAME)), _text(info.get(WINDOW_NAME)), *_place(info), _text(info.get(WINDOW_NUMBER)))
+            for info in listed or []
+            if _text(info.get(WINDOW_OWNER_NAME)) not in SEE_THROUGH_OWNERS and info.get(WINDOW_ALPHA, 1) > 0]
 
 
 def _normal_windows():

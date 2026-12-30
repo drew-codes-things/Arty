@@ -1,10 +1,11 @@
 import contextlib
-import fcntl
 import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+
+import file_lock
 
 log = logging.getLogger("brain")
 
@@ -44,7 +45,7 @@ def dead_own_ai_holder(text: str, pid_alive=process_exists) -> bool:
 @contextlib.contextmanager
 def lock_guard(path: Path):
     with open(path.with_name(path.name + GUARD_SUFFIX), "a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        file_lock.hold(handle)
         yield
 
 

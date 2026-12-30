@@ -59,8 +59,9 @@ class ArtyClientTest {
             slowRoutes["${exchange.requestMethod} ${exchange.requestURI}"]?.let { Thread.sleep(it) }
             val (status, reply) = routes["${exchange.requestMethod} ${exchange.requestURI}"] ?: (404 to """{"error":{"message":"not found"}}""")
             val bytes = reply.toByteArray()
-            exchange.sendResponseHeaders(status, bytes.size.toLong())
-            exchange.responseBody.use { it.write(bytes) }
+            if (exchange.requestURI.path == "/v1/own-pc/frame") exchange.responseHeaders.add("X-Arty-Pc-Picture", "m1")
+            exchange.sendResponseHeaders(status, if (status == 204) -1 else bytes.size.toLong())
+            exchange.responseBody.use { if (status != 204) it.write(bytes) }
         }
         server.start()
     }
@@ -265,6 +266,19 @@ class ArtyClientTest {
     }
 
     @Test
+    fun `working other apps is offered only when it is on, with the ticked apps`() {
+        routes["POST /v1/chat/jobs"] = 202 to """{"id":"job1","status":"running"}"""
+        client.startChat(listOf(ChatMessage("user", "hello")), "Arty")
+        client.startChat(listOf(ChatMessage("user", "The steps are done.", isTyped = false)), "Arty", workApps = listOf("Notes", "org.example.notes"))
+        val (off, on) = seen.map { JSONObject(it.body) }
+        assertFalse(off.getJSONArray("features").toString().contains("screen_steps"))
+        assertFalse(off.has("work_apps") || off.getJSONArray("messages").getJSONObject(0).has("not_typed"))
+        assertTrue(on.getJSONArray("features").toString().contains("screen_steps"))
+        assertEquals("""["Notes","org.example.notes"]""", on.getJSONArray("work_apps").toString())
+        assertTrue(on.getJSONArray("messages").getJSONObject(0).getBoolean("not_typed"))
+    }
+
+    @Test
     fun `follows, fetches, stops and deletes a picture`() {
         routes["GET /v1/pictures/p1"] = 200 to """{"id":"p1","state":"done","note":"","description":"a boat","made_by":"Drawn by Arty"}"""
         routes["GET /v1/pictures/p1/image"] = 200 to "shapes"
@@ -338,6 +352,9 @@ class ArtyClientTest {
         assertNull(tasks[1].waitingKind)
         assertEquals("Thanks, Arty is carrying on.", client.decideTask(4, "done"))
         assertEquals("android", JSONObject(seen.last().body).getString("via"))
+        assertEquals(false, JSONObject(seen.last().body).has("card"))
+        client.decideTask(4, "done", card = "0123456789abcdef")
+        assertEquals("0123456789abcdef", JSONObject(seen.last().body).getString("card"))
     }
 
     @Test
@@ -953,5 +970,184 @@ class ArtyClientTest {
         val started = System.nanoTime()
         assertFailsWith<ArtyException> { quick.held() }
         assertTrue((System.nanoTime() - started) / 1_000_000 < 1_200)
+    }
+
+    @Test
+    fun `reads what can be undone and undoes one entry by its id`() {
+        routes["GET /v1/undo"] = 200 to """{"items":[{"id":"held-a1","kind":"send","what":"Email to Sam","state":"Not sent yet","can_undo":true,"created":50.5,"seconds_left":8.0},{"id":"notes-3-ab","kind":"notes","what":"Note","state":"Added by Arty","can_undo":true,"created":40,"seconds_left":null}],"window_minutes":120}"""
+        routes["POST /v1/undo/notes-3-ab"] = 200 to """{"undone":true,"message":"Undone. Arty removed note."}"""
+        val list = client.undoList()
+        assertEquals(120, list.windowMinutes)
+        assertEquals(UndoEntry("held-a1", "send", "Email to Sam", "Not sent yet", true, 50.5, 8.0), list.items[0])
+        assertNull(list.items[1].secondsLeft)
+        assertEquals("Undone. Arty removed note.", client.undoEntry("notes-3-ab"))
+        assertFailsWith<ArtyException> { client.undoEntry("../tasks/3/approve") }
+        assertEquals("/v1/undo/notes-3-ab", seen.last().path)
+    }
+
+    @Test
+    fun `only a turn that is read aloud is asked for as a spoken one`() {
+        routes["POST /v1/chat/jobs"] = 202 to """{"id":"job1","status":"running"}"""
+        client.startChat(listOf(ChatMessage("user", "hello")), "Arty", isSpoken = true)
+        assertTrue(JSONObject(seen.last().body).getBoolean("arty_spoken"))
+        client.startChat(listOf(ChatMessage("user", "hello")), "Arty")
+        assertFalse(JSONObject(seen.last().body).has("arty_spoken"))
+    }
+
+    @Test
+    fun `a spoken turn asks for quick first words and busy lines, a read one for neither`() {
+        routes["POST /v1/chat/jobs"] = 202 to """{"id":"job1","status":"running"}"""
+        client.startChat(listOf(ChatMessage("user", "hello")), "Arty", isSpoken = true)
+        val spoken = JSONObject(seen.last().body)
+        assertTrue(spoken.getBoolean("arty_quick_first"))
+        assertTrue(spoken.getBoolean("arty_busy_voice"))
+        client.startChat(listOf(ChatMessage("user", "hello")), "Arty")
+        val read = JSONObject(seen.last().body)
+        assertFalse(read.has("arty_quick_first"))
+        assertFalse(read.has("arty_busy_voice"))
+    }
+
+    @Test
+    fun `a job carries its newest busy line apart from the reply`() {
+        routes["GET /v1/chat/jobs/a"] = 200 to """{"id":"a","status":"running","busy_line":{"id":2,"text":"I'm still working on the answer."}}"""
+        routes["GET /v1/chat/jobs/b"] = 200 to """{"id":"b","status":"running","busy_line":null}"""
+        val job = client.chatJob("a")
+        assertEquals(BusyLine(2, "I'm still working on the answer."), job.busyLine)
+        assertNull(job.partial)
+        assertNull(client.chatJob("b").busyLine)
+    }
+
+    @Test
+    fun `reads the check-ins and what waits`() {
+        routes["GET /v1/check-ins"] = 200 to """{"check_ins":[{"id":3,"about":"my knee","own":[],"way":"call","wait_minutes":30,"when":"every day at 20:00","paused":false,"once_a_week_for_now":false,"next":1766606400.0,"waiting":{"id":3,"title":"Your check-in is ready","due":1766520000.0,"phase":"ready","way":"call","until":1766521800.0,"asks_to_go_on":false}},{"id":4,"about":"","own":["tasks"],"way":"message","wait_minutes":5,"when":"sundays at 18:00","paused":true,"once_a_week_for_now":true,"next":null,"waiting":null}],"most":8}"""
+        routes["GET /v1/check-ins/waiting"] = 200 to """{"waiting":[{"id":4,"title":"A check-in is past due","due":10.0,"phase":"past_due","way":"message","until":null,"asks_to_go_on":true}]}"""
+        val waiting = CheckInWaiting(3, "Your check-in is ready", 1766520000.0, "ready", "call", 1766521800.0, false)
+        assertEquals(
+            listOf(
+                CheckIn(3, "my knee", "call", "every day at 20:00", false, false, 1766606400.0, waiting),
+                CheckIn(4, "", "message", "sundays at 18:00", true, true, null, null),
+            ),
+            client.checkIns(),
+        )
+        assertEquals(listOf(CheckInWaiting(4, "A check-in is past due", 10.0, "past_due", "message", null, true)), client.checkInsWaiting())
+    }
+
+    @Test
+    fun `starts a check-in with its due time and refuses a chat id that is not plain`() {
+        routes["POST /v1/check-ins/3/start"] = 200 to """{"id":3,"chat_id":"check-in-3-ab","opening":"How was your day?"}"""
+        assertEquals(CheckInStart("check-in-3-ab", "How was your day?"), client.startCheckIn(3, 1766520000.0, byCall = true))
+        val sent = JSONObject(seen.last().body)
+        assertEquals(1766520000.0, sent.getDouble("due"))
+        assertEquals("call", sent.getString("by"))
+        routes["POST /v1/check-ins/3/start"] = 200 to """{"id":3,"chat_id":"../../x","opening":"Hi"}"""
+        assertFailsWith<ArtyException> { client.startCheckIn(3, null, byCall = false) }
+        assertEquals(setOf("by"), JSONObject(seen.last().body).keySet())
+    }
+
+    @Test
+    fun `steps, deletes and reports check-ins and asks for the quiet hours`() {
+        routes["POST /v1/check-ins/3/skip"] = 200 to """{"id":3,"waiting":null}"""
+        routes["DELETE /v1/check-ins/3"] = 200 to """{"ok":true}"""
+        routes["POST /v1/check-ins/app"] = 200 to """{"calls":true}"""
+        routes["GET /v1/quiet-hours"] = 200 to """{"enabled":true,"quiet_now":true}"""
+        client.stepCheckIn(3, "skip", 10.0)
+        assertEquals(10.0, JSONObject(seen.last().body).getDouble("due"))
+        client.deleteCheckIn(3)
+        client.reportCheckInApp("android-ab12", calls = true, inCall = false)
+        assertEquals(mapOf("app" to "android-ab12", "calls" to true, "in_call" to false), JSONObject(seen.last().body).toMap())
+        assertTrue(client.isQuietNow())
+        routes["GET /v1/quiet-hours"] = 200 to "{}"
+        assertFailsWith<ArtyException> { client.isQuietNow() }
+    }
+
+    @Test
+    fun `an announcement names the check-in it is about`() {
+        routes["GET /v1/announcements?after=0&wait=0"] = 200 to """{"announcements":[{"id":1,"kind":"check_in","title":"Your check-in is ready","message":"","task_id":null,"actions":["start","skip"],"check_in":3},{"id":2,"kind":"check_in","title":"2 check-ins are past due","message":"","task_id":null,"actions":["open"],"check_in":null}],"last":2}"""
+        assertEquals(listOf(3L, null), client.announcements(0).announcements.map { it.checkIn })
+    }
+
+    @Test
+    fun `opens Arty's PC with a ticket and carries the session in a header, never in an address`() {
+        routes["GET /v1/own-pc?via=android"] = 200 to """{"enabled":true,"state":"held","holder":"Sam's phone","here":false}"""
+        routes["POST /v1/own-pc/tickets"] = 201 to """{"ticket":"t1","expires_in":30}"""
+        routes["POST /v1/own-pc/sessions"] = 201 to """{"session":"s1","width":1280,"height":720}"""
+        routes["GET /v1/own-pc/frame?after="] = 200 to "jpeg"
+        routes["GET /v1/own-pc/frame?after=m1"] = 204 to ""
+        routes["POST /v1/own-pc/input"] = 200 to """{"done":true}"""
+        routes["POST /v1/own-pc/take"] = 200 to """{"enabled":true,"state":"held","holder":"This phone","here":true}"""
+        routes["POST /v1/own-pc/hand-back"] = 200 to """{"enabled":true,"state":"free","holder":null,"here":false}"""
+        assertEquals(OwnPcView(true, "held", "Sam's phone", false), client.ownPcView())
+        assertEquals("s1", client.openPcSession())
+        assertEquals(mapOf("ticket" to "t1", "via" to "android"), JSONObject(seen.last().body).toMap())
+        val picture = client.pcPicture("s1", "")
+        assertEquals("jpeg" to "m1", picture?.bytes?.decodeToString() to picture?.mark)
+        assertNull(client.pcPicture("s1", "m1"))
+        client.sendPcInput("s1", 4, listOf(PcEvent.press("down", "left", 0.5, 0.25), PcEvent.keys("ctrl", "a")))
+        val sent = JSONObject(seen.last().body)
+        assertEquals(4, sent.getInt("n"))
+        assertEquals(mapOf("type" to "down", "button" to "left", "x" to 0.5, "y" to 0.25), sent.getJSONArray("events").getJSONObject(0).toMap().mapValues { (it.value as? Number)?.toDouble() ?: it.value })
+        assertEquals("a", sent.getJSONArray("events").getJSONObject(1).getJSONArray("keys").getString(1))
+        assertTrue(client.stepPc("s1", "take").isHere)
+        assertEquals(listOf("s1"), seen.filter { it.path.contains("/frame") || it.path.endsWith("/input") || it.path.endsWith("/take") }.map { it.headers["x-arty-pc-session"] }.distinct())
+        assertEquals("free", client.handBackPc().state)
+        assertEquals(mapOf("via" to "android"), JSONObject(seen.last().body).toMap())
+    }
+
+    private val groupReply = """{"group":"rules","label":"Rules","revision":"r2","can_change":true,"why_not":"","settings":[],"saved":true,"warning":"Soon."}"""
+
+    @Test
+    fun `reads the settings pages and their groups`() {
+        routes["GET /v1/settings"] = 200 to """{"groups":[{"id":"rules","label":"Rules"}],"can_change":false,"why_not":"Off.","safety_floors":["Always."],
+            "file_only":[{"name":"keep_alive","label":"Loaded","needs_restart":true},{"name":"x","label":"X","needs_restart":false}],
+            "services":[{"label":"Mail","is_set":true},{"label":"Music","is_set":false}]}"""
+        routes["GET /v1/settings/rules"] = 200 to groupReply
+        val overview = client.settingsOverview()
+        assertEquals(listOf("rules" to "Rules"), overview.groups)
+        assertEquals(false to "Off.", overview.canChange to overview.whyNot)
+        assertEquals(listOf("Loaded (keep_alive), needs a restart", "X (x)"), overview.fileOnly)
+        assertEquals(listOf("Mail: set", "Music: not set"), overview.services)
+        assertEquals("r2", client.settingsGroup("rules").revision)
+    }
+
+    @Test
+    fun `saves settings with the page's revision and, when asked, the yes and the typed key`() {
+        routes["PUT /v1/settings/rules"] = 200 to groupReply
+        assertEquals("Soon.", client.saveSettings("rules", "r1", mapOf("a" to null, "b" to listOf("x"), "c" to mapOf("d" to 2L)), null).warning)
+        val plain = JSONObject(seen.last().body)
+        assertEquals(setOf("revision", "values", "via"), plain.keySet())
+        assertEquals("android", plain.getString("via"))
+        assertTrue(plain.getJSONObject("values").isNull("a") && plain.getJSONObject("values").has("a"))
+        assertEquals("x", plain.getJSONObject("values").getJSONArray("b").getString(0))
+        assertEquals(2, plain.getJSONObject("values").getJSONObject("c").getInt("d"))
+        client.saveSettings("rules", "r1", mapOf("a" to true), SettingsYes(listOf("One."), "owner"))
+        val agreed = JSONObject(seen.last().body)
+        assertEquals("One." to "owner", agreed.getJSONArray("agreed").getString(0) to agreed.getString("owner_key"))
+    }
+
+    @Test
+    fun `tests a connection and undoes an earlier change`() {
+        routes["POST /v1/settings/connections/test"] = 200 to """{"works":true,"model":"big","message":"It answered."}"""
+        routes["GET /v1/settings/versions"] = 200 to """{"versions":[{"id":4,"time":12.5,"who":"Sam's phone","group":"rules","group_label":"Rules","changes":[{"setting":"s","label":"Tools","before":false,"after":true}]}]}"""
+        routes["POST /v1/settings/versions/4/check"] = 200 to """{"ok":true,"revision":"r9"}"""
+        routes["POST /v1/settings/versions/4/undo"] = 200 to groupReply
+        assertEquals("It answered.", client.testConnection("mist", mapOf("name" to "Mist"), emptyList()))
+        assertEquals(setOf("id", "provider"), JSONObject(seen.last().body).keySet())
+        client.testConnection("mist", mapOf("name" to "Mist"), listOf("At home."))
+        assertEquals("At home.", JSONObject(seen.last().body).getJSONArray("agreed").getString(0))
+        assertEquals(listOf("Tools: off \u2192 on"), client.settingsVersions().single().changes.map { it.words })
+        client.undoSettings(4, mapOf("mist" to "k"), null)
+        assertEquals("k", JSONObject(seen[seen.size - 2].body).getJSONObject("keys").getString("mist"))
+        val undone = JSONObject(seen.last().body)
+        assertEquals("r9" to "k", undone.getString("revision") to undone.getJSONObject("keys").getString("mist"))
+    }
+
+    @Test
+    fun `a typed key is used by a client of its own and never put in an error`() {
+        identityKeys = listOf("test-key", "owner")
+        routes["GET /v1/settings"] = 200 to "{}"
+        client.withKey("owner").settingsOverview()
+        assertEquals("Bearer owner", seen.last().headers["authorization"])
+        val error = assertFailsWith<ArtyException> { client.withKey("ow\u00e9ner") }
+        assertFalse(error.message.orEmpty().contains("ow"))
     }
 }

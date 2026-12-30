@@ -326,7 +326,7 @@ class ARestart(WithALine):
 
     def approved_on_a_card(self, decision="approve", **details):
         ran = []
-        self.patch(background_tasks, "run_approved_call", lambda call: ran.append(call) or "restarted")
+        self.patch(background_tasks, "run_approved_call", lambda call, job: ran.append(call) or "restarted")
         self.patch(background_tasks, "run_agent", lambda config, state, run: {"status": "done", "answer": "It is back up.", "tools_used": []})
         self.patch(background_tasks, "archive_turn", lambda *turn: None)
         self.patch(background_tasks, "fix_still_needed", lambda waiting: (True, ""))

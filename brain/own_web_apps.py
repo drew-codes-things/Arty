@@ -35,6 +35,14 @@ class WebAppError(RuntimeError):
     pass
 
 
+class NotReached(WebAppError):
+    pass
+
+
+class TooSlow(WebAppError):
+    pass
+
+
 class AnsweredWithAnError(WebAppError):
     def __init__(self, name: str, status: int, details: str):
         super().__init__(f"the {name} app answered {status}: {details}")
@@ -152,6 +160,10 @@ def _whole_answer(settings: WebAppSettings, request: urllib.request.Request, sec
             raise AnsweredWithAnError(settings.name, error.code, _error_text(error, settings.key)) from None
 
 
+def _ran_out_of_time(error: Exception) -> bool:
+    return isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError)
+
+
 def call(settings: WebAppSettings, method: str, path: str, payload: dict | None = None, query: dict | None = None,
          seconds: float = TIMEOUT_SECONDS):
     if method != "GET":
@@ -166,9 +178,10 @@ def call(settings: WebAppSettings, method: str, path: str, payload: dict | None 
         with Deadline(seconds) as request.deadline:
             raw = _whole_answer(settings, request, seconds)
     except (OSError, http.client.HTTPException, ValueError) as error:
-        raise WebAppError(f"couldn't reach the {settings.name} app ({type(error).__name__})") from None
+        kind = TooSlow if request.deadline.is_over or _ran_out_of_time(error) else NotReached
+        raise kind(f"couldn't reach the {settings.name} app ({type(error).__name__})") from None
     if request.deadline.is_over:
-        raise WebAppError(f"no whole answer from the {settings.name} app within {seconds} seconds")
+        raise TooSlow(f"no whole answer from the {settings.name} app within {seconds} seconds")
     if len(raw) > MOST_ANSWER_BYTES:
         raise WebAppError(f"the {settings.name} app sent back far more than expected")
     try:

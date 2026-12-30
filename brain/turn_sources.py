@@ -35,12 +35,15 @@ WEB_PAGE = "read_web_page"
 ATTACHED = "attached_file"
 PASSED_ON = "passed_on_words"
 SHOWN_SCREEN = "shown_screen"
+PHONE_SCREEN = "phone_screen"
 SIGNED_IN_PAGE = "signed_in_page"
 OUTSIDE_COMMAND = "outside_command"
 OTHER_WORDS = "other_words"
 NO_RECORD = "no_record"
 SHOWN_DIGEST = digest_spec.SHOWN_DIGEST
 SAVED_SKILL = "saved_skill"
+OUTSIDE_NOTE = "outside_note"
+LIVE_CAMERA = "live_camera"
 IMPORTED_WORDS = persona_state.IMPORTED_WORDS
 MEMORY_READS = "memory__*"
 INCOMPLETE = "incomplete"
@@ -51,6 +54,7 @@ REPLIES, JOBS, LINKS, SITES = "replies", "jobs", "links", "sites"
 WHOLE_SITE, CUT_SITE = "site", "cut"
 STARTS_WORK_FOR_LATER = ("start_background_task", "schedule_task")
 INHERITED = "inherited"
+STARTED_UNCLEARLY = "started_unclearly"
 LATER_TEXTS = ("instructions", "reminder_text", "message")
 REMINDER_JOB = "Remind the user: {}"
 MOST_KEPT = {REPLIES: 10000, JOBS: 2000, LINKS: 5000, SITES: 40000}
@@ -76,7 +80,8 @@ PRIVATE_KINDS = (
     ("what is on a screen", ("workspace__look_at_desktop", "workspace__read_screen_text", "workspace__find_on_screen",
                              "workspace__read_terminal", "workspace__get_clipboard", "workspace__list_windows",
                              "workspace__active_window", "computer_look", "computer_camera", "read_clipboard",
-                             "desktop_notifications", "desktop_windows", SHOWN_SCREEN)),
+                             "desktop_notifications", "desktop_windows", SHOWN_SCREEN, PHONE_SCREEN)),
+    ("what your camera showed", (LIVE_CAMERA,)),
     ("a page you are signed in to", (SIGNED_IN_PAGE, "chrome_*")),
     ("your digests", (SHOWN_DIGEST,)),
     ("what your home's devices read", HOME_TOOLS),
@@ -91,8 +96,10 @@ OUTSIDE_KINDS = (
     ("words passed on from someone else", (PASSED_ON, OTHER_WORDS)),
     ("a persona file from someone else", (IMPORTED_WORDS,)),
     ("a skill saved after reading someone else's words", (SAVED_SKILL,)),
+    ("a note with someone else's words", (OUTSIDE_NOTE,)),
+    ("what the live camera showed", (LIVE_CAMERA,)),
     ("earlier messages I have no record of", (NO_RECORD,)),
-    ("text on a screen", (SHOWN_SCREEN, "workspace__look_at_desktop", "workspace__read_screen_text", "computer_look",
+    ("text on a screen", (SHOWN_SCREEN, PHONE_SCREEN, "workspace__look_at_desktop", "workspace__read_screen_text", "computer_look",
                           "workspace__get_clipboard", "read_clipboard", "workspace__read_terminal")),
     ("the web", (WEB_PAGE, OUTSIDE_COMMAND, SHOWN_DIGEST, "fetch__*", "research__web_search", "check_price", "security_reference",
                  "workspace__browser_*",
@@ -104,8 +111,8 @@ OUTSIDE_KINDS = (
 ANOTHER_TOOL = "what another tool returned"
 NEVER_OUTSIDE = (SIGNED_IN_PAGE, *policy.LOCAL_CLIENT_TOOLS)
 APP_TOOLS = ("computer_*", "desktop_*", "arty_*", "chrome_*", "quiz_*", "open_url", "system_status")
-MARKERS = (ATTACHED, PASSED_ON, SHOWN_SCREEN, OUTSIDE_COMMAND, OTHER_WORDS, NO_RECORD, IMPORTED_WORDS,
-           SHOWN_DIGEST, SAVED_SKILL)
+MARKERS = (ATTACHED, PASSED_ON, SHOWN_SCREEN, PHONE_SCREEN, OUTSIDE_COMMAND, OTHER_WORDS, NO_RECORD, IMPORTED_WORDS,
+           SHOWN_DIGEST, SAVED_SKILL, OUTSIDE_NOTE, LIVE_CAMERA)
 NOT_READS = ("", "use_tools", "code_sandbox", "ask_user")
 _lock = threading.Lock()
 _unsaved: dict = {}
@@ -238,6 +245,16 @@ def note_imported_words(context: dict) -> None:
 
 def note_saved_skill(context: dict) -> None:
     add(context, [SAVED_SKILL])
+    context["untrusted"] = True
+
+
+def note_outside_note(context: dict) -> None:
+    add(context, [OUTSIDE_NOTE])
+    context["untrusted"] = True
+
+
+def note_live_camera(context: dict) -> None:
+    add(context, [LIVE_CAMERA])
     context["untrusted"] = True
 
 
@@ -435,14 +452,15 @@ def texts_for_later(arguments: dict) -> list[str]:
     return [text for text in (*given, *(REMINDER_JOB.format(text) for text in given[1:] if text)) if text]
 
 
-def keep_work_for_later(name: str, arguments: dict, context: dict) -> None:
+def keep_work_for_later(name: str, arguments: dict, context: dict, is_unclear: bool = False) -> None:
     if name in STARTS_WORK_FOR_LATER:
-        keep_job(texts_for_later(arguments), touched(context))
+        keep_job(texts_for_later(arguments), [*touched(context), *([STARTED_UNCLEARLY] if is_unclear else [])])
 
 
 def job_context(instructions: str) -> dict:
-    names = names_for_job(instructions)
-    return {TOUCHED: names, INHERITED: True} if names else {}
+    kept = names_for_job(instructions)
+    names = [name for name in kept if name != STARTED_UNCLEARLY]
+    return {**({TOUCHED: names, INHERITED: True} if names else {}), **({STARTED_UNCLEARLY: True} if STARTED_UNCLEARLY in kept else {})}
 
 
 def names_for_job(text: str) -> list[str]:

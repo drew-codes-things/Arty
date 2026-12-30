@@ -11,14 +11,19 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "assistant"))
 sys.path.insert(0, os.path.dirname(__file__))
 
-from barge_in import (FRAME_BYTES, FRAME_SECONDS, BargeInDetector, BargeInSettings, barge_in_from_settings,
-                      resample, wav_to_reference)
+from barge_in import (FRAME_BYTES, FRAME_SECONDS, NEW_SENTENCE_FRAMES, BargeInDetector, BargeInSettings,
+                      barge_in_from_settings, resample, wav_to_reference)
+from listening import WebrtcSpeech
 from sim_audio import (FRAME, RATE, ambient, frames_of, level_db, load_phrase, scale_to_db, speaker_to_mic,
                        synthetic_speech, to_pcm)
 
 PHRASES = os.environ.get("ARTY_TEST_PHRASES", "")
 ECHO_DB = -28.0
 LEAD_FRAMES = 0
+HISS_DB = -45.0
+HISSY_LEAD_IN_SECONDS = 0.8
+LONG_BREATH_SECONDS = 1.5
+SECOND_SENTENCE_AT = 3.04
 ROOMS = {
     "near": dict(delay=0.08, reverb=0.2, distortion=0.0),
     "living": dict(delay=0.2, reverb=0.35, distortion=0.1),
@@ -72,6 +77,94 @@ def run_reply(detector, room, reply_seed, drew=None, drew_at=3.0, burst=None, no
         if found:
             return (index + 1) * FRAME_SECONDS, found
     return None, None
+
+
+def stops_by_answer(sentence_delays, seconds=3.0, answers=2, drew=None, drew_at=0.0, say=arty_reply, audio=None):
+    near, detector, stops = ROOMS["near"], BargeInDetector(speech=WebrtcSpeech()), []
+    sentences = [say(seed, seconds) for seed in range(len(sentence_delays))]
+    starts = [index * int(seconds * RATE) + sum(sentence_delays[:index]) for index in range(len(sentence_delays))]
+    mic = ambient(numpy.random.default_rng(0), starts[-1] + int((seconds + 1) * RATE))
+    for start, delay, sentence in zip(starts, sentence_delays, sentences):
+        rings_on = numpy.concatenate((sentence, numpy.zeros(RATE // 2)))
+        echo = scale_to_db(speaker_to_mic(rings_on, numpy.random.default_rng(0), near["delay"], near["reverb"], 1.0), ECHO_DB)
+        mic[start + delay:start + delay + len(echo)] += echo
+    for answer in range(answers):
+        detector.reset_turn()
+        waiting = list(zip(starts, sentences))
+        if drew is not None and answer == answers - 1:
+            mic[int(drew_at * RATE):int(drew_at * RATE) + len(drew)] += drew
+        for index, frame in enumerate(frames_of(mic)):
+            if waiting and waiting[0][0] <= index * FRAME:
+                detector.play(wav_of(waiting.pop(0)[1]))
+            found = detector.feed(to_pcm(frame))
+            if found:
+                stops.append((answer, (index + 1) * FRAME_SECONDS))
+                if audio is not None:
+                    audio.append(found.audio)
+                break
+    return stops
+
+
+def test_a_sentence_that_reaches_the_speakers_a_little_later_does_not_stop_arty():
+    assert stops_by_answer([640, 960, 700, 900]) == []
+
+
+@pytest.mark.parametrize("drew_at", [4.5, 7.7])
+def test_someone_as_loud_as_the_echo_is_heard_in_a_later_sentence(drew_at):
+    [(answer, stopped_at)] = stops_by_answer([640, 960, 700, 900], drew=drew_speech(), drew_at=drew_at)
+    assert answer == 1
+    assert drew_at < stopped_at < drew_at + 1.0
+
+
+def hissy_recording(seed, seconds):
+    lead_in = numpy.zeros(int(HISSY_LEAD_IN_SECONDS * RATE))
+    voice = numpy.concatenate((lead_in, arty_reply(seed, seconds - HISSY_LEAD_IN_SECONDS)))
+    return voice + scale_to_db(numpy.random.default_rng(seed).standard_normal(len(voice)), HISS_DB)
+
+
+@pytest.mark.parametrize("sentence_delays", [[640, 960, 700, 900], [640, 2600, 700, 2200]])
+def test_a_voice_with_hiss_before_its_first_word_does_not_stop_itself(sentence_delays):
+    assert stops_by_answer(sentence_delays, answers=3, say=hissy_recording) == []
+
+
+@pytest.mark.parametrize("into_the_sentence", [0.05, 0.3, 0.55])
+def test_words_that_begin_as_a_sentence_begins_are_heard_soon_after(into_the_sentence):
+    drew_at = SECOND_SENTENCE_AT + into_the_sentence
+    [(answer, stopped_at)] = stops_by_answer([640, 960, 700, 900], drew=drew_speech(), drew_at=drew_at)
+    assert answer == 1
+    assert drew_at < stopped_at < SECOND_SENTENCE_AT + 1.1
+
+
+def test_a_short_word_that_is_over_before_the_guard_is_still_heard_whole():
+    word = drew_speech(seconds=0.4, over_echo_db=6.0)
+    drew_at = SECOND_SENTENCE_AT + 0.1
+    handed_over = []
+    [(answer, stopped_at)] = stops_by_answer([640, 960, 700, 900], drew=word, drew_at=drew_at, audio=handed_over)
+    assert answer == 1
+    assert drew_at < stopped_at < SECOND_SENTENCE_AT + 1.1
+    heard = numpy.frombuffer(handed_over[-1], dtype="<i2")
+    assert len(heard) / RATE >= stopped_at - drew_at
+
+
+@pytest.mark.parametrize("sentence_delays", [[640, 6400, 700, 5200], [900, 4000, 6000, 640]])
+def test_a_sentence_that_starts_very_late_on_a_busy_computer_does_not_stop_arty(sentence_delays):
+    assert stops_by_answer(sentence_delays, answers=3) == []
+    [(answer, stopped_at)] = stops_by_answer(sentence_delays, drew=drew_speech(), drew_at=4.4)
+    assert answer == 1
+    assert 4.4 < stopped_at < 5.6
+
+
+def words_with_pauses(over_echo_db=0.0):
+    speech = drew_speech(over_echo_db=over_echo_db)
+    is_a_word = numpy.arange(len(speech)) % int(0.25 * RATE) < int(0.15 * RATE)
+    return speech * is_a_word
+
+
+@pytest.mark.parametrize("drew_at", [4.4, 7.6])
+def test_short_syllables_do_not_make_arty_take_the_speaker_for_its_echo(drew_at):
+    [(answer, stopped_at)] = stops_by_answer([640, 960, 700, 900], drew=words_with_pauses(), drew_at=drew_at)
+    assert answer == 1
+    assert drew_at < stopped_at < drew_at + 1.2
 
 
 def warmed_up(room, speech=None, settings=None):
@@ -300,3 +393,114 @@ def test_the_pause_after_a_barge_in_is_tunable_and_must_be_a_real_length():
         BargeInSettings(pause_ms=5)
     with pytest.raises(ValueError, match="VOICE_BARGE_PAUSE_MS must be a number"):
         barge_in_from_settings({"VOICE_BARGE_PAUSE_MS": "long"})
+
+
+def answers_with_the_speaker_turned(detector, room, first_answer, change_db, turned_at=0.0, drew=None, drew_at=3.0):
+    stops = []
+    parameters, turned_from = ROOMS[room], int(turned_at * RATE)
+    for answer in (first_answer, first_answer + 1):
+        reply = arty_reply(answer)
+        echo = scale_to_db(speaker_to_mic(reply, numpy.random.default_rng(0), parameters["delay"], parameters["reverb"], 1.0,
+                                          parameters["distortion"]), ECHO_DB)
+        echo[turned_from:] *= 10 ** (change_db / 20)
+        mic = echo + ambient(numpy.random.default_rng(answer), len(echo))
+        if drew is not None:
+            start = int(drew_at * RATE)
+            mic[start:start + len(drew)] += drew
+        detector.reset_turn()
+        detector.play(wav_of(reply))
+        stops.append(next(((index + 1) * FRAME_SECONDS for index, frame in enumerate(frames_of(mic))
+                           if detector.feed(to_pcm(frame))), None))
+        turned_from = 0
+    return stops
+
+
+@pytest.mark.parametrize("turned_at", [0.0, 0.4, 3.0])
+@pytest.mark.parametrize("change_db", [-12.0, -6.0, 4.0, 6.0, 12.0])
+def test_turning_the_speaker_does_not_make_arty_stop_itself(change_db, turned_at):
+    detector = warmed_up("near", speech=WebrtcSpeech())
+    assert answers_with_the_speaker_turned(detector, "near", 4, change_db, turned_at) == [None, None]
+
+
+@pytest.mark.parametrize("change_db", [-6.0, 6.0])
+def test_someone_is_still_heard_in_the_answer_in_which_the_speaker_was_turned(change_db):
+    detector = warmed_up("near", speech=WebrtcSpeech())
+    drew = drew_speech(over_echo_db=change_db)
+    stopped_at, _ = answers_with_the_speaker_turned(detector, "near", 4, change_db, drew=drew)
+    assert stopped_at is not None and 3.0 < stopped_at < 4.0
+
+
+def knows_the_room_after(playing_frames, floor_db=-60.0):
+    detector = BargeInDetector()
+    detector._knows_the_room = True
+    detector._playing_frames = playing_frames
+    detector._floor_window.extend([floor_db] * 40)
+    return detector
+
+
+def noise_at(level, seed):
+    noise = numpy.random.default_rng(seed).standard_normal(FRAME)
+    return noise * 10 ** ((level - level_db(noise)) / 20)
+
+
+@pytest.mark.parametrize("playing_frames, below_the_echo_db, is_a_voice", [
+    (NEW_SENTENCE_FRAMES - 1, 12.0, True), (NEW_SENTENCE_FRAMES - 1, 16.0, False),
+    (NEW_SENTENCE_FRAMES, 16.0, True), (NEW_SENTENCE_FRAMES, 20.0, False)])
+def test_what_is_left_far_below_the_expected_echo_is_no_voice(playing_frames, below_the_echo_db, is_a_voice):
+    detector = knows_the_room_after(playing_frames)
+    left = noise_at(-20.0 - below_the_echo_db, 1)
+    detector._judge(noise_at(-20.0, 2) + left, left)
+    assert (detector._score > 0) is is_a_voice
+
+
+def test_quiet_between_two_sentences_does_not_lower_the_floor():
+    quiet, speaking = knows_the_room_after(0), knows_the_room_after(1)
+    for detector in (quiet, speaking):
+        detector._judge(noise_at(-80.0, 1), noise_at(-80.0, 1))
+    assert min(quiet._floor_window) == -60.0
+    assert min(speaking._floor_window) == pytest.approx(-80.0, abs=0.5)
+
+
+def test_the_old_floor_is_forgotten_when_the_echo_is_lost():
+    detector = knows_the_room_after(100)
+    detector._unjudged = True
+    detector.feed(to_pcm(noise_at(-40.0, 1)))
+    assert list(detector._floor_window) == [pytest.approx(-40.0, abs=0.5)]
+
+
+def test_the_old_floor_is_forgotten_when_a_lost_echo_is_found(monkeypatch):
+    detector = knows_the_room_after(100)
+
+    def finds_the_echo(reference, mic, *_):
+        detector.delay.lag = 3000
+        return reference
+
+    monkeypatch.setattr(detector.delay, "push", finds_the_echo)
+    detector.feed(to_pcm(noise_at(-40.0, 1)))
+    assert list(detector._floor_window) == [pytest.approx(-40.0, abs=0.5)]
+
+
+@pytest.mark.parametrize("change, floor_db", [(2.0, -54.0), (0.5, -60.0)])
+def test_a_new_level_lifts_the_floor_with_it_and_forgets_the_loud_frames_before_it(change, floor_db):
+    detector = knows_the_room_after(100)
+    detector._score = 5.0
+    echo = noise_at(-20.0, 1)
+    assert numpy.allclose(detector._at_the_new_level(change * echo, echo), 0.0)
+    assert detector._score == 0.0
+    assert list(detector._floor_window) == pytest.approx([floor_db] * 40, abs=0.1)
+
+
+def said_after_a_long_breath(seed, seconds):
+    lead_in = numpy.zeros(int(LONG_BREATH_SECONDS * RATE))
+    return numpy.concatenate((lead_in, arty_reply(seed, seconds - LONG_BREATH_SECONDS)))
+
+
+def test_a_sentence_that_begins_with_a_long_breath_does_not_lose_the_room():
+    detector = warmed_up("near", speech=WebrtcSpeech())
+    reply = said_after_a_long_breath(4, 4.0)
+    echo = scale_to_db(speaker_to_mic(reply, numpy.random.default_rng(0), 0.08, 0.2, 1.0), ECHO_DB)
+    detector.reset_turn()
+    detector.play(wav_of(reply))
+    for frame in frames_of(echo + ambient(numpy.random.default_rng(1), len(echo))):
+        assert detector.feed(to_pcm(frame)) is None
+        assert detector.delay.lag is not None

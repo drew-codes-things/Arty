@@ -88,7 +88,15 @@ internet, a fake server on another Wi-Fi could pass the challenge on to the real
 - **Snooze** (More menu in a chat) - mutes the "Arty has replied" notification for that chat for 1 hour, until
   tomorrow 8:00, 1 week or a time you pick. It shows under the top bar with a Clear button and is cleared when you open
   the chat after it has passed. Snoozes are kept on the phone: chat settings aren't synced to Arty.
-- **Calls** - a hands-free voice call with Arty, from the app or the home-screen widget.
+- **Calls** - a hands-free voice call with Arty, from the app or the home-screen widget. In a call, and when a reply is
+  read aloud, the brain's quick first words are spoken at once. If nothing has come yet, a short busy line is spoken
+  instead; it is never kept in the chat.
+- **Check-ins** (under More) - the chats Arty starts at a time you picked: see them, switch them on and off, delete
+  them, and start or skip one that is waiting. **Let Arty ring this phone** is off by default. With it on, a check-in
+  that comes as a voice call rings with Answer and Decline, but never in your quiet hours, during another call or while
+  the phone is on silent. Of two that are due together one rings and the other rings a few minutes later, without
+  counting as missed. A phone call that starts during the ring stops it, and it rings again later in the same way. It
+  needs instant notifications. The lock screen doesn't show what it is about.
 - **Updates** - everything Arty sends you: reminders, the morning and evening briefings, task results and homelab
   alerts, with Approve / Deny on anything waiting for you. New ones also arrive as notifications. On the lock screen
   an approval notice only says Arty needs your answer; Approve and Deny buttons on the notice itself appear on
@@ -104,10 +112,12 @@ internet, a fake server on another Wi-Fi could pass the challenge on to the real
   happen, counts down and has **Undo**. The app asks the brain every 5 seconds during a long reply and every second
   while something is held, and stops when the app is in the background. A failed check keeps the bar and the
   countdown going and tries again. If the thing has already gone through, it says so; a stopped one says "Undone".
-- **Chat ids** - every chat is sent with its own id (`chat_id`), so typing "undo" in one chat only stops what that chat held.
-- **Wait note** - above the message box when Arty's computer is busy and replies are slow, with the estimate when the brain has one.
 - **Answer later** (under More) - questions Arty is saving for when its computer is free, and the answers (shown as formatted text), with **Cancel** for
   the ones still waiting.
+- **Undo** (under More) - what Arty added for you in the last two hours and what it is still holding, each with the time
+  it can be undone until and one **Undo** that asks first.
+- **Chat ids** - every chat is sent with its own id (`chat_id`), so typing "undo" in one chat only stops what that chat held.
+- **Wait note** - above the message box when Arty's computer is busy and replies are slow, with the estimate when the brain has one.
 - **Thumbs** - under each reply from one of Arty's own models (not failed replies, private models or remote models).
   Tap again to take a rating back. The brain keeps rated replies for training Arty's own model, and refuses ones it can't
   find or that are private; the thumbs then go quietly. They stay hidden until the model list has loaded. A lapsed
@@ -116,6 +126,12 @@ internet, a fake server on another Wi-Fi could pass the challenge on to the real
 - **Computers** (under More) - follow Arty CLI on a computer that ran `/remote`: read what it's doing, answer its
   permission questions with Allow or Deny, send it a message, or Stop the current turn. A phone with its own device key
   needs **Arty CLI** switched on for it on starfire's Arty devices page first.
+- **Arty's PC** (under More) - watch the screen of Arty's own PC, take the mouse and keyboard and hand them back. It is
+  off until it is switched on at the server ([API](../../docs/API.md#take-over-artys-own-pc)). Leaving the page stops it.
+- **Arty's settings** (under More) - models, rules, connections and the devices at home Arty may use, and undoing earlier changes
+  ([docs/settings-in-apps.md](../../docs/settings-in-apps.md)). It needs Arty's own key: a phone with a device key asks
+  for it and forgets it, with everything not saved yet, when you leave the page, when Arty leaves the front, when the
+  screen locks and after two minutes without a touch. That page and **Brain connection** stay out of screenshots.
 - **Lectures** - record a lesson (or pick a recording) and read the notes Arty writes from it.
 - **Notifications** (under More) - a switch for each kind of notification: email, server and homelab, background
   tasks, approvals, reminders and deadlines, calendar, lectures, Arty's own notices and other. A switched-off kind makes
@@ -126,6 +142,11 @@ internet, a fake server on another Wi-Fi could pass the challenge on to the real
   card with exactly what will happen, and nothing happens until you press it. A text's recipient is picked on the
   card from your own contacts; Arty never supplies a number. Only replies to messages you sent can ask, never
   background tasks ([docs/connecting-a-phone.md](../../docs/connecting-a-phone.md#asking-the-phone-to-do-things)).
+- **Work other apps** (under More) - off by default, never tried on a real phone. Arty can read, tap, type, scroll and
+  go back in the apps you tick on that page (none at first), after you allow a card on the phone with every step and the
+  exact words. A card works only the screen it was made from, once and for five minutes. Screens with an amount of money are
+  only read; screens about paying, ordering, sending money, passwords or codes are always refused
+  ([docs/connecting-a-phone.md](../../docs/connecting-a-phone.md#letting-arty-work-other-apps-android)).
 - **Take a photo** - in the paperclip menu, or the **Take a photo** button Arty shows when you ask it to use the
   camera. The phone's own camera app opens (Arty needs no camera permission); the photo comes back into the message
   box with your question filled in, and nothing is sent until you press send.

@@ -24,9 +24,15 @@ CHAT_URL = "http://127.0.0.1:1/api/chat"
 FILTER = "on_its_way_out"
 CONNECTION_MAKERS = frozenset({"urlopen", "build_opener", "HTTPConnection", "HTTPSConnection", "create_connection"})
 KNOWS_A_MODEL_ADDRESS = ("ARTY_ENGINE_URL", "online_models", "chat/completions", "/api/chat")
-MODULES_THAT_REACH_A_MODEL = {"connections.py", "engine_guard.py", "models.py", "online_calls.py"}
+MODULES_THAT_REACH_A_MODEL = {"connections.py", "engine_guard.py", "home_engine.py", "models.py", "online_calls.py"}
 RAW_SENDERS = frozenset({"plain_json", "plain_stream_chat", "guarded_call", "urlopen", "Line"})
+ASKS_THE_HOME_ENGINE = {"engine_bridge.py", "engine_trial.py"}
+HOME_ENGINE = "home_engine"
+HOME_ENGINE_SENDERS = {"answer_from", "asked", "chat_answer", "connection_to", "whole_chat"}
+IMPORTERS = frozenset({"import_module", "__import__"})
+IMPORTS_BY_A_KNOWN_NAME = [("brain.py", "load_local_addon"), ("module_catalogue.py", "loaded"), ("room_models.py", "router")]
 SENDERS_BELOW_THE_FILTER = {("connections.py", "plain_json"), ("connections.py", "opened_stream")}
+READS_THAT_SEND_NOTHING = {("fixed_start.py", "asked_whether_it_keeps_prompts")}
 
 
 def called_names(node) -> set[str]:
@@ -34,8 +40,12 @@ def called_names(node) -> set[str]:
     return {func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "") for func in calls}
 
 
+def functions_in(tree) -> list:
+    return [node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+
+
 def functions_of(path: Path) -> list:
-    return [node for node in ast.walk(ast.parse(path.read_text())) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    return functions_in(ast.parse(path.read_text()))
 
 
 class EveryWayOut(unittest.TestCase):
@@ -46,6 +56,51 @@ class EveryWayOut(unittest.TestCase):
             if any(mark in source for mark in KNOWS_A_MODEL_ADDRESS) and CONNECTION_MAKERS & set(ast_names(source)):
                 found.add(path.name)
         self.assertEqual(found, MODULES_THAT_REACH_A_MODEL)
+
+    def test_only_the_bridge_and_the_trial_talk_to_the_home_engine(self):
+        askers = {path.name for path in [*BRAIN.glob("*.py"), *BRAIN.glob("local_addon/*.py")]
+                  if talks_to_the_home_engine(path.read_text())}
+        self.assertEqual(askers, ASKS_THE_HOME_ENGINE)
+
+    def test_a_module_that_takes_a_sender_out_of_the_home_engine_is_found(self):
+        for source in ("from home_engine import whole_chat\nwhole_chat(engine, body)", "from home_engine import Engine, asked as send\nsend()",
+                       "from home_engine import *\nchat_answer()", "import home_engine\nhome_engine.whole_chat(engine, body)",
+                       "import home_engine as engine\nengine.whole_chat(body)", "def later():\n    from home_engine import answer_from",
+                       "import home_engine\ngetattr(home_engine, 'whole_chat')(engine, body)", "import home_engine as engine\ngetattr(engine, name)()",
+                       "import home_engine\nengine = home_engine\nengine.whole_chat()", "import home_engine\nrun(home_engine)",
+                       "import home_engine\nhome_engine.__dict__['whole_chat']()", "import importlib\nimportlib.import_module('home_engine')",
+                       "import sys\nsys.modules['home_engine']", "import engine_bridge\nengine_bridge.home_engine.whole_chat()",
+                       "import home_engine\nsend = home_engine.asked", "from . import home_engine as engine\nengine.asked()",
+                       "import home_engine\nhome_engine.connection_to(engine, 5)", "from home_engine import connection_to",
+                       "import home_engine\nhome_engine.__getattribute__('whole_chat')(engine, body)", "import home_engine\nvars(home_engine)",
+                       "import importlib\nimportlib.import_module('brain.home_engine')", "import importlib\nimportlib.import_module('.home_engine', 'brain')"):
+            with self.subTest(source=source):
+                self.assertTrue(talks_to_the_home_engine(source))
+        for source in ("from home_engine import Engine\nEngine()", "import home_engine\nhome_engine.listed()", "whole_chat = []",
+                       "import home_engine\nasked = []\nhome_engine.listed()", "import home_engine\nhome_engine.listed()\nself.asked = row.asked",
+                       "import home_engine as engine\nasked = engine.listed()", "import home_engine\ngetattr(home_engine, 'listed')()"):
+            with self.subTest(source=source):
+                self.assertFalse(talks_to_the_home_engine(source))
+
+    def test_only_the_listed_functions_import_a_module_by_a_name_that_is_no_plain_text(self):
+        found = [(path.name, function) for path in [*BRAIN.glob("*.py"), *BRAIN.glob("local_addon/*.py")]
+                 for function in imports_by_a_name_put_together(path.read_text())]
+        self.assertEqual(sorted(found), IMPORTS_BY_A_KNOWN_NAME)
+
+    def test_an_import_by_a_name_put_together_is_found(self):
+        for source in ("import importlib\nimportlib.import_module('home_' + 'engine')", "import importlib\nimportlib.import_module(name)",
+                       "import importlib\nimportlib.import_module(f'home_{kind}')", "import importlib\nimportlib.import_module(name='home_' + 'engine')",
+                       "from importlib import import_module\nimport_module('_'.join(parts))", "from importlib import import_module as load\nload(name)",
+                       "import importlib\nload = importlib.import_module\nload(name)", "import importlib\nrun(importlib.import_module, name)",
+                       "__import__('home_' + 'engine')", "import builtins\nbuiltins.__import__(name)", "import importlib\ngetattr(importlib, 'import_module')(name)",
+                       "import importlib\nimportlib.import_module(*names)", "import importlib\nimportlib.import_module('.' + name, 'brain')"):
+            with self.subTest(source=source):
+                self.assertEqual(imports_by_a_name_put_together(source), [""])
+                self.assertEqual(imports_by_a_name_put_together("def load():\n    " + source.replace("\n", "\n    ")), ["load"])
+        for source in ("import importlib\nimportlib.import_module('remote')", "from importlib import import_module\nimport_module('remote')",
+                       "__import__('remote')", "import importlib\nimportlib.import_module(name='remote')", "import importlib\nimportlib.reload(remote)"):
+            with self.subTest(source=source):
+                self.assertEqual(imports_by_a_name_put_together(source), [])
 
     def test_every_function_that_sends_to_a_model_goes_through_the_filter(self):
         unfiltered, senders = set(), 0
@@ -60,11 +115,69 @@ class EveryWayOut(unittest.TestCase):
                 if not {FILTER, "request_data"} & calls:
                     unfiltered.add((path.name, function.name))
         self.assertGreaterEqual(senders, 6)
-        self.assertEqual(unfiltered, SENDERS_BELOW_THE_FILTER)
+        self.assertEqual(unfiltered, SENDERS_BELOW_THE_FILTER | READS_THAT_SEND_NOTHING)
         makers = {path.name for path in BRAIN.glob("*.py") for function in functions_of(path) if "ClearedBody" in called_names(function)}
         self.assertEqual(makers, {"online_sharing.py"})
         [request_data] = [function for function in functions_of(BRAIN / "online_calls.py") if function.name == "request_data"]
         self.assertIn(FILTER, called_names(request_data))
+
+
+    def test_a_read_that_sends_nothing_has_an_address_and_a_time_limit_only(self):
+        for file_name, function_name in READS_THAT_SEND_NOTHING:
+            [function] = [each for each in functions_of(BRAIN / file_name) if each.name == function_name]
+            [asked] = [call for call in ast.walk(function) if isinstance(call, ast.Call)
+                       and getattr(call.func, "attr", "") in RAW_SENDERS]
+            self.assertEqual((len(asked.args), [keyword.arg for keyword in asked.keywords]), (1, ["timeout"]))
+
+
+def names_of_the_home_engine(imports: list) -> set[str]:
+    return {HOME_ENGINE, *(alias.asname for node in imports for alias in node.names if alias.name.endswith(HOME_ENGINE) and alias.asname)}
+
+
+def is_a_harmless_use(node, is_the_engine) -> bool:
+    if isinstance(node, ast.Attribute):
+        return is_the_engine(node.value) and node.attr not in HOME_ENGINE_SENDERS and not node.attr.startswith("__")
+    is_a_look_up = isinstance(node, ast.Call) and getattr(node.func, "id", "") == "getattr" and len(node.args) > 1
+    return is_a_look_up and is_the_engine(node.args[0]) and isinstance(node.args[1], ast.Constant) and node.args[1].value not in HOME_ENGINE_SENDERS
+
+
+def talks_to_the_home_engine(source: str) -> bool:
+    nodes = list(ast.walk(ast.parse(source)))
+    imports = [node for node in nodes if isinstance(node, (ast.Import, ast.ImportFrom))]
+    taken_out = {alias.name for node in imports if (getattr(node, "module", None) or "").endswith(HOME_ENGINE) for alias in node.names}
+    names = names_of_the_home_engine(imports)
+
+    def is_the_engine(node) -> bool:
+        return getattr(node, "id", None) in names or getattr(node, "attr", None) == HOME_ENGINE
+
+    harmless = {id(child) for node in nodes if is_a_harmless_use(node, is_the_engine) for child in ast.iter_child_nodes(node)}
+    is_used_another_way = any(is_the_engine(node) and id(node) not in harmless for node in nodes)
+    is_named_in_a_text = any(isinstance(node, ast.Constant) and str(node.value).rpartition(".")[-1] == HOME_ENGINE for node in nodes)
+    return bool(taken_out & {*HOME_ENGINE_SENDERS, "*"}) or is_used_another_way or is_named_in_a_text
+
+
+def names_an_importer(node) -> bool:
+    is_renamed = isinstance(node, ast.alias) and node.name in IMPORTERS and node.asname not in (None, node.name)
+    return is_renamed or bool({getattr(node, "id", None), getattr(node, "attr", None)} & IMPORTERS) \
+        or isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in IMPORTERS
+
+
+def imports_a_plain_name(node) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    named = [*node.args, *(keyword.value for keyword in node.keywords if keyword.arg == "name")]
+    return bool(named) and isinstance(named[0], ast.Constant) and isinstance(named[0].value, str)
+
+
+def imports_by_a_name_put_together(source: str) -> list[str]:
+    if not any(name in source for name in IMPORTERS):
+        return []
+    tree, function_of = ast.parse(source), {}
+    for function in functions_in(tree):
+        function_of.update({id(node): function.name for node in ast.walk(function)})
+    nodes = list(ast.walk(tree))
+    plain = {id(node.func) for node in nodes if imports_a_plain_name(node)}
+    return [function_of.get(id(node), "") for node in nodes if names_an_importer(node) and id(node) not in plain]
 
 
 def ast_names(source: str) -> list[str]:

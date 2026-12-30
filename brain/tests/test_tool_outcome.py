@@ -213,7 +213,7 @@ FAILURES = {
     **dict.fromkeys(("workspace__set_clipboard", "workspace__click", "workspace__move_mouse", "workspace__type_text",
                      "workspace__scroll"), (NO_DISPLAY,)),
     **dict.fromkeys(("workspace__browser_click", "workspace__browser_type", "workspace__browser_press", "workspace__browser_scroll",
-                     "workspace__browser_play", "workspace__browser_back", "workspace__browser_sight_look", "workspace__browser_sight_point",
+                     "workspace__browser_play", "workspace__browser_back", "workspace__browser_listed", "workspace__browser_sight_look", "workspace__browser_sight_point",
                      "workspace__browser_sight_click"), (NO_BROWSER, PAUSED, BROWSER_ERROR)),
     "workspace__youtube_play": ("Say what to play.", "YouTube found no video for 'x'.", "Couldn't search YouTube: timed out", NO_BROWSER),
     "workspace__own_app_request": ("app must be one of: drive, calendar", "body_json must be JSON", BROWSER_ERROR),

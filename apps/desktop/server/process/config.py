@@ -24,6 +24,7 @@ def _env_path(name):
 
 REPO_ROOT = _env_path("ARTY_ROOT") or Path(__file__).resolve().parents[2]
 DATA_ROOT = _env_path("ARTY_DATA") or REPO_ROOT
+MODELS_FOLDER = "models"
 
 CONFIG_PATH = DATA_ROOT / "arty_config.yaml"
 DEFAULT_CONFIG = REPO_ROOT / "arty_config.example.yaml"
@@ -153,6 +154,28 @@ def _value_lines_after(lines, first, end, indent):
     return count
 
 
+def keep_data_in(folder):
+    global DATA_ROOT, CONFIG_PATH
+    DATA_ROOT = Path(folder)
+    CONFIG_PATH = DATA_ROOT / "arty_config.yaml"
+    load_config.cache_clear()
+
+
+_models_beside = {"folder": None}
+
+
+def find_models_in(folder):
+    _models_beside["folder"] = Path(folder)
+
+
+def models_root():
+    return _models_beside["folder"] or REPO_ROOT
+
+
+def hold_in_memory(section, values):
+    load_config().setdefault(section, {}).update(values)
+
+
 def setting(section, key, default=None):
     """A setting, including any changed while running (see set_value)."""
     if (section, key) in _value_overrides:
@@ -163,7 +186,8 @@ def setting(section, key, default=None):
 def resolve(path_str):
     """A read-only asset that ships with the app."""
     p = Path(path_str)
-    return p if p.is_absolute() else (REPO_ROOT / p)
+    root = models_root() if p.parts[:1] == (MODELS_FOLDER,) else REPO_ROOT
+    return p if p.is_absolute() else (root / p)
 
 
 def resolve_data(path_str):

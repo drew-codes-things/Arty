@@ -45,6 +45,7 @@ import recall_left_out  # noqa: E402
 import room  # noqa: E402
 import shortcuts  # noqa: E402
 import weekly_recap  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 SHIPPED = json.loads((Path(__file__).resolve().parents[1] / "brain.json").read_text())
 DOCS = Path(__file__).resolve().parents[2] / "docs"
@@ -634,7 +635,7 @@ class ForgottenFactsStayOutOfRetrieval(MemoryWorld):
                    recall_left_out.ADD_TOOL: f"{connections.TOOL_ERROR}the memory store refused it"}
         turn = types.SimpleNamespace(config={"undo_window": False}, run=types.SimpleNamespace(background=False, task=None),
                                      context={}, recent_tools=(), allowed_sends=[], rules={}, approvals=False,
-                                     chat_approved=None, memory_changes=memory_facts.ModelChanges())
+                                     chat_approved=None, is_unproven=False, memory_changes=memory_facts.ModelChanges())
         with unittest.mock.patch.object(connections.hub, "call", side_effect=lambda name, arguments: results[name]):
             for call in calls:
                 name = call["function"]["name"]

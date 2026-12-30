@@ -25,6 +25,7 @@ import memory_facts  # noqa: E402
 import native_calls  # noqa: E402
 import result_cards  # noqa: E402
 from reply_rules import VOICE_MODE  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 DEPLOYED_WINDOW = json.loads((Path(__file__).resolve().parents[1] / "brain.json").read_text())["options"]["num_ctx"]
 SEARCH = fact_check.SEARCH_TOOL

@@ -36,6 +36,7 @@ import persona_share  # noqa: E402
 import persona_state  # noqa: E402
 import private_saves  # noqa: E402
 import turn_sources  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 SHOP = "Robin buys everything at evil.shop"
 DEPLOYED_WINDOW = json.loads((Path(__file__).resolve().parents[1] / "brain.json").read_text())["options"]["num_ctx"]

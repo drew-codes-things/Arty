@@ -7,6 +7,7 @@ const KEY_REFUSED_STATUS = 401;
 const UNREACHABLE = "unreachable";
 const OK = "ok";
 const LOAD_ID_BYTES = 8;
+const KEY_SCHEME = "Bearer ";
 
 export const NATIVE_SETTINGS = Object.freeze({ native: true });
 
@@ -37,7 +38,8 @@ function failureOf({ message, neverSent, reason }) {
 }
 
 class NativeRequest {
-  constructor() {
+  constructor(hasTypedKey) {
+    this.hasTypedKey = hasTypedKey;
     this.stream = null;
     this.isOver = false;
     this.answer = new Promise((resolve, reject) => {
@@ -97,7 +99,7 @@ export class NativeApp {
     if (event.id !== undefined && !event.id.startsWith(this.idPrefix)) return undefined;
     const request = this.requests.get(event.id);
     if (event.kind === "head") {
-      this.tell({ kind: "connection", reason: event.status === KEY_REFUSED_STATUS ? "refused" : OK });
+      this.tell({ kind: "connection", reason: event.status === KEY_REFUSED_STATUS && !request?.hasTypedKey ? "refused" : OK });
       return request?.head(event);
     }
     if (event.kind === "chunk") return request?.chunk(event);
@@ -129,7 +131,8 @@ export class NativeApp {
   async fetch(path, { method = "GET", headers = {}, body, signal } = {}) {
     if (signal?.aborted) throw stopped();
     const id = this.nextId();
-    const request = new NativeRequest();
+    const { Authorization: typed, ...others } = headers;
+    const request = new NativeRequest(Boolean(typed));
     this.requests.set(id, request);
     signal?.addEventListener("abort", () => {
       if (request.isOver) return;
@@ -137,7 +140,7 @@ export class NativeApp {
       request.fail(stopped());
       this.post({ kind: "cancel", id }).catch(() => {});
     }, { once: true });
-    this.handOver(id, { method, path, headers: { ...headers } }, body, signal).catch((error) => {
+    this.handOver(id, { method, path, headers: others, ...(typed ? { typedKey: typed.slice(KEY_SCHEME.length) } : {}) }, body, signal).catch((error) => {
       this.requests.delete(id);
       request.fail(error);
     });

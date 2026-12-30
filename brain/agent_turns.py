@@ -9,11 +9,14 @@ import desktop_look
 import drafts
 import hidden_notes
 import model_choice
+import models
 import online_choice
 import online_typed
+import pointed_text
 import policy
 import screen_review
 import web_yes
+import who_typed
 
 from archive import message_text
 from reply_rules import user_words
@@ -39,12 +42,19 @@ def agent_turn(messages, requested_model, client_tools, on_text, any_installed, 
     turn_model = agent_model(config, requested_model)
     holds_another_model = use_requested_model(config, turn_model, any_installed, session=True,
                                               by_hand=turn_model == requested_model)
+    online_choice.give_the_trust(config, messages, requested_model, client)
     attachments.turn_runs_on(config["model"])
     try:
         return agent_reply(config, messages, client_tools, on_text, on_thinking, client, screen_stopped, requested_model)
     finally:
         if holds_another_model:
             model_choice.main_model_return.release(main_config, AGENT_QUIET_SECONDS)
+
+
+def declined_turn(declined: tuple[str, str]) -> tuple:
+    kind, reply = declined
+    log.info("declined a %s request from an agent", kind)
+    return reply, [f"safety_{kind}"], {}, None
 
 
 def agent_reply(config, messages, client_tools, on_text, on_thinking, client="", screen_stopped=None, requested_model=""):
@@ -55,27 +65,35 @@ def agent_reply(config, messages, client_tools, on_text, on_thinking, client="",
         earlier = content_screen.earlier_text(message_text(m) for m in messages
                                            if m is not last_user and m.get("role") in content_screen.GUARD_ROLES)
         asked = unanswered_user_words(messages, client)
-        if declined := crisis_look.checked(asked, config.get("crisis_help"), content_rules.safety_checks(config, config["model"]), earlier) \
-                or screen_review.declined(config, config["model"], asked, earlier):
-            kind, reply = declined
-            log.info("declined a %s request from an agent", kind)
-            return reply, [f"safety_{kind}"], {}, None
+        kinds = content_rules.safety_checks(config, config["model"])
+        if declined := crisis_look.checked(asked, config.get("crisis_help"), kinds, earlier) \
+                or screen_review.declined(config, config["model"], asked, earlier) \
+                or pointed_text.declined(config, asked, earlier, messages, kinds):
+            return declined_turn(declined)
         if online_choice.must_stay_home(config, messages, requested_model):
             return online_choice.kept_home_reply(config), [], {}, None
     typed, typed_words = typed_texts(messages), online_typed.in_each_message(messages)
+    own_messages, own = who_typed.only_typed(messages), who_typed.in_each(messages)
+    sent = messages
     messages, attached = expand_attachments(messages)
+    if attached and last_user is not None and (declined := pointed_text.declined(config, asked, earlier, messages, kinds, sent)):
+        return declined_turn(declined)
     conversation = to_engine_messages([m for m in messages if m.get("role") != "system"])
     client_system = "\n".join(message_text(m) for m in messages if m.get("role") == "system").strip()
     state = {"messages": conversation, "context": policy.starting_context(attached), "groups": ["files"] if attached else [],
-             "typed": typed, "typed_words": typed_words}
-    tidy = without_em_dashes if content_rules.is_remote(config["model"]) else as_written
+             "typed": typed, "typed_words": typed_words, "own": own}
+    tidy = without_em_dashes if models.is_remote(config["model"]) else as_written
     draft = drafts.Draft(on_text, tidy, never_an_offer) if on_text else None
     connections.hub.refresh()
+    chat_approved = policy.approved_reason(own_messages, message_text)
+    words_before = content_screen.earlier_text(message_text(m) for m in content_screen.system_messages(messages) + conversation)
     outcome = run_agent(config, state, run=AgentRun(client_system=client_system, client_tools=client_tools, draft=draft,
                                                     agent=True, on_thinking=on_thinking, client=client,
-                                                    chat_approved=policy.approved_reason(conversation, message_text),
+                                                    chat_approved=chat_approved,
                                                     client_texts=hidden_notes.known_to_the_client(messages, client_tools),
-                                                    screen_stopped=screen_stopped))
+                                                    screen_stopped=screen_stopped,
+                                                    crosses_the_line=lambda calls: content_screen.calls_cross_the_line(
+                                                        "", calls, words_before, said)))
     outcome["raw"] = {**(outcome.get("raw") or {}), ROUNDS_KEY: state.get("rounds", [])}
     if outcome["status"] == SCREEN_STOPPED:
         log.info("held back the rest of an agent reply that broke the minors rule")

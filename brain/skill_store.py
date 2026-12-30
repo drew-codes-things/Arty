@@ -4,6 +4,7 @@ import sqlite3
 import time
 
 import ratings
+import secret_scrub
 import skill_shape
 import store
 
@@ -152,7 +153,7 @@ def note_offer(skill: dict, evidence: list, outside: bool, question: str, chat: 
     with store.write_lock, store.connect() as connection:
         made = connection.execute(
             "INSERT OR IGNORE INTO skill_offers (signature, question, chat, skill, evidence, outside, made) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (skill_shape.signature(skill), question, chat, json.dumps(skill), json.dumps(evidence), int(outside), time.time()))
+            (skill_shape.signature(skill), secret_scrub.scrubbed_for_saving(question), chat, json.dumps(skill), json.dumps(evidence), int(outside), time.time()))
         connection.execute("DELETE FROM skill_offers WHERE signature NOT IN "
                            "(SELECT signature FROM skill_offers ORDER BY made DESC LIMIT ?)", (MOST_OFFERS_KEPT,))
         return made.rowcount > 0

@@ -1,6 +1,8 @@
 import os
 import sys
+import types
 import wave
+from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "assistant"))
 
@@ -144,3 +146,34 @@ def test_a_silent_first_sentence_of_many_does_not_stop_the_rest():
     spoken = voice()
     with wave.open(io.BytesIO(spoken.wav("... Okay. Here it is."))) as reader:
         assert reader.getnframes() == 200
+
+
+def piper_named(made_by):
+    loader = types.SimpleNamespace(load=lambda path: (made_by, path))
+    return types.SimpleNamespace(PiperVoice=loader, SynthesisConfig=f"{made_by} settings")
+
+
+@pytest.mark.parametrize("installed,used", [
+    (["piper"], "piper"),
+    (["piper", "piper_tts"], "piper_tts"),
+    (["piper_tts"], "piper_tts"),
+])
+def test_piper_is_found_under_its_new_name_and_under_its_old_one(monkeypatch, installed, used):
+    for name in ("piper", "piper_tts"):
+        monkeypatch.setitem(sys.modules, name, piper_named(name) if name in installed else None)
+    spoken = Voice("alan.onnx")
+    assert (spoken.voice, spoken.make_config) == ((used, "alan.onnx"), f"{used} settings")
+
+
+def test_a_piper_that_lacks_one_of_its_own_parts_is_not_taken_for_a_missing_one(monkeypatch, tmp_path):
+    (tmp_path / "piper_tts.py").write_text("import a_part_that_is_missing\n")
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.delitem(sys.modules, "piper_tts", raising=False)
+    monkeypatch.setitem(sys.modules, "piper", piper_named("piper"))
+    with pytest.raises(ModuleNotFoundError, match="a_part_that_is_missing"):
+        Voice("alan.onnx")
+
+
+def test_the_versions_the_service_is_known_to_work_with_are_pinned():
+    pinned = (Path(__file__).parents[1] / "requirements.txt").read_text(encoding="utf-8").split()
+    assert {"piper-tts==1.8.0", "faster-whisper==1.2.1", "onnxruntime==1.31.1"} <= set(pinned)

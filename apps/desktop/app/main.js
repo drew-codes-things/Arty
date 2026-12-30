@@ -42,13 +42,16 @@ const INSTALL_OUTPUT_CHARS = 1500;
 const PKEXEC_CANCELLED = new Set([126, 127]);
 const PROOF_RETRY_MS = 500;
 const PROOF_ATTEMPTS = 120;
-const SERVICE_STOP_WAIT_MS = 5000;
+const SERVICE_STOP_WAIT_MS = 15000;
+const SERVICE_QUIT_WAIT_MS = 13000;
 const FAILED_REQUIREMENTS_STAMP = '.arty-requirements-failed';
 
 let win = null;
 let tray = null;
 let bridge = null;
 let quitting = false;
+let isFinishingService = false;
+let isServiceOver = false;
 let restartCount = 0;
 let restartTimer = null;
 let holdRestarts = false;
@@ -59,6 +62,7 @@ let bridgeTrusted = false;
 const portWarning = serviceProof.createPortWarning();
 const updatePreferences = { enabled: true, dismissed: '' };
 let shownUpdate = null;
+const LEAVING_THE_COMPUTER = ['lock-screen', 'suspend'];
 let artyboxWin = null;
 let artyboxOpening = false;
 let updateChecker = null;
@@ -453,7 +457,7 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-navigate', (event) => event.preventDefault());
+  win.webContents.on('will-navigate', (event, address) => { if (address !== win.webContents.getURL()) event.preventDefault(); });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.webContents.on('did-finish-load', () => {
     win.webContents.send('transparency', solidity);
@@ -531,6 +535,9 @@ function buildTray() {
     { label: 'Link starfire…', click: () => { win.show(); win.focus(); win.webContents.send('starfire-link'); } },
     { label: 'Wake words…', click: () => { win.show(); win.focus(); win.webContents.send('wake-words'); } },
     { label: 'Quiet hours and watchers…', click: () => { win.show(); win.focus(); win.webContents.send('watch-settings'); } },
+    { label: 'Check-ins…', click: () => { win.show(); win.focus(); win.webContents.send('check-ins'); } },
+    { label: 'Arty’s PC…', click: () => { win.show(); win.focus(); win.webContents.send('own-pc'); } },
+    { label: 'Arty’s settings…', click: () => { win.show(); win.focus(); win.webContents.send('arty-settings'); } },
     { label: 'Let Arty control the screen', type: 'checkbox', checked: screenControlOn, click: (item) => setScreenControl(item.checked) },
     { label: 'Tell me about new versions', type: 'checkbox', checked: updatePreferences.enabled, click: (item) => setUpdateCheck(item.checked) },
     { type: 'separator' },
@@ -709,6 +716,7 @@ if (!app.requestSingleInstanceLock()) {
     installMissingDependencies().catch((error) => console.error(`Arty: checking for missing packages failed: ${error}`));
     buildTray();
     watchScreenControl();
+    for (const leaving of LEAVING_THE_COMPUTER) powerMonitor.on(leaving, () => win?.webContents.send('screen-locked'));
     startUpdateChecks();
     globalShortcut.register('CommandOrControl+Shift+Space', showAndListen);
     globalShortcut.register('CommandOrControl+Shift+A', toggleWindow);
@@ -719,11 +727,33 @@ if (!app.requestSingleInstanceLock()) {
   });
 }
 
-app.on('before-quit', () => {
+async function finishService(child) {
+  if (bridgeTrusted) {
+    const finished = waitForExit(child, SERVICE_QUIT_WAIT_MS);
+    serviceCall('/quit', { method: 'POST' }).catch((error) => console.error(`Arty: asking the local service to finish failed: ${error.message}`));
+    if (await finished) return;
+  }
+  child.kill('SIGTERM');
+}
+
+function quitAfterTheService(event) {
+  if (isServiceOver) return;
+  event.preventDefault();
+  if (isFinishingService) return;
+  isFinishingService = true;
+  win?.hide();
+  finishService(bridge).then(() => {
+    isServiceOver = true;
+    app.quit();
+  });
+}
+
+app.on('before-quit', (event) => {
   quitting = true;
   saveBounds();
   globalShortcut.unregisterAll();
-  if (bridge) bridge.kill('SIGTERM');
+  if (platform.endsProgramsUnasked(process.platform) && (bridge || isFinishingService)) quitAfterTheService(event);
+  else if (bridge) bridge.kill('SIGTERM');
 });
 app.on('window-all-closed', () => { /* lives in the tray */ });
 app.on('activate', () => { win?.show(); win?.focus(); });

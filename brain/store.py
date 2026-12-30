@@ -16,6 +16,7 @@ from typing import Callable
 
 import made_things
 import notify
+import secret_scrub
 import tryout_places
 
 log = logging.getLogger("brain")
@@ -45,6 +46,11 @@ CREATE TABLE IF NOT EXISTS allow_cards (
 );
 CREATE INDEX IF NOT EXISTS allow_cards_version ON allow_cards(version);
 CREATE INDEX IF NOT EXISTS allow_cards_task ON allow_cards(task_id);
+CREATE TABLE IF NOT EXISTS asked_calls (
+  question TEXT PRIMARY KEY,
+  calls TEXT NOT NULL,
+  asked REAL NOT NULL
+);
 """
 
 SCHEMA = """
@@ -74,7 +80,8 @@ CREATE TABLE IF NOT EXISTS announcements (
   task_id INTEGER,
   actions TEXT,
   created REAL NOT NULL,
-  category TEXT NOT NULL DEFAULT 'other'
+  category TEXT NOT NULL DEFAULT 'other',
+  card TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY,
@@ -238,6 +245,8 @@ def init():
             connection.execute(f"ALTER TABLE announcements ADD COLUMN category TEXT NOT NULL DEFAULT '{notify.OTHER}'")
         if "check_in" not in announcement_columns:
             connection.execute("ALTER TABLE announcements ADD COLUMN check_in INTEGER")
+        if "card" not in announcement_columns:
+            connection.execute("ALTER TABLE announcements ADD COLUMN card TEXT NOT NULL DEFAULT ''")
         connection.execute("UPDATE tasks SET status = 'queued', updated = ? WHERE status = 'running' AND source IN (?, ?)",
                            (time.time(), *VOICE_NOTE_SOURCES))
 
@@ -266,7 +275,7 @@ def create_task(title: str, instructions: str, source: str, schedule_id: int | N
                 chat: str = "", most_waiting: int | None = None) -> dict:
     now = time.time()
     with write_lock, connect() as connection:
-        if most_waiting is not None and connection.execute(COUNT_QUEUED, (*VOICE_NOTE_SOURCES, PC_JOB)).fetchone()[0] >= most_waiting:
+        if most_waiting is not None and connection.execute(COUNT_QUEUED, (*VOICE_NOTE_SOURCES, *DONE_ELSEWHERE)).fetchone()[0] >= most_waiting:
             raise LineIsFull
         cursor = connection.execute(
             "INSERT INTO tasks (title, instructions, source, schedule_id, token, created, updated, shown_title, chat) "
@@ -289,6 +298,12 @@ def list_tasks(status: str = "", limit: int = 30, chat: str = "") -> list[dict]:
     where = f"WHERE {' AND '.join(f'{column} = ?' for column in wanted)} " if wanted else ""
     with connect() as connection:
         rows = connection.execute(f"SELECT * FROM tasks {where}ORDER BY id DESC LIMIT ?", (*wanted.values(), limit)).fetchall()
+    return [_task(row) for row in rows]
+
+
+def waiting_runs(schedule_id: int) -> list[dict]:
+    with connect() as connection:
+        rows = connection.execute("SELECT * FROM tasks WHERE status = 'waiting' AND schedule_id = ? ORDER BY id", (schedule_id,)).fetchall()
     return [_task(row) for row in rows]
 
 
@@ -317,6 +332,8 @@ def update_task(task_id: int, **fields):
 
 def _update_task_row(connection: sqlite3.Connection, task_id: int, fields: dict) -> None:
     fields = dict(fields)
+    if isinstance(fields.get("result"), str):
+        fields["result"] = secret_scrub.scrubbed_for_the_owner(fields["result"])
     if "history" in fields:
         fields["history"] = history_to_keep(fields["history"])
     for key in ("history", "waiting", "tools_used"):
@@ -327,16 +344,17 @@ def _update_task_row(connection: sqlite3.Connection, task_id: int, fields: dict)
     connection.execute(f"UPDATE tasks SET {columns} WHERE id = ?", (*fields.values(), task_id))
 
 
-VOICE_NOTE, PRIVATE_VOICE_NOTE, PC_JOB = "voice note", "private voice note", "on your PC"
+VOICE_NOTE, PRIVATE_VOICE_NOTE, PC_JOB, ARTY_CODE = "voice note", "private voice note", "on your PC", "ArtyCode"
 VOICE_NOTE_SOURCES = (VOICE_NOTE, PRIVATE_VOICE_NOTE)
-COUNT_QUEUED = "SELECT COUNT(*) FROM tasks WHERE status = 'queued' AND source NOT IN (?, ?) AND source != ?"
+DONE_ELSEWHERE = (PC_JOB, ARTY_CODE)
+COUNT_QUEUED = "SELECT COUNT(*) FROM tasks WHERE status = 'queued' AND source NOT IN (?, ?) AND source NOT IN (?, ?)"
 SCHEDULED_SOURCE, SELF_HEAL_SOURCE = "schedule", "self-heal"
 ASKED, SCHEDULED, UPKEEP = 0, 1, 2
 STEP_BACK_SECONDS = 3600
 TASK_CLASS = (f"CASE WHEN json_extract(waiting, '$.decision') IS NOT NULL THEN {ASKED} WHEN source = '{SCHEDULED_SOURCE}' THEN {SCHEDULED} "
               f"WHEN source = '{SELF_HEAL_SOURCE}' THEN {UPKEEP} ELSE {ASKED} END")
 TASK_TURN = f"created + {STEP_BACK_SECONDS} * ({TASK_CLASS})"
-NEXT_QUEUED = f"SELECT id FROM tasks WHERE status = 'queued' AND source {{}} (?, ?) AND source != ? ORDER BY front IS NULL, front DESC, {TASK_TURN}, id LIMIT 1"
+NEXT_QUEUED = f"SELECT id FROM tasks WHERE status = 'queued' AND source {{}} (?, ?) AND source NOT IN (?, ?) ORDER BY front IS NULL, front DESC, {TASK_TURN}, id LIMIT 1"
 VOICE_NOTES_IN_HAND = "FROM tasks WHERE status IN ('queued', 'running') AND source IN (?, ?)"
 
 
@@ -351,7 +369,7 @@ def claim_next_voice_note() -> dict | None:
 
 
 def _claimed(connection: sqlite3.Connection, next_queued: str) -> dict | None:
-    row = connection.execute(next_queued, (*VOICE_NOTE_SOURCES, PC_JOB)).fetchone()
+    row = connection.execute(next_queued, (*VOICE_NOTE_SOURCES, *DONE_ELSEWHERE)).fetchone()
     if row is None:
         return None
     connection.execute("UPDATE tasks SET status = 'running', updated = ? WHERE id = ?", (time.time(), row["id"]))
@@ -364,7 +382,53 @@ def _voice_notes_or_others(query: str, *values) -> list[dict]:
 
 
 def interrupted_tasks() -> list[dict]:
-    return _voice_notes_or_others("SELECT * FROM tasks WHERE status = 'running' AND source NOT IN (?, ?) AND source != ? ORDER BY id", PC_JOB)
+    return _voice_notes_or_others("SELECT * FROM tasks WHERE status = 'running' AND source NOT IN (?, ?) AND source NOT IN (?, ?) ORDER BY id",
+                                  *DONE_ELSEWHERE)
+
+
+ANSWERED = "json_extract(waiting, '$.decision') IS NOT NULL"
+HAS_A_SESSION = "json_extract(history, '$.arty_code.session') IS NOT NULL"
+ASKED_WHILE_AT_WORK = "json_extract(waiting, '$.starts') IS NULL"
+
+
+def claim_arty_code_task() -> dict | None:
+    with write_lock, connect() as connection:
+        row = connection.execute(f"SELECT id FROM tasks WHERE status = 'queued' AND source = ? AND {ANSWERED} ORDER BY id LIMIT 1",
+                                 (ARTY_CODE,)).fetchone()
+        if row is None:
+            return None
+        connection.execute("UPDATE tasks SET status = 'running', updated = ? WHERE id = ?", (time.time(), row["id"]))
+        return get_task(row["id"], connection)
+
+
+def take_back_arty_code_task(task_id: int) -> None:
+    now = time.time()
+    with write_lock, _cards_connection() as connection:
+        cursor = connection.execute("UPDATE tasks SET status = 'running', waiting = NULL, updated = ? "
+                                    "WHERE id = ? AND source = ? AND status IN ('waiting', 'queued')", (now, task_id, ARTY_CODE))
+        if cursor.rowcount == 1:
+            _withdraw_where(connection, "task_id = ?", (task_id,), now)
+
+
+def unfinished_arty_code_tasks() -> list[dict]:
+    with connect() as connection:
+        return [_task(row) for row in connection.execute(
+            f"SELECT * FROM tasks WHERE source = ? AND (status = 'running' OR status = 'queued' AND NOT {ANSWERED} "
+            f"OR status IN ('queued', 'waiting') AND {ASKED_WHILE_AT_WORK} OR {HAS_A_SESSION}) ORDER BY id", (ARTY_CODE,))]
+
+
+def note_arty_code_session(task_id: int, session: dict | None) -> None:
+    with write_lock, connect() as connection:
+        connection.execute("UPDATE tasks SET history = json_set(history, '$.arty_code.session', json(?)) WHERE id = ? AND source = ?",
+                           (json.dumps(session), task_id, ARTY_CODE))
+
+
+def remove_arty_code_tasks(chat: str) -> int:
+    with write_lock, _cards_connection() as connection:
+        ids = [(row["id"],) for row in connection.execute("SELECT id FROM tasks WHERE source = ? AND chat = ?", (ARTY_CODE, chat))]
+        connection.executemany("UPDATE allow_cards SET text = '', task_id = NULL WHERE task_id = ?", ids)
+        connection.executemany("DELETE FROM tasks WHERE id = ?", ids)
+        return len(ids)
 
 
 def running_voice_notes() -> list[dict]:
@@ -413,13 +477,13 @@ def voice_note_instructions_in_hand() -> set[str]:
 def note_task_progress(task_id: int, progress: str) -> None:
     with write_lock, connect() as connection:
         connection.execute("UPDATE tasks SET result = ?, updated = ? WHERE id = ? AND status = 'running'",
-                           (progress, time.time(), task_id))
+                           (secret_scrub.scrubbed_for_the_owner(progress), time.time(), task_id))
 
 
 def finish_running_task(task_id: int, status: str, result: str) -> bool:
     with write_lock, connect() as connection:
         cursor = connection.execute("UPDATE tasks SET status = ?, result = ?, updated = ? WHERE id = ? AND status = 'running'",
-                                    (status, result, time.time(), task_id))
+                                    (status, secret_scrub.scrubbed_for_the_owner(result), time.time(), task_id))
         return cursor.rowcount == 1
 
 
@@ -443,20 +507,22 @@ def fitted(message: str, actions: list[str] | None) -> tuple[str, list[str] | No
 
 
 def add_announcement(kind: str, title: str, message: str, task_id: int | None = None, actions: list[str] | None = None,
-                     category: str = notify.OTHER) -> int:
+                     category: str = notify.OTHER, card: str = "") -> int:
     """Records something Arty told the user (reminder, task result, alert), for the apps' feeds."""
+    title, message = map(secret_scrub.scrubbed_for_the_owner, (title, message))
     message, actions = fitted(message, actions)
     with write_lock, connect() as connection:
         cursor = connection.execute(
-            "INSERT INTO announcements (kind, title, message, task_id, actions, created, category) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO announcements (kind, title, message, task_id, actions, created, category, card) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (kind, title[:200], message, task_id, json.dumps(actions) if actions else None, time.time(),
-             notify.known_category(category)),
+             notify.known_category(category), card),
         )
         connection.execute("DELETE FROM announcements WHERE id <= ?", (cursor.lastrowid - ANNOUNCEMENTS_KEPT,))
         return cursor.lastrowid
 
 
 def add_check_in_announcement(check_in_id: int, title: str, message: str, actions: list[str], category: str) -> int:
+    title, message = map(secret_scrub.scrubbed_for_the_owner, (title, message))
     with write_lock, connect() as connection:
         cursor = connection.execute(
             "INSERT INTO announcements (kind, title, message, actions, created, category, check_in) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -473,12 +539,14 @@ def is_announced_after(announcement_id: int, check_in_ids: tuple[int, ...]) -> b
 
 
 def reword_check_in(check_in_id: int, title: str, message: str, is_over: bool = False) -> None:
+    title, message = map(secret_scrub.scrubbed_for_the_owner, (title, message))
     with write_lock, connect() as connection:
         connection.execute("UPDATE announcements SET title = ?, message = ?, actions = CASE WHEN ? THEN NULL ELSE actions END WHERE check_in = ?",
                            (title, message, int(is_over), check_in_id))
 
 
 def close_announcements(kind: str, title: str, message: str) -> None:
+    title, message = map(secret_scrub.scrubbed_for_the_owner, (title, message))
     with write_lock, connect() as connection:
         connection.execute("UPDATE announcements SET title = ?, message = ?, actions = NULL WHERE kind = ? AND actions IS NOT NULL", (title, message, kind))
 
@@ -578,7 +646,7 @@ def add_digest_issue(schedule_id: int, schedule_created: float, now: float, titl
         added = connection.execute(
             "INSERT INTO digest_issues (schedule_id, title, text, points, created) SELECT id, ?, ?, ?, ? FROM schedules "
             "WHERE id = ? AND created = ? AND enabled = 1",
-            (title, text, json.dumps(points, ensure_ascii=False), now, schedule_id, schedule_created)).rowcount > 0
+            (*map(secret_scrub.scrubbed_for_saving, (title, text)), json.dumps(secret_scrub.scrubbed_value(points), ensure_ascii=False), now, schedule_id, schedule_created)).rowcount > 0
         connection.execute("DELETE FROM digest_issues WHERE schedule_id = ? AND id NOT IN (SELECT id FROM digest_issues "
                            "WHERE schedule_id = ? ORDER BY id DESC LIMIT ?)", (schedule_id, schedule_id, DIGEST_ISSUES_KEPT))
         return added
@@ -718,6 +786,18 @@ def _cards_connection() -> sqlite3.Connection:
 
 def _card(row) -> dict | None:
     return dict(row) if row is not None else None
+
+
+def keep_asked_calls(question: str, calls: str, asked: float, forget_before: float) -> None:
+    with write_lock, _cards_connection() as connection:
+        connection.execute("INSERT OR REPLACE INTO asked_calls (question, calls, asked) VALUES (?, ?, ?)", (question, calls, asked))
+        connection.execute("DELETE FROM asked_calls WHERE asked < ?", (forget_before,))
+
+
+def asked_calls_of(question: str) -> str | None:
+    with _cards_connection() as connection:
+        found = connection.execute("SELECT calls FROM asked_calls WHERE question = ?", (question,)).fetchone()
+    return found["calls"] if found else None
 
 
 def _next_card_version(connection: sqlite3.Connection) -> int:
@@ -898,7 +978,7 @@ def end_task(task_id: int, status: str, result: str, while_in: tuple) -> bool:
     with write_lock, _cards_connection() as connection:
         cursor = connection.execute(
             f"UPDATE tasks SET status = ?, waiting = NULL, result = ?, updated = ? WHERE id = ? AND status IN ({', '.join('?' * len(while_in))})",
-            (status, result, now, task_id, *while_in))
+            (status, secret_scrub.scrubbed_for_the_owner(result), now, task_id, *while_in))
         if cursor.rowcount != 1:
             return False
         _withdraw_where(connection, "task_id = ?", (task_id,), now)

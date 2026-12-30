@@ -156,6 +156,38 @@ class WaitingList(Server):
         with unittest.mock.patch.object(gpu_wait.busy_check, "known", return_value=None):
             self.assertNotIn("words", self.call("GET", "/v1/wait")[1])
 
+    def test_an_app_that_waits_for_its_own_reply_is_not_told_of_another_chat(self):
+        with unittest.mock.patch.object(gpu_wait.busy_check, "known", return_value=None), \
+                unittest.mock.patch.object(gpu_wait, "ahead_now", return_value=1):
+            self.assertEqual(self.call("GET", "/v1/wait")[1]["ahead"], 1)
+            alone = self.call("GET", "/v1/wait?answering=1")[1]
+        self.assertEqual((alone["ahead"], alone["delayed"]), (0, False))
+        self.assertNotIn("words", alone)
+        with unittest.mock.patch.object(gpu_wait.busy_check, "known", return_value=None), \
+                unittest.mock.patch.object(gpu_wait, "ahead_now", return_value=2):
+            self.assertEqual(self.call("GET", "/v1/wait?answering=1")[1]["ahead"], 1)
+            self.assertEqual(self.call("GET", "/v1/wait?answering=0")[1]["ahead"], 2)
+
+    def test_another_device_learns_and_changes_nothing_by_saying_it_is_answering(self):
+        with unittest.mock.patch.object(gpu_wait.busy_check, "known", return_value=None), \
+                unittest.mock.patch.object(gpu_wait, "ahead_now", return_value=3):
+            plain = self.call("GET", "/v1/wait", self.tablet)[1]
+            claimed = self.call("GET", "/v1/wait?answering=1", self.tablet)[1]
+            self.assertEqual(claimed, {**plain, "ahead": plain["ahead"] - 1})
+            for odd in ("3", "-5", "01", "true", "", "1%00", "0&answering=1", "1000000"):
+                self.assertEqual(self.call("GET", f"/v1/wait?answering={odd}", self.tablet)[1], plain, odd)
+            self.assertEqual(self.call("GET", "/v1/wait?answering=1&answering=1", self.tablet)[1], claimed)
+            self.assertEqual(self.call("GET", "/v1/wait", self.phone)[1], plain)
+            self.assertEqual(self.request("GET", "/v1/wait?answering=1", authorised=False)[0], 401)
+        with unittest.mock.patch.object(gpu_wait.busy_check, "known", return_value=None), \
+                unittest.mock.patch.object(gpu_wait, "ahead_now", return_value=0):
+            self.assertEqual(self.call("GET", "/v1/wait?answering=1", self.tablet)[1]["ahead"], 0)
+
+    def test_the_docs_say_what_answering_does_and_does_not_do(self):
+        docs = API_DOCS.read_text(encoding="utf-8")
+        for needle in ("- `?answering=1`", "one less, never below 0", "Any other value counts as not sent", "changes only this one answer"):
+            self.assertIn(needle, docs)
+
     def test_the_docs_describe_the_words(self):
         docs = API_DOCS.read_text(encoding="utf-8")
         for needle in ("`state_words`", "`jobs`", "`words`"):

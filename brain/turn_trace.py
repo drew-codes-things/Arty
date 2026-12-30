@@ -19,6 +19,8 @@ CLIENT_MARKS = frozenset({FIRST_AUDIO})
 QUEUE, GPU_WAIT, MODEL_LOAD, PROMPT_EVAL, WRITING, SPEAKING, STOPPING = (
     "queue", "gpu_wait", "model_load", "prompt_eval", "writing", "to_first_audio", "stopping")
 LOAD_DURATION, PROMPT_EVAL_DURATION, EVAL_DURATION = "load_duration", "prompt_eval_duration", "eval_duration"
+LOOK_STAGES = (GPU_WAIT, MODEL_LOAD, PROMPT_EVAL, WRITING)
+TOTAL = "total"
 ENGINE_DURATIONS = (LOAD_DURATION, PROMPT_EVAL_DURATION, EVAL_DURATION)
 LATE_MARK_SECONDS = 120
 UNKNOWN_MARK = "mark must be one of: " + ", ".join(sorted(CLIENT_MARKS))
@@ -28,7 +30,9 @@ TOO_LATE = f"this turn finished more than {LATE_MARK_SECONDS} seconds ago, so it
 
 
 class StoppedByTheUser(Exception):
-    pass
+    def __init__(self, *told):
+        super().__init__(*told)
+        self.report = {}
 
 
 def new_request_id() -> str:
@@ -156,6 +160,11 @@ class TurnTrace:
                 WRITING: self.writing_ms(marks), SPEAKING: between(marks.get(FIRST_TOKEN), marks.get(FIRST_AUDIO)),
                 STOPPING: between(marks.get(CANCEL), marks.get(SLOT_RELEASED))}
 
+    def look_ms(self) -> dict:
+        with self.lock:
+            durations = self.durations()
+            return {TOTAL: self.now_ms(), **{name: shown(durations[name]) for name in LOOK_STAGES}}
+
     def view(self) -> dict:
         with self.lock:
             durations = self.durations()
@@ -275,6 +284,11 @@ def carried(work):
         finally:
             _lines.reset(token)
     return in_the_turn
+
+
+def look_report() -> dict:
+    trace = current()
+    return {"arty": {"look_ms": trace.look_ms()}} if trace is not None else {}
 
 
 def waited_for_the_card(seconds: float) -> None:

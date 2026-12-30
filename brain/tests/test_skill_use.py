@@ -20,6 +20,7 @@ import skill_use  # noqa: E402
 import store  # noqa: E402
 import turn_limits  # noqa: E402
 import turn_sources  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 AGAIN = "find the train times to Hull and make a note of them"
 

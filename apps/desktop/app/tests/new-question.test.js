@@ -203,5 +203,7 @@ test('the window loads the question cards before the app and uses them for every
   const renderer = read('app.js');
   assert.match(renderer, /function addQuestion\([^)]*\) \{[^}]*stepQuestionCard\(/);
   assert.match(renderer, /function addTaskButtons\([^)]*\) \{[^]*?taskAnswerCard\(/);
+  assert.match(renderer, /\/task\/\$\{taskId\}\/\$\{action\}\?card=\$\{encodeURIComponent\(question\)\}/);
+  assert.match(renderer, /addTaskButtons\(update\.task_id, update\.actions, card, update\.card\)/);
   assert.doesNotMatch(renderer, /createElement\('button'\)[^]*?Allow/);
 });

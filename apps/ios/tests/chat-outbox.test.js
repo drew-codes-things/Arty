@@ -341,3 +341,15 @@ test("another chat's message in flight is named, not a silent block", async () =
   assert.match(view.deliveryStatus.textContent, /another chat/);
   quiet(view);
 });
+
+test("Arty on this same machine is asked even without a network", async () => {
+  goOnline(false);
+  for (const hostname of ["127.0.0.1", "localhost", "[::1]"]) {
+    globalThis.location = { hostname };
+    const { view, sent } = await chatView();
+    await typeAndSend(view, "are you there?");
+    quiet(view);
+    assert.equal(sent.length, 1, hostname);
+  }
+  delete globalThis.location;
+});

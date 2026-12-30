@@ -612,7 +612,7 @@ def without_the_mark(message: dict) -> dict:
 
 def is_client_refusal(result: str) -> bool:
     return bool(CLIENT_REFUSED.fullmatch(result.strip()))
-PRIVATE_CALL_NOT_RUN = ("Not run: this call held part of Arty's own private instructions, and they are never written, sent "
+PRIVATE_CALL_NOT_RUN = ("Not run: this call held part of Arty's own private instructions or a key, and they are never written, sent "
                         "or run. Nothing was done. Make the call again without that text.")
 SIBLING_CALL_NOT_RUN = ("Not run: another call in the same step held part of Arty's own private instructions, so nothing in "
                         "that step was done. Make this call again if it is still needed.")
@@ -640,6 +640,8 @@ LOOK_ONLY_TOOLS = {"chrome_tabs", "chrome_read", "chrome_find", "chrome_scroll",
                    "desktop_windows", "desktop_notifications", "system_status", "code_sandbox"}
 NOT_FOR_ME = "(not for me)"
 VOICE_MODE = "(voice mode)"
+SPOKEN_YES_IS_NO_PROOF = "(a spoken yes is no proof)"
+ANY_VOICE_IS_FOLLOWED = "(any voice is followed)"
 ON_A_PHONE_CALL = "on a voice call with you"
 ADDRESSED_PROMPT = ("A home voice assistant called Arty heard this through a room microphone, either right after its "
                     "wake word or in the few seconds after it last spoke. Decide whether the person was talking TO Arty "

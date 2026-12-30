@@ -13,7 +13,10 @@ DOUBLE_CLICK_GAP_SECONDS = 0.05
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
+DWMWA_EXTENDED_FRAME_BOUNDS = 9
 DWMWA_CLOAKED = 14
+GWL_EXSTYLE = -20
+WS_EX_TRANSPARENT = 0x20
 GW_OWNER = 4
 SW_MAXIMIZE = 3
 SW_MINIMIZE = 6
@@ -148,6 +151,7 @@ def _user():
         user.GetWindow.restype = wintypes.HWND
         user.GetSystemMetrics.argtypes = (ctypes.c_int,)
         user.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
+        user.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
         user.IsIconic.argtypes = (wintypes.HWND,)
         user.IsZoomed.argtypes = (wintypes.HWND,)
         user.SetForegroundWindow.argtypes = (wintypes.HWND,)
@@ -327,6 +331,29 @@ def _enumerate():
             title = _title(hwnd)
             if title and title not in IGNORED_WINDOWS:
                 found.append((hwnd, _process_name(hwnd), title))
+        return True
+
+    user.EnumWindows(callback_type(collect), 0)
+    return found
+
+
+def _seen_rect(hwnd):
+    rect = wintypes.RECT()
+    dwm = ctypes.WinDLL("dwmapi")
+    if dwm.DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, ctypes.byref(rect), ctypes.sizeof(rect)) != 0:
+        return window_rect(hwnd)
+    return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+
+
+def placed_windows():
+    user = _user()
+    found = []
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def collect(hwnd, _lparam):
+        lets_clicks_through = user.GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT
+        if user.IsWindowVisible(hwnd) and not user.IsIconic(hwnd) and not lets_clicks_through and not _is_cloaked(hwnd):
+            found.append((_process_name(hwnd), _title(hwnd), *_seen_rect(hwnd), str(hwnd)))
         return True
 
     user.EnumWindows(callback_type(collect), 0)

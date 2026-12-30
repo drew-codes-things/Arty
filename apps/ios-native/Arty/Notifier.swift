@@ -6,13 +6,21 @@ let refreshTaskName = "arty.refresh"
 private let questionCategory = "question"
 private let approveAction = "approve"
 private let denyAction = "deny"
+private let checkInCategory = "checkIn"
+private let startAction = "start"
+private let skipAction = "skip"
 private let taskIdKey = "task"
+private let checkInKey = "checkIn"
+private let dueKey = "due"
+private let startCheckIn = "checkIn"
+private let checkInList = "checkIns"
 private let openKey = "open"
 private let tooSoon: TimeInterval = 1
 private let earliestRefresh: TimeInterval = 15 * 60
 private let watchPause: UInt64 = 3_000_000_000
 private let checksPerNews = 5
 private let answeredVia = "iphone"
+private let notLinked = "This iPhone isn't linked with Arty any more."
 
 struct WaitingJob: Codable, Equatable {
     let id: String
@@ -52,7 +60,10 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         centre.delegate = self
         let approve = UNNotificationAction(identifier: approveAction, title: "Approve", options: [.authenticationRequired])
         let deny = UNNotificationAction(identifier: denyAction, title: "Deny", options: [.authenticationRequired, .destructive])
-        centre.setNotificationCategories([UNNotificationCategory(identifier: questionCategory, actions: [approve, deny], intentIdentifiers: [])])
+        let start = UNNotificationAction(identifier: startAction, title: "Start", options: [.foreground])
+        let skip = UNNotificationAction(identifier: skipAction, title: "Skip", options: [.authenticationRequired])
+        centre.setNotificationCategories([UNNotificationCategory(identifier: questionCategory, actions: [approve, deny], intentIdentifiers: []),
+                                          UNNotificationCategory(identifier: checkInCategory, actions: [start, skip], intentIdentifiers: [])])
         let isRegistered = BGTaskScheduler.shared.register(forTaskWithIdentifier: refreshTaskName, using: .main) { [weak self] task in self?.refresh(task) }
         if !isRegistered { NSLog("Arty can't check for news in the background") }
     }
@@ -142,21 +153,35 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         let news = readNews(answer, known: last, quiet: quiet)
         last = news.last
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: news.answeredTasks.map { "task-\($0)" })
-        for item in news.toShow {
+        for item in news.toShow where item.isCheckIn { await show(checkIn: item, client) }
+        for item in news.toShow where !item.isCheckIn {
             let id = item.taskId.map { "task-\($0)" } ?? "update-\(item.id)"
             show(id: id, noticeText(for: item), open: "updates", question: item.asksForAnswer ? item.taskId : nil)
         }
     }
 
-    private func show(id: String, _ text: NoticeText, open: String, question: Int? = nil) {
+    @MainActor
+    private func show(checkIn item: Announcement, _ client: ServerClient) async {
+        let waiting = (try? await client.ask("GET", "/v1/check-ins/waiting")).map(readWaitingCheckIns)
+        guard let notice = checkInNotice(for: item, waiting: waiting) else { return }
+        let opens = notice.entry == nil || notice.isSilent ? checkInList : startCheckIn
+        show(id: "check-in-\(item.checkIn ?? 0)", notice.text, open: opens, checkIn: notice.entry, isSilent: notice.isSilent)
+    }
+
+    private func show(id: String, _ text: NoticeText, open: String, question: Int? = nil, checkIn: WaitingCheckIn? = nil, isSilent: Bool = false) {
         let content = UNMutableNotificationContent()
         content.title = text.title
         content.body = text.body
-        content.sound = .default
+        content.sound = isSilent ? nil : UNNotificationSound.default
         content.userInfo = [openKey: open]
         if let question {
             content.categoryIdentifier = questionCategory
             content.userInfo[taskIdKey] = question
+        }
+        if let checkIn {
+            content.categoryIdentifier = checkInCategory
+            content.userInfo[checkInKey] = checkIn.id
+            content.userInfo[dueKey] = checkIn.due
         }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
@@ -169,6 +194,13 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
         let content = response.notification.request.content
+        if let checkIn = content.userInfo[checkInKey] as? Int, let due = content.userInfo[dueKey] as? Double {
+            Task { @MainActor in
+                await self.answer(checkIn, due: due, response.actionIdentifier, opens: content.userInfo[openKey] as? String ?? checkInList)
+                completionHandler()
+            }
+            return
+        }
         let isAnswer = [approveAction, denyAction].contains(response.actionIdentifier)
         guard isAnswer, let task = content.userInfo[taskIdKey] as? Int else {
             DispatchQueue.main.async {
@@ -187,12 +219,29 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     @MainActor
+    private func answer(_ checkIn: Int, due: Double, _ action: String, opens: String) async {
+        switch action {
+        case startAction: inbox.add(InboxItem(type: "open", what: startCheckIn, checkIn: checkIn, due: due))
+        case UNNotificationDefaultActionIdentifier: inbox.add(InboxItem(type: "open", what: opens, checkIn: checkIn, due: due))
+        case skipAction:
+            do {
+                guard let client = store.client else { throw SetupProblem(message: notLinked) }
+                _ = try await client.ask("POST", "/v1/check-ins/\(checkIn)/skip", json: ["due": due])
+            } catch {
+                let kept = WaitingCheckIn(id: checkIn, due: due, title: "", isPastDue: true)
+                show(id: "check-in-\(checkIn)", NoticeText(title: "Your answer didn't reach Arty", body: words(for: error)), open: checkInList, checkIn: kept)
+            }
+        default: break
+        }
+    }
+
+    @MainActor
     private func decide(_ task: Int, _ action: String, isTooSoon: Bool) async {
         if isTooSoon {
             return show(id: "task-\(task)", .hidden, open: "updates", question: task)
         }
         do {
-            guard let client = store.client else { throw SetupProblem(message: "This iPhone isn't linked with Arty any more.") }
+            guard let client = store.client else { throw SetupProblem(message: notLinked) }
             _ = try await client.ask("POST", "/v1/tasks/\(task)/\(action)", json: ["message": "", "via": answeredVia])
         } catch {
             show(id: "task-\(task)", NoticeText(title: "Your answer didn't reach Arty", body: words(for: error)), open: "updates", question: task)

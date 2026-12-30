@@ -29,6 +29,7 @@ import app.arty.core.Announcement
 import app.arty.core.AnswerGuard
 import app.arty.core.ArtyClient
 import app.arty.core.ArtyException
+import app.arty.core.CheckIns
 import app.arty.core.LegacyChannels
 import app.arty.core.LockScreen
 import app.arty.core.NotificationCategory
@@ -94,7 +95,9 @@ object Announcements {
     fun check(context: Context, client: ArtyClient, waitSeconds: Int = 0) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val known = prefs.getLong(LAST_SHOWN, -1L)
+        CheckInCalls.reportIfDue(context, client)
         val feed = client.announcements(known.coerceAtLeast(0), if (known < 0) 0 else waitSeconds)
+        val checkInsSeen = if (known >= 0 && feed.announcements.any { it.kind == CheckIns.KIND }) CheckInCalls.look(client) else null
         synchronized(lock) {
             val shown = prefs.getLong(LAST_SHOWN, -1L)
             if (shown < 0) {
@@ -104,7 +107,7 @@ object Announcements {
             val fresh = feed.announcements.filter { it.id > shown }
             val notifiable = NotificationCategory.notifiable(fresh) { NotificationSwitches.isOn(context, it) }
             if (notifiable.isNotEmpty()) ensureChannels(context)
-            notifiable.forEach { show(context, it) }
+            notifiable.forEach { if (it.kind == CheckIns.KIND && checkInsSeen != null) CheckInCalls.show(context, it, checkInsSeen) else show(context, it) }
             if (fresh.isNotEmpty()) onFresh?.invoke(fresh)
             fresh.lastOrNull()?.let { ArtyWidget.setLatest(context, "${it.title}: ${it.message}") }
             prefs.edit().putLong(LAST_SHOWN, maxOf(shown, feed.last)).apply()
@@ -146,7 +149,7 @@ object Announcements {
             val postedAt = SystemClock.elapsedRealtime()
             QuestionText.notificationActions(item).filter { it in DecisionReceiver.ACTIONS }.forEach { action ->
                 builder.addAction(
-                    NotificationCompat.Action.Builder(0, action.replaceFirstChar { it.uppercase() }, DecisionReceiver.intent(context, item.id.toInt(), taskId, action, postedAt))
+                    NotificationCompat.Action.Builder(0, action.replaceFirstChar { it.uppercase() }, DecisionReceiver.intent(context, item.id.toInt(), taskId, action, postedAt, item.card))
                         .setAuthenticationRequired(true)
                         .build(),
                 )
@@ -234,7 +237,7 @@ class DecisionReceiver : BroadcastReceiver() {
         val pending = goAsync()
         thread {
             val outcome = try {
-                newArtyClient(context).decideTask(taskId, action).ifBlank { "Done." }
+                newArtyClient(context).decideTask(taskId, action, card = intent.getStringExtra(EXTRA_CARD)).ifBlank { "Done." }
             } catch (error: ArtyException) {
                 "Couldn't $action task #$taskId: ${error.message}"
             }
@@ -248,13 +251,14 @@ class DecisionReceiver : BroadcastReceiver() {
         private const val EXTRA_TASK = "task"
         private const val EXTRA_ACTION = "action"
         private const val EXTRA_POSTED = "posted"
+        private const val EXTRA_CARD = "card"
 
-        fun intent(context: Context, notificationId: Int, taskId: Long, action: String, postedAt: Long): PendingIntent =
+        fun intent(context: Context, notificationId: Int, taskId: Long, action: String, postedAt: Long, card: String?): PendingIntent =
             PendingIntent.getBroadcast(
                 context, notificationId * 8 + ACTIONS.indexOf(action),
                 Intent(context, DecisionReceiver::class.java)
                     .putExtra(EXTRA_TASK, taskId).putExtra(EXTRA_ACTION, action)
-                    .putExtra(EXTRA_POSTED, postedAt),
+                    .putExtra(EXTRA_POSTED, postedAt).putExtra(EXTRA_CARD, card),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
     }

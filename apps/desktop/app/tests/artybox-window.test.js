@@ -111,7 +111,7 @@ test('the key goes only to the chat and character paths of the exact brain origi
   assert.deepEqual(sent(window, 'http://192.0.2.7:8081/v1/artybox/character'), { Accept: '*/*', Authorization: 'Bearer k-1' });
   for (const other of [
     'http://192.0.2.7:8081/artybox/', 'http://192.0.2.7:8081/artybox/assets/x.js', 'http://192.0.2.7:8081/v1/memory',
-    'http://192.0.2.7:8081/artybox/avatar.vrm', 'http://192.0.2.7:8081/v1/artybox/character/x', 'http://192.0.2.7:8081/v1/artybox/addons',
+    'http://192.0.2.7:8081/artybox/avatar.vrm', 'http://192.0.2.7:8081/v1/artybox/character/x', 'http://192.0.2.7:8081/v1/artybox/outfits',
     'http://192.0.2.7:8081/v1/chat/completions/x', 'http://192.0.2.7:8082/v1/chat/completions', 'https://192.0.2.7:8081/v1/chat/completions',
     'http://192.0.2.7.evil.test:8081/v1/chat/completions', 'not a url',
   ]) {
@@ -186,6 +186,58 @@ test('the key goes to a GET of the job list and to nothing near it', () => {
     'http://192.0.2.7.evil.test:8081/v1/artybox/jobs', 'http://u:p@192.0.2.7:8081/v1/artybox/jobs', 'http://evil.test/v1/artybox/jobs',
   ]) {
     assert.deepEqual(post(window, other, 'GET'), { Accept: '*/*' }, other);
+  }
+});
+
+test('the key goes to the memory panel routes, each with its own methods, and to nothing near them', () => {
+  const { window } = open(HOME_PAGE, KEY);
+  const base = 'http://192.0.2.7:8081';
+  const memory = `${base}/v1/artybox/memory`;
+  const fact = `${memory}/facts/${'0123456789abcdef'.repeat(2)}`;
+  const allowed = [[memory, ['GET']], [`${memory}/facts`, ['GET']], [fact, ['PATCH', 'DELETE']], [`${memory}/undo`, ['POST']]];
+  for (const [url, methods] of allowed) {
+    for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD', 'patch', 'delete', null]) {
+      const expected = methods.includes(method) ? { Accept: '*/*', Authorization: 'Bearer k-1' } : { Accept: '*/*' };
+      assert.deepEqual(post(window, url, method), expected, `${method} ${url}`);
+    }
+    for (const other of [`${url}/`, `${url}/x`, `${url}x`, `${url}?via=web`, `${url}?`, `${url}#x`, `${url}%2Fx`, url.replace('/artybox/', '/artybox//'),
+      url.replace('/v1/', '/V1/'), url.replace('memory', '%6Demory'), url.replace(':8081', ':8082'), url.replace('http:', 'https:'),
+      url.replace('192.0.2.7', '192.0.2.7.evil.test'), url.replace('//', '//u:p@'), url.replace('/artybox/', '/')]) {
+      for (const method of methods) assert.deepEqual(post(window, other, method), { Accept: '*/*' }, `${method} ${other}`);
+    }
+  }
+  for (const id of ['fact_1', '0'.repeat(31), '0'.repeat(33), 'A'.repeat(32), `${'0'.repeat(32)}%00`, '..']) {
+    assert.deepEqual(post(window, `${memory}/facts/${id}`, 'DELETE'), { Accept: '*/*' }, id);
+  }
+});
+
+test('the key goes to a GET of the add-on list and of an add-on id from it, and to nothing near them', () => {
+  const { window } = open(HOME_PAGE, KEY);
+  const list = 'http://192.0.2.7:8081/v1/artybox/addons';
+  const one = `${list}/0123456789abcdef`;
+  for (const url of [list, one]) {
+    for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD', 'get', null]) {
+      const expected = method === 'GET' ? { Accept: '*/*', Authorization: 'Bearer k-1' } : { Accept: '*/*' };
+      assert.deepEqual(post(window, url, method), expected, `${method} ${url}`);
+    }
+    for (const other of [`${url}/`, `${url}/x`, `${url}x`, `${url}?x=1`, `${url}?`, `${url}#x`, `${url}%2Fx`, url.replace('/artybox/', '/artybox//'),
+      url.replace('/v1/', '/V1/'), url.replace('addons', '%61ddons'), url.replace(':8081', ':8082'), url.replace('http:', 'https:'),
+      url.replace('192.0.2.7', '192.0.2.7.evil.test'), url.replace('//', '//u:p@'), url.replace('/artybox/', '/'), url.replace('/v1/', '/artybox/v1/')]) {
+      assert.deepEqual(post(window, other, 'GET'), { Accept: '*/*' }, other);
+    }
+  }
+  for (const id of ['Red-Hat.glb', '0'.repeat(15), '0'.repeat(17), 'A'.repeat(16), `${'0'.repeat(16)}%00`, '..', '%2e%2e']) {
+    assert.deepEqual(post(window, `${list}/${id}`, 'GET'), { Accept: '*/*' }, id);
+  }
+});
+
+test('the headers the page itself sends to the add-ons and the memory panel stay on the request', () => {
+  const { window } = open(HOME_PAGE, KEY);
+  const base = 'http://192.0.2.7:8081/v1/artybox';
+  const fact = `${base}/memory/facts/${'0123456789abcdef'.repeat(2)}`;
+  for (const [url, method, own] of [[`${base}/addons`, 'GET', { 'X-ArtyBox-Own-Page': '1' }],
+    [fact, 'PATCH', { 'If-Match': '"v1"', 'X-Arty-Via': 'desktop' }], [fact, 'DELETE', { 'If-Match': '"v1"', 'X-Arty-Via': 'desktop' }]]) {
+    assert.deepEqual(sent(window, url, own, { method }), { ...own, Authorization: 'Bearer k-1' }, `${method} ${url}`);
   }
 });
 

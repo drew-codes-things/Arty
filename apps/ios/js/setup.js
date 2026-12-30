@@ -1,12 +1,15 @@
 import { ArtyApi } from "./api.js";
 import { h } from "./dom.js";
 import { scanQrCode } from "./scanner.js";
-import { cleanSettings, isComplete, saveSettings } from "./settings.js";
+import { cleanSettings, isComplete, isSendable, saveSettings } from "./settings.js";
 import { linkPhone } from "./phonelink.js";
 import { readScannedCode } from "./setupcode.js";
 
+const UNAUTHORISED = 401;
+const KEY_REFUSED = "Arty didn't accept that key. Check it and try again.";
+const NOT_A_KEY = "Those keys can't be right: a key only has plain letters, digits and signs, without spaces.";
 const WHERE_TO_FIND_THEM = [
-  "App key: on the machine running the brain, in /srv/ai/secrets/arty-api.txt. Arty on your computer has it too, as api_key in its arty_config.yaml.",
+  "App key: on the machine running the brain, in /srv/ai/secrets/arty-api.txt. With the easy install, one command shows it there: sudo arty-install key on Linux, sudo /Library/Arty/arty-install key on a Mac, or cmd /c \"C:\\Program Files\\Arty\\arty-install.cmd\" key on Windows, as administrator. Arty on your computer has it too, as api_key in its arty_config.yaml.",
   "Cloudflare Access id and secret: Cloudflare dashboard > Zero Trust > Access controls > Service credentials > Service Tokens. The secret is only shown when a token is made. If it's lost, choose Rotate secret on that token, or make a new token and add it to the Arty API application's Service Auth policy. Arty on your computer has them as access_client_id and access_client_secret.",
   "The full guide is docs/connecting-a-phone.md in Arty's source.",
 ];
@@ -50,6 +53,10 @@ export function renderSetup(container, storage, onConnected) {
       showStatus(status, "Enter the app key. The Access id and secret go together: both or neither.", true);
       return;
     }
+    if (!isSendable(candidate)) {
+      showStatus(status, NOT_A_KEY, true);
+      return;
+    }
     connect.disabled = true;
     showStatus(status, "Checking with Arty...");
     try {
@@ -57,7 +64,7 @@ export function renderSetup(container, storage, onConnected) {
       await api.models();
       onConnected(api, saveSettings(storage, candidate));
     } catch (error) {
-      showStatus(status, error.message, true);
+      showStatus(status, error.status === UNAUTHORISED ? KEY_REFUSED : error.message, true);
     } finally {
       connect.disabled = false;
     }

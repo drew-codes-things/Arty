@@ -45,37 +45,44 @@ if [ -n "$ARTYBOX_VRM_FILE" ]; then
   [ "$(stat -c %s "$ARTYBOX_VRM_FILE")" -le "$ARTYBOX_MAX_VRM_BYTES" ] || { echo "ARTYBOX_VRM_FILE is over 64 MB, which the brain refuses to serve: nothing was deployed" >&2; exit 1; }
 fi
 artybox_characters=()
+artybox_items=()
 artybox_characters_manifest=""
 artybox_characters_bytes=0
 if [ -n "$ARTYBOX_VRM_DIR" ]; then
   [ -d "$ARTYBOX_VRM_DIR" ] && [ ! -L "$ARTYBOX_VRM_DIR" ] || { echo "ARTYBOX_VRM_DIR is not a plain folder, nothing was deployed" >&2; exit 1; }
-  listed=$(find "$ARTYBOX_VRM_DIR" -mindepth 1 -maxdepth 1 ! -name '.*' -iname '*.vrm' -print) || { echo "ARTYBOX_VRM_DIR could not be read, nothing was deployed" >&2; exit 1; }
+  listed=$(find "$ARTYBOX_VRM_DIR" -mindepth 1 -maxdepth 1 ! -name '.*' \( -iname '*.vrm' -o -iname '*.glb' -o -iname '*.vrma' \) -print) || { echo "ARTYBOX_VRM_DIR could not be read, nothing was deployed" >&2; exit 1; }
   while IFS= read -r character; do
     [ -n "$character" ] || continue
     name=${character##*/}
-    [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._\ -]*\.[vV][rR][mM]$ ]] || { echo "ARTYBOX_VRM_DIR holds $name: character names may only use letters, digits, spaces and . _ -, nothing was deployed" >&2; exit 1; }
+    [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._\ -]*\.([vV][rR][mM][aA]?|[gG][lL][bB])$ ]] || { echo "ARTYBOX_VRM_DIR holds $name: names of characters, items and animations may only use letters, digits, spaces and . _ -, nothing was deployed" >&2; exit 1; }
     [ -f "$character" ] && [ ! -L "$character" ] || { echo "ARTYBOX_VRM_DIR holds $name, which is not a plain file, nothing was deployed" >&2; exit 1; }
     size=$(stat -c %s "$character")
     if [ "$size" -gt "$ARTYBOX_MAX_FOLDER_VRM_BYTES" ]; then
-      echo "ArtyBox character $name is $size bytes, too big for the 256 MB limit, so it was left out"
+      echo "ArtyBox file $name is $size bytes, too big for the 256 MB limit, so it was left out"
       continue
     fi
-    artybox_characters+=("$character")
+    case "$name" in
+      *.[vV][rR][mM]) artybox_characters+=("$character") ;;
+      *) artybox_items+=("$character") ;;
+    esac
     artybox_characters_bytes=$((artybox_characters_bytes + size))
   done <<< "$listed"
-  [ "$artybox_characters_bytes" -le "$ARTYBOX_MAX_FOLDER_TOTAL_BYTES" ] || { echo "ARTYBOX_VRM_DIR holds $artybox_characters_bytes bytes of characters, over the 4 GiB limit for all characters together, nothing was deployed" >&2; exit 1; }
+  [ "$artybox_characters_bytes" -le "$ARTYBOX_MAX_FOLDER_TOTAL_BYTES" ] || { echo "ARTYBOX_VRM_DIR holds $artybox_characters_bytes bytes of characters, items and animations, over the 4 GiB limit for all characters together, nothing was deployed" >&2; exit 1; }
   [ "${#artybox_characters[@]}" -gt 0 ] || { echo "ARTYBOX_VRM_DIR holds no .vrm file small enough to serve, nothing was deployed" >&2; exit 1; }
   [ "${#artybox_characters[@]}" -le "$ARTYBOX_MAX_CHARACTERS" ] || { echo "ARTYBOX_VRM_DIR holds more than $ARTYBOX_MAX_CHARACTERS characters, nothing was deployed" >&2; exit 1; }
+  [ "${#artybox_items[@]}" -le "$ARTYBOX_MAX_CHARACTERS" ] || { echo "ARTYBOX_VRM_DIR holds more than $ARTYBOX_MAX_CHARACTERS wardrobe items and animations, nothing was deployed" >&2; exit 1; }
   manifest="$ARTYBOX_VRM_DIR/artybox-addons.json"
   if [ -e "$manifest" ] || [ -L "$manifest" ]; then
     [ -f "$manifest" ] && [ ! -L "$manifest" ] || { echo "ARTYBOX_VRM_DIR artybox-addons.json is not a plain file, nothing was deployed" >&2; exit 1; }
     [ "$(stat -c %s "$manifest")" -le "$ARTYBOX_MAX_MANIFEST_BYTES" ] || { echo "ARTYBOX_VRM_DIR artybox-addons.json is over 1 MB, nothing was deployed" >&2; exit 1; }
     artybox_characters_manifest=$manifest
   fi
+  echo "ArtyBox: ${#artybox_characters[@]} characters and ${#artybox_items[@]} wardrobe items and animations go to /srv/ai/artybox/characters, in place of what is there"
 fi
 ARTY_DISCORD_ID=${ARTY_DISCORD_ID:-}
 ARTY_TELEGRAM_ID=${ARTY_TELEGRAM_ID:-}
-if [ -n "$ARTY_DISCORD_ID$ARTY_TELEGRAM_ID" ]; then
+ARTY_WHATSAPP_ID=${ARTY_WHATSAPP_ID:-}
+if [ -n "$ARTY_DISCORD_ID$ARTY_TELEGRAM_ID$ARTY_WHATSAPP_ID" ]; then
   [ -n "$PUFFER_DIR" ] || { echo "set PUFFER_DIR (PufferPanel's servers folder on the Proxmox host) to deploy the chat bots, see hosts.env.example" >&2; exit 1; }
   case "$PUFFER_DIR" in
     /*) ;;
@@ -148,7 +155,7 @@ if [ -n "$ARTYBOX_VRM_FILE" ]; then
 fi
 if [ "${#artybox_characters[@]}" -gt 0 ]; then
   mkdir "$own_apps_folder/artybox-characters"
-  cp -- "${artybox_characters[@]}" "$own_apps_folder/artybox-characters/"
+  cp -- "${artybox_characters[@]}" "${artybox_items[@]}" "$own_apps_folder/artybox-characters/"
   [ -z "$artybox_characters_manifest" ] || cp -- "$artybox_characters_manifest" "$own_apps_folder/artybox-characters/artybox-addons.json"
   artybox_parts+=(artybox-characters)
 fi
@@ -156,7 +163,7 @@ tar czf "$bundle" --exclude=services/arty-desktop-egress.service --exclude='mcp/
   mcp/*.py mcp/tool-hub.json hub/tool_hub.py hub/web_host.py hub/secret_scrub.py hub/sight_risk.py hub/public_proxy.py hub/key_proxy.py hub/tool_account.py "$PINNED_DESKTOP_KEY" bin/ai-pull bin/ai-models bin/ai-use bin/ai-toolless bin/ai-engine-lib bin/arty-backup bin/arty-remote-access bin/arty-key-proxy bin/arty-own-account bin/arty-settings-file services/own-account/*.conf services/*.service \
   services/*.timer services/*.socket doclib/*.py doclib/retrieval_set.json \
   apps/ios/index.html apps/ios/app.css apps/ios/sw.js apps/ios/manifest.webmanifest apps/ios/js/*.js apps/ios/js/vendor/*.js \
-  apps/ios/fonts/*.ttf apps/ios/icons/*.png -C "$own_apps_folder" own-apps.json home-owned-extra.txt own-account-add-on.conf "${artybox_parts[@]}"
+  apps/ios/fonts/*.ttf apps/ios/icons/*.png apps/authorise/index.html apps/authorise/authorise.js apps/authorise/authorise.css -C "$own_apps_folder" own-apps.json home-owned-extra.txt own-account-add-on.conf "${artybox_parts[@]}"
 remote_bundle=$(ssh "$PROXMOX" mktemp --suffix=.tgz)
 [[ $remote_bundle =~ ^/tmp/tmp\.[A-Za-z0-9]+\.tgz$ ]] || { echo "unexpected temporary path on $PROXMOX: $remote_bundle" >&2; exit 1; }
 scp -q "$bundle" "$PROXMOX:$remote_bundle"
@@ -168,7 +175,7 @@ pct exec "$1" -- bash -c 'set -e
 [ ! -e /var/backups/arty-own-account/now/unfinished ] || { echo "deploy stopped before installing anything: a change of the account the brain runs as is unfinished. In the container, run arty-own-account --undo to go back to root or arty-own-account --apply to give it its own account, and deploy again" >&2; exit 1; }
 [ -x /opt/ai-hub/bin/python ] || { echo "the tool hub needs its venv first: python3 -m venv /opt/ai-hub && /opt/ai-hub/bin/pip install mcp==2.3.0" >&2; exit 1; }
 cd /root && rm -rf deploy && mkdir deploy && tar xzf ai-deploy.tgz -C deploy && rm ai-deploy.tgz
-home_owned=".model, .allow_toolless_models, .arty_models, .coding_model, .vision_model, .audio_model, .helper_models, .solo_models, .model_strengths, .model_labels, .model_aliases, .model_windows.num_ctx, .agent_options.models, .manual_rpc_models, .site_grading.enabled"
+home_owned=".model, .allow_toolless_models, .arty_models, .coding_model, .vision_model, .audio_model, .helper_models, .solo_models, .model_strengths, .model_labels, .model_aliases, .model_windows.num_ctx, .agent_options.models, .manual_rpc_models, .site_grading.enabled, .check_up_after_update"
 extra_home_owned=deploy/home-owned-extra.txt
 if [ -s "$extra_home_owned" ]; then
   ! LC_ALL=C grep -aqvxE "\.[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*" "$extra_home_owned" || { echo "deploy stopped before installing anything: $extra_home_owned has a line that is not a setting path such as .name or .name.part" >&2; exit 1; }
@@ -227,12 +234,14 @@ fi
 install -d /srv/ai/doclib /srv/ai/docs-library
 install -m 644 deploy/doclib/*.py deploy/doclib/retrieval_set.json /srv/ai/doclib/
 mkdir -p /srv/ai/apps
-rm -rf /srv/ai/apps/ios.new
-cp -r deploy/apps/ios /srv/ai/apps/ios.new
-chmod -R u=rwX,go=rX /srv/ai/apps/ios.new
-rm -rf /srv/ai/apps/ios.old
-[ ! -d /srv/ai/apps/ios ] || mv /srv/ai/apps/ios /srv/ai/apps/ios.old
-mv /srv/ai/apps/ios.new /srv/ai/apps/ios || { [ ! -d /srv/ai/apps/ios.old ] || mv /srv/ai/apps/ios.old /srv/ai/apps/ios; exit 1; }
+for page in ios authorise; do
+  rm -rf "/srv/ai/apps/$page.new"
+  cp -r "deploy/apps/$page" "/srv/ai/apps/$page.new"
+  chmod -R u=rwX,go=rX "/srv/ai/apps/$page.new"
+  rm -rf "/srv/ai/apps/$page.old"
+  [ ! -d "/srv/ai/apps/$page" ] || mv "/srv/ai/apps/$page" "/srv/ai/apps/$page.old"
+  mv "/srv/ai/apps/$page.new" "/srv/ai/apps/$page" || { [ ! -d "/srv/ai/apps/$page.old" ] || mv "/srv/ai/apps/$page.old" "/srv/ai/apps/$page"; exit 1; }
+done
 private_group=$(stat -c %G /srv/ai/secrets)
 if [ "$private_group" = root ]; then
   private_folder_mode=700
@@ -261,7 +270,7 @@ if [ -d deploy/artybox-characters ]; then
   [ -d /srv/ai/artybox/characters ] || [ ! -d /srv/ai/artybox/characters.old ] || mv /srv/ai/artybox/characters.old /srv/ai/artybox/characters
   rm -rf /srv/ai/artybox/characters.new /srv/ai/artybox/characters.old
   install -d -m "$private_folder_mode" -o root -g "$private_group" /srv/ai/artybox/characters.new
-  find deploy/artybox-characters -mindepth 1 -maxdepth 1 -type f -iname "*.vrm" -exec install -m "$private_file_mode" -o root -g "$private_group" -t /srv/ai/artybox/characters.new {} +
+  find deploy/artybox-characters -mindepth 1 -maxdepth 1 -type f -regextype posix-extended -iregex ".*[.](vrm|vrma|glb)" -exec install -m "$private_file_mode" -o root -g "$private_group" -t /srv/ai/artybox/characters.new {} +
   [ ! -f deploy/artybox-characters/artybox-addons.json ] || install -m "$private_file_mode" -o root -g "$private_group" deploy/artybox-characters/artybox-addons.json /srv/ai/artybox/characters.new/
   [ ! -d /srv/ai/artybox/characters ] || mv /srv/ai/artybox/characters /srv/ai/artybox/characters.old
   mv /srv/ai/artybox/characters.new /srv/ai/artybox/characters || { [ ! -d /srv/ai/artybox/characters.old ] || mv /srv/ai/artybox/characters.old /srv/ai/artybox/characters; exit 1; }
@@ -280,10 +289,13 @@ systemctl try-restart arty-key-proxy
 systemctl restart tool-hub brain docs-library
 sleep 10
 systemctl is-active tool-hub brain docs-library
-rm -rf /srv/ai/apps/ios.old /srv/ai/apps/artybox/site.old
+rm -rf /srv/ai/apps/ios.old /srv/ai/apps/authorise.old /srv/ai/apps/artybox/site.old
 [ ! -d /srv/ai/apps/beta/ios ] || echo "the old copy at /srv/ai/apps/beta/ios was left in place: delete it once the new one is checked"'
 REMOTE
+ssh "$DESKTOP" '[ -d ~/.local/browser-agent ] || { mkdir -p ~/.local && mkdir -m 700 ~/.local/browser-agent; }'
 scp -q arty-pc/page_sight.py "$DESKTOP:.local/browser-agent/page_sight.py"
+scp -q arty-pc/page_target.py "$DESKTOP:.local/browser-agent/page_target.py"
+scp -q arty-pc/click_rules.py "$DESKTOP:.local/browser-agent/click_rules.py"
 scp -q arty-pc/browser_agent.py "$DESKTOP:.local/browser-agent/browser_agent.py"
 scp -q arty-pc/web_host.py "$DESKTOP:.local/browser-agent/web_host.py"
 scp -q arty-pc/site_check.py "$DESKTOP:.local/browser-agent/site_check.py"
@@ -294,6 +306,7 @@ scp -q hub/public_proxy.py "$DESKTOP:.local/browser-agent/public_proxy.py"
 doc2text_upload=$(ssh "$DESKTOP" mktemp)
 scp -q arty-pc/doc2text "$DESKTOP:$doc2text_upload"
 scp -q arty-pc/run.sh "$DESKTOP:.local/browser-agent/run.sh"
+scp -q arty-pc/setup-browser arty-pc/requirements-browser.txt arty-pc/arty-browser.service "$DESKTOP:.local/browser-agent/"
 launcher_upload=$(ssh "$DESKTOP" mktemp -d)
 [[ $launcher_upload =~ ^/tmp/tmp\.[A-Za-z0-9]+$ ]] || { echo "unexpected temporary folder on the desktop: $launcher_upload" >&2; exit 1; }
 scp -q arty-pc/sign-in-browser arty-pc/sign-in-google arty-pc/sign-in-apps "$DESKTOP:$launcher_upload/"
@@ -339,24 +352,35 @@ ssh "$DESKTOP" 'chmod +x ~/.local/browser-agent/run.sh ~/.local/bin/arty-style; 
     DISPLAY=:0 gio set ~/Desktop/$launcher.desktop metadata::xfce-exe-checksum "$(sha256sum ~/Desktop/$launcher.desktop | cut -d" " -f1)" 2>/dev/null || true
   done'
 
-# The agent's run.sh loop restarts it within seconds; [b] keeps pgrep from matching this command.
-ssh "$DESKTOP" "sudo install -o root -g root -m 755 '$doc2text_upload' /usr/local/bin/doc2text && rm -f '$doc2text_upload' && { [ \"\$(sha256sum < /usr/local/bin/doc2text | cut -d' ' -f1)\" = '$doc2text_sum' ] || { sudo rm -f /usr/local/bin/doc2text; echo 'doc2text changed on the desktop between upload and install, so it was removed' >&2; exit 1; }; }"'; pid=$(pgrep -f "[b]rowser_agent.py" || true); [ -z "$pid" ] || kill $pid'
-for bot in "discord/arty_discord.py:$ARTY_DISCORD_ID" "telegram/arty_telegram.py:$ARTY_TELEGRAM_ID"; do
+ssh "$DESKTOP" "sudo install -o root -g root -m 755 '$doc2text_upload' /usr/local/bin/doc2text && rm -f '$doc2text_upload' && { [ \"\$(sha256sum < /usr/local/bin/doc2text | cut -d' ' -f1)\" = '$doc2text_sum' ] || { sudo rm -f /usr/local/bin/doc2text; echo 'doc2text changed on the desktop between upload and install, so it was removed' >&2; exit 1; }; }"
+ssh "$DESKTOP" 'sh ~/.local/browser-agent/setup-browser' \
+  || echo "WARNING: Arty's browser is not set up on the desktop: sort out what it says above and deploy again; the rest goes on" >&2
+for bot in "discord/arty_discord.py:$ARTY_DISCORD_ID" "telegram/arty_telegram.py:$ARTY_TELEGRAM_ID" "whatsapp/arty_whatsapp.py:$ARTY_WHATSAPP_ID"; do
   source_file=chat-bots/${bot%%:*}
   server_id=${bot##*:}
   if [ -z "$server_id" ]; then
     echo "$(basename "$source_file") skipped: no PufferPanel server id set"
     continue
   fi
-  live_file="$PUFFER_DIR/$server_id/$(basename "$source_file")"
-  local_sum=$(sha256sum "$source_file" | cut -d' ' -f1)
-  live_sum=$(ssh "$PROXMOX" "sha256sum '$live_file' 2>/dev/null | cut -d' ' -f1")
-  if [ "$local_sum" = "$live_sum" ]; then
+  bot_files=(chat-bots/shared/arty_bot.py)
+  for part in "$(dirname "$source_file")"/whatsapp_*.py; do
+    [ ! -f "$part" ] || bot_files+=("$part")
+  done
+  bot_files+=("$source_file")
+  changed_files=0
+  for bot_file in "${bot_files[@]}"; do
+    live_file="$PUFFER_DIR/$server_id/$(basename "$bot_file")"
+    local_sum=$(sha256sum "$bot_file" | cut -d' ' -f1)
+    live_sum=$(ssh "$PROXMOX" "sha256sum '$live_file' 2>/dev/null | cut -d' ' -f1")
+    [ "$local_sum" != "$live_sum" ] || continue
+    scp -q "$bot_file" "$PROXMOX:$live_file"
+    ssh "$PROXMOX" "chown $PUFFER_UID:$PUFFER_UID '$live_file'"
+    changed_files=$((changed_files + 1))
+  done
+  if [ "$changed_files" = 0 ]; then
     echo "$(basename "$source_file") unchanged, left running"
     continue
   fi
-  scp -q "$source_file" "$PROXMOX:$live_file"
-  ssh "$PROXMOX" "chown $PUFFER_UID:$PUFFER_UID '$live_file'"
   if ssh "$PROXMOX" "pct exec $PUFFER_CT -- docker ps -q -f name=^$server_id\$" | grep -q .; then
     ssh "$PROXMOX" "pct exec $PUFFER_CT -- docker restart -t 10 $server_id >/dev/null"
   else

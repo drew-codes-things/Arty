@@ -20,6 +20,7 @@ import gpu_wait
 import follow_ups
 import held_actions
 import made_things
+import leak_guard
 import memory_tidy
 import mood_notes
 import notify
@@ -410,7 +411,7 @@ def follows_an_offer(messages: list) -> bool:
 
 def after_offer(config: dict, messages: list, client: str, said: str, asked: float | None = None,
                 confidence: int | None = None) -> tuple[str, object] | None:
-    if not follows_an_offer(messages) or not is_switched_on(config):
+    if not follows_an_offer(messages) or not is_switched_on(config) or person_memory.passes_on_other_words(messages):
         return None
     if NOW.match(said) or ((turn_limits.is_private() or turn_limits.test_mark()) and YES.match(said)):
         return ANSWER_NOW, messages[:-2]
@@ -440,9 +441,11 @@ def with_whole_characters(text: str) -> str:
 
 
 def finish(item_id: int, status: str, answer: str = "", tools: list | None = None):
+    whole = with_whole_characters(answer)
+    kept = leak_guard.saying_what_was_left_out(secret_scrub.scrubbed_for_the_owner(whole), whole)
     with store.write_lock, store.connect() as connection:
         connection.execute("UPDATE later SET status = ?, answer = ?, tools = ?, finished = ? WHERE id = ?",
-                           (status, with_whole_characters(answer), json.dumps(tools or []), time.time(), item_id))
+                           (status, kept, json.dumps(tools or []), time.time(), item_id))
 
 
 def shortened(text: str, most: int) -> str:
@@ -463,7 +466,7 @@ def answer_one(item: dict, run_turn) -> str:
     try:
         messages = [{"role": "system", "content": notes}, *json.loads(item["context"] or "[]"),
                     {"role": "user", "content": item["message"], date_gap.TIME_FIELD: item.get(ASKED_COLUMN) or item["created"]}]
-        with offers_off(), archive.in_chat(item.get(CHAT_COLUMN) or ""):
+        with offers_off(), archive.in_chat(item.get(CHAT_COLUMN) or ""), leak_guard.noting_what_is_read() as read:
             answer, tools_used, _, client_calls = engine_guard.run_background(run_turn, messages, is_a_question=True, client=LATER_CLIENT,
                                                                               confidence=item.get(CONFIDENCE_COLUMN))
     except Exception as error:  # noqa: BLE001
@@ -474,7 +477,9 @@ def answer_one(item: dict, run_turn) -> str:
         return FAILED
     if client_calls:
         answer = answer or "That needs one of your apps open, so ask again in the app."
-    return delivered(item, answer, tools_used)
+    owners_words = [] if item.get(SHARED_COLUMN) else [*leak_guard.words_given_here(messages), *read]
+    with secret_scrub.may_show(owners_words):
+        return delivered(item, answer, tools_used)
 
 
 def delivered(item: dict, answer: str, tools_used: list) -> str:

@@ -1,3 +1,5 @@
+import ast
+import importlib.util
 import os
 import sys
 import tempfile
@@ -39,6 +41,28 @@ CHESS = "Bob plays chess on Sundays"
 
 def said_with(text, topic="Tiny game", others="June"):
     return f"{text}\n\n{CONTEXT.format(topic=topic, others=others)}\n\n{CHAT_NUDGE}"
+
+
+CHAT_BOTS = Path(__file__).resolve().parents[2] / "chat-bots"
+NEEDED_FROM_THE_SHARED_MODULE = {
+    "telegram/arty_telegram.py": {"SHARED_PLACE_NOTE", "OTHER_PERSON_NOTE", "as_history"},
+    "discord/arty_discord.py": {"SHARED_PLACE_NOTE", "OTHER_PERSON_NOTE", "as_history"},
+    "whatsapp/arty_whatsapp.py": {"OTHER_PERSON_NOTE", "as_history"}}
+
+
+def shared_bot_module():
+    spec = importlib.util.spec_from_file_location("arty_bot", CHAT_BOTS / "shared" / "arty_bot.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def taken_from_the_shared_module(bot: Path) -> set[str]:
+    nodes = list(ast.walk(ast.parse(bot.read_text(encoding="utf-8"))))
+    imported = {name.name for node in nodes if isinstance(node, ast.ImportFrom) and node.module == "arty_bot" for name in node.names}
+    assigned = {node.id for node in nodes if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+    used = {node.id for node in nodes if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)}
+    return (imported - assigned) & used
 
 
 class RoomMembersKeepTheirOwnMemory(unittest.TestCase):
@@ -112,7 +136,7 @@ class SharedChatsAndPassedOnWords(unittest.TestCase):
     def test_a_shared_chat_leaves_out_the_owners_memory_and_tools(self):
         config = person_memory.turn_config({"hidden_tools": ["x"]}, [{"role": "system", "content": person_memory.SHARED_PLACE_NOTE}])
         self.assertEqual((config["own_memories"], config["recent_exchanges"], config["hidden_tools"]),
-                         ("", 0, ["x", person_memory.OWNER_MEMORY_TOOLS]))
+                         ("", 0, ["x", person_memory.OWNER_MEMORY_TOOLS, *person_memory.OTHER_CHATS_TOOLS]))
         self.assertTrue(person_memory.is_shared(config))
 
     def test_nothing_the_owner_says_in_a_shared_chat_reaches_the_owners_memory(self):
@@ -141,13 +165,13 @@ class SharedChatsAndPassedOnWords(unittest.TestCase):
                                   person_memory.PASSED_ON_WORDS: True})
 
     def test_the_chat_bots_send_the_same_notes_the_brain_reads(self):
-        bots = Path(__file__).resolve().parents[2] / "chat-bots"
-        for bot in ("telegram/arty_telegram.py", "discord/arty_discord.py"):
+        shared = shared_bot_module()
+        self.assertEqual(shared.SHARED_PLACE_NOTE, person_memory.SHARED_PLACE_NOTE)
+        self.assertEqual(shared.OTHER_PERSON_NOTE, person_memory.OTHER_PERSON_NOTE)
+        self.assertEqual(shared.as_history({}, True), {passed_on.PASSED_ON_FIELD: True})
+        for bot, needed in NEEDED_FROM_THE_SHARED_MODULE.items():
             with self.subTest(bot=bot):
-                text = (bots / bot).read_text(encoding="utf-8")
-                self.assertIn(f'SHARED_PLACE_NOTE = "{person_memory.SHARED_PLACE_NOTE}"', text)
-                self.assertIn(f'OTHER_PERSON_NOTE = "{person_memory.OTHER_PERSON_NOTE}"', text)
-                self.assertIn(f'PASSED_ON_FIELD = "{passed_on.PASSED_ON_FIELD}"', text)
+                self.assertLessEqual(needed, taken_from_the_shared_module(CHAT_BOTS / bot))
 
     def test_passed_on_words_in_a_shared_chat_turn_off_learning_too(self):
         notes = f"{person_memory.SHARED_PLACE_NOTE}\n\n{person_memory.OTHER_PERSON_NOTE}"

@@ -4,6 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from urllib.parse import quote, quote_plus, urlsplit
 
+import leak_guard
 import page_problems
 import prices
 import reply_steps
@@ -326,6 +327,8 @@ def fetch_tool_text(arguments: dict, fetcher=None, budget=None) -> str:
     url = str(arguments.get("url") or "").strip()
     if not url:
         return "Couldn't read a page: give its address."
+    if refused := leak_guard.refusal(FETCH_TOOL, arguments):
+        return refused
     if kept_inside := tryout_tools.held(FETCH_TOOL, arguments):
         return kept_inside
     tool_names.tell(FETCH_TOOL)

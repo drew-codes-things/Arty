@@ -93,3 +93,12 @@ def test_a_typed_reply_does_not_ask_for_cards(monkeypatch):
     monkeypatch.setattr(arty_server.brain, "save_turn", lambda *args, **kwargs: None)
     events_of(arty_server._stream_reply("what changed?", speak=False))
     assert asked == [{}]
+
+
+def test_a_step_that_was_not_run_shows_no_card_with_the_note_for_the_model(monkeypatch):
+    for note in (brain.DECLINED_STEP, brain.WITHDRAWN_STEP, brain.UNANSWERED_STEP):
+        monkeypatch.setattr(brain.requests, "post", lambda *args, **kwargs: FakeStream([{"arty_result_card": CARD}, text_chunk("Fine.")]))
+        asked = [{"role": "user", "content": "what changed?"}, {"role": "tool", "tool_call_id": CARD["call_id"], "content": note}]
+        assert [str(piece) for piece in brain._stream(asked, None)] == ["Fine."]
+        ran = [asked[0], {**asked[1], "content": "two lines"}]
+        assert any(isinstance(piece, brain.ResultCard) for piece in brain._stream(ran, None))

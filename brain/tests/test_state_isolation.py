@@ -23,6 +23,7 @@ isolated_state.isolate()
 import fail_cases  # noqa: E402
 import memory_doubts  # noqa: E402
 import memory_evidence  # noqa: E402
+import memory_fact_ids  # noqa: E402
 import memory_facts  # noqa: E402
 import memory_versions  # noqa: E402
 import person_memory  # noqa: E402
@@ -55,7 +56,7 @@ class NoTestTouchesTheLiveForgettingStore(unittest.TestCase):
     def test_the_left_out_file_its_key_the_learned_log_and_the_memory_versions_resolve_to_a_temporary_folder(self):
         for path in (recall_left_out.left_out_file(), recall_left_out.key_file(), memory_facts.LEARNED_LOG,
                      memory_versions.versions_file(), fail_cases.cases_dir(), memory_evidence.evidence_file(),
-                     memory_doubts.doubts_file(), person_memory.person_memory_file(), persona_state.state_file()):
+                     memory_doubts.doubts_file(), memory_fact_ids.ids_file(), person_memory.person_memory_file(), persona_state.state_file()):
             with self.subTest(path=path):
                 self.assertFalse(str(path).startswith(LIVE_ROOT))
                 self.assertTrue(path.is_relative_to(isolated_state.FOLDER))

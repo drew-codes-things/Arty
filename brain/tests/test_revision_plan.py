@@ -23,6 +23,7 @@ import connections  # noqa: E402
 import hidden_notes  # noqa: E402
 import native_calls  # noqa: E402
 import revision_plan  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 SAFETY_RULES = (BRAIN_FOLDER / "safety-prompt.md").read_text(encoding="utf-8")
 SHIPPED_PROMPT = (BRAIN_FOLDER / "system-prompt.md").read_text(encoding="utf-8").strip() + "\n\n" + SAFETY_RULES

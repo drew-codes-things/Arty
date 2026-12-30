@@ -7,6 +7,9 @@ const CALL_CHECK_TIMEOUT_MS = 5000;
 const WAKE_TIMEOUT_S = 120;
 const MS_PER_SECOND = 1000;
 const STAMP_REFRESH_MS = 60000;
+const SCROLL_SLACK_PX = 40;
+const SERVICE_AWAY = 'Can’t reach the local Arty service. It restarts by itself; try again in a moment.';
+const MESSAGE_KEPT = 'Can’t reach the local Arty service, so your message wasn’t sent. It is still in the box: send it again in a moment.';
 
 const $ = (id) => document.getElementById(id);
 const orb = $('orb');
@@ -19,12 +22,13 @@ const send = $('send');
 // The stream in progress: a reply, the mic, or the wake word waiting for "Arty".
 // kind is 'chat' | 'listen' | 'wake'; engaged turns true once a wake stream heard its name.
 let current = null;
+let serviceAnswered = false;
 let wakeOn = readSetting('wake', false);
 let readOn = readSetting('read', false);
 let lastNotification = null;
 let thinkingTimer = null;
 
-const speech = { queue: [], playing: null, played: 0 };
+const speech = { queue: [], playing: null, playingBusyLine: false, played: 0 };
 const CALL_TURN_GAP_MS = 400;
 const callState = { on: false, muted: false, startedAt: 0, timer: null };
 const presentation = createPresentation({
@@ -57,9 +61,14 @@ function saveSetting(key, value) {
 
 // ---------- the orb and status ----------
 
+function showStateLabel(label) {
+  stateLabel.textContent = label;
+  if ($('state-said').textContent !== label) $('state-said').textContent = label;
+}
+
 function setState(state, label) {
   orb.dataset.state = state;
-  stateLabel.textContent = label;
+  showStateLabel(label);
   clearInterval(thinkingTimer);
   thinkingTimer = null;
   if (state === 'thinking') {
@@ -73,6 +82,10 @@ function setState(state, label) {
 function settle() {
   mic.classList.remove('live');
   if (speech.playing || speech.queue.length) return;
+  if (!serviceAnswered) {
+    setState('idle', 'Starting…');
+    return;
+  }
   if (callState.on) {
     setState('idle', callState.muted ? 'On a call · muted' : 'On a call');
     queueCallTurn();
@@ -84,15 +97,37 @@ function settle() {
 
 // ---------- the conversation ----------
 
+let lastPlace = { isTheEnd: true, width: 0, height: 0 };
+
+const isAtTheEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight <= SCROLL_SLACK_PX;
+const isResized = () => lastPlace.height > 0 && (log.clientWidth !== lastPlace.width || log.clientHeight !== lastPlace.height);
+const followsTheEnd = () => (isResized() ? lastPlace.isTheEnd : isAtTheEnd());
+
+function notePlace(isTheEnd) {
+  lastPlace = { isTheEnd, width: log.clientWidth, height: log.clientHeight };
+}
+
 function scrollDown() {
   log.scrollTop = log.scrollHeight;
+  notePlace(true);
 }
+
+function keepPlace(change) {
+  const isFollowing = followsTheEnd();
+  change();
+  if (isFollowing) scrollDown();
+  else notePlace(false);
+}
+
+log.addEventListener('scroll', () => { if (!isResized()) notePlace(isAtTheEnd()); });
+new ResizeObserver(() => keepPlace(() => {})).observe(log);
 
 function add(kind, text) {
   log.querySelector('.empty')?.remove();
   const element = document.createElement('div');
   element.className = `msg ${kind}`;
-  element.textContent = kind === 'error' ? forAudience(text) : text;
+  if (kind === 'arty') replyText.show(element, text);
+  else element.textContent = kind === 'error' ? forAudience(text) : text;
   log.append(element);
   scrollDown();
   return element;
@@ -110,10 +145,8 @@ function markPastMessages() {
 
 function hideWhatTheAudienceMustNotSee() {
   if (!$('memory').hidden || !$('updates').hidden || !$('later').hidden || !$('undo').hidden) showView(null);
-  if (!$('connect-cancel').hidden) hideConnect();
-  hidePhoneCode();
-  hideChromeSites();
-  hideStarfireLink();
+  leaveConnectForm();
+  hideTrayPages();
   $('memory-list').replaceChildren();
   $('memory-recent').replaceChildren();
   $('update-list').replaceChildren();
@@ -163,6 +196,8 @@ function showPresenting(on) {
   $('present').setAttribute('aria-pressed', String(on));
   toggleModelMenu(false);
   holdWatch.refreshRows();
+  showPcHolder();
+  if (serviceAnswered) checkIns.changed();
   if (on) hideWhatTheAudienceMustNotSee();
   else for (const element of log.querySelectorAll('.past')) element.classList.remove('past');
   if (!on && log.querySelector('.msg')) log.querySelector('.empty')?.remove();
@@ -174,6 +209,7 @@ function showPresenting(on) {
 
 function whenNotPresenting(handler) {
   return (...args) => {
+    if (firstConnectionIsOpen()) return undefined;
     if (!presentation.on) return handler(...args);
     addActivity('Turn off presentation mode first', 'Presenting');
     return undefined;
@@ -218,16 +254,17 @@ async function loadMedia(figure, name, link, kind) {
 
 function showMedia(element) {
   if (!element) return;
-  if (!element.dataset.reply) element.dataset.reply = element.textContent;
+  const written = replyText.written(element);
+  if (!element.dataset.reply) element.dataset.reply = written;
   const found = [];
-  const text = element.textContent.replace(MEDIA_LINK, (whole, mark, name, link) => {
+  const text = written.replace(MEDIA_LINK, (whole, mark, name, link) => {
     const kind = mediaKind(link, mark === '!');
     if (!kind) return whole;
     found.push({ name: name || 'file', link, kind });
     return '';
   });
   if (!found.length) return;
-  element.textContent = text.replace(/\n{3,}/g, '\n\n').trim();
+  replyText.show(element, text);
   for (const { name, link, kind } of found) {
     const figure = document.createElement('figure');
     figure.className = 'media';
@@ -273,6 +310,37 @@ const stepsView = createStepsView({
   openPage: (url) => window.arty?.openPage(url),
   clean: forAudience,
 });
+
+async function copyText(text) {
+  try {
+    await globalThis.navigator?.clipboard?.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const replyText = createReplyText({
+  doc: document,
+  openPage: (url) => window.arty?.openPage(url),
+  copy: copyText,
+  hidesAddresses: () => presentation.on,
+  now: () => performance.now(),
+  later: (callback) => setTimeout(callback, 0),
+  keepPlace,
+});
+
+function writtenChunk(event, isFirst) {
+  if (typeof event.text === 'string') return event.text;
+  if (isFirst) return event.reply;
+  return `${event.quoted ? '\n\n' : ' '}${event.reply}`;
+}
+
+function addToReply(stream, event) {
+  const isFirst = !stream.reply;
+  stream.reply ??= add('arty', '');
+  replyText.add(stream.reply, writtenChunk(event, isFirst));
+}
 
 function showStep(stream, step) {
   if (stream.steps) {
@@ -325,9 +393,17 @@ function addQuestion(id, text) {
 
 // ---------- speech ----------
 
-function enqueueSpeech(base64Wav) {
-  speech.queue.push(base64Wav);
+function enqueueSpeech(audio, isBusyLine = false) {
+  speech.queue.push({ audio, isBusyLine });
   if (!speech.playing) playNext();
+}
+
+function speakBusyLine(stream, audio) {
+  if (!stream.reply && !stream.hungUp && !stream.isSilenced) enqueueSpeech(audio, true);
+}
+
+function dropBusyLines() {
+  speech.queue = speech.queue.filter((waiting) => !waiting.isBusyLine);
 }
 
 function playNext() {
@@ -335,13 +411,15 @@ function playNext() {
   if (!next) {
     speech.playing = null;
     if (!current || current.finished) settle();
+    else if (speech.playingBusyLine && orb.dataset.state === 'speaking') setState('thinking', 'Working…');
     return;
   }
   setState('speaking', 'Speaking · tap to stop');
-  const player = new Audio(`data:audio/wav;base64,${next}`);
+  const player = new Audio(`data:audio/wav;base64,${next.audio}`);
   speech.playing = player;
+  speech.playingBusyLine = next.isBusyLine;
   const advance = () => {
-    speech.played += 1;
+    if (!next.isBusyLine) speech.played += 1;
     playNext();
   };
   player.addEventListener('ended', advance);
@@ -356,7 +434,8 @@ function shareOfSentencePlayed(player) {
 
 async function stopSpeaking() {
   speech.queue = [];
-  const share = shareOfSentencePlayed(speech.playing);
+  if (isReplying()) current.isSilenced = true;
+  const share = speech.playingBusyLine ? 0 : shareOfSentencePlayed(speech.playing);
   if (speech.playing) {
     speech.playing.pause();
     speech.playing = null;
@@ -365,6 +444,11 @@ async function stopSpeaking() {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chunks: speech.played, share }),
   }).catch(() => {});
   withdrawOpenQuestions();
+  if (isReplying()) {
+    stopWaiting();
+    setState('thinking', 'Stopping…');
+    return;
+  }
   settle();
 }
 
@@ -410,6 +494,7 @@ function handle(event, stream) {
       break;
     case 'start':
       stream.replying = true;
+      stream.isSilenced = false;
       stream.startedAt = performance.now();
       speech.played = 0;
       setState('thinking', 'Thinking…');
@@ -434,19 +519,21 @@ function handle(event, stream) {
     case 'timeline':
       finishSteps(stream, event.timeline);
       break;
+    case 'busy':
+      speakBusyLine(stream, event.audio);
+      break;
     case 'chunk':
       stopWaiting();
-      if (!stream.reply) stream.reply = add('arty', '');
-      // A quoted draft (a post or email to copy) keeps its own lines.
-      stream.reply.textContent += (stream.reply.textContent ? (event.quoted ? '\n\n' : ' ') : '') + event.reply;
-      scrollDown();
-      if (event.audio && !stream.hungUp) enqueueSpeech(event.audio);
-      if (event.error) add('error', event.error);
+      dropBusyLines();
+      addToReply(stream, event);
+      if (event.audio && !stream.hungUp && !stream.isSilenced) enqueueSpeech(event.audio);
+      if (event.error && !stream.voiceFailed) add('error', event.error);
+      stream.voiceFailed ||= Boolean(event.error);
       break;
     case 'cancelled':
       stopWaiting();
       stream.replying = false;
-      if (stream.kind !== 'wake' && event.message) stateLabel.textContent = forAudience(event.message);
+      if (stream.kind !== 'wake' && event.message) showStateLabel(forAudience(event.message));
       break;
     case 'error':
       stopWaiting();
@@ -526,7 +613,7 @@ function notifyLinkQuestion() {
 }
 
 /** Runs one stream from the local service. Only one at a time; a waiting wake-word stream gives way. */
-async function run(kind, path, options = {}) {
+async function run(kind, path, options = {}, keepMessage = null) {
   if (current && current.kind === 'wake' && !current.engaged) current.controller.abort();
   else if (current) return;
   const stream = { kind, controller: new AbortController(), engaged: kind !== 'wake', replying: false, reply: null, finished: false, askedThinking: replyMode.thinking, steps: null, startedAt: null };
@@ -535,14 +622,17 @@ async function run(kind, path, options = {}) {
   send.disabled = kind !== 'wake';
   try {
     const response = await api(`${path}`, { ...options, signal: stream.controller.signal });
+    if (keepMessage && !response.ok) throw new Error(`the local service answered ${response.status}`);
     await readNdjson(response, (event) => handle(event, stream));
   } catch (error) {
     if (error.name !== 'AbortError') {
-      add('error', 'Can’t reach the local Arty service. It restarts by itself; try again in a moment.');
+      if (keepMessage && stream.startedAt === null) keepMessage();
+      else add('error', SERVICE_AWAY);
       if (callState.on) hangUp();
     }
   } finally {
     stream.finished = true;
+    if (stream.reply) replyText.finish(stream.reply);
     finishSteps(stream);
     if (current === stream) current = null;
     stopWaiting();
@@ -560,12 +650,18 @@ async function run(kind, path, options = {}) {
 function sendText(text, look = false) {
   const message = text.trim();
   if (!message || (current && current.engaged)) return;
-  add('you', look ? `(about my screen) ${message}` : message);
+  log.querySelector('.kept-note')?.remove();
+  const bubble = add('you', look ? `(about my screen) ${message}` : message);
   input.value = '';
   autosize();
   run('chat', '/chat/stream', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ text: message, speak: true, look, thinking: replyMode.thinking }),
+  }, () => {
+    bubble.remove();
+    input.value = message;
+    autosize();
+    add('error', MESSAGE_KEPT).classList.add('kept-note');
   });
 }
 
@@ -600,7 +696,7 @@ function askAboutScreen() {
 }
 
 function talk() {
-  if (speech.playing) return stopSpeaking();
+  if (speech.playing || isReplying()) return stopSpeaking();
   if (current && current.kind === 'listen') {
     api(`/listen/finish`, { method: 'POST' }).catch(() => {});
     return;
@@ -660,14 +756,19 @@ async function endCallLeftOpen() {
   }
 }
 
+function beginCall(line) {
+  Object.assign(callState, { on: true, muted: false, startedAt: Date.now() });
+  callState.timer = setInterval(() => { $('call-time').textContent = callDuration(); }, 1000);
+  showCallBar(true);
+  addActivity(line, 'Call');
+  checkIns.changed();
+}
+
 async function startCall() {
   if (callState.on) return hangUp();
   if (current && current.engaged) return;
   if (speech.playing) await stopSpeaking();
-  Object.assign(callState, { on: true, muted: false, startedAt: Date.now() });
-  callState.timer = setInterval(() => { $('call-time').textContent = callDuration(); }, 1000);
-  showCallBar(true);
-  addActivity('Calling Arty', 'Call');
+  beginCall('Calling Arty');
   run('chat', '/call/start', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ speak: true }),
   });
@@ -683,8 +784,10 @@ async function hangUp() {
   if (current && current.kind !== 'wake') current.hungUp = true;
   if (!replying) stopListeningForCall();
   if (replying || speech.playing || speech.queue.length) await stopSpeaking();
+  liveCamera.stop();
   await api(`/call/end`, { method: 'POST' }).catch(() => {});
   addActivity(`Call ended after ${lasted}`, 'Call');
+  checkIns.changed();
   settle();
   listenForWake();
 }
@@ -803,7 +906,7 @@ function toggleModelMenu(open) {
 }
 
 async function chooseModel(model) {
-  toggleModelMenu(false);
+  closeModelMenu();
   showModel(model);
   await api(`/model`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: model.id }) })
     .then(loadModels)
@@ -814,15 +917,29 @@ $('model').addEventListener('click', () => toggleModelMenu($('model-menu').hidde
 document.addEventListener('click', (event) => {
   if (!$('model-menu').hidden && !event.target.closest('.model-picker')) toggleModelMenu(false);
 });
-document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && !$('model-menu').hidden) toggleModelMenu(false);
-});
+
+function closeModelMenu() {
+  toggleModelMenu(false);
+  $('model').focus();
+}
+
+function escape() {
+  if (!$('model-menu').hidden) closeModelMenu();
+  else if (speech.playing || isReplying()) stopSpeaking();
+}
+
+function noteServiceAnswered() {
+  if (serviceAnswered) return;
+  serviceAnswered = true;
+  if (!current) settle();
+}
 
 async function refreshHealth() {
   const picker = $('model');
   try {
     const health = await (await api(`/health`)).json();
     picker.classList.remove('offline');
+    noteServiceAnswered();
     picker.title = presentation.on ? 'Which model Arty thinks with' : `Which model Arty thinks with (brain at ${new URL(health.brain).host})`;
     if (!modelsLoaded) loadModels();
     $('hands').classList.toggle('on', !!health.computer?.enabled);
@@ -856,10 +973,10 @@ $('read').addEventListener('click', () => {
 });
 
 /** Buttons for a paused background task, answered through the local service to Arty's brain. */
-function addTaskButtons(taskId, actions, container = log) {
+function addTaskButtons(taskId, actions, container = log, question = '') {
   container.append(taskAnswerCard(actions, async (action, result) => {
     try {
-      const answer = await (await api(`/task/${taskId}/${action}`, { method: 'POST' })).json();
+      const answer = await (await api(`/task/${taskId}/${action}?card=${encodeURIComponent(question)}`, { method: 'POST' })).json();
       result.textContent = answer.message || answer.error || 'Done.';
     } catch {
       result.textContent = 'Couldn’t reach the local service.';
@@ -886,6 +1003,7 @@ async function watchNotifications() {
       lastNotification = last;
       if (isFirstPoll) continue; // older ones are history, not news
       notifications.filter((note) => note.kind === 'link_ask').forEach(showLinkQuestion);
+      if (notifications.some((note) => note.update_kind === CHECK_IN_KIND)) checkIns.refresh();
       if (presentation.on) continue;
       for (const note of notifications) {
         if (note.kind === 'link_ask') continue;
@@ -901,7 +1019,7 @@ async function watchNotifications() {
           // Arty speaking up by itself: a reminder, briefing, finished job, homelab alert or approval request.
           // It goes to Updates, not the conversation; it's still said out loud.
           newUpdate(note);
-          if (!callState.on && !speech.playing && !(current && current.engaged)) await say(note.body || note.summary);
+          if (note.update_kind !== CHECK_IN_KIND && !callState.on && !speech.playing && !(current && current.engaged)) await say(note.body || note.summary);
           continue;
         }
         addActivity(`${note.app}: ${note.summary}`, 'Note');
@@ -928,10 +1046,15 @@ async function showCalendar() {
   const list = $('events');
   list.replaceChildren();
   let events = [];
+  let error = '';
   try {
-    ({ events = [] } = await (await api('/calendar?days=60')).json());
+    ({ events = [], error = '' } = await (await api('/calendar?days=60')).json());
   } catch {
     list.textContent = 'Couldn’t load the calendar.';
+    return;
+  }
+  if (error) {
+    list.textContent = error.message ?? error;
     return;
   }
   if (!events.length) {
@@ -1131,10 +1254,16 @@ function memoryCard(entity) {
   return card;
 }
 
+let memoryWasRead = true;
+
 function renderMemory() {
   const shown = matchingEntities(memoryEntities, $('memory-search').value);
   if (shown.length) {
     $('memory-list').replaceChildren(...shown.map(memoryCard));
+    return;
+  }
+  if (!memoryWasRead) {
+    $('memory-list').replaceChildren();
     return;
   }
   const empty = document.createElement('div');
@@ -1210,8 +1339,10 @@ async function showMemory() {
   try {
     const answer = await (await api('/memory')).json();
     memoryEntities = answer.entities ?? [];
+    memoryWasRead = !answer.error;
     if (answer.error) memoryStatus(answer.error);
   } catch {
+    memoryWasRead = false;
     memoryStatus('Couldn’t load Arty’s memory.');
   }
   if (!isWanted()) return;
@@ -1432,7 +1563,7 @@ function answerToOpen(key, text) {
   summary.textContent = 'Open the answer';
   const answer = document.createElement('div');
   answer.className = 'later-answer';
-  answer.textContent = text;
+  replyText.show(answer, text);
   details.append(summary, answer);
   return details;
 }
@@ -1537,12 +1668,7 @@ async function makeShare(panel, item, hours) {
 }
 
 async function copyShareLink(url) {
-  try {
-    await globalThis.navigator?.clipboard?.writeText(url);
-    laterStatus('Link copied.');
-  } catch {
-    laterStatus('Couldn’t copy the link; select it and copy it instead.');
-  }
+  laterStatus(await copyText(url) ? 'Link copied.' : 'Couldn’t copy the link; select it and copy it instead.');
 }
 
 function showMadeShare(panel, made, forgetPanel) {
@@ -1626,11 +1752,12 @@ async function loadLater() {
   if ($('later').hidden) return;
   if (openShares.size) readShares().catch(() => {});
   laterGoing = response.ok && laterStillGoing(answer);
-  if (!response.ok) laterStatus(laterFailureText(response.status));
+  if (!response.ok) laterStatus(laterFailureText(response.status, answer));
   const now = JSON.stringify([response.ok, answer.items, answer.jobs]);
   if (now === laterShown) return;
   laterShown = now;
-  renderLater(response.ok ? answer.items : [], response.ok ? answer.jobs : []);
+  if (response.ok) renderLater(answer.items, answer.jobs);
+  else $('later-list').replaceChildren();
 }
 
 const laterWatch = createPoller({
@@ -1862,7 +1989,7 @@ function addRatingButtons(reply, arty) {
 
 // ---------- updates ----------
 
-const UPDATE_KINDS = { alert: 'Alert', approval: 'Approval', answered: 'Answered', reminder: 'Reminder', message: 'Update' };
+const UPDATE_KINDS = { alert: 'Alert', approval: 'Approval', answered: 'Answered', reminder: 'Reminder', message: 'Update', check_in: 'Check-in' };
 let unseenUpdates = 0;
 const ANSWERED_LATER_TITLE = 'Arty got back to you';
 let updateNotification = null;
@@ -1890,10 +2017,12 @@ function updateCard(update, waiting) {
   if (update.message) {
     const body = document.createElement('div');
     body.className = 'body';
-    body.textContent = update.message;
+    replyText.show(body, update.message);
     card.append(body);
   }
-  if (update.task_id && update.actions?.length && waiting.includes(update.task_id)) addTaskButtons(update.task_id, update.actions, card);
+  if (update.task_id && update.actions?.length && waiting.includes(update.task_id)) addTaskButtons(update.task_id, update.actions, card, update.card);
+  const checkIn = update.kind === CHECK_IN_KIND && checkIns.waiting.find((entry) => entry.id === update.check_in);
+  if (checkIn) card.append(h('div', { class: 'check-in-row' }, checkInButtons(checkIn, actOnCheckIn, 'check-in-button')));
   return card;
 }
 
@@ -1902,13 +2031,18 @@ async function showUpdates() {
   setUnseen(0);
   let updates = [];
   let waiting = [];
+  let error = '';
   try {
-    ({ updates = [], waiting = [] } = await (await api('/updates')).json());
+    ({ updates = [], waiting = [], error = '' } = await (await api('/updates')).json());
   } catch {
     list.textContent = 'Couldn’t load updates: the local service isn’t answering.';
     return;
   }
   list.replaceChildren();
+  if (error) {
+    list.textContent = error;
+    return;
+  }
   if (!updates.length) {
     const empty = document.createElement('div');
     empty.className = 'empty';
@@ -1957,12 +2091,18 @@ $('event-form').addEventListener('submit', async (event) => {
 
 $('forget').addEventListener('click', async () => {
   if (current && current.engaged) return;
+  await liveCamera.stop();
   await api(`/reset`, { method: 'POST' }).catch(() => {});
+  clearConversation();
+});
+
+function clearConversation() {
+  liveCamera.keepTo('');
   pictureCards.forget();
   log.replaceChildren();
   showEmpty();
   showStatus([]);
-});
+}
 
 $('hide').addEventListener('click', () => window.arty?.hide());
 
@@ -1989,9 +2129,10 @@ $('reply-instant').addEventListener('click', () => replyMode.set('instant'));
 $('reply-thinking').addEventListener('click', () => replyMode.set('thinking'));
 $('reply-mode').addEventListener('keydown', moveReplyMode);
 $('look').addEventListener('click', askAboutScreen);
+$('live').addEventListener('click', () => withBusy($('live'), () => liveCamera.ask(THIS_CHAT)));
 orb.addEventListener('click', talk);
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && speech.playing) stopSpeaking();
+  if (event.key === 'Escape') escape();
   if (isPresentShortcut(event)) {
     event.preventDefault();
     presentation.toggle();
@@ -2116,7 +2257,25 @@ function connectStatus(text, problem = false) {
   status.classList.toggle('problem', problem);
 }
 
+function firstConnectionIsOpen() {
+  return !$('connect').hidden && $('connect-cancel').hidden;
+}
+
+function leaveConnectForm() {
+  if (!$('connect-cancel').hidden) hideConnect();
+}
+
+function hideTrayPages() {
+  hidePhoneCode();
+  hideChromeSites();
+  hideStarfireLink();
+  hideWakeWords();
+  hideWatchSettings();
+  hideArtyPage();
+}
+
 function showConnect(known, canCancel) {
+  hideTrayPages();
   $('panel').classList.add('connecting');
   $('connect').hidden = false;
   $('connect-cancel').hidden = !canCancel;
@@ -2240,7 +2399,9 @@ async function makePhoneCode() {
 }
 
 async function showPhoneCode() {
+  leaveConnectForm();
   hideWatchSettings();
+  hideArtyPage();
   hidePhoneCode();
   hideChromeSites();
   hideStarfireLink();
@@ -2314,7 +2475,9 @@ async function switchAutomaticBrowsers() {
 }
 
 async function showChromeSites() {
+  leaveConnectForm();
   hideWatchSettings();
+  hideArtyPage();
   hidePhoneCode();
   hideStarfireLink();
   hideWakeWords();
@@ -2367,8 +2530,37 @@ async function loadWakeWords() {
   return answer;
 }
 
+function finishedSpeakingStatus(text, problem = false) {
+  const status = $('finished-speaking-status');
+  status.textContent = text;
+  status.classList.toggle('problem', problem);
+}
+
+async function syncFinishedSpeaking(options = undefined) {
+  const picker = $('finished-speaking');
+  picker.disabled = true;
+  try {
+    const state = await answerOf(await api('/listen/finished-speaking', options));
+    picker.value = state.choice;
+    picker.dataset.saved = state.choice;
+    finishedSpeakingStatus(state.line);
+  } catch (error) {
+    picker.value = picker.dataset.saved || picker.value;
+    finishedSpeakingStatus(`Couldn't reach that setting: ${error.message}`, true);
+  }
+  picker.disabled = !picker.dataset.saved;
+}
+
+function saveFinishedSpeaking() {
+  return syncFinishedSpeaking({
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ choice: $('finished-speaking').value }),
+  });
+}
+
 async function showWakeWords() {
+  leaveConnectForm();
   hideWatchSettings();
+  hideArtyPage();
   hidePhoneCode();
   hideChromeSites();
   hideStarfireLink();
@@ -2376,6 +2568,7 @@ async function showWakeWords() {
   $('wake-words').hidden = false;
   $('wake-words-save').disabled = true;
   wakeWordsStatus('Loading…');
+  syncFinishedSpeaking();
   try {
     wakeWordsStatus(wakeWordsSourceLine(await loadWakeWords()));
   } catch (error) {
@@ -2413,14 +2606,15 @@ async function saveWakeWords(event) {
 }
 
 $('wake-words-form').addEventListener('submit', saveWakeWords);
+$('finished-speaking').addEventListener('change', saveFinishedSpeaking);
 $('wake-words-close').addEventListener('click', hideWakeWords);
 window.arty?.onWakeWords(whenNotPresenting(showWakeWords));
 
 const WATCH_DAYS = [['mon', 'Mon'], ['tue', 'Tue'], ['wed', 'Wed'], ['thu', 'Thu'], ['fri', 'Fri'], ['sat', 'Sat'], ['sun', 'Sun']];
 const DELETE_CONFIRM_MS = 4000;
 
-function watchStatus(text, problem = false) {
-  const status = $('watch-status');
+function watchStatus(text, problem = false, line = 'watch-status') {
+  const status = $(line);
   status.textContent = text;
   status.classList.toggle('problem', problem);
 }
@@ -2432,7 +2626,7 @@ function hideWatchSettings() {
 
 async function watchJson(route, method = 'GET', body = undefined) {
   const options = body === undefined ? { method } : { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
-  const response = await api(route, options);
+  const response = await api(route, options).catch(() => { throw new Error(SERVICE_AWAY); });
   const answer = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(watchSettingsProblem(response.status, answer));
   return answer;
@@ -2522,20 +2716,23 @@ async function changeWatchers(work) {
 }
 
 async function showWatchSettings() {
+  leaveConnectForm();
   hidePhoneCode();
   hideChromeSites();
   hideStarfireLink();
   hideWakeWords();
+  hideArtyPage();
   $('panel').classList.add('showing-watch');
   $('watch-settings').hidden = false;
   watchStatus('Loading…');
+  watchStatus('', false, 'quiet-status');
   pictureCards.status().then((words) => { $('picture-status').textContent = words; });
   try {
     fillQuietHours(await watchJson('/quiet-hours'));
     fillWatchers(await watchJson('/watchers'));
     watchStatus('');
   } catch (error) {
-    watchStatus(`Couldn't reach Arty's local service: ${error.message}`, true);
+    watchStatus(error.message, true);
   }
 }
 
@@ -2547,23 +2744,204 @@ async function saveQuietHours(event) {
   try {
     await watchJson('/quiet-hours', 'PUT', body);
     fillQuietHours(await watchJson('/quiet-hours'));
-    watchStatus('Saved. Quiet hours apply to every app.');
+    watchStatus('Saved. Quiet hours apply to every app.', false, 'quiet-status');
   } catch (error) {
-    watchStatus(error.message, true);
+    watchStatus(error.message, true, 'quiet-status');
   }
+}
+
+function emptyWatcherForm() {
+  for (const id of ['watch-name', 'watch-target', 'watch-interval', 'watch-threshold']) $(id).value = '';
+  $('watch-urgent').checked = false;
 }
 
 async function addWatcher(event) {
   event.preventDefault();
   const body = newWatcherBody({ kind: $('watch-kind').value, name: $('watch-name').value, target: $('watch-target').value,
     interval: $('watch-interval').value, threshold: $('watch-threshold').value, urgent: $('watch-urgent').checked });
-  await changeWatchers(() => watchJson('/watchers', 'POST', body));
+  let said = '';
+  try {
+    const added = await watchJson('/watchers', 'POST', body);
+    said = `Added “${added.name || body.name || 'the watcher'}”.`;
+    emptyWatcherForm();
+    fillWatchers(await watchJson('/watchers'));
+    watchStatus(said);
+  } catch (error) {
+    watchStatus(said ? `${said} The list couldn’t be read again: ${error.message}` : error.message, true);
+  }
 }
 
 $('quiet-form').addEventListener('submit', saveQuietHours);
 $('watch-form').addEventListener('submit', addWatcher);
 $('watch-close').addEventListener('click', hideWatchSettings);
 window.arty?.onWatchSettings(whenNotPresenting(showWatchSettings));
+
+function hideArtyPage() {
+  $('panel').classList.remove('showing-arty');
+  $('arty-page').hidden = true;
+  $('arty-page-body').replaceChildren();
+}
+
+function showArtyPage(render) {
+  hideTrayPages();
+  leaveConnectForm();
+  const page = document.createElement('div');
+  $('arty-page-body').replaceChildren(page);
+  $('panel').classList.add('showing-arty');
+  $('arty-page').hidden = false;
+  return render(page, new BrainPages());
+}
+
+const showOwnPc = () => showArtyPage(renderOwnPc);
+const showArtySettings = () => showArtyPage(renderSettingsHome);
+
+$('arty-page-body').addEventListener('keydown', (event) => {
+  if (event.defaultPrevented && !isPresentShortcut(event)) event.stopPropagation();
+});
+$('arty-page-close').addEventListener('click', hideArtyPage);
+window.arty?.onOwnPc(whenNotPresenting(showOwnPc));
+window.arty?.onArtySettings(whenNotPresenting(showArtySettings));
+
+const THIS_CHAT = 'here';
+const liveCamera = new LiveCamera({ api: new BrainPages(), onSaid: (text) => add('arty', text) });
+window.arty?.onScreenLocked(() => liveCamera.stop());
+
+async function offerLiveCamera() {
+  const view = await liveCamera.view().catch(() => null);
+  $('live').hidden = view?.enabled !== true;
+}
+
+const checkInAnswers = new BrainPages();
+let ringPlayer = null;
+let ringQuietTimer = null;
+
+function quietRing() {
+  clearTimeout(ringQuietTimer);
+  ringPlayer?.pause();
+  ringPlayer = null;
+}
+
+function soundRing() {
+  quietRing();
+  ringPlayer = new Audio(ringSound());
+  ringPlayer.loop = true;
+  ringPlayer.play()?.catch((error) => console.warn(`the ring made no sound: ${error.message}`));
+  ringQuietTimer = setTimeout(quietRing, RING_SOUND_MS);
+}
+
+function drawRing(entry) {
+  $('check-in-ring').hidden = !entry;
+  $('check-in-ring-text').textContent = entry ? entry.title : '';
+  if (!entry) {
+    quietRing();
+    return;
+  }
+  soundRing();
+  if (document.hidden) window.arty?.show();
+}
+
+function drawWaitingCheckIns(waiting) {
+  $('check-in-bar').hidden = !waiting.length;
+  $('check-in-bar').replaceChildren(...checkInRows(waiting, actOnCheckIn, showCheckIns));
+}
+
+const checkIns = new CheckInWatch({
+  ask: (method, path, body) => checkInAnswers.request(method, path, body),
+  drawWaiting: drawWaitingCheckIns,
+  drawRing,
+  ringsHere: () => readSetting(CHECK_IN_RINGS_STORAGE_KEY, false),
+  isPresenting: () => presentation.on,
+  isInCall: () => callState.on,
+  isBusy: () => Boolean(speech.playing || (current && current.engaged)),
+  now: () => Date.now(),
+  setTimer: (callback, ms) => setTimeout(callback, ms),
+  clearTimer: (timer) => clearTimeout(timer),
+});
+
+async function startCheckIn(entry, by) {
+  if (callState.on) throw new Error('You are in a call with Arty. Hang up first.');
+  if (current && current.engaged) throw new Error('Arty is still answering. Start it when that is done.');
+  if (speech.playing) await stopSpeaking();
+  await liveCamera.stop();
+  const { opening, audio } = await checkInAnswers.request('POST', `/check-ins/${entry.id}/start`, { ...(entry.due ? { due: entry.due } : {}), by });
+  hideTrayPages();
+  showView(null);
+  clearConversation();
+  if (by === 'call') beginCall('Arty called');
+  if (audio) enqueueSpeech(audio);
+  if (current && current.kind === 'wake') current.controller.abort();
+  add('arty', opening);
+  if (!audio) settle();
+  input.focus();
+}
+
+async function carryOutCheckIn(entry, step) {
+  if (step === 'start' || step === 'start-now') await startCheckIn(entry, 'chat');
+  else if (step === 'delete') await checkInAnswers.request('DELETE', `/check-ins/${entry.id}`);
+  else await checkInAnswers.request('POST', `/check-ins/${entry.id}/${step}`, step === 'skip' ? { due: entry.due } : {});
+}
+
+async function actOnCheckIn(entry, step) {
+  try {
+    await carryOutCheckIn(entry, step);
+  } catch (error) {
+    showToast(error.message);
+  }
+  await checkIns.refresh();
+  if (!$('arty-page').hidden && $('arty-page-body').querySelector('.check-ins')) await showCheckIns();
+  if (!$('updates').hidden) await showUpdates();
+}
+
+async function answerRing() {
+  const entry = checkIns.ringing;
+  if (!entry) return;
+  checkIns.done.add(checkInKey(entry));
+  checkIns.stopRinging();
+  try {
+    await startCheckIn(entry, 'call');
+  } catch (error) {
+    showToast(error.message);
+  }
+  await checkIns.refresh();
+}
+
+async function renderCheckIns(container) {
+  container.classList.add('check-ins');
+  const ring = { isOn: readSetting(CHECK_IN_RINGS_STORAGE_KEY, false), onChange: (isOn) => {
+    saveSetting(CHECK_IN_RINGS_STORAGE_KEY, isOn);
+    checkIns.changed();
+  } };
+  try {
+    const { check_ins: listed = [] } = await checkInAnswers.request('GET', '/check-ins');
+    drawCheckIns(container, listed, actOnCheckIn, ring);
+  } catch (error) {
+    container.replaceChildren(h('h2', {}, 'Check-ins'), h('p', { class: 'error-text', role: 'alert' }, error.message));
+  }
+}
+
+const showCheckIns = () => showArtyPage(renderCheckIns);
+
+$('check-in-answer').addEventListener('click', answerRing);
+$('check-in-decline').addEventListener('click', () => checkIns.endRing('declined').catch((error) => showToast(error.message)));
+window.arty?.onCheckIns(whenNotPresenting(showCheckIns));
+
+let pcView = {};
+
+function showPcHolder(view = pcView) {
+  pcView = view;
+  const line = presentation.on ? '' : holderLine(view);
+  const banner = $('pc-holder');
+  banner.hidden = !line;
+  banner.replaceChildren(...(line ? [h('span', { class: 'update-text' }, line),
+    h('button', { type: 'button', class: 'update-open', onclick: showOwnPc }, 'Open')] : []));
+}
+
+const holderFeed = new HolderFeed(new BrainPages(), showPcHolder);
+
+function followPcHolder() {
+  if (document.hidden) holderFeed.stop();
+  else holderFeed.start();
+}
 
 async function start() {
   presentation.start();
@@ -2573,11 +2951,17 @@ async function start() {
   settle();
   showEmpty();
   const known = await waitForConnection();
+  if (known) noteServiceAnswered();
+  else add('error', SERVICE_AWAY);
   const staleCallCheck = known ? endCallLeftOpen() : Promise.resolve(false);
   if (known && !known.configured) {
     showConnect(known, false);
     return;
   }
+  followPcHolder();
+  checkIns.start();
+  offerLiveCamera();
+  document.addEventListener('visibilitychange', followPcHolder);
   await loadModels();
   for (let attempt = 0; attempt < SERVICE_WAIT_ATTEMPTS && !(await loadHistory()); attempt += 1) {
     await pause(SERVICE_RETRY_MS);
@@ -2589,8 +2973,6 @@ async function start() {
   listenForWake();
   watchNotifications();
 }
-
-start();
 
 let linkCodeTimer = null;
 
@@ -2634,7 +3016,9 @@ async function switchAutomaticLink() {
 }
 
 async function showStarfireLink() {
+  leaveConnectForm();
   hideWatchSettings();
+  hideArtyPage();
   hidePhoneCode();
   hideChromeSites();
   hideWakeWords();
@@ -2690,3 +3074,5 @@ $('update-dismiss').addEventListener('click', () => {
   showUpdateNotice(null);
 });
 window.arty?.onUpdateNotice(showUpdateNotice);
+
+start();

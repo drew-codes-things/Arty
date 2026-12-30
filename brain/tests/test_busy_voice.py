@@ -47,6 +47,7 @@ import safety  # noqa: E402
 import turn_trace  # noqa: E402
 import weather  # noqa: E402
 import web_pages  # noqa: E402
+from watched_calls import setUpModule  # noqa: E402,F401
 
 BUSY = {"arty_spoken": True, "arty_quick_first": None, "arty_busy_voice": True}
 RESULTS = ("1. All about lists\n   https://one.example/lists\n   python lists\n2. More lists\n   https://two.example/lists\n   python lists\n"
@@ -855,7 +856,7 @@ class StepsOfTheOtherPlaces(unittest.TestCase):
         def slow(*_args):
             turn.time.pass_by(9)
             return "Sent to Sam."
-        asked = unittest.mock.Mock(**{"run.background": False})
+        asked = unittest.mock.Mock(chat_approved=None, **{"run.background": False})
         with Spoken() as turn, unittest.mock.patch.object(agent_loop.app_actions, "prepare", return_value=unittest.mock.Mock(card="email Sam", needs_own_words=())), \
                 unittest.mock.patch.object(agent_loop, "typed_by_user", return_value=[]), \
                 unittest.mock.patch.object(agent_loop, "with_auto_ask", return_value="email Sam"), \

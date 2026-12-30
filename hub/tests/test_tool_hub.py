@@ -168,6 +168,15 @@ class RunningHub(unittest.TestCase):
         self.assertEqual(request(self.port, "POST", "/fake/beside", {}, extra_headers={"X-Arty-Home-Address": home}), (200, home))
         self.assertEqual(request(self.port, "POST", "/fake/beside", {"arty/home_address": home, "_meta": {"arty/home_address": home}}), (200, "nothing"))
 
+    def test_the_press_a_yes_was_for_goes_beside_the_call_and_never_as_an_argument(self):
+        press = "Delete%20account"
+        self.assertEqual(request(self.port, "POST", "/fake/beside", {}, extra_headers={"X-Arty-Approved-Press": press}), (200, press))
+        self.assertEqual(request(self.port, "POST", "/fake/beside", {"arty/approved_press": press, "approved_press": press}), (200, "nothing"))
+
+    def test_what_was_last_seen_of_a_file_goes_beside_the_call_and_never_as_an_argument(self):
+        self.assertEqual(request(self.port, "POST", "/fake/beside", {}, extra_headers={"X-Arty-Last-Seen": "ab12"}), (200, "ab12"))
+        self.assertEqual(request(self.port, "POST", "/fake/beside", {"arty/last_seen": "ab12"}), (200, "nothing"))
+
     def test_every_tool_is_a_post_path_with_its_description_and_body_schema(self):
         spec = self.spec()
         self.assertEqual(set(spec["paths"]), {"/echo", "/add", "/stock", "/fetch", "/read_document", "/fail", "/crash",

@@ -57,7 +57,7 @@ export async function renderTasks(container, api) {
     return failed(container, "Tasks", error, reload);
   }
   const form = simpleForm(
-    field("New background task", h("textarea", { name: "instructions", rows: "2", required: true, placeholder: "e.g. Find three good Proxmox backup guides and summarise them" })),
+    field("New background task", h("textarea", { name: "instructions", rows: "2", required: true, placeholder: "e.g. Find three good Proxmox backup guides" })),
     "Start",
     async ({ instructions }) => {
       await api.createTask(instructions);
@@ -83,7 +83,7 @@ function taskCard(task, api, reload, sharesChanged) {
       if (isQuestion && !guard.isReady()) return undefined;
       return withBusy(event.currentTarget, async () => {
         try {
-          showToast(await api.decideTask(task.id, action) || `${label}: sent`);
+          showToast(await api.decideTask(task.id, action, "", task.waiting?.card) || `${label}: sent`);
         } finally {
           reload();
         }
@@ -150,7 +150,7 @@ export async function renderCalendar(container, api) {
   }
   const form = simpleForm([
     field("What", h("input", { type: "text", name: "title", required: true, placeholder: "e.g. Dentist" })),
-    field("When", h("input", { type: "text", name: "when", required: true, placeholder: "e.g. Tuesday 3pm, every Monday 6pm" })),
+    field("When", h("input", { type: "text", name: "when", required: true, placeholder: "e.g. every Monday 6pm" })),
     field("Where (optional)", h("input", { type: "text", name: "location" })),
   ], "Add event", async ({ title, when, location }) => {
     showToast(await api.addEvent(title, when, location) || "Added");
@@ -336,7 +336,7 @@ function lectureCard(lecture, api) {
     open, body);
 }
 
-function deviceUse(device) {
+export function deviceUse(device) {
   const lastUsed = formatMoment(fromUnixSeconds(device.last_used));
   return lastUsed ? `Last used ${lastUsed}` : "Never used";
 }

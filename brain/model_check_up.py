@@ -1,8 +1,10 @@
+import functools
 import json
 import logging
 import re
 import threading
 import time
+from collections.abc import Callable
 from typing import NamedTuple
 
 import agent_loop
@@ -12,11 +14,14 @@ import connections
 import engine_guard
 import fact_check
 import fail_cases
+import gpu_queue
+import leak_guard
 import memory_questions
 import model_choice
 import model_levels
 import models
 import notify
+import online_models
 import reply_wait
 import secret_scrub
 import turn_compare
@@ -60,10 +65,15 @@ STARTED = "I'm checking what {model} can do now. It takes up to three minutes, a
 RESULT_TITLE = "Arty: check-up of {model}"
 RESULT = "Done. {levels}."
 NOT_FINISHED = "It didn't finish ({reason}), so nothing changed."
+GAVE_WAY = "Arty was needed, so the check-up stopped and starts again by itself later"
 A_CHECK_UP = r"(?:the\s+|a\s+|your\s+|another\s+)?"
 ASKED_FOR = chat_switch.command_pattern(
     rf"(?:run|do|start|repeat)\s+{A_CHECK_UP}model\s+check[- ]?up|"
     rf"(?:run|do|start|repeat)\s+{A_CHECK_UP}check[- ]?up\s+(?:on|of)\s+(?:your|the|this)\s+model")
+AFTER_UPDATE = "check_up_after_update"
+WRITTEN_NO = "false"
+UNCLEAR_SWITCH = "%s in brain.json is %s, which is neither true nor false, so no check-up starts by itself after an update"
+IDLE_SECONDS, LOOK_EVERY_SECONDS = 300, 60
 NOT_FOUND = 404, {"error": {"message": "not found"}}
 latest: dict = {}
 latest_lock = threading.Lock()
@@ -71,6 +81,15 @@ latest_lock = threading.Lock()
 
 class TooSlow(Exception):
     pass
+
+
+class GaveWay(Exception):
+    pass
+
+
+class GivingWay(NamedTuple):
+    is_needed: Callable[[], bool]
+    start_again: Callable[[], None]
 
 
 class ToolCase(NamedTuple):
@@ -195,7 +214,7 @@ def says_unknown(text: str) -> bool:
 
 
 def start_thread(work) -> None:
-    threading.Thread(target=work, name="model-check-up", daemon=True).start()
+    threading.Thread(target=leak_guard.on_its_own(work), name="model-check-up", daemon=True).start()
 
 
 def ask_engine(model: str, messages: list, tools: list, as_json: bool, seconds: float) -> dict:
@@ -210,11 +229,13 @@ def ask_engine(model: str, messages: list, tools: list, as_json: bool, seconds: 
     return answer.get("message") or {}
 
 
-def scores_of(model: str, ask, clock=time.monotonic) -> dict[str, float]:
+def scores_of(model: str, ask, clock=time.monotonic, giving_way: GivingWay | None = None) -> dict[str, float]:
     deadline, scores = clock() + MOST_SECONDS, {}
     for feature, cases in CASES.items():
         grades = []
         for case in cases:
+            if giving_way and giving_way.is_needed():
+                raise GaveWay(GAVE_WAY)
             reply = ask(model, **case.asked(), seconds=max(1.0, deadline - clock()))
             if clock() >= deadline:
                 raise TooSlow(TOO_SLOW)
@@ -239,18 +260,22 @@ def level_words(levels: dict[str, str]) -> str:
     return ", ".join(f"{model_levels.ADJUSTABLE[feature]}: {level}" for feature, level in levels.items())
 
 
-def run_check_up(model: str, config: dict) -> None:
+def run_check_up(model: str, config: dict, giving_way: GivingWay | None = None) -> bool:
     is_main = model == config["model"]
     try:
-        levels_before = model_levels.saved_levels(model)
+        levels_before, slips_before = model_levels.saved_levels(model), model_levels.slips_of(model)
         turn_compare.make_room(model)
         digest = model_levels.digest_of(model)
         if not digest:
             raise LookupError(GONE if digest is None else UNKNOWN_BUILD)
-        scores = scores_of(model, ask_engine)
-        levels = model_levels.save_check_up(model, digest, scores, time.time(), levels_before)
+        scores = scores_of(model, ask_engine, giving_way=giving_way)
+        levels = model_levels.save_check_up(model, digest, scores, time.time(), levels_before, slips_before)
         noted(state=DONE, finished=time.time(), scores=scores, levels=levels)
         tell(model, RESULT.format(levels=level_words(levels).capitalize()))
+    except GaveWay:
+        log.info("the check-up of %s gave way and starts again later", model)
+        noted(state=FAILED, finished=time.time(), error=GAVE_WAY)
+        return True
     except Exception as error:  # noqa: BLE001
         log.exception("the check-up of %s didn't finish", model)
         reason = secret_scrub.error_text(error)
@@ -264,6 +289,7 @@ def run_check_up(model: str, config: dict) -> None:
             log.exception("couldn't bring the main model back after the check-up of %s", model)
         finally:
             fail_cases.replay_running.release()
+    return False
 
 
 def local_name(wanted) -> str:
@@ -275,7 +301,7 @@ def local_name(wanted) -> str:
     return found
 
 
-def start(wanted, config: dict) -> str:
+def start(wanted, config: dict, giving_way: GivingWay | None = None) -> str:
     if turn_limits.test_mark():
         raise ApiError(409, NOT_IN_A_TEST)
     model = local_name(wanted)
@@ -287,7 +313,8 @@ def start(wanted, config: dict) -> str:
 
     def work():
         began.set()
-        run_check_up(model, config)
+        if run_check_up(model, config, giving_way):
+            giving_way.start_again()
 
     try:
         with latest_lock:
@@ -312,6 +339,72 @@ def start_for_a_pick(model: str) -> None:
     start_thread(work)
 
 
+@functools.cache
+def note_an_unclear_switch(value: str) -> None:
+    log.warning(UNCLEAR_SWITCH, AFTER_UPDATE, value)
+
+
+def starts_after_an_update(config: dict) -> bool:
+    value = config.get(AFTER_UPDATE, True)
+    if value is True:
+        return True
+    is_a_plain_no = value is None or value == 0 or (isinstance(value, str) and value.strip().lower() == WRITTEN_NO)
+    if not is_a_plain_no:
+        note_an_unclear_switch(repr(value))
+    return False
+
+
+def runs_on_the_owners_engine(model: str) -> bool:
+    return bool(model) and not models.is_remote(model) and online_models.find(model) is None and not models.is_manual_rpc_model(model)
+
+
+def is_machine_idle(quiet_for) -> bool:
+    return quiet_for() >= IDLE_SECONDS and not reply_wait.is_replying() and gpu_queue.is_quiet()
+
+
+def giving_way_to_the_owner(quiet_for, started_before: str) -> GivingWay:
+    def start_again():
+        model_levels.note_started_by_itself(started_before)
+        start_thread(lambda: check_after_an_update(quiet_for))
+    return GivingWay(lambda: not is_machine_idle(quiet_for), start_again)
+
+
+def is_settled_after_an_update(quiet_for) -> bool:
+    config = connections.load_config()
+    model = config.get("model", "")
+    if model_levels.started_by_itself_for() == model_levels.release():
+        return True
+    if not starts_after_an_update(config) or not runs_on_the_owners_engine(model) or not is_machine_idle(quiet_for):
+        return False
+    if model_levels.was_checked_in_this_release(model):
+        return True
+    local_name(model)
+    if turn_compare.gpu_busy(config) is not None or fail_cases.replay_running.locked():
+        return False
+    before = model_levels.started_by_itself_for()
+    model_levels.note_started_by_itself(model_levels.release())
+    try:
+        start(model, config, giving_way_to_the_owner(quiet_for, before))
+    except BaseException:
+        model_levels.note_started_by_itself(before)
+        raise
+    log.info("started a check-up of %s, which had none since the update", model)
+    return True
+
+
+def check_after_an_update(quiet_for, sleep=time.sleep) -> None:
+    model_levels.release()
+    is_settled = False
+    while not is_settled:
+        sleep(LOOK_EVERY_SECONDS)
+        try:
+            is_settled = is_settled_after_an_update(quiet_for)
+        except ApiError as error:
+            log.info("no check-up after the update yet: %s", error)
+        except Exception:  # noqa: BLE001
+            log.exception("couldn't tell whether the main model needs a check-up after the update")
+
+
 def asked_reply(said: str, config: dict) -> str | None:
     if not chat_switch.is_a_plain_command(said) or (asked := ASKED_FOR.match(said)) is None or asked["negated"]:
         return None
@@ -324,7 +417,7 @@ def asked_reply(said: str, config: dict) -> str | None:
 def report() -> dict:
     with latest_lock:
         last = json.loads(json.dumps(latest)) or None
-    return {"check_up": last, "never_adjusted": list(model_levels.NEVER_ADJUSTED),
+    return {"check_up": last, "after_update": starts_after_an_update(connections.load_config()), "never_adjusted": list(model_levels.NEVER_ADJUSTED),
             "models": [{"model": name, "label": models.display_name(name), **model_levels.shown(name)}
                        for name in turn_compare.local_chat_names()]}
 

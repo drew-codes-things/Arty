@@ -65,9 +65,18 @@ Without systemd it prints the line that starts the tunnel instead.
   record stay, so opening it again is quick; delete those in the Cloudflare dashboard.
 - **Cloudflare Access is not set up by this command.** The brain's key is then the only lock, and the few routes that
   work without Arty's key can be reached by anyone: `/health`, `/v1/identity`, linking a phone or device (`/link/phone/`,
-  `/v1/device/start`, `/v1/device/token`, `/v1/device/approver`), the static files in `/ios/` and `/artybox/`, and those that
+  `/v1/device/start`, `/v1/device/token`, `/v1/device/approver`), the static files in `/ios/`, `/authorise` and `/artybox/`, and those that
   ask for their own token: share, file and task links (`/shared/`, `/arty-files/`, `/hooks/tasks/`) and alerts
   (`/hooks/alert`, `/hooks/notify`). Add Access with steps 3 to 10 below for the second lock.
+
+---
+
+## The WhatsApp Bot
+
+Only for the official route of the [WhatsApp bot](../chat-bots/whatsapp/README.md), whose messages come in as calls from
+WhatsApp. Give it a hostname of its own on the tunnel, with the path `^/whatsapp$` and the bot's address and port (`8092`) as the
+service, and nothing else on that hostname. WhatsApp can't send an Access service token, so an Access application on that hostname
+needs a Bypass policy for this path. The bot itself then turns away every call that isn't signed with your app secret.
 
 ---
 
@@ -110,6 +119,10 @@ files need their own Access application that lets them through:
    iPhone its own service token if you want to be able to revoke it separately.
 
 Check it: `/ios/` loads without the token, and `/v1/models` still gets Cloudflare's 401/403 without it.
+
+The page that approves a new computer (`/authorise`) needs the same to open away from home: one more application like
+step 6, named "Arty sign-in", with path `authorise`. It holds no keys either, and asks for the Access id and secret beside
+the app key.
 
 ### Linking phones by QR code
 

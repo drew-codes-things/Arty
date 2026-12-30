@@ -47,7 +47,8 @@ SLIPS = slips(OFTEN_MISTYPED)
 
 
 def as_meant(text: str) -> str:
-    return "".join([SLIPS.get(part, part) for part in WORDS_AND_GAPS.findall(text)])
+    parts = WORDS_AND_GAPS.findall(text)
+    return text if SLIPS.keys().isdisjoint(parts) else "".join([SLIPS.get(part, part) for part in parts])
 
 
 def without_marks(text: str) -> str:

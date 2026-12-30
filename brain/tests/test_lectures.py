@@ -49,6 +49,7 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(outcome["status"], "done")
         self.assertEqual(outcome["cards"], 1)  # the card without a question is dropped
         self.assertIn("Is UDP reliable?", personal.quiz_next("networking basics"))
+        self.assertEqual(len(personal.notes_from_outside()), 1)
 
     def test_a_recording_with_no_speech_fails_clearly(self):
         lecture = lectures.add(self.recording["id"], "Silent")

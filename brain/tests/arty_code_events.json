@@ -1,0 +1,14 @@
+{
+  "init": {"type": "system", "subtype": "init", "session_id": "20261223-174200-104233", "model": "outside/local/a-model", "cwd": "", "permission_mode": "auto-edit", "tools": ["read_file", "write_file", "edit_file", "multi_edit", "list_files", "search", "run_command", "command_output", "stop_command", "todo_write", "web_fetch", "explore", "web_search", "http_check"]},
+  "user": {"type": "user", "text": ""},
+  "text": {"type": "text", "text": ""},
+  "tool_use": {"type": "tool_use", "id": "call_0", "name": "", "input": {}},
+  "tool_result": {"type": "tool_result", "tool_use_id": "call_0", "name": "", "content": "", "is_error": false},
+  "permission": {"type": "permission", "request_id": "258a6bdbb130", "kind": "permission", "question": "", "details": "", "text": ""},
+  "permission_answered": {"type": "permission_answered", "request_id": "258a6bdbb130", "allow": false, "by": "the API"},
+  "result": {"type": "result", "is_error": false, "result": "", "session_id": "20261223-174200-104233", "model": "outside/local/a-model", "checks": [], "checks_green": true},
+  "error": {"type": "error", "text": ""},
+  "note": {"type": "note", "text": ""},
+  "status": {"type": "status", "mode": "auto-edit", "text": "Mode: auto-edit"},
+  "ended": {"type": "ended", "exit_code": 0}
+}

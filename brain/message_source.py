@@ -4,6 +4,7 @@ import unicodedata
 from dataclasses import dataclass
 
 import named_model
+import online_sharing
 import plugin_names
 import policy
 import quick_first
@@ -249,7 +250,7 @@ def asked_for_the_words(reply_before: str) -> bool:
 
 
 def showed_a_card(reply_before: str) -> bool:
-    said = quick_first.without_a_fixed_line(reply_before).strip()
+    said = quick_first.without_a_fixed_line(online_sharing.without_notes_to_the_person(reply_before.strip())).strip()
     return said.count(policy.QUESTION_START) == 1 and bool(policy.APPROVAL_ASKED.match(said))
 
 

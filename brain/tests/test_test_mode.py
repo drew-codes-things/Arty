@@ -53,6 +53,7 @@ import tryouts  # noqa: E402
 import turn_limits  # noqa: E402
 import turn_sources  # noqa: E402
 import wake_pc  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 BRAIN = Path(__file__).resolve().parents[1]
 SENDS = {"to": "sam@example.com", "subject": "Lunch", "body": "See you at noon."}
@@ -68,8 +69,9 @@ SAVE_WORDS = {
 }
 CARRIES_THE_MARK = ("carrying(", "copy_context().run", "keeping_the_tool(", "limits)", "self._run,", "start_thread")
 THREADS_THAT_NEED_NO_MARK = {
-    "alerts.py": 1, "brain.py": 9, "connection_test.py": 1, "crisis_meaning.py": 1, "engine_guard.py": 1, "fail_cases.py": 1, "held_actions.py": 1, "keepalive.py": 1, "model_choice.py": 3,
-    "model_check_up.py": 1, "models.py": 1, "online_calls.py": 1, "pc_turn.py": 1, "picture_service.py": 1, "reply_wait.py": 1, "scheduler.py": 1,
+    "alerts.py": 1, "arty_code.py": 1, "arty_code_jobs.py": 1, "arty_code_server.py": 2, "arty_code_worker.py": 1,
+    "brain.py": 9, "connection_test.py": 1, "crisis_meaning.py": 1, "engine_extras.py": 1, "engine_guard.py": 1, "extra_runtimes.py": 1, "fail_cases.py": 1, "first_run.py": 1, "held_actions.py": 1, "keepalive.py": 1, "live_camera.py": 2, "model_choice.py": 3,
+    "memory_undo.py": 1, "model_check_up.py": 1, "models.py": 1, "online_calls.py": 1, "pc_turn.py": 1, "pc_watch.py": 1, "picture_service.py": 1, "reply_wait.py": 1, "scheduler.py": 1,
     "speaking_voice.py": 1, "turn_compare.py": 1}
 
 
@@ -247,8 +249,8 @@ class NothingStaysBehind(TryoutTurns):
         self.assertEqual(self.live_snapshot(), before)
 
     def test_every_state_file_goes_through_the_tests_own_place(self):
-        stays_live = {"crisis_meaning.py", "expiry.py", "fail_cases.py", "held_actions.py", "made_moves.py", "owner_watchers.py", "outbound_watch.py", "persona_state.py", "quiet_hours.py",
-                      "room_notes.py", "store.py", "unread_time.py"}
+        stays_live = {"crisis_meaning.py", "expiry.py", "fail_cases.py", "held_actions.py", "made_moves.py", "owner_watchers.py", "outbound_watch.py", "pc_takeover.py", "persona_state.py", "quiet_hours.py",
+                      "room_notes.py", "setup_settings.py", "store.py", "unread_time.py"}
         missing = [path.name for path in BRAIN.glob("*.py") if path.name not in stays_live
                    and re.search(r"/srv/ai/(?:brain/state|memory)/[\w.-]+", path.read_text()) and "tryout_places.place(" not in path.read_text()]
         self.assertEqual(missing, [])
@@ -287,7 +289,7 @@ class NothingLeaves(TryoutTurns):
     def test_power_and_a_tool_nobody_listed_are_held_back(self):
         for name in (RESTART, BRAND_NEW):
             with self.subTest(tool=name):
-                self.chat(f"please run {name} now", script=(calls(name, query="media"),), test=TEST_ID)
+                self.chat(f"please run {name} on media now", script=(calls(name, query="media"),), test=TEST_ID)
                 self.assertTrue(self.tool_results()[-1].startswith(reply_rules.NOT_SENT_IN_A_TEST))
         self.assertEqual(self.sent, [])
 
@@ -296,8 +298,8 @@ class NothingLeaves(TryoutTurns):
         self.assertEqual([route for route, _ in self.sent], ["/research/web_search"])
 
     def test_a_reply_with_a_note_about_a_held_step_keeps_what_it_read(self):
-        asked = f"run {BRAND_NEW}, then search the web for lighthouses"
-        answer = self.chat(asked, script=(calls(BRAND_NEW, query="beds"), calls(SEARCH, query="lighthouses"),
+        asked = f"run {RESTART}, then search the web for lighthouses"
+        answer = self.chat(asked, script=(calls(RESTART, query="media"), calls(SEARCH, query="lighthouses"),
                                           {"role": "assistant", "content": "All sorted."}), test=TEST_ID)
         self.assertIn(reply_rules.NOT_SENT_IN_A_TEST, answer)
         kept = {}

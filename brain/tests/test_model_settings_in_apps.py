@@ -133,6 +133,9 @@ class Connections(SettingsCase):
         settings = provider_settings(address, CHAT, **changes)
         return self.save("connections", {"providers": {**self.value("providers", "connections"), PROVIDER: settings}})
 
+    def replace(self, **changes):
+        return self.save_agreed("connections", {"providers": {PROVIDER: provider_settings(ADDRESS, CHAT, **changes)}})
+
     def shown(self):
         return self.value("providers", "connections")[PROVIDER]
 
@@ -327,10 +330,10 @@ class Connections(SettingsCase):
 
     def test_a_replaced_key_is_not_put_back(self):
         self.add()
-        self.add(key=OTHER_KEY)
+        self.replace(key=OTHER_KEY)
         status, answer = self.undo(self.versions()[0]["id"])
         self.assertEqual((status, answer.get("problems")), (400, {"providers": settings_book.NEW_KEY_STAYS}))
-        self.add(key=SERVICE_KEY, name="Renamed")
+        self.replace(key=SERVICE_KEY, name="Renamed")
         self.assertEqual(self.undo(self.versions()[0]["id"])[0], 200)
         self.assertEqual((self.shown()["name"], online_models.find(NAME).key), ("Acme", SERVICE_KEY))
 
@@ -345,7 +348,7 @@ class Connections(SettingsCase):
     def test_a_change_of_only_the_key_is_noticed_by_another_device(self):
         self.add()
         opened = self.view("connections")["revision"]
-        self.assertEqual(self.add(key=OTHER_KEY)[0], 200)
+        self.assertEqual(self.replace(key=OTHER_KEY)[0], 200)
         self.assertNotEqual(self.view("connections")["revision"], opened)
         self.assertEqual(online_models.find(NAME).key, OTHER_KEY)
 
@@ -356,6 +359,35 @@ class Connections(SettingsCase):
         self.assertIn("key", self.undo(version)[1]["problems"][f"providers/{PROVIDER}"])
         self.assertEqual(self.undo(version, keys={PROVIDER: SERVICE_KEY})[0], 200)
         self.assertEqual(online_models.find(NAME).key, SERVICE_KEY)
+
+    def test_a_connection_that_comes_back_says_its_extra_headers_have_to_be_typed_again(self):
+        self.add(headers={"X-Team": SECRET})
+        asked = self.save("connections", {"providers": {}})[1]["asks"][0]["sentence"]
+        self.assertIn("extra headers", asked)
+        self.save_agreed("connections", {"providers": {}})
+        status, view = self.undo(self.versions()[0]["id"], keys={PROVIDER: SERVICE_KEY})
+        self.assertEqual(status, 200, view)
+        self.assertIn("X-Team", view["warning"])
+        self.assertIn("Acme", view["warning"])
+        self.assertEqual(self.shown()["header_names"], [])
+        self.assertNotIn(SECRET, (self.folder / "state" / "versions.json").read_text())
+
+    def test_a_connection_without_extra_headers_comes_back_without_a_warning(self):
+        self.add()
+        self.assertNotIn("headers", self.save("connections", {"providers": {}})[1]["asks"][0]["sentence"])
+        self.save_agreed("connections", {"providers": {}})
+        self.assertEqual(self.undo(self.versions()[0]["id"], keys={PROVIDER: SERVICE_KEY})[1]["warning"], "")
+
+    def test_undoing_only_the_removal_of_extra_headers_says_why_it_cannot(self):
+        self.add(headers={"X-Team": SECRET})
+        self.replace(headers={})
+        status, answer = self.undo_at_once()
+        self.assertEqual(status, 400, answer)
+        self.assertIn("X-Team", answer["problems"]["version"])
+
+    def undo_at_once(self):
+        version = self.versions()[0]["id"]
+        return self.ask("POST", f"/versions/{version}/undo", {"revision": self.view("connections")["revision"], "via": "iphone"})
 
 
 if __name__ == "__main__":

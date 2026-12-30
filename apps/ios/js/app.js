@@ -7,11 +7,15 @@ import { renderUndo } from "./undopage.js";
 import { renderNotificationSwitches } from "./notifications.js";
 import { renderConfidenceSetting } from "./confidencesetting.js";
 import { renderWakeWords } from "./wakewords.js";
+import { renderModelTier } from "./modeltier.js";
 import { renderPictureStatus } from "./pictures.js";
 import { renderQuietHours } from "./quiethours.js";
+import { renderCheckIns, startCheckIn } from "./checkins.js";
 import { renderWatchers } from "./watchersettings.js";
 import { renderPersonaFile } from "./personafilepage.js";
-import { renderSettingsHome } from "./settingspages.js";
+import { renderPlugins } from "./pluginspage.js";
+import { renderHomeVoice } from "./homevoicepage.js";
+import { renderExtraRuntimes, renderSettingsHome } from "./settingspages.js";
 import { renderSetup } from "./setup.js";
 import { approveElsewhereLink, readAuthoriseCode, renderApproveElsewhere, renderAuthorise, setupHint, withoutAuthoriseCode } from "./authorise.js";
 import { renderApproveComputer } from "./approvecomputer.js";
@@ -25,14 +29,21 @@ import { createConnectionNotice } from "./connection.js";
 import { ConversationStore, droppedNotice } from "./conversations.js";
 import { NATIVE_SETTINGS, nativeApp } from "./native.js";
 import { NativeInbox } from "./nativeinbox.js";
+import { HolderFeed, holderLine } from "./ownpc.js";
+import { renderOwnPc } from "./ownpcpage.js";
 
 const storage = window.localStorage;
 const native = nativeApp();
 const byId = (id) => document.getElementById(id);
+const OWN_PC = "Arty's PC";
+const CHECK_INS = "Check-ins";
+const EXTRA_RUNTIMES = "Extra runtimes";
+const EXTRA_RUNTIMES_HASH = "#extra-runtimes";
 const VIEWS = ["chat", "updates", "tasks", "calendar", "more"];
 const MORE_PAGES = { schedules: renderSchedules, lectures: renderLectures, memory: renderMemory, later: renderLater, undo: renderUndo, devices: renderDevices,
   computers: renderComputers, wakewords: renderWakeWords, quiethours: renderQuietHours, watchers: renderWatchers,
-  personafile: renderPersonaFile, settings: renderSettingsHome,
+  checkins: (page, api) => renderCheckIns(page, api, openCheckIn),
+  personafile: renderPersonaFile, plugins: renderPlugins, homevoice: renderHomeVoice, ownpc: renderOwnPc, settings: renderSettingsHome, extras: renderExtraRuntimes,
   approve: (page, api) => renderApproveComputer(page, api, byId("authorise")) };
 
 const state = { api: null, chat: null, updates: null, view: "chat", appUpdate: null };
@@ -64,9 +75,9 @@ function renderMore(container) {
     } });
   container.replaceChildren(
     sectionHead("More"),
-    h("ul", { class: "menu" }, page("schedules", "Schedules"), page("lectures", "Lectures"), page("memory", "Memory"),
-      page("later", "Answer later"), page("undo", "Undo"), page("devices", "Approved devices"), page("computers", "Computers"), page("wakewords", "Wake words"),
-      page("quiethours", "Quiet hours"), page("watchers", "Watchers"), page("personafile", "Persona file"), page("settings", "Arty's settings"),
+    h("ul", { class: "menu" }, page("schedules", "Schedules"), page("checkins", CHECK_INS), page("lectures", "Lectures"), page("memory", "Memory"),
+      page("later", "Answer later"), page("undo", "Undo"), page("devices", "Approved devices"), page("computers", "Computers"), page("ownpc", OWN_PC), page("wakewords", "Wake words"),
+      page("quiethours", "Quiet hours"), page("watchers", "Watchers"), page("personafile", "Persona file"), page("plugins", "Plugins"), page("homevoice", "Home Assistant"), page("settings", "Arty's settings"),
       native ? page("approve", "Approve a computer") : "",
       h("li", {}, native ? h("button", { type: "button", onclick: () => native.post({ kind: "openArtyBox" }).catch((error) => showToast(error.message)) }, "ArtyBox")
         : h("a", { href: ARTYBOX_PATH, class: "menu-link" }, "ArtyBox"))),
@@ -75,6 +86,7 @@ function renderMore(container) {
     native ? "" : h("label", { class: "toggle" }, h("span", {}, "Tell me about new versions"), updateCheck),
     ...renderConfidenceSetting(storage),
     ...renderNotificationSwitches(storage),
+    renderModelTier(state.api, storage),
     renderPictureStatus(state.api),
     ...connectionNotes(),
     twoStepButton("Forget the keys on this iPhone", "Tap again to forget them", () => forget(forgetSettings), "button"),
@@ -103,6 +115,36 @@ function openMorePage(container, key, label) {
   const page = h("div");
   container.replaceChildren(back, page);
   MORE_PAGES[key](page, state.api);
+}
+
+function openCheckIn(started) {
+  state.chat.openStarted(started);
+  showView("chat");
+}
+
+function showCheckIns() {
+  showView("more");
+  openMorePage(byId("view-more"), "checkins", CHECK_INS);
+}
+
+async function startFromNotification({ id, due }) {
+  try {
+    openCheckIn(await startCheckIn(state.api, id, due));
+  } catch (error) {
+    showCheckIns();
+    throw error;
+  }
+}
+
+function showHolder(view) {
+  const line = holderLine(view);
+  const banner = byId("pc-holder");
+  banner.hidden = !line;
+  banner.replaceChildren(...(line ? [h("span", { class: "update-text" }, line),
+    h("button", { type: "button", class: "update-open", onclick: () => {
+      showView("more");
+      openMorePage(byId("view-more"), "ownpc", OWN_PC);
+    } }, "Open")] : []));
 }
 
 let offeredFacts = [];
@@ -193,6 +235,7 @@ function startApp(api) {
   });
   state.updates = new UpdatesFeed({
     api, storage, container: byId("view-updates"), badge: byId("updates-badge"), isShowing: () => state.view === "updates" && !document.hidden,
+    checkIns: { open: openCheckIn, show: showCheckIns },
   });
   for (const tab of document.querySelectorAll(".tab")) tab.addEventListener("click", () => showView(tab.dataset.view));
   byId("open-chats").addEventListener("click", openDrawer);
@@ -202,15 +245,22 @@ function startApp(api) {
     state.chat.newChat();
     showView("chat");
   });
+  const holder = new HolderFeed(api, showHolder);
   document.addEventListener("visibilitychange", () => {
     if (native) tellNativeHowItStands();
-    if (document.hidden) return state.updates.stop();
+    if (document.hidden) {
+      holder.stop();
+      return state.updates.stop();
+    }
+    holder.start();
     return state.updates.start();
   });
   state.chat.start();
   state.updates.start();
+  holder.start();
   if (native) return startNativeParts();
   startUpdateChecks();
+  openLinkedPage();
   offerAuthorise(api);
 }
 
@@ -243,7 +293,14 @@ function startNativeParts() {
   native.on("lecture", ({ problem }) => { if (problem) showUntilDismissed(problem); });
   notice.probe().catch((error) => showToast(error.message));
   tellNativeHowItStands();
-  new NativeInbox({ native, chat: state.chat, showView }).open();
+  new NativeInbox({ native, chat: state.chat, showView, checkIns: { start: startFromNotification, show: showCheckIns } }).open();
+}
+
+function openLinkedPage() {
+  if (window.location.hash !== EXTRA_RUNTIMES_HASH) return;
+  window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  showView("more");
+  openMorePage(byId("view-more"), "extras", EXTRA_RUNTIMES);
 }
 
 function offerAuthorise(api) {

@@ -5,6 +5,15 @@
 Jobs are things Arty does on its own at set times, which you set up just by asking in a chat. They run on the same
 scheduler as reminders. Everything they tell you arrives in Updates in the phone and desktop apps.
 
+**Where to find it:**
+
+- **Setting one up, changing or pausing it:** in a chat, in any app. Nothing else is needed.
+- **Seeing what is planned:** ask "list my jobs", or open **More > Schedules** on the iPhone or **Schedules** in the Android app. There you can
+  also cancel one. Arty Desktop has no such page.
+- **Watchers and quiet hours:** on the iPhone, **More > Watchers** and **More > Quiet hours**. In Arty Desktop, the menu of its icon near the
+  clock, **Quiet hours and watchers…**. The Android app has no page for them.
+- **Digests and check-ins:** no page of their own. Ask in a chat, or use the [API](API.md).
+
 ## What you can ask for
 
 | You say | What Arty sets up |
@@ -54,11 +63,16 @@ have on", "ask me on Sundays how the week went". Without days Arty asks once whi
 | "Cancel my check-ins", "stop checking in with me", "I don't want check-ins any more" | all of them stop at once, and Arty says how many. They are paused, so one can be resumed; "delete all my check-ins" deletes them |
 | "Start my check-in", "skip my check-in", "go on with my check-ins" | starts it here now, leaves this one out, or goes back to the usual days |
 
-- **At the time** your apps say "Your check-in is ready", never what it is about. Opening it starts a chat with a greeting and
-  one question. If you asked for it, the greeting says how many things are in your calendar and how many tasks are open, as
+- **At the time** your apps say "Your check-in is ready", never what it is about. Say "start my check-in" in a
+  chat and Arty begins with a greeting and one question; no app opens that chat by itself yet. If you asked for it, the greeting says how many things are in your calendar and how many tasks are open, as
   numbers only. For a subject of your own the model may write the question; code checks it and uses a plain one when it does
   not fit, when the graphics card is busy or when the main model is a remote one.
 - **A call** needs an app that can ring. Until one can, it comes as a message, and Arty says so once.
+- **On the iPhone** More, then Check-ins lists them, with a switch, Delete, **Start** and **Skip**, and a waiting one has the
+  same two buttons in Updates. Start opens a new chat with the question. The native app shows a notification with Start
+  and Skip. It never rings: iOS lets an app that isn't open ring only through push, which needs a paid Apple developer
+  account. iOS also decides when the app may look for news, so the notification can be late; one that is past due by then
+  makes no sound. While you are on a call with Arty there, no check-in comes in between.
 - **Missed**: after 30 minutes without an answer it waits as past due, one entry for each check-in, and it is never sent late.
   The same goes for quiet hours, a call, a meeting in your calendar and a time when Arty was switched off.
 - **Three missed in a row** (switched off does not count): Arty asks once whether to go on, and comes once a week until you

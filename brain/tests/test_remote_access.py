@@ -874,7 +874,7 @@ class CommandLine(unittest.TestCase):
         page = (SCRIPT.parents[1] / "docs" / "cloudflare.md").read_text(encoding="utf-8")
         told = page.split("**Cloudflare Access is not set up by this command.**")[1].split("## Setup")[0]
         for route in ("/health", "/v1/identity", "/v1/device/start", "/v1/device/token", "/v1/device/approver", "/link/phone/", "/hooks/alert",
-                      "/hooks/notify", "/hooks/tasks/", "/ios/", "/artybox/", "/shared/", "/arty-files/"):
+                      "/hooks/notify", "/hooks/tasks/", "/ios/", "/authorise", "/artybox/", "/shared/", "/arty-files/"):
             self.assertIn(f"`{route}`", told)
 
     def test_it_starts_and_wants_exactly_one_thing_to_do(self):

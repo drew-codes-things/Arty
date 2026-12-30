@@ -5,6 +5,7 @@ import coding
 import fresh
 import models
 import question_kinds
+import task_link_tokens
 from settings import PUBLIC_URL
 from reply_rules import NOTES_HEADER, NOT_RUN_AGAIN, TOOL_FAILED
 
@@ -212,10 +213,9 @@ def parse_arguments(raw):
 
 
 def task_links(task: dict, actions: list[tuple[str, str]]) -> list[dict]:
-    """Buttons for a paused task: a callback ("t:<id>:<action>") the phone and desktop apps answer through the task
-    API, and the equivalent home-network /hooks link."""
-    return [{"label": label, "callback": f"t:{task['id']}:{action}",
-             "url": f"{PUBLIC_URL}/hooks/tasks/{task['id']}/{action}?token={task['token']}"} for label, action in actions]
+    card = (task["waiting"] or {}).get("card") or ""
+    return [{"label": label, "callback": f"t:{task['id']}:{action}:{card}",
+             "url": f"{PUBLIC_URL}/hooks/tasks/{task['id']}/{action}?token={task_link_tokens.token_for(task, action)}"} for label, action in actions]
 
 
 ON_THE_WEB = re.compile(r"\b(site|website|web|browser|desktop|page|account|google|gmail|linkedin|captcha|\w+\.(com|co|org|net|io|uk))\b",

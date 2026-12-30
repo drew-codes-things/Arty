@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import memory_recall
+import secret_scrub
 import tryout_places
 
 log = logging.getLogger("brain")
@@ -91,6 +92,14 @@ def key_file() -> Path:
 
 
 def message_mark(text: str) -> str:
+    return mark_of_words(secret_scrub.scrubbed_for_saving(text or ""))
+
+
+def marks_of_saved(text: str) -> frozenset[str]:
+    return frozenset((mark_of_words(text), message_mark(text)))
+
+
+def mark_of_words(text: str) -> str:
     normalised = " ".join(str(text or "").split())
     if len(memory_recall.query_terms(normalised)) < FEWEST_MARKED_WORDS:
         return ""
@@ -328,13 +337,13 @@ def leave_out(new_marks, forgotten_facts=(), cut_recent: bool = False) -> Outcom
                    signature_ids=signatures.ids_by_fact)
 
 
-def correct_instead(signature_ids: list[str]) -> None:
+def correct_instead(signature_ids: list[str], cut_recent: bool = True) -> None:
     taken_back = {signature_id for signature_id in signature_ids if signature_id}
     try:
         with _lock:
             earlier = saved()
             kept = [entry for entry in signature_entries(earlier) if entry[0] not in taken_back]
-            write_state(written_state(earlier, [], Signatures(kept, [], earlier.get("key_check")), cut=True))
+            write_state(written_state(earlier, [], Signatures(kept, [], earlier.get("key_check")), cut=cut_recent))
     except (UnreadableLeftOut, OSError) as error:
         log.error("couldn't turn %d model forget(s) into corrections, so they stay forgotten: %s", len(signature_ids), error)
 
@@ -356,7 +365,7 @@ def added_in_tool_call(arguments) -> list[tuple[str, str]]:
 
 
 def is_left_out(record: dict, left: LeftOut) -> bool:
-    return bool(left.marks) and message_mark(record.get("user", "")) in left.marks
+    return bool(left.marks) and not left.marks.isdisjoint(marks_of_saved(record.get("user", "")))
 
 
 def is_said_in_one_sentence(signature: frozenset[str], text: str, key: bytes) -> bool:

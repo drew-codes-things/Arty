@@ -297,6 +297,11 @@ class Routes(Server):
         self.assertEqual(self.call("POST", "/v1/memory/forget-recent", {})[0], 503)
         self.assertEqual(self.call("GET", "/v1/memory/facts")[0], 503)
 
+    def test_reading_all_of_it_without_the_store_is_told_in_plain_words(self):
+        self.memory.fail_on = "read_graph"
+        status, reply = self.call("GET", "/v1/memory")
+        self.assertEqual((status, reply["error"]["message"]), (503, brain.MEMORY_DOWN))
+
     def test_the_docs_describe_the_page(self):
         docs = API_DOCS.read_text()
         for needle in ("GET /v1/memory/facts", "POST /v1/memory/forget-recent", "background"):

@@ -23,6 +23,7 @@ for key, name in (("BRAIN_DB", "arty.db"), ("BRAIN_FILES", "files"), ("STYLE_FIL
 
 import agent_loop  # noqa: E402
 import app_actions  # noqa: E402
+import asked_calls  # noqa: E402
 import brain  # noqa: E402
 import held_actions  # noqa: E402
 import home_assistant  # noqa: E402
@@ -32,6 +33,7 @@ import own_calendar  # noqa: E402
 import own_drive  # noqa: E402
 import policy  # noqa: E402
 import shortcuts  # noqa: E402
+import understanding  # noqa: E402
 import web_app_tools  # noqa: E402
 from fake_app_servers import FakeCalDav, FakeDrive, FakeImap, FakeSmtp  # noqa: E402
 from native_tools import BACKGROUND_ONLY_EXCLUDED, NATIVE_TOOLS  # noqa: E402
@@ -276,9 +278,10 @@ class ChatApproval(AppTestCase):
         super().setUp()
         self.mail()
         offline_turns(self)
-        patcher = unittest.mock.patch.object(held_actions, "window_seconds", return_value=0)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for patcher in (unittest.mock.patch.object(held_actions, "window_seconds", return_value=0),
+                        unittest.mock.patch.object(understanding, "is_on", return_value=False)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def turn(self, conversation, *replies):
         with unittest.mock.patch.object(brain.connections, "http_json", side_effect=TimedEngine(*replies)):
@@ -325,7 +328,7 @@ class ChatApproval(AppTestCase):
         reply = self.turn(conversation + [{"role": "user", "content": "yes"}], call("email_send", **changed))
         self.assertEqual(self.smtp.messages, [])
         self.assertIn("hunter2", reply)
-        self.assertTrue(reply.startswith("Before I do that, I need your OK"))
+        self.assertTrue(reply.startswith(f"{asked_calls.IT_CHANGED.format(what='body')}\n\nBefore I do that, I need your OK"), reply)
 
     def test_anything_but_a_plain_yes_sends_nothing(self):
         conversation, _ = self.asked()

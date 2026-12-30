@@ -282,6 +282,17 @@ class Routes(Server):
         self.assertEqual(self.post("add", {"entity": "Rowan"})[0], 400)
         self.assertEqual(self.post("rename", {"entity": "Rowan"})[0], 404)
 
+    def test_no_log_line_names_a_fact_or_who_it_is_about(self):
+        with self.assertLogs(level="DEBUG") as seen:
+            self.post("add", {"entity": "Biscuit", "fact": "Likes cheese"})
+            self.post("add", {"entity": "Biscuit", "fact": "Sleeps a lot"})
+            self.post("edit", {"entity": "Biscuit", "old": "Likes cheese", "new": "Likes ham"})
+            self.post("delete", {"entity": "Biscuit", "fact": "Likes ham"})
+            self.post("delete", {"entity": "Biscuit"})
+        self.assertEqual(len([line for line in seen.output if "from an app" in line]), 5)
+        for word in ("Biscuit", "cheese", "ham", "Sleeps"):
+            self.assertNotIn(word, "\n".join(seen.output))
+
     def test_an_odd_whitespace_fact_is_deleted_through_the_route(self):
         self.memory.entities.append({"name": "Sam", "entityType": "person", "observations": ["Two  spaces\there"]})
         self.assertEqual(self.post("delete", {"entity": "Sam", "fact": "Two  spaces\there"}), (200, {"entity": "Sam", "removed": "fact"}))

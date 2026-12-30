@@ -13,6 +13,7 @@ isolated_state.isolate()
 tearDownModule = isolated_state.clear
 
 from scripted_world import agent_loop, background_tasks, brain, connections  # noqa: E402
+from watched_calls import setUpModule  # noqa: E402, F401
 
 import browser_sight  # noqa: E402
 import native_calls  # noqa: E402
@@ -47,9 +48,11 @@ class EveryTool(unittest.TestCase):
         self.sent, self.ran = [], []
         for patch in (unittest.mock.patch.object(connections, "hub", hub),
                       unittest.mock.patch.object(connections, "http_json", side_effect=self.answer),
+                      unittest.mock.patch.object(connections, "load_config", return_value={"model": "m"}),
                       unittest.mock.patch.object(connections.tryout_tools, "held", return_value=None),
                       unittest.mock.patch.object(native_calls, "native_tool_result", side_effect=self.run_native),
                       unittest.mock.patch("tool_sandbox.refusal", return_value=""),
+                      unittest.mock.patch("page_grading.refusal", return_value=None),
                       unittest.mock.patch("tool_sandbox.run_confined", side_effect=lambda name, act, *rest: act()),
                       unittest.mock.patch("shopping.fetch_tool_text", return_value="read")):
             self.enterContext(patch)
@@ -84,7 +87,7 @@ class EveryTool(unittest.TestCase):
     def test_a_stored_call_runs_only_with_what_a_tool_declares(self):
         for name, declared in self.of_the_hub.items():
             self.sent.clear()
-            background_tasks.approved_call_result({"name": name, "arguments": self.with_undeclared(declared)})
+            background_tasks.approved_call_result({"name": name, "arguments": self.with_undeclared(declared)}, background_tasks.Job({"messages": []}))
             self.assert_only_declared([body for body, _ in self.sent], declared, name)
 
     def test_an_own_tool_gets_only_what_it_declares(self):
@@ -106,7 +109,7 @@ class EveryTool(unittest.TestCase):
                 unittest.mock.patch.object(brain.policy, "approval_reason", side_effect=lambda name, arguments, *rest: judged.append(arguments)), \
                 unittest.mock.patch.object(brain, "know_the_page"), unittest.mock.patch.object(connections, "load_config", return_value={}):
             for name, declared in self.of_the_hub.items():
-                if name in brain.browser_apps.TOOLS | brain.browser_sight.TOOLS:
+                if name in brain.browser_apps.TOOLS | brain.browser_sight.TOOLS | brain.open_page.TOOLS:
                     continue
                 self.sent.clear()
                 judged.clear()
@@ -127,6 +130,23 @@ class EveryTool(unittest.TestCase):
         connections.hub.call("workspace__browser_grade", {"url": "http://192.168.7.20/"}, home_address="http://192.168.7.20")
         body, headers = self.sent[0]
         self.assertEqual((body, headers[connections.HOME_ADDRESS_HEADER]), ({"url": "http://192.168.7.20/"}, "http://192.168.7.20"))
+
+    def test_the_press_a_yes_was_for_goes_beside_the_call(self):
+        typing = {"target": "2", "text": "bye", "submit": True}
+        connections.hub.call("workspace__browser_type", typing, approved_press="Delete%20account")
+        connections.hub.call("workspace__browser_type", {**typing, "approved_press": "Delete%20account"})
+        (body, headers), (plain, plain_headers) = self.sent
+        self.assertEqual((body, plain, headers[connections.APPROVED_PRESS_HEADER]), (typing, typing, "Delete%20account"))
+        self.assertNotIn(connections.APPROVED_PRESS_HEADER, plain_headers)
+
+    def test_what_was_last_seen_of_a_file_goes_beside_the_call(self):
+        saving = {"path": "notes.txt", "content": "tea"}
+        with connections.only_if_still("ab12"):
+            connections.hub.call("workspace__write_file", saving)
+        connections.hub.call("workspace__write_file", saving)
+        (body, headers), (plain, plain_headers) = self.sent
+        self.assertEqual((body, plain, headers[connections.LAST_SEEN_HEADER]), (saving, saving, "ab12"))
+        self.assertNotIn(connections.LAST_SEEN_HEADER, plain_headers)
 
 
 if __name__ == "__main__":

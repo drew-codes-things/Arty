@@ -32,22 +32,28 @@ from collections import defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE.parent / "shared"))
+
+import arty_bot  # noqa: E402
+from arty_bot import (BRAIN_TIMEOUT_SECONDS, BUTTON_NO_BRAIN, CARD_BUTTON, CARD_BUTTONS, CARD_BUTTONS_WHEN_CUT, CARD_CUT_MARK, CARD_ID,  # noqa: E402
+                      CARD_OPEN_THE_APP, CARD_WAIT_SECONDS, FENCE, FENCE_LINE, GROUPS_PATH, NETWORK_ERRORS, NOT_ANSWERS, OTHER_PERSON_NOTE,
+                      PENDING, SHARED_PLACE_NOTE, TASK_CARD_KIND, as_asked, as_file_part, as_history, load_config, multipart, new_cards,
+                      quoted, save_json, trimmed, trouble_line, upload_to_brain, with_unseen_shown, without_quotes)
+
 OWNER_FILE = HERE / "owner.txt"
 OFFSET_FILE = HERE / ".offset"
 CARDS_FILE = HERE / "sent-cards.json"
 GROUP_CHECKS_FILE = HERE / "group-checks.json"
-HISTORY_MESSAGES = 8  # sent with each message: 8 to 12 (see trimmed)
-HISTORY_STEP_MESSAGES = 4
+UNANSWERED_FILE = HERE / "unanswered.json"
 TELEGRAM_LIMIT = 4096
+MARKUP = re.compile(r"^[ \t]*```(?P<language>[^\n`]{0,60})\n(?P<block>.+?)\n[ \t]*```[ \t]*$|^(?P<table>\|[^\n]*\|[ \t]*(?:\n\|[^\n]*\|[ \t]*)+)$"
+                    r"|`(?P<code>[^`\n]+)`|(?<!\w)\*\*(?=\S)(?P<bold>[^*\n]+)(?<=\S)\*\*(?!\w)"
+                    r"|\[(?P<words>[^\]\n]+)\]\((?P<address>https?://[^\s)]+)\)|^#{1,6} +(?P<heading>[^\n]+)$", re.DOTALL | re.MULTILINE)
+SHOWN_AS = {"block": "pre", "table": "pre", "code": "code", "bold": "bold", "heading": "bold"}
 POLL_SECONDS = 25  # home routers drop idle connections; longer waits kept failing with "read timed out"
-BRAIN_TIMEOUT_SECONDS = 900
 TELEGRAM_NOTE = ("You are replying on Telegram. Keep replies short (under 1500 characters unless asked for more) "
                  "and use plain text: no markdown tables or headings.")
-SHARED_PLACE_NOTE = "This chat is shared: other people can read Arty's replies here."
-OTHER_PERSON_NOTE = "This message passes on words written by someone other than the owner."
-PASSED_ON_FIELD = "passed_on"
 PRIVATE_CHAT = "private"
-GROUPS_PATH = "/v1/groups"
 GROUP_MEMORY_ON = ("Group memory is on: from now on I remember simple things each person here tells me about themselves, only for them and only in "
                    "this group, and anyone can say \"what do you know about me here\", \"forget what I said\" or \"don't remember me\".")
 GROUP_MEMORY_OFF = "Group memory is off, and I've deleted everything I kept about people in this group."
@@ -63,38 +69,40 @@ GROUP_COMMAND = re.compile(r"/groupmemory(?:@(?P<bot>\w+))?(?:\s+(?P<state>on|of
 GROUP_COMMAND_HELP = "Send /groupmemory on or /groupmemory off."
 GROUP_COMMAND_IN_PRIVATE = ("Send /groupmemory on in the group itself. Here, /groupmemory lists the groups where it is on, and "
                             "/groupmemory off with a group's number switches it off there.")
+FILE_FAILED = "I couldn't get that file from Telegram to my brain, so this isn't answered. Send it again in a moment."
+RESTARTED = ("I was restarted before I finished with this message. I may have done part of what you asked for, so check before you "
+             "send it again.")
+CANT_READ = "I can't read this kind of message. Send me words, a picture, a voice note, a video or a file."
+UNREADABLE_KINDS = ("location", "venue", "contact", "poll", "dice", "game", "story")
+STOPPED_TOO_LATE = "That answer is nearly finished, so I can't stop it any more."
+NOTHING_TO_STOP = "I'm not working on an answer here."
+STOP_FAILED = "I couldn't reach my brain to stop it. Send stop again in a moment."
 GONE_STATUSES = ("left", "kicked")
 GONE_ERRORS = ("forbidden", "chat not found", "upgraded to a supergroup", "user not found", "member not found", "participant_id_invalid")
+STOP_WORD = re.compile(r"stop[.!]*", re.IGNORECASE)
 QUOTE_ENTITIES = {"blockquote", "expandable_blockquote"}
-NOT_OWN_WORDS_ENTITIES = QUOTE_ENTITIES | {"code", "pre", "text_mention"}
+OWN_ENTITIES = {"mention", "hashtag", "cashtag", "bot_command", "url", "email", "phone_number", "bold", "italic", "underline",
+                "strikethrough", "spoiler", "code", "text_link", "text_mention", "custom_emoji"}
+NOT_A_FACT_ABOUT_THEM_ENTITIES = {"code", "text_mention"}
+OWN_MESSAGE_FIELDS = {
+    "message_id", "message_thread_id", "direct_messages_topic", "is_topic_message", "from", "sender_boost_count", "sender_tag", "chat",
+    "date", "edit_date", "is_from_offline", "has_protected_content", "is_paid_post", "paid_star_count", "reply_to_message",
+    "external_reply", "quote", "reply_to_story", "text", "entities", "link_preview_options", "effect_id", "media_group_id",
+    "photo", "voice", "audio", "video", "video_note", "animation", "document", "sticker", "has_media_spoiler",
+    "caption", "caption_entities", "show_caption_above_media"}
+RECORDED_BY_THE_SENDER = ("voice", "video_note")
 FORWARD_MARKERS = ("forward_origin", "forward_from", "forward_from_chat", "forward_from_message_id", "forward_sender_name",
                    "forward_signature", "forward_date", "is_automatic_forward")
 
 
-NETWORK_ERRORS = (OSError, http.client.HTTPException, ValueError, RuntimeError)
 RETRY_SECONDS = 5
-CARD_ID = re.compile(r"[0-9a-f]{16}")
-CARD_CALLBACK = re.compile(rf"c:({CARD_ID.pattern}):(allow|deny)")
+TRIES_TO_SEND = 5
+TOO_MANY_REQUESTS, FIRST_SERVER_ERROR = 429, 500
+UNKNOWN_TOKEN = (401, 404)
+TOKEN_REFUSED = ("Telegram doesn't know this bot token. Copy it again from @BotFather into TELEGRAM_BOT_TOKEN in config.env "
+                 "(PufferPanel > Files), then start again.")
 CARD_TEXT_CHARS = 3500
-CARD_WAIT_SECONDS = 50
-CARD_BUTTONS = (("Allow", "allow"), ("Deny", "deny"))
-CARD_BUTTONS_WHEN_CUT = (("Deny", "deny"),)
-CARD_HEADING = "Arty wants your OK (task #{task}):"
-CARD_CUT_MARK = "... [cut here]"
-CARD_OPEN_THE_APP = "This card is too long to show here, so it can't be allowed here. Open the Arty app to read all of it and answer."
-TASK_CARD_KIND = "task"
-PENDING = "pending"
 VIA = "telegram"
-
-
-def load_config(path: Path):
-    if not path.exists():
-        return
-    for line in path.read_text().splitlines():
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            key, value = line.split("=", 1)
-            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
 load_config(HERE / "config.env")
@@ -110,7 +118,6 @@ BRAIN_URL = os.environ.get("BRAIN_URL", "http://127.0.0.1:8081/v1/chat/completio
 BRAIN_BASE = BRAIN_URL.split("/v1/", 1)[0]
 CLIENT_NAME = "telegram"
 TELEGRAM_FILE_LIMIT = 20 * 1024 * 1024  # bots may only download files up to 20 MB
-DOWNLOAD_LINK = re.compile(r"!?\[([^\]]*)\]\((https?://[^)\s]+?(/arty-files/[^)\s]+))\)")
 UPLOAD_KINDS = {"jpg": ("sendPhoto", "photo"), "jpeg": ("sendPhoto", "photo"), "png": ("sendPhoto", "photo"),
                 "webp": ("sendPhoto", "photo"), "gif": ("sendAnimation", "animation"), "mp4": ("sendVideo", "video"),
                 "mov": ("sendVideo", "video"), "webm": ("sendVideo", "video")}
@@ -123,6 +130,8 @@ ATTACHMENT_KINDS = [("voice", "voice-note.ogg", "audio/ogg"), ("audio", "audio.m
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
 log = logging.getLogger("arty-telegram")
 histories: dict[int, list] = defaultdict(list)
+running_turns: dict[int, str] = {}
+unheard: dict[int, str] = {}
 group_histories: dict[tuple[int, int], list] = defaultdict(list)
 groups_with_memory: set[str] = set()
 groups_lock = threading.Lock()
@@ -130,15 +139,22 @@ owner_seen: dict[int, float] = {}
 checks_lock = threading.Lock()
 
 
-def as_history(asked: dict, passes_on: bool) -> dict:
-    return {**asked, PASSED_ON_FIELD: True} if passes_on else asked
+class TelegramError(RuntimeError):
+    def __init__(self, method: str, status: int, answer: dict):
+        super().__init__(f"{method}: {answer.get('description') or f'error {status}'}")
+        self.status = status
+        self.wait_seconds = (answer.get("parameters") or {}).get("retry_after") or 0
+
+    def may_pass(self) -> bool:
+        return self.status == TOO_MANY_REQUESTS or self.status >= FIRST_SERVER_ERROR
 
 
-def trimmed(history: list) -> list:
-    """Cuts the conversation back to HISTORY_MESSAGES in one go once it's grown by HISTORY_STEP_MESSAGES.
-    Its start then stays put for a few messages, so the brain's cached prompt stays valid; dropping the
-    oldest message every time would make the model re-read the whole conversation on every message."""
-    return history[-HISTORY_MESSAGES:] if len(history) > HISTORY_MESSAGES + HISTORY_STEP_MESSAGES else history
+def json_object(raw: bytes) -> dict:
+    try:
+        found = json.loads(raw or b"{}")
+    except ValueError:
+        return {}
+    return found if isinstance(found, dict) else {}
 
 
 def telegram(method: str, http_timeout: int = 30, **params):
@@ -148,22 +164,48 @@ def telegram(method: str, http_timeout: int = 30, **params):
         with urllib.request.urlopen(request, timeout=http_timeout) as response:
             body = json.loads(response.read())
     except urllib.error.HTTPError as error:
-        body = json.loads(error.read() or b"{}")
+        raise TelegramError(method, error.code, json_object(error.read())) from error
     if not body.get("ok"):
-        raise RuntimeError(f"{method}: {body.get('description')}")
+        raise TelegramError(method, body.get("error_code") or 0, body)
     return body["result"]
 
 
+def send_message(**params) -> dict:
+    tries_left = TRIES_TO_SEND
+    while True:
+        tries_left -= 1
+        try:
+            return telegram("sendMessage", **params)
+        except (OSError, http.client.HTTPException, TelegramError) as error:
+            may_pass = not isinstance(error, TelegramError) or error.may_pass()
+            if not tries_left or not may_pass:
+                raise
+            log.warning("sending again after a failure: %s", error)
+            time.sleep(getattr(error, "wait_seconds", 0) or RETRY_SECONDS)
+
+
 def ask_brain(messages: list[dict], chat_id: int) -> str:
-    body = json.dumps({"model": "Arty", "messages": messages, "client": CLIENT_NAME, "chat_id": f"{CLIENT_NAME}-{chat_id}",
-                       "from_owner": True}).encode()
-    request = urllib.request.Request(BRAIN_URL, data=body, headers={"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"})
+    turn_id = uuid.uuid4().hex
+    running_turns[chat_id] = turn_id
     try:
-        with urllib.request.urlopen(request, timeout=BRAIN_TIMEOUT_SECONDS) as response:
-            return json.loads(response.read())["choices"][0]["message"]["content"].strip() or "(no reply)"
-    except (OSError, KeyError, ValueError) as error:  # OSError covers URLError, timeouts and dropped connections
+        return arty_bot.ask_brain(BRAIN_URL, API_KEY, CLIENT_NAME, messages, chat_id, turn_id)
+    except (OSError, http.client.HTTPException, LookupError, ValueError) as error:
         log.error("brain request failed: %s", error)
-        return f"I couldn't reach my brain just now ({error}). The AI server may be switched off."
+        return trouble_line(error)
+    finally:
+        running_turns.pop(chat_id, None)
+
+
+def stop_turn(chat_id: int, turn_id: str) -> str | None:
+    try:
+        status, body = brain_call("POST", f"/v1/chat/turns/{turn_id}/stop", {"chat_id": f"{CLIENT_NAME}-{chat_id}"})
+    except NETWORK_ERRORS as error:
+        log.warning("couldn't stop an answer: %s", error)
+        return STOP_FAILED
+    if status != 200:
+        log.warning("the brain answered %s when stopping an answer", status)
+        return STOP_FAILED
+    return None if body.get("stopped") else STOPPED_TOO_LATE
 
 
 def task_action(task_id: int, action: str) -> str:
@@ -177,51 +219,33 @@ def task_action(task_id: int, action: str) -> str:
     except urllib.error.HTTPError as error:
         fallback = f"Error {error.code}"
         return json_message(error.read(), fallback, fallback)
-    except (urllib.error.URLError, TimeoutError) as error:
-        return f"Couldn't reach the AI server ({error})."
+    except (OSError, http.client.HTTPException) as error:
+        log.warning("a task button didn't reach the brain: %s", error)
+        return BUTTON_NO_BRAIN
 
 
 def brain_call(method: str, path: str, body: dict | None = None, http_timeout: int = 30) -> tuple[int, dict]:
-    data = json.dumps(body).encode() if body is not None else None
-    request = urllib.request.Request(f"{BRAIN_BASE}{path}", data=data, method=method,
-                                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"})
-    try:
-        with urllib.request.urlopen(request, timeout=http_timeout) as response:
-            return response.status, json.loads(response.read() or b"{}")
-    except urllib.error.HTTPError as error:
-        try:
-            return error.code, json.loads(error.read() or b"{}")
-        except ValueError:
-            return error.code, {}
+    return arty_bot.brain_call(BRAIN_BASE, API_KEY, method, path, body, http_timeout)
 
 
 def answer_card(card_id: str, answer: str) -> tuple[str, dict | None]:
-    try:
-        status, body = brain_call("POST", f"/v1/allow-cards/{card_id}/{answer}", {"via": VIA})
-    except NETWORK_ERRORS as error:
-        return f"Couldn't reach the AI server ({error}).", None
-    card = body.get("card") if isinstance(body.get("card"), dict) else None
-    message = body.get("message") if isinstance(body.get("message"), str) else ""
-    if not message and isinstance(body.get("error"), dict):
-        message = str(body["error"].get("message") or "")
-    return message or (card or {}).get("line") or f"Error {status}", card
+    return arty_bot.answer_card(brain_call, VIA, card_id, answer)
 
 
 def is_too_long_to_show(card: dict) -> bool:
-    return len(str(card.get("text", ""))) > CARD_TEXT_CHARS
+    return length(with_unseen_shown(str(card.get("text", "")))) > CARD_TEXT_CHARS
 
 
 def shown_words(card: dict) -> str:
     if not is_too_long_to_show(card):
-        return str(card.get("text", ""))
-    words, room = str(card.get("short") or card["text"]), CARD_TEXT_CHARS - len(CARD_OPEN_THE_APP) - len("\n\n")
-    kept = words if len(words) <= room else words[:room - len(CARD_CUT_MARK)] + CARD_CUT_MARK
+        return with_unseen_shown(str(card.get("text", "")))
+    words, room = with_unseen_shown(str(card.get("short") or card["text"])), CARD_TEXT_CHARS - len(CARD_OPEN_THE_APP) - len("\n\n")
+    kept = words if length(words) <= room else fitting(words, room - len(CARD_CUT_MARK)) + CARD_CUT_MARK
     return f"{kept}\n\n{CARD_OPEN_THE_APP}"
 
 
 def card_text(card: dict) -> str:
-    text = f"{CARD_HEADING.format(task=card.get('task_id'))}\n{shown_words(card)}"
-    return text if card.get("state") == PENDING else f"{text}\n\n{card.get('line', '')}"
+    return arty_bot.card_text(card, shown_words(card))
 
 
 def card_markup(card_id: str, buttons=CARD_BUTTONS) -> dict:
@@ -229,19 +253,11 @@ def card_markup(card_id: str, buttons=CARD_BUTTONS) -> dict:
 
 
 def load_sent_cards() -> dict:
-    try:
-        saved = json.loads(CARDS_FILE.read_text())
-    except (FileNotFoundError, ValueError):
-        return {"last": 0, "sent": {}}
-    if not isinstance(saved, dict) or not isinstance(saved.get("sent"), dict) or not isinstance(saved.get("last"), int):
-        return {"last": 0, "sent": {}}
-    return saved
+    return arty_bot.load_sent_cards(CARDS_FILE)
 
 
 def save_sent_cards(state: dict) -> None:
-    pending = CARDS_FILE.with_name(CARDS_FILE.name + ".tmp")
-    pending.write_text(json.dumps(state))
-    os.replace(pending, CARDS_FILE)
+    save_json(CARDS_FILE, state)
 
 
 def close_card_message(chat_id: int, message_id: int, card: dict) -> None:
@@ -257,7 +273,7 @@ def show_card(card: dict, sent: dict, owner: int) -> None:
         return
     if card.get("state") == PENDING and card.get("kind") == TASK_CARD_KIND and card_id not in sent:
         buttons = CARD_BUTTONS_WHEN_CUT if is_too_long_to_show(card) else CARD_BUTTONS
-        message = telegram("sendMessage", chat_id=owner, text=card_text(card), reply_markup=card_markup(card_id, buttons))
+        message = send_message(chat_id=owner, text=card_text(card), reply_markup=card_markup(card_id, buttons))
         sent[card_id] = [owner, message["message_id"]]
     elif card.get("state") != PENDING and card_id in sent:
         chat_id, message_id = sent.pop(card_id)
@@ -269,18 +285,13 @@ def follow_cards_once(state: dict) -> None:
     if owner is None:
         time.sleep(CARD_WAIT_SECONDS)
         return
-    status, body = brain_call("GET", f"/v1/allow-cards?after={state['last']}&wait={CARD_WAIT_SECONDS}",
-                              http_timeout=CARD_WAIT_SECONDS + 30)
-    if status != 200:
-        raise RuntimeError(f"the brain answered {status} for Allow cards")
-    for card in body.get("cards") or []:
-        if not isinstance(card, dict):
-            continue
+    cards, last = new_cards(brain_call, state["last"])
+    for card in cards:
         try:
             show_card(card, state["sent"], owner)
         except RuntimeError as error:
             log.warning("couldn't send an Allow card: %s", error)
-    state["last"] = max(state["last"], int(body.get("last") or 0))
+    state["last"] = last
     save_sent_cards(state)
 
 
@@ -328,7 +339,7 @@ def handle_callback(query: dict):
     if (query.get("from") or {}).get("id") != owner_id():
         telegram("answerCallbackQuery", callback_query_id=query["id"], text="These buttons are for Arty's owner.")
         return
-    card = CARD_CALLBACK.fullmatch(data)
+    card = CARD_BUTTON.fullmatch(data)
     if card:
         return handle_card_callback(query, card.group(1), card.group(2))
     match = re.fullmatch(r"t:(\d+):(approve|deny|done|cancel)", data)
@@ -352,14 +363,51 @@ def handle_card_callback(query: dict, card_id: str, answer: str) -> None:
         close_card_message(message["chat"]["id"], message["message_id"], card)
 
 
+def units(text: str) -> bytes:
+    return text.encode("utf-16-le", "replace")
+
+
+def length(text: str) -> int:
+    return len(units(text)) // 2
+
+
+def fitting(text: str, room: int) -> str:
+    return units(text)[:room * 2].decode("utf-16-le", "ignore")
+
+
+def open_fence(text: str) -> str:
+    opening = ""
+    for line in text.split("\n"):
+        if FENCE_LINE.fullmatch(line):
+            opening = "" if opening else line
+    return opening
+
+
 def chunks(text: str) -> list[str]:
     parts = []
-    while len(text) > TELEGRAM_LIMIT:
-        cut = text.rfind("\n", 0, TELEGRAM_LIMIT)
-        cut = cut if cut > TELEGRAM_LIMIT // 2 else TELEGRAM_LIMIT
-        parts.append(text[:cut])
-        text = text[cut:].lstrip("\n")
+    while length(text) > TELEGRAM_LIMIT:
+        head = fitting(text, TELEGRAM_LIMIT - len(f"\n{FENCE}"))
+        line_end = head.rfind("\n")
+        cut = line_end if line_end > len(head) // 2 else len(head)
+        part, text = text[:cut], text[cut:].lstrip("\n")
+        opening = open_fence(part)
+        parts.append(f"{part}\n{FENCE}" if opening else part)
+        text = f"{opening}\n{text}" if opening else text
     return parts + [text] if text else parts
+
+
+def formatted(text: str) -> tuple[str, list[dict]]:
+    shown, entities, done = "", [], 0
+    for found in MARKUP.finditer(text):
+        shown, done = shown + text[done:found.start()], found.end()
+        kind = found.lastgroup
+        words = f"{found['words']} ({found['address']})" if kind == "address" else found[kind]
+        words = words.replace("**", "") if kind == "heading" else words
+        if kind in SHOWN_AS and words:
+            language = {"language": found["language"].strip()} if kind == "block" and found["language"].strip() else {}
+            entities.append({"type": SHOWN_AS[kind], "offset": length(shown), "length": length(words), **language})
+        shown += words
+    return shown + text[done:], entities
 
 
 def owner_id() -> int | None:
@@ -370,10 +418,11 @@ def owner_id() -> int | None:
 
 def reply(chat_id: int, text: str, reply_to: int | None = None):
     for index, part in enumerate(chunks(text)):
-        params = {"chat_id": chat_id, "text": part, "link_preview_options": {"is_disabled": True}}
+        shown, entities = formatted(part)
+        params = {"chat_id": chat_id, "text": shown, **({"entities": entities} if entities else {}), "link_preview_options": {"is_disabled": True}}
         if reply_to and index == 0:
             params["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
-        telegram("sendMessage", **params)
+        send_message(**params)
 
 
 def attachment_of(message: dict) -> tuple[str, str, str, int] | None:
@@ -388,6 +437,10 @@ def attachment_of(message: dict) -> tuple[str, str, str, int] | None:
     return None
 
 
+def attachments_of(message: dict) -> list[tuple[str, str, str, int]]:
+    return list(filter(None, map(attachment_of, parts_of(message))))
+
+
 def has_media(message: dict) -> bool:
     return attachment_of(message) is not None or "sticker" in message
 
@@ -398,29 +451,17 @@ def download_from_telegram(file_id: str) -> bytes:
         return response.read()
 
 
-def upload_to_brain(data: bytes, name: str, mime: str) -> str:
-    request = urllib.request.Request(f"{BRAIN_BASE}/v1/files", data=data, method="POST", headers={
-        "Authorization": f"Bearer {API_KEY}", "Content-Type": mime, "X-Filename": urllib.parse.quote(name)})
-    with urllib.request.urlopen(request, timeout=300) as response:
-        return json.loads(response.read())["id"]
-
-
 def upload_kind(name: str) -> tuple[str, str]:
     return UPLOAD_KINDS.get(name.rsplit(".", 1)[-1].lower(), DOCUMENT_UPLOAD) if "." in name else DOCUMENT_UPLOAD
 
 
 def send_upload(chat_id: int, name: str, data: bytes, reply_to: int | None, method: str, field: str):
-    boundary = uuid.uuid4().hex
     fields = {"chat_id": str(chat_id)}
     if reply_to:
         fields["reply_parameters"] = json.dumps({"message_id": reply_to, "allow_sending_without_reply": True})
-    body = b"".join(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{value}\r\n".encode()
-                    for key, value in fields.items())
-    safe_name = name.replace('"', "")
-    body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{safe_name}\"\r\n"
-             "Content-Type: application/octet-stream\r\n\r\n").encode() + data + f"\r\n--{boundary}--\r\n".encode()
+    body, content_type = multipart(fields, field, name, data)
     request = urllib.request.Request(f"https://api.telegram.org/bot{TOKEN}/{method}", data=body,
-                                     headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+                                     headers={"Content-Type": content_type})
     with urllib.request.urlopen(request, timeout=300) as response:
         response.read()
 
@@ -437,21 +478,13 @@ def send_file(chat_id: int, name: str, data: bytes, reply_to: int | None = None)
 
 def send_made_files(chat_id: int, answer: str, reply_to: int | None) -> str:
     """Arty's download links only work at home: send those files here instead, and drop the links."""
-    for link in DOWNLOAD_LINK.finditer(answer):
-        name, path = link.group(1) or "file", link.group(3)
-        try:
-            with urllib.request.urlopen(f"{BRAIN_BASE}{path}", timeout=120) as response:
-                send_file(chat_id, urllib.parse.unquote(name), response.read(), reply_to)
-            answer = answer.replace(link.group(0), f"{name} (sent below)")
-        except OSError as error:
-            log.error("couldn't send %s: %s", name, error)
-    return answer
+    return arty_bot.send_made_files(BRAIN_BASE, answer, lambda name, data: send_file(chat_id, name, data, reply_to))
 
 
 def prompt_for(message: dict, me: dict) -> str | None:
     """The text meant for Arty, or None if this message isn't addressed to it. A photo, voice note
     or sticker with no words is addressed to Arty in a private chat, and gives "" here."""
-    text = (message.get("text") or message.get("caption") or "").strip()
+    text = with_quotes_marked(message)
     if not text:
         return "" if message["chat"]["type"] == "private" and has_media(message) else None
     if message["chat"]["type"] == "private":
@@ -471,14 +504,64 @@ def is_forwarded(message: dict) -> bool:
     return any(message.get(marker) for marker in FORWARD_MARKERS)
 
 
-def has_entity(message: dict, kinds: set[str]) -> bool:
-    entities = [*(message.get("entities") or []), *(message.get("caption_entities") or [])]
-    return any(entity.get("type") in kinds for entity in entities)
+def entities_of(message: dict) -> list[dict]:
+    return [*(message.get("entities") or []), *(message.get("caption_entities") or [])]
 
 
-def passes_on_words(message: dict) -> bool:
+def with_quotes_marked(message: dict) -> str:
+    units = (message.get("text") or message.get("caption") or "").encode("utf-16-le")
+    others = sorted((2 * entity.get("offset", 0), 2 * (entity.get("offset", 0) + entity.get("length", 0)))
+                    for entity in entities_of(message) if entity.get("type") not in OWN_ENTITIES)
+    pieces, at = [], 0
+    for start, end in others:
+        if end > at:
+            pieces += [units[at:max(start, at)].decode("utf-16-le", "ignore").strip(),
+                       quoted(units[max(start, at):end].decode("utf-16-le", "ignore"))]
+            at = end
+    return "\n".join(filter(None, [*pieces, units[at:].decode("utf-16-le", "ignore").strip()]))
+
+
+def is_only_a_quote(text: str) -> bool:
+    return bool(text) and not without_quotes(text)
+
+
+def quotes_in_a_group(message: dict) -> bool:
     is_in_a_group = message["chat"].get("type") != PRIVATE_CHAT
-    return is_forwarded(message) or (is_in_a_group and has_entity(message, QUOTE_ENTITIES))
+    return is_in_a_group and any(entity.get("type") in QUOTE_ENTITIES for entity in entities_of(message))
+
+
+def parts_of(message: dict) -> list[dict]:
+    return [message, *message.get(ALBUM_FIELD, [])]
+
+
+def is_someone_elses(message: dict) -> bool:
+    return any(is_forwarded(part) or bool(part.get("via_bot")) or is_only_a_quote(with_quotes_marked(part)) for part in parts_of(message))
+
+
+def is_vouched_for(message: dict) -> bool:
+    if is_someone_elses(message):
+        return False
+    if unknown := set().union(*parts_of(message)) - OWN_MESSAGE_FIELDS - {ALBUM_FIELD}:
+        log.warning("a message with %s counts as not typed by its sender", ", ".join(sorted(unknown)))
+    return not unknown
+
+
+def answers_another(message: dict, bot_id: int, history: list) -> bool:
+    if message.get("external_reply") or message.get("reply_to_story"):
+        return True
+    replied = message.get("reply_to_message")
+    if not replied or "forum_topic_created" in replied:
+        return False
+    is_from_arty = (replied.get("from") or {}).get("id") == bot_id
+    return not is_from_arty or not arty_bot.is_from_the_last_answer(replied.get("text") or replied.get("caption") or "", history)
+
+
+def own_words_of(message: dict) -> str:
+    return without_quotes(with_quotes_marked(message)) if message.get("text") and is_vouched_for(message) else ""
+
+
+def is_own_recording(message: dict) -> bool:
+    return is_vouched_for(message) and any(message.get(kind) for kind in RECORDED_BY_THE_SENDER)
 
 
 def system_note(chat_type: str, forwarded: bool = False) -> str:
@@ -666,7 +749,7 @@ def is_a_person(message: dict) -> bool:
 
 
 def is_own_words(message: dict) -> bool:
-    return not (is_forwarded(message) or message.get("via_bot") or has_entity(message, NOT_OWN_WORDS_ENTITIES))
+    return is_vouched_for(message) and all(entity.get("type") in OWN_ENTITIES - NOT_A_FACT_ABOUT_THEM_ENTITIES for entity in entities_of(message))
 
 
 def answer_in_group(message: dict, prompt: str) -> None:
@@ -751,13 +834,34 @@ def handle_someone_leaving(message: dict) -> None:
         close_group(message["chat"]["id"])
 
 
+def is_from_the_owner(message: dict) -> bool:
+    sender = (message.get("from") or {}).get("id")
+    return sender is not None and sender == owner_id()
+
+
+def is_stop_command(message: dict, me: dict) -> bool:
+    return re.fullmatch(rf"/stop(@{me['username']})?", own_words_of(message), re.IGNORECASE) is not None
+
+
+def stopped_an_answer(message: dict, me: dict) -> bool:
+    chat_id = message["chat"]["id"]
+    turn_id = running_turns.get(chat_id)
+    if turn_id is None or not is_from_the_owner(message) or not is_vouched_for(message):
+        return False
+    if not is_stop_command(message, me) and not STOP_WORD.fullmatch(prompt_for(message, me) or ""):
+        return False
+    if line := stop_turn(chat_id, turn_id):
+        reply(chat_id, line, message["message_id"])
+    return True
+
+
 def handle(message: dict, me: dict):
     sender = (message.get("from") or {}).get("id")
     chat_id = message["chat"]["id"]
-    text = (message.get("text") or "").strip()
+    own_text = own_words_of(message)
     owner = owner_id()
     if owner is None:
-        pair = re.match(r"^/(pair|start)\s+(\S+)", text)
+        pair = re.match(r"^/(pair|start)\s+(\S+)", own_text)
         if not pair or message["chat"]["type"] != "private":
             return
         if not pairing_allowed(time.time()):
@@ -771,7 +875,7 @@ def handle(message: dict, me: dict):
         log.info("paired with owner %s", sender)
         reply(chat_id, "Paired. I'm Arty, and from now on I only listen to you.")
         return
-    command = GROUP_COMMAND.fullmatch(text)
+    command = GROUP_COMMAND.fullmatch(own_text)
     if command and is_a_person(message) and (command["bot"] or me["username"]).lower() == me["username"].lower():
         if message["chat"]["type"] != PRIVATE_CHAT:
             switch_group_memory(message, command["state"], owner)
@@ -782,46 +886,57 @@ def handle(message: dict, me: dict):
         return
     if sender != owner:
         return
-    if re.match(rf"^/new(@{me['username']})?$", text):
+    if re.match(rf"^/new(@{me['username']})?$", own_text):
         histories[chat_id].clear()
         group_histories.pop((chat_id, sender), None)
         reply(chat_id, "Fresh start: I've forgotten this chat's recent messages (my long-term memory stays).")
         return
-    if re.match(r"^/start\b", text):
+    if is_stop_command(message, me):
+        reply(chat_id, NOTHING_TO_STOP)
+        return
+    if re.match(r"^/start\b", own_text):
         reply(chat_id, "Hi, I'm Arty. Just message me here, or use /arty in groups.")
         return
     prompt = prompt_for(message, me)
     if prompt is None:
+        if message["chat"]["type"] == PRIVATE_CHAT and any(kind in message for kind in UNREADABLE_KINDS):
+            reply(chat_id, CANT_READ)
         return
     reply_to = message["message_id"] if message["chat"]["type"] != "private" else None
     if "sticker" in message:
         prompt = f"{message['sticker'].get('emoji') or '🙂'} (sent as a sticker){' ' + prompt if prompt else ''}"
     content: str | list = prompt
-    found = attachment_of(message)
+    found = attachments_of(message)
     if found:
-        file_id, name, mime, size = found
-        if size > TELEGRAM_FILE_LIMIT:
+        if any(size > TELEGRAM_FILE_LIMIT for *_, size in found):
             reply(chat_id, "Telegram only lets me download files up to 20 MB. Send it through the Arty app instead.", reply_to)
             return
         try:
-            brain_file = upload_to_brain(download_from_telegram(file_id), name, mime)
-        except (OSError, RuntimeError, KeyError, ValueError) as error:
-            log.error("couldn't pass %s on to Arty: %s", name, error)
-            reply(chat_id, f"I couldn't open that file ({error}).", reply_to)
+            files = [(upload_to_brain(BRAIN_BASE, API_KEY, download_from_telegram(file_id), name, mime), name) for file_id, name, mime, _ in found]
+        except (*NETWORK_ERRORS, KeyError) as error:
+            log.error("couldn't pass %s on to Arty: %s", ", ".join(name for _, name, *_ in found), error)
+            unheard.setdefault(chat_id, prompt)
+            reply(chat_id, FILE_FAILED, reply_to)
             return
-        content = [{"type": "text", "text": prompt or "(no message, just this)"},
-                   {"type": "file", "file": {"file_id": brain_file, "filename": name}}]
+        content = [{"type": "text", "text": prompt or arty_bot.NO_WORDS},
+                   *(as_file_part(brain_file, name, is_own_recording(message)) for brain_file, name in files)]
     history = histories[chat_id]
-    asked = {"role": "user", "content": content, "time": message.get("date") or int(time.time())}
+    passes_on = is_someone_elses(message) or is_only_a_quote(prompt) or quotes_in_a_group(message)
+    asked = as_asked(content, message.get("date") or int(time.time()), is_vouched_for(message) and not passes_on,
+                     answers_another(message, me["id"], history) or unheard.get(chat_id, prompt) != prompt)
     thinking = threading.Event()
     threading.Thread(target=keep_typing, args=(chat_id, thinking), daemon=True).start()
     try:
-        answer = ask_brain([{"role": "system", "content": system_note(message["chat"].get("type", ""), passes_on_words(message))}, *history, asked], chat_id)
+        answer = ask_brain([{"role": "system", "content": system_note(message["chat"].get("type", ""), passes_on)}, *history, asked], chat_id)
         answer = send_made_files(chat_id, answer, reply_to)
     finally:
         thinking.set()
-    answered = {"role": "assistant", "content": answer, "time": int(time.time())}
-    histories[chat_id] = trimmed(history + [as_history(asked, passes_on_words(message)), answered])
+    if answer in NOT_ANSWERS:
+        unheard.setdefault(chat_id, prompt)
+    else:
+        unheard.pop(chat_id, None)
+        answered = {"role": "assistant", "content": answer, "time": int(time.time())}
+        histories[chat_id] = trimmed(history + [as_history(asked, passes_on), answered])
     reply(chat_id, answer, reply_to=reply_to)
 
 
@@ -838,17 +953,94 @@ def keep_typing(chat_id: int, done: threading.Event):
         done.wait(TYPING_EVERY_SECONDS)
 
 
-def message_worker():
-    """Answers messages one at a time, so polling (and approval buttons) carry on while Arty thinks."""
+def message_worker(line: queue.Queue):
     while True:
-        message, me = incoming.get()
+        message, me = line.get()
         try:
             handle(message, me)
         except Exception:  # one bad message must never stop the bot
             log.exception("handling a message failed")
+        finally:
+            note_unanswered(message, is_waiting=False)
 
 
-incoming: queue.Queue = queue.Queue()
+EVERYONE_ELSE = 0
+ALBUM_SECONDS = 1.5
+ALBUM_FIELD = "album"
+lines: dict[int, queue.Queue] = {}
+lines_lock = threading.Lock()
+albums: dict[str, list[dict]] = {}
+albums_lock = threading.Lock()
+unanswered: list[list[int]] = []
+unanswered_lock = threading.Lock()
+
+
+def line_of(message: dict) -> int:
+    chat_id = message["chat"]["id"]
+    is_answered_here = is_from_the_owner(message) or group_of(chat_id) in groups_with_memory
+    return chat_id if is_answered_here else EVERYONE_ELSE
+
+
+def as_one_message(parts: list[dict]) -> dict:
+    first, *others = sorted(parts, key=lambda part: part["message_id"])
+    captioned = next((part for part in (first, *others) if part.get("caption")), first)
+    words = {name: captioned[name] for name in ("caption", "caption_entities") if name in captioned}
+    return {**first, **words, ALBUM_FIELD: others}
+
+
+def take_in(message: dict, me: dict) -> None:
+    album = message.get("media_group_id")
+    if album is None or not is_from_the_owner(message):
+        return put_in_line(message, me)
+    with albums_lock:
+        is_first = album not in albums
+        albums.setdefault(album, []).append(message)
+    if is_first:
+        threading.Timer(ALBUM_SECONDS, finish_album, (album, me)).start()
+
+
+def finish_album(album: str, me: dict) -> None:
+    with albums_lock:
+        parts = albums.pop(album)
+    put_in_line(as_one_message(parts), me)
+
+
+def put_in_line(message: dict, me: dict) -> None:
+    number = line_of(message)
+    with lines_lock:
+        if number not in lines:
+            lines[number] = queue.Queue()
+            threading.Thread(target=message_worker, args=(lines[number],), name=f"messages-{number}", daemon=True).start()
+    if is_from_the_owner(message) and prompt_for(message, me) is not None:
+        note_unanswered(message, is_waiting=True)
+    lines[number].put((message, me))
+
+
+def note_unanswered(message: dict, is_waiting: bool) -> None:
+    place = [message["chat"]["id"], message["message_id"]]
+    with unanswered_lock:
+        if is_waiting == (place in unanswered):
+            return
+        (unanswered.append if is_waiting else unanswered.remove)(place)
+        try:
+            save_json(UNANSWERED_FILE, unanswered)
+        except OSError as error:
+            log.warning("couldn't keep which messages are waiting for an answer: %s", error)
+
+
+def tell_about_the_restart() -> None:
+    try:
+        places = [(int(chat_id), int(message_id)) for chat_id, message_id in json.loads(UNANSWERED_FILE.read_text())]
+    except (FileNotFoundError, ValueError, TypeError):
+        return
+    UNANSWERED_FILE.unlink()
+    for chat_id, message_id in places:
+        try:
+            reply(chat_id, RESTARTED, message_id)
+        except NETWORK_ERRORS as error:
+            log.warning("couldn't say that a message went unanswered: %s", error)
+
+
 ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member", "chat_member"]
 
 
@@ -861,8 +1053,23 @@ def until_it_works(step):
             time.sleep(RETRY_SECONDS)
 
 
+class TokenRefused(Exception):
+    pass
+
+
+def who_am_i() -> dict:
+    try:
+        return telegram("getMe")
+    except (http.client.InvalidURL, UnicodeError) as error:
+        raise TokenRefused from error
+    except TelegramError as error:
+        if error.status in UNKNOWN_TOKEN:
+            raise TokenRefused from error
+        raise
+
+
 def start_up() -> dict:
-    me = telegram("getMe")
+    me = who_am_i()
     telegram("setMyCommands", commands=[{"command": "arty", "description": "Ask Arty"},
                                         {"command": "new", "description": "Start a fresh conversation"}])
     telegram("setMyCommands", scope={"type": "all_chat_administrators"},
@@ -896,10 +1103,14 @@ def main():
         # Exit cleanly (code 0) so PufferPanel's crash recovery doesn't restart it in a loop.
         print("Set TELEGRAM_BOT_TOKEN and ARTY_API_KEY in config.env (PufferPanel > Files), then start again.")
         return
-    me = until_it_works(start_up)
+    try:
+        me = until_it_works(start_up)
+    except TokenRefused:
+        print(TOKEN_REFUSED)
+        return
     log.info("running as @%s; owner %s", me["username"], owner_id() or "not paired yet (send /pair <code> in a private chat)")
     offset = read_offset()
-    threading.Thread(target=message_worker, name="messages", daemon=True).start()
+    tell_about_the_restart()
     threading.Thread(target=follow_cards, name="allow-cards", daemon=True).start()
     threading.Thread(target=follow_groups, args=(me,), name="groups", daemon=True).start()
     while True:
@@ -916,7 +1127,8 @@ def main():
             try:
                 if "message" in update:
                     handle_someone_leaving(update["message"])
-                    incoming.put((update["message"], me))
+                    if not stopped_an_answer(update["message"], me):
+                        take_in(update["message"], me)
                 elif "callback_query" in update:
                     handle_callback(update["callback_query"])  # quick, so straight away
                 elif "my_chat_member" in update or "chat_member" in update:

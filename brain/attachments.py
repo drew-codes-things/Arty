@@ -3,10 +3,12 @@ import contextvars
 import functools
 import logging
 import mimetypes
+import re
 import urllib.error
 from contextlib import contextmanager
 
 import connections
+import file_reading
 import media
 import models
 import online_typed
@@ -21,6 +23,7 @@ from steering import parse_arguments
 from model_choice import session_keep_alive
 
 log = logging.getLogger("brain")
+SPOKEN_AT = re.compile(r"^\[\d+:\d{2}\] ", re.MULTILINE)
 
 
 # ---------- attachments ----------
@@ -143,6 +146,19 @@ def is_picture_part(part) -> bool:
     return False
 
 
+def is_document_part(part: dict) -> bool:
+    if part.get("type") != "file":
+        return False
+    stored = media.get(str((part.get("file") or {}).get("file_id", "")))
+    return bool(stored) and stored.get("kind") == "other" and (bool(file_reading.kind_of_file(stored["name"])) or media.is_plain_text(stored))
+
+
+def has_own_words_attached(message: dict) -> bool:
+    content = message.get("content")
+    attached = [part for part in content if isinstance(part, dict) and part.get("type") != "text"] if isinstance(content, list) else []
+    return not all(is_picture_part(part) or is_document_part(part) for part in attached)
+
+
 def has_new_picture(messages: list[dict]) -> bool:
     latest = next((message for message in reversed(messages) if message.get("role") == "user"), None)
     content = latest.get("content") if latest else None
@@ -192,6 +208,14 @@ def expand_attachments(messages: list[dict], look_keep_alive=0) -> tuple[list[di
         text = "\n\n".join(notes + ([question] if question.strip() else []))
         expanded.append({**message, "content": text})
     return expanded, found
+
+
+def recorded_words(message: dict) -> str:
+    content = message.get("content")
+    parts = content if isinstance(content, list) else []
+    recordings = [stored_attachment(part) or {} for part in parts
+                  if isinstance(part, dict) and part.get("type") == "file" and part.get(online_typed.VOUCHED_FOR) is True]
+    return " ".join(SPOKEN_AT.sub("", "\n".join(found.get("transcript", "") for found in recordings)).split())
 
 
 def to_engine_messages(messages):

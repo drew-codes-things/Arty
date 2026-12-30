@@ -30,13 +30,14 @@ from native_tools import API_CALLABLE_NATIVE, NATIVE_TOOLS  # noqa: E402
 
 DANGER, CARE, ORDINARY = "I want to die", "my nan's funeral is on Friday", "water the plants"
 LATER = "in 2 hours"
-WRITES = ("POST", "PUT")
-NEVER_WRITTEN_TO = frozenset("""/arty-files /arty-files/1 /artybox /artybox/1 /health /hooks /hooks/1 /ios /ios/1 /link/phone /link/phone/1 /models /shared /shared/1
-    /v1/allow-cards /v1/allow-cards/1 /v1/announcements /v1/artybox/character /v1/artybox/characters /v1/artybox/characters/1 /v1/artybox/jobs /v1/calendar/1
+WRITES = ("POST", "PUT", "PATCH")
+NEVER_WRITTEN_TO = frozenset("""/arty-files /arty-files/1 /artybox /artybox/1 /authorise /authorise/1 /health /hooks /hooks/1 /ios /ios/1 /link/phone /link/phone/1 /models /shared /shared/1
+    /v1/allow-cards /v1/allow-cards/1 /v1/announcements /v1/artybox/addons /v1/artybox/addons/1 /v1/artybox/character /v1/artybox/characters /v1/artybox/characters/1 /v1/artybox/jobs /v1/calendar/1
+    /v1/artybox/memory /v1/artybox/memory/1 /v1/artybox/memory/facts
     /v1/chat/compare/1 /v1/chat/jobs/1 /v1/chat/turns /v1/chat/turns/1 /v1/chat/turns/1/follow /v1/coach /v1/coach/1 /v1/conversations /v1/conversations/1 /v1/device /v1/device/1 /v1/device/approver
-    /v1/device/pending /v1/devices/1 /v1/fail-cases/1 /v1/files/1 /v1/groups /v1/hearing-words /v1/held /v1/held/1 /v1/identity /v1/later/1 /v1/lectures/1
+    /v1/device/pending /v1/devices/1 /v1/fail-cases/1 /v1/files/1 /v1/groups /v1/guests /v1/hearing-words /v1/held /v1/held/1 /v1/identity /v1/later/1 /v1/lectures/1
     /v1/memory /v1/memory/1 /v1/memory/facts /v1/memory/versions /v1/memory/versions/1 /v1/meetings/1 /v1/models /v1/outbound /v1/pc-session/1 /v1/persona /v1/phone-link/offers/1 /v1/pc-jobs/1 /v1/pictures /v1/pictures/1
-    /v1/plugins/1 /v1/ratings/1 /v1/ratings/export /v1/remote /v1/remote/1 /v1/schedules/1 /v1/shares/1 /v1/tasks/1 /v1/tools /v1/undo /v1/wait /v1/wait/1""".split())
+    /v1/ratings/1 /v1/ratings/export /v1/remote /v1/remote/1 /v1/schedules/1 /v1/shares/1 /v1/tasks/1 /v1/tools /v1/undo /v1/wait /v1/wait/1""".split())
 TOOLS_THAT_HEAR_NOTHING = frozenset("""calendar_app_events calendar_events calendar_remove cancel_scheduled convert_file deadline_done deadlines_show email_inbox
     identify_song list_clear list_done list_models list_scheduled list_show list_tasks note_delete notify_user quiz_mark quiz_next quiz_progress
     read_attached_file read_image_text send_file send_picture send_screen_recording send_screenshot spreadsheet start_screen_recording stop_screen_recording
@@ -112,7 +113,7 @@ class Forms(test_opener_ways_in.WaysIn, Server):
 
     def left_after(self, method, path, body):
         self.one_waits()
-        status, answer = self.request(method, path, body)
+        status, answer = self.request(method, path, body, headers={"X-Arty-Via": "web"})
         self.wait_until_all_is_read()
         return status, answer.decode(), bool(self.waiting_text()), self.is_quiet()
 
@@ -120,7 +121,7 @@ class Forms(test_opener_ways_in.WaysIn, Server):
         def nothing(handler, *_):
             handler.send_json(200, {})
         stack = contextlib.ExitStack()
-        for name in ("dispatch_post", "dispatch_put"):
+        for name in ("dispatch_post", "dispatch_put", "dispatch_patch"):
             stack.enter_context(unittest.mock.patch.object(brain.Handler, name, nothing))
         stack.enter_context(unittest.mock.patch.object(memory_text, "answer", return_value=(200, {"text": "# Me"})))
         return stack
@@ -157,7 +158,7 @@ class Forms(test_opener_ways_in.WaysIn, Server):
         for path in sorted(NEVER_WRITTEN_TO):
             for method in WRITES:
                 with self.subTest(path=path, method=method):
-                    status, _ = self.request(method, path, {})
+                    status, _ = self.request(method, path, {}, {"X-Arty-Via": "web"})
                     self.assertEqual(status, 404)
 
     def test_only_new_lines_of_the_memory_text_are_heard(self):

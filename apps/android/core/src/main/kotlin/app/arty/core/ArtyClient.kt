@@ -27,7 +27,7 @@ class ArtyClient(
     private val uploadTimeoutMs: Int = 300_000,
     private val quickTimeoutMs: Int = QUICK_TIMEOUT_MS,
     private val clockMs: () -> Long = { System.nanoTime() / NANOS_PER_MILLI },
-) {
+) : PcCalls {
     @Volatile
     private var identityProvenAtMs: Long? = null
 
@@ -45,16 +45,18 @@ class ArtyClient(
 
     /** Starts a chat turn and returns its job id; poll it with [chatJob]. */
     fun startChat(messages: List<ChatMessage>, model: String, chatId: String? = null, replyMode: ReplyMode? = null,
-                  confidence: Int? = null, turnId: String? = null): String {
+                  confidence: Int? = null, turnId: String? = null, workApps: List<String>? = null, isSpoken: Boolean = false): String {
         val history = JSONArray()
         messages.forEach { history.put(it.toJson()) }
         // "client": the brain then knows this app can open calls and texts for the user.
         val body = JSONObject().put("model", model).put("messages", history).put("client", "phone")
-            .put("features", JSONArray(listOf("device_actions", "camera", "pictures"))).put("arty_named_model", true).put(STEPS_FIELD, true)
+            .put("features", JSONArray(listOf("device_actions", "camera", "pictures") + listOfNotNull(SCREEN_FEATURE.takeIf { workApps != null }))).put("arty_named_model", true).put(STEPS_FIELD, true)
         chatId?.let { body.put("chat_id", it) }
         replyMode?.let { body.put(THINKING_FIELD, it.thinks) }
         confidence?.let { body.put(CONFIDENCE_FIELD, it) }
         turnId?.let { body.put(TURN_ID_FIELD, it) }
+        workApps?.let { body.put(WORK_APPS_FIELD, JSONArray(it)) }
+        if (isSpoken) SPOKEN_FIELDS.forEach { body.put(it, true) }
         return request("POST", "/v1/chat/jobs", body).getString("id")
     }
 
@@ -115,6 +117,7 @@ class ArtyClient(
             report = TurnReport.fromJson(arty?.takeIf { it.length() > 0 }),
             wait = job.optJSONObject("wait")?.toWaitInfo(),
             timeline = timeline,
+            busyLine = job.optJSONObject("busy_line")?.let { BusyLine(it.optLong("id"), it.optString("text")) }?.takeIf { it.text.isNotBlank() },
         )
     }
 
@@ -135,6 +138,8 @@ class ArtyClient(
                 actions = it.optJSONArray("actions")?.strings().orEmpty(),
                 created = it.optDouble("created", 0.0),
                 category = NotificationCategory.fromWire(if (it.isNull("category")) null else it.optString("category"), kind),
+                card = it.optStringOrNull("card"),
+                checkIn = if (it.isNull("check_in")) null else it.optLong("check_in"),
             )
         }
         return AnnouncementFeed(items, json.optLong("last", after))
@@ -193,8 +198,8 @@ class ArtyClient(
         request("POST", "/v1/tasks", JSONObject().put("instructions", instructions).put("title", title)).toTask()
 
     /** Answers a paused task: "approve", "deny", "done" or "cancel". Returns the brain's message. */
-    fun decideTask(id: Long, action: String, note: String = ""): String =
-        request("POST", "/v1/tasks/$id/${encode(action)}", JSONObject().put("message", note).put("via", TaskNotifications.ANSWERED_VIA))
+    fun decideTask(id: Long, action: String, note: String = "", card: String? = null): String =
+        request("POST", "/v1/tasks/$id/${encode(action)}", JSONObject().put("message", note).put("via", TaskNotifications.ANSWERED_VIA).putOpt("card", card?.ifBlank { null }))
             .optString("message")
 
     fun schedules(): List<Schedule> =
@@ -290,6 +295,140 @@ class ArtyClient(
             }
         }
     }
+
+    fun undoList(): UndoList {
+        val json = request("GET", "/v1/undo")
+        val items = json.optJSONArray("items")?.objectsOnly().orEmpty().map {
+            UndoEntry(
+                id = it.optString("id"),
+                kind = it.optString("kind"),
+                what = it.optString("what"),
+                state = it.optString("state"),
+                canUndo = it.optBoolean("can_undo"),
+                created = it.optDouble("created", 0.0),
+                secondsLeft = if (it.isNull("seconds_left")) null else it.optDouble("seconds_left"),
+            )
+        }
+        return UndoList(items, json.optInt("window_minutes"))
+    }
+
+    fun undoEntry(id: String): String {
+        if (!HELD_ID.matches(id)) throw ArtyException(-1, "That isn't something Arty can undo.")
+        return request("POST", "/v1/undo/$id", JSONObject()).optString("message")
+    }
+
+    fun checkIns(): List<CheckIn> =
+        request("GET", "/v1/check-ins").optJSONArray("check_ins")?.objectsOnly().orEmpty().map { it.toCheckIn() }
+
+    fun checkInsWaiting(): List<CheckInWaiting> =
+        request("GET", "/v1/check-ins/waiting").optJSONArray("waiting")?.objectsOnly().orEmpty().map { it.toCheckInWaiting() }
+
+    fun startCheckIn(id: Long, due: Double?, byCall: Boolean): CheckInStart {
+        val answer = request("POST", "/v1/check-ins/$id/start", JSONObject().putOpt("due", due).put("by", if (byCall) "call" else "chat"))
+        val chatId = ChatIds.plain(answer.optString("chat_id")) ?: throw ArtyException(-1, "Arty sent a chat this app can't open.")
+        return CheckInStart(chatId, answer.optString("opening"))
+    }
+
+    fun stepCheckIn(id: Long, step: String, due: Double? = null): CheckIn =
+        request("POST", "/v1/check-ins/$id/${encode(step)}", JSONObject().putOpt("due", due)).toCheckIn()
+
+    fun deleteCheckIn(id: Long) {
+        request("DELETE", "/v1/check-ins/$id")
+    }
+
+    fun reportCheckInApp(app: String, calls: Boolean, inCall: Boolean) {
+        request("POST", "/v1/check-ins/app", JSONObject().put("app", app).put("calls", calls).put("in_call", inCall))
+    }
+
+    fun isQuietNow(): Boolean =
+        request("GET", "/v1/quiet-hours").opt("quiet_now") as? Boolean ?: throw ArtyException(-1, "Arty didn't say whether it's quiet hours.")
+
+    private fun JSONObject.toCheckIn() = CheckIn(
+        id = optLong("id"),
+        about = optString("about"),
+        way = optString("way"),
+        whenText = optString("when"),
+        isPaused = optBoolean("paused"),
+        isOnceAWeek = optBoolean("once_a_week_for_now"),
+        next = if (isNull("next")) null else optDouble("next"),
+        waiting = optJSONObject("waiting")?.toCheckInWaiting(),
+    )
+
+    private fun JSONObject.toCheckInWaiting() = CheckInWaiting(
+        id = optLong("id"),
+        title = optString("title"),
+        due = optDouble("due", 0.0),
+        phase = optString("phase"),
+        way = optString("way"),
+        until = if (isNull("until")) null else optDouble("until"),
+        asksToGoOn = optBoolean("asks_to_go_on"),
+    )
+
+    fun ownPcView(): OwnPcView = request("GET", "$OWN_PC_PATH?via=${TaskNotifications.ANSWERED_VIA}").toOwnPcView()
+
+    fun handBackPc(): OwnPcView = request("POST", "$OWN_PC_PATH/hand-back", fromThisApp()).toOwnPcView()
+
+    override fun openPcSession(): String {
+        val ticket = request("POST", "$OWN_PC_PATH/tickets", fromThisApp()).getString("ticket")
+        return request("POST", "$OWN_PC_PATH/sessions", fromThisApp().put("ticket", ticket)).getString("session")
+    }
+
+    override fun pcPicture(session: String, after: String): PcPicture? {
+        var mark = ""
+        val bytes = exchange(
+            "GET", "$OWN_PC_PATH/frame?after=${encode(after)}", PC_FRAME_TIMEOUT_MS,
+            prepare = { it.setRequestProperty(PC_SESSION_HEADER, session) },
+            onAnswer = { mark = it.getHeaderField(PC_MARK_HEADER).orEmpty() },
+        ) { }
+        return if (bytes.isEmpty()) null else PcPicture(bytes, mark)
+    }
+
+    override fun sendPcInput(session: String, number: Int, events: List<PcEvent>) {
+        val steps = JSONArray().also { list -> events.forEach { list.put(it.toJson()) } }
+        inPcSession(session, "input", PC_INPUT_TIMEOUT_MS, JSONObject().put("n", number).put("events", steps))
+    }
+
+    override fun stepPc(session: String, step: String): OwnPcView = inPcSession(session, step, PC_STEP_TIMEOUT_MS, JSONObject()).toOwnPcView()
+
+    private fun inPcSession(session: String, part: String, timeoutMs: Int, body: JSONObject): JSONObject =
+        exchangeJson("POST", "$OWN_PC_PATH/$part", timeoutMs, body, mapOf(PC_SESSION_HEADER to session))
+
+    private fun fromThisApp() = JSONObject().put("via", TaskNotifications.ANSWERED_VIA)
+
+    private fun JSONObject.toOwnPcView() = OwnPcView(optBoolean("enabled"), optString("state"), optStringOrNull("holder").orEmpty(), optBoolean("here"))
+
+    fun withKey(apiKey: String): ArtyClient {
+        if (apiKey.isEmpty() || apiKey.any { it !in KEY_CHARACTERS }) throw ArtyException(-1, "A key has only plain letters, digits and signs.", neverSent = true)
+        return ArtyClient(config.copy(apiKey = apiKey), connectTimeoutMs, readTimeoutMs, uploadTimeoutMs, quickTimeoutMs, clockMs)
+    }
+
+    fun settingsOverview(): SettingsOverview = SettingsOverview.fromJson(request("GET", SETTINGS_PATH))
+
+    fun settingsGroup(group: String): SettingsGroup = SettingsGroup.fromJson(request("GET", "$SETTINGS_PATH/${encode(group)}"))
+
+    fun saveSettings(group: String, revision: String, values: Map<String, Any?>, yes: SettingsYes?): SettingsGroup {
+        val change = fromThisApp().put("revision", revision).put("values", PlainJson.write(values))
+        return SettingsGroup.fromJson(request("PUT", "$SETTINGS_PATH/${encode(group)}", change.withYes(yes)))
+    }
+
+    fun testConnection(id: String, provider: Map<String, Any?>, agreed: List<String>): String {
+        val asked = JSONObject().put("id", id).put("provider", PlainJson.write(provider))
+        if (agreed.isNotEmpty()) asked.put("agreed", PlainJson.write(agreed))
+        return request("POST", "$SETTINGS_PATH/connections/test", asked).optString("message")
+    }
+
+    fun settingsVersions(): List<SettingsVersion> =
+        request("GET", "$SETTINGS_PATH/versions").optJSONArray("versions")?.objectsOnly().orEmpty().map(SettingsVersion::fromJson)
+
+    fun undoSettings(version: Long, keys: Map<String, String>, yes: SettingsYes?): SettingsGroup {
+        val typed = PlainJson.write(keys)
+        val revision = request("POST", "$SETTINGS_PATH/versions/$version/check", JSONObject().put("keys", typed)).optString("revision")
+        val change = fromThisApp().put("revision", revision).put("keys", typed)
+        return SettingsGroup.fromJson(request("POST", "$SETTINGS_PATH/versions/$version/undo", change.withYes(yes)))
+    }
+
+    private fun JSONObject.withYes(yes: SettingsYes?): JSONObject =
+        if (yes == null) this else put("agreed", PlainJson.write(yes.sentences)).put("owner_key", yes.ownerKey)
 
     fun wait(): WaitInfo {
         return exchangeJson("GET", "/v1/wait", quickTimeoutMs).toWaitInfo()
@@ -441,8 +580,9 @@ class ArtyClient(
 
     private fun request(method: String, path: String, body: JSONObject? = null): JSONObject = exchangeJson(method, path, readTimeoutMs, body)
 
-    private fun exchangeJson(method: String, path: String, timeoutMs: Int, body: JSONObject? = null): JSONObject {
+    private fun exchangeJson(method: String, path: String, timeoutMs: Int, body: JSONObject? = null, headers: Map<String, String> = emptyMap()): JSONObject {
         val prepare = { connection: HttpURLConnection ->
+            headers.forEach(connection::setRequestProperty)
             if (body != null) {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json")
@@ -460,14 +600,14 @@ class ArtyClient(
 
     private fun exchange(
         method: String, path: String, timeoutMs: Int, into: OutputStream? = null, prepare: ((HttpURLConnection) -> Unit)? = null,
-        send: (HttpURLConnection) -> Unit,
+        onAnswer: (HttpURLConnection) -> Unit = { }, send: (HttpURLConnection) -> Unit,
     ): ByteArray {
         if (isPlainHttp() && !isIdentityStillProven()) {
             requireProvenIdentity()
             identityProvenAtMs = clockMs()
         }
         return try {
-            exchangeWith(method, path, timeoutMs, into, withKey = true, prepare, send)
+            exchangeWith(method, path, timeoutMs, into, withKey = true, prepare, onAnswer, send)
         } catch (error: ArtyException) {
             if (error.status in AUTH_FAILURES) identityProvenAtMs = null
             throw error
@@ -513,7 +653,7 @@ class ArtyClient(
 
     private fun exchangeWith(
         method: String, path: String, timeoutMs: Int, into: OutputStream?, withKey: Boolean, prepare: ((HttpURLConnection) -> Unit)? = null,
-        send: (HttpURLConnection) -> Unit,
+        onAnswer: (HttpURLConnection) -> Unit = { }, send: (HttpURLConnection) -> Unit,
     ): ByteArray {
         val connection = try {
             URI(config.baseUrl.trimEnd('/') + path).toURL().openConnection() as HttpURLConnection
@@ -545,6 +685,7 @@ class ArtyClient(
                 val message = errorMessage(status, text)
                 throw ArtyException(status, if (status == 404 && into != null) "That file has expired: Arty keeps files for 24 hours." else message.text, fromBrain = message.fromBrain, body = text)
             }
+            onAnswer(connection)
             if (into != null) {
                 connection.inputStream.use { it.copyTo(into) }
                 return ByteArray(0)
@@ -598,6 +739,7 @@ class ArtyClient(
             waitingKind = waiting?.optStringOrNull("kind"),
             waitingMessage = waiting?.optStringOrNull("message"),
             updated = optDouble("updated", 0.0),
+            waitingCard = waiting?.optStringOrNull("card"),
         )
     }
 
@@ -608,6 +750,10 @@ class ArtyClient(
         private const val THINKING_FIELD = "arty_thinking"
         private const val CONFIDENCE_FIELD = "arty_confidence"
         private const val TURN_ID_FIELD = "turn_id"
+        private const val SCREEN_FEATURE = "screen_steps"
+        private const val WORK_APPS_FIELD = "work_apps"
+        internal const val NOT_TYPED_FIELD = "not_typed"
+        private val SPOKEN_FIELDS = listOf("arty_spoken", "arty_quick_first", "arty_busy_voice")
         private const val STEPS_FIELD = "arty_steps"
         private const val TIMELINE_KEY = "timeline"
 
@@ -626,6 +772,14 @@ class ArtyClient(
         private const val QUICK_TIMEOUT_MS = 3_000
         private const val ACCESS_HOST_SUFFIX = "cloudflareaccess.com"
         private const val ACCESS_PATH = "/cdn-cgi/access/"
+        private const val OWN_PC_PATH = "/v1/own-pc"
+        private const val SETTINGS_PATH = "/v1/settings"
+        private val KEY_CHARACTERS = '!'..'~'
+        private const val PC_SESSION_HEADER = "X-Arty-Pc-Session"
+        private const val PC_MARK_HEADER = "X-Arty-Pc-Picture"
+        private const val PC_FRAME_TIMEOUT_MS = 15_000
+        private const val PC_INPUT_TIMEOUT_MS = 12_000
+        private const val PC_STEP_TIMEOUT_MS = 60_000
         private const val HTTP_CONFLICT = 409
         private const val HTTP_NOT_FOUND = 404
         private const val RATING_CLIENT = "android"
@@ -665,6 +819,7 @@ class ArtyClient(
 private fun ChatMessage.toJson(): JSONObject {
     val json = JSONObject().put("role", role).put("content", contentJson())
     sentAtSeconds?.let { json.put("time", it) }
+    if (!isTyped) json.put(ArtyClient.NOT_TYPED_FIELD, true)
     return json
 }
 

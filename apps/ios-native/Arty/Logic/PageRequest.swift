@@ -2,10 +2,11 @@ import Foundation
 
 private let allowedMethods: Set<String> = ["GET", "POST", "PUT", "PATCH", "DELETE"]
 private let allowedPrefixes = ["/v1/", "/arty-files/"]
-private let passedHeaders: Set<String> = ["accept", "content-type", "x-filename", "x-arty-chat-id"]
-private let answeredHeaders: Set<String> = ["content-type", "content-disposition", "retry-after"]
+private let passedHeaders: Set<String> = ["accept", "content-type", "x-filename", "x-arty-chat-id", "x-arty-pc-session"]
+private let answeredHeaders: Set<String> = ["content-type", "content-disposition", "retry-after", "x-arty-pc-picture"]
 private let accessHostSuffix = ".cloudflareaccess.com"
 private let requestIdPattern = "^r[0-9a-f]{16}-[0-9]{1,12}$"
+private let typedKeyPattern = "^[!-~]{1,512}\\z"
 private let accessPath = "/cdn-cgi/access/"
 private let firstRedirect = 300
 private let firstClientError = 400
@@ -41,6 +42,11 @@ func credentialHeaders(_ credentials: Credentials, for use: KeyUse, isPlainHttp:
     return headers
 }
 
+func credentialsToSend(_ own: Credentials, typedKey: String?) -> Credentials {
+    guard let typedKey else { return own }
+    return Credentials(key: typedKey, accessId: own.accessId, accessSecret: own.accessSecret)
+}
+
 func isRequestId(_ text: String) -> Bool {
     text.range(of: requestIdPattern, options: .regularExpression) != nil
 }
@@ -52,17 +58,21 @@ struct PageRequest: Equatable {
     let headers: [String: String]
     let text: String?
     let hasBody: Bool
+    let typedKey: String?
 
     init?(_ message: [String: Any]) {
         guard let id = message["id"] as? String, isRequestId(id),
               let method = message["method"] as? String, allowedMethods.contains(method),
               let path = message["path"] as? String, isServerPath(path) else { return nil }
+        let typedKey = message["typedKey"] as? String
+        if let typedKey, typedKey.range(of: typedKeyPattern, options: .regularExpression) == nil { return nil }
         self.id = id
         self.method = method
         self.path = path
         headers = passableHeaders(message["headers"] as? [String: String] ?? [:])
         text = message["text"] as? String
         hasBody = message["hasBody"] as? Bool ?? false
+        self.typedKey = typedKey
     }
 }
 

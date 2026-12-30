@@ -140,8 +140,11 @@ def turn_report(chosen: dict | None, raw: dict | None, tools_used: list | None) 
         report[thinking_choice.THINKING_USED_KEY] = bool(raw[thinking_choice.THINKING_USED_KEY])
     if isinstance((raw or {}).get(turn_fixes.REPORT_KEY), dict):
         report[turn_fixes.REPORT_KEY] = raw[turn_fixes.REPORT_KEY]
-    if isinstance((raw or {}).get(online_replies.FALLBACK_KEY), dict):
-        report[online_replies.FALLBACK_KEY] = raw[online_replies.FALLBACK_KEY]
+    for key in (online_replies.FALLBACK_KEY, online_replies.TRUST_KEY):
+        if isinstance((raw or {}).get(key), dict):
+            report[key] = raw[key]
+    if notes := (raw or {}).get(online_replies.NOTES_KEY):
+        report[online_replies.NOTES_KEY] = notes
     if isinstance((raw or {}).get(PICTURE_KEY), dict):
         report[PICTURE_KEY] = raw[PICTURE_KEY]
     return report

@@ -4,6 +4,8 @@ Everything runs as the `ai` account over a dedicated key, so the tools can do
 exactly what that account can do. Revoking access is removing the key from its
 authorized_keys.
 """
+import concurrent.futures
+import contextlib
 import fnmatch
 import json
 import os
@@ -12,6 +14,7 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 import urllib.request
 
 SETTINGS_FILE = os.environ.get("WORKSPACE_ENV", "/srv/ai/secrets/workspace.env")
@@ -29,6 +32,22 @@ OUTPUT_LIMIT = int(os.environ.get("WORKSPACE_OUTPUT_CHARS", "6000"))
 DEFAULT_TIMEOUT = int(os.environ.get("WORKSPACE_TIMEOUT_SECONDS", "120"))
 GUI_ENV = "export DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority;"
 SSH_GRACE_SECONDS = 15
+LOOK_AGAIN_SECONDS = 0.25
+MARKED_STEPS = r"""
+folder="$HOME/.local/state/arty-steps"
+began() { sed -n '/.*) Z /d; s/.*) //p' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
+is_a_mark() { case "$1" in *[!0-9.]*|0*|*.*.*) return 1 ;; ?*.?*) ;; *) return 1 ;; esac; }
+is_running() { is_a_mark "$1" && [ "$(began "${1%.*}")" = "${1##*.}" ]; }
+is_left_behind() { is_a_mark "$1" && [ -z "$(began "${1%.*}")" ] && [ -n "$(ps -o pid= -s "${1%.*}" 2>/dev/null)" ]; }
+"""
+MARK_THIS_STEP = MARKED_STEPS + r"""
+[ ! -L "$folder" ] || exit 1
+mkdir -p -m 700 "$folder"
+for mark in "$folder"/*; do step=${mark##*/}; ! is_a_mark "$step" || is_running "$step" || is_left_behind "$step" || rm -f "$mark"; done
+start=$(began "$1")
+[ -n "$start" ] && : > "$folder/$1.$start"
+"""
+NOT_MARKED = "nothing was run, because the step couldn't be noted in ~/.local/state on the desktop"
 PRIVATE_FOLDERS = ((".gmail-chrome",), (".browser-profile",), (".apps-browser-profile",), (".local", "browser-agent"),
                    (".ssh",))
 PRIVATE_REFUSAL = ("Refused: Arty's signed-in browser profiles (~/.browser-profile, ~/.gmail-chrome, "
@@ -37,6 +56,9 @@ PRIVATE_REFUSAL = ("Refused: Arty's signed-in browser profiles (~/.browser-profi
 PRIVATE_EXIT = 86
 OUTSIDE_REFUSAL = "Refused: that file is really a hidden one, has a second name, or is in another place than the folders allowed for it."
 OUTSIDE_EXIT = 87
+LAST_SEEN_META = "arty/last_seen"
+CHANGED_REFUSAL = "error: the file isn't what it was when Arty last looked at it, so nothing was written."
+CHANGED_EXIT = 88
 OPENED_FILE = "/proc/self/fd/3"
 PATH_SEPARATORS = re.compile(r"[/=:\s()`;|&<>]+")
 GLOB_CHARACTERS = re.compile(r"[*?\[{]")
@@ -109,17 +131,27 @@ def connection_sharing() -> list[str]:
     return ["-o", "ControlMaster=auto", "-o", f"ControlPath={folder}/%C", "-o", "ControlPersist=120"]
 
 
-def ssh(command: str, stdin: bytes | None = None, timeout: int = DEFAULT_TIMEOUT, merge_errors: bool = True) -> tuple[int, bytes]:
-    host = desktop_host()
-    if not host:
-        return 1, b"The desktop VM isn't set up (WORKSPACE_HOST missing)."
-    args = [
+def marked(command: str) -> str:
+    return (f'sh -c {shlex.quote(MARK_THIS_STEP)} mark "$$" >/dev/null 2>&1 || '
+            f"{{ echo {shlex.quote(NOT_MARKED)} >&2; exit 1; }}; {command}")
+
+
+def ssh_arguments(host: str, command: str) -> list[str]:
+    return [
         "ssh", "-T", "-i", KEY,
         "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=6", "-o", "LogLevel=ERROR",
         "-o", "StrictHostKeyChecking=yes", "-o", f"HostKeyAlias={HOST_ALIAS}", "-o", f"UserKnownHostsFile={KNOWN_HOSTS}",
         *connection_sharing(),
         f"{USER}@{host}", command,
     ]
+
+
+def ssh(command: str, stdin: bytes | None = None, timeout: int = DEFAULT_TIMEOUT, merge_errors: bool = True,
+        is_a_step: bool = True) -> tuple[int, bytes]:
+    host = desktop_host()
+    if not host:
+        return 1, b"The desktop VM isn't set up (WORKSPACE_HOST missing)."
+    args = ssh_arguments(host, marked(command) if is_a_step else command)
     errors = subprocess.STDOUT if merge_errors else subprocess.PIPE
     feed = {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
     try:
@@ -134,6 +166,42 @@ def ssh(command: str, stdin: bytes | None = None, timeout: int = DEFAULT_TIMEOUT
     if done.returncode == 255 and not output.strip():
         return 255, b"cannot reach the desktop machine (is the ai-desktop VM running?)"
     return done.returncode, output
+
+
+class EndedOnTheDesktop(Exception):
+    pass
+
+
+@contextlib.contextmanager
+def place_on_the_desktop():
+    place = subprocess.Popen(ssh_arguments(desktop_host(), marked("exec cat")), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+    try:
+        yield place
+    finally:
+        place.stdin.close()
+        try:
+            place.wait(SSH_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            place.kill()
+            place.wait()
+
+
+def waited_for(work):
+    answer = concurrent.futures.Future()
+
+    def run():
+        try:
+            answer.set_result(work())
+        except Exception as error:
+            answer.set_exception(error)
+    with place_on_the_desktop() as place:
+        threading.Thread(target=run, daemon=True).start()
+        while not answer.done() and place.poll() is None:
+            concurrent.futures.wait([answer], LOOK_AGAIN_SECONDS)
+    if not answer.done():
+        raise EndedOnTheDesktop
+    return answer.result()
 
 
 def text(command: str, stdin: bytes | None = None, timeout: int = DEFAULT_TIMEOUT) -> tuple[int, str]:
@@ -364,6 +432,21 @@ def private_case_patterns() -> str:
 
 def refuse_private_target() -> str:
     return f"case \"/$target/\" in {private_case_patterns()}) echo {shlex.quote(PRIVATE_REFUSAL)} >&2; exit {PRIVATE_EXIT};; esac;"
+
+
+def beside_a_call(server, name: str) -> str:
+    try:
+        beside = server.get_context().request_context.meta
+    except ValueError:
+        return ""
+    return str((getattr(beside, "model_extra", None) or {}).get(name) or "")
+
+
+def refuse_a_changed_target(last_seen: str, tidy_up: str = "") -> str:
+    if not last_seen:
+        return ""
+    now = "{ [ ! -f \"$target\" ] || sed '$a\\' -- \"$target\" || echo unreadable; } | sha256sum"
+    return f"{{ [ \"$({now})\" = {shlex.quote(f'{last_seen}  -')} ] || {{ {tidy_up} exit {CHANGED_EXIT}; }}; }} &&"
 
 
 def resolve_outside_private_folders(path_expr: str, must_exist: bool = True) -> str:

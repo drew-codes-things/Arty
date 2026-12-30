@@ -189,9 +189,9 @@ class TheRecord(Levels):
         self.assertEqual(self.levels(), {**AT_THE_TOP, model_levels.DATES_AND_NUMBERS: model_levels.STRICT})
         self.assertEqual(self.updates, [
             (f"Arty: checking {MODEL} more closely", f"Dates and numbers: trusted to assisted, because you corrected a reply. It only goes "
-                                                     f"back up when {MODEL} passes the check-up again.", notify.ARTY),
+                                                     f"back up when {MODEL} passes the check-up again. Say \"run the model check-up\" to start it.", notify.ARTY),
             (f"Arty: checking {MODEL} more closely", f"Dates and numbers: assisted to strict, because you corrected a reply. It only goes "
-                                                     f"back up when {MODEL} passes the check-up again.", notify.ARTY)])
+                                                     f"back up when {MODEL} passes the check-up again. Say \"run the model check-up\" to start it.", notify.ARTY)])
         self.checked(0.2)
         self.assertEqual(self.levels(), ALL_STRICT)
         self.checked()

@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.arty.ArtyViewModel
 import app.arty.R
+import app.arty.core.SpokenTurn
 import kotlinx.coroutines.delay
 
 private enum class CallPhase(val label: String) {
@@ -166,7 +167,7 @@ fun CallScreen(vm: ArtyViewModel) {
         val caption = when {
             problem != null -> problem!!
             phase == CallPhase.Listening || phase == CallPhase.Thinking -> heard
-            phase == CallPhase.Speaking -> speakableText(lastReply)
+            phase == CallPhase.Speaking -> speakableText(SpokenTurn.caption(vm.thinkingSince != null, vm.partialReply, vm.busyLine, lastReply))
             else -> ""
         }
         Text(

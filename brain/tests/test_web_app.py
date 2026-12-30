@@ -68,10 +68,10 @@ class ServingOverHttp(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
-    def get(self, path, headers=None):
+    def get(self, path, headers=None, method="GET"):
         connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
         self.addCleanup(connection.close)
-        connection.request("GET", path, headers=headers or {})
+        connection.request(method, path, headers=headers or {})
         response = connection.getresponse()
         return response, response.read()
 
@@ -88,6 +88,19 @@ class ServingOverHttp(unittest.TestCase):
         response, _ = self.get("/ios")
         self.assertEqual(response.status, 301)
         self.assertEqual(response.getheader("Location"), "/ios/")
+
+    def test_the_setup_address_is_a_readable_page_once_setup_is_done(self):
+        for path in ("/setup", "/setup/engine"):
+            response, body = self.get(path)
+            self.assertEqual((response.status, response.getheader("Content-Type")), (401, "text/html; charset=utf-8"))
+            self.assertIn(b"<a href='/ios/'>Open Arty</a>", body)
+
+    def test_the_setup_address_is_a_page_for_reading_only(self):
+        for method in ("POST", "PUT", "DELETE"):
+            with self.subTest(method=method):
+                response, body = self.get("/setup", method=method)
+                self.assertEqual((response.status, response.getheader("Content-Type")), (401, "application/json"))
+                self.assertNotIn(b"Open Arty", body)
 
     def test_escaping_the_folder_is_refused(self):
         response, body = self.get("/ios/../outside.html")

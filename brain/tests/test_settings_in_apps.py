@@ -60,21 +60,32 @@ class Catalogue(unittest.TestCase):
             self.assertEqual(sorted(catalogue.SETTINGS[f"approval.{name}"].fixed), sorted(rules[name]))
 
     def test_every_setting_has_plain_words_and_a_group(self):
-        groups = {"models", "rules", "connections"}
+        groups = {"models", "rules", "connections", "home"}
         for setting in catalogue.SETTINGS.values():
             self.assertTrue(setting.label and setting.group in groups, setting.name)
             self.assertNotIn("_", setting.label)
 
     def test_no_safety_text_or_switch_can_be_changed_in_the_apps(self):
-        for name in ("safety_prompt", "safety_prompt_file", catalogue.IN_APPS_SWITCH, "approval.command_patterns", "approval.draft_words"):
+        for name in ("safety_prompt", "safety_prompt_file", catalogue.IN_APPS_SWITCH, "approval.command_patterns"):
             self.assertNotIn(name, catalogue.SETTINGS)
+
+
+class OnlyNamedApps(unittest.TestCase):
+    setting = catalogue.SETTINGS.get("approval.only_named_apps_approve")
+
+    def test_switching_it_on_warns_what_stops_and_switching_it_off_asks_too(self):
+        warned = catalogue.weakening(self.setting, False, True, None)
+        self.assertIn("browser chat", warned)
+        self.assertIn("no longer count", warned)
+        self.assertTrue(catalogue.weakening(self.setting, True, False, None))
+        self.assertIsNone(catalogue.weakening(self.setting, True, True, None))
 
 
 class Reading(SettingsCase):
     def test_the_overview_names_the_groups_the_file_only_settings_and_only_whether_a_key_is_set(self):
         with unittest.mock.patch.dict(os.environ, {"CODE_RUNNER_TOKEN": SECRET, "IMAGE_GEN_KEY": ""}):
             status, view = self.ask("GET", "")
-        self.assertEqual((status, [group["id"] for group in view["groups"]]), (200, ["models", "rules", "connections"]))
+        self.assertEqual((status, [group["id"] for group in view["groups"]]), (200, ["models", "rules", "connections", "home"]))
         self.assertNotIn(SECRET, json.dumps(view))
         is_set = {service["name"]: service["is_set"] for service in view["services"]}
         self.assertEqual((is_set["CODE_RUNNER_TOKEN"], is_set["IMAGE_GEN_KEY"]), (True, False))

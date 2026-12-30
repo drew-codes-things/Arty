@@ -75,6 +75,7 @@ bridge:
 listen:
   max_seconds: 15             # never listens longer than this
   pause_ms: 900               # a pause this long after you've spoken ends it
+  finished_speaking: automatic
 
 wake:
   listen_seconds: 10

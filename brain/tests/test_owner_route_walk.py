@@ -16,7 +16,9 @@ from test_caller_origin import LOOPBACK_PROXY_HEADERS  # noqa: E402
 from test_review_brain import Server  # noqa: E402
 
 import app_api  # noqa: E402
+import artybox_addons  # noqa: E402
 import artybox_app  # noqa: E402
+import authorise_page  # noqa: E402
 import brain  # noqa: E402
 import devices  # noqa: E402
 import media  # noqa: E402
@@ -26,7 +28,7 @@ import web_app  # noqa: E402
 SEGMENTS = "segments"
 WHOLE, PREFIX, SUFFIX = "whole", "prefix", "suffix"
 PLACEHOLDER = "1"
-METHODS = ("GET", "POST", "PUT", "DELETE")
+METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 NO_CREDENTIAL = 401
 tearDownModule = isolated_state.clear
 REMOTE_CLAIMS = (
@@ -53,11 +55,12 @@ OPEN_FIRST_SEGMENTS = frozenset({
     ("GET", media.DOWNLOAD_PREFIX),
     ("GET", web_app.PREFIX),
     ("GET", artybox_app.PREFIX),
+    ("GET", authorise_page.PREFIX),
     ("GET", share_links.PREFIX),
 })
 OWNER_ROUTES_THE_WALK_MUST_FIND = ("/v1/chat/completions", "/v1/devices", "/v1/memory", "/v1/tasks", "/v1/held",
                                    "/v1/ratings/export", "/v1/device/approve", "/v1/device/in-use", "/v1/remote/1", "/v1/devices/1",
-                                   "/v1/artybox/character", "/v1/artybox/jobs", "/v1/devices/1/remote-control", "/v1/chat/turns/1/stop", "/v1/chat/turns/1/trace", "/v1/chat/turns", "/v1/chat/turns/1/follow",
+                                   "/v1/artybox/character", "/v1/artybox/addons", "/v1/artybox/addons/1", "/v1/artybox/jobs", "/v1/artybox/memory", "/v1/artybox/memory/1", "/v1/devices/1/remote-control", "/v1/chat/turns/1/stop", "/v1/chat/turns/1/trace", "/v1/chat/turns", "/v1/chat/turns/1/follow",
                                    "/v1/pc-jobs", "/v1/pc-jobs/1",
                                    "/v1/wake-words", "/v1/memory/text", "/v1/memory/versions",
                                    "/v1/memory/versions/1/rollback", "/v1/watchers", "/v1/watchers/1", "/v1/digests", "/v1/digests/1", "/v1/check-ins",
@@ -65,17 +68,19 @@ OWNER_ROUTES_THE_WALK_MUST_FIND = ("/v1/chat/completions", "/v1/devices", "/v1/m
                                    "/v1/fail-cases", "/v1/fail-cases/1", "/v1/chat/compare", "/v1/chat/compare/1",
                                    "/v1/speech", "/v1/persona", "/v1/persona/1", "/v1/skills", "/v1/skills/1", "/v1/plugins", "/v1/plugins/1",
                                    "/v1/pictures", "/v1/pictures/1", "/v1/pictures/look", "/v1/pictures/wish",
-                                   "/v1/meetings", "/v1/meetings/1", "/v1/meetings/1/audio", "/v1/settings", "/v1/settings/1")
+                                   "/v1/meetings", "/v1/meetings/1", "/v1/meetings/1/audio", "/v1/settings", "/v1/settings/1",
+                                   "/v1/engine/extra-runtimes")
 REFUSED_BODY = {"name": 5, "device_code": 5, "offer": 5, "session": 5, "proof": 5}
 FORBIDDEN = 403
 HANDLER = "Handler"
-REQUEST_METHODS = ("do_DELETE", "do_GET", "do_POST", "do_PUT")
+REQUEST_METHODS = ("do_DELETE", "do_GET", "do_PATCH", "do_POST", "do_PUT")
 KEY_CHECK = "if not self.authorised():\n    return"
 OPEN_BEFORE_THE_KEY_CHECK = {
     "do_GET": ("segments, query = self.route()", "self.refused_another_account()", "segments[:1] == ['hooks']",
                "segments == ['health']", "segments == ['v1', 'device', 'approver']", "segments == ['v1', 'identity']",
                "segments[:1] == [media.DOWNLOAD_PREFIX]", "segments[:1] == [web_app.PREFIX]",
-               "segments[:1] == [artybox_app.PREFIX]", "segments[:1] == [share_links.PREFIX]",
+               "segments[:1] == [artybox_app.PREFIX]", "segments[:1] == [authorise_page.PREFIX]",
+               "segments[:1] == [share_links.PREFIX]",
                "is_room_key(self.headers.get('Authorization', ''))",
                "self.is_answered_as_a_home_voice('GET', segments)"),
     "do_POST": ("segments, query = self.route()", "self.refused_another_account()", "segments == ['hooks', 'alert']",
@@ -87,16 +92,20 @@ OPEN_BEFORE_THE_KEY_CHECK = {
                 "self.is_answered_as_a_home_voice('POST', segments)"),
     "do_PUT": ("segments, _ = self.route()", "self.refused_another_account()",
                "is_room_key(self.headers.get('Authorization', ''))"),
+    "do_PATCH": ("segments, _ = self.route()", "self.refused_another_account()",
+                 "is_room_key(self.headers.get('Authorization', ''))"),
     "do_DELETE": ("segments, _ = self.route()", "self.refused_another_account()"),
 }
 MAIN_KEY_ONLY_ROUTES = (("GET", "/v1/ratings/export"), ("GET", "/v1/phone-link/offers/1"), ("POST", "/v1/rules"),
                         ("POST", "/v1/phone-link/offers"), ("POST", "/v1/devices"), ("POST", "/v1/device/approve"),
                         ("POST", "/v1/devices/1/remote-control"), ("DELETE", "/v1/devices/1"), ("GET", "/v1/outbound"),
                         ("GET", "/v1/fail-cases"), ("POST", "/v1/fail-cases"), ("DELETE", "/v1/fail-cases/1"),
-                        ("GET", "/v1/groups"), ("POST", "/v1/groups"), ("GET", "/v1/persona"), ("POST", "/v1/persona"),
+                        ("GET", "/v1/groups"), ("POST", "/v1/groups"), ("GET", "/v1/guests"), ("POST", "/v1/guests"),
+                        ("GET", "/v1/persona"), ("POST", "/v1/persona"),
                         ("GET", "/v1/plugins"), ("PUT", "/v1/plugins"), ("POST", "/v1/plugins"), ("DELETE", "/v1/plugins/1"),
                         ("GET", "/v1/tests/1"), ("POST", "/v1/tests/1"), ("DELETE", "/v1/tests/1"),
-                        ("POST", "/v1/models/check-up"), ("GET", "/v1/settings"))
+                        ("POST", "/v1/models/check-up"), ("GET", "/v1/settings"),
+                        ("GET", "/v1/engine/extra-runtimes"), ("POST", "/v1/engine/extra-runtimes"))
 MAIN_KEY_CHECK = "require_main_key"
 
 
@@ -215,7 +224,7 @@ def routes_in(module) -> set[str]:
 
 
 def route_modules() -> list:
-    modules = [brain, app_api, artybox_app]
+    modules = [brain, app_api, artybox_app, artybox_addons]
     addon_answer = getattr(brain.local_addon, brain.ADDON_ROUTE, None)
     if addon_answer is not None:
         modules.append(inspect.getmodule(addon_answer))
@@ -301,7 +310,7 @@ class RouteWalk(unittest.TestCase):
 
 
 class KeyCheckComesFirst(unittest.TestCase):
-    def test_the_handler_answers_only_get_post_put_and_delete(self):
+    def test_the_handler_answers_only_get_post_put_patch_and_delete(self):
         self.assertEqual(sorted(request_methods(brain_handler())), list(REQUEST_METHODS))
         self.assertEqual(sorted(name for name in dir(brain.Handler) if name.startswith("do_")), list(REQUEST_METHODS))
 

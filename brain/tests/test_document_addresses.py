@@ -17,6 +17,7 @@ tearDownModule = isolated_state.clear
 import agent_loop  # noqa: E402
 import connections  # noqa: E402
 import web_pages  # noqa: E402
+from watched_calls import setUpModule  # noqa: E402,F401
 
 HOME_DOCUMENTS = ("http://192.168.7.10:5002/", "http://127.0.0.1:11438/", "HTTP://localhost:8000/health",
                   "https://nas.local/report.pdf", "http://[::1]/x.pdf", "http://3232235786/x.pdf")

@@ -16,6 +16,7 @@ import passed_on
 import persona_state
 import quick_first
 import recall_left_out
+import secret_scrub
 import tryout_places
 import turn_limits
 
@@ -205,8 +206,8 @@ def archive_turn(config, user_text, answer, tools_used):
     folder = own_folder(config)
     folder.mkdir(parents=True, exist_ok=True)
     now = datetime.now()
-    record = {"time": now.isoformat(timespec="seconds"), "user": passed_on.kept_words(config, user_text),
-              "assistant": answer, "tools": tools_used, "model": str(config.get("model") or "")}
+    record = {"time": now.isoformat(timespec="seconds"), "user": secret_scrub.scrubbed_for_saving(passed_on.kept_words(config, user_text)),
+              "assistant": secret_scrub.scrubbed_for_saving(answer), "tools": tools_used, "model": str(config.get("model") or "")}
     if chat := current_chat.get():
         record["chat"] = chat
     if config.get(SHARED_PLACE):

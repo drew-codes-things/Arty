@@ -39,6 +39,7 @@ import turn_limits  # noqa: E402
 import turn_sources  # noqa: E402
 import working  # noqa: E402
 from native_tools import NATIVE_TOOLS  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 ADD, CREATE, RELATE = "memory__add_observations", "memory__create_entities", "memory__create_relations"
 DELETE = "memory__delete_observations"
@@ -169,7 +170,7 @@ class TheModelSavingByItself(PrivateTurns):
                 self.assertIn(private_saves.NOT_ASKED, self.tool_results())
 
     def test_a_file_or_a_tool_nobody_has_heard_of_waits_for_the_person_too(self):
-        for name, asks in ((WRITE, "write that to a file called zoe.txt"), (BRAND_NEW, "please start the garden sprinklers")):
+        for name, asks in ((WRITE, "write that to a file called zoe.txt"), (BRAND_NEW, "start the water for the beds in zoe.txt")):
             with self.subTest(tool=name):
                 self.effects.clear()
                 self.chat(TOLD, script=(calls(name, path="zoe.txt"),), **PRIVATE)
@@ -178,7 +179,7 @@ class TheModelSavingByItself(PrivateTurns):
                 self.assertEqual(self.ran("hub"), ["hub"])
                 self.effects.clear()
                 self.chat(TOLD, script=(calls(name, path="zoe.txt"),))
-                self.assertEqual(self.ran("hub"), ["hub"])
+                self.assertEqual(self.ran("hub"), ["hub"] if name == WRITE else [])
 
     def test_marked_quotes_and_turning_it_down_are_not_asking(self):
         for said in ('is this polite: "hello, remember that I live in Leeds"', 'Zoe wrote "please remember that I live in Leeds"', "don't save this: my sister moved",

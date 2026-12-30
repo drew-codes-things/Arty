@@ -19,6 +19,7 @@ for key, name in (("BRAIN_DB", "arty.db"), ("BRAIN_FILES", "files"), ("STYLE_FIL
 import brain  # noqa: E402
 import connections  # noqa: E402
 import weather  # noqa: E402
+from watched_calls import setUpModule  # noqa: E402,F401
 
 DAY = date.today()
 HOME = {"place": "Little Harbour", "latitude": 52.5, "longitude": -1.5}

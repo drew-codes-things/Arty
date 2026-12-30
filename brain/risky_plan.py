@@ -183,8 +183,7 @@ def button_kind(label: str, rules: dict) -> str | None:
 
 
 def page_kind(name: str, arguments: dict, context: dict, rules: dict) -> str | None:
-    target = str(arguments.get("target") or arguments.get("ref") or "")
-    label = str((context.get("elements") or {}).get(target, target))
+    label, _ = policy.named_target(arguments.get("target") or arguments.get("ref") or "", context)
     if policy.matches(name, CLICKS):
         return button_kind(label, rules)
     return SUBMIT if arguments.get("submit") and "search" not in label.lower() else None

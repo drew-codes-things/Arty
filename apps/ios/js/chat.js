@@ -1,15 +1,16 @@
-import { POLL_MS, timingFailure } from "./api.js";
+import { POLL_MS, SPOKEN_POLL_MS, timingFailure } from "./api.js";
 import {
   COMPARE_STATES_RUNNING, branchChoices, branchCount, canFixTurn, compareMessages, contextLines, contextSummary, defaultPair, fixNote, fixedBranch, heardLine,
   heldLines, modelLine, receiptLines, sameContext, switchedBranch,
 } from "./branches.js";
 import { confidenceFor, shownTools } from "./confidence.js";
 import { ConversationStore, historyToSend, newChatModel, randomId, titleFor } from "./conversations.js";
-import { h, showToast } from "./dom.js";
+import { h, showToast, withBusy } from "./dom.js";
 import { HeldWatcher } from "./heldwatch.js";
 import { reasonForm } from "./ratingreason.js";
 import { canRateReply, chatIdFor, heldLine, heldSummary, ratingRequest, undoFailure, undoneMessage, usesArtyBrain, waitNote } from "./live.js";
 import { fileNameFromPath, mediaKind } from "./links.js";
+import { LiveCamera } from "./livecamera.js";
 import { renderMarkdown, speakableText } from "./markdown.js";
 import { RETRY_NOTE, SENDING, UNSURE, WAITING, blocksSending, classifyFailure, deliveryLabel, dueForRetry, markSending, markSent, markUnsure, queueAfterFailure, recoverAfterRestart, replyNeverCame, retryWarning, expireIfStale, mayHaveBeenTaken, placeBeforeOpenMessage, AUTO_RETRY_LIMIT_MS } from "./outbox.js";
 import { stampLabel } from "./messagestamp.js";
@@ -19,6 +20,7 @@ import { allowCard, isCameraAction, phoneLink, photoQuestion, splitPhoneAction }
 import { CANT_THINK_NOTE, REPLY_MODES, THINKING_NOT_USED_NOTE, nextReplyMode, shownReplyMode, thinkingAvailable, thinkingNotUsed, thinksFor } from "./replymode.js";
 import { copyText, saveFile } from "./savefile.js";
 import { loadPreferences, savePreferences } from "./settings.js";
+import { SpokenReply } from "./spokenreply.js";
 import { hasSteps, readTimeline, storedTimeline, thoughtLine } from "./steps.js";
 import { StepSheet, chevron } from "./stepsheet.js";
 import { SNOOZE_CHOICES, clearIfPast, isSnoozed, snoozeLabel, snoozeUntil } from "./snooze.js";
@@ -30,6 +32,7 @@ const MS_PER_SECOND = 1000;
 const RUNNING_STEPS = "running";
 const NOT_IN_HISTORY = 404;
 const CANT_RATE_NOTE = "Arty can't keep a rating for this reply.";
+const CHECK_IN_TITLE = "Check-in";
 const SPEECH_LANGUAGE = "en-GB";
 const MAX_COMPOSER_HEIGHT = 160;
 const RING_WARN_PERCENT = 75;
@@ -43,7 +46,9 @@ const MICROPHONE_SHAPE = "M12 4a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V7a3 3 0 0 1 3-3zM6
 const CALL_SHAPE = "M6 4h4l2 5-3 2a11 11 0 0 0 4 4l2-3 5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 4 6a2 2 0 0 1 2-2z";
 const COMPARE_GAVE_UP = "No comparison result after an hour.";
 
-const isOnline = () => globalThis.navigator?.onLine !== false;
+const THIS_MACHINE = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+const isOnline = () => globalThis.navigator?.onLine !== false || THIS_MACHINE.has(globalThis.location?.hostname);
 
 const sendIcon = () => h("span", { "aria-hidden": "true" }, "↑");
 
@@ -75,8 +80,10 @@ export class ChatView {
     this.compareListing = null;
     this.comparisons = new Map();
     this.pictures = new PictureCards({ api });
+    this.results = new Map();
     this.stepSheet = new StepSheet({ shell: document.getElementById("shell") });
     this.openSteps = null;
+    this.live = new LiveCamera({ api, onSaid: (text, chat) => this.keepLiveLine(text, chat) });
     this.buildLayout(container);
     globalThis.addEventListener?.("online", () => this.flushOutbox(true));
     native?.on("listening", (event) => this.hear(event));
@@ -100,9 +107,10 @@ export class ChatView {
     const attachButton = h("button", { type: "button", class: "icon-button", "aria-label": "Attach files", onclick: () => this.fileInput.click() },
       h("span", { "aria-hidden": "true" }, "+"));
     this.replyModeSwitch = this.buildReplyModeSwitch();
+    this.liveButton = h("button", { type: "button", class: "live-open", hidden: true, onclick: () => withBusy(this.liveButton, () => this.startLive()) }, h("span", {}, "Live"));
     const talkButtons = this.native ? [this.voiceButton("Talk to Arty", MICROPHONE_SHAPE, () => this.listen()),
       this.voiceButton("Call Arty", CALL_SHAPE, () => this.startCall())] : [];
-    this.composer = h("form", { class: "composer" }, this.pendingList, this.replyModeSwitch, this.replyModeNote,
+    this.composer = h("form", { class: "composer" }, this.pendingList, h("div", { class: "composer-top" }, this.replyModeSwitch, this.liveButton), this.replyModeNote,
       h("div", { class: "composer-row" }, attachButton, this.textInput, talkButtons, this.sendButton), this.fileInput, this.cameraInput);
     this.composer.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -162,6 +170,7 @@ export class ChatView {
     if (this.busy) return showToast(STILL_ANSWERING);
     const blocked = blocksSending(this.current.messages);
     if (blocked) return showToast(blocked);
+    this.live.stop();
     this.current = this.store.save(this.current);
     const body = callBody(this.api, historyToSend(this.current.messages), this.current.model, chatIdFor(this.current.id),
       confidenceFor(loadPreferences(this.storage)));
@@ -261,6 +270,26 @@ export class ChatView {
       showToast(`Couldn't load the models: ${error.message}`);
     }
     this.loadCompareListing();
+    this.offerLive();
+    this.render();
+  }
+
+  async offerLive() {
+    const view = this.live.devices ? await this.live.view().catch(() => null) : null;
+    this.liveButton.hidden = view?.enabled !== true;
+  }
+
+  async startLive() {
+    this.current = this.store.save(this.current);
+    await this.live.ask(chatIdFor(this.current.id));
+  }
+
+  keepLiveLine(text, chat) {
+    const stored = this.store.get(chat);
+    if (!stored) return;
+    const kept = this.store.save({ ...stored, messages: [...stored.messages, { role: "assistant", content: text, sent: Date.now(), noRating: true }] });
+    if (this.current.id !== chat) return;
+    this.current = kept;
     this.render();
   }
 
@@ -343,9 +372,18 @@ export class ChatView {
     this.render();
   }
 
+  openStarted({ chat_id: id, opening }) {
+    const made = this.store.create(newChatModel(loadPreferences(this.storage)));
+    this.current = this.store.save({ ...made, id, title: CHECK_IN_TITLE, messages: [{ role: "assistant", content: opening, sent: Date.now(), noRating: true }] });
+    savePreferences(this.storage, { lastChat: id });
+    this.onConversationsChanged();
+    this.render();
+  }
+
   remove(id) {
     this.store.remove(id);
     this.pictures.forget();
+    for (const key of this.results.keys()) if (key.startsWith(`${id}:`)) this.results.delete(key);
     if (this.current.id === id) this.newChat();
     this.onConversationsChanged();
   }
@@ -435,7 +473,7 @@ export class ChatView {
       const thinks = thinksFor(shownReplyMode(preferences.replyMode, thinkingAvailable(this.models, conversation.model)));
       if (this.turn) this.turn.askedThinking = thinks;
       jobId = await this.api.startChat(historyToSend(conversation.messages), conversation.model, chatIdFor(conversation.id),
-        thinks, confidenceFor(preferences), asked?.turnId, asked?.fix ?? null);
+        thinks, confidenceFor(preferences), asked?.turnId, asked?.fix ?? null, this.isAloud());
     } catch (error) {
       this.failStart(conversation.id, error);
       return;
@@ -548,7 +586,12 @@ export class ChatView {
   }
 
   beginTurn(conversationId) {
-    this.turn = { conversationId, partial: "", pick: null, timeline: null, started: Date.now() };
+    let isFirst = true;
+    const spoken = new SpokenReply((words) => {
+      this.speak(words, !isFirst);
+      isFirst = false;
+    });
+    this.turn = { conversationId, partial: "", pick: null, timeline: null, spoken, started: Date.now() };
     clearInterval(this.tick);
     this.tick = setInterval(() => this.updateElapsed(), THINKING_TICK_MS);
     this.render();
@@ -626,6 +669,8 @@ export class ChatView {
 
   async awaitReply(conversationId, jobId) {
     const result = await this.api.waitForAnswer(jobId, {
+      pollMs: this.isAloud() ? SPOKEN_POLL_MS : POLL_MS,
+      onSpoken: (job) => { if (this.isAloud() && this.store.get(conversationId)) this.turn.spoken.follow(job); },
       onPartial: (partial) => {
         this.turn.partial = partial;
         if (this.current.id === conversationId) this.render();
@@ -649,7 +694,7 @@ export class ChatView {
     this.finishTurn(conversationId, {
       role: "assistant", content: text, ...(!result.failed && result.text !== text ? { rawContent: result.text } : {}), failed: result.failed, tools: result.toolsUsed ?? [], phone: action, ...(result.arty ? { arty } : {}), ...(steps ? { timeline: steps } : {}),
       ...(thinkingNotUsed(result.arty, this.turn?.askedThinking) ? { thinkingNotUsed: true } : {}),
-    });
+    }, result);
   }
 
   noteSteps(conversationId, timeline) {
@@ -696,24 +741,40 @@ export class ChatView {
     this.awaitReply(waiting.id, waiting.pendingJobId);
   }
 
-  finishTurn(conversationId, reply) {
+  isAloud() {
+    return this.answerAloud || loadPreferences(this.storage).readAloud;
+  }
+
+  finishTurn(conversationId, reply, { speech = "", results = [] } = {}) {
+    const spoken = this.turn?.spoken;
     this.endTurn();
     const stored = this.store.get(conversationId);
     if (!stored) return this.render();
     const switched = persistedPick(reply.arty);
     if (switched) savePreferences(this.storage, { modelChoice: switched });
     const asked = stored.messages.map((message, index) => (index === stored.messages.length - 1 && message.delivery === SENDING ? markSent(message) : message));
+    const kept = { ...reply, sent: Date.now() };
+    if (results.length) this.results.set(this.resultsKey(conversationId, kept), results);
     const updated = this.store.save({
-      ...stored, ...(switched ? { model: switched } : {}), messages: [...asked, { ...reply, sent: Date.now() }], pendingJobId: null, pendingThinking: null,
+      ...stored, ...(switched ? { model: switched } : {}), messages: [...asked, kept], pendingJobId: null, pendingThinking: null,
     });
     if (this.current.id === conversationId) this.current = updated;
     this.onConversationsChanged();
     this.render();
     if (this.current.id === conversationId) this.settleOpenSteps(updated);
     this.flushOutbox(false);
-    const aloud = this.answerAloud || loadPreferences(this.storage).readAloud;
+    const isAloud = this.isAloud();
     this.answerAloud = false;
-    if (!reply.failed && aloud) this.speak(reply.content);
+    if (!reply.failed && isAloud) spoken?.finish(speech, reply.content);
+  }
+
+  resultsKey(conversationId, message) {
+    return `${conversationId}:${message.sent}`;
+  }
+
+  resultsElement(message) {
+    const results = this.results.get(this.resultsKey(this.current.id, message)) ?? [];
+    return results.map(({ title, text }) => h("details", { class: "message-results" }, h("summary", {}, title), h("pre", {}, text)));
   }
 
   updateElapsed() {
@@ -722,6 +783,7 @@ export class ChatView {
   }
 
   render() {
+    this.live.keepTo(chatIdFor(this.current.id));
     this.titleElement.textContent = this.current.messages.length ? this.current.title : "Arty";
     this.renderModels();
     this.renderSnooze();
@@ -801,6 +863,7 @@ export class ChatView {
       fixNote(message.arty) ? h("p", { class: "notice" }, fixNote(message.arty)) : null,
       receiptLines(message.arty).length ? h("div", { class: "receipts" }, h("p", { class: "notice" }, "Kept from the original branch:"),
         receiptLines(message.arty).map((line) => h("span", { class: "chip" }, line))) : null,
+      this.resultsElement(message),
       message.phone ? this.phoneActionElement(message.phone) : null,
       pictureOf(message.arty) ? this.pictures.card(pictureOf(message.arty)) : null,
       message.tools?.includes("later_queued") ? h("p", { class: "notice" }, "Saved to answer later. Find it under More > Answer later.") : null,
@@ -1159,13 +1222,13 @@ export class ChatView {
     window.speechSynthesis.speak(new SpeechSynthesisUtterance(""));
   }
 
-  speak(markdown) {
-    if (this.native) return this.tellNative({ kind: "speak", text: speakableText(markdown) });
+  speak(markdown, continues = false) {
+    if (this.native) return this.tellNative({ kind: "speak", text: speakableText(markdown), ...(continues ? { continues } : {}) });
     if (!("speechSynthesis" in window)) return showToast("This browser can't read aloud.");
     const utterance = new SpeechSynthesisUtterance(speakableText(markdown));
     utterance.lang = SPEECH_LANGUAGE;
     utterance.voice = window.speechSynthesis.getVoices().find((voice) => voice.lang === SPEECH_LANGUAGE) ?? null;
-    window.speechSynthesis.cancel();
+    if (!continues) window.speechSynthesis.cancel();
     window.speechSynthesis.speak(utterance);
     return undefined;
   }

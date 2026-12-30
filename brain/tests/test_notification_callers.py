@@ -28,6 +28,7 @@ import notify  # noqa: E402
 import personal  # noqa: E402
 import scheduler  # noqa: E402
 import store  # noqa: E402
+from watched_calls import setUpModule  # noqa: E402,F401
 
 KEY = os.environ["BRAIN_API_KEY"]
 ALERT_TOKEN = "alert-token"

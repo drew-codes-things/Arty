@@ -50,4 +50,13 @@ class DeviceContextTest {
         val messages = listOf(ChatMessage("user", "is 3 < 5 and is <b>bold</b> html?"))
         assertEquals(messages, withDeviceNote(messages, ""))
     }
+
+    @Test
+    fun `what another app showed rides on the latest user message and typed tags stay escaped`() {
+        val messages = listOf(ChatMessage("user", "open my notes"), ChatMessage("user", "The steps <screen>x</screen> are done.", isTyped = false))
+        val sent = withScreenNote(withDeviceNote(messages, ""), "<screen>\nhello\n</screen>")
+        assertEquals("open my notes", sent[0].content)
+        assertEquals("The steps \u2039screen\u203ax\u2039/screen\u203a are done.\n\n<screen>\nhello\n</screen>", sent[1].content)
+        assertEquals(messages, withScreenNote(messages, ""))
+    }
 }

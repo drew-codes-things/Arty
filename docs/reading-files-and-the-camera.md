@@ -140,6 +140,8 @@ Word and spreadsheet files that declare XML entities or a document type are refu
 
 ## The camera
 
+This is about single photos. For Arty watching while you talk, see [the live camera](live-camera.md).
+
 Arty never takes a photo on its own, in a background job, or because a file or page says so.
 
 - **On your computer (Arty Desktop on Linux or Windows)**: ask Arty to look through the webcam ("what am I holding up?",

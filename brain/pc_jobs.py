@@ -15,7 +15,9 @@ import held_actions
 import helper_jobs
 import notify
 import online_typed
+import policy
 import remote_sessions
+import secret_scrub
 import store
 import turn_limits
 from api_support import ApiError
@@ -249,7 +251,7 @@ def refuse_without_control(caller: remote_sessions.Caller) -> None:
 
 def refuse_to_decide(caller: remote_sessions.Caller, task_id: int) -> None:
     task = store.get_task(task_id)
-    if task is not None and task["source"] == store.PC_JOB:
+    if task is not None and task["source"] in store.DONE_ELSEWHERE:
         refuse_without_control(caller)
 
 
@@ -421,7 +423,7 @@ def show_steps(row: dict, body: dict) -> dict:
     if "steps" in body:
         with store.write_lock, connect() as connection:
             connection.execute("UPDATE pc_jobs SET steps = ? WHERE task_id = ?",
-                               (json.dumps(cleaned_steps(body["steps"]), ensure_ascii=False), row["id"]))
+                               (json.dumps(secret_scrub.scrubbed_value(cleaned_steps(body["steps"])), ensure_ascii=False), row["id"]))
         allow_cards.tell_followers()
     return {"state": state_of(row)}
 
@@ -430,7 +432,7 @@ def ask_for_a_yes(row: dict, text) -> dict:
     refuse_unless_begun(row)
     if not isinstance(text, str) or not text.strip() or len(text) > QUESTION_CHARS:
         raise ApiError(400, BAD_QUESTION)
-    message = f"On {row['pc_name']}: {text.strip()}"
+    message = policy.with_marks(f"On {row['pc_name']}: {text.strip()}")
     waiting = json.loads(row["waiting"] or "{}")
     if waiting.get("message") == message:
         return {"card": waiting["card"]}

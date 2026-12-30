@@ -24,8 +24,11 @@ object ArtyBoxLink {
     private val KEYED_PATHS = setOf("/v1/chat/completions", CHARACTER_PATH, CHARACTERS_PATH)
     private val KEYED_CHARACTER_PATH = Regex("^/v1/artybox/characters/[0-9a-f]{16}$")
     private val KEYED_POST_PATH =
-        Regex("^/v1/(speech|chat/turns/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/stop)$")
-    private const val KEYED_GET_PATH = "/v1/artybox/jobs"
+        Regex("^/v1/(speech|artybox/memory/undo|chat/turns/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/stop)$")
+    private val KEYED_GET_PATHS = setOf("/v1/artybox/jobs", "/v1/artybox/addons", "/v1/artybox/memory", "/v1/artybox/memory/facts")
+    private val KEYED_ADDON_PATH = Regex("^/v1/artybox/addons/[0-9a-f]{16}$")
+    private val KEYED_FACT_PATH = Regex("^/v1/artybox/memory/facts/[0-9a-f]{32}$")
+    private val KEYED_FACT_METHODS = setOf("PATCH", "DELETE")
     private const val KEYED_GET_METHOD = "GET"
     private const val KEYED_POST_METHOD = "POST"
     private val WEB_SCHEMES = setOf("http", "https")
@@ -42,7 +45,7 @@ object ArtyBoxLink {
     fun headersFor(config: ArtyConfig, pageUrl: String, target: String, method: String = "GET"): Map<String, String> {
         if (!isSameHost(pageUrl, target)) return emptyMap()
         val uri = parse(target)
-        val keyed = isKeyedPath(uri?.rawPath) || isKeyedGet(uri, method) || isKeyedPost(uri, method)
+        val keyed = isKeyedPath(uri?.rawPath) || isKeyedGet(uri, method) || isKeyedPost(uri, method) || isKeyedFactChange(uri, method)
         return if (keyed) accessHeaders(config) + (KEY_HEADER to "Bearer ${config.apiKey}") else accessHeaders(config)
     }
 
@@ -52,10 +55,14 @@ object ArtyBoxLink {
     private fun isPlainPath(uri: URI): Boolean = uri.rawQuery == null && uri.rawFragment == null
 
     private fun isKeyedGet(uri: URI?, method: String): Boolean =
-        uri != null && method == KEYED_GET_METHOD && isPlainPath(uri) && uri.rawPath == KEYED_GET_PATH
+        uri != null && method == KEYED_GET_METHOD && isPlainPath(uri) &&
+            (uri.rawPath in KEYED_GET_PATHS || KEYED_ADDON_PATH.matches(uri.rawPath.orEmpty()))
 
     private fun isKeyedPost(uri: URI?, method: String): Boolean =
         uri != null && method == KEYED_POST_METHOD && isPlainPath(uri) && KEYED_POST_PATH.matches(uri.rawPath.orEmpty())
+
+    private fun isKeyedFactChange(uri: URI?, method: String): Boolean =
+        uri != null && method in KEYED_FACT_METHODS && isPlainPath(uri) && KEYED_FACT_PATH.matches(uri.rawPath.orEmpty())
 
     fun staysOnArtyBox(pageUrl: String, target: String): Boolean =
         isSameHost(pageUrl, target) && parse(target)?.path.orEmpty().startsWith(PATH)

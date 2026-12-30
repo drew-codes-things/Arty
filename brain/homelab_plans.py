@@ -101,8 +101,7 @@ def on_a_yes_to(card: str | None):
 
 
 def is_approved(plan: Plan) -> bool:
-    approved = _approved.get()
-    return isinstance(approved, str) and " ".join(approved.split()) == " ".join(plans.card_of(plan).split())
+    return _approved.get() == plans.card_of(plan)
 
 
 def is_set_up() -> bool:

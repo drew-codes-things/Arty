@@ -18,3 +18,9 @@ fun withDeviceNote(messages: List<ChatMessage>, note: String): List<ChatMessage>
         if (index == last) message.copy(content = "${message.content}\n\n<context>$note</context>") else message
     }
 }
+
+fun withScreenNote(messages: List<ChatMessage>, note: String): List<ChatMessage> {
+    val last = messages.indexOfLast { it.role == "user" }
+    if (note.isBlank() || last < 0) return messages
+    return messages.mapIndexed { index, message -> if (index == last) message.copy(content = "${message.content}\n\n$note") else message }
+}

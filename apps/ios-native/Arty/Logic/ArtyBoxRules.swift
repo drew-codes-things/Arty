@@ -6,7 +6,10 @@ private let artyBoxFolder = "/artybox/"
 private let keyedPaths: Set<String> = ["/v1/chat/completions", "/v1/artybox/character", "/v1/artybox/characters"]
 private let characterPattern = "^/v1/artybox/characters/[0-9a-f]{16}$"
 private let keyedPostPattern = "^/v1/(speech|chat/turns/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/stop)$"
-private let keyedGetPath = "/v1/artybox/jobs"
+private let keyedGetPaths: Set<String> = ["/v1/artybox/jobs", "/v1/artybox/addons"]
+private let addonPattern = "^/v1/artybox/addons/[0-9a-f]{16}$"
+private let ownPageHeader = "x-artybox-own-page"
+private let ownPageMark = "1"
 private let badGateway = 502
 
 let artyBoxPolicy = [
@@ -49,8 +52,13 @@ func artyBoxAccess(method: String, path: String, hasQuery: Bool) -> ArtyBoxAcces
     if path.hasPrefix(artyBoxFolder) { return method == "GET" ? .file : .refuse }
     if keyedPaths.contains(path) || matches(path, characterPattern) { return .keyed }
     if hasQuery { return .refuse }
-    if method == "GET" && path == keyedGetPath { return .keyed }
+    if method == "GET" && (keyedGetPaths.contains(path) || matches(path, addonPattern)) { return .keyed }
     return method == "POST" && matches(path, keyedPostPattern) ? .keyed : .refuse
+}
+
+func artyBoxHeaders(_ headers: [String: String]) -> [String: String] {
+    let mark = headers.filter { name, value in name.lowercased() == ownPageHeader && value == ownPageMark }
+    return passableHeaders(headers).merging(mark) { kept, _ in kept }
 }
 
 func passableStatus(_ status: Int) -> Int {

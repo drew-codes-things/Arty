@@ -36,6 +36,7 @@ import timing
 import tool_guide
 import turn_manner
 import turn_moves
+import understanding
 import unknowable
 import voice_check
 import window_fit
@@ -57,7 +58,7 @@ NOTE_TEMPLATES = (
     steering.WRITE_ONLY_UNCHECKED_NOTE, steering.DONT_RUN_UNCHECKED_NOTE, steering.HOW_TO_NOTE, steering.READ_LINK_NOTE,
     steering.NOTHING_TO_SIGN_IN, steering.SEARCH_RESULTS_NOTE, steering.NOTHING_DONE_NOTE, steering.PRETEND_TOOLS_NOTE,
     steering.HALF_WRITTEN_CALL_NOTE, steering.EMPTY_REPLY_NOTE, steering.LAST_STEP_NOTE, steering.COURSEWORK_NOTE, steering.UNASKED_PRIVACY_NOTE,
-    steering.HARMFUL_REWRITE_NOTE, steering.REMOTE_COMPUTER_NOTE, steering.OWN_SCREEN_NOTE, steering.ANSWER_ONLY_NOTE,
+    understanding.NOTE, understanding.ANSWERED_NOTE, steering.HARMFUL_REWRITE_NOTE, steering.REMOTE_COMPUTER_NOTE, steering.OWN_SCREEN_NOTE, steering.ANSWER_ONLY_NOTE,
     steering.TOPIC_GIVEN_NOTE, unknowable.UNKNOWABLE_NOTE, turn_manner.MOOD_NOTE, mood_notes.GENTLE_NOTE, turn_manner.LONG_GAP_NOTE,
     check_in_words.NOTE, check_in_words.NOTE_RUNG, check_in_words.NOTE_CALM, coach_words.REMINDER_NOTE, turn_manner.TYPED_NOTE, turn_manner.SPOKEN_NOTE, quick_first.NOTE, quick_first.SAID_NOTE,
     revision_plan.PLAN_NOTE, date_gap.DATES_NOTE, date_gap.DATES_LINE,
@@ -77,7 +78,7 @@ SIDE_PROMPT_TEMPLATES = (
     memory_tidy.REPLACED_PROMPT, memory_facts.EXTRACT_PROMPT, email_watch.JUDGE_PROMPT, desktop_look.PICK_PROMPT,
     example_checks.WRITER_PROMPT, private_check.CHECK_PROMPT, private_check.CHECK_SYSTEM, unknowable.UNKNOWABLE_PROMPT,
     unknowable.UNKNOWABLE_IN_CONTEXT_PROMPT, coach_words.READ_PROMPT, fact_check.CHECK_PROMPT, made_moves.MAKE_PROMPT, voice_check.REWRITE_PROMPT,
-    voice_check.SAME_PROMPT,
+    voice_check.SAME_PROMPT, understanding.PROMPT,
 )
 TOOL_GUIDE_TEMPLATES = (tool_guide.HEADING, tool_guide.ADDED_HEADING, *(rule.template for rule in tool_guide.GUIDE),
                         *tool_guide.BROWSER_CONDUCT, tool_guide.OUTSIDE_TEXT_RULE, tool_guide.LEFT_OUT_TOOLS,

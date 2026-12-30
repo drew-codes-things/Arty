@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import app.arty.notify.Announcements
+import app.arty.notify.CheckInCalls
 import app.arty.notify.LiveConnection
 import app.arty.widget.ArtyWidget
 import android.net.Uri
@@ -35,6 +36,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.padding
@@ -66,6 +69,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import app.arty.ui.ArtyColors
 import app.arty.ui.ArtyIcons
 import app.arty.phone.PhoneActionHandler
+import app.arty.phone.ScreenCards
 import app.arty.ui.ArtyTheme
 import app.arty.ui.LocalArtyMedia
 import app.arty.ui.CallScreen
@@ -75,11 +79,16 @@ import app.arty.ui.LaterScreen
 import app.arty.ui.LecturesScreen
 import app.arty.ui.ChatScreen
 import app.arty.ui.ArtyBoxScreen
+import app.arty.ui.CheckInsScreen
 import app.arty.ui.ComputersScreen
 import app.arty.ui.MemoryScreen
 import app.arty.ui.NotificationsScreen
+import app.arty.ui.OwnPcScreen
+import app.arty.ui.UndoScreen
 import app.arty.ui.UpdateBanner
 import app.arty.ui.SchedulesScreen
+import app.arty.ui.ScreenSwitchScreen
+import app.arty.ui.SettingsScreen
 import app.arty.ui.TasksScreen
 import app.arty.ui.UpdatesScreen
 import androidx.compose.ui.graphics.Color as ComposeColor
@@ -91,19 +100,24 @@ import app.arty.ui.rememberArrivals
 import app.arty.ui.riseIn
 import app.arty.ui.softShadow
 
-private enum class Tab(val label: String, val icon: ImageVector, val inBar: Boolean = true) {
+internal enum class Tab(val label: String, val icon: ImageVector, val inBar: Boolean = true) {
     Chat("Chat", ArtyIcons.Chat),
     Updates("Updates", ArtyIcons.Bell),
     Tasks("Tasks", ArtyIcons.Tasks),
     Calendar("Calendar", ArtyIcons.Calendar),
     More("More", ArtyIcons.More),
-    Lectures("Lectures", ArtyIcons.Book, inBar = false),
     Schedules("Schedules", ArtyIcons.Clock, inBar = false),
+    CheckIns("Check-ins", ArtyIcons.Call, inBar = false),
+    Lectures("Lectures", ArtyIcons.Book, inBar = false),
     Memory("Memory", ArtyIcons.Brain, inBar = false),
     Later("Answer later", ArtyIcons.Clock, inBar = false),
+    Undo("Undo", ArtyIcons.Undo, inBar = false),
     Computers("Computers", ArtyIcons.Computer, inBar = false),
+    OwnPc("Arty's PC", ArtyIcons.Computer, inBar = false),
+    Settings("Arty's settings", ArtyIcons.Sliders, inBar = false),
     ArtyBox("ArtyBox", ArtyIcons.Brain, inBar = false),
     Notifications("Notifications", ArtyIcons.Bell, inBar = false),
+    WorkApps("Work other apps", ArtyIcons.Computer, inBar = false),
 }
 
 class MainActivity : ComponentActivity() {
@@ -112,6 +126,12 @@ class MainActivity : ComponentActivity() {
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     private val askMicForCall = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) vm.startCall() else vm.notice = "Calls need microphone access. You can allow it in Settings > Apps > Arty."
+    }
+
+    private var checkInToAnswer: Intent? = null
+    private val askMicForCheckIn = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        checkInToAnswer?.let { startCheckIn(it, byCall = granted) }
+        checkInToAnswer = null
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -159,7 +179,21 @@ class MainActivity : ComponentActivity() {
         }
         if (intent?.getBooleanExtra(Announcements.EXTRA_OPEN_UPDATES, false) == true) vm.showUpdates()
         intent?.getStringExtra(Announcements.EXTRA_OPEN_CHAT)?.let { vm.openById(it) }
+        if (intent?.getBooleanExtra(CheckInCalls.EXTRA_OPEN_PAGE, false) == true) vm.showCheckIns()
+        if (intent?.hasExtra(CheckInCalls.EXTRA_START) == true) answerCheckIn(intent)
     }
+
+    private fun answerCheckIn(intent: Intent) {
+        val byCall = intent.getBooleanExtra(CheckInCalls.EXTRA_BY_CALL, false)
+        val canTalk = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        CheckInCalls.clear(this, intent.getLongExtra(CheckInCalls.EXTRA_START, 0))
+        if (!byCall || canTalk) return startCheckIn(intent, byCall)
+        checkInToAnswer = intent
+        askMicForCheckIn.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    private fun startCheckIn(intent: Intent, byCall: Boolean) =
+        vm.startCheckIn(intent.getLongExtra(CheckInCalls.EXTRA_START, 0), intent.getDoubleExtra(CheckInCalls.EXTRA_DUE, 0.0), byCall)
 
     /** "Share to Arty" from another app: text goes in the message box, files become attachments. */
     private fun takeSharedText(intent: Intent?) {
@@ -178,7 +212,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ArtyApp(vm: ArtyViewModel) {
     // Calls and texts Arty sets up, from any tab (or a voice call with Arty).
-    PhoneActionHandler(vm.phoneRequest, onHandled = vm::phoneRequestHandled, onNotice = { vm.notice = it })
+    val screenCards = remember(vm) { ScreenCards(vm::screenReadingOf, vm::workScreen, vm::askToLookAgain) }
+    PhoneActionHandler(vm.phoneRequest, onHandled = vm::phoneRequestHandled, onNotice = { vm.notice = it }, screenCards = screenCards)
     if (vm.inCall) {
         CallScreen(vm)
         return
@@ -186,6 +221,7 @@ private fun ArtyApp(vm: ArtyViewModel) {
     var tab by rememberSaveable { mutableStateOf(Tab.Chat) }
     LaunchedEffect(vm.chatRequests) { if (vm.chatRequests > 0) tab = Tab.Chat }
     LaunchedEffect(vm.tasksRequests) { if (vm.tasksRequests > 0) tab = Tab.Tasks }
+    LaunchedEffect(vm.checkInsRequests) { if (vm.checkInsRequests > 0) tab = Tab.CheckIns }
     LaunchedEffect(vm.updatesRequests) { if (vm.updatesRequests > 0) tab = Tab.Updates }
     BackHandler(enabled = !tab.inBar) { tab = Tab.More }
     val snackbar = remember { SnackbarHostState() }
@@ -270,11 +306,16 @@ private fun ArtyApp(vm: ArtyViewModel) {
                         onStop = { LectureRecorder.stop(context) },
                     )
                     Tab.Schedules -> SchedulesScreen(vm)
+                    Tab.CheckIns -> CheckInsScreen(vm)
                     Tab.Memory -> MemoryScreen(vm)
                     Tab.Later -> LaterScreen(vm)
+                    Tab.Undo -> UndoScreen(vm)
                     Tab.Computers -> ComputersScreen()
+                    Tab.OwnPc -> OwnPcScreen(onNotice = { vm.notice = it })
+                    Tab.Settings -> SettingsScreen(onNotice = { vm.notice = it })
                     Tab.ArtyBox -> ArtyBoxScreen()
                     Tab.Notifications -> NotificationsScreen()
+                    Tab.WorkApps -> ScreenSwitchScreen()
                 }
             }
         }
@@ -285,7 +326,7 @@ private const val NAV_BAR_ALPHA = 0.92f
 
 @Composable
 private fun MoreScreen(pages: List<Tab>, onOpen: (Tab) -> Unit) {
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("More", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
         val arrivals = rememberArrivals()
         pages.forEach { page ->

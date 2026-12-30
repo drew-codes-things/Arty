@@ -27,11 +27,11 @@ def state_settings_in(folder: Path) -> tuple[str, ...]:
     return tuple(sorted({name for path in folder.glob("*.py") for name in STATE_SETTING.findall(path.read_text(encoding="utf-8"))}))
 
 
-STATE_FILES = ("LEARNED_LOG", "MEMORY_VERSIONS_FILE", "MEMORY_EVIDENCE_FILE", "MEMORY_DOUBTS_FILE", "PERSON_MEMORY_FILE",
+STATE_FILES = ("LEARNED_LOG", "MEMORY_VERSIONS_FILE", "MEMORY_EVIDENCE_FILE", "MEMORY_DOUBTS_FILE", "MEMORY_FACT_IDS_FILE", "PERSON_MEMORY_FILE",
                "RECALL_LEFT_OUT_FILE", "TURN_SOURCES_FILE", "RECALL_KEY_FILE", "FAIL_CASES_DIR", "PERSONA_IMPORT_FILE",
                "MADE_MOVES_FILE", "CALENDAR_ENV", "BRAIN_OWN_APPS_FILE", "APP_ACTIONS_STATE", "CALENDAR_REMINDED",
                "DESKTOP_LOOK_STATE", "EMAIL_WATCH_STATE", "EXPIRY_STATE", "FOLLOW_UPS_STATE", "HELD_ACTIONS_STATE",
-               "MEMORY_ARCHIVE_FILE", "MEMORY_TIDY_STATE", "OUTBOUND_LOG", "QUIET_HOURS_STATE", "REVISION_OFFERS_STATE",
+               "MEMORY_ARCHIVE_FILE", "MEMORY_TIDY_STATE", "OUTBOUND_LOG", "PC_TAKEOVER_STATE", "QUIET_HOURS_STATE", "REVISION_OFFERS_STATE",
                "ROOM_NOTES_STATE", "SERVER_ALERTS_STATE", "STYLE_FILE", "WATCHERS_STATE", "MAIL_ENV", "OWN_APPS_ENV",
                "REMOTE_HOSTS_FILE", "ONLINE_MODELS_FILE", *state_settings_in(ADD_ON_FOLDER))
 MODEL_KEYS = ("model", "one_model", "think", "think_for", "vision_model", "keep_alive", "options", "model_windows",
@@ -153,6 +153,7 @@ class Home:
         import mail_box
         import media
         import memory_facts
+        import model_levels
         import models
         import notify
         import own_calendar
@@ -183,7 +184,7 @@ class Home:
             (follow_ups, "STATE_FILE", self.folder / "follow-ups.json"), (held_actions, "STATE_FILE", self.folder / "held.json"),
             (revision_plan, "OFFERS_FILE", self.folder / "offers.json"), (server_alerts, "STATE_FILE", self.folder / "alerts.json"),
             (style, "STYLE_FILE", self.folder / "style.json"), (connections, "CONFIG_FILE", str(self.config_file)),
-            (models, "CONFIG_FILE", str(self.config_file)), (notify, "listeners", []),
+            (models, "CONFIG_FILE", str(self.config_file)), (model_levels, "is_proven", lambda model: True), (notify, "listeners", []),
             (connections.hub, "tools", list(HUB_TOOLS)), (connections.hub, "silent_servers", frozenset()),
             (connections.hub, "routes", {tool["function"]["name"]:
                                          f"{connections.HUB_URL}/{tool['function']['name'].replace('__', '/', 1)}" for tool in HUB_TOOLS}),
@@ -309,7 +310,7 @@ class Home:
                 "deadlines": [(words(row, "title", "notes"), datetime.fromtimestamp(row["due"])) for row in deadlines],
                 "events": [(title, datetime.fromtimestamp(row["starts"])) for title, row in events]}
 
-    def run(self, task, say=None) -> dict:
+    def run(self, task, say=None, grade=None) -> dict:
         import task_grading
 
         say = say or self.say
@@ -334,7 +335,7 @@ class Home:
             trace.ended, trace.held = datetime.now(), list(self.held)
             for name, value in self.state().items():
                 setattr(trace, name, value)
-        return {"task": task.id, "group": task.group, "level": task.level, **task_grading.grade(task, trace),
+        return {"task": task.id, "group": task.group, "level": task.level, **(grade or task_grading.grade)(task, trace),
                 "seconds": round(seconds, 1), "steps": len(trace.calls), "model_calls": self.model_calls - calls_before,
                 "error": trace.error, "answers": trace.answers, "tools": trace.calls}
 

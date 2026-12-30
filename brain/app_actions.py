@@ -1,3 +1,5 @@
+import contextlib
+import contextvars
 import hashlib
 import json
 import logging
@@ -15,6 +17,7 @@ import app_settings
 import browser_apps
 import calendar_feed
 import home_assistant
+import leak_guard
 import mail_box
 import media
 import named_model
@@ -68,6 +71,8 @@ BACKGROUND_REFUSAL = ("Can't do that in a background job: sending email, changin
                       "sharing in Drive only happen in a chat with the user, after he says yes to exactly what will happen. "
                       "Put what you would have done in the result instead (a draft is fine).")
 NEEDS_A_CHAT = "Can't do that here: it only runs in a chat, after the user says yes to exactly what will happen."
+UNDO_TOOL = "undo_app_action"
+ACTS_ON = "step to undo"
 NOTHING_TO_UNDO = "There's nothing I did in the email, Starfire Calendar or Starfire Drive apps in the last couple of hours for me to undo."
 CANT_UNSEND = "The last thing I did was send an email ({label}). Email can't be unsent, so there's nothing to undo."
 ALREADY_DONE = ("I already did that (or started it) at {time}, when you first said yes, so I haven't done it again. "
@@ -88,6 +93,7 @@ class Prepared:
     card: str
     carry_out: Callable[[], str]
     needs_own_words: tuple = ()
+    acts_on: dict | None = None
 
 
 def _tool(name: str, description: str, properties: dict, required: list[str]) -> dict:
@@ -426,9 +432,26 @@ def shown_time(start: datetime | date, end: datetime | date) -> str:
     return f"{start:%a %d %b %Y, %H:%M} to {end:%a %d %b %Y, %H:%M}"
 
 
+_asked_at: contextvars.ContextVar = contextvars.ContextVar("asked_at", default=None)
+
+
+@contextlib.contextmanager
+def as_asked_at(moment: float):
+    token = _asked_at.set(moment)
+    try:
+        yield
+    finally:
+        _asked_at.reset(token)
+
+
+def _now(zone: ZoneInfo) -> datetime:
+    asked_at = _asked_at.get()
+    return datetime.now(zone) if asked_at is None else datetime.fromtimestamp(asked_at, zone)
+
+
 def _event_time(when, duration_minutes, zone: ZoneInfo) -> tuple[datetime | date, datetime | date]:
     try:
-        start, all_day, repeat = calendar_feed.parse_when(str(when or ""), datetime.now(zone).replace(tzinfo=None))
+        start, all_day, repeat = calendar_feed.parse_when(str(when or ""), _now(zone).replace(tzinfo=None))
         minutes = calendar_feed.checked_minutes(int(duration_minutes or 0) or DEFAULT_EVENT_MINUTES)
     except (ValueError, TypeError) as error:
         raise Refused(f"Not done: {error}") from None
@@ -503,6 +526,7 @@ def calendar_app_events(arguments: dict, config: dict) -> str:
     found = calendar.events_between(today, today + timedelta(days=days))
     if not found:
         return f"Nothing in the Starfire Calendar app for the next {days} days."
+    leak_guard.hear([[event.title, event.location] for event in found if not own_calendar.is_from_someone_else(event)])
     lines = [f"#{event.reference} {shown_time(event.start, event.end)}: {event.title}"
              + (f" ({event.location})" if event.location else "") + (" (repeats)" if event.repeats else "") for event in found]
     return f"{CALENDAR_IS_DATA}\n" + "\n".join(lines)
@@ -654,6 +678,10 @@ def spend_approval(key: str) -> float | None:
     return None
 
 
+def is_spent(key: str) -> bool:
+    return any(entry.get("key") == key for entry in _entries(_read_file_or_refuse(), "spent"))
+
+
 def already_done(done_at: float, config: dict) -> str:
     return ALREADY_DONE.format(time=datetime.fromtimestamp(done_at, _zone(config)).strftime("%H:%M"))
 
@@ -726,6 +754,14 @@ def _undo_card_for(action: dict | None) -> str:
     return "undoing what I just did: " + UNDO_CARDS[action["kind"]].format(label=action["label"])
 
 
+def with_what_it_acts_on(arguments: dict, acts_on: dict | None) -> dict:
+    return {**arguments, ACTS_ON: acts_on} if acts_on else arguments
+
+
+def undo_call() -> tuple[str, dict]:
+    return UNDO_TOOL, with_what_it_acts_on({}, _latest_action(time.time()))
+
+
 def undo_card(now: float | None = None) -> tuple[str | None, str | None]:
     try:
         return _undo_card_for(_latest_action(time.time() if now is None else now)), None
@@ -735,7 +771,7 @@ def undo_card(now: float | None = None) -> tuple[str | None, str | None]:
 
 def prepare_undo(config: dict) -> Prepared:
     action = _latest_action(time.time())
-    return Prepared(_undo_card_for(action), lambda: _undo(action, config))
+    return Prepared(_undo_card_for(action), lambda: _undo(action, config), acts_on=action)
 
 
 def prepare_home_control(arguments: dict) -> Prepared:

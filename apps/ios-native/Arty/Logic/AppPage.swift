@@ -38,6 +38,10 @@ func bundledFile(for path: String) -> String? {
     return wanted
 }
 
+func mayWatchThroughCamera(scheme: String, isMainFrame: Bool, isCameraOnly: Bool) -> Bool {
+    scheme == appScheme && isMainFrame && isCameraOnly
+}
+
 func contentType(ofFile name: String) -> String {
     switch (name as NSString).pathExtension.lowercased() {
     case "html": return "text/html; charset=utf-8"

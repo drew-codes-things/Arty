@@ -10,10 +10,11 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "assistant"))
 
-from listening import (END_SILENCE_FRAMES, FRAME_BYTES, MIN_SPEECH_FRAMES, PAUSE_FRAMES, RECHECK_FRAMES,
-                       TURN_WAIT_FRAMES, WHISPER_RATE, UtteranceCollector, WebrtcSpeech, to_float)
-from turn_end import (SILERO_CHUNK, SILERO_CONTEXT, SMART_TURN_SAMPLES, SileroSpeech, SmartTurn,
-                      load_listening)
+from listening import FRAME_BYTES, UtteranceCollector, WebrtcSpeech
+from turn_end import load_listening
+from turn_models import (END_SILENCE_FRAMES, MIN_SPEECH_FRAMES, PAUSE_FRAMES, RECHECK_FRAMES, SILERO_CHUNK,
+                         SILERO_CONTEXT, SMART_TURN_SAMPLES, TURN_WAIT_FRAMES, WHISPER_RATE, SileroSpeech, SmartTurn,
+                         to_float)
 
 TEST_MODELS = os.environ.get("ARTY_TEST_MODELS", "")
 PHRASES = os.environ.get("ARTY_TEST_PHRASES", "")

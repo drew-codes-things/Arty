@@ -66,6 +66,37 @@ async function loadStatus() {
   $('status').textContent = `${mic} · ${status.speaker_listeners} device(s) playing Arty's voice`;
   renderDevices(status.devices);
   showWake(status.wake_enabled);
+  showVoiceCheck(status.voice_check);
+}
+
+const VOICE_CHECK_IS_ON = 'On: Arty follows only that voice. A voice program from another maker can still allow a risky step with a spoken yes. '
+  + 'To stop that, set only_named_apps_approve to true under approval in brain.json on Arty\'s server. '
+  + 'Then a yes from a program that doesn\'t say its name, such as a browser chat or a Wyoming speaker, no longer counts either.';
+const OLDER_HUB = {
+  available: false, on: false, teaching: false, kept: false, taught: 0, note: 'The voice hub is older than this page: update and restart it.',
+};
+
+function showVoiceCheck(voice = OLDER_HUB) {
+  const known = voice.taught ? `Arty knows your voice since ${new Date(voice.taught * 1000).toLocaleDateString()}.` : 'Arty hasn\'t learned your voice yet.';
+  $('voiceToggle').checked = voice.on;
+  $('voiceToggle').disabled = !voice.on && !voice.taught;
+  $('voiceTeach').textContent = voice.teaching ? 'Stop teaching' : 'Teach my voice';
+  $('voiceTeach').dataset.wish = voice.teaching ? 'stop_teaching' : 'teach';
+  $('voiceTeach').disabled = !voice.available;
+  $('voiceForget').disabled = !voice.kept;
+  $('voiceNote').textContent = voice.note || `${known} ${voice.on ? VOICE_CHECK_IS_ON : 'Off: Arty follows every voice.'}`;
+}
+
+async function wishForVoiceCheck(wish) {
+  try {
+    const response = await fetch('/api/voice-check', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ wish }),
+    });
+    if (!response.ok) throw new Error(await response.text());
+    setTimeout(() => loadStatus().catch(() => {}), 1000);
+  } catch (error) {
+    $('voiceNote').textContent = `Couldn't do that: ${error.message}`;
+  }
 }
 
 function showWake(enabled) {
@@ -90,6 +121,11 @@ async function setWake(enabled) {
 }
 
 $('wakeToggle').addEventListener('change', event => setWake(event.target.checked));
+$('voiceToggle').addEventListener('change', event => wishForVoiceCheck(event.target.checked ? 'on' : 'off'));
+$('voiceTeach').addEventListener('click', event => wishForVoiceCheck(event.target.dataset.wish));
+$('voiceForget').addEventListener('click', () => {
+  if (window.confirm('Forget your voice? Arty then follows every voice again.')) wishForVoiceCheck('forget');
+});
 const detected = detectSystem();
 $('detected').textContent = LABELS[detected];
 chooseSystem(detected);

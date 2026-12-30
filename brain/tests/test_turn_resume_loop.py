@@ -23,6 +23,7 @@ import brain  # noqa: E402
 import pc_turn  # noqa: E402
 import policy  # noqa: E402
 import turn_records  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 REAL_CARRIED_OUT = agent_loop.carried_out
 REAL_REQUEST_BODY = agent_loop.request_body

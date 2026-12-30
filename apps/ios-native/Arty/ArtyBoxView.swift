@@ -35,7 +35,7 @@ final class ArtyBoxSchemeHandler: NSObject, WKURLSchemeHandler {
         let query = parts.percentEncodedQuery.map { "?" + $0 } ?? ""
         let id = ObjectIdentifier(task)
         let body = bodyOf(request)
-        calls[id] = client.start(method, path + query, headers: passableHeaders(request.allHTTPHeaderFields ?? [:]), body: body.isEmpty ? .empty : .data(body), keyUse: access.keyUse, onHead: { head in
+        calls[id] = client.start(method, path + query, headers: artyBoxHeaders(request.allHTTPHeaderFields ?? [:]), body: body.isEmpty ? .empty : .data(body), keyUse: access.keyUse, onHead: { head in
             var headers = headersForPage(head.allHeaderFields)
             headers["Content-Security-Policy"] = artyBoxPolicy
             headers["X-Content-Type-Options"] = "nosniff"

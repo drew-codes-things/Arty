@@ -1,3 +1,4 @@
+import hashlib
 import json
 import logging
 import os
@@ -9,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import app_settings
+import given_trust
 import secret_scrub
 
 log = logging.getLogger("brain.online_models")
@@ -28,6 +30,7 @@ PROVIDER_FIELDS = frozenset({"name", "address", "style", "key", "headers", "mode
                              "reply_limit_field"})
 MODEL_FIELDS = frozenset({"model", "label", "input_price", "output_price"})
 CHOICE_FIELDS = frozenset({"auto_model", "takeover_model"})
+TRUSTED, ACCOUNT, ANSWERS_AS, MARK = "trusted", "account", "answers_as", "mark"
 MOST_PROVIDERS = 20
 MOST_MODELS = 30
 MOST_HEADERS = 10
@@ -70,6 +73,7 @@ class Choice:
     monthly_cap: float | None = None
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
     reply_limit_field: str = REPLY_LIMIT_FIELDS[0]
+    provider_name: str = ""
 
     @property
     def has_prices(self) -> bool:
@@ -126,6 +130,7 @@ def usable_providers(saved: dict) -> dict:
 
 
 def write_saved(saved: dict) -> None:
+    given_trust.keep_only({name: record[MARK] for name, record in saved.get(TRUSTED, {}).items()})
     path = settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".new")
@@ -151,12 +156,39 @@ def choice_of(provider_id: str, provider: dict, model: dict) -> Choice:
                   headers=dict(provider.get("headers") or {}), input_price=model.get("input_price"),
                   output_price=model.get("output_price"), monthly_cap=provider.get("monthly_cap"),
                   timeout_seconds=provider.get("timeout_seconds") or DEFAULT_TIMEOUT_SECONDS,
-                  reply_limit_field=provider.get("reply_limit_field") or REPLY_LIMIT_FIELDS[0])
+                  reply_limit_field=provider.get("reply_limit_field") or REPLY_LIMIT_FIELDS[0], provider_name=provider["name"])
+
+
+def choices_in(providers: dict) -> list[Choice]:
+    return [choice_of(provider_id, provider, model) for provider_id, provider in providers.items() for model in provider["models"]]
 
 
 def choices() -> list[Choice]:
-    return [choice_of(provider_id, provider, model) for provider_id, provider in saved_or_nothing()["providers"].items()
-            for model in provider["models"]]
+    return choices_in(saved_or_nothing()["providers"])
+
+
+def account_of(choice: Choice) -> str:
+    account = [choice.name, choice.address, choice.style, choice.key, sorted(choice.headers.items())]
+    return hashlib.sha256(json.dumps(account).encode()).hexdigest()
+
+
+def accounts_in(saved: dict) -> dict[str, str]:
+    return {choice.name: account_of(choice) for choice in choices_in(usable_providers(saved))}
+
+
+def trust_in(saved: dict) -> dict:
+    records = saved.get(TRUSTED)
+    if not isinstance(records, dict) or not records:
+        return {}
+    marks, accounts = given_trust.marks(), accounts_in(saved)
+    return {name: record for name, record in records.items()
+            if name in accounts and name in marks and isinstance(record, dict) and record.get(ACCOUNT) == accounts[name]
+            and record.get(MARK) == marks[name]}
+
+
+def trust_of(choice: Choice) -> dict | None:
+    record = trust_in(saved_or_nothing()).get(choice.name)
+    return record if record and record[ACCOUNT] == account_of(choice) else None
 
 
 def find(name) -> Choice | None:
@@ -311,7 +343,27 @@ def cleaned_provider(raw, earlier: dict | None) -> dict:
 def with_choices_that_exist(saved: dict) -> dict:
     known = {full_name(provider_id, model["model"]) for provider_id, provider in usable_providers(saved).items()
              for model in provider["models"]}
-    return {**saved, **{name: saved.get(name) if saved.get(name) in known else "" for name in CHOICE_FIELDS}}
+    return {**saved, **{name: saved.get(name) if saved.get(name) in known else "" for name in CHOICE_FIELDS}, TRUSTED: trust_in(saved)}
+
+
+def with_trust(saved: dict, choice: Choice, record: dict | None) -> dict:
+    others = {name: kept for name, kept in trust_in(saved).items() if name != choice.name}
+    is_current = accounts_in(saved).get(choice.name) == account_of(choice)
+    given = {choice.name: {**record, MARK: given_trust.new_mark()}} if record and is_current else {}
+    return {**with_choices_that_exist(saved), TRUSTED: {**others, **given}}
+
+
+def save_trust(choice: Choice, is_trusted: bool) -> None:
+    with _lock:
+        write_saved(with_trust(read_saved(), choice, {ACCOUNT: account_of(choice), ANSWERS_AS: ""} if is_trusted else None))
+
+
+def change_trust(choice: Choice, answers_as: str | None) -> None:
+    with _lock:
+        saved = read_saved()
+        record = trust_in(saved).get(choice.name)
+        if record and record[ACCOUNT] == account_of(choice):
+            write_saved(with_trust(saved, choice, {**record, ANSWERS_AS: answers_as} if answers_as else None))
 
 
 def change_saved(changed) -> None:
@@ -319,7 +371,16 @@ def change_saved(changed) -> None:
         write_saved(with_choices_that_exist(changed(read_saved())))
 
 
-def save_provider(provider_id: str, raw) -> None:
+def without_a_question(_before: dict, _after: dict) -> None:
+    return
+
+
+def write_if_permitted(before: dict, after: dict, permitted) -> None:
+    permitted(before, after)
+    write_saved(after)
+
+
+def save_provider(provider_id: str, raw, permitted=without_a_question) -> None:
     if not PROVIDER_ID.fullmatch(provider_id):
         raise OnlineModelError("the provider id must be 1 to 32 small letters, digits or -")
     with _lock:
@@ -329,23 +390,24 @@ def save_provider(provider_id: str, raw) -> None:
             raise OnlineModelError(f"at most {MOST_PROVIDERS} online model providers")
         providers[provider_id] = cleaned_provider(raw, usable_providers(saved).get(provider_id))
         secret_scrub.remember_values(secrets_of(providers[provider_id]))
-        write_saved(with_choices_that_exist({**saved, "providers": providers}))
+        write_if_permitted(saved, with_choices_that_exist({**saved, "providers": providers}), permitted)
 
 
-def delete_provider(provider_id: str) -> None:
+def delete_provider(provider_id: str, permitted=without_a_question) -> None:
     with _lock:
         saved = read_saved()
         if provider_id not in saved["providers"]:
             raise NoSuchProvider(provider_id)
         left = {name: provider for name, provider in saved["providers"].items() if name != provider_id}
-        write_saved(with_choices_that_exist({**saved, "providers": left}))
+        write_if_permitted(saved, with_choices_that_exist({**saved, "providers": left}), permitted)
 
 
-def save_choices(raw) -> None:
+def save_choices(raw, permitted=without_a_question) -> None:
     raw = only_known_fields(raw, CHOICE_FIELDS, "the online model choices")
     with _lock:
-        chosen = {**read_saved(), **{name: value or "" for name, value in raw.items()}}
+        saved = read_saved()
+        chosen = {**saved, **{name: value or "" for name, value in raw.items()}}
         checked = with_choices_that_exist(chosen)
         if any(checked[name] != chosen[name] for name in raw):
             raise OnlineModelError("auto_model and takeover_model must be the id of an online model you added, or null")
-        write_saved(checked)
+        write_if_permitted(saved, checked, permitted)

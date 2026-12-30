@@ -4,10 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import android.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -35,7 +37,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,16 +75,18 @@ import app.arty.ui.artyBackground
  * with them works. Opened again from the chat menu ("Brain connection") to change them.
  */
 class SetupActivity : ComponentActivity() {
+    private val form: SetupViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val existing = Connection.current(this)
-        val notice = Connection.takeUnreadableNotice(this)
+        form.fillOnce(existing, Connection.takeUnreadableNotice(this))
         setContent {
             ArtyTheme {
                 SetupScreen(
-                    existing = existing,
-                    notice = notice,
+                    form = form,
                     onConnected = { config -> connected(config) },
                     onCancel = if (existing != null) ({ finish() }) else null,
                 )
@@ -152,17 +155,17 @@ The full guide is docs/connecting-a-phone.md in Arty's source.
 """.trim()
 
 @Composable
-private fun SetupScreen(existing: ArtyConfig?, notice: String?, onConnected: (ArtyConfig) -> Unit, onCancel: (() -> Unit)?) {
-    var address by rememberSaveable { mutableStateOf(existing?.baseUrl.orEmpty()) }
-    var apiKey by rememberSaveable { mutableStateOf(existing?.apiKey.orEmpty()) }
-    var behindAccess by rememberSaveable { mutableStateOf(!existing?.accessClientId.isNullOrEmpty()) }
-    var clientId by rememberSaveable { mutableStateOf(existing?.accessClientId.orEmpty()) }
-    var clientSecret by rememberSaveable { mutableStateOf(existing?.accessClientSecret.orEmpty()) }
-    var problem by rememberSaveable { mutableStateOf(notice) }
-    var cameFromScan by rememberSaveable { mutableStateOf(false) }
-    var connecting by rememberSaveable { mutableStateOf(false) }
-    var typingIn by rememberSaveable { mutableStateOf(existing != null) }
-    var showingHelp by rememberSaveable { mutableStateOf(false) }
+private fun SetupScreen(form: SetupViewModel, onConnected: (ArtyConfig) -> Unit, onCancel: (() -> Unit)?) {
+    var address by form::address
+    var apiKey by form::apiKey
+    var behindAccess by form::behindAccess
+    var clientId by form::clientId
+    var clientSecret by form::clientSecret
+    var problem by form::problem
+    var cameFromScan by form::cameFromScan
+    var typingIn by form::typingIn
+    var showingHelp by form::showingHelp
+    var connecting by remember { mutableStateOf(false) }
     var linkOffer by remember { mutableStateOf<LinkCode?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current

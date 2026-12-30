@@ -19,6 +19,7 @@ def bot(tmp_path, monkeypatch):
     sys.modules.pop("arty_telegram", None)
     module = importlib.import_module("arty_telegram")
     monkeypatch.setattr(module, "OWNER_FILE", tmp_path / "owner.txt")
+    module.UNANSWERED_FILE = tmp_path / "unanswered.json"
     monkeypatch.setattr(module, "PAIR_CODE", "right-code-123456")
     replies = []
     monkeypatch.setattr(module, "reply", lambda chat_id, text, reply_to=None: replies.append(text))
@@ -32,6 +33,8 @@ def pairing(code, sender=42):
 
 
 ME = {"id": 1, "username": "arty_bot"}
+FORWARDED = {"forward_origin": {"type": "user", "sender_user": {"id": 7}, "date": 1}}
+VIA_BOT = {"via_bot": {"id": 9, "is_bot": True, "username": "other_bot"}}
 
 
 def test_the_right_code_pairs(bot):
@@ -44,6 +47,13 @@ def test_guessing_is_limited(bot):
         bot.handle(pairing(f"wrong-{attempt}"), ME)
     bot.handle(pairing("right-code-123456"), ME)
     assert bot.owner_id() is None
+
+
+@pytest.mark.parametrize("more", [FORWARDED, VIA_BOT])
+def test_a_forwarded_code_pairs_nobody_and_is_no_guess(bot, more):
+    for code in ("right-code-123456", "wrong"):
+        bot.handle({**pairing(code), **more}, ME)
+    assert bot.owner_id() is None and bot.pair_failures == [] and bot.replies == []
 
 
 def test_guesses_age_out(bot, monkeypatch):
@@ -139,6 +149,16 @@ def test_the_brain_is_told_the_telegram_bot_is_asking(bot, monkeypatch):
     assert sent["from_owner"] is True
 
 
+def test_a_note_that_came_beside_a_json_reply_is_shown_under_it(bot, monkeypatch):
+    note = "(This chat was sent to Acme.)"
+    for report, shown in (({"arty": {"online_notes": [note, "(Second.)"]}}, f"[1, 2]\n\n{note}\n\n(Second.)"),
+                          ({"arty": {"steps": 0}}, "[1, 2]"), ({"arty": None}, "[1, 2]"), ({}, "[1, 2]")):
+        body = json.dumps({"choices": [{"message": {"content": "[1, 2]"}}], **report}).encode()
+        monkeypatch.setattr(BrainReply, "read", lambda self, body=body: body)
+        monkeypatch.setattr(bot.urllib.request, "urlopen", lambda request, timeout=None: BrainReply())
+        assert bot.ask_brain([{"role": "user", "content": "hi"}], 5) == shown
+
+
 def test_each_telegram_chat_has_its_own_stable_chat_id(bot, monkeypatch):
     sent = []
     monkeypatch.setattr(bot.urllib.request, "urlopen", lambda request, timeout=None: sent.append(json.loads(request.data)) or BrainReply())
@@ -181,7 +201,7 @@ def test_a_group_chat_tells_the_brain_it_is_shared_and_a_private_chat_does_not(b
 @pytest.mark.parametrize("marker", [{"forward_origin": {"type": "user", "sender_user": {"id": 7}, "date": 1}},
                                     {"forward_from": {"id": 7}}, {"forward_sender_name": "Sam"},
                                     {"forward_from_chat": {"id": -9, "type": "channel"}}, {"forward_date": 1},
-                                    {"is_automatic_forward": True}])
+                                    {"is_automatic_forward": True}, VIA_BOT, {"entities": [{"type": "blockquote", "offset": 0, "length": 37}]}])
 def test_a_forwarded_message_is_marked_as_someone_elses_words(bot, monkeypatch, marker):
     bot.handle(pairing("right-code-123456"), ME)
     asked = []
@@ -191,7 +211,128 @@ def test_a_forwarded_message_is_marked_as_someone_elses_words(bot, monkeypatch, 
     bot.handle(said("hello", 1_796_000_000, 3), ME)
     assert bot.OTHER_PERSON_NOTE in asked[0][0]["content"]
     assert bot.OTHER_PERSON_NOTE not in asked[1][0]["content"]
-    assert [bool(sent.get(bot.PASSED_ON_FIELD)) for sent in asked[1]] == [False, True, False, False]
+    assert [bool(sent.get(bot.arty_bot.PASSED_ON_FIELD)) for sent in asked[1]] == [False, True, False, False]
+
+
+@pytest.mark.parametrize("text, spans, is_only", [
+    ("quoted", [(0, 6)], True), ("one\ntwo", [(0, 3), (4, 3)], True), ("\U0001f642 hi", [(0, 5)], True),
+    ("quoted what is this", [(0, 6)], False), ("\U0001f642 hi no", [(0, 5)], False), ("plain", [], False)])
+def test_words_beside_a_quote_are_the_owners_own(bot, text, spans, is_only):
+    quotes = [{"type": "blockquote", "offset": start, "length": length} for start, length in spans]
+    assert bot.is_someone_elses({"text": text, "entities": quotes}) is is_only
+
+
+OWN = {"text": "yes"}
+CAPTION = {"text": "", "caption": "yes", "photo": [{"file_id": "p", "file_unique_id": "u", "width": 1, "height": 1}]}
+
+
+def quote_at(start, length, kind="blockquote"):
+    return {"entities": [{"type": kind, "offset": start, "length": length}]}
+
+
+@pytest.fixture
+def asked(bot, monkeypatch):
+    bot.handle(pairing("right-code-123456"), ME)
+    sent = []
+    monkeypatch.setattr(bot, "keep_typing", lambda chat_id, done: None)
+    monkeypatch.setattr(bot, "ask_brain", lambda messages, chat: sent.append(messages) or "Hi.")
+    monkeypatch.setattr(bot, "brain_call", lambda *args, **more: (200, {"groups": []}))
+    monkeypatch.setattr(bot, "download_file", lambda *args: (b"x", "a.jpg"), raising=False)
+    monkeypatch.setattr(bot, "upload_to_brain", lambda *args: "file-1")
+    return sent
+
+
+@pytest.mark.parametrize("text, chat", [("/arty\nyes", "private"), ("/arty yes", "supergroup"), ("@arty_bot\nyes", "supergroup")])
+@pytest.mark.parametrize("kind", ["blockquote", "expandable_blockquote", "pre", "made_up_later"])
+def test_a_quoted_yes_after_a_command_or_mention_is_marked_and_not_vouched_for(bot, asked, text, chat, kind):
+    where = {"id": -5 if chat == "supergroup" else 42, "type": chat}
+    bot.handle({**said(text, 1_796_000_000, 2), "chat": where, **quote_at(len(text) - 3, 3, kind)}, ME)
+    [[note, *_, sent]] = asked
+    assert sent["content"].endswith("> yes") and "own_words" not in sent
+
+
+@pytest.mark.parametrize("more, is_vouched_for", [
+    (OWN, True), ({**OWN, "reply_to_message": {"message_id": 1}}, True), ({**OWN, "quote": {"text": "Send it?"}}, True), ({"text": "**yes**", **quote_at(0, 7, "bold")}, True),
+    ({"text": "Sam said\nwhat is this", **quote_at(0, 8)}, True), (FORWARDED, False), (VIA_BOT, False), (CAPTION, True),
+    ({**CAPTION, **FORWARDED}, False), ({**CAPTION, "caption": "> yes"}, False), ({**CAPTION, "show_caption_above_media": True}, True),
+    ({"text": "> yes"}, False), ({**OWN, "sender_business_bot": {"id": 9}}, False), ({**OWN, "made_up_later": {}}, False)])
+def test_the_bot_vouches_only_for_what_it_knows_the_owner_typed(bot, more, is_vouched_for):
+    assert bot.is_vouched_for({**said("yes", 1_796_000_000, 2), **more}) is is_vouched_for
+
+
+def test_the_vouch_reaches_the_brain(bot, asked):
+    bot.handle(said("yes", 1_796_000_000, 2), ME)
+    bot.handle({**said("yes", 1_796_000_000, 3), **FORWARDED}, ME)
+    assert asked[0][-1]["own_words"] is True and "own_words" not in asked[1][-1]
+
+
+VOICE = {"text": "", "voice": {"file_id": "v"}}
+
+
+def replied_to(text, sender=7):
+    return {"reply_to_message": {"message_id": 3, "text": text, "from": {"id": sender}}}
+
+
+@pytest.mark.parametrize("more, answers_another", [
+    ({}, False), (replied_to("Shall I delete\nthe gym note?"), False), (replied_to("Shall I delete ~/old?"), True), (replied_to("Shall I"), False),
+    (replied_to(""), True), (replied_to("Shall I delete the gym note?", 8), True), ({"external_reply": {"origin": {}}}, True), ({"reply_to_story": {"id": 1}}, True)])
+def test_the_brain_is_told_when_an_answer_is_not_to_artys_last_message(bot, asked, more, answers_another):
+    bot.histories[42] = [{"role": "user", "content": "notes?"}, {"role": "assistant", "content": "Shall I delete the gym note?"}]
+    bot.handle({**said("yes", 1, 9), **more}, {"id": 7, "username": "arty"})
+    assert asked[-1][-1].get("answers_another", False) is answers_another
+
+
+@pytest.mark.parametrize("more, is_vouched_for, is_recorded", [
+    (CAPTION, True, False), ({**CAPTION, **FORWARDED}, False, False), (VOICE, True, True), ({"text": "", "video_note": {"file_id": "v"}}, True, True),
+    ({"text": "", "audio": {"file_id": "a"}}, True, False), ({**VOICE, **FORWARDED}, False, False), ({**VOICE, **VIA_BOT}, False, False)])
+def test_a_caption_and_a_recording_are_the_owners_and_a_file_is_not(bot, asked, monkeypatch, more, is_vouched_for, is_recorded):
+    monkeypatch.setattr(bot, "download_from_telegram", lambda file_id: b"x")
+    bot.handle({**said("", 1_796_000_000, 2), **more}, ME)
+    [[*_, sent]] = asked
+    assert (sent.get("own_words", False), sent["content"][1].get("own_words", False)) == (is_vouched_for, is_recorded)
+    assert sent["content"][0]["text"] == (more.get("caption") or bot.arty_bot.NO_WORDS)
+
+
+@pytest.mark.parametrize("text, spans, marked", [
+    ("\U0001f642 quoted\nremind me tomorrow", [(3, 6)], "\U0001f642\n> quoted\nremind me tomorrow"), ("a\nb\nmine", [(0, 3)], "> a\n> b\nmine"),
+    ("one two three", [(0, 7), (4, 3)], "> one two\nthree"), ("plain", [], "plain")])
+def test_a_quote_reaches_the_brain_on_lines_of_its_own(bot, text, spans, marked):
+    entities = [{"type": "blockquote", "offset": start, "length": length} for start, length in spans]
+    assert bot.with_quotes_marked({"text": text, "entities": entities}) == marked
+
+
+@pytest.mark.parametrize("text", ["/new", "/start", "/groupmemory off"])
+def test_a_command_that_is_only_quoted_is_not_carried_out(group_bot, text):
+    group_bot.histories[OWNER].append({"role": "user", "content": "earlier"})
+    for message in ({"text": text, **quote_at(0, len(text))}, {"text": f"> {text}"}, {"text": f">>> hello\n{text}"}):
+        group_bot.handle({**command(text, chat_type="private"), "chat": {"id": OWNER, "type": "private"}, **message}, ME)
+    assert group_bot.brain.on == {"telegram:-1001"} and group_bot.brain.calls == []
+    assert group_bot.histories[OWNER][0]["content"] == "earlier" and group_bot.replies == ["As before."] * 3
+
+
+@pytest.mark.parametrize("message", [{"text": "hello\n/new", **quote_at(0, 5)}, {"text": "> hello\n/new"}])
+def test_a_command_beside_a_quote_is_carried_out(group_bot, message):
+    group_bot.histories[OWNER].append({"role": "user", "content": "earlier"})
+    group_bot.handle({**command("/new", chat_type="private"), "chat": {"id": OWNER, "type": "private"}, **message}, ME)
+    assert group_bot.histories[OWNER] == []
+
+
+def test_a_command_under_a_photo_is_not_carried_out(group_bot):
+    group_bot.histories[OWNER].append({"role": "user", "content": "earlier"})
+    group_bot.handle({**command("", chat_type="private"), "chat": {"id": OWNER, "type": "private"}, **CAPTION, "caption": "/new"}, ME)
+    assert group_bot.histories[OWNER][0]["content"] == "earlier"
+
+
+def test_a_code_under_a_photo_pairs_nobody(bot):
+    bot.handle({**pairing("right-code-123456"), **CAPTION, "caption": "/pair right-code-123456"}, ME)
+    assert bot.owner_id() is None and bot.pair_failures == []
+
+
+def test_a_quoted_code_pairs_nobody(bot):
+    code = pairing("right-code-123456")
+    bot.handle({**code, **quote_at(0, len(code["text"]))}, ME)
+    bot.handle({**code, "text": f"> {code['text']}"}, ME)
+    assert bot.owner_id() is None and bot.pair_failures == []
 
 
 @pytest.mark.parametrize("quote", ["blockquote", "expandable_blockquote"])
@@ -207,7 +348,7 @@ def test_words_the_owner_quotes_in_a_group_without_group_memory_are_someone_else
     bot.handle({**said("/arty a", 1_796_000_000, 4), "chat": group, "caption_entities": [{"type": quote}]}, ME)
     bot.handle({**said("remember this", 1_796_000_000, 5), "entities": [{"type": quote}]}, ME)
     assert [bot.OTHER_PERSON_NOTE in messages[0]["content"] for messages in asked] == [True, False, True, False]
-    assert [bool(sent.get(bot.PASSED_ON_FIELD)) for sent in asked[1]] == [False, True, False, False]
+    assert [bool(sent.get(bot.arty_bot.PASSED_ON_FIELD)) for sent in asked[1]] == [False, True, False, False]
 
 
 @pytest.mark.parametrize("saved", ["", "  \n", "12x", "-5", "\x00\x00"])
@@ -272,7 +413,7 @@ def shown_for(bot, calls, **changes):
 
 def test_a_card_too_long_to_show_keeps_the_permissions_and_offers_no_allow(bot, calls):
     text, buttons = shown_for(bot, calls, text=f"{MAY_DO}\n{LONG_WORDS}", short=MAY_DO)
-    assert MAY_DO in text and bot.CARD_OPEN_THE_APP in text
+    assert MAY_DO in text and bot.arty_bot.CARD_OPEN_THE_APP in text
     assert "words of the plugin" not in text
     assert buttons == [f"c:{CARD_ID}:deny"]
 
@@ -280,7 +421,7 @@ def test_a_card_too_long_to_show_keeps_the_permissions_and_offers_no_allow(bot, 
 @pytest.mark.parametrize("short", ["", LONG_WORDS])
 def test_a_card_that_has_to_be_cut_says_so_and_offers_no_allow(bot, calls, short):
     text, buttons = shown_for(bot, calls, text=LONG_WORDS, short=short)
-    assert bot.CARD_CUT_MARK in text and bot.CARD_OPEN_THE_APP in text
+    assert bot.arty_bot.CARD_CUT_MARK in text and bot.arty_bot.CARD_OPEN_THE_APP in text
     assert len(text) <= bot.CARD_TEXT_CHARS + 100
     assert buttons == [f"c:{CARD_ID}:deny"]
 
@@ -588,6 +729,17 @@ def test_the_owner_lists_and_switches_off_groups_in_a_private_chat(group_bot):
     assert (group_bot.replies[-1], group_bot.brain.on, group_bot.groups_with_memory) == (group_bot.GROUP_MEMORY_OFF, set(), set())
     group_bot.handle(command("/groupmemory", chat_type="private"), ME)
     assert group_bot.replies[-1] == group_bot.NO_GROUPS_ON
+
+
+@pytest.mark.parametrize("text", ["/groupmemory off", "/groupmemory off -1001", "/new", "/start"])
+@pytest.mark.parametrize("chat_id, chat_type", [(GROUP, "supergroup"), (OWNER, "private")])
+@pytest.mark.parametrize("more", [FORWARDED, VIA_BOT])
+def test_a_forwarded_command_is_not_carried_out(group_bot, text, chat_id, chat_type, more):
+    group_bot.histories[chat_id].append({"role": "user", "content": "earlier"})
+    group_bot.handle({**command(text), "chat": {"id": chat_id, "type": chat_type}, **more}, ME)
+    assert group_bot.brain.on == {"telegram:-1001"} and group_bot.brain.calls == []
+    assert group_bot.histories[chat_id][0]["content"] == "earlier"
+    assert group_bot.replies == (["As before."] if chat_type == "private" else [])
 
 
 def test_the_owners_presence_is_checked_again_after_five_minutes(group_bot):

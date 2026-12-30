@@ -15,11 +15,16 @@ class UnreadableSettingsFile(OSError):
     pass
 
 
+class MissingSettingsFile(UnreadableSettingsFile):
+    pass
+
+
 def read(path) -> dict:
     try:
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError) as error:
-        raise UnreadableSettingsFile(f"{UNREADABLE} ({type(error).__name__})") from None
+        kind = MissingSettingsFile if isinstance(error, FileNotFoundError) else UnreadableSettingsFile
+        raise kind(f"{UNREADABLE} ({type(error).__name__})") from None
     if not isinstance(raw, dict):
         raise UnreadableSettingsFile(UNREADABLE)
     return raw

@@ -11,6 +11,7 @@ import online_doubt
 import online_models
 import online_replies
 import online_sharing
+import online_trust
 import online_typed
 import person_memory
 import question_kinds
@@ -71,16 +72,32 @@ def for_a_hard_question(config: dict, role: str, said: str, messages: list[dict]
     return f"{models.DROPDOWN_PREFIX}{choice.name}" if may_go else ""
 
 
-def a_rule_keeps_it_home(config: dict, messages: list[dict]) -> bool:
+def rules_that_keep_home(config: dict):
     import routing_rules
 
-    said = person_memory.user_texts(messages)
-    return routing_rules.ONLINE in routing_rules.refused_targets(routing_rules.rules_in(config), said)
+    rules = routing_rules.rules_in(config)
+    return lambda said: routing_rules.ONLINE in routing_rules.refused_targets(rules, said)
+
+
+def a_rule_keeps_it_home(config: dict, messages: list[dict]) -> bool:
+    return rules_that_keep_home(config)(person_memory.user_texts(messages))
 
 
 def is_picked_by_hand(config: dict, requested_model: str) -> bool:
     picked = requested_model.removeprefix(models.DROPDOWN_PREFIX)
     return picked != requested_model and main_calls.same_model(config["model"], picked)
+
+
+def is_kept_apart(messages: list[dict], client: str) -> bool:
+    is_heard_by_others = person_memory.is_shared_place(messages) or person_memory.passes_on_other_words(messages)
+    return is_heard_by_others or turn_limits.is_private() or bool(turn_limits.test_mark()) or client == later_queue.LATER_CLIENT
+
+
+def give_the_trust(config: dict, messages: list[dict], requested_model: str, client: str) -> None:
+    if not models.is_remote(config["model"]) or not is_picked_by_hand(config, requested_model):
+        return
+    if not is_kept_apart(messages, client) and not a_rule_keeps_it_home(config, messages):
+        online_trust.give(config["model"])
 
 
 def must_stay_home(config: dict, messages: list[dict], requested_model: str) -> bool:
@@ -163,8 +180,10 @@ def answered(run, messages, requested_model, client_tools, skip_groups, stream, 
     with online_replies.tracked(person_memory.user_texts(messages)) as state:
         try:
             return with_the_rule_named(online_replies.reported(reply(messages, requested_model, any_installed), state), state, messages)
-        except (OSError, ApiError) as error:
-            choice = None if state.fell_back else takeover_for(
+        except Exception as error:
+            if state.trust.was_sent:
+                return online_replies.told_after_a_failure(error, state)
+            choice = None if state.fell_back or not isinstance(error, (OSError, ApiError)) else takeover_for(
                 error, messages, requested_model, stream, client, agent, client_tools)
             if choice is None:
                 raise

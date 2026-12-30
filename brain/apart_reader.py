@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 import connections
 import engine_guard
 import models
-import policy
+import page_problems
 import private_text
 import reply_steps
 import risky_plan
@@ -161,7 +161,7 @@ def cleaned(value) -> str:
 
 
 def labels_in(text: str) -> dict[str, str]:
-    return dict(policy.ELEMENT_LINE.findall(text)[:MOST_CONTROLS])
+    return dict(page_problems.items_in(text)[:MOST_CONTROLS])
 
 
 def button_named(value, labels: dict[str, str]) -> str:
@@ -172,15 +172,15 @@ def button_named(value, labels: dict[str, str]) -> str:
     return f"[{number}] {json.dumps(label, ensure_ascii=False)}"
 
 
-def checked(answer: dict, source_text: str) -> Reading:
+def checked(answer: dict, source_text: str, labels: dict[str, str] | None = None) -> Reading:
     given = answer.get("fields")
     if not isinstance(given, list):
         raise CouldNotRead("the reader gave no list of fields")
-    text, labels, fields, left_out = compared(source_text), labels_in(source_text), [], False
+    text, fields, left_out = compared(source_text), [], False
     for item in given[:MOST_FIELDS]:
         kind = str(item.get("type") or "") if isinstance(item, dict) else ""
         if kind == BUTTON:
-            if (button := button_named(item.get("value"), labels)) and (BUTTON, button) not in fields:
+            if (button := button_named(item.get("value"), labels or {})) and (BUTTON, button) not in fields:
                 fields.append((BUTTON, button))
             continue
         value = item.get("value") if kind in FIELD_SHAPES else None
@@ -205,7 +205,8 @@ def parts_of(text: str) -> list[str]:
 
 
 def read_in_parts(request: str, source: str, text: str, config: dict) -> Reading:
-    readings = [checked(ask(request, source, part, config), part) for part in parts_of(text)]
+    labels = labels_in(text)
+    readings = [checked(ask(request, source, part, config), part, labels) for part in parts_of(text)]
     fields = tuple(dict.fromkeys(found for reading in readings for found in reading.fields))
     is_cut = len(text) > MOST_READ_CHARS
     return Reading(fields, any(reading.left_out_orders for reading in readings), MOST_READ_CHARS if is_cut else 0, len(text))

@@ -10,6 +10,7 @@ Replies stream as NDJSON, one spoken sentence per event, so speech starts early.
 import base64
 import hashlib
 import hmac
+import itertools
 import json
 import os
 import re
@@ -22,6 +23,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Literal
+from urllib.parse import unquote
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "server"))
@@ -50,14 +52,16 @@ from process.notice import Noticer
 from process import notifications
 from process import phone_setup
 from process import route
+from process import stoppable
 from process import reply_steps
 from process.asr_func.primer import HearingPrimer
 from process.asr_func.asr_push_to_talk import build_model, transcribe_audio, transcribe_file
-from process.asr_func.listen import Ear, wake_match
+from process.asr_func.finished_speaking import CHOICES as FINISHED_CHOICES, FinishedSpeaking
+from process.asr_func.listen import Ear, request_in, wake_match
 from process.asr_func.recorder import Recorder, SAMPLERATE
 from process.asr_func.vad import VAD
 from process.config import load_config
-from process.text_func.speech import SentenceSplitter, split_reply
+from process.text_func.speech import TOOLS_NOTE_ECHO, SentenceSplitter, WrittenText, split_reply, without_tools_note
 from process.wake_words import SharedWakeWords, WakeWordsRefused
 from process.tools import computer
 from process.tools import context
@@ -65,6 +69,8 @@ from process.tools import idle
 from process.tools import registry as tools
 from process.tts_func.engine import TTSError, describe as describe_tts, synthesize
 from process.tts_func.engine import warmup as warmup_tts
+from process.vision import look_times
+from process.vision.look_words import LOOK_DEFAULT, LOOK_NOTE
 
 config = load_config()
 app = FastAPI(title="Arty Desktop")
@@ -76,6 +82,7 @@ EXTENSION_ID = "lepggpdmafbgbgfgacpglpjelmiofkli"
 EXTENSION_ORIGIN = f"chrome-extension://{EXTENSION_ID}"
 FIREFOX_EXTENSION_ORIGIN = r"moz-extension://[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 EXTENSION_ORIGINS = re.compile(rf"{re.escape(EXTENSION_ORIGIN)}|{FIREFOX_EXTENSION_ORIGIN}")
+OWNER_KEY_HEADER = "X-Arty-Owner-Key"
 EXTENSION_ROUTES = {("POST", "/browser/next"), ("POST", "/browser/result")}
 EXTENSION_HELLO_ROUTE = ("POST", "/browser/hello")
 OPEN_ROUTES = {("GET", "/whoami"), ("GET", "/link/proof"), ("POST", "/link/pair/start"), ("POST", "/link/pair/finish")}
@@ -183,7 +190,8 @@ async def only_local_callers(request, call_next):
 
 
 app.add_middleware(CORSMiddleware, allow_origin_regex=rf"^(null|{EXTENSION_ORIGINS.pattern})$", allow_methods=["*"],
-                   allow_headers=["Content-Type", "X-Arty-Token", "X-Arty-Pairing"])
+                   allow_headers=["Content-Type", "X-Arty-Token", "X-Arty-Pairing", brain.OWN_PC_SESSION_HEADER, OWNER_KEY_HEADER],
+                   expose_headers=[brain.OWN_PC_PICTURE_HEADER])
 
 _listen_cfg = config.get("listen") or {}
 LISTEN_SECONDS = float(_listen_cfg.get("max_seconds", 15))
@@ -195,13 +203,9 @@ WAKE_WAIT = float(_wake_cfg.get("listen_seconds", LISTEN_SECONDS))
 _hearing_cfg = config.get("hearing") or {}
 HEARING = HearingPrimer(brain.hearing_words if _hearing_cfg.get("words", True) else None)
 _barge_cfg = config.get("barge_in") or {}
+FINISHED = FinishedSpeaking()
 
-# Screen awareness: the hotkey asks about whatever is in front of the user.
-# In <screen> tags so the brain can keep the description out of its long-term history.
-LOOK_NOTE = ("<screen>This is about what's on my screen right now. Here is what it shows: {seen} "
-             "Answer from that. If there's an error, say what it means and how to fix it.</screen>")
 INSTANT = False
-LOOK_DEFAULT = "What's on my screen? If there's an error or a problem, explain it and how to fix it."
 MEDIA_CHUNK_BYTES = 64 * 1024
 REPLY_FAILED = "Something went wrong on this computer partway through that reply. Try again, and check service.log if it keeps happening."
 
@@ -253,7 +257,96 @@ def _speak_segment(segment, index, speak):
     return event
 
 
-def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False, thinking=None):
+def _pieces_after_a_look(user_text, look, note, **options):
+    if look:
+        seen = computer.computer_look(user_text)
+        yield brain.STOP_POINT
+        tools.screen_read_before_the_reply()
+        print(f"[look] {len(seen)} chars" if not seen.startswith("Looking failed") else f"[look] {seen[:200]}", flush=True)
+        note = LOOK_NOTE.format(seen=brain._with_typed_tags_escaped(seen)) + note
+    yield from brain.llm_stream(user_text, note=call.note_for(note), **options)
+
+
+OUTCOME_WAIT_SECONDS = 3
+OUTCOME_CHARS = 300
+FILE_LINE = "- "
+
+
+def _with_whole_files(first_line, lines):
+    told = f"{first_line} {lines[0]}"
+    for count, line in enumerate(lines[1:], start=1):
+        if len(told) + len(line) > OUTCOME_CHARS:
+            return f"{told}; and {len(lines) - count} more"
+        told = f"{told}; {line}"
+    return told
+
+
+def _outcome_of(step):
+    if not step.has_begun:
+        return stoppable.NOT_DONE
+    if not step.is_over.is_set():
+        return "it had begun when you pressed Stop, and it isn't known how far it got. Check before trying again."
+    first_line, *lines = str(step.result).split("\n")
+    files = [line.removeprefix(FILE_LINE) for line in itertools.takewhile(lambda line: line.startswith(FILE_LINE), lines)]
+    return _with_whole_files(first_line, files) if first_line.endswith(":") and files else first_line[:OUTCOME_CHARS]
+
+
+def _what_became_of(steps):
+    if not steps:
+        return ""
+    if steps[-1].has_begun:
+        steps[-1].is_over.wait(OUTCOME_WAIT_SECONDS)
+    return "\n".join(["Stopped. What you had allowed:", "", *(f"- {step.label}: {_outcome_of(step)}" for step in steps)])
+
+
+_open_replies = set()
+_is_leaving = threading.Event()
+SAVE_WAIT_SECONDS = 10
+SAVE_CHECK_SECONDS = 0.05
+
+
+def _stream_reply(*args, **options):
+    reply = _reply_events(*args, **options)
+    _open_replies.add(reply)
+    try:
+        yield from reply
+    finally:
+        _open_replies.discard(reply)
+
+
+def _is_saved(reply):
+    try:
+        reply.close()
+    except ValueError:
+        return False
+    return True
+
+
+def _save_open_replies():
+    for reply in list(_open_replies):
+        while not _is_saved(reply):
+            time.sleep(SAVE_CHECK_SECONDS)
+
+
+def _leave_after_the_saves(signal_number, _frame):
+    _is_leaving.set()
+    saving = threading.Thread(target=_save_open_replies, name="last-saves", daemon=True)
+    saving.start()
+    saving.join(SAVE_WAIT_SECONDS)
+    signal.signal(signal_number, signal.SIG_DFL)
+    signal.raise_signal(signal_number)
+
+
+def _busy_event(line):
+    try:
+        wav, _visemes = synthesize(line)
+    except TTSError as error:
+        print(f"[tts] {error}", flush=True)
+        return None
+    return {"type": "busy", "audio": base64.b64encode(wav).decode("ascii")}
+
+
+def _reply_events(user_text, speak=True, look=False, note="", arty_started=False, thinking=None):
     """Streams the reply a sentence at a time, synthesising as it goes. An /interrupt
     stops it, and only what was actually heard is kept in the history."""
     with _stream_lock:
@@ -262,6 +355,7 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
         _stream["share"] = 0.0
         stream_id = _stream["id"]
     asked_at = int(time.time())
+    look_times.forget()
     steps = reply_steps.ReplySteps()
 
     def stop_at():
@@ -272,8 +366,8 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
         with _stream_lock:
             return 0.0 if _stream["id"] != stream_id else _stream["share"]
 
-    yield _ndjson({"type": "start", "id": stream_id, "transcript": user_text})
     splitter = SentenceSplitter()
+    written = WrittenText()
     spoken = []
     shown = []  # everything shown, spoken or not (a draft to copy is only shown)
     actions = []
@@ -281,31 +375,32 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
     last_round = ""
     index = 0
     interrupted = False
-    if look:
-        # Look first, every time: small models often answer from the window title instead.
-        yield _ndjson({"type": "activity", "id": None, "where": "computer", "text": "looking at your screen"})
-        seen = computer.computer_look(user_text)
-        tools.screen_read_before_the_reply()
-        print(f"[look] {len(seen)} chars" if not seen.startswith("Looking failed") else f"[look] {seen[:200]}", flush=True)
-        note = LOOK_NOTE.format(seen=brain._with_typed_tags_escaped(seen)) + note
-    generator = brain.llm_stream(user_text, note=call.note_for(note), arty_started=arty_started,
-                                 **brain.thinking_option(INSTANT if look else thinking), **brain.spoken_option(speak))
+    generator = _pieces_after_a_look(user_text, look, note, arty_started=arty_started,
+                                     **brain.thinking_option(INSTANT if look else thinking), **brain.spoken_option(speak))
+    work = stoppable.StoppableWork(lambda: _is_leaving.is_set() or stop_at() is not None)
+    has_begun = False
+    split = splitter.feed_whole_sentence if speak else splitter.feed
 
     def emit(segment):
         nonlocal index
-        event = _speak_segment(segment, index, speak)
+        event = work.do(lambda: _speak_segment(TOOLS_NOTE_ECHO.sub("", without_tools_note(segment)), index, speak))
+        written.reach(segment)
         if not event["reply"]:
             return None
-        shown.append(segment)
+        event["text"] = written.take()
+        shown.append(event["text"])
         if not event["speech"]:
             return _ndjson(event)  # text only: not a spoken chunk, so not counted for interruptions
-        spoken.append(segment)
+        spoken.append(event["text"])
         index += 1
         return _ndjson(event)
 
     try:
         try:
-            for delta in generator:
+            yield _ndjson({"type": "start", "id": stream_id, "transcript": user_text})
+            if look:
+                yield _ndjson({"type": "activity", "id": None, "where": "computer", "text": "looking at your screen"})
+            for delta in work.each(generator):
                 if stop_at() is not None:
                     interrupted = True
                     break
@@ -314,6 +409,10 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
                     continue
                 if isinstance(delta, brain.ResultCard):
                     yield _ndjson({"type": "result_card", "card": delta.card})
+                    continue
+                if isinstance(delta, brain.BusyLine):
+                    if speak and not has_begun and (event := work.do(lambda line=delta.text: _busy_event(line))) and stop_at() is None:
+                        yield _ndjson(event)
                     continue
                 if isinstance(delta, brain.StepNews):
                     if step := steps.take(delta.step):
@@ -334,7 +433,9 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
                     yield _ndjson({"type": "confirm" if delta.confirm else "activity", "id": delta.confirm,
                                    "where": delta.where, "text": delta.label})
                     continue
-                for segment in splitter.feed(delta):
+                has_begun = has_begun or bool(delta.strip())
+                written.feed(delta)
+                for segment in split(delta):
                     event = emit(segment)
                     if event:
                         yield event
@@ -342,19 +443,27 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
                 tail = splitter.flush()
                 if tail and (event := emit(tail)):
                     yield event
+                if rest := written.take():
+                    shown.append(rest)
+                    yield _ndjson({**_speak_segment("", index, speak), "reply": rest, "text": rest})
+        except stoppable.Stopped:
+            interrupted = True
         finally:
-            generator.close()
+            work.finish(generator.close)
+    except GeneratorExit:
+        brain.save_turn(user_text, _cut_off("".join(shown)), actions=actions, asked_at=asked_at, **_kept_steps(steps.finished()))
+        raise
     except brain.BrainError as error:
         print(f"[brain] {error}", flush=True)
         timeline = steps.finished()
-        brain.save_turn(user_text, " ".join(spoken), actions=actions, asked_at=asked_at, **_kept_steps(timeline))
+        brain.save_turn(user_text, "".join(shown).strip(), actions=actions, asked_at=asked_at, **_kept_steps(timeline))
         yield from _timeline_events(timeline)
         yield _ndjson({"type": "error", "message": str(error)})
         return
     except Exception as error:
         print(f"[reply] {type(error).__name__}: {error}", flush=True)
         timeline = steps.finished()
-        brain.save_turn(user_text, " ".join(spoken), actions=actions, asked_at=asked_at, **_kept_steps(timeline))
+        brain.save_turn(user_text, "".join(shown).strip(), actions=actions, asked_at=asked_at, **_kept_steps(timeline))
         yield from _timeline_events(timeline)
         yield _ndjson({"type": "error", "message": REPLY_FAILED})
         return
@@ -363,8 +472,14 @@ def _stream_reply(user_text, speak=True, look=False, note="", arty_started=False
     if limit is not None:
         interrupted = True
         heard = _heard_before_the_stop(spoken, max(0, limit), share_heard())
+    elif interrupted:
+        heard = _cut_off("".join(shown))
     else:
-        heard = " ".join(shown)
+        heard = "".join(shown).strip()
+    if interrupted and (told := _what_became_of(work.allowed)):
+        text = f"\n\n{told}" if shown else told
+        heard = f"{heard}\n\n{told}".strip()
+        yield _ndjson({**_speak_segment("", index, speak), "reply": told, "text": text})
     kept = {"rate_text": last_round} if last_round and not interrupted else {}
     timeline = steps.finished()
     brain.save_turn(user_text, heard, actions=actions, numbers=numbers, asked_at=asked_at, **kept, **_kept_steps(timeline))
@@ -381,11 +496,16 @@ def _timeline_events(timeline):
         yield _ndjson({"type": "timeline", "timeline": timeline})
 
 
+def _cut_off(text):
+    return f"{text.strip()}..." if text.strip() else ""
+
+
+_WORD = re.compile(r"\s*\S+")
+
+
 def _heard_before_the_stop(spoken, chunks, share):
-    partial = spoken[chunks].split() if chunks < len(spoken) else []
-    cut = " ".join(partial[:int(len(partial) * share)])
-    heard = " ".join(part for part in (*spoken[:chunks], cut) if part).rstrip()
-    return f"{heard}..." if heard else ""
+    partial = _WORD.findall(spoken[chunks]) if chunks < len(spoken) else []
+    return _cut_off("".join((*spoken[:chunks], *partial[:int(len(partial) * share)])))
 
 
 @app.post("/chat/stream")
@@ -513,6 +633,8 @@ def interrupt(body: InterruptIn):
     with _stream_lock:
         _stream["stop_at"] = max(0, body.chunks)
         _stream["share"] = body.share
+    screen_control.control.stop(screen_control.STOPPED_BY_BUTTON)
+    brain.stop_open_turns()
     return {"ok": True, "withdrawn": confirm.withdraw_all()}
 
 
@@ -541,7 +663,7 @@ def _reply_to(transcript, look=False, thinking=None):
 
 def _auto_stream(max_seconds, look=False, thinking=None):
     try:
-        ear = Ear(max_seconds=max_seconds, pause_ms=PAUSE_MS).open()
+        ear = Ear(max_seconds=max_seconds, pause_ms=PAUSE_MS, new_watch=FINISHED.watch_maker()).open()
     except Exception as error:
         yield _ndjson({"type": "error", "message": f"Can't open the microphone: {error}"})
         return
@@ -609,7 +731,7 @@ def _wake_stream(timeout):
     vad = VAD(SAMPLERATE, margin_db=float(_wake_cfg.get("margin_db", 10.0)),
               speech_ms=int(_wake_cfg.get("speech_ms", 200)), silence_ms=int(_wake_cfg.get("silence_ms", 600)))
     try:
-        ear = Ear(vad, max_seconds=max(WAKE_WAIT, 6.0)).open()
+        ear = Ear(vad, max_seconds=max(WAKE_WAIT, 6.0), new_watch=FINISHED.watch_maker()).open()
     except Exception as error:
         yield _ndjson({"type": "error", "message": f"Can't open the microphone: {error}"})
         return
@@ -640,17 +762,16 @@ def _wake_stream(timeout):
             # Only the wake word and what follows it is kept; everything else the mic
             # hears is transcribed and thrown away.
             words = WAKE_LIST.words()
-            text = transcribe_audio(whisper(), event[1], prompt=_phrase_prompt(woke_at is not None, words))
-            if woke_at is not None:
-                if text:
-                    request = text
-                continue
-            rest = wake_match(text, words)
-            if rest is None:
-                continue
+            is_awake = woke_at is not None
+
+            def read(audio):
+                text = transcribe_audio(whisper(), audio, prompt=_phrase_prompt(is_awake, words))
+                return text if is_awake else wake_match(text, words)
+
+            rest = request_in(read, *event[1:])
             if rest:
                 request = rest
-            else:
+            elif rest is not None and not is_awake:
                 woke_at = time.time()
                 yield _ndjson({"type": "wake", "listen_seconds": WAKE_WAIT})
     finally:
@@ -669,8 +790,7 @@ class WakeWordsIn(BaseModel):
 
 @app.get("/wake/words")
 def wake_words():
-    WAKE_LIST.words()
-    return WAKE_LIST.state()
+    return WAKE_LIST.checked_state()
 
 
 @app.put("/wake/words")
@@ -682,6 +802,21 @@ def save_wake_words(body: WakeWordsIn):
         return JSONResponse(answer, status_code=refused.status if refused.status >= 400 else 502)
     except brain.BrainError as error:
         return JSONResponse({"error": {"message": str(error)}}, status_code=502)
+
+
+class FinishedSpeakingIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    choice: Literal[FINISHED_CHOICES]
+
+
+@app.get("/listen/finished-speaking")
+def finished_speaking():
+    return FINISHED.state()
+
+
+@app.put("/listen/finished-speaking")
+def save_finished_speaking(body: FinishedSpeakingIn):
+    return FINISHED.choose(body.choice)
 
 
 @app.get("/quiet-hours")
@@ -727,7 +862,7 @@ def _barge_stream(timeout):
         recorder.cancel()
     vad = VAD(SAMPLERATE, margin_db=float(_barge_cfg.get("margin_db", 12.0)),
               speech_ms=int(_barge_cfg.get("speech_ms", 220)), silence_ms=int(_barge_cfg.get("silence_ms", 800)))
-    if not recorder.start(vad):
+    if not recorder.start(vad, FINISHED.watch_maker()):
         yield _ndjson({"type": "error", "message": "Microphone already in use."})
         return
     yield _ndjson({"type": "armed"})
@@ -864,12 +999,12 @@ TASK_ACTIONS = ("approve", "deny", "done", "cancel")
 
 
 @app.post("/task/{task_id}/{action}")
-def task_decide(task_id: int, action: str):
+def task_decide(task_id: int, action: str, card: str = ""):
     """Approve / Deny / Done / Cancel on one of Arty's paused background tasks."""
     if action not in TASK_ACTIONS:
         return JSONResponse({"error": f"action must be one of {', '.join(TASK_ACTIONS)}"}, status_code=400)
     try:
-        return {"message": brain.decide_task(task_id, action)}
+        return {"message": brain.decide_task(task_id, action, card)}
     except brain.BrainError as error:
         return JSONResponse({"error": str(error)}, status_code=502)
 
@@ -885,10 +1020,81 @@ def say(body: SayIn):
     if not text:
         return {"audio": None}
     try:
-        wav, _visemes = synthesize(text)
+        return {"audio": _voiced(text)}
     except TTSError as error:
         return {"audio": None, "error": str(error)}
-    return {"audio": base64.b64encode(wav).decode("ascii")}
+
+
+def _voiced(text):
+    wav, _visemes = synthesize(text)
+    return base64.b64encode(wav).decode("ascii")
+
+
+CHECK_IN_REPORTS = ("skip", "missed", "declined")
+CHECK_IN_SWITCHES = ("go-on", "pause", "resume")
+RINGING_APP_CHARS = 40
+
+
+class CheckInReport(BaseModel):
+    due: float | None = None
+    by: Literal["chat", "call"] = "chat"
+
+
+class RingingIn(BaseModel):
+    calls: StrictBool
+    in_call: StrictBool = False
+
+
+@app.get("/check-ins")
+def check_ins():
+    return _brain_answer(brain.check_ins)
+
+
+@app.get("/check-ins/waiting")
+def waiting_check_ins():
+    return _brain_answer(brain.waiting_check_ins)
+
+
+@app.post("/check-ins/app")
+def report_ringing(body: RingingIn):
+    name = re.sub(r"[^A-Za-z0-9_.-]+", "-", f"desktop-{socket.gethostname()}")[:RINGING_APP_CHARS]
+    return _brain_answer(brain.report_ringing, name, body.calls, body.in_call)
+
+
+@app.post("/check-ins/{check_in_id}/start")
+def start_check_in(check_in_id: int, body: CheckInReport):
+    is_rung = body.by == "call"
+    try:
+        status, answer = brain.check_in_step(check_in_id, "start", body.model_dump(exclude_none=True))
+        if status != 200:
+            return JSONResponse(answer, status_code=status)
+        found = answer if isinstance(answer, dict) else {}
+        brain.open_chat(found.get("chat_id"), found.get("opening"))
+    except brain.BrainError as error:
+        return _brain_trouble(error)
+    if is_rung:
+        call.start()
+    return {"opening": found["opening"], "audio": _voiced_or_silent(found["opening"]) if is_rung else ""}
+
+
+def _voiced_or_silent(text):
+    try:
+        return _voiced(text)
+    except TTSError as error:
+        print(f"[check-in] couldn't say the first words: {error}", flush=True)
+        return ""
+
+
+@app.post("/check-ins/{check_in_id}/{step}")
+def check_in_step(check_in_id: int, step: str, body: CheckInReport):
+    if step in CHECK_IN_REPORTS:
+        return _brain_answer(brain.check_in_step, check_in_id, step, {} if body.due is None else {"due": body.due})
+    return _brain_answer(brain.check_in_step, check_in_id, step) if step in CHECK_IN_SWITCHES else _not_there()
+
+
+@app.delete("/check-ins/{check_in_id}")
+def delete_check_in(check_in_id: int):
+    return _brain_answer(brain.delete_check_in, check_in_id)
 
 
 @app.post("/browser/next")
@@ -1040,11 +1246,16 @@ def memory_change(action: str, change: dict):
     return JSONResponse(answer, status_code=status)
 
 
+def _brain_trouble(error):
+    unreached = {"unreached": True} if isinstance(error, brain.BrainUnreached) else {}
+    return JSONResponse({"error": {"message": str(error)}, **unreached}, status_code=502)
+
+
 def _brain_answer(call, *args, **kwargs):
     try:
         status, answer = call(*args, **kwargs)
     except brain.BrainError as error:
-        return JSONResponse({"error": {"message": str(error)}}, status_code=502)
+        return _brain_trouble(error)
     return JSONResponse(answer, status_code=status)
 
 
@@ -1186,6 +1397,115 @@ def picture_image(picture_id: str):
         return JSONResponse({"error": {"message": str(error)}}, status_code=400)
     except brain.BrainError as error:
         return JSONResponse({"error": {"message": str(error)}}, status_code=502)
+
+
+OWN_PC_WAIT_MOST = 25
+
+
+@app.get("/own-pc")
+def own_pc(seen: str = "", wait: int = Query(0, ge=0, le=OWN_PC_WAIT_MOST)):
+    return _brain_answer(brain.own_pc_state, seen, wait)
+
+
+@app.get("/own-pc/frame")
+def own_pc_picture(request: Request, after: str = ""):
+    try:
+        status, content, mark = brain.own_pc_picture(after, request.headers.get(brain.OWN_PC_SESSION_HEADER, ""))
+    except brain.BrainError as error:
+        return _brain_trouble(error)
+    if status == 204:
+        return Response(status_code=status)
+    if status != 200:
+        return Response(content, status_code=status, media_type="application/json")
+    return Response(content, media_type="image/jpeg", headers={"Cache-Control": "no-store", brain.OWN_PC_PICTURE_HEADER: mark})
+
+
+@app.post("/own-pc/{step}")
+def own_pc_step(step: str, body: dict, request: Request):
+    if step not in brain.OWN_PC_STEPS:
+        return _not_there()
+    return _brain_answer(brain.own_pc_step, step, request.headers.get(brain.OWN_PC_SESSION_HEADER, ""), body)
+
+
+@app.get("/live-camera")
+def live_camera():
+    return _brain_answer(brain.live_camera_state)
+
+
+@app.post("/live-camera")
+def start_live_camera(body: dict):
+    return _brain_answer(brain.live_camera_step, "", body)
+
+
+@app.post("/live-camera/{step}")
+def live_camera_step(step: str, body: dict):
+    return _brain_answer(brain.live_camera_step, step, body) if step in brain.LIVE_CAMERA_STEPS else _not_there()
+
+
+def _not_there():
+    return JSONResponse({"error": {"message": "There is nothing there."}}, status_code=404)
+
+
+def _typed_key(request):
+    return unquote(request.headers.get(OWNER_KEY_HEADER, ""))
+
+
+@app.get("/settings")
+def settings_overview(request: Request):
+    return _brain_answer(brain.settings_overview, _typed_key(request))
+
+
+@app.get("/settings/versions")
+def settings_versions(request: Request):
+    return _brain_answer(brain.settings_versions, _typed_key(request))
+
+
+@app.post("/settings/versions/{version_id}/{step}")
+def settings_version_step(version_id: str, step: Literal["check", "undo"], body: dict, request: Request):
+    if not brain.SETTINGS_VERSION_PATTERN.fullmatch(version_id):
+        return _not_there()
+    return _brain_answer(brain.settings_version_step, version_id, step, _typed_key(request), body)
+
+
+@app.post("/settings/connections/test")
+def try_settings_connection(body: dict, request: Request):
+    return _brain_answer(brain.try_settings_connection, _typed_key(request), body)
+
+
+@app.get("/settings/{group}")
+def settings_group(group: str, request: Request):
+    if not brain.SETTINGS_NAME_PATTERN.fullmatch(group):
+        return _not_there()
+    return _brain_answer(brain.settings_group, group, _typed_key(request))
+
+
+@app.put("/settings/{group}")
+def save_settings(group: str, body: dict, request: Request):
+    if not brain.SETTINGS_NAME_PATTERN.fullmatch(group):
+        return _not_there()
+    return _brain_answer(brain.save_settings, group, _typed_key(request), body)
+
+
+@app.get("/online-models")
+def online_models(request: Request):
+    return _brain_answer(brain.online_models, _typed_key(request))
+
+
+@app.put("/online-models/{provider}/trust")
+def trust_online_model(provider: str, body: dict, request: Request):
+    if not brain.ONLINE_PROVIDER_PATTERN.fullmatch(provider):
+        return _not_there()
+    return _brain_answer(brain.trust_online_model, provider, _typed_key(request), body)
+
+
+@app.get("/engine/extra-runtimes")
+def extra_runtimes(request: Request, model: str = ""):
+    return _brain_answer(brain.extra_runtimes, _typed_key(request), model)
+
+
+@app.post("/engine/extra-runtimes")
+def change_extra_runtimes(body: dict, request: Request):
+    return _brain_answer(brain.change_extra_runtimes, _typed_key(request), body)
 
 
 @app.get("/shares")
@@ -1675,14 +1995,22 @@ def reset():
     return {"ok": True}
 
 
+@app.post("/quit")
+def quit_service():
+    signal.raise_signal(signal.SIGTERM)
+    return {"ok": True}
+
+
 @app.post("/warmup")
 def warmup():
     whisper()
+    FINISHED.state()
     warmup_tts()
     return {"ok": True}
 
 
 PORT_TAKEN_EXIT_CODE = 1
+STOP_WAIT_SECONDS = 2
 
 
 def bind_service_socket(host, port):
@@ -1719,7 +2047,9 @@ def serve():
     notifications.start()
     brain.watch_announcements(notifications.record_announcement)
     start_noticing()
-    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
+    signal.signal(signal.SIGTERM, _leave_after_the_saves)
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
+                                           timeout_graceful_shutdown=STOP_WAIT_SECONDS))
     server.run(sockets=[service_socket])
 
 

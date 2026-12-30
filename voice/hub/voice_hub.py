@@ -12,10 +12,11 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from aiohttp import WSMsgType, web
+from aiohttp import WSCloseCode, WSMsgType, web
 
 import caller_bucket
 import caller_origin
+import taught_voice
 from accounts import MAX_FIELD_CHARS, AccountError, AccountStore
 from devices import DeviceStore, write_private_json
 from installers import build_installer
@@ -485,6 +486,7 @@ async def status(request: web.Request):
         "speaker_listeners": len(request.app["speakers"].listeners),
         "wake_enabled": request.app["wake"].enabled,
         "listen_mode": request.app["listen_mode"].mode,
+        "voice_check": request.app["voice_check"],
         "devices": [d.public() for d in devices.list() if not d.revoked],
         "user": logged_in_email(request),
     })
@@ -545,6 +547,34 @@ async def set_listen_mode(request: web.Request):
     return web.json_response({"listen_mode": mode})
 
 
+async def json_body(request: web.Request):
+    try:
+        return await request.json()
+    except ValueError:
+        return None
+
+
+@require_login
+async def wish_for_voice_check(request: web.Request):
+    require_same_origin(request)
+    wish = taught_voice.wish_in(await json_body(request))
+    if wish is None:
+        raise web.HTTPBadRequest(text=f'send {{"wish": ...}} with one of {", ".join(taught_voice.WISHES)}')
+    log.info("voice check: %s, asked by %s", wish, logged_in_email(request) or "the website")
+    await tell_mic_sockets(request.app["wake"].sockets, {"voice_check": wish})
+    return web.json_response({"asked": wish})
+
+
+async def assistant_voice_check(request: web.Request):
+    if authenticated_device(request).role != "assistant":
+        raise web.HTTPForbidden(text="only the assistant can say how the voice check stands")
+    status = taught_voice.checked_status(await json_body(request))
+    if status is None:
+        raise web.HTTPBadRequest(text="send available, on, teaching, taught and note")
+    request.app["voice_check"].update(status)
+    return web.json_response({"ok": True})
+
+
 async def assistant_set_wake(request: web.Request):
     device = authenticated_device(request)
     if device.role != "assistant":
@@ -571,6 +601,11 @@ async def open_socket(request: web.Request, device) -> web.WebSocketResponse:
 
 def close_socket(request: web.Request, device, ws) -> None:
     request.app["connections"].get(device.id, set()).discard(ws)
+
+
+async def close_open_sockets(app: web.Application) -> None:
+    open_sockets = [ws for sockets in app["connections"].values() for ws in sockets]
+    await asyncio.gather(*(ws.close(code=WSCloseCode.GOING_AWAY, message=b"the hub is stopping") for ws in open_sockets))
 
 
 async def forward_mic(ws: web.WebSocketResponse, queue: asyncio.Queue, wake_enabled: bool, listen_mode: str) -> None:
@@ -682,8 +717,10 @@ def build_app() -> web.Application:
     app["volume"] = Volume()
     app["wake"] = WakeSwitch()
     app["listen_mode"] = ListenModeSwitch(app["wake"].sockets)
+    app["voice_check"] = dict(taught_voice.NOTHING_KNOWN)
     app["failures"] = FailedLogins()
     app["connections"] = {}
+    app.on_shutdown.append(close_open_sockets)
     app.router.add_get("/login", login_page)
     app.router.add_post("/login", login)
     app.router.add_post("/logout", logout)
@@ -693,6 +730,7 @@ def build_app() -> web.Application:
     app.router.add_get("/api/status", status)
     app.router.add_post("/api/wake", set_wake)
     app.router.add_post("/api/listen-mode", set_listen_mode)
+    app.router.add_post("/api/voice-check", wish_for_voice_check)
     app.router.add_post("/download", download)
     app.router.add_post("/devices/{device_id}/revoke", revoke)
     app.router.add_get("/ws/mic", mic_socket)
@@ -700,6 +738,7 @@ def build_app() -> web.Application:
     app.router.add_post("/speak", speak)
     app.router.add_post("/assistant/stop", assistant_stop)
     app.router.add_post("/assistant/wake", assistant_set_wake)
+    app.router.add_post("/assistant/voice-check", assistant_voice_check)
     app.router.add_post("/assistant/volume", assistant_volume)
     app.router.add_static("/static", HERE / "static")
     return app

@@ -21,11 +21,11 @@ from dataclasses import dataclass, field
 import anyio.to_thread
 from mcp.server.fastmcp import FastMCP
 
-from remote import (DEFAULT_TIMEOUT, EXPANDED, GUI_ENV, HOME_VARIABLE, OUTSIDE_EXIT, OUTSIDE_REFUSAL, PRIVATE_EXIT, PRIVATE_REFUSAL, SSH_GRACE_SECONDS,
-                    USER, clip, engine_request,
-                    expand, private_path, quoted, refuse_private_target, refuse_target_outside, resolve_outside_private_folders, ssh,
+from remote import (CHANGED_EXIT, CHANGED_REFUSAL, DEFAULT_TIMEOUT, EXPANDED, GUI_ENV, HOME_VARIABLE, LAST_SEEN_META,
+                    OUTSIDE_EXIT, OUTSIDE_REFUSAL, PRIVATE_EXIT, PRIVATE_REFUSAL, SSH_GRACE_SECONDS, USER, beside_a_call, clip, engine_request,
+                    expand, private_path, quoted, refuse_a_changed_target, refuse_private_target, refuse_target_outside, resolve_outside_private_folders, ssh,
                     open_the_checked_target, touches_private_folders, ansi_c_readings, brace_readings,
-                    with_pattern_groups_as_braces)
+                    with_pattern_groups_as_braces, waited_for, EndedOnTheDesktop)
 from remote import text as remote_text
 
 ARTY_ENGINE_URL = os.environ.get("ARTY_ENGINE_URL", "http://127.0.0.1:11438")
@@ -41,6 +41,7 @@ OCR_SCALE = 2  # Tesseract misreads small UI text; reading a 2x greyscale copy f
 OCR_FILE = "/tmp/assistant-screen-ocr.png"
 WINDOW_ACTIONS = ("focus", "close", "maximise", "minimise")
 SETTLE_SECONDS = 0.5
+LOOK_ENDED = "error: the look at the desktop was ended there before the vision model answered"
 YOUTUBE_VIDEO_ID = re.compile(r'"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"')
 YOUTUBE_HEADERS = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
                    "Accept-Language": "en-GB,en;q=0.9", "Cookie": "SOCS=CAI"}
@@ -241,9 +242,13 @@ HIDDEN_GLOBBING_REFUSAL = ("Refused: dotglob, globdots, extglob and GLOBIGNORE l
 
 mcp = FastMCP("workspace")
 TOOL_TURN = threading.Lock()
+LONGEST_LOOK_BYTES = 256 * 1024
+LOOK_SECONDS = 3
 
 
 def taking_turns(function, arguments: dict):
+    if arguments.get("just_a_look"):
+        return function(**arguments)
     with TOOL_TURN:
         return function(**arguments)
 
@@ -1125,7 +1130,7 @@ def list_files(path: str = "", depth: int = 2) -> str:
 
 
 @tool()
-def read_file(path: str, start_line: int = 1, end_line: int = 0, only_inside: tuple[str, ...] = ()) -> str:
+def read_file(path: str, start_line: int = 1, end_line: int = 0, only_inside: tuple[str, ...] = (), just_a_look: bool = False) -> str:
     """Read a text file, optionally only some lines. Lines are numbered in the result.
     For PDF, Word, spreadsheets and other documents use read_document instead."""
     if private_path(path):
@@ -1133,17 +1138,24 @@ def read_file(path: str, start_line: int = 1, end_line: int = 0, only_inside: tu
     start = max(1, int(start_line))
     end = f"{int(end_line)}" if end_line and end_line > 0 else "$"
     guard = resolve_outside_private_folders(quoted(path), must_exist=False) + refuse_target_outside(only_inside) + open_the_checked_target(only_inside)
-    code, output = remote_text(f"{guard} test -f \"$target\" && sed -n '{start},{end}{{=;p}}' \"$target\" | paste - - 2>&1 || echo 'no such file'")
+    if just_a_look:
+        code, output = remote_text(f"{guard} test -f \"$target\" && head -c {LONGEST_LOOK_BYTES + 1} \"$target\" | sed -n '=;p' | paste - - 2>&1 || echo 'no such file'",
+                                   timeout=LOOK_SECONDS)
+        if code not in (0, PRIVATE_EXIT, OUTSIDE_EXIT):
+            return f"error: {output}"
+    else:
+        code, output = remote_text(f"{guard} test -f \"$target\" && sed -n '{start},{end}{{=;p}}' \"$target\" | paste - - 2>&1 || echo 'no such file'")
     if code == PRIVATE_EXIT:
         return PRIVATE_REFUSAL
     if code == OUTSIDE_EXIT:
         return OUTSIDE_REFUSAL
     if not output.strip():
         return "(the file is empty)" if start == 1 else f"(the file has fewer than {start} lines)"
-    return clip(output)
+    return output if just_a_look else clip(output)
 
 
-def atomic_write_script(target: str) -> str:
+def atomic_write_script(target: str, last_seen: str = "") -> str:
+    unchanged = refuse_a_changed_target(last_seen, 'rm -f "$staged";')
     return (
         f"target=$(realpath -m -- {target}) && {refuse_private_target()}"
         " { [ ! -d \"$target\" ] || { echo \"$target is a folder, not a file\" >&2; exit 1; }; } &&"
@@ -1151,12 +1163,13 @@ def atomic_write_script(target: str) -> str:
         " staged=$(mktemp \"$(dirname \"$target\")/.arty-write.XXXXXX\") &&"
         " { cat > \"$staged\" && { if [ -e \"$target\" ]; then chmod --reference=\"$target\" \"$staged\";"
         " else chmod \"$(printf '%o' $((0666 & ~$(umask))))\" \"$staged\"; fi; }"
-        " && mv -fT \"$staged\" \"$target\" || { rm -f \"$staged\"; exit 1; }; }"
+        f" && {unchanged}"
+        " mv -fT \"$staged\" \"$target\" || { rm -f \"$staged\"; exit 1; }; }"
     )
 
 
 def _write(path: str, data: bytes) -> tuple[int, str]:
-    code, output = ssh(atomic_write_script(quoted(path)), stdin=data)
+    code, output = ssh(atomic_write_script(quoted(path), beside_the_call(LAST_SEEN_META)), stdin=data)
     return code, output.decode("utf-8", errors="replace")
 
 
@@ -1168,6 +1181,8 @@ def write_file(path: str, content: str) -> str:
     code, output = _write(path, content.encode())
     if code == PRIVATE_EXIT:
         return PRIVATE_REFUSAL
+    if code == CHANGED_EXIT:
+        return CHANGED_REFUSAL
     return f"wrote {len(content)} characters to {expand(path)}" if code == 0 else f"error: {output}"
 
 
@@ -1190,6 +1205,8 @@ def edit_file(path: str, old_text: str, new_text: str) -> str:
         return f"old_text must appear exactly once, it appears {count} times"
     updated = current.replace(old_text, new_text, 1)
     code, output = _write(path, updated.encode())
+    if code == CHANGED_EXIT:
+        return CHANGED_REFUSAL
     return "edited" if code == 0 else f"error: {output}"
 
 
@@ -1254,9 +1271,14 @@ def ask_vision_model(prompt: str, images: list[str]) -> str:
     body = for_runner({"model": VISION_MODEL, "prompt": prompt, "images": images,
                        "stream": False, "think": False, "keep_alive": looker_keep_alive()})
     request = engine_request(f"{ARTY_ENGINE_URL}/api/generate", body)
-    try:
+
+    def described() -> str:
         with urllib.request.urlopen(request, timeout=300) as response:
             return json.loads(response.read())["response"].strip()
+    try:
+        return waited_for(described)
+    except EndedOnTheDesktop:
+        return LOOK_ENDED
     except urllib.error.HTTPError as error:
         detail = error.read().decode(errors="replace")
         if "not found" in detail:
@@ -1495,6 +1517,7 @@ def _browser_down() -> str:
 
 GRADE_SITE = "grade_site"
 HOME_ADDRESS_META = "arty/home_address"
+APPROVED_PRESS_META = "arty/approved_press"
 AGENT_URL = "http://127.0.0.1:9333"
 AGENT_KEY_HEADER_FILE = '"$HOME"/.local/browser-agent/token.header'
 ERROR_STATUS = 400
@@ -1519,12 +1542,23 @@ def _agent_answer(action: str, **arguments) -> dict | str:
 
 
 def _browser(action: str, **arguments) -> str:
-    page = _agent_answer(action, **arguments)
+    page = _agent_answer(action, **arguments, **asking_words())
     return page if isinstance(page, str) else _page_text(page)
 
 
+def asking_words() -> dict:
+    approval = brain_settings().get("approval") or {}
+    words = [*approval.get("commit_words", []), *approval.get("money_words", [])]
+    return {"asking_words": words} if words else {}
+
+
+def approved_press() -> dict:
+    press = beside_the_call(APPROVED_PRESS_META)
+    return {"approved_press": press} if press else {}
+
+
 def _page_text(page: dict) -> str:
-    parts = [PAGE_IS_DATA, f"{page.get('title', '')} | {page.get('url', '')}"]
+    parts = [PAGE_IS_DATA, f"{' '.join(str(page.get('title', '')).split())} | {page.get('url', '')}"]
     if page.get("blocked"):
         parts.insert(0, (
             f"BLOCKED: this page needs a human ({page['blocked']}). Do not try to solve or get around it. "
@@ -1558,19 +1592,19 @@ def browser_read() -> str:
 @tool()
 def browser_click(target: str) -> str:
     """Click an item in the browser by its number from the last page listing (e.g. '7') or by its visible text (e.g. 'Start a post')."""
-    return _browser("click", target=target)
+    return _browser("click", target=target, **approved_press())
 
 
 @tool()
 def browser_type(target: str, text: str, submit: bool = False) -> str:
     """Type into a field in the browser, chosen by number or by its label/placeholder text. submit=true presses Enter afterwards."""
-    return _browser("type", target=target, text=text, submit=submit)
+    return _browser("type", target=target, text=text, submit=submit, **approved_press())
 
 
 @tool()
 def browser_press(keys: str) -> str:
     """Press a key or shortcut in the browser, e.g. 'Enter', 'Escape', 'Control+Enter', 'PageDown'."""
-    return _browser("press", keys=keys)
+    return _browser("press", keys=keys, **approved_press())
 
 
 @tool()
@@ -1595,12 +1629,8 @@ def picture_opinion(pictures: list[str]) -> str:
     return f"The picture model's opinion of the look, only an opinion: {said.group(1)} out of 10. {OPINION_IS_APART}"
 
 
-def home_address_beside_the_call() -> str:
-    try:
-        beside = mcp.get_context().request_context.meta
-    except ValueError:
-        return ""
-    return str((getattr(beside, "model_extra", None) or {}).get(HOME_ADDRESS_META) or "")
+def beside_the_call(name: str) -> str:
+    return beside_a_call(mcp, name)
 
 
 @tool(description="Grade one website page the user names: a score for how it looks and a separate score for what works, each with "
@@ -1611,7 +1641,7 @@ def browser_grade(url: str) -> str:
     grading = brain_settings().get("site_grading")
     if not isinstance(grading, dict) or grading.get("enabled") is not True:
         return GRADING_IS_OFF
-    answer = _agent_answer(GRADE_SITE, url=url, **({"home_address": home} if (home := home_address_beside_the_call()) else {}))
+    answer = _agent_answer(GRADE_SITE, url=url, **({"home_address": home} if (home := beside_the_call(HOME_ADDRESS_META)) else {}))
     if isinstance(answer, str):
         return answer
     return f"{PAGE_IS_DATA}\n\n{clip(answer['report'])}\n\n{picture_opinion(answer['pictures'])}"
@@ -1931,7 +1961,17 @@ def browser_upload(target: str, path: str) -> str:
     """Attach a file from your computer to an upload button or file field in the browser (by number or visible text)."""
     if private_path(path):
         return PRIVATE_REFUSAL
-    return _browser("upload", target=target, path=expand(path))
+    return _browser("upload", target=target, path=expand(path), **approved_press())
+
+
+ONLY_FOR_ASKING = "Used inside Arty's own check before it acts on a page; not a tool to call yourself. "
+
+
+@tool(description=ONLY_FOR_ASKING + "The open page's address, and the name and kind each numbered item has now. Answers JSON.")
+def browser_listed() -> str:
+    answer = _agent_json("listed", SIGHT_SECONDS, **asking_words())
+    return answer if isinstance(answer, str) else json.dumps({**{key: answer.get(key) for key in ("url", "names", "kinds")},
+                                                                    **{key: answer[key] for key in ("moved", "focus") if answer.get(key)}}, ensure_ascii=False)
 
 
 ONLY_FOR_SIGHT = "Used inside Arty's own clicking by sight, which checks and asks first; not a tool to call yourself. "

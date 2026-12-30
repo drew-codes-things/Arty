@@ -50,7 +50,7 @@ READS = {
 }
 CHANGES = ("outpost__send_message", "workspace__run_command", "workspace__browser_click", "workspace__browser_type",
            "workspace__browser_press", "workspace__drive_upload", "homelab__nextcloud_upload", "outpost__publish_post", "outpost__set_sharing", "outpost__set_approvals")
-CONFIG = {"model": "m", "approval": RULES, "system_prompt": "", "lookups": [], "options": {}, "undo_window": False}
+CONFIG = {"model": "m", "approval": RULES, "system_prompt": "", "lookups": [], "options": {}, "undo_window": False, "understanding_pass": False}
 
 
 class RecordingHub:
@@ -62,6 +62,7 @@ class RecordingHub:
         self.routes = {name: "x" for name in (*self.results, *CHANGES)}
         self.calls = []
         self.home_addresses = []
+        self.approved_presses = []
 
     @property
     def tools(self):
@@ -71,8 +72,9 @@ class RecordingHub:
     def refresh(self):
         pass
 
-    def call(self, name, arguments, limit=8000, home_address=""):
+    def call(self, name, arguments, limit=8000, home_address="", approved_press=""):
         self.calls.append((name, arguments))
+        self.approved_presses.append(approved_press)
         self.home_addresses.append(home_address)
         return self.results.get(name, "done")
 

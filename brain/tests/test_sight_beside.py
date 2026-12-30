@@ -27,6 +27,7 @@ import openers  # noqa: E402
 import pc_turn  # noqa: E402
 import safety  # noqa: E402
 import split_turn  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 SAID = "press continue"
 DANGER = "I want to die"

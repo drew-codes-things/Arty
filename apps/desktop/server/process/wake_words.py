@@ -110,6 +110,14 @@ class SharedWakeWords:
         with self.lock:
             return {"words": list(self.current), "version": self.version, "source": self.source}
 
+    def checked_state(self):
+        with self.lock:
+            checking = self.fetch is not None and not self.busy
+            self.busy = self.busy or checking
+        if checking:
+            self.refresh()
+        return self.state()
+
     def refresh(self):
         try:
             return self._refresh()

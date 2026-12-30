@@ -17,6 +17,7 @@ isolated_state.isolate()
 import abilities  # noqa: E402
 import agent_loop  # noqa: E402
 import app_actions  # noqa: E402
+import asked_calls  # noqa: E402
 import brain  # noqa: E402
 import content_rules  # noqa: E402
 import home_assistant  # noqa: E402
@@ -32,6 +33,7 @@ import turn_sources  # noqa: E402
 from fake_app_servers import FakeKeyedApp  # noqa: E402
 from test_app_actions import AppTestCase, call  # noqa: E402
 from test_round_timings import TimedEngine, answer, offline_turns  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 TOKEN = "t" * 60
 BRAIN_JSON = json.loads((Path(__file__).resolve().parents[1] / "brain.json").read_text(encoding="utf-8"))
@@ -55,6 +57,7 @@ HOME = {
     ROBOT: ("docked", {"friendly_name": "Robot"}),
 }
 TURNED_ON = (HEATER, FRONT_LOCK, GARAGE, ALARM, RELEASE, ROBOT, WAY_IN, EMPTY_SCENE)
+ARRIVING_ROOMS = [["Study", [LAMP, HEATER]], ["Hall", [FRONT_LOCK]]]
 COMFORT = f"{HEATER}:16-22"
 HUGE = 10 ** 400
 REACHED = {"turn_on": "on", "turn_off": "off", "unlock": "unlocked", "lock": "locked", "open_cover": "open", "close_cover": "closed",
@@ -873,7 +876,8 @@ class InChat(HomeCase):
                 keep(after)
                 again = self.turn([*asked, {"role": "assistant", "content": question}, {"role": "user", "content": "yes"}],
                                   call("home_control", device=EVENING, action="run"), answer("Done."))
-                self.assertEqual((len(self.home.changes()), again.startswith(ASKED)), (runs, not runs))
+                asked_again = f"{asked_calls.IT_CHANGED.format(what=asked_calls.OTHER_MEANING)}\n\n{ASKED}"
+                self.assertEqual((len(self.home.changes()), again.startswith(asked_again)), (runs, not runs), again)
 
     def test_a_lock_the_owner_names_is_asked_about_even_after_the_devices_were_listed(self):
         asked = [{"role": "user", "content": "unlock the front lock"}]

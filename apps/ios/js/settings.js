@@ -4,6 +4,7 @@ import { DEFAULT_PERCENT, storedPercent } from "./confidence.js";
 
 const SETTINGS_KEY = "arty.connection";
 const PREFERENCES_KEY = "arty.preferences";
+const PLAIN_CHARACTERS = /^[!-~]*$/;
 
 export function isComplete(settings) {
   if (!settings || !settings.apiKey?.trim()) return false;
@@ -12,6 +13,10 @@ export function isComplete(settings) {
 
 export function cleanSettings({ apiKey = "", accessId = "", accessSecret = "" }) {
   return { apiKey: apiKey.trim(), accessId: accessId.trim(), accessSecret: accessSecret.trim() };
+}
+
+export function isSendable({ apiKey, accessId, accessSecret }) {
+  return [apiKey, accessId, accessSecret].every((key) => PLAIN_CHARACTERS.test(key));
 }
 
 function readJson(storage, key) {

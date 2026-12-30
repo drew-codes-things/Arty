@@ -194,6 +194,24 @@ result = Boolean(target);
 """
 
 
+PLACED_WINDOWS_SCRIPT = """
+const screen = workspace.virtualScreenGeometry;
+const isInThisActivity = w => !w.activities?.length || w.activities.includes(workspace.currentActivity);
+const isShown = w => !w.minimized && (w.onAllDesktops || w.desktops.includes(workspace.currentDesktop)) && isInThisActivity(w);
+result = {x: screen.x, y: screen.y, width: screen.width, height: screen.height,
+          windows: workspace.stackingOrder.filter(isShown).map(describe).reverse()};
+"""
+
+
+def placed_window_records():
+    return _kwin(PLACED_WINDOWS_SCRIPT, {})
+
+
+def pointer_place():
+    place = _kwin("result = {x: workspace.cursorPos.x, y: workspace.cursorPos.y};", {})
+    return place["x"], place["y"]
+
+
 def window_records():
     return _kwin(LIST_WINDOWS_SCRIPT, {})
 

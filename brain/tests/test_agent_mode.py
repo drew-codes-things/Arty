@@ -18,6 +18,7 @@ import brain  # noqa: E402
 import connections  # noqa: E402
 import honesty  # noqa: E402
 import models  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 CONFIG = {"model": "qwen3:14b", "persona": "You are Arty.", "system_prompt": "Use your tools.", "options": {},
           "tool_groups": {}, "approval": {}}

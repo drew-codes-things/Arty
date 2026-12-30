@@ -29,19 +29,38 @@ in `/srv/ai/secrets`, so the table says what each one loads by itself, and the r
 | | `MEDIA_SERVER_KEY` | Anything on the media server: its keys have no limits |
 | | `MEDIA_REQUEST_KEY` | Anything in the request app, as its owner: the app may approve what this key asks for at once |
 | | `PUFFERPANEL_CLIENT_SECRET` | See, start and stop the game servers |
-| | The desktop SSH key (`mcp/workspace_key`) | Do anything as `ai` on Arty's desktop |
+| | [The desktop SSH key](#the-desktop-ssh-key) (`mcp/workspace_key`) | Do anything as `ai` on Arty's desktop |
 | The workspace tool server (started by the hub, root) | The desktop SSH key | The same. The browser agent's token stays on the desktop and is used there |
 | The research, memory, time, fetch and thinking servers (root) | None | Nothing of their own |
 | `arty-backup` (root) | Its own backup key, `ALERT_TOKEN`, and a copy of every file in `secrets/` | Open every backup |
 | `arty-remote-access` (own account) | The Cloudflare tunnel's sign-in | Receive the requests meant for the brain |
 | `homelab-security` (on the Proxmox host, root) | `ALERT_TOKEN` | Send alerts |
 | The Telegram and Discord bots (their own containers) | The bot's token and `ARTY_API_KEY` | Speak as the bot; act as the owner at the brain |
+| The WhatsApp bot (its own container) | `WHATSAPP_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` and `ARTY_API_KEY` | Speak as the bot; make up messages from anyone, the owner included; act as the owner at the brain |
 | The voice assistant (on the voice server) | `ARTY_API_KEY`, `HUB_TOKEN`, `HEADSET_TOKEN` | Act as the owner at the brain; use the room microphones and speakers |
 | The code runner (its own container) | `RUNNER_TOKEN` | Accept code to run |
 | The docs library (own account) | None | Nothing |
 
 The homelab tool server also sends its keys, except the two for media, wherever the service sends it: Python's web client follows a redirect to
 another host and takes the `Authorization` header along.
+
+### The Desktop SSH Key
+
+`/srv/ai/mcp/workspace_key` is the private key the tool servers sign in to Arty's PC with, as `ai`
+([arty-pc](../arty-pc/README.md)). It has no passphrase, because no one is there to type one.
+
+- **What makes it:** `provision.sh`, when the brain's container has none. It makes an ed25519 key there, adds the public
+  half (`workspace_key.pub`) to `~/.ssh/authorized_keys` on the PC, and never prints or copies the private half. A key that is
+  already there is left alone, and so is the PC's list, so running it again never gives back access you took away.
+- **Who reads it:** `mcp/remote.py`, for the workspace, research and homelab tool servers; `arty-backup`, which puts it in the
+  encrypted backup; and `arty-key-proxy on`, which gives the homelab tools a copy of their own.
+- **Rights:** root only (600). With [its own account](setup.md#its-own-account) the `arty` group may read it too (640); the
+  copy for the homelab tools can be read by `arty-homelab` only.
+- **What it opens:** everything `ai` can do on the PC, sudo included if `ai` has it. The other direction is
+  `mcp/workspace_known_hosts`, the PC's pinned host key, which is not a secret.
+- **To take the access away:** delete the line ending in `arty-workspace` from `~/.ssh/authorized_keys` on the PC. For a new
+  key, also delete `workspace_key` and `workspace_key.pub` on the container and run `./provision.sh` again (then
+  `arty-own-account --apply` or `arty-key-proxy on` if you use them).
 
 ## The Key Proxy
 

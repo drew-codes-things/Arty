@@ -29,6 +29,25 @@
     </section>
 
     <section class="card">
+      <div class="switch-row">
+        <div>
+          <h2>Only my voice</h2>
+          <p class="muted" id="voiceNote" role="status">Loading…</p>
+        </div>
+        <label class="switch" for="voiceToggle">
+          <input type="checkbox" id="voiceToggle" role="switch" disabled />
+          <span class="slider" aria-hidden="true"></span>
+          <span class="sr-only">Follow only the taught voice</span>
+        </label>
+      </div>
+      <p>
+        <button type="button" id="voiceTeach" disabled>Teach my voice</button>
+        <button type="button" id="voiceForget" disabled>Forget my voice</button>
+      </p>
+      <p class="muted">Arty reads five sentences to you and you say them back near the server's microphone. The voice stays on the server. A recording of you can fool this, so it never replaces your OK for risky steps.</p>
+    </section>
+
+    <section class="card">
       <h2>Link this PC</h2>
       <p>Use the server's microphone on this PC and hear Arty's replies here. The download is one script with this PC's key built in.</p>
       <form id="downloadForm" method="post" action="/download">

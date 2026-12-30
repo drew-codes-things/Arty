@@ -49,8 +49,8 @@ def inline(work):
     work()
 
 
-def shared(tmp_path, fake, **options):
-    return SharedWakeWords(fake.fetch, fake.save, tmp_path / "wake_words.json", start=inline, **options)
+def shared(tmp_path, fake, start=inline, **options):
+    return SharedWakeWords(fake.fetch, fake.save, tmp_path / "wake_words.json", start=start, **options)
 
 
 class Clock:
@@ -284,6 +284,18 @@ def test_the_window_reads_the_shared_list_through_the_local_service(monkeypatch,
     response = client.get("/wake/words", headers=HEADERS)
     assert response.status_code == 200
     assert response.json() == {"words": ["Jarvis"], "version": 3, "source": "brain"}
+
+
+def test_opening_the_page_waits_for_the_shared_list_also_after_a_failed_try(monkeypatch, tmp_path):
+    fake = FakeBrain()
+    later = []
+    words = shared(tmp_path, fake, start=later.append)
+    monkeypatch.setattr(arty_server, "WAKE_LIST", words)
+    fake.down = True
+    assert arty_server.wake_words()["source"] == "built-in"
+    fake.down = False
+    assert arty_server.wake_words() == {"words": ["Jarvis"], "version": 3, "source": "brain"}
+    assert later == []
 
 
 def test_the_window_s_edit_goes_to_the_brain(monkeypatch, tmp_path):

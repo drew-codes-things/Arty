@@ -17,6 +17,7 @@ import code_check  # noqa: E402
 import connections  # noqa: E402
 import docs_reading  # noqa: E402
 import drafts  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 PAGE_URL = "https://docs.python.org/3/library/string.templatelib.html"
 EXCERPT = """## Template strings

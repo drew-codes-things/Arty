@@ -159,7 +159,9 @@ test('an answer is shown as the text it is, never as a page', async () => {
     jobs: [{ id: 5, title: 'Tidy', status: 'done', answer: words }] }) });
   await openView(world, 'later');
   const shown = world.element('later-list').querySelectorAll('.later-answer');
-  assert.deepEqual(shown.map((element) => [element.textContent, element.html]), [[words, undefined], [words, undefined]]);
+  const seen = '<img src=x onerror=alert(1)> bold';
+  assert.deepEqual(shown.map((element) => [element.textContent, element.html]), [[seen, undefined], [seen, undefined]]);
+  for (const inside of shown.flatMap((element) => element.descendants())) assert.deepEqual([inside.html, inside.tag === 'img'], [undefined, false]);
 });
 
 test('questions and jobs show their state, the answer on request, Answer next and Cancel', async () => {

@@ -84,7 +84,8 @@ class SelfHealApprovals(unittest.TestCase):
             return diagnose_result if name == "homelab__diagnose" else "Restarted CT 103."
 
         state = {"messages": [], "context": {}}
-        with unittest.mock.patch.object(connections.hub, "call", call):
+        with unittest.mock.patch.object(connections.hub, "call", call), \
+                unittest.mock.patch.object(connections, "load_config", return_value={}):
             background_tasks.apply_decision(state, SELF_HEAL, "approve", "")
         return calls, state["messages"][-1]["content"]
 
@@ -113,7 +114,8 @@ class SelfHealApprovals(unittest.TestCase):
         calls = []
         state = {"messages": [], "context": {}}
         waiting = {key: value for key, value in SELF_HEAL.items() if key != "recheck"}
-        with unittest.mock.patch.object(connections.hub, "call", lambda name, arguments: calls.append(name) or "done"):
+        with unittest.mock.patch.object(connections.hub, "call", lambda name, arguments: calls.append(name) or "done"), \
+                unittest.mock.patch.object(connections, "load_config", return_value={}):
             background_tasks.apply_decision(state, waiting, "approve", "")
         self.assertEqual(calls, ["homelab__restart_guest"])
 

@@ -29,6 +29,7 @@ import engine_guard  # noqa: E402
 import honesty  # noqa: E402
 import main_calls  # noqa: E402
 import turn_records  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 REQUEST_ID_HEADER = "X-Arty-Request-Id"
 UNAVAILABLE = "unavailable"

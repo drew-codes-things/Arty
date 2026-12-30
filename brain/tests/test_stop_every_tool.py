@@ -27,6 +27,7 @@ import code_sandbox  # noqa: E402
 import connections  # noqa: E402
 import docs_reading  # noqa: E402
 import fact_check  # noqa: E402
+import leak_guard  # noqa: E402
 import memory_facts  # noqa: E402
 import native_calls  # noqa: E402
 import native_tools  # noqa: E402
@@ -39,6 +40,7 @@ import turn_records  # noqa: E402
 import turn_trace  # noqa: E402
 import weather  # noqa: E402
 import web_pages  # noqa: E402
+from watched_calls import setUpModule  # noqa: E402,F401
 
 AT_ONCE_SECONDS = 0.5
 HANG_SECONDS = 4.0
@@ -120,7 +122,7 @@ class WithAHangingSite(unittest.TestCase):
                     ended["result"] = work()
                 except turn_trace.StoppedByTheUser:
                     ended["stopped"] = True
-        thread = threading.Thread(target=run, daemon=True)
+        thread = threading.Thread(target=leak_guard.carrying(run), daemon=True)
         thread.start()
         self.assertTrue((hangs or self.site.asked).wait(HANG_SECONDS))
         started = time.monotonic()
@@ -263,11 +265,6 @@ def call_to(name, **arguments):
     return {"content": "", "tool_calls": [{"function": {"name": name, "arguments": arguments}}]}
 
 
-def taking_an_address_or_a_question(name):
-    return {"type": "function", "function": {"name": name, "description": name,
-                                             "parameters": {"type": "object", "properties": {"url": {"type": "string"}, "query": {"type": "string"}}}}}
-
-
 class AStoppedTurn(QuickTurns):
     def setUp(self):
         super().setUp()
@@ -275,8 +272,11 @@ class AStoppedTurn(QuickTurns):
         self.addCleanup(self.site.close)
         self.config["lookups"] = []
         self.hub = connections.ToolHub()
-        names = [entry["function"]["name"] for entry in connections.hub.tools] + ["workspace__browser_open"]
-        self.hub.tools = [taking_an_address_or_a_question(name) for name in names]
+        takes = {"workspace__browser_open": "url", "fetch__fetch": "url", "research__web_search": "query"}
+        self.hub.tools = [entry for entry in connections.hub.tools if entry["function"]["name"] not in takes]
+        self.hub.tools += [{"type": "function", "function": {"name": name, "description": name, "parameters": {
+            "type": "object", "properties": {argument: {"type": "string"}}, "required": [argument]}}} for name, argument in takes.items()]
+        names = [entry["function"]["name"] for entry in self.hub.tools]
         self.hub.routes, self.hub.loaded_at = {name: f"{self.site.address}/{name}" for name in names}, time.time()
         for patch in (through(self.site), unittest.mock.patch.object(connections, "hub", self.hub),
                       unittest.mock.patch.object(connections, "HUB_URL", self.site.address),

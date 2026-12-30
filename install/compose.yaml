@@ -1,0 +1,32 @@
+name: arty
+
+services:
+  arty:
+    build:
+      context: ..
+      dockerfile: install/Dockerfile
+      args:
+        ARTY_PYTHON_DIGEST: ${ARTY_PYTHON_DIGEST:?see docs/easy-install.md for how to look it up}
+        ARTY_PARTS: ${ARTY_PARTS:-}
+    image: arty-brain:local
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${ARTY_PORT:-8081}:8081"
+    environment:
+      ARTY_PUBLIC_PORT: ${ARTY_PORT:-8081}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - arty-data:/srv/ai
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=512m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 40s
+
+volumes:
+  arty-data:

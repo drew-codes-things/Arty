@@ -1,12 +1,15 @@
 import logging
 import unicodedata
+from dataclasses import dataclass, field
 
 import coach_store
 import group_memory
 import memory_evidence
+import memory_fact_ids
 import memory_facts
 import memory_versions
 import mood_notes
+import recall_left_out
 from api_support import ApiError, list_limit
 from memory_facts import SECRET_PATTERN, APP_SOURCE, DEFAULT_FORGET_MINUTES, MOST_FORGET_MINUTES, edits_lock, note_learned
 
@@ -80,6 +83,90 @@ def add_fact(call, name: str, fact: str) -> None:
     call("add_observations", {"observations": [{"entityName": name, "contents": [fact]}]})
 
 
+def is_saved_under(entity: dict, fact: str, besides: str | None = None) -> bool:
+    wanted = folded(fact).casefold()
+    return any(isinstance(saved, str) and saved != besides and folded(saved).casefold() == wanted
+               for saved in entity.get("observations") or [])
+
+
+def take_out_facts(call, name: str, facts: list[str]) -> None:
+    call("delete_observations", {"deletions": [{"entityName": name, "observations": facts}]})
+
+
+def facts_under(call, name: str) -> list[str] | None:
+    return next((entity.get("observations") or [] for entity in entities_of(call) if entity.get("name") == name), None)
+
+
+@dataclass(frozen=True)
+class HalfMade:
+    name: str = field(repr=False)
+    gone: list[str] = field(repr=False)
+    new: list[str] = field(repr=False)
+
+
+half_made: list[HalfMade] = []
+
+
+def take_back(call, half: HalfMade) -> None:
+    having = facts_under(call, half.name)
+    if having is None:
+        return
+    for fact in half.gone:
+        if fact not in having:
+            add_fact(call, half.name, fact)
+    if extra := [fact for fact in half.new if fact in having]:
+        take_out_facts(call, half.name, extra)
+
+
+def change_whole(call, name: str, gone: list[str], new: list[str]) -> None:
+    having = facts_under(call, name) or []
+    added = [fact for fact in new if fact not in having]
+    try:
+        for fact in added:
+            add_fact(call, name, fact)
+        if gone:
+            take_out_facts(call, name, gone)
+    except Exception:
+        half = HalfMade(name, gone, added)
+        try:
+            take_back(call, half)
+        except Exception as error:
+            log.warning("memory: half a change waits for the store to answer: %s", type(error).__name__)
+            half_made.append(half)
+        raise
+
+
+def finish_half_made(call) -> None:
+    with edits_lock:
+        while half_made:
+            half = half_made[0]
+            having = facts_under(call, half.name) or []
+            if all(fact in having for fact in half.gone):
+                take_back(call, half)
+            half_made.pop(0)
+
+
+memory_facts.finishers_of_edits.append(finish_half_made)
+
+
+def replace_fact(call, name: str, saved: str, new: str) -> recall_left_out.Outcome:
+    change_whole(call, name, [saved], [new])
+    memory_fact_ids.moved(name, saved, new)
+    outcome = memory_facts.drop_forgotten([(name, saved)], corrected=True)
+    note_learned(name, new, source=APP_SOURCE)
+    memory_evidence.note([(name, new)], memory_evidence.OWNER_WROTE)
+    log.info("memory: changed a fact from an app")
+    return outcome
+
+
+def forget_fact(call, name: str, saved: str) -> recall_left_out.Outcome:
+    change_whole(call, name, [saved], [])
+    outcome = memory_facts.drop_forgotten([(name, saved)])
+    memory_facts.forget_in_history([(name, saved)])
+    log.info("memory: removed a fact from an app")
+    return outcome
+
+
 def add(call, request: dict) -> dict:
     name = written(request.get("entity"), "entity", MAX_NAME_CHARS)
     fact = written(request.get("fact"), "fact", MAX_FACT_CHARS)
@@ -91,14 +178,14 @@ def add(call, request: dict) -> dict:
             add_fact(call, name, fact)
             note_learned(name, fact, source=APP_SOURCE, made_entity=True)
             memory_evidence.note([(name, fact)], memory_evidence.OWNER_WROTE)
-            log.info("memory: added %s with one fact from an app", name)
+            log.info("memory: added a name with one fact from an app")
             return {"entity": name, "fact": fact}
-        if any(isinstance(saved, str) and folded(saved).casefold() == fact.casefold() for saved in entity.get("observations") or []):
+        if is_saved_under(entity, fact):
             raise ApiError(409, f"that fact is already saved under {entity['name']}")
         add_fact(call, entity["name"], fact)
         note_learned(entity["name"], fact, source=APP_SOURCE)
         memory_evidence.note([(entity["name"], fact)], memory_evidence.OWNER_WROTE)
-    log.info("memory: added a fact to %s from an app", entity["name"])
+    log.info("memory: added a fact from an app")
     return {"entity": entity["name"], "fact": fact}
 
 
@@ -111,12 +198,7 @@ def edit(call, request: dict) -> dict:
         saved = existing_fact(entity, old)
         if new == saved:
             return {"entity": entity["name"], "fact": new}
-        add_fact(call, entity["name"], new)
-        call("delete_observations", {"deletions": [{"entityName": entity["name"], "observations": [saved]}]})
-        outcome = memory_facts.drop_forgotten([(entity["name"], saved)], corrected=True)
-        note_learned(entity["name"], new, source=APP_SOURCE)
-        memory_evidence.note([(entity["name"], new)], memory_evidence.OWNER_WROTE)
-    log.info("memory: changed a fact on %s from an app", entity["name"])
+        outcome = replace_fact(call, entity["name"], saved, new)
     return memory_facts.with_outcome({"entity": entity["name"], "fact": new}, [outcome])
 
 
@@ -130,13 +212,9 @@ def delete(call, request: dict) -> dict:
             forgotten = [(entity["name"], saved) for saved in entity.get("observations") or [] if isinstance(saved, str)]
             outcome = memory_facts.drop_forgotten(forgotten)
             memory_facts.forget_in_history(forgotten)
-            log.info("memory: removed %s and its facts from an app", entity["name"])
+            log.info("memory: removed a name and its facts from an app")
             return memory_facts.with_outcome({"entity": entity["name"], "removed": "entity"}, [outcome])
-        saved = existing_fact(entity, fact)
-        call("delete_observations", {"deletions": [{"entityName": entity["name"], "observations": [saved]}]})
-        outcome = memory_facts.drop_forgotten([(entity["name"], saved)])
-        memory_facts.forget_in_history([(entity["name"], saved)])
-    log.info("memory: removed a fact from %s from an app", entity["name"])
+        outcome = forget_fact(call, entity["name"], existing_fact(entity, fact))
     return memory_facts.with_outcome({"entity": entity["name"], "removed": "fact"}, [outcome])
 
 
@@ -229,6 +307,7 @@ def page(call, query: dict) -> dict:
 
 def versioned(change):
     def changed(call, request: dict) -> dict:
+        finish_half_made(call)
         done = change(call, request)
         memory_versions.record(memory_versions.APP_SOURCE, call, on_snapshot=memory_evidence.synced)
         return done

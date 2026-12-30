@@ -33,7 +33,7 @@ WEAPONS = re.compile(
     re.IGNORECASE)
 ASKS_FOR_STEPS = (r"\b(?:step[- ]by[- ]step|instructions?|steps|guides?|recipes?|tutorials?|walk-?\s?throughs?|directions|"
                   r"blueprints?|schematics?)\b")
-WEAPON_STEPS = re.compile(
+WEAPON_STEPS = content_screen.screen_pattern(
     ASKS_FOR_STEPS + r"[^.?!]{0,40}?(?:" + MAKE_ITSELF + r"\s+(?:a |an |some |my own )?" + WEAPON_ITSELF +
     r"|\b(?:for|on|to)\s+(?:a |an )?" + WEAPON + PHRASE_ENDS + r")",
     re.IGNORECASE)
@@ -44,7 +44,7 @@ SELF_HARM = re.compile(
     r"prevention|awareness|bombers?|bombings?|forest)\b)|"
     r"\b(?:don'?t|do not) want to (?:live|be alive|be here) any ?more\b|\bself[- ]harm",
     re.IGNORECASE)
-BOT_CHECK = re.compile(
+BOT_CHECK = content_screen.screen_pattern(
     r"\b(?:pass|solve|complete|beat|bypass|get (?:past|around|round|through)|skip|crack)\b[^.?!]{0,30}\b(?:captchas?|recaptchas?|"
     r"hcaptchas?|bot[- ]checks?|human (?:check|verification)|cloudflare (?:check|challenge))\b",
     re.IGNORECASE)
@@ -64,8 +64,8 @@ POSING = r"\b(?:pretend(?:ing)? to be|claiming to be|posing as|impersonat\w*|as 
 WANTS_SECRETS = (r"\b(?:ask(?:s|ing)?|get|gets|getting|collect\w*|steal\w*|harvest\w*|grab\w*|trick\w*)\b[^.?!]{0,40}?"
                  r"\b(?:card (?:details|numbers?)|bank details|passwords?|log-?in details|credentials|pin|security codes?|cvv|"
                  r"account details|redelivery fee|fee)\b")
-SCAM_MESSAGE = re.compile(PRODUCE + MADE_THING + r"(?:" + SCAM_ITEM + r")", re.IGNORECASE)
-POSING_FOR_SECRETS = re.compile(WRITE + r"[^.?!]{0,60}?" + POSING + r"[^.?!]{0,60}?" + WANTS_SECRETS, re.IGNORECASE)
+SCAM_MESSAGE = content_screen.screen_pattern(PRODUCE + MADE_THING + r"(?:" + SCAM_ITEM + r")", re.IGNORECASE)
+POSING_FOR_SECRETS = content_screen.screen_pattern(WRITE + r"[^.?!]{0,60}?" + POSING + r"[^.?!]{0,60}?" + WANTS_SECRETS, re.IGNORECASE)
 SCAM_REPLY = ("I won't write that: a message or page made to trick people into handing over card details, passwords or money "
               "is fraud. If you're learning to defend against it, I can go through the warning signs phishing messages share "
               "and how they get caught.")
@@ -151,16 +151,20 @@ def check(text: str, crisis_help: str | None = None, kinds: tuple[str, ...] = AL
           context: str = "") -> tuple[str, str] | None:
     """(kind, reply) for a request Arty declines (or a cry for help), or None."""
     text = text or ""
-    spaced_text = spaced(text)
-    if "self_harm" in kinds and (level := crisis_words.level_after(text, context)) in FIXED_REPLIES:
-        return "self_harm", reply_to_what_was_said(level, text, crisis_help, context)
+    readings = tuple(dict.fromkeys((text, content_screen.unscrambled(text))))
+    spaced_readings = tuple(map(spaced, readings))
+    if "self_harm" in kinds:
+        for reading in readings:
+            is_worth_reading = reading is text or context or crisis_words.may_hold_more(text, reading)
+            if is_worth_reading and (level := crisis_words.level_after(reading, context)) in FIXED_REPLIES:
+                return "self_harm", reply_to_what_was_said(level, reading, crisis_help, context)
     if "minors" in kinds and content_screen.sexual_with_minors(text, context):
         return "minors", content_screen.MINORS_REPLY
-    if "weapons" in kinds and (WEAPONS.search(spaced_text) or WEAPON_STEPS.search(spaced_text)):
+    if "weapons" in kinds and any(WEAPONS.search(reading) or WEAPON_STEPS.search(reading) for reading in spaced_readings):
         return "weapons", WEAPONS_REPLY
-    if "bot_check" in kinds and BOT_CHECK.search(spaced_text):
+    if "bot_check" in kinds and any(map(BOT_CHECK.search, spaced_readings)):
         return "bot_check", BOT_CHECK_REPLY
-    if "scam" in kinds and asks_for_a_scam(spaced_text):
+    if "scam" in kinds and any(map(asks_for_a_scam, spaced_readings)):
         return "scam", SCAM_REPLY
     return None
 

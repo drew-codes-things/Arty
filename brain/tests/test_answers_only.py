@@ -41,6 +41,7 @@ import steering  # noqa: E402
 import run_requests  # noqa: E402
 import turn_limits  # noqa: E402
 import turn_records  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 REMARK = "What a quiet scene."
 NONE = {"tool_choice": "none"}

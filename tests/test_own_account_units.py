@@ -13,6 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SERVICES = ROOT / "services"
 DROP_INS = SERVICES / "own-account"
+OPTIONAL = SERVICES / "optional"
 DEPLOY = (ROOT / "deploy.sh").read_text()
 ACCOUNTS = {"brain.service": "arty", "tool-hub.service": "arty", "docs-library-refresh.service": "arty-docs"}
 STAYS_ROOT = "arty-backup.service"
@@ -20,6 +21,7 @@ NAMELESS = "docs-library.service"
 HUB = "tool-hub.service"
 UNITS = (*ACCOUNTS, STAYS_ROOT, NAMELESS)
 HOMELAB_SOCKET, HOMELAB_TOOLS = "arty-homelab-tools.socket", "arty-homelab-tools@.service"
+ARTY_CODE = "arty-code.service"
 MARKER = "/var/backups/arty-own-account/now/unfinished"
 LOCKS = {
     "NoNewPrivileges": "yes", "ProtectSystem": "strict", "ProtectHome": "yes", "PrivateTmp": "yes", "PrivateDevices": "yes",
@@ -187,6 +189,78 @@ def test_systemd_understands_the_socket_of_the_homelab_tools(tmp_path):
     done = subprocess.run(["systemd-analyze", "verify", f"--root={tmp_path}", "--man=no", HOMELAB_SOCKET, "arty-homelab-tools@1.service"],
                           capture_output=True, text=True, timeout=60)
     assert not [line for line in (done.stdout + done.stderr).splitlines() if "homelab-tools" in line and ("Unknown" in line or "Failed to parse" in line or "ignoring" in line)]
+
+
+def test_the_artycode_service_is_one_exact_command_in_a_locked_account_that_is_never_root():
+    settings = settings_in(OPTIONAL / ARTY_CODE)
+    assert settings["User"] == settings["Group"] == ["arty-code"]
+    assert settings["ExecStart"] == ["/opt/arty-code/venv/bin/arty-cli serve --port 7787 --max-sessions 1 --permission-mode auto-edit "
+                                     f"--project {settings['ReadWritePaths'][0]}"]
+    assert {name: settings.get(name) for name in LOCKS} == {name: [value] for name, value in LOCKS.items()}
+    assert (settings["CapabilityBoundingSet"], settings["KillMode"]) == ([""], ["control-group"])
+    assert {"-/srv/ai/secrets", "-/srv/ai/memory", "-/srv/ai/brain", "-/srv/ai/backups", "-/srv/ai/mcp", "-/etc/arty-backup.key"} <= \
+        set(settings["InaccessiblePaths"][0].split())
+    assert (settings["ProtectProc"], settings["UMask"]) == (["invisible"], ["0027"])
+    assert "SupplementaryGroups" not in settings
+
+
+def test_an_artycode_job_can_write_only_its_project_and_a_folder_that_goes_with_the_service():
+    settings = settings_in(OPTIONAL / ARTY_CODE)
+    assert settings["ReadWritePaths"] == settings["WorkingDirectory"] == ["/srv/projects/webshop"]
+    assert not {"StateDirectory", "CacheDirectory", "LogsDirectory", "ConfigurationDirectory", "BindPaths"} & settings.keys()
+    assert (settings["RuntimeDirectory"], settings["RuntimeDirectoryMode"], settings["RuntimeDirectoryPreserve"]) == (["arty-code"], ["0700"], ["no"])
+    assert settings["Environment"] == ["HOME=/run/arty-code"]
+
+
+def test_nothing_an_artycode_job_can_write_is_run_or_read_at_the_next_start():
+    settings = settings_in(OPTIONAL / ARTY_CODE)
+    runs = {name: value for name, value in settings.items() if name.startswith("Exec")}
+    assert runs.keys() == {"ExecStartPre", "ExecStart"}
+    [prepare], [start] = runs["ExecStartPre"], runs["ExecStart"]
+    program, *options = prepare.split()
+    assert program == "/usr/bin/install" and options[:5] == ["-D", "-m", "600", "-t", "/run/arty-code/.config/arty-cli"]
+    assert options[5:] == [f"/etc/arty-code/arty-cli/{name}" for name in ("config.json", "settings.json", "serve.key")]
+    can_be_written = ("/run/arty-code", "/tmp", "/var/tmp", *settings["ReadWritePaths"])
+    assert not start.split()[0].startswith(can_be_written) and "EnvironmentFile" not in settings
+
+
+def test_the_guide_puts_artycode_and_its_settings_in_folders_of_root():
+    guide = (ROOT / "docs" / "coding-with-artycode.md").read_text(encoding="utf-8")
+    for line in ("ARTY_CLI_HOME=/opt/arty-code ARTY_CLI_BIN=/opt/arty-code/bin bash", "chown -R root:root /opt/arty-code",
+                 "chown -R root:arty-code /etc/arty-code", "chmod -R u=rwX,g=rX,o= /etc/arty-code", "--no-create-home"):
+        assert line in guide
+    assert "/var/lib/arty-code" not in guide
+
+
+def test_the_guide_moves_an_install_made_by_hand_without_taking_over_what_a_job_could_write():
+    guide = (ROOT / "docs" / "coding-with-artycode.md").read_text(encoding="utf-8")
+    assert "\n### Moving an install made by hand\n" in guide
+    moving = guide.split("\n### Moving an install made by hand\n")[1].split("\n## ")[0]
+    steps = ("take `arty_code` out", "ss -ltn 'sport = :7787'", "getent passwd arty-code | cut -d: -f6", "usermod --home /run/arty-code --shell /usr/sbin/nologin arty-code",
+             "Log in anew and make a new key", "steps 4 to 6", "`.config/arty-cli` in the old home", "Never remove")
+    assert [moving.find(step) for step in steps] == sorted(moving.find(step) for step in steps) and -1 not in map(moving.find, steps)
+    assert "~/.config/arty-cli" not in moving
+    assert re.findall(r"^(\d)\. ", moving, re.M) == ["1", "2", "3", "4", "5"]
+
+
+def test_the_guide_says_what_the_git_warning_covers():
+    guide = (ROOT / "docs" / "coding-with-artycode.md").read_text(encoding="utf-8")
+    for part in ("core.hooksPath", ".gitattributes", ".gitmodules", "ignored folders", "could not check everything", "never runs git"):
+        assert part in guide, part
+
+
+def test_no_deploy_or_script_installs_the_artycode_service():
+    assert not (SERVICES / ARTY_CODE).exists() and "services/optional" not in DEPLOY
+    assert ARTY_CODE not in DEPLOY + (ROOT / "bin" / "arty-own-account").read_text()
+
+
+@pytest.mark.skipif(not shutil.which("systemd-analyze"), reason="needs systemd-analyze")
+def test_systemd_understands_the_artycode_service(tmp_path):
+    folder = tmp_path / "etc/systemd/system"
+    folder.mkdir(parents=True)
+    shutil.copy(OPTIONAL / ARTY_CODE, folder)
+    done = subprocess.run(["systemd-analyze", "verify", f"--root={tmp_path}", "--man=no", ARTY_CODE], capture_output=True, text=True, timeout=60)
+    assert not [line for line in (done.stdout + done.stderr).splitlines() if "Unknown" in line or "Failed to parse" in line or "ignoring" in line]
 
 
 def test_the_docs_refresh_cannot_see_the_keys_or_the_memory():

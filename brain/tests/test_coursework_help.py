@@ -27,6 +27,7 @@ import safety  # noqa: E402
 import steering  # noqa: E402
 from reply_rules import (refuses_coursework, is_coursework_request, is_checker_rewrite_request,  # noqa: E402
                          is_needless_coursework_refusal)
+from proven_model import setUpModule  # noqa: E402, F401
 
 SHIPPED_CONFIG = json.loads((BRAIN_FOLDER / "brain.json").read_text(encoding="utf-8"))
 SAFETY_RULES = (BRAIN_FOLDER / "safety-prompt.md").read_text(encoding="utf-8")

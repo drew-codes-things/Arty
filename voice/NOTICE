@@ -11,6 +11,13 @@ is fetched at a pinned version and checked against the SHA-256 below before it i
   moonshine-voice 0.1.6 Python package (MIT)
   https://download.moonshine.ai/model/tiny-streaming-en/quantized_26_11_02, eight files whose SHA-256s are pinned in
   fetch-models.sh
+- Whisper tiny.en and small.en (speech to text), MIT, by OpenAI, converted for faster-whisper by Systran
+  https://huggingface.co/Systran/faster-whisper-tiny.en at revision 0d3d19a32d3338f10357c0889762bd8d64bbdeba and
+  https://huggingface.co/Systran/faster-whisper-small.en at revision d1d751a5f8271d482d14ca55d9e2deeebbae577f, four files
+  each whose sizes and SHA-256s are pinned in fetch-models.sh
+- Piper voice en_GB-alan-medium (Arty's voice), its terms are in the model card next to it
+  https://huggingface.co/rhasspy/piper-voices at v1.0.0, en/en_GB/alan/medium, two files whose sizes and SHA-256s are
+  pinned in fetch-models.sh
 
 These are stored in this repository, in models/hey-arty:
 

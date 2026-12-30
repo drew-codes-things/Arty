@@ -28,6 +28,7 @@ import shopping  # noqa: E402
 import shortcuts  # noqa: E402
 import tool_guide  # noqa: E402
 import web_pages  # noqa: E402
+from watched_calls import setUpModule  # noqa: E402,F401
 
 SHIPPED = json.loads((Path(__file__).resolve().parents[1] / "brain.json").read_text())
 RULES = SHIPPED["approval"]

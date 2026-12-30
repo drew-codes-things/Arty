@@ -1,4 +1,5 @@
 import archive
+import arty_code_jobs
 import bad_time
 import later_queue
 import memory_facts
@@ -14,6 +15,7 @@ from api_support import ApiError
 
 NO_SUCH_CONVERSATION = "no such conversation (only chats Arty saved with a chat id can be deleted here)"
 STILL_REPLYING = "Arty is still replying in that chat. Stop the reply or wait for it to finish, then delete it."
+ARTY_CODE_AT_WORK = "ArtyCode is still working on something from that chat. Cancel it or wait for it to finish, then delete the chat."
 PC_AT_WORK = "Your PC is still working on something from that chat. Cancel it or wait for it to finish, then delete the chat."
 
 
@@ -28,12 +30,15 @@ def delete(config: dict, chat_id: str, held_conversation: str) -> dict:
             raise archive.ChatIsReplying(key)
         if pc_jobs.is_at_work_for(key):
             raise ApiError(409, PC_AT_WORK)
+        if arty_code_jobs.is_at_work_for(key):
+            raise ApiError(409, ARTY_CODE_AT_WORK)
         if own_times := [record["time"] for record in records if bad_time.is_their_own(record)]:
             unread_time.note(max(own_times))
         cancelled.append(later_queue.cancel_for_chat(key))
         pc_jobs_removed.append(pc_jobs.forget_chat(key))
+        arty_code_jobs.forget_chat(key)
         ratings_removed.append(ratings.delete_turns(records))
-        marks.update(recall_left_out.message_mark(record["user"]) for record in records)
+        marks.update(*(recall_left_out.marks_of_saved(record["user"]) for record in records))
 
     try:
         removed = archive.remove_chat(config, key, before_removing)

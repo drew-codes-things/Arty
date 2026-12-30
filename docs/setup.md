@@ -3,7 +3,7 @@
 # Setting Up Arty
 
 Everything to install the brain and connect your devices, in order. The short version is in the
-[README](../README.md#quick-start).
+[README](../README.md#quick-start). No Proxmox, or only the brain? Use [the easy way](easy-install.md).
 
 - [Requirements](#requirements)
 - [Setup](#setup): [1. Install the software](#1-install-the-software-in-the-brains-container), [2. Folders and keys](#2-folders-and-keys), [3. Make it yours](#3-make-it-yours), [4. Provision](#4-provision), [5. Deploy](#5-deploy), [6. Arty's PC](#6-artys-pc), [7. Your devices](#7-your-devices), [8. Optional](#8-optional)
@@ -19,10 +19,10 @@ Everything to install the brain and connect your devices, in order. The short ve
   and a GPU passed through. Built and tested on an NVIDIA RTX 3060 (12 GB), which now runs Bonsai 2.5 27B PTQ1
   (`bonsai2.5-27b-ptq1:latest`, on the engine's `ptq` runtime) as the main model. An AMD card is
   handed over too, but that path is untested (see [Provision](#4-provision)). A smaller card runs a
-  smaller model with fewer tools per request, but stay at about 7B or above: smaller models are easier to trick
-  into the wrong action (see [Limitations](limitations.md)). A bigger card can run a bigger model: any model that supports tool
-  calling works as the main model, and models over 16B are shown every tool at once (`tool_budget_by_size` in
-  `brain/brain.json`). A 27B to 32B model at 4-bit, such as `qwen3:32b`, needs roughly 20 GB of VRAM, so a 24 GB card.
+  smaller model with fewer tools per request; what a model may do without asking depends on its tier, not its size (see
+  [Which model](#which-model)). A bigger card can run a bigger model: any model that supports tool
+  calling works as the main model, and `tool_budget_by_size` in `brain/brain.json` sets how many tools each size is shown
+  at once. A 27B to 32B model at 4-bit, such as `qwen3:32b`, needs roughly 20 GB of VRAM, so a 24 GB card.
   Tested as the main model on the 12 GB card: `qwen3:14b` first, then Qwen3.6 35B, now Bonsai 2.5 27B PTQ1. Set `vram_budget_mb` in `brain/brain.json` to a little under your card's memory
   (11500, the default, suits 12 GB; about 23000 suits 24 GB): before a picture or a handed-off job loads a second
   model, Arty unloads the others if together they would go over it.
@@ -63,6 +63,21 @@ curl -fsS $engine/api/pull -d '{"model": "bonsai2.5-27b-ptq1", "source": "hf.co/
 curl -fsS $engine/api/pull -d '{"model": "nomic-embed-text", "source": "hf.co/<owner>/<repo>:<quant>", "stream": false}'
 ```
 
+#### Which model
+
+ArtyEngine can name a model that fits the card and memory it finds, with the reason. It downloads and changes nothing:
+
+```bash
+curl -fsS -X POST $engine/api/suggest -H 'Content-Type: application/json' -d '{}' | jq -r '.suggested.model, .why'
+```
+
+`provision.sh` asks the same question and prints the answer. Where the engine isn't there or is too old to answer, it goes
+by the card's memory (or the container's, without a card) and says so. It never downloads the model it names.
+
+Whatever you pick starts in the careful tier, where Arty asks before every step that changes something, until it passes the
+check-up. Say "run the model check-up" once Arty runs; switching the main model starts one by itself, and so does an update, once Arty is idle. What each tier can
+do, what it asks and what was tested is in [one table](limitations.md).
+
 The tool hub and its MCP servers:
 
 ```bash
@@ -89,6 +104,9 @@ install -d -m 700 /srv/ai/secrets
   printf 'BRAIN_API_KEY=%s\n' "$(openssl rand -hex 24)" > /srv/ai/secrets/brain.env )
 ```
 
+Run this only once. Running it again writes `mcpo.env` and `brain.env` anew: `ARTY_API_KEY` and everything else added to
+`brain.env` since is lost, the next `provision.sh` makes another key, and every app then has to be given that one.
+
 `provision.sh` adds the Arty API key (the one the apps use) and the alert token to `brain.env`, and writes them to
 `/srv/ai/secrets/arty-api.txt`. Nothing in `/srv/ai/secrets` is ever printed.
 
@@ -106,6 +124,30 @@ Then put your server addresses in the files listed in [Your Own Servers](#your-o
 
 ### 4. Provision
 
+Both scripts log in to Arty's PC as the user `ai` over SSH and use `sudo` there without a password. Whoever has this SSH
+key or the password of `ai`, and any command Arty runs there, controls the whole machine, so use a virtual machine that is
+only for Arty. Make that user first, as
+root on the virtual machine's console (skip `adduser` if the installer already made `ai`):
+
+```bash
+apt update
+apt install -y sudo openssh-server python3-venv
+adduser ai
+echo 'ai ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/ai
+chmod 440 /etc/sudoers.d/ai
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+The last line prints the machine's fingerprint. Then, on the machine you deploy from, copy your SSH key over (make one with
+`ssh-keygen` if you have none). Answer yes only if the fingerprint it shows is the one from the console:
+
+```bash
+ssh-copy-id ai@192.0.2.14
+```
+
+The Proxmox host needs your key as well, for root. The scripts call it `proxmox`: give it that name in your `~/.ssh/config`, or
+put `PROXMOX=root@<its address>` in `hosts.env`.
+
 Nothing about your network is built in. Copy `hosts.env.example` to `hosts.env` and put your own addresses in it
 (it is read by `provision.sh` and `deploy.sh` and is never committed). The addresses in this guide are examples from
 the range reserved for documentation, 192.0.2.0/24: replace them with yours. Then, from this repository:
@@ -120,7 +162,8 @@ scripts stop and say which one is missing.
 
 It's safe to re-run. It installs the tools on Arty's PC, makes a Proxmox user that can read status everywhere and
 snapshot only Arty's PC, starts SearXNG and the HTTPS proxy, sets up the host's daily facts and security watch, picks
-the GPU at every boot, installs the speech-to-text tools and makes the Arty API key.
+the GPU at every boot, suggests a main model that fits (it downloads none), installs the speech-to-text tools and makes the
+Arty API key and, if there is none, the [SSH key](keys.md#the-desktop-ssh-key) the tool servers sign in to Arty's PC with.
 
 **AMD cards: untested.** No real AMD card has run this path; it is written and tested against a fake host only.
 At every boot `arty-gpu-select` gives the container an NVIDIA card when one is fitted, exactly as before. With no
@@ -155,13 +198,25 @@ Any of these can also go in `hosts.env`.
 
 ### 5. Deploy
 
+Before the first deploy, pin the SSH host key of Arty's PC, as `deploy.sh` stops without it, and make the folder it copies the
+browser scripts into:
+
+```bash
+bin/pin-desktop-host-key
+ssh ai@192.0.2.14 mkdir -p .local/browser-agent
+```
+
+The first command pins the key you accepted in [Provision](#4-provision) and prints its fingerprint. If it knows no earlier
+record of the key, it says so and pins nothing: compare the fingerprint with the one on the console and run it again with
+`--trust-fingerprint <fingerprint>`. Do the same after rebuilding the virtual machine. Then:
+
 ```bash
 CT=104 ./deploy.sh
 ```
 
 It copies the brain, the tool servers, the iPhone app and the services to the container, the scripts to Arty's PC,
 and restarts everything. If your chat bots run in PufferPanel, set
-`ARTY_DISCORD_ID` and `ARTY_TELEGRAM_ID` (their PufferPanel server ids) and `PUFFER_DIR` (PufferPanel's servers folder
+`ARTY_DISCORD_ID`, `ARTY_TELEGRAM_ID` and `ARTY_WHATSAPP_ID` (their PufferPanel server ids) and `PUFFER_DIR` (PufferPanel's servers folder
 on the Proxmox host) in `hosts.env`; left empty, the bots are skipped. Run it again after every change.
 
 A local add-on in `brain/local_addon` is deployed on its own with `brain/local_addon/deploy.sh`. Deploy the brain
@@ -176,7 +231,7 @@ first and the add-on straight after it, every time either changes, so the runnin
   `model`, `coding_model`, `vision_model`, `audio_model`, `allow_toolless_models`, `arty_models`, `helper_models`,
   `solo_models` and `manual_rpc_models`. `model_labels`, `model_aliases`, `model_strengths`, `model_windows.num_ctx`
   and `agent_options.models` keep each live entry and take only the repo's entries for models the live file doesn't
-  name. `site_grading.enabled` keeps the live value too, so website grading stays as you switched it.
+  name. `site_grading.enabled` and `check_up_after_update` keep the live value too, so both stay as you switched them.
   `unrestricted_models` is not one of them: the repo's list always wins. `exact_name_words` keeps the live
   list's words and gains every repo word it lacks; a live value that is not a list takes the repo list. An add-on can add its own home-owned
   model settings, one path per line such as `.name.models`, in `brain/local_addon/home-owned-settings.txt`. Each path
@@ -244,6 +299,7 @@ never turn up in coding answers. The licence of each source is stored with it (`
 
 ### 6. Arty's PC
 
+`deploy.sh` also sets up [Arty's browser](../arty-pc/README.md#artys-browser) there, and says what is missing if it can't.
 Follow [arty-pc/README.md](../arty-pc/README.md) to sign Arty's browser in to the sites it should use, then install the
 [Gmail extension](../extensions/gmail/README.md) in it.
 
@@ -255,7 +311,7 @@ Follow [arty-pc/README.md](../arty-pc/README.md) to sign Arty's browser in to th
 | [Arty for Android](../apps/android/README.md) | Install `Arty-1.9.0.apk`; it asks for the same details and keeps them encrypted on the phone |
 | [Arty for iPhone](../apps/ios/README.md) | Open `https://<your address>/ios/` in Safari and add it to the Home Screen; it asks for the API key. It also approves new computers, and More > **Approved devices** lists and turns them off |
 | [Arty for Quest](../apps/beta/quest/README.md) (beta) | Asks for the voice server's headset address and key |
-| [Arty CLI](https://github.com/drew-codes-things/ArtyCode) | `./install.sh` (Debian) or `install.ps1` (Windows) from the ArtyCode repository, then `arty login`: an Arty API key, or approving the computer in your browser |
+| [Arty CLI](https://github.com/drew-codes-things/ArtyCode) | `./install.sh` (Debian) or `install.ps1` (Windows) from the ArtyCode repository, then `arty login`: an Arty API key, or approving the computer in your browser, on the brain's own page at `/authorise` |
 | [Arty for your browser](../extensions/browser/README.md) | Lets Arty Desktop use your own browsers: Chrome, Edge, Brave, Chromium or Firefox. Choosing one by name, and Opera and Vivaldi, need extension 1.6 and Arty Desktop 1.5.9 or newer; pairing without a code needs extension 1.7 and Arty Desktop 1.6.0 |
 
 Away from home, the phone apps need [the Cloudflare link](cloudflare.md). To set a phone up, scan the QR code
@@ -268,6 +324,10 @@ from Arty Desktop's tray menu > **Link a phone…**, or type the details in
   it, needs nothing installed, and takes the assistant's address and `BENCHMARK_KEY` from you.
 - [Voice](../voice/README.md): the room mic and speakers hub, "Hey Arty", and the Quest headset socket.
 - The [Telegram](../chat-bots/telegram/README.md) and [Discord](../chat-bots/discord/README.md) bots.
+- The [WhatsApp](../chat-bots/whatsapp/README.md) bot, off until you run `python arty_whatsapp.py setup` beside it. Choose
+  the official business platform (Arty can write only within 24 hours of your last message, and WhatsApp's terms restrict
+  AI assistants) or linking your own number, which is **against WhatsApp's terms and can get the number banned**; Arty has no
+  add-on for the second and asks you to type `yes` first. Strangers get a pairing code and nothing else until you allow them.
 - Code checking: make a small Debian container, put its id in `hosts.env` as `RUNNER_CT` (and the brain's as
   `BRAIN_CT` if it isn't 104), and run `code-runner/deploy.sh setup` while it still has internet. Setup ends by putting
   up the firewall (only `AI_ADDRESS` can reach it afterwards; take its gateway away too), and every deploy refuses to
@@ -300,21 +360,58 @@ from Arty Desktop's tray menu > **Link a phone…**, or type the details in
     over plain `http` anyone on the way can read the key. A certificate your brain's container doesn't trust is refused.
   - One call to either server takes at most 20 seconds and reads at most 4 MB.
   - Titles and descriptions are cut, cleaned and treated as someone else's words. Who is watching is never shown.
+- Waking your PC: Arty can switch it on over the network once you fill in its address. See [Waking your PC](#waking-your-pc) below.
 - Homelab plans (off by default): for jobs of more than one step Arty can write a plan, show all of it on one Allow card,
   check every step and undo the finished ones when a check fails ([how it works](API.md#homelab-plans)). To switch them on,
   put `HOMELAB_PLANS=on` in `/srv/ai/secrets/homelab.env` and run `systemctl restart tool-hub brain`; with the key proxy on,
   run `arty-key-proxy on` again so it lets a clean shutdown through. This also gives Arty a tool to shut one guest down,
   which asks first every time. The Proxmox token must be allowed to start and stop the guests (`HEAL_GUESTS`); Proxmox
   refuses the others, and Arty's own container is never touched.
-- Home Assistant, both ways (off until set up). Arty reads and changes the devices you pick once `OWN_HOME_ASSISTANT_URL`,
-  `OWN_HOME_ASSISTANT_KEY` and `OWN_HOME_ASSISTANT_DEVICES` are set with `bin/set-own-apps`; locks, heaters and other
-  devices that can do harm stay read only until you turn each one on
+- Home Assistant, both ways (off until set up). Arty reads and changes the devices you tick in the app under
+  **Arty's settings > Home devices**, once `OWN_HOME_ASSISTANT_URL` and `OWN_HOME_ASSISTANT_KEY` are set with
+  `bin/set-own-apps`; locks, heaters and other devices that can do harm stay read only until you give each one its second tick
   ([steps and rules](acting-in-your-apps.md#home-assistant)). Home Assistant voice devices talk to Arty through a small
   custom component with its own key that may only chat ([steps](../extensions/home-assistant/README.md)).
 - Backups: `arty-backup` makes an encrypted, timestamped copy of everything Arty remembers and proves it by restoring it.
   See [Backups](#backups) below.
 
 ---
+
+## Waking Your PC
+
+With this, "turn on my PC" works in a chat. The PC has to be on the same home network as Arty, best by cable. There are three things to do.
+
+1. **Allow it on the PC.** There are two switches, and both have to be on:
+   - In the BIOS, the menu you reach by pressing a key such as Del or F2 right after switching the PC on. Look for "Wake on LAN",
+     "Power on by PCI-E" or a similar name, often under power settings, and switch it on. The names differ between makers, so
+     the manual of the PC or its mainboard helps.
+   - In Windows: open **Device Manager**, then **Network adapters**, and double-click the wired adapter. On the tab **Power
+     Management**, tick the box that lets the device wake the computer. If the tab **Advanced** lists "Wake on Magic Packet", set it to
+     Enabled.
+2. **Find the address of the network card.** On the PC, open the Start menu, type `cmd`, press Enter, then type this and press Enter:
+
+   ```bat
+   ipconfig /all
+   ```
+
+   Find the part for the wired adapter ("Ethernet adapter") and copy the line **Physical Address**. It is six pairs of digits and
+   letters, such as `AA-BB-CC-DD-EE-01`.
+3. **Tell Arty.** In `/srv/ai/brain/brain.json` on the server, fill in `mac`. If Arty has [its own account](#its-own-account) or was installed
+   [the easy way](easy-install.md), the file is `/srv/ai/brain/live-settings/brain.json`:
+
+   ```json
+   "wake_pc": {"name": "your PC", "mac": "AA-BB-CC-DD-EE-01", "broadcast": "255.255.255.255"}
+   ```
+
+| Setting | What to write |
+|---|---|
+| `"name"` | What Arty calls the PC when it asks you |
+| `"mac"` | The Physical Address, with `-` or `:` between the pairs. While it is empty, Arty doesn't offer to wake anything |
+| `"broadcast"` | Leave it as it is: the signal then goes to the whole home network. If it doesn't arrive, try your network's own broadcast address, often your router's address with 255 as the last number |
+
+Put the same line in `brain/brain.json` of your copy of this repository too, or the next deploy takes it away again. No page in the apps can
+change it. Then say "turn on my PC" and answer yes. If the PC stays off, look at the two switches in step 1 first. This was not tried with Arty in
+Docker, where the signal may not leave Docker's own network.
 
 ## Backups
 

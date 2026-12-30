@@ -1,0 +1,9 @@
+#!/bin/sh
+echo "window asked" >> "$STAND_IN_NOTES"
+front="$(cat "$STAND_IN_NOTES.front" 2>/dev/null || echo "0x1|${STAND_IN_FRONT:-Notes}|A page")"
+number="${front%%|*}"
+rest="${front#*|}"
+case "$*" in
+  *_NET_ACTIVE_WINDOW*) echo "_NET_ACTIVE_WINDOW(WINDOW): window id # $number" ;;
+  *) echo "WM_CLASS(STRING) = \"front\", \"${rest%%|*}\""; echo "_NET_WM_NAME(UTF8_STRING) = \"${rest#*|}\"" ;;
+esac

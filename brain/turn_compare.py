@@ -11,6 +11,7 @@ from collections import OrderedDict
 import connections
 import fail_cases
 import gpu_wait
+import leak_guard
 import models
 import secret_scrub
 import turn_fixes
@@ -55,7 +56,7 @@ class GpuStayedBusy(Exception):
 
 
 def start_thread(work) -> None:
-    threading.Thread(target=work, name="turn-compare", daemon=True).start()
+    threading.Thread(target=leak_guard.on_its_own(work), name="turn-compare", daemon=True).start()
 
 
 def make_room(model: str) -> None:

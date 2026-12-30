@@ -13,7 +13,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import content_rules
 import engine_guard
 import job_gate
 import models
@@ -159,7 +158,7 @@ def refresh_loop(load_config, stop: threading.Event | None = None):
 
 def is_timed(raw, alone: bool, agent: bool) -> bool:
     model = str(raw.get("model") or "") if isinstance(raw, dict) else ""
-    return used_the_model(raw) and alone and not agent and not content_rules.is_remote(model)
+    return used_the_model(raw) and alone and not agent and not models.is_remote(model)
 
 
 def used_the_model(raw) -> bool:

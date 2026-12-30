@@ -6,6 +6,8 @@ import org.json.JSONObject
 class SetupCodeException(message: String) : Exception(message)
 
 data class SetupCode(val address: String, val apiKey: String, val accessClientId: String, val accessClientSecret: String) {
+    override fun toString(): String = "SetupCode($address)"
+
     companion object {
         const val FORMAT_VERSION = 1
         private const val NOT_A_SETUP_CODE =

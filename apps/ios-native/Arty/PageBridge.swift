@@ -72,7 +72,7 @@ final class PageBridge: NSObject, WKScriptMessageHandlerWithReply {
         case "standing": stands(asked)
         case "listen": listen()
         case "stopListening": dictation.finish()
-        case "speak": try speak(asked["text"] as? String ?? "")
+        case "speak": try speak(asked["text"] as? String ?? "", continues: asked["continues"] as? Bool ?? false)
         case "startCall": try startCall(asked)
         case "copy": UIPasteboard.general.string = asked["text"] as? String ?? ""
         case "shareFile": try shareFile(asked)
@@ -113,7 +113,7 @@ final class PageBridge: NSObject, WKScriptMessageHandlerWithReply {
         let file = wanted.hasBody ? try bodyFile(asked) : nil
         let body = file.map { ServerClient.Body.file($0) } ?? wanted.text.map { ServerClient.Body.data(Data($0.utf8)) } ?? .empty
         let id = wanted.id
-        calls[id] = client.start(wanted.method, wanted.path, headers: wanted.headers, body: body, onHead: { [weak self] head in
+        calls[id] = client.start(wanted.method, wanted.path, headers: wanted.headers, body: body, typedKey: wanted.typedKey, onHead: { [weak self] head in
             self?.tell(["kind": "head", "id": id, "status": head.statusCode, "headers": headersForPage(head.allHeaderFields)])
         }, onData: { [weak self] data in
             self?.tell(["kind": "chunk", "id": id, "data": data.base64EncodedString()])
@@ -153,8 +153,8 @@ final class PageBridge: NSObject, WKScriptMessageHandlerWithReply {
         dictation.start(.oneSentence)
     }
 
-    private func speak(_ text: String) throws {
-        parts.stopReading()
+    private func speak(_ text: String, continues: Bool) throws {
+        if !continues { parts.stopReading() }
         if text.isEmpty || parts.call.isActive { return }
         try AudioOwner.shared.begin(.reading)
         parts.speaker.say(text)

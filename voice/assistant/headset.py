@@ -23,6 +23,7 @@ import music
 import quick_answers
 from arty_voice import BRAIN_KEY, BRAIN_URL, Assistant, Senses
 from headset_panels import REFRESH_SECONDS, Dashboard
+from voice_gate import AskForHelp, VoiceGate
 from wake_list import WakeList
 
 HEADSET_TOKEN = os.environ.get("HEADSET_TOKEN", "")
@@ -71,11 +72,12 @@ class HeadsetOutput:
 class HeadsetSession:
 
     def __init__(self, senses: Senses, http: aiohttp.ClientSession, ws: web.WebSocketResponse,
-                 wake_list: WakeList | None = None):
+                 wake_list: WakeList | None = None, ask_for_help: AskForHelp | None = None):
         self.output = HeadsetOutput(ws)
         self.http = http
         self.assistant = Assistant(senses, self.output, http, bare_wake=True, act=self.act, wake_list=wake_list,
-                                   thought=senses.thought_pause, timings=senses.timings)
+                                   thought=senses.thought_pause, timings=senses.timings,
+                                   voice_gate=VoiceGate(senses.voice_guard, ask_for_help) if ask_for_help else None)
         self.assistant.cue_seconds = None
         self.collector = senses.new_collector()
         self.assistant.still_talking = self.collector.is_collecting
@@ -322,7 +324,8 @@ async def headset_socket(request: web.Request) -> web.WebSocketResponse:
         request.app["open_sockets"][who].discard(ws)
         await ws.close(code=aiohttp.WSCloseCode.POLICY_VIOLATION, message=FORGOTTEN_MESSAGE)
         return ws
-    session = HeadsetSession(request.app["senses"], request.app["http"], ws, request.app["wake_list"])
+    session = HeadsetSession(request.app["senses"], request.app["http"], ws, request.app["wake_list"],
+                             request.app["ask_for_help"])
     worker = asyncio.create_task(session.assistant.handle_utterances())
     panels = asyncio.create_task(keep_panels_fresh(request.app["dashboard"], session.output))
     close_if_it_fails(worker, ws, "listener")
@@ -346,11 +349,13 @@ async def headset_socket(request: web.Request) -> web.WebSocketResponse:
     return ws
 
 
-def build_app(senses: Senses, http: aiohttp.ClientSession, wake_list: WakeList | None = None) -> web.Application:
+def build_app(senses: Senses, http: aiohttp.ClientSession, wake_list: WakeList | None = None,
+              ask_for_help: AskForHelp | None = None) -> web.Application:
     app = web.Application()
     app["senses"] = senses
     app["http"] = http
     app["wake_list"] = wake_list
+    app["ask_for_help"] = ask_for_help
     app["dashboard"] = Dashboard(http, BRAIN_URL, BRAIN_KEY)
     app["pairing"] = pairing.PairingCodes()
     app["devices"] = headset_devices.HeadsetDevices(Path(DEVICES_FILE))
@@ -365,14 +370,15 @@ def build_app(senses: Senses, http: aiohttp.ClientSession, wake_list: WakeList |
     return app
 
 
-async def serve(senses: Senses, http: aiohttp.ClientSession, wake_list: WakeList | None = None) -> None:
+async def serve(senses: Senses, http: aiohttp.ClientSession, wake_list: WakeList | None = None,
+                ask_for_help: AskForHelp | None = None) -> None:
     if not HEADSET_TOKEN:
         log.warning("HEADSET_TOKEN isn't set, so the Quest headset can't connect")
         return
     if len(HEADSET_TOKEN) < MIN_TOKEN_CHARS:
         log.error("HEADSET_TOKEN must be at least %d random characters, so the headset server isn't started", MIN_TOKEN_CHARS)
         return
-    runner = web.AppRunner(build_app(senses, http, wake_list), access_log=None)
+    runner = web.AppRunner(build_app(senses, http, wake_list, ask_for_help), access_log=None)
     await runner.setup()
     await web.TCPSite(runner, HEADSET_HOST, HEADSET_PORT).start()
     log.info("headset server on port %d", HEADSET_PORT)

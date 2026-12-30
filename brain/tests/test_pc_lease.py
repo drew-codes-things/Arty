@@ -36,6 +36,7 @@ import pc_lease  # noqa: E402
 import pc_turn  # noqa: E402
 import policy  # noqa: E402
 import turn_records  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 PC_MODEL = "pc-only-model:latest"
 MAIN = "qwen3:14b"

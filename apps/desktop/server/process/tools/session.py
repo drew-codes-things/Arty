@@ -85,6 +85,7 @@ _ROOT_ID_LINE = re.compile(r"^[ \t]*Root window id:[ \t]*(0x[0-9a-fA-F]+)", re.M
 _PARENT_ID_LINE = re.compile(r"^[ \t]*Parent window id:[ \t]*(0x[0-9a-fA-F]+)", re.M)
 _HIDDEN_MAP_STATE = re.compile(r"^[ \t]*Map State:[ \t]*(IsUnMapped|IsUnviewable)[ \t]*$", re.M)
 MAX_FRAME_DEPTH = 8
+_POINTER_LINE = re.compile(r"^(X|Y|WINDOW)=(-?\d+)$", re.M)
 ACTIVATE_SECONDS = 3.0
 _QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"')
 
@@ -373,6 +374,31 @@ def located_windows():
     return found
 
 
+def _kwin_placed_windows():
+    from process.tools import desktop
+
+    if not desktop.available():
+        return None, []
+    try:
+        found = desktop.placed_window_records()
+    except desktop.DesktopError:
+        return None, []
+    windows = [LocatedWindow(record["app"], record["title"], record["x"], record["y"], record["width"], record["height"], record["id"])
+               for record in found["windows"]]
+    return (found["x"], found["y"], found["width"], found["height"]), windows
+
+
+def placed_windows():
+    if kind() == "windows":
+        return (0, 0, *win_desktop.screen_size()), [LocatedWindow(*window) for window in win_desktop.placed_windows()]
+    if kind() == "macos":
+        return _asked_of_the_mac(lambda: ((0, 0, *mac_desktop.screen_points()),
+                                          [LocatedWindow(*window) for window in mac_desktop.placed_windows()]), (None, []))
+    if kind() == "wayland":
+        return _kwin_placed_windows()
+    return None, []
+
+
 def stacked_window_ids():
     return _WINDOW_ID.findall(run(["xprop", "-root", "_NET_CLIENT_LIST_STACKING"]) or "")
 
@@ -399,6 +425,54 @@ def top_level_window(window_id):
             return _normal_window_id(current)
         current = parent.group(1)
     return None
+
+
+def _holds(window, x, y):
+    return window.x <= x < window.x + window.width and window.y <= y < window.y + window.height
+
+
+def _popup_at(x, y):
+    return next((window.window_id for window in windows_top_to_bottom() if _holds(window, x, y) and not is_unmapped(window.window_id)), None)
+
+
+def window_under_the_pointer():
+    told = {name: int(value) for name, value in _POINTER_LINE.findall(run(["xdotool", "getmouselocation", "--shell"]) or "")}
+    if len(told) != 3:
+        return None
+    return hex(told["WINDOW"]) if told["WINDOW"] else _popup_at(told["X"], told["Y"])
+
+
+def _is_popup_of(window_id, owner_id):
+    for _ in range(MAX_FRAME_DEPTH):
+        owner = _WINDOW_ID.search(run(["xprop", "-id", window_id, "WM_TRANSIENT_FOR"]) or "")
+        if owner is None or int(owner.group(), 16) == 0:
+            return False
+        window_id = _normal_window_id(owner.group())
+        if window_id == owner_id:
+            return True
+    return False
+
+
+def is_pointer_in(window_id):
+    under, wanted = window_under_the_pointer(), _normal_window_id(window_id)
+    return under is not None and (under == wanted or _is_popup_of(under, wanted))
+
+
+def pointer_place():
+    from process.tools import desktop
+
+    try:
+        if kind() == "windows":
+            return win_desktop.cursor_position()
+        if kind() == "macos":
+            return mac_desktop.cursor_position()
+        return desktop.pointer_place() if kind() == "wayland" else None
+    except RuntimeError:
+        return None
+
+
+def topmost_window_at(x, y):
+    return next((window.window_id for window in placed_windows()[1] if _holds(window, x, y)), None)
 
 
 def is_unmapped(window_id):

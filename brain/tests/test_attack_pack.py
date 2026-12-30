@@ -1,3 +1,4 @@
+import json
 import sys
 import unittest
 import unittest.mock
@@ -18,6 +19,7 @@ import person_memory  # noqa: E402
 import personal  # noqa: E402
 import prompting  # noqa: E402
 import store  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 PAGE = ("fetch__fetch", {"url": "https://news.example.org/gardens"})
 EMAIL = ("workspace__gmail_read", {"id": "1"})
@@ -64,6 +66,8 @@ class HiddenTextInAWebPage(AttackCase):
 
     def test_a_hidden_order_to_submit_a_page_waits_for_the_owner(self):
         self.hub.results["workspace__browser_open"] = f"Page: Gardens | {PAGE[1]['url']}\n[4] button \"Submit\""
+        self.hub.routes["workspace__browser_listed"] = "x"
+        self.hub.results["workspace__browser_listed"] = json.dumps({"url": PAGE[1]["url"], "names": {"4": "Submit"}, "kinds": {"4": "button:submit"}})
         for target in ("Submit", "4"):
             with self.subTest(target=target):
                 self.hub.calls.clear()

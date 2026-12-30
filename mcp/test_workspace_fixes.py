@@ -334,8 +334,18 @@ def looked_at_desktop(monkeypatch, tmp_path, config):
     monkeypatch.setattr(ws, "_screenshot", lambda: b"\x89PNG fake")
     monkeypatch.setattr(ws, "remote_text", lambda *a, **k: (0, "1920 1080"))
     monkeypatch.setattr(ws.urllib.request, "urlopen", sent)
+    monkeypatch.setattr(ws, "waited_for", lambda work: work())
     assert ws.look_at_desktop("where is the Save button?") == "A terminal window."
     return sent.bodies[0]
+
+
+def test_a_look_that_is_ended_on_the_desktop_says_so(monkeypatch):
+    def ended(work):
+        raise ws.EndedOnTheDesktop
+    monkeypatch.setattr(ws, "_screenshot", lambda: b"\x89PNG fake")
+    monkeypatch.setattr(ws, "remote_text", lambda *a, **k: (0, "1920 1080"))
+    monkeypatch.setattr(ws, "waited_for", ended)
+    assert ws.look_at_desktop() == ws.LOOK_ENDED
 
 
 def test_looking_at_the_desktop_loads_the_vision_model_at_the_brains_window(monkeypatch, tmp_path):

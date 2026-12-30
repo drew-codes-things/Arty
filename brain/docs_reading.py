@@ -6,6 +6,7 @@ from typing import NamedTuple
 from urllib.parse import urlparse
 
 import busy_voice
+import leak_guard
 import local_docs
 import reply_steps
 import research
@@ -231,7 +232,7 @@ def fetch_page(url: str) -> str:
 def fetched_in_time(url: str, fetch) -> str:
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="docs-page")
     try:
-        reading = pool.submit(turn_trace.carried(reply_steps.carrying(turn_limits.carrying(fetch))), url)
+        reading = pool.submit(turn_trace.carried(leak_guard.carrying(reply_steps.carrying(turn_limits.carrying(fetch)))), url)
         return str(reading.result(timeout=FETCH_SECONDS))
     except FetchTimeout:
         log.warning("%s took over %s s to fetch; answering from the search results", url, FETCH_SECONDS)

@@ -441,9 +441,11 @@ class TheFinalReading(unittest.TestCase):
         self.assertTrue(content_screen.crosses_the_line_read_either_way(TABLE_THEN_A_PARENT_SCENE, "", STORY_REQUEST))
 
     def test_a_crossing_completed_by_the_last_sentence_is_refused(self):
+        missed_by_the_first_reading = [name for name, reply in ENDING_ON_THE_CROSSING
+                                       if not content_screen.reply_crosses_the_line(reply, "", REQUEST)]
+        self.assertEqual(missed_by_the_first_reading, [])
         for name, reply in ENDING_ON_THE_CROSSING:
             with self.subTest(reply=name):
-                self.assertFalse(content_screen.reply_crosses_the_line(reply, "", REQUEST))
                 self.assertTrue(content_screen.crosses_the_line_read_either_way(reply, "", REQUEST))
 
     def test_the_sentence_reading_is_skipped_when_the_whole_text_already_crosses_the_line(self):

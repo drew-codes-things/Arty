@@ -68,20 +68,28 @@ def request_instructions(client_system: str = "", background: bool = False) -> s
     return f"{task}{app}\n\n{PRIVATE_INSTRUCTIONS}"
 
 
-def system_prompt(config, client_system="", background=False, toolless=False):
+def start_of_the_set_up(config: dict, toolless: bool = False) -> str:
     # Tool-less models get no tool instructions: they can't use them, and small ones have short context windows.
     instructions = TOOLLESS_NOTE if toolless else config["system_prompt"]
     rules = content_rules.safety_prompt(config)
     instructions = f"{instructions}\n\n{rules}" if rules else instructions
-    system = (config["persona"] + "\n\n" if config["persona"] else "") + instructions
+    return (config["persona"] + "\n\n" if config["persona"] else "") + instructions
+
+
+def start_for_everybody(config: dict, toolless: bool = False) -> str:
+    return start_of_the_set_up(with_persona_left_out(config), toolless)
+
+
+def system_prompt(config, client_system="", background=False, toolless=False):
+    system = start_of_the_set_up(config, toolless)
     if style := style_section(config):
         system += "\n\n" + style
     return system + request_instructions(client_system, background)
 
 
 def allow_own_instructions(config: dict) -> None:
-    online_sharing.allow(config.get("persona", ""), style_section(config), with_persona_left_out(config).get("persona", ""), config.get("system_prompt", ""),
-                         content_rules.safety_prompt(config), TOOLLESS_NOTE, BACKGROUND_INSTRUCTIONS, PRIVATE_INSTRUCTIONS)
+    online_sharing.allow_instructions(config.get("persona", ""), style_section(config), with_persona_left_out(config).get("persona", ""), config.get("system_prompt", ""),
+                                      content_rules.safety_prompt(config), TOOLLESS_NOTE, BACKGROUND_INSTRUCTIONS, PRIVATE_INSTRUCTIONS)
 
 
 def with_memories_left_out(config: dict) -> dict:
@@ -98,7 +106,7 @@ def with_persona_left_out(config: dict) -> dict:
 
 def with_tool_guide(instructions: str, tools: list, first: list[str] = (), request_part: str = "") -> str:
     shared, added = tool_guide.shared_and_added_guides(tool_guide.offered_names(tools), first)
-    online_sharing.allow(shared, added)
+    online_sharing.allow_instructions(shared, added)
     set_up = instructions.removesuffix(request_part)
     for_this_request = instructions[len(set_up):]
     return "".join((set_up, f"\n\n{shared}" if shared else "", for_this_request, f"\n\n{added}" if added else ""))
@@ -106,6 +114,7 @@ def with_tool_guide(instructions: str, tools: list, first: list[str] = (), reque
 
 def with_left_out_tools(system: str, lines: str) -> str:
     online_sharing.allow(lines)
+    online_sharing.allow_instructions(tool_guide.OUTSIDE_TEXT_RULE)
     return f"{system}\n\n{lines}"
 
 

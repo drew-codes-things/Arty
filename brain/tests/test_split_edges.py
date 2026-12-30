@@ -28,6 +28,7 @@ import risky_plan  # noqa: E402
 import split_turn  # noqa: E402
 
 from split_cases import MAIL, OWNER, PAGE, WIPE, command, message, pay  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 DATE = reader_giving((("date", "4 May"),))
 NOTHING = reader_giving(())

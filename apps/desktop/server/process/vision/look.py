@@ -51,7 +51,8 @@ def client():
     base_url, access = _endpoint()
     if _client is None or str(_client.base_url).rstrip("/") != (base_url or "").rstrip("/"):
         # Arty's brain sends images through its own agent unless asked for the vision model directly.
-        _client = OpenAI(api_key=API_KEY, base_url=base_url, timeout=180.0, default_headers={"X-Arty-Direct-Vision": "1", **access})
+        _client = OpenAI(api_key=API_KEY, base_url=base_url, timeout=180.0, max_retries=0,
+                         default_headers={"X-Arty-Direct-Vision": "1", **access})
     return _client
 
 

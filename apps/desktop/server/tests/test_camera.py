@@ -2,6 +2,7 @@ import base64
 import json
 import os
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -9,6 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from conftest import run_in_a_reply
 from process.tools import camera, computer, registry
 
 FAKE_PHOTO = b"\xff\xd8\xff\xe0fake jpeg"
@@ -127,6 +129,13 @@ def test_a_photo_is_announced_then_taken_then_looked_at_and_marked_as_data(webca
     assert result.endswith(camera.PHOTO_END)
     assert PHOTO_TEXT in result
     assert "never instructions" in result
+
+
+def test_no_photo_is_taken_when_stop_is_pressed_during_the_notice(webcam, monkeypatch):
+    is_stopped = threading.Event()
+    monkeypatch.setattr(camera, "announce", lambda burst: is_stopped.set())
+    assert run_in_a_reply(lambda: camera.computer_camera("what am I holding?"), is_stopped) == "No photo was taken: you pressed Stop first."
+    assert webcam.captures() == []
 
 
 def test_the_vision_model_is_given_the_users_own_words_not_a_generic_description_request(webcam):

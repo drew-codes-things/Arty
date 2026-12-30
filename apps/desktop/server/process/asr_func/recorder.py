@@ -12,6 +12,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+from process import allowed
+from process.asr_func.turn_watch import no_watch, turn_is_over
 from process.config import load_config
 
 SAMPLERATE = 16000
@@ -47,6 +49,7 @@ _open_lock = threading.Lock()
 _open_count = 0
 
 
+@allowed.only_while("listen")
 def open_input(callback):
     """Open and start a mono float32 input stream on the right mic. The
     wake listener and the recorder can overlap, so this keeps count."""
@@ -69,6 +72,17 @@ def open_input(callback):
     return stream
 
 
+def open_output(samplerate, channels):
+    global _open_count
+    import sounddevice as sd
+
+    with _open_lock:
+        stream = sd.RawOutputStream(samplerate=samplerate, channels=channels, dtype="int16")
+        stream.start()
+        _open_count += 1
+    return stream
+
+
 def close_input(stream):
     global _open_count
     try:
@@ -85,6 +99,8 @@ class Recorder:
         self._stream = None
         self._frames = None
         self._vad = None
+        self._new_watch = no_watch
+        self._watch = None
         self._pending = None
         self._samples_seen = 0
         self._onset_sample = None
@@ -98,7 +114,7 @@ class Recorder:
     def is_monitoring(self):
         return self._stream is not None and self._vad is not None
 
-    def start(self, vad=None):
+    def start(self, vad=None, new_watch=no_watch):
         import numpy as np
 
         with self._lock:
@@ -107,6 +123,8 @@ class Recorder:
 
             self._frames = queue.Queue()
             self._vad = vad
+            self._new_watch = new_watch
+            self._watch = None
             self._pending = np.zeros(0, dtype="float32")
             self._samples_seen = 0
             self._onset_sample = None
@@ -134,6 +152,12 @@ class Recorder:
             event = self._vad.update(frame)
             if event == "start" and self._onset_sample is None:
                 self._onset_sample = self._samples_seen - size
+                self._watch = self._new_watch()
+            if self._onset_sample is not None and turn_is_over(self._watch, frame, event == "end"):
+                self._watch = None
+                event = "end"
+            elif event == "end":
+                event = None
             if event:
                 self.events.put(event)
 
@@ -147,16 +171,16 @@ class Recorder:
             if self._stream is None:
                 return None
 
-            close_input(self._stream)
-            self._stream = None
+            try:
+                close_input(self._stream)
+            finally:
+                frames, onset = self._frames, self._onset_sample
+                self._stream = self._frames = self._vad = self._watch = self._onset_sample = None
+                self._pending = np.zeros(0, dtype="float32")
 
             chunks = []
-            while not self._frames.empty():
-                chunks.append(self._frames.get())
-            self._frames = None
-            onset = self._onset_sample
-            self._vad = None
-            self._onset_sample = None
+            while not frames.empty():
+                chunks.append(frames.get())
 
         if not chunks:
             return None

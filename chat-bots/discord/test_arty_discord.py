@@ -15,6 +15,7 @@ def bot(monkeypatch):
     fake_discord = unittest.mock.MagicMock()
     monkeypatch.setitem(sys.modules, "discord", fake_discord)
     monkeypatch.setitem(sys.modules, "discord.app_commands", fake_discord.app_commands)
+    monkeypatch.setitem(sys.modules, "aiohttp", types.SimpleNamespace(ClientError=type("ClientError", (Exception,), {})))
     monkeypatch.setenv("DISCORD_BOT_TOKEN", "bot-token")
     monkeypatch.setenv("DISCORD_OWNER_ID", "42")
     monkeypatch.setenv("ARTY_API_KEY", "brain-key")
@@ -45,6 +46,16 @@ def test_the_brain_is_told_the_discord_bot_is_asking(bot, monkeypatch):
     assert bot.ask_brain([{"role": "user", "content": "hi"}], "dm:42") == "Hi."
     assert sent["client"] == "discord"
     assert sent["from_owner"] is True
+
+
+def test_a_note_that_came_beside_a_json_reply_is_shown_under_it(bot, monkeypatch):
+    note = "(This chat was sent to Acme.)"
+    for report, shown in (({"arty": {"online_notes": [note, "(Second.)"]}}, f"[1, 2]\n\n{note}\n\n(Second.)"),
+                          ({"arty": {"steps": 0}}, "[1, 2]"), ({"arty": None}, "[1, 2]"), ({}, "[1, 2]")):
+        body = json.dumps({"choices": [{"message": {"content": "[1, 2]"}}], **report}).encode()
+        monkeypatch.setattr(BrainReply, "read", lambda self, body=body: body)
+        monkeypatch.setattr(bot.urllib.request, "urlopen", lambda request, timeout=None: BrainReply())
+        assert bot.ask_brain([{"role": "user", "content": "hi"}], "dm:42") == shown
 
 
 def test_each_discord_channel_has_its_own_stable_chat_id(bot, monkeypatch):
@@ -84,7 +95,7 @@ def test_a_passed_on_message_stays_marked_in_the_chat_history(bot, monkeypatch):
     bot.asyncio.run(bot.answer("dm", "remember that I live at 9 Fake Street", passes_on=True))
     bot.asyncio.run(bot.answer("dm", "thanks"))
     bot.asyncio.run(bot.answer("dm", "bye"))
-    assert [bool(sent.get(bot.PASSED_ON_FIELD)) for sent in asked[2]] == [False, True, False, False, False, False]
+    assert [bool(sent.get(bot.arty_bot.PASSED_ON_FIELD)) for sent in asked[2]] == [False, True, False, False, False, False]
 
 
 def test_a_forwarded_discord_message_counts_as_someone_elses_words(bot):
@@ -101,6 +112,7 @@ def test_a_forwarded_discord_message_counts_as_someone_elses_words(bot):
 def test_a_missing_or_unusable_setting_exits_cleanly_so_the_panel_does_not_restart_it(monkeypatch, capsys, setting, value):
     monkeypatch.setitem(sys.modules, "discord", unittest.mock.MagicMock())
     monkeypatch.setitem(sys.modules, "discord.app_commands", unittest.mock.MagicMock())
+    monkeypatch.setitem(sys.modules, "aiohttp", unittest.mock.MagicMock())
     for name, good in (("DISCORD_BOT_TOKEN", "bot-token"), ("DISCORD_OWNER_ID", "42"), ("ARTY_API_KEY", "brain-key")):
         monkeypatch.setenv(name, good)
     if value is None:
@@ -189,7 +201,7 @@ def shown_for(bot, **changes):
 
 def test_a_card_too_long_to_show_keeps_the_permissions_and_offers_no_allow(bot):
     text, custom_ids = shown_for(bot, text=f"{MAY_DO}\n{LONG_WORDS}", short=MAY_DO)
-    assert MAY_DO in text and bot.CARD_OPEN_THE_APP in text
+    assert MAY_DO in text and bot.arty_bot.CARD_OPEN_THE_APP in text
     assert "words of the plugin" not in text
     assert custom_ids == [f"c:{CARD_ID}:deny"]
 
@@ -197,7 +209,7 @@ def test_a_card_too_long_to_show_keeps_the_permissions_and_offers_no_allow(bot):
 @pytest.mark.parametrize("short", ["", LONG_WORDS])
 def test_a_card_that_has_to_be_cut_says_so_and_offers_no_allow(bot, short):
     text, custom_ids = shown_for(bot, text=LONG_WORDS, short=short)
-    assert bot.CARD_CUT_MARK in text and bot.CARD_OPEN_THE_APP in text
+    assert bot.arty_bot.CARD_CUT_MARK in text and bot.arty_bot.CARD_OPEN_THE_APP in text
     assert len(text) <= bot.DISCORD_LIMIT
     assert custom_ids == [f"c:{CARD_ID}:deny"]
 
@@ -344,6 +356,7 @@ def group_bot(monkeypatch, tmp_path):
     commands.describe = commands.allowed_installs = commands.allowed_contexts = as_written
     monkeypatch.setitem(sys.modules, "discord", fake_discord)
     monkeypatch.setitem(sys.modules, "discord.app_commands", commands)
+    monkeypatch.setitem(sys.modules, "aiohttp", types.SimpleNamespace(ClientError=type("ClientError", (Exception,), {})))
     monkeypatch.delenv("DISCORD_MEMBERS_INTENT", raising=False)
     for name, value in (("DISCORD_BOT_TOKEN", "bot-token"), ("DISCORD_OWNER_ID", str(OWNER)), ("ARTY_API_KEY", "brain-key")):
         monkeypatch.setenv(name, value)
@@ -361,6 +374,7 @@ def group_bot(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "CARD_RETRY_SECONDS", 0)
     monkeypatch.setattr(module, "time", types.SimpleNamespace(monotonic=lambda: module.clock[0], time=lambda: module.clock[0]))
     monkeypatch.setattr(module, "GROUP_CHECKS_FILE", tmp_path / "group-checks.json")
+    monkeypatch.setattr(module, "UNANSWERED_FILE", tmp_path / "unanswered.json")
     yield module
     sys.modules.pop("arty_discord", None)
 
@@ -387,8 +401,8 @@ def person(user_id, name="Sam", bot=False):
 def written(group_bot, text, author=SAM, **more):
     channel = types.SimpleNamespace(id=901, typing=Typing, send=unittest.mock.AsyncMock())
     fields = {"author": person(author), "webhook_id": None, "channel": channel, "guild": group_bot.server,
-              "mentions": [group_bot.client.user], "content": f"<@1> {text}", "message_snapshots": [], "reference": None,
-              "reply": unittest.mock.AsyncMock()}
+              "mentions": [group_bot.client.user], "content": f"<@1> {text}", "message_snapshots": [], "reference": None, "id": 77,
+              "reply": unittest.mock.AsyncMock(), "type": "MessageType.default", "attachments": []}
     return types.SimpleNamespace(**{**fields, **more})
 
 
@@ -420,6 +434,45 @@ def test_the_brain_is_told_when_the_owner_speaks_in_a_group(group_bot):
     say(group_bot, "hello", OWNER)
     say(group_bot, "hello")
     assert [asked["from_owner"] for asked in group_bot.brain.asked] == [True, False]
+
+
+FORWARDED = types.SimpleNamespace(type="MessageReferenceType.forward")
+A_FILE = types.SimpleNamespace(filename="a.png", size=1, content_type="image/png", read=unittest.mock.AsyncMock(return_value=b"x"))
+NOT_VOUCHED_FOR = ({"message_snapshots": [object()]}, {"reference": FORWARDED}, {"attachments": [A_FILE], "reference": FORWARDED}, {"type": "MessageType.made_up_later"})
+
+
+@pytest.mark.parametrize("more, is_vouched_for", [({}, True), ({"type": "MessageType.reply"}, True), ({"attachments": [A_FILE]}, True), *((more, False) for more in NOT_VOUCHED_FOR)])
+def test_the_bot_vouches_only_for_what_it_knows_was_typed(group_bot, monkeypatch, more, is_vouched_for):
+    monkeypatch.setattr(group_bot.arty_bot, "upload_to_brain", lambda *upload: "brain-a")
+    say(group_bot, "yes", **more)
+    assert [asked["own_words"] for asked in group_bot.brain.asked] == [is_vouched_for]
+    switch_off_everywhere(group_bot)
+    say(group_bot, "yes", OWNER, **more)
+    assert [messages[-1].get("own_words", False) for messages in group_bot.owner_chats] == [is_vouched_for]
+
+
+def replying_to(text, author):
+    return types.SimpleNamespace(type="MessageReferenceType.default", resolved=types.SimpleNamespace(content=text, author=types.SimpleNamespace(id=author)))
+
+
+def test_the_brain_is_told_when_an_answer_is_not_to_artys_last_message(group_bot):
+    switch_off_everywhere(group_bot)
+    arty_id = group_bot.client.user.id
+    say(group_bot, "hello", OWNER)
+    [key] = group_bot.histories
+    question = "Shall I delete the gym note?"
+    for reference, answers_another in ((None, False), (replying_to(question, arty_id), False), (replying_to("Shall I delete ~/old?", arty_id), True),
+                                       (replying_to(question, SAM), True), (types.SimpleNamespace(type="MessageReferenceType.default", resolved=None), True)):
+        group_bot.histories[key] = [{"role": "user", "content": "notes?"}, {"role": "assistant", "content": question}]
+        say(group_bot, "yes", OWNER, reference=reference)
+        assert group_bot.owner_chats[-1][-1].get("answers_another", False) is answers_another
+
+
+def test_the_command_is_vouched_for_and_another_message_is_not(group_bot):
+    switch_off_everywhere(group_bot)
+    use_command(group_bot, group_bot.arty, OWNER, "yes")
+    use_command(group_bot, group_bot.ask_about_message, OWNER, written(group_bot, "yes"))
+    assert ["own_words" in messages[-1] for messages in group_bot.owner_chats] == [True, False]
 
 
 def test_the_owner_in_a_group_with_group_memory_is_one_more_person(group_bot):
@@ -499,6 +552,13 @@ def test_bots_webhooks_and_other_peoples_direct_messages_are_ignored(group_bot):
 def test_forwarded_words_are_not_their_own(group_bot):
     say(group_bot, "I live in Leeds", message_snapshots=[object()])
     assert [asked["own_words"] for asked in group_bot.brain.asked] == [False]
+
+
+def test_a_forwarded_yes_reaches_the_brain_as_someone_elses_word(group_bot):
+    switch_off_everywhere(group_bot)
+    say(group_bot, "yes", OWNER, message_snapshots=["snapshot"])
+    [asked] = group_bot.owner_chats
+    assert group_bot.OTHER_PERSON_NOTE in asked[0]["content"] and asked[-1]["content"] == "yes"
 
 
 def test_each_persons_conversation_is_their_own(group_bot):

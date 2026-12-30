@@ -17,6 +17,7 @@ export class FakeElement {
   removeAttribute(name) { delete this.attributes[name]; }
   addEventListener(type, listener) { this.listeners[type] = listener; }
   append(...children) { this.children.push(...children); }
+  remove() {}
   replaceChildren(...children) { this.children = children; }
   closest() { return null; }
   contains(other) { return other === this || all(this).includes(other); }

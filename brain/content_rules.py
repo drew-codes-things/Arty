@@ -1,6 +1,7 @@
 import fnmatch
 
 import models
+import online_trust
 import remote_tools
 import safety
 
@@ -31,6 +32,8 @@ def listed(config: dict, key: str) -> list[str]:
 
 
 def is_unrestricted(config: dict, model: str) -> bool:
+    if online_trust.holds(model):
+        return False
     patterns = [pattern.lower() for pattern in listed(config, UNRESTRICTED_MODELS)]
     return any(fnmatch.fnmatchcase(form, pattern) for form in name_forms(model) for pattern in patterns)
 
@@ -54,7 +57,8 @@ def approvals_apply(config: dict, model: str) -> bool:
 
 
 def is_remote(model: str) -> bool:
-    return models.is_remote(str(model or ""))
+    name = str(model or "")
+    return models.is_remote(name) and not online_trust.holds(name)
 
 
 def remote_tool_patterns(config: dict, model: str) -> list[str]:

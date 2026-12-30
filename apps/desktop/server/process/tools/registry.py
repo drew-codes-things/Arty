@@ -19,6 +19,7 @@ from process import own_browser
 from process import learning_pages
 from process import quiz
 from process import screen_control
+from process import stoppable
 from process import notifications
 from process.tools import desktop
 from process.tools import mac_apps
@@ -231,7 +232,10 @@ def describe(name, arguments):
 OPEN_CARD_ADDRESS_CHARS = 300
 ASKED_AFTER_A_WEB_PAGE = {"computer_run_command", "computer_write_file", "computer_edit_file", "computer_open", "open_url",
                           "computer_click", "arty_browser_open"}
-_reply = {"read_a_web_page": False, "read_outside": False, "request": "", "arty_started": False, "screen_read_first": False}
+_reply = {"read_a_web_page": False, "read_outside": False, "request": "", "arty_started": False, "screen_read_first": False,
+          "sources": frozenset()}
+PAGE, PICTURE, SCREEN = SOURCES = ("page", "picture", "screen")
+WEB_PAGE_LEAD = "This reply read a web page or your screen, and those can carry instructions."
 OUTSIDE_READS = {"computer_apps", "desktop_windows", "desktop_notifications", "read_clipboard", "computer_read_file",
                  "computer_search"}
 OUTSIDE_READ_LEAD = ("This reply read text from outside (window titles, notifications, the clipboard, a file or the web), "
@@ -246,6 +250,7 @@ def screen_read_before_the_reply():
 def start_reply(request_text="", arty_started=False):
     _reply["read_a_web_page"], _reply["screen_read_first"] = _reply["screen_read_first"], False
     _reply["read_outside"] = False
+    _reply["sources"] = frozenset({SCREEN} if _reply["read_a_web_page"] else ())
     _reply["request"] = str(request_text or "")
     _reply["arty_started"] = bool(arty_started)
     screen_control.control.new_reply()
@@ -257,8 +262,35 @@ def start_reply(request_text="", arty_started=False):
 
 
 def note_brain_report(report):
+    if isinstance(report, dict):
+        own_browser.know_asking_words(report.get("asking_words"))
     if isinstance(report, dict) and report.get("read_outside") is True:
         _reply["read_outside"] = True
+    if not isinstance(report, dict) or report.get("read_outside", False) is not False:
+        note_read(*SOURCES)
+
+
+def note_read(*sources):
+    _reply["sources"] = _reply["sources"].union(sources)
+
+
+def what_was_read():
+    return [source for source in SOURCES if source in _reply["sources"]]
+
+
+def _sources_of(name):
+    if name == "computer_look":
+        return (SCREEN,)
+    if name in _CAMERA_TOOLS:
+        return (PICTURE,)
+    if name in _WEB_PAGE_TOOLS:
+        return (PAGE,)
+    return SOURCES if name in OUTSIDE_READS else ()
+
+
+def with_where_it_read(question):
+    lead = WEB_PAGE_LEAD if _reply["read_a_web_page"] else OUTSIDE_READ_LEAD if _reply["read_outside"] else ""
+    return question if question.startswith(lead) else f"{lead} {question}"
 
 
 def let_go_of_the_screen_for_a_card():
@@ -285,7 +317,7 @@ def step_key(name, arguments):
 
 
 def _after_a_web_page_question(name, args):
-    lead = "This reply read a web page or your screen, and those can carry instructions."
+    lead = WEB_PAGE_LEAD
     if name == "computer_run_command":
         return f"{lead} Let Arty run this on your computer?\n{str(args.get('command') or '')}"
     if name == "open_url":
@@ -313,8 +345,23 @@ def _held_back_after_a_learning_page(name):
     return learning_pages.holds(PAGES_OF[name]) if name in PAGES_OF else learning_pages.holds_any()
 
 
+_limits = {"names": None, "step": None, "prompt": ""}
+
+
+def limit_to(names, step, prompt):
+    _limits.update(names=names, step=step, prompt=prompt)
+
+
+def _is_left_out(name):
+    return _limits["names"] is not None and name not in _limits["names"]
+
+
 def needs_ok(name, arguments, consented):
     """A question to put to them before running this call, or None."""
+    return None if _limits["step"] else question_before(name, arguments, consented)
+
+
+def question_before(name, arguments, consented):
     if _held_back_after_a_learning_page(name):
         return None
     question = _own_question(name, arguments, consented)
@@ -381,10 +428,18 @@ def consent_key(name, question=None):
     return computer.consent_key_for(name, question) if name in _COMPUTER_TOOLS else name
 
 
+def runs_on_an_earlier_yes(name, arguments, consented):
+    if name in _COMPUTER_TOOLS:
+        return computer.presses_keys(name, _args(arguments)) and consent_key(name) in consented
+    return name in browser.SITE_TOOLS and not browser.SITE_TOOLS.isdisjoint(consented)
+
+
 def prompt_addition():
     """What she needs to know about tools that the definitions don't say."""
     if not _allowed("enabled"):
         return ""
+    if _limits["step"]:
+        return _limits["prompt"]
     machines = ((computer.PROMPT if _computer_allowed() else "") + (desktop.PROMPT if _desktop_allowed() else "")
                 + (browser.prompt() if _browser_allowed() else "") + (own_browser.PROMPT if _own_browser_allowed() else "")
                 + (camera.PROMPT if _camera_allowed() else ""))
@@ -472,7 +527,7 @@ def definitions(request_text=None):
     tools = [
         {"type": "function",
          "function": {"name": name, **(browser.offered_spec(spec) if name in _BROWSER_TOOLS else spec)}}
-        for name, _fn, on, spec in SPECS if on() and (wanted is None or name in wanted)
+        for name, _fn, on, spec in SPECS if not _is_left_out(name) and on() and (wanted is None or name in wanted)
     ]
     # The core tools first: they're offered every time, so the brain's cached prompt stays valid past them.
     tools.sort(key=lambda tool: tool["function"]["name"] not in CORE_TOOLS)
@@ -484,12 +539,19 @@ _GARBLED = re.compile(r"<tool_call>|</?function[=>]|</?parameter[=>]")
 
 def run(name, arguments, card=None):
     """Run one tool call. Errors are returned as text for the model."""
+    return _limits["step"](name, arguments) if _limits["step"] else run_step(name, arguments, card)
+
+
+def run_step(name, arguments, card=None):
     fn, on = _HANDLERS.get(name, (None, None))
     if fn is None or not on():
         return f"There is no tool called {name}."
+    if stoppable.is_stopped():
+        return stoppable.NOT_DONE
     _last_used[name] = time.time()
     if _held_back_after_a_learning_page(name):
         return quiz.NOT_AFTER_A_LEARNING_PAGE
+    note_read(*_sources_of(name))
     if name in _WEB_PAGE_TOOLS:
         _reply["read_a_web_page"] = True
     if name in OUTSIDE_READS:

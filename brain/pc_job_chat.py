@@ -10,6 +10,7 @@ import online_typed
 import pc_jobs
 import remote_sessions
 import turn_limits
+import who_typed
 from api_support import ApiError
 from archive import message_text
 
@@ -45,6 +46,10 @@ def asked_by(find_caller: Callable[[], remote_sessions.Caller | None], turn: str
         _turn.reset(asking_turn)
 
 
+def asker() -> remote_sessions.Caller | None:
+    return _asker.get()()
+
+
 def request_in(said: str) -> Wanted | None:
     if found := ON_MY_PC.fullmatch(said):
         return Wanted(found["task"].strip()) if pc_jobs.known_pcs() else None
@@ -58,6 +63,11 @@ def is_own_offer(text: str) -> bool:
     return text.strip() in {OFFER.format(pc=pc.name) for pc in pc_jobs.known_pcs()}
 
 
+def typed_without_a_quote(message: dict) -> str:
+    said = online_typed.only_typed_text(message)
+    return "" if who_typed.split_text(said).quotes else said
+
+
 def accepted_offer(said: str, messages: list) -> Wanted | None:
     turns = [message for message in messages if message.get("role") in ("user", "assistant")]
     if len(turns) < 3 or not later_queue.YES.match(said):
@@ -65,7 +75,7 @@ def accepted_offer(said: str, messages: list) -> Wanted | None:
     asked, offer = turns[-3], turns[-2]
     if asked["role"] != "user" or offer["role"] != "assistant" or not is_own_offer(message_text(offer)):
         return None
-    return request_in(online_typed.only_typed_text(asked))
+    return request_in(typed_without_a_quote(asked))
 
 
 def sent(wanted: Wanted, config: dict, caller: remote_sessions.Caller, may_wait: bool) -> str:
@@ -78,12 +88,12 @@ def sent(wanted: Wanted, config: dict, caller: remote_sessions.Caller, may_wait:
 
 
 def reply_to(messages: list, config: dict) -> str | None:
-    said = online_typed.only_typed_text(messages[-1])
+    said = typed_without_a_quote(messages[-1])
     if BARE.fullmatch(said):
         return HELP if pc_jobs.known_pcs() else None
     accepted = accepted_offer(said, messages)
     wanted = accepted or request_in(said)
-    if wanted is None or (caller := _asker.get()()) is None:
+    if wanted is None or (caller := asker()) is None:
         return None
     if turn_limits.is_private():
         return pc_jobs.PRIVATE

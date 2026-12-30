@@ -335,6 +335,10 @@ def _describe(event: dict) -> str:
             + (" [repeats]" if event.get("repeats") else "") + (f" [{event['calendar']}]" if event["calendar"] != "Arty" else ""))
 
 
+def is_the_owners_entry(event: dict) -> bool:
+    return bool(event.get("id")) or event.get("from_someone_else") is False
+
+
 def events(days=1) -> str:
     """The calendar_events tool: Arty's own events and Google's, soonest first."""
     try:
@@ -349,6 +353,9 @@ def events(days=1) -> str:
     except (RuntimeError, ValueError) as error:
         problems.append(str(error))
     found.sort(key=lambda e: e["start"])
+    import leak_guard
+
+    leak_guard.hear([_describe(event) for event in found if is_the_owners_entry(event)])
     span = "today" if days <= 1 else f"the next {int(days)} days"
     note = (" (" + "; ".join(problems) + ")") if problems else ""
     if not found:

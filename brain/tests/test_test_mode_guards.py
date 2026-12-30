@@ -52,6 +52,7 @@ import turn_limits  # noqa: E402
 import turn_records  # noqa: E402
 import turn_sources  # noqa: E402
 import web_pages  # noqa: E402
+from watched_calls import set_up_with_a_proven_model as setUpModule  # noqa: E402, F401
 
 OTHER = "other"
 LINK = "https://news.example/story"

@@ -27,6 +27,7 @@ NEW_KEY_STAYS = "A key that was replaced isn't kept, so it can't be put back. Ty
 NOTHING_TO_UNDO = "This change is already undone, so there is nothing to put back."
 NO_SUCH_VERSION = f"That change isn't kept any more: Arty keeps the last {settings_versions.KEPT_VERSIONS}."
 CHANGED_ELSEWHERE = "These settings were changed somewhere else since you opened them, so nothing was saved. Look at them again."
+HEADERS_STAY_GONE = "{name} comes back without its extra headers ({headers}), as their values aren't kept. Type them again under Connections."
 HISTORY_NOT_WRITTEN = "Saved, but this change couldn't be added to the earlier changes, so it can't be undone from there."
 PICKED_FROM_ALLOWED = ("coding_model", "vision_model", "audio_model")
 EDITABLE_FAILURES = (settings_file.UnreadableSettingsFile, settings_versions.UnreadableVersions, online_models.UnreadableSettings)
@@ -123,6 +124,11 @@ class ConfigStore:
             models.tell_pick_listeners(self.config["model"])
 
 
+def connection_values(saved: dict) -> dict:
+    return {"providers": {item: visible_provider(provider) for item, provider in online_models.usable_providers(saved).items()},
+            "auto_model": saved.get("auto_model") or "", "takeover_model": saved.get("takeover_model") or ""}
+
+
 class ConnectionStore:
     def __init__(self, _group: str):
         self.saved = online_models.read_saved()
@@ -134,8 +140,7 @@ class ConnectionStore:
         return online_models.usable_providers(self.saved)
 
     def values(self) -> dict:
-        return {"providers": {item: visible_provider(provider) for item, provider in self.providers().items()},
-                "auto_model": self.saved.get("auto_model") or "", "takeover_model": self.saved.get("takeover_model") or ""}
+        return connection_values(self.saved)
 
     def mark(self) -> dict:
         return self.saved
@@ -213,7 +218,13 @@ def checked_table(setting: catalogue.Setting, before: dict, value, around: Aroun
         around.private.update({item: None for item in before if item not in value})
         if len(value) > online_models.MOST_PROVIDERS:
             problems[setting.name] = f"Arty can hold at most {online_models.MOST_PROVIDERS} connections."
+    if setting.kind == catalogue.HOME_DEVICES and len(value) > setting.limits["most"]:
+        problems[setting.name] = f"Arty can use at most {setting.limits['most']} devices. Untick some first."
     return after
+
+
+def has_new_secrets(earlier: dict, now: dict) -> bool:
+    return bool(catalogue.new_secrets(earlier, now))
 
 
 def checked_item(setting: catalogue.Setting, item: str, given, around: Around, plan: Plan):
@@ -222,7 +233,7 @@ def checked_item(setting: catalogue.Setting, item: str, given, around: Around, p
         return cleaned
     around.private[item] = cleaned
     earlier = around.saved_providers.get(item)
-    if earlier and (cleaned["key"], cleaned["headers"]) != (earlier["key"], earlier["headers"]):
+    if earlier and has_new_secrets(earlier, cleaned):
         plan.new_keys.append(item)
     return visible_provider(cleaned)
 
@@ -240,7 +251,8 @@ def checked_value(setting: catalogue.Setting, before, value, around: Around, pla
         except NotAllowed as refusal:
             problems[setting.name] = str(refusal)
             return before
-    return None if value is None else checked
+    has_an_older_list = setting.kind == catalogue.HOME_DEVICES
+    return None if value is None and not has_an_older_list else checked
 
 
 def planned(store, values: dict) -> Plan:
@@ -281,10 +293,18 @@ def asks_for(plan: Plan, around: Around) -> list[dict]:
     asks = []
     for name, after in plan.after.items():
         setting, before = catalogue.SETTINGS[name], plan.before[name]
-        if not is_same(setting, before, after) and \
+        has_changed = not is_same(setting, before, after) or setting.kind == catalogue.CONNECTIONS and bool(plan.new_keys)
+        if has_changed and \
                 (sentence := catalogue.weakening(setting, or_default(setting, before), or_default(setting, after), around)):
             asks.append({"setting": name, "sentence": sentence})
     return asks
+
+
+def asks_between(before: dict, after: dict) -> list[dict]:
+    was, now = online_models.usable_providers(before), online_models.usable_providers(after)
+    around = Around({}, saved_providers=was, private=now)
+    new_keys = [item for item in now if item in was and has_new_secrets(was[item], now[item])]
+    return asks_for(Plan(connection_values(before), connection_values(after), around.private, new_keys), around)
 
 
 def or_default(setting: catalogue.Setting, value):
@@ -410,10 +430,21 @@ def undo(version_id: int, revision, keys: dict, permitted, who: str) -> tuple[st
         version = kept_version(version_id)
         group = version["group"]
         store = opened(group, revision)
-        plan = planned(store, undone_values(store.values(), version, keys))
+        values = undone_values(store.values(), version, keys)
+        plan = planned(store, values)
+        headers_gone = told_of_lost_headers(values, plan)
         if not plan.changes:
-            raise Refused({"version": NOTHING_TO_UNDO})
-        return group, carried_out(store, group, plan, permitted, who, settings_versions.UNDO, version_id)
+            raise Refused({"version": headers_gone or NOTHING_TO_UNDO})
+        warning = carried_out(store, group, plan, permitted, who, settings_versions.UNDO, version_id)
+        return group, " ".join(filter(None, (warning, headers_gone)))
+
+
+def told_of_lost_headers(wanted: dict, plan: Plan) -> str:
+    told = []
+    for item, provider in wanted.get("providers", {}).items():
+        lost = without(provider.get("header_names"), plan.after["providers"][item]["header_names"])
+        told += [HEADERS_STAY_GONE.format(name=provider["name"], headers=", ".join(lost))] if lost else []
+    return " ".join(told)
 
 
 def carried_out(store, group: str, plan: Plan, permitted, who: str, source: str, undone: int | None = None) -> str:

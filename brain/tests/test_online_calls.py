@@ -230,6 +230,13 @@ class Calls(OnlineCase):
 
 
 class Budget(OnlineCase):
+    def test_a_turn_stopped_before_anything_was_sent_costs_nothing(self):
+        fake, trace, before = self.provider(CHAT, monthly_cap=5, **PRICES), turn_trace.TurnTrace(), spent()
+        trace.cancel()
+        with turn_trace.tracing(trace), self.assertRaises(turn_trace.StoppedByTheUser):
+            ask()
+        self.assertEqual((fake.seen, spent()), ([], before))
+
     def test_spending_is_corrected_from_the_reported_usage(self):
         for style in STYLES:
             for on_text in (None, lambda piece: None):

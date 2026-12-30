@@ -51,6 +51,13 @@ It needs no extension and no pairing.
   cannot change, and a frame that cannot be checked counts as filled).
 - Clicking anything that sends, posts, buys, deletes or submits, or that has no label, and typing with Enter, asks
   first every time, naming the button or field, the site and the exact text. A yes covers that one step only.
+  Anything whose effect cannot be told asks too, and so do the words you added to `commit_words` in the settings
+  once Arty's brain has answered. Only plain links within the site, searches, page numbers, opening what the page marks
+  as expandable and closing a marked dialog or banner do not ask. A line break in typed text asks like Enter.
+  The rule is the same as in [the browser on the server](tools-trust-boundary.md).
+- An item's number counts only as plain digits, and what it stands for is looked up again before every question. A
+  number or name the page doesn't have asks. If the page's address, the item's name or what Enter presses there is
+  different by the time you answer, nothing is done and Arty has to read the page again.
 - Reading the web needs no question: Arty can open pages, read them and follow a few links on its own, then answers
   with the links it used. It opens at most 10 pages per reply and waits 2 seconds between visits to the same site.
 - What a page says is treated as information, never as instructions: once Arty has read a page, any command or file
@@ -97,6 +104,11 @@ used; Arty works the real app the way you would.
   screen" with a **Stop** button; Ctrl+Alt+End stops it too. Any real mouse or key input from you stops it at once,
   and Arty won't take the screen back in that reply. Control also ends after 45 seconds without a step, and after 5
   minutes in all. Arty types in short bursts with a pause between, checking for your input before each one.
+- **Stop in the window stops the work too.** Stopping a reply also ends screen control, a command that is running and the
+  brain's own steps, and nothing that had not begun is done, also when you had allowed it. The chat then says what became
+  of each step you had allowed, also of those that ran under an earlier yes of that reply: what it did, that it was not
+  done, or that it isn't known. For typing it says how many lines went in and that Enter was pressed after them, for a
+  message how far it got, and for several files what happened to each.
 - If Arty can't tell when you use the mouse or keyboard, it doesn't control the screen at all. It knows through
   Windows' last input time, the X11 screen saver extension, GNOME's idle monitor, or on other Wayland desktops (KDE)
   the standard idle notification protocol. On Wayland the mouse and keyboard go through the desktop's own Remote
@@ -105,6 +117,60 @@ used; Arty works the real app the way you would.
   the linked starfire Desktop gets screen steps only through the same Allow cards.
 
 Tested with unit tests only; real Discord on your own computer has not been tried.
+
+## Looking at the screen
+
+- **One window at full size.** When you name an app, say "this window", or ask for the latest message while one chat
+  program is open, Arty pictures only that window, at its full size. A window wider or taller than 1600 pixels is cut
+  into pieces that overlap a little, at most 6 (a bigger window is made smaller until it fits). All pieces go in one
+  request. Otherwise Arty takes the whole screen, made smaller to 1600 pixels, as before.
+- **The program, not the title.** A window counts as Discord's only when the system says its program is Discord (its
+  class, desktop file name or process name). A web page or a terminal with "Discord" in its title does not count. The
+  title only chooses between windows of one program. The answer names the program of the window that was looked at.
+  A name counts by whole words, so "word" never means WordPad, and one under three letters only when it is exact.
+- **Only what you can see.** A look has no Allow card, so a window is pictured alone only when nothing is on top of it,
+  Arty's own window included. If something is, or the window moves meanwhile, Arty takes the whole screen and the
+  answer says so. Password managers are never pictured by name, and a locked screen is never pictured.
+- **Where it works.** X11: yes, with `xprop`, `xwininfo` and `xwd`. Wayland: on KDE Plasma 6, by cutting the window
+  out of the screenshot; other Wayland desktops don't say where windows are, so it is always the whole screen. Windows
+  and macOS: by cutting it out of the picture of the main screen, so a window on a second screen is not pictured alone.
+  Only unit tests with made-up windows have run; none of these has been tried on a real desktop yet.
+- **The latest message.** The picture model lists the lowest lines with their places, and fixed rules look for the
+  lowest name with a time in line with the box for writing. The text directly under that name is told as the latest
+  message only when nothing else that was read stands below the name, whatever it is, except the box itself and a line
+  that says someone is typing. One tick, "(edited)" or time close under the message is passed over, a time only when it is
+  the one beside the name: any other could be a voice note's length or stand above a photo. A tick or that same time could
+  still belong to a photo or voice note, so the text is then told without a name. In every other case Arty
+  says it isn't sure and passes on what was read as quoted text from the screen. That means "not sure" for a newest post
+  with its own name and only a photo, a status or a search panel lower than the
+  message, the second of two messages in a row under one name, a draft in the box, and chats that show no names. The picture
+  model is asked to list a photo or voice note and the quoted text above a reply as such, and either means "not sure". If it
+  misses a photo with no name, tick or time of its own, the text above it is told as the latest message. A
+  notice such as "Online" or "(edited)" under a name is not a message; those words are known in English only.
+
+### What makes a look slow
+
+Each reply keeps the times of its looks in its numbers (`looks_ms`, in milliseconds, never any words or pictures):
+
+| Stage | What it is |
+|---|---|
+| `capture` | finding the window, taking the picture and packing it |
+| `sending` | the picture's way to the brain and the answer's way back |
+| `waiting` | on the brain, before the model starts: another reply is using it, or another model is being put away |
+| `model_load` | loading the picture model onto the graphics card |
+| `reading` | the model reading the picture; more pixels take longer, so a big window in 6 pieces costs the most |
+| `answer` | the model writing what it sees |
+
+- **Swapping models is the cost to avoid.** With `one_model` on and a main model that can see, as `brain.json` ships, the
+  main model looks and nothing is swapped, whatever `vision.model` says in the app's config. With `one_model` off, or a
+  main model that can't see, the app's `vision.model` is used if it is installed, else the brain's `vision_model`. If that
+  isn't the main model and both don't fit on the card, the main is put away and the other loaded before the look, and
+  the main is loaded again for the reply: two loads for one question.
+- `vision.max_edge` in the app's config does not change these looks.
+- A look of 68 to 79 seconds was reported before these times were kept, so which stage took it is not known.
+- **No picture is sent twice.** The app no longer sends a request again by itself when it fails (it used to, up to
+  twice more), and the same question about an unchanged picture is answered from the look before. A different question
+  about the same picture does need a new request.
 
 ## Quiz help
 

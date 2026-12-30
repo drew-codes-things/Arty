@@ -93,6 +93,8 @@ def put_back_unfinished() -> None:
 
 
 def _update(lecture_id: int, **fields):
+    if fields.get("error"):
+        fields["error"] = secret_scrub.scrubbed_for_saving(fields["error"])
     fields["updated"] = time.time()
     columns = ", ".join(f"{name} = ?" for name in fields)
     with store.write_lock, store.connect() as connection:
@@ -239,7 +241,7 @@ def _save_cards_and_note(lecture: dict, cards: list[tuple[str, str]], notes: str
         added = [personal.insert_card(connection, topic, question, answer) for question, answer in cards
                  if not _has_card(connection, topic, question)]
         if not _has_note(connection, note):
-            personal.insert_note(connection, note)
+            personal.insert_note(connection, note, from_outside=True)
         kept = connection.execute("UPDATE lectures SET cards = ?, saved = ? WHERE id = ? AND status NOT IN (?, ?)",
                                   (len(added), time.time(), lecture["id"], *FINISHED)).rowcount
         if not kept:

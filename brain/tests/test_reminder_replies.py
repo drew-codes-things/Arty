@@ -24,7 +24,9 @@ import test_round_timings  # noqa: E402
 import tryout_places  # noqa: E402
 import tryouts  # noqa: E402
 import turn_limits  # noqa: E402
+import understanding  # noqa: E402
 import undo  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 DAILY = "Remind me every day at 8am to take my pills"
 UNSURE = "Remind me at 5 or 6 to take my pills"
@@ -70,6 +72,9 @@ def restart() -> None:
 class OnlyTheReplyBefore(unittest.TestCase):
     def setUp(self):
         test_round_timings.offline_turns(self)
+        without_the_pass = mock.patch.object(understanding, "is_on", return_value=False)
+        without_the_pass.start()
+        self.addCleanup(without_the_pass.stop)
         store.init()
         personal.init()
         for row in store.list_schedules():

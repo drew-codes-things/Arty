@@ -15,7 +15,9 @@ import crisis
 import crisis_look
 import group_facts
 import group_memory
+import guest_pairing
 import hidden_notes
+import leak_guard
 import honesty
 import main_calls
 import models
@@ -24,7 +26,9 @@ import quiet_days
 import room
 import room_safety
 import safety
+import secret_scrub
 import told_words
+import who_typed
 from api_support import ApiError, client_name, valid_messages
 from archive import message_text
 from prompting import system_prompt, time_line
@@ -38,7 +42,8 @@ log = logging.getLogger("brain")
 SPEAKER = "speaker"
 NEEDS_BOT_KEY = "only the chat bots, with Arty's own key, can say who is speaking in a group"
 SPEAKER_NOT_HERE = "speaker only works on POST /v1/groups/chat"
-GROUP_IDS = {"telegram": re.compile(r"telegram:-[0-9]{1,20}"), "discord": re.compile(r"discord:[0-9]{1,20}\.[0-9]{1,20}")}
+GROUP_IDS = {"telegram": re.compile(r"telegram:-[0-9]{1,20}"), "discord": re.compile(r"discord:[0-9]{1,20}\.[0-9]{1,20}"),
+             **guest_pairing.PERSON_IDS}
 PERSON_IDS = {platform: re.compile(rf"{platform}:[0-9]{{1,20}}") for platform in GROUP_IDS}
 NOT_A_BOT = f"client must be one of {', '.join(GROUP_IDS)}"
 BAD_GROUP = "group must be the platform and the group's own id"
@@ -46,6 +51,8 @@ BAD_SPEAKER = "speaker must hold an id made of the platform and the person's own
 BAD_PERSON = "person must be the platform and the person's own id"
 BAD_SWITCH = "on must be true or false"
 GROUP_IS_OFF = "group memory is off in this group"
+NOT_THEIR_CHAT = "a guest can only speak in their own chat"
+GUESTS_NEED_AN_ALLOW_CARD = "only an Allow card makes someone a guest"
 BUSY = "Arty is still answering others in its groups; try again in a moment"
 COULD_NOT_ANSWER = "Arty couldn't answer just now; try again in a moment"
 NOTHING_ASKED = "the last message must be the speaker's own"
@@ -83,6 +90,10 @@ STOPPED = "Done, I've forgotten what you told me about yourself in this group an
 REMEMBERING_AGAIN = "Okay, from now on I'll remember what you tell me about yourself in this group."
 NOT_KEPT_HERE = "I don't keep anything about you in this group."
 TOO_MANY_TURNS = "I've answered a lot in this group in the last hour, so I'm taking a break. Try again later."
+WORDS_IN_A_DIRECT_CHAT = (
+    ("You are answering one person in a group chat, and everyone in the group can read your reply.",
+     "You are answering a guest of the person who runs you, in a direct chat."),
+    ("anyone else in the group", "anyone else"), ("in this group", "in this chat"), ("In a group", "In a guest chat"))
 TURN_FAILURES = (OSError, TimeoutError, RuntimeError, ValueError, urllib.error.URLError)
 _answering = threading.Lock()
 _counting = threading.Lock()
@@ -111,6 +122,24 @@ def speaker_of(body: dict) -> dict:
     if not isinstance(speaker, dict):
         raise ApiError(400, BAD_SPEAKER)
     return {"id": matching_id(speaker.get("id"), PERSON_IDS[platform_of(body)], BAD_SPEAKER), "name": shown_name(speaker.get("name"))}
+
+
+def refuse_unless_open(group: str, person: str) -> None:
+    if not guest_pairing.is_guest_chat(group):
+        if not group_memory.is_on(group):
+            raise ApiError(409, GROUP_IS_OFF)
+        return
+    if group != person:
+        raise ApiError(400, NOT_THEIR_CHAT)
+    if not guest_pairing.is_approved(person):
+        raise ApiError(409, guest_pairing.NOT_A_GUEST)
+
+
+def worded_for(group: str, text: str) -> str:
+    if guest_pairing.is_guest_chat(group):
+        for in_a_group, in_a_direct_chat in WORDS_IN_A_DIRECT_CHAT:
+            text = text.replace(in_a_group, in_a_direct_chat)
+    return text
 
 
 def shown_name(name) -> str:
@@ -142,15 +171,15 @@ def answered(group: str, person: str, reply: str, forgets: bool = False) -> dict
 def command_answer(group: str, person: str, said: str) -> dict | None:
     if group_facts.is_command(group_facts.ABOUT_ME, said):
         facts = group_memory.facts_for(group, person)
-        return answered(group, person, KNOWN.format(facts=listed(facts)) if facts else KNOW_NOTHING)
+        return answered(group, person, worded_for(group, KNOWN).format(facts=listed(facts)) if facts else worded_for(group, KNOW_NOTHING))
     if group_facts.is_command(group_facts.FORGET_ME, said):
-        return answered(group, person, FORGOTTEN if group_memory.forget(group, person) else NOTHING_TO_FORGET, forgets=True)
+        return answered(group, person, worded_for(group, FORGOTTEN if group_memory.forget(group, person) else NOTHING_TO_FORGET), forgets=True)
     if group_facts.is_command(group_facts.STOP_REMEMBERING, said):
         group_memory.choose(group, person, group_memory.ASKED_NOT_TO)
-        return answered(group, person, STOPPED, forgets=True)
+        return answered(group, person, worded_for(group, STOPPED), forgets=True)
     if group_facts.is_command(group_facts.REMEMBER_AGAIN, said):
         may_remember = group_memory.choose(group, person, group_memory.REMEMBERED)
-        return answered(group, person, REMEMBERING_AGAIN if may_remember else NOT_KEPT_HERE)
+        return answered(group, person, worded_for(group, REMEMBERING_AGAIN if may_remember else NOT_KEPT_HERE))
     return None
 
 
@@ -162,10 +191,10 @@ def asked_answer(group: str, person: str, said: str, in_private: bool) -> dict |
         return answered(group, person, NOT_KEPT_PRIVATELY)
     choice = group_memory.choice_of(group, person)
     if choice != group_memory.REMEMBERED:
-        return answered(group, person, NOT_KEPT_HERE if choice == group_memory.NEVER else ASKED_TO_BE_LEFT_OUT)
+        return answered(group, person, worded_for(group, NOT_KEPT_HERE if choice == group_memory.NEVER else ASKED_TO_BE_LEFT_OUT))
     if group_memory.remember(group, person, facts, group_facts.replaced_start):
-        return answered(group, person, KEPT.format(facts=listed(facts)))
-    return answered(group, person, REFUSED)
+        return answered(group, person, worded_for(group, KEPT).format(facts=listed(facts)))
+    return answered(group, person, worded_for(group, REFUSED))
 
 
 def has_turns_left(group: str) -> bool:
@@ -177,8 +206,8 @@ def has_turns_left(group: str) -> bool:
         return True
 
 
-def notes_for(config: dict, name: str, facts: list[str]) -> str:
-    known = f"{FACTS_HEADING}\n{listed(facts)}" if facts else NO_FACTS
+def notes_for(config: dict, name: str, facts: list[str], heading: str = FACTS_HEADING) -> str:
+    known = f"{heading}\n{listed(facts)}" if facts else NO_FACTS
     return "\n\n".join([SHOWN_AS.format(name=name), known, SAVING_NOTE, time_line(config)])
 
 
@@ -190,17 +219,18 @@ def written_reply(config: dict, history: list[dict]) -> str:
     return (written.get("message") or {}).get("content") or ""
 
 
-def checked_reply(config: dict, written: str, instructions: str, conversation: list[dict]) -> str:
+def checked_reply(config: dict, written: str, instructions: str, conversation: list[dict], facts: str = "", heading: str = FACTS_HEADING) -> str:
     said = conversation[-1]["content"]
     answer = tidy_answer(trim_offers(written), strips_owner_name=False).strip()
     if not answer:
         return honesty.empty_reply(conversation)
     honest = honesty.be_honest(answer, [], [], "", said, config["model"], config.get("keep_alive"), logs_words=False)
-    hidden = hidden_notes.private_text_for(f"{instructions}\n\n{FACTS_HEADING}", [],
+    hidden = hidden_notes.private_text_for(f"{instructions}\n\n{heading}", [],
                                            private_text.KnownText((HELP, *(message["content"] for message in conversation))))
     cleaned = private_text.without_hidden_text(honest, hidden)
     earlier = content_screen.earlier_text(message["content"] for message in conversation[:-1])
-    return content_screen.declined_final_reply(cleaned, earlier, said) or cleaned
+    kept = leak_guard.shared_reply(cleaned, [facts, *(message["content"] for message in conversation if message["role"] != "assistant")], config)
+    return content_screen.declined_final_reply(kept, earlier, said) or kept
 
 
 def model_reply(config: dict, group: str, speaker: dict, conversation: list[dict], bot_note: str) -> str:
@@ -208,10 +238,11 @@ def model_reply(config: dict, group: str, speaker: dict, conversation: list[dict
         raise ApiError(503, BUSY)
     try:
         facts = [] if content_rules.is_remote(config["model"]) else group_memory.facts_for(group, speaker["id"])
-        instructions = system_prompt(config, "\n\n".join(filter(None, (GROUP_NOTE, bot_note))), toolless=True)
+        instructions = system_prompt(config, "\n\n".join(filter(None, (worded_for(group, GROUP_NOTE), bot_note))), toolless=True)
         history = [{"role": "system", "content": instructions}, *conversation]
-        with_context(history, notes_for(config, speaker["name"], facts))
-        return checked_reply(config, written_reply(config, history), instructions, conversation)
+        heading = worded_for(group, FACTS_HEADING)
+        with_context(history, notes_for(config, speaker["name"], facts, heading))
+        return checked_reply(config, written_reply(config, history), instructions, conversation, "\n".join(facts), heading)
     except TURN_FAILURES as error:
         log.warning("a group turn could not finish: %r", error)
         raise ApiError(503, COULD_NOT_ANSWER) from error
@@ -222,8 +253,7 @@ def model_reply(config: dict, group: str, speaker: dict, conversation: list[dict
 def turn(body: dict) -> dict:
     group, speaker = group_of(body), speaker_of(body)
     messages = valid_messages(body.get("messages"))
-    if not group_memory.is_on(group):
-        raise ApiError(409, GROUP_IS_OFF)
+    refuse_unless_open(group, speaker["id"])
     conversation = conversation_of(messages)
     if own_words_say_under_18(body, conversation):
         group_memory.choose(group, speaker["id"], group_memory.NEVER)
@@ -253,20 +283,21 @@ def with_help(reply: dict, danger: str, conversation: list[dict]) -> dict:
 
 
 def usual_turn(body: dict, group: str, speaker: dict, messages: list, conversation: list[dict]) -> dict:
-    said, person, own_words = conversation[-1]["content"], speaker["id"], body.get("own_words") is True
+    said, person = conversation[-1]["content"], speaker["id"]
+    own = who_typed.split_text(said).typed if body.get("own_words") is True else ""
     in_private = body.get("private", False) is not False
-    if own_words and (done := command_answer(group, person, said)) is not None:
+    if own and (done := command_answer(group, person, own)) is not None:
         return done
-    if own_words and (done := asked_answer(group, person, said, in_private)) is not None:
+    if own and (done := asked_answer(group, person, own, in_private)) is not None:
         return done
     config = room.room_config(connections.load_config())
     if declined := room_safety.check(said, config.get("crisis_help"), content_rules.safety_checks(config, config["model"])):
         log.info("declined a %s request from a group", declined[0])
         return answered(group, person, declined[1])
     if not has_turns_left(group):
-        return answered(group, person, TOO_MANY_TURNS)
-    if own_words and not in_private:
-        group_memory.remember(group, person, group_facts.own_facts(said), group_facts.replaced_start)
+        return answered(group, person, worded_for(group, TOO_MANY_TURNS))
+    if own and not in_private:
+        group_memory.remember(group, person, group_facts.own_facts(own), group_facts.replaced_start)
     bot_note = "\n".join(message_text(message) for message in messages if message["role"] == "system")
     return answered(group, person, model_reply(config, group, speaker, conversation, bot_note))
 
@@ -274,7 +305,9 @@ def usual_turn(body: dict, group: str, speaker: dict, messages: list, conversati
 def switched(body: dict) -> dict:
     if not isinstance(body.get("on"), bool):
         raise ApiError(400, BAD_SWITCH)
-    return {"on": body["on"], "changed": group_memory.switch(group_of(body), body["on"])}
+    if guest_pairing.is_guest_chat(group := group_of(body)):
+        raise ApiError(400, GUESTS_NEED_AN_ALLOW_CARD)
+    return {"on": body["on"], "changed": group_memory.switch(group, body["on"])}
 
 
 def lifted(body: dict) -> dict:
@@ -286,7 +319,8 @@ def answer(method: str, rest: list[str], body: dict | None = None) -> tuple[int,
     if method == "GET" and not rest:
         return 200, {"groups": group_memory.groups_on(), "never_remembered": group_memory.never_remembered()}
     if method == "GET" and rest == ["export"]:
-        return 200, app_api.Lines("".join(json.dumps(fact, ensure_ascii=False) + "\n" for fact in group_memory.exported()))
+        facts = ({**row, "fact": secret_scrub.scrubbed_for_saving(row["fact"])} for row in group_memory.exported())
+        return 200, app_api.Lines("".join(json.dumps(fact, ensure_ascii=False) + "\n" for fact in facts))
     if method == "POST" and rest == ["switch"]:
         return 200, switched(body or {})
     if method == "POST" and rest == ["allow"]:

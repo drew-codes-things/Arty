@@ -59,8 +59,8 @@ const LATER_FAILURES = {
   403: 'Later is switched off on this Arty.',
 };
 
-function laterFailureText(status) {
-  return LATER_FAILURES[status] ?? 'Couldn’t reach Arty.';
+function laterFailureText(status, answer) {
+  return LATER_FAILURES[status] ?? answer?.error?.message ?? 'Couldn’t reach Arty.';
 }
 
 const SHARE_LENGTHS = [

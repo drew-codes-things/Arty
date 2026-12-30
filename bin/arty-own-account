@@ -103,7 +103,7 @@ FIXED_SETTINGS = {
 WRITTEN_FOLDERS_IN_CONFIG = ("conversations_dir",)
 MUST_BE_READABLE = (
     "srv/ai/brain/*.py", "srv/ai/brain/*.md", "srv/ai/brain/own-apps.json", "srv/ai/brain/local_addon/*.py", "srv/ai/hub/*.py", "srv/ai/mcp/*.py",
-    "srv/ai/mcp/tool-hub.json", "srv/ai/mcp/workspace_known_hosts", "srv/ai/doclib/*.py", "srv/ai/apps/ios/index.html",
+    "srv/ai/mcp/tool-hub.json", "srv/ai/mcp/workspace_known_hosts", "srv/ai/doclib/*.py", "srv/ai/apps/ios/index.html", "srv/ai/apps/authorise/index.html",
     "srv/ai/media/venv/bin/python", "opt/ai-hub/bin/python", "opt/ai-mcp/bin/python", "usr/local/bin/mcp-server-*",
 )
 NOT_IN_THE_LIST = 2

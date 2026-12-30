@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">Arty</string>
     <string name="widget_description">Talk to or call Arty, and see its latest message</string>
+    <string name="screen_service_description">Lets Arty work another app for you when nothing else can: it can read the words on that app\'s screen, press its buttons, type, scroll and go back. It only does this while steps you allowed on a card on this phone are running, with a notice and a Stop button on the screen the whole time. It only works apps you ticked in Arty, and never banks, payments, passwords, codes or settings. It takes no pictures.</string>
 </resources>

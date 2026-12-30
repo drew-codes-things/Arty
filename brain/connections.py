@@ -1,4 +1,6 @@
+import concurrent.futures
 import contextlib
+import contextvars
 import http.client
 import json
 import logging
@@ -18,6 +20,7 @@ import models
 import online_replies
 import online_sharing
 import owner
+import pc_takeover
 import persona_state
 import reply_steps
 import secret_scrub
@@ -39,6 +42,8 @@ log = logging.getLogger("brain")
 
 SERVERS = ["memory", "time", "fetch", "sequential-thinking", "workspace", "research", "homelab"]
 TOOL_RESULT_CHARS = 8000
+_tool_seconds: contextvars.ContextVar = contextvars.ContextVar("tool_seconds", default=900)
+_last_seen: contextvars.ContextVar = contextvars.ContextVar("last_seen", default="")
 TOOL_ERROR_BODY_CHARS = 500
 TOOL_ERROR_READ_BYTES = 64 * 1024
 UNKNOWN_TOOL = "unknown tool "
@@ -286,6 +291,9 @@ def with_own_app_hosts(approval: dict, hosts: list[str]) -> dict:
 
 
 PAGE_FETCH_TOOL = "fetch__fetch"
+ASKS_THE_DESKTOP_SERVER = f"{HUB_URL}/workspace/screen_size"
+ASKS_THE_SERVER_THAT_FETCHES_FILES = f"{HUB_URL}/homelab/nextcloud_get"
+HUB_FAILED = 500
 MAX_SCHEMA_DEPTH = 8
 
 
@@ -309,11 +317,52 @@ def may_change_something(name: str) -> bool:
     return pc_turn.is_an_action(name) and name not in ONLY_MOVES_THE_BROWSER
 
 
+def busy_desktop_server(seconds: float) -> str | None:
+    answers = {question: idle_answer(question, seconds) for question in (ASKS_THE_DESKTOP_SERVER, ASKS_THE_SERVER_THAT_FETCHES_FILES)}
+    concurrent.futures.wait(answers.values(), seconds)
+    return next((question for question, answer in answers.items() if not (answer.done() and answer.result())), None)
+
+
+def idle_answer(question: str, seconds: float) -> concurrent.futures.Future:
+    answer = concurrent.futures.Future()
+
+    def ask():
+        try:
+            answer.set_result(is_server_idle(question, seconds))
+        except Exception as error:
+            answer.set_exception(error)
+    threading.Thread(target=contextvars.copy_context().run, args=(ask,), daemon=True, name="idle-question").start()
+    return answer
+
+
+def is_server_idle(question: str, seconds: float) -> bool:
+    try:
+        http_json(question, body={}, headers={"Authorization": f"Bearer {HUB_KEY}"}, timeout=seconds)
+    except urllib.error.HTTPError:
+        return True
+    except (OSError, http.client.HTTPException, ValueError, RecursionError) as error:
+        return isinstance(getattr(error, "reason", error), ConnectionRefusedError)
+    return True
+
+
+@contextlib.contextmanager
+def noting_a_step_left_running(name: str):
+    try:
+        yield
+    except (OSError, http.client.HTTPException, turn_trace.StoppedByTheUser) as error:
+        was_answered = isinstance(error, urllib.error.HTTPError) and error.code < HUB_FAILED
+        if pc_takeover.is_on_the_pc(name) and not was_answered:
+            pc_takeover.desk.lose_sight()
+        raise
+
+
 def tool_start(server: str) -> str:
     return f"{server.replace('-', '_')}__"
 
 
 HOME_ADDRESS_HEADER = "X-Arty-Home-Address"
+APPROVED_PRESS_HEADER = "X-Arty-Approved-Press"
+LAST_SEEN_HEADER = "X-Arty-Last-Seen"
 CLICK_BY_SIGHT = "workspace__browser_sight_click"
 
 
@@ -360,20 +409,27 @@ class ToolHub:
     def is_silent_about(self, name: str) -> bool:
         return name.startswith(tuple(map(tool_start, self.silent_servers)))
 
-    def call(self, name, arguments, limit=TOOL_RESULT_CHARS, home_address=""):
+    def call(self, name, arguments, limit=TOOL_RESULT_CHARS, home_address="", approved_press=""):
         arguments = arguments or {}
         definition = next((tool for tool in self.tools if tool["function"]["name"] == name), None)
         arguments = {**tool_arguments.in_the_schema(arguments, definition), **sealed_approval(name, arguments)}
+        beside = {header: value for header, value in ((HOME_ADDRESS_HEADER, home_address), (APPROVED_PRESS_HEADER, approved_press),
+                                                          (LAST_SEEN_HEADER, _last_seen.get())) if value}
         with MEMORY_WRITES_LOCK if name in MEMORY_STORE_WRITES else contextlib.nullcontext():
-            return held_actions.scrubbed_result(self.answer_to(name, arguments, limit, home_address))
+            result = held_actions.scrubbed_result(self.answer_to(name, arguments, limit, beside))
+        import leak_guard
 
-    def answer_to(self, name, arguments, limit, home_address):
+        leak_guard.hear_from(name, result)
+        return result
+
+    def answer_to(self, name, arguments, limit, beside):
         route = self.routes.get(name)
         if not route:
             return f"{UNKNOWN_TOOL}{name}"
+        import leak_guard
         import tool_sandbox
 
-        if refused := tool_sandbox.refusal(name, arguments or {}):
+        if refused := tool_sandbox.refusal(name, arguments or {}) or leak_guard.refusal(name, arguments):
             return refused
         if kept_inside := tryout_tools.held(name, arguments):
             return kept_inside
@@ -382,20 +438,26 @@ class ToolHub:
 
             return tool_sandbox.run_confined(name, lambda: shopping.fetch_tool_text(arguments or {}), str)[:limit]
         tool_names.tell(name)
-        with reply_steps.tool(name, arguments) as ran:
-            return ran.came_back(self.answer_of_the_tool(route, name, arguments, limit, home_address))
+        with reply_steps.tool(name, arguments) as ran, pc_takeover.scope():
+            try:
+                if pc_takeover.is_on_the_pc(name):
+                    pc_takeover.touch()
+            except pc_takeover.PcNotFree as held:
+                return ran.came_back(reply_steps.failed(str(held)))
+            return ran.came_back(self.answer_of_the_tool(route, name, arguments, limit, beside))
 
-    def answer_of_the_tool(self, route, name, arguments, limit, home_address):
+    def answer_of_the_tool(self, route, name, arguments, limit, beside):
         import tool_sandbox
 
-        headers = {"Authorization": f"Bearer {HUB_KEY}", **({HOME_ADDRESS_HEADER: home_address} if home_address else {})}
+        headers = {"Authorization": f"Bearer {HUB_KEY}", **beside}
         try:
             def asked():
-                return http_json(route, body=arguments or {}, headers=headers, timeout=900)
+                return http_json(route, body=arguments or {}, headers=headers, timeout=_tool_seconds.get())
 
             def answered():
                 return asked() if tryout_memory.takes(route) else tool_sandbox.run_confined(name, asked, reply_steps.failed)
-            result = answered() if may_change_something(name) else turn_trace.ended_by_a_stop(answered)
+            with noting_a_step_left_running(name):
+                result = answered() if may_change_something(name) else turn_trace.ended_by_a_stop(answered)
         except urllib.error.HTTPError as error:
             body = secret_scrub.scrubbed(error.read(TOOL_ERROR_READ_BYTES).decode(errors="replace"))
             return reply_steps.failed(f"{TOOL_ERROR}{error.code}: {body[:TOOL_ERROR_BODY_CHARS]}")
@@ -404,6 +466,24 @@ class ToolHub:
         text = held_actions.scrubbed_result(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False))
         tell_call_listeners(name, arguments, text)
         return text[:limit]
+
+
+@contextlib.contextmanager
+def tools_answer_within(seconds: float):
+    token = _tool_seconds.set(seconds)
+    try:
+        yield
+    finally:
+        _tool_seconds.reset(token)
+
+
+@contextlib.contextmanager
+def only_if_still(last_seen: str):
+    token = _last_seen.set(last_seen)
+    try:
+        yield
+    finally:
+        _last_seen.reset(token)
 
 
 def is_tool_failure(text) -> bool:

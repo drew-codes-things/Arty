@@ -21,6 +21,7 @@ import docs_reading  # noqa: E402
 import sharing  # noqa: E402
 import shopping  # noqa: E402
 import web_pages  # noqa: E402
+from watched_calls import setUpModule  # noqa: E402,F401
 
 OWN_APPS = {"drive": "https://drive.example.org", "calendar": "https://calendar.example.org/", "starfire": ""}
 STARFIRE = "https://Chat.Example.org/"

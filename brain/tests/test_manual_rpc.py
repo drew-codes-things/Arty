@@ -391,6 +391,23 @@ class WorkerSurvives(unittest.TestCase):
                 background_tasks.worker_loop()
         self.assertEqual(steps.call_count, 2)
 
+    def test_a_look_over_the_waiting_jobs_that_breaks_stops_no_other_look_and_no_job(self):
+        looks = {(background_tasks.allow_cards, "expire_due"), (background_tasks, "close_what_was_left_running"),
+                 (background_tasks.pc_jobs, "sweep_or_log"), (background_tasks.homelab_plans, "expire_due"),
+                 (background_tasks.pc_pause, "carry_on_tasks")}
+        made = []
+        for place, name in looks:
+            patch = mock.patch.object(place, name, side_effect=RuntimeError("the table is gone"))
+            made.append(patch.start())
+            self.addCleanup(patch.stop)
+        with mock.patch.object(background_tasks, "worker_step", return_value=False) as step, \
+                mock.patch.object(background_tasks.time, "sleep", side_effect=StopLoop()), \
+                self.assertLogs("brain", "ERROR") as logged, self.assertRaises(StopLoop):
+            background_tasks.worker_loop()
+        self.assertEqual([look.call_count for look in made], [1] * len(looks))
+        self.assertEqual(len(logged.records), len(looks))
+        step.assert_called_once()
+
 
 class MainModelComesBack(unittest.TestCase):
     def test_the_main_model_is_loaded_once_the_pc_model_is_done(self):

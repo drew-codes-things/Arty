@@ -345,7 +345,9 @@ def for_tool(name: str):
 
 
 def keeping_the_tool(work):
-    work = reply_steps.carrying(turn_limits.carrying(work))
+    import leak_guard
+
+    work = leak_guard.carrying(reply_steps.carrying(turn_limits.carrying(work)))
     name = current_tool.get()
     confined = confined_tools.get()
 

@@ -22,6 +22,8 @@ class Limits(NamedTuple):
     shows_pictures: bool = False
     heard: bool = False
     from_owner: bool = False
+    wants_data: bool = False
+    phone_apps: tuple[str, ...] | None = None
 
 
 UNLIMITED = Limits()
@@ -70,6 +72,10 @@ def is_private() -> bool:
 
 def test_mark() -> str:
     return _limits.get().test
+
+
+def wants_data() -> bool:
+    return _limits.get().wants_data
 
 
 def was_heard() -> bool:

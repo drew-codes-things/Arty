@@ -474,6 +474,25 @@ def test_the_rest_of_a_thought_still_being_said_is_waited_for(monkeypatch):
     assert rest_of_the_thought(monkeypatch, False) == "and then"
 
 
+@pytest.mark.parametrize("still_talking, waiting, spoken", [(True, False, []), (False, True, []), (False, False, ["Yes?"])])
+def test_the_bare_name_is_not_answered_over_a_question_that_has_already_begun(monkeypatch, still_talking, waiting, spoken):
+    async def run():
+        assistant = arty_voice.Assistant(types.SimpleNamespace(), Silent(), None)
+        assistant.still_talking = lambda: still_talking
+        if waiting:
+            assistant.hear(Utterance(b"what time is it"))
+        said = []
+
+        async def say_all(texts, follow_up=False):
+            said.extend(texts)
+
+        monkeypatch.setattr(assistant, "say_all", say_all)
+        await assistant.carry_out("")
+        return said, assistant.listening_until > time.time()
+
+    assert asyncio.run(run()) == (spoken, True)
+
+
 def assistant_that_waits_for_the_rest():
     return arty_voice.Assistant(types.SimpleNamespace(), Silent(), None,
                                 thought=ThoughtPause(word_seconds=0.05, rise_seconds=0, words=True))

@@ -105,17 +105,6 @@ def refuse_when_reserved(config: dict) -> None:
         raise NoJudge(CARD_IS_RESERVED)
 
 
-def one_answer_each(pairs: list[tuple[str, object]]) -> dict:
-    answers = dict(pairs)
-    if len(answers) != len(pairs):
-        raise json.JSONDecodeError("a name came twice", "", 0)
-    return answers
-
-
-def strictly_read(text: str) -> object:
-    return json.loads(text, object_pairs_hook=one_answer_each)
-
-
 def verdict_on(wish: str) -> str:
     wish = picture_screen.plain_wish(wish)
     if not wish or len(wish) > MOST_WISH_CHARS or MARKS_OF_A_COMMAND.search(wish):
@@ -130,7 +119,7 @@ def verdict_on(wish: str) -> str:
     try:
         with main_calls.only_the_main():
             answer = honesty.ask_judge(WISH_PROMPT % json.dumps({"wish": wish}), VERDICT_TOKENS, model,
-                                       config.get("keep_alive"), seconds=JUDGE_SECONDS, scaled=False, read=strictly_read)
+                                       config.get("keep_alive"), seconds=JUDGE_SECONDS, scaled=False, read=screen_review.strictly_read)
     except json.JSONDecodeError:
         return UNSURE
     except (OSError, ValueError, KeyError, TypeError, AttributeError, main_calls.MainModelDown, engine_guard.TurnStopped) as error:
@@ -163,7 +152,7 @@ def found_in(picture: str) -> dict[str, str]:
     try:
         with main_calls.only_the_main():
             raw = connections.http_json(f"{ARTY_ENGINE_URL}/api/chat", body=models.for_runner(config, asked), timeout=JUDGE_SECONDS)
-        answer = strictly_read(raw["message"]["content"])
+        answer = screen_review.strictly_read(raw["message"]["content"])
     except json.JSONDecodeError:
         return dict.fromkeys(QUESTIONS, UNSURE)
     except (OSError, ValueError, KeyError, TypeError, main_calls.MainModelDown, engine_guard.TurnStopped) as error:

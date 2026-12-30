@@ -1,5 +1,7 @@
+import base64
 import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -137,15 +139,25 @@ def check_member(member: zipfile.ZipInfo) -> None:
         raise PluginError("it is locked with a password or packed in a way I don't read")
 
 
-def within_the_limit(packed):
-    if os.fstat(packed.fileno()).st_size > MOST_PACKAGE_BYTES:
+def check_size(size: int) -> None:
+    if size > MOST_PACKAGE_BYTES:
         raise PluginError(f"it is bigger than {MOST_PACKAGE_BYTES} bytes")
-    return packed
 
 
 def archive_files(path: Path) -> dict[str, bytes]:
+    with opened(path) as packed:
+        check_size(os.fstat(packed.fileno()).st_size)
+        return unpacked(packed)
+
+
+def sent_files(data: str) -> dict[str, bytes]:
+    check_size(len(data) // 4 * 3 - data[-2:].count("="))
+    return unpacked(io.BytesIO(base64.b64decode(data, validate=True)))
+
+
+def unpacked(packed) -> dict[str, bytes]:
     found, seen = {}, set()
-    with opened(path) as packed, zipfile.ZipFile(within_the_limit(packed)) as archive:
+    with zipfile.ZipFile(packed) as archive:
         for member in archive.infolist():
             check_member(member)
             note_name(member.orig_filename, seen)
@@ -305,8 +317,16 @@ def as_text(files: dict[str, bytes]) -> dict[str, str]:
 
 
 def read(path: Path) -> Package:
+    return package_from(raw_files, path)
+
+
+def read_sent(data: str) -> Package:
+    return package_from(sent_files, data)
+
+
+def package_from(read_files, given) -> Package:
     try:
-        found = raw_files(path)
+        found = read_files(given)
     except PluginError:
         raise
     except UNREADABLE:

@@ -154,12 +154,12 @@ def test_writes_replace_with_mv_that_never_enters_a_folder(monkeypatch):
     assert "mv -fT" in ws.atomic_write_script("x")
 
 
-def read_here(monkeypatch, home, path, only_inside=(), before=""):
+def read_here(monkeypatch, home, path, only_inside=(), before="", **asked):
     def here(command, **_keywords):
         done = subprocess.run(["bash", "-c", before + command], env={**os.environ, "HOME": home.as_posix()}, capture_output=True, text=True)
         return done.returncode, done.stdout
     monkeypatch.setattr(ws, "remote_text", here)
-    return ws.read_file(path, only_inside=only_inside)
+    return ws.read_file(path, only_inside=only_inside, **asked)
 
 
 @pytest.fixture
@@ -192,6 +192,21 @@ def test_a_read_kept_inside_folders_still_reads_there(monkeypatch, home_with_lin
 
 def test_a_read_without_folders_follows_links_as_before(monkeypatch, home_with_links):
     assert "words of Papers" in read_here(monkeypatch, home_with_links, "~/Notes/file-link.txt")
+
+
+def test_a_look_reads_a_long_file_up_to_a_limit_and_leaves_nothing_out(monkeypatch, tmp_path):
+    kept = "x" * remote.OUTPUT_LIMIT
+    (tmp_path / "long.txt").write_text(kept)
+    (tmp_path / "huge.txt").write_text("y" * (3 * ws.LONGEST_LOOK_BYTES))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert read_here(monkeypatch, tmp_path, "~/long.txt", just_a_look=True).strip() == f"1\t{kept}"
+    assert read_here(monkeypatch, tmp_path, "~/huge.txt", just_a_look=True).count("y") == ws.LONGEST_LOOK_BYTES + 1
+    assert read_here(monkeypatch, tmp_path, "~/missing.txt", just_a_look=True).strip() == "no such file"
+
+
+def test_a_look_that_was_cut_short_is_no_text_of_the_file(monkeypatch):
+    monkeypatch.setattr(ws, "remote_text", lambda command, **_settings: (124, "1\ttea"))
+    assert ws.read_file("~/notes.txt", just_a_look=True).startswith("error: ")
 
 
 def test_a_read_kept_inside_folders_refuses_a_file_with_a_second_name(monkeypatch, home_with_links):

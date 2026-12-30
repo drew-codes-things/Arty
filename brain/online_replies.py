@@ -1,5 +1,7 @@
 import contextlib
 import contextvars
+import functools
+import http.client
 import logging
 from dataclasses import dataclass, field
 
@@ -9,7 +11,10 @@ import models
 import online_calls
 import online_models
 import online_sharing
+import online_trust
+import reply_steps
 import step_words
+import turn_limits
 import turn_trace
 
 from reply_rules import NOT_FOR_ME
@@ -17,6 +22,10 @@ from reply_rules import NOT_FOR_ME
 log = logging.getLogger("brain.online_replies")
 
 FALLBACK_KEY = "online_fallback"
+TRUST_KEY = "online_trust"
+TRUST_LINES = "online_trust_lines"
+NOTES_KEY = "online_notes"
+HOME_MODEL = "the home model"
 HOME_MODEL_DOWN = "the home model isn't answering"
 FINISHED_AT_HOME = "{label} {reason}" + online_sharing.NOTE_ENDS[0]
 TAKEN_OVER = "The home model isn't answering, so {label}" + online_sharing.NOTE_ENDS[1]
@@ -27,10 +36,15 @@ REFUSED_AT_HOME = ("This message was for {label}, so only looking things up on t
                    "done: {things}.")
 HOME_CAN = online_sharing.OWN_MODEL_START + "{home} can do that:" + PICK_IT
 HOME_CAN_LATER = online_sharing.OWN_MODEL_START + "{home} can do that once it is answering:" + ASK_LATER
+SENT_TO_A_TRUSTED_MODEL = ("This chat, and what I remembered or looked up for it, was sent to {provider}, as {label}"
+                           + online_sharing.TRUSTED_END)
+TRUST_LOST = "{reason}" + online_sharing.TRUST_LOST_END
 NOT_ALL_SEEN = "didn't see all of this chat"
 NOT_SENT = "wasn't sent {kinds}"
 CARRY_ON = ("Your reply was cut off part way. Carry on from exactly where it stopped. Don't repeat any of it and don't "
             "mention the break.")
+NOBODY_ANSWERED = "Neither the online model nor the home model could answer just now. Try again in a moment."
+UNEXPLAINED_FAILURES = (OSError, ValueError, http.client.HTTPException)
 NO_HOME_MODEL = "the main model is an online one, so there is no home model to finish this"
 NOTHING_TO_REPLAY = "an online model's prompt can't be replayed"
 
@@ -50,6 +64,7 @@ class TurnState:
     is_takeover: bool = False
     set_up_at_home: SetUpAtHome = SetUpAtHome()
     sharing: online_sharing.Sharing = field(default_factory=online_sharing.Sharing)
+    trust: online_trust.Trust = field(default_factory=online_trust.Trust)
 
     @property
     def fell_back(self) -> bool:
@@ -64,9 +79,9 @@ _turn: contextvars.ContextVar = contextvars.ContextVar("online_turn", default=No
 
 @contextlib.contextmanager
 def tracked(said=(), is_takeover: bool = False):
-    with online_sharing.for_turn() as sharing:
+    with online_sharing.for_turn() as sharing, online_trust.for_turn(may_be_given=not is_takeover) as trust:
         sharing.said = list(said)
-        state = TurnState(sharing=sharing, is_takeover=is_takeover)
+        state = TurnState(sharing=sharing, is_takeover=is_takeover, trust=trust)
         token = _turn.set(state)
         try:
             yield state
@@ -164,10 +179,29 @@ def answered(body: dict, load_config, send_home, on_text=None) -> dict:
     return finished_at_home(config, body, send_home, state)
 
 
+def is_words_in_a_list(data) -> bool:
+    return isinstance(data, list) and bool(data) and all(isinstance(part, str) for part in data)
+
+
+def is_for_a_program(text: str) -> bool:
+    from crisis import data_in
+
+    data = data_in(text)
+    return turn_limits.wants_data() or data is not None and not is_words_in_a_list(data)
+
+
+def with_note_beside_it(raw: dict | None, note: str) -> dict:
+    with reply_steps.step(step_words.NOTES_FOR_YOU, step_words.plain(note)):
+        return {**(raw or {}), NOTES_KEY: [*(raw or {}).get(NOTES_KEY, []), note]}
+
+
 def with_line(answer: tuple, note: str) -> tuple:
     text, tools_used, raw, client_calls = answer
-    says_it = not client_calls and text != NOT_FOR_ME
-    return text + online_sharing.NOTE_START + note if says_it else text, tools_used, raw, client_calls
+    if client_calls or text == NOT_FOR_ME:
+        return answer
+    if is_for_a_program(text):
+        return text, tools_used, with_note_beside_it(raw, f"({note}"), client_calls
+    return online_sharing.with_note_to_the_person(text, note), tools_used, raw, client_calls
 
 
 def with_note(answer: tuple, note: str, label: str, reason: str) -> tuple:
@@ -207,8 +241,48 @@ def with_left_out_line(answer: tuple, state: TurnState) -> tuple:
     return with_line(answer, LEFT_OUT.format(label=label_of(sharing.model), unseen=" and ".join(unseen))) if unseen else answer
 
 
+def with_trust_lines(answer: tuple, state: TurnState) -> tuple:
+    trust = state.trust
+    if trust.choice is None or not (trust.was_sent or trust.lost):
+        return answer
+    label, provider = trust.choice.label, trust.choice.provider_name
+    lines = [TRUST_LOST.format(reason=trust.lost.format(label=label))] if trust.lost else []
+    lines += [SENT_TO_A_TRUSTED_MODEL.format(provider=provider, label=label)] if trust.was_sent else []
+    text, tools_used, raw, client_calls = answer
+    answer = text, tools_used, {**(raw or {}), TRUST_KEY: {"model": label, "provider": provider, "was_sent": trust.was_sent,
+                                                          "is_lost": bool(trust.lost)}, TRUST_LINES: lines}, client_calls
+    return functools.reduce(with_line, lines, answer)
+
+
+def with_where_it_went(text: str, tools_used: list, raw: dict | None, client_calls: list | None) -> str:
+    told = "\n".join([text, *(raw or {}).get(NOTES_KEY, [])])
+    missing = [line for line in (raw or {}).get(TRUST_LINES, []) if line not in told]
+    return functools.reduce(with_line, missing, (text, tools_used, raw, client_calls))[0]
+
+
+def told_after_a_failure(error: Exception, state: TurnState) -> tuple:
+    if isinstance(error, UNEXPLAINED_FAILURES) and not isinstance(error, main_calls.MainModelDown):
+        log.error("a reply failed after something was sent online", exc_info=error)
+        return with_trust_lines((NOBODY_ANSWERED, [], {}, None), state)
+    told = with_trust_lines((str(error), [], {}, None), state)
+    if isinstance(error, turn_trace.StoppedByTheUser):
+        error.report = told[2]
+    if isinstance(error, main_calls.MainModelDown):
+        return told
+    error.args = told[:1]
+    raise error
+
+
+def who_asks_for_tools(model: str) -> str:
+    state = _turn.get()
+    if state is None or not state.fell_back or online_models.find(model) is None:
+        return model
+    main = main_calls.read_main()
+    return main.name if main else HOME_MODEL
+
+
 def reported(answer: tuple, state: TurnState) -> tuple:
-    answer = with_refused_line(answer, state)
+    answer = with_trust_lines(with_refused_line(answer, state), state)
     if not state.fell_back:
         return with_left_out_line(answer, state)
     note = FINISHED_AT_HOME.format(label=state.failed_label, reason=state.failed_reason)
@@ -218,5 +292,5 @@ def reported(answer: tuple, state: TurnState) -> tuple:
 def reported_takeover(answer: tuple, state: TurnState, choice: online_models.Choice) -> tuple:
     if state.fell_back:
         return reported(answer, state)
-    answer = with_left_out_line(with_refused_line(answer, state), state)
+    answer = with_left_out_line(with_trust_lines(with_refused_line(answer, state), state), state)
     return with_note(answer, TAKEN_OVER.format(label=choice.label), choice.label, HOME_MODEL_DOWN)

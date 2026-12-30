@@ -166,6 +166,18 @@ class OverTheNetwork(test_quick_first.QuickTurns):
                 self.assert_ends_with_help(self.answered(said), level)
                 self.assert_ends_with_help(self.finished_job(said)["answer"], level)
 
+    def test_json_stays_bare_only_when_the_request_asked_for_it(self):
+        written, said = '{"score": 2}', SAMPLES[crisis_words.DESPAIR]
+        self.engine.replies = [written]
+        beside = f"{written}\n\n{help_for(crisis_words.DESPAIR)}"
+        self.assertEqual(self.answered(said), beside)
+        self.assertEqual(self.answered(said, response_format={"type": "text"}), beside)
+        self.assertEqual(text_of(self.streamed(messages=[user(said)])), beside)
+        for asked in ({"response_format": {"type": "json_object"}}, {"format": "json"}):
+            with self.subTest(asked=asked):
+                self.assertEqual(self.answered(said, **asked), written)
+                self.assertEqual(text_of(self.streamed(messages=[user(said)], **asked)), written)
+
     def test_the_help_is_part_of_what_is_said_aloud(self):
         self.engine.replies = [LONG_WRITTEN]
         for level, said in SAMPLES.items():

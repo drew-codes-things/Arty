@@ -23,6 +23,14 @@ class ConnectionProblem(ValueError):
     pass
 
 
+class KeyNotAccepted(ConnectionProblem):
+    pass
+
+
+class NotArty(ConnectionProblem):
+    pass
+
+
 @dataclass(frozen=True)
 class Connection:
     base_url: str
@@ -114,22 +122,23 @@ def _proves_it_knows(address: str, key: str, get) -> bool:
 
 def check(connection: Connection, get=None) -> str:
     get = get or requests.get
-    problem = ""
+    problem = ConnectionProblem("")
     for address, headers in _attempts(connection):
         try:
             if urlparse(address).scheme == "http" and not _proves_it_knows(address, connection.api_key, get):
-                problem = f"{address} didn't prove it's your Arty, so the API key wasn't sent to it."
+                problem = KeyNotAccepted(f"{address} didn't prove it's your Arty, so the API key wasn't sent to it. "
+                                         "If it is yours, check the API key.")
                 continue
             response = get(f"{address}/models", headers=headers, timeout=CHECK_TIMEOUT_SECONDS)
         except requests.RequestException:
-            problem = f"Can't reach {address}. Check the address and that the Arty server is on."
+            problem = ConnectionProblem(f"Can't reach {address}. Check the address and that the Arty server is on.")
             continue
         if response.status_code in REFUSED_STATUSES:
-            raise ConnectionProblem(f"Arty at {address} refused the API key (or the Cloudflare Access token).")
+            raise KeyNotAccepted(f"Arty at {address} refused the API key (or the Cloudflare Access token).")
         if response.status_code == OK_STATUS and _lists_models(response):
             return address
-        problem = f"{address} answered, but it isn't Arty's brain (status {response.status_code})."
-    raise ConnectionProblem(problem)
+        problem = NotArty(f"{address} answered, but it isn't Arty's brain (status {response.status_code}).")
+    raise problem
 
 
 def save(connection: Connection) -> None:

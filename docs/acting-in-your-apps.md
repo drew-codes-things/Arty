@@ -43,10 +43,16 @@ app you are using (desktop, phone or starfire):
 - The question always shows everything: every address it goes to, the subject and the whole text of an email; the
   title and exact day and time of an event (and the old time when moving one); the name, size and folder of a file,
   or the whole text when it is text Arty wrote; who can open a share link and until when.
+- Letters nobody can see, such as a zero-width space or one that turns the reading direction round, are shown as a
+  mark like `[U+200B]` in every question.
 - Only a plain yes as your very next message lets it happen ("yes", "ok", "go ahead", "send it"). "Yes but change
   the subject" is not a yes.
 - The yes covers exactly what the question showed. If Arty then tries anything different, even one word of the
-  email, it asks again instead.
+  email, it asks again instead. The brain notes the exact tool and its arguments when it asks and compares those, not
+  the wording of the question, so another space or line break asks again too. A yes later than a day asks again.
+  When it asks again it says why: what changed (such as "command"), or that it can't find what your yes was about,
+  because an app without a chat id cut or edited the start of the chat. After the third change in a row, or when it
+  can't find it a second time, it does nothing, stops asking and says so.
 - Emails Arty sends are at most 4000 characters, and text it saves to Drive is at most 4000 characters, so the
   whole thing always fits in the question. For longer ones it saves a draft.
 
@@ -172,7 +178,7 @@ The address must be `https`, or `http` on this machine or the home network. The 
 ## Home Assistant
 
 Arty can read the devices in your home and change one after your yes: "is the study heater on?", "set the desk lamp to
-40%", "pause the kitchen speaker", "run the evening scene". It is off until you set it up, and it only ever sees the devices you list and, before it
+40%", "pause the kitchen speaker", "run the evening scene". It is off until you set it up, and it only ever uses the devices you tick and, before it
 runs a scene or group, the devices in it.
 
 - **Every change asks first**, with the device, its id and what will happen. A scene's question lists what it covers,
@@ -184,7 +190,7 @@ runs a scene or group, the devices in it.
 - **Arty says a device changed only after reading it back.** It asks Home Assistant for the change, reads the device for up
   to 10 seconds, and tells you what it reads. If the device didn't follow or can't be read, Arty says so. For a scene it
   only says that Home Assistant ran it.
-- **Devices that can do harm are read only** until you turn that one device on for changes, by its id: heat, cooking,
+- **Devices that can do harm are read only** until you give that one device its second tick: heat, cooking,
   water, gas, locks, doors, gates, garages, blinds, alarms, cameras, medical devices, mains plugs and relays, and anything
   Arty can't recognise. When unsure it counts the device as one of these.
 - **A device counts as harmless only when its kind and its name both say so.** Home Assistant says what kind each device is.
@@ -229,26 +235,45 @@ runs a scene or group, the devices in it.
 
 1. In Home Assistant, make a **long-lived access token** on your profile page (Security). A token can do everything its user can,
    so make it as a user who isn't an administrator.
-2. Find the entity ids of the devices Arty may use under **Settings > Devices & services > Entities**, for example
-   `light.kitchen`.
-3. Run `bin/set-own-apps` and fill in the Home Assistant lines, or add them to `/srv/ai/secrets/own-apps.env`:
+2. Run `bin/set-own-apps` and fill in the address and the token, or add them to `/srv/ai/secrets/own-apps.env`.
+3. In the app, open **Arty's settings > Home devices** and tick the devices Arty may use
+   ([changing settings in the apps](settings-in-apps.md#switching-it-on) has to be on).
+
+**The page lists what Home Assistant has**: each device's name, room and kind, and what Arty may do with it. Nothing is ticked at
+the start, and at most 60 can be. With more than 20 devices there is a search. A device that can do harm (a lock, a garage door, an alarm, an
+oven, a heater, anything Arty can't recognise) shows a **second tick** once the first is on. Without it Arty only reads that device.
+Saving a second tick asks you once more and needs Arty's own key typed again, and Arty still asks every time before it changes the device.
+Each change is under **Earlier changes**, where you can undo it.
+
+- **Rooms** only show when the token belongs to an administrator, as Home Assistant tells them to nobody else. Everything else works
+  without them, so a token of an ordinary user stays the safer choice.
+- When Home Assistant is off, refuses the token or doesn't answer within 10 seconds, the page says which, and shows just the
+  devices you ticked, so you can still untick them.
+- At most 1000 devices are shown: the ticked ones first, then those Arty could change.
+- Names from Home Assistant are shown as plain text and shortened.
+
+The settings on the server:
 
 | Setting | Meaning |
 |---|---|
 | `OWN_HOME_ASSISTANT_URL` | Home Assistant's address, for example `http://<its IP address>:8123`. `https`, or `http` with an IP address on your home network (a name like `homeassistant.local` needs `https`) |
 | `OWN_HOME_ASSISTANT_KEY` | The long-lived access token |
-| `OWN_HOME_ASSISTANT_DEVICES` | The entity ids Arty may read, and change if they can do no harm, separated by commas, at most 60. Empty means none |
-| `OWN_HOME_ASSISTANT_CHANGES` | The entity ids of devices that can do harm which Arty may change after your yes. **Warning:** a mistake or a trick can then burn, flood or let someone in, so name only devices you accept that risk for. Empty or `none` means none |
-| `OWN_HOME_ASSISTANT_THERMOSTATS` | Thermostats Arty may set after your yes, each with its range: `climate.hall:17-21`. Empty or `none` means none |
+| `OWN_HOME_ASSISTANT_DEVICES` | Only counts until you save the page in the app. The entity ids Arty may read, and change if they can do no harm, separated by commas, at most 60. Empty means none |
+| `OWN_HOME_ASSISTANT_CHANGES` | Only counts until you save the page in the app. The entity ids of devices that can do harm which Arty may change after your yes. **Warning:** a mistake or a trick can then burn, flood or let someone in, so name only devices you accept that risk for. Empty or `none` means none |
+| `OWN_HOME_ASSISTANT_THERMOSTATS` | Always set here, not in the app. Thermostats Arty may set after your yes, each with its range: `climate.hall:17-21`. Empty or `none` means none |
 
 The token is kept with the other secrets, sent only to that address, never followed to another one, and never shown or
-logged. Over plain `http` it crosses your home network unprotected. To take a device away from Arty, remove it from the list.
+logged. Over plain `http` it crosses your home network unprotected. To take a device away from Arty, untick it.
+
+**If you listed devices in that file before**, they show as ticked, and the page takes over from both lists at its first save.
+A device that is only in `OWN_HOME_ASSISTANT_CHANGES`, such as a lock in a scene, isn't shown as ticked and loses its right to be
+changed then: give it both ticks if you want to keep it.
 
 To delete the token, open your profile page in Home Assistant, choose **Security**, and delete it under **Long-lived access
 tokens**: it stops working at once. Then remove the `OWN_HOME_ASSISTANT_KEY` line from `/srv/ai/secrets/own-apps.env`, and Arty
 stops offering these tools.
 
-To talk to Arty from a Home Assistant voice device, see [Arty for Home Assistant](../extensions/home-assistant/README.md).
+**Home Assistant's own voice devices can talk to Arty too.** That is set up apart from this page, with a key that may only chat: see [Arty for Home Assistant](../extensions/home-assistant/README.md).
 
 ### Known Gaps
 
@@ -264,8 +289,7 @@ To talk to Arty from a Home Assistant voice device, see [Arty for Home Assistant
 
 ## Known Gaps
 
-- Times like "in 2 hours" change between the question and your yes, so Arty asks again. Give a day and a clock
-  time ("Friday 7pm", "25 Dec 14:00").
+- Times like "in 2 hours" count from the question, not from your yes: the event gets the time the question showed.
 - Sent emails are not copied to a Sent folder by Arty when it uses the optional mailbox settings; most providers do
   that themselves. Through Gmail they land in Sent as usual.
 - A Gmail reply goes to whoever sent the newest message in that conversation, which is you if you answered last:

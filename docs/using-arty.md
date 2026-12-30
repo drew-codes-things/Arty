@@ -8,8 +8,10 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
 - **In the browser**: [starfire.ai](https://github.com/drew-codes-things/starfire.ai) works with Arty. In starfire,
   Settings → Connections → "Add API provider" → "Other (OpenAI-compatible)", with the brain's address
   (`http://<AI_ADDRESS>:8081/v1`) and `ARTY_API_KEY`, then pick `Arty` (the main model; the old name `assistant-core` still works).
+  A browser chat like this sends no app name. A "yes" there allows a risky step unless `only_named_apps_approve` is on
+  ([Only the taught voice](../voice/README.md#only-the-taught-voice-off-unless-asked-for)).
 - **Models**: on the brain's container, `ai-pull <model>` downloads one (no arguments: suggestions), `ai-models`
-  lists them and `ai-use <model>` switches Arty's main model. Or tell Arty "switch to <model>" in any app;
+  lists them, says whether the [fixed start of a prompt](how-it-works.md#the-fixed-start-of-a-prompt) is used, and `ai-use <model>` switches Arty's main model. Or tell Arty "switch to <model>" in any app;
   any installed model that can use tools is accepted (list some in `arty_models` in `brain.json` to limit them). Only models that can use tools can run Arty, unless you run
   `ai-toolless on`. Hugging Face GGUFs work too: `ai-pull hf.co/<user>/<repo>:Q4_K_M` installs one under a short
   name read from the file (such as `qwen3-8b-q4km`), and `ai-pull bonsai2.5-27b-ptq1 --from hf.co/<user>/<repo>:<quant>`
@@ -64,8 +66,15 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   (under three minutes, never while the card is training). The result in Updates says how closely its work is checked:
   strict (Arty's rules decide, as for every model that was never checked), assisted (the model decides, the rules check it)
   or trusted (the rules only log). A repaired tool call, an empty reply or you saying a reply was wrong drops that part one
-  level, and only a new check-up raises it. Fact checks stay strict whatever the score. Safety checks, your approval,
+  level, and only a new check-up raises it. A model that was never checked, or is strict on tool calls, reading your answers
+  or dates and numbers, asks before every step that changes something and is shown fewer tools
+  ([the tiers](limitations.md)); the More page of the iPhone app says which tier the model in use is in. Fact checks stay strict whatever the score. Safety checks, your approval,
   secrets and who may change facts about you never move.
+  After an update Arty starts one check-up of the main model by itself when it has none for the new version: once, only
+  when nobody has used Arty for five minutes and no job is waiting, and only for a model on your own engine, never an
+  online one. When you start using Arty it stops between two questions and starts again once Arty is idle.
+  `"check_up_after_update": false` in `brain.json` turns this off, and an update keeps that choice. `0`, `null` and
+  `"false"` turn it off too, and so does anything else that isn't `true`, with a line in the log.
 - **Safety check time**: `safety_check_seconds` in `brain.json` (300 unless set, not scaled by
   `side_job_seconds_scale`) is how long the safety check may take, including the wait while background GPU work holds
   `jobs.gpu_lock` and loading the main model back onto the card. A request that needs the check and can't get it in
@@ -100,6 +109,9 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   plain chat, with no Arty persona, tools or memory.
 - **Approvals**: in chat Arty asks and acts when you say yes; for background tasks, Updates in the phone and desktop
   apps shows Approve and Deny. The rules are under `approval` in `brain.json`.
+  After Arty has read a page, an email or a file, it also asks before it deletes a note you didn't name yourself, and the
+  question shows which note it is. The same goes once it has looked at a note that holds text from a page, an email or a
+  recording. A click on a website's button that deletes something or ends an account always asks first.
 - **Picking a chat up days later**: the apps send when each message was written, so a reminder for "tomorrow" in Friday's message
   still lands on Saturday when you reply on Monday. If you say yes on Monday to something that was for Saturday, Arty
   doesn't do it: it says the day has passed and asks when you want it instead. A chat with no dates in it just carries
@@ -151,6 +163,13 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
 - **Answer later page**: More, then Answer later on the iPhone, or the Later tab on the desktop. It lists the questions
   and jobs this device is waiting for, their place in line and when they start. Answer next moves a question to the
   front, and Open the answer shows a finished one.
+- **Check-ins page**: More, then Check-ins on the iPhone lists the chats Arty starts by itself. Switch one off or on, tap
+  Start for the one that waits, or Skip to leave it out. You make and change them by saying so in a chat
+  ([background jobs](background-jobs.md#check-ins)).
+- **Replies read aloud on the iPhone**: after a question by microphone, or always with More, then Read Arty's replies aloud.
+  Arty then writes for the ear: a short first sentence at once for everyday questions, the rest sentence by sentence, and
+  when it takes long one line about how far it is. Those lines aren't kept. What its tools found is folded under the
+  reply until you close the app. A call works the same way.
 - **Why a reply was good or bad**: after a thumbs up or down you can add a reason, or skip it.
 - **Persona file**: More, then Persona file in the iPhone web app saves Arty's persona, how it talks and, if you tick the
   box, its memory as one file, or loads one from someone else. You see everything the file would change before you use
@@ -301,6 +320,13 @@ Arty then says so where the rule keeps a reply at home, and in the brain's log w
 nothing goes online automatically. To keep only one topic home, say: keep \<topic> at home."
 
 - A "never online" rule wins over a rule that sends something online. It looks at every message you sent in the chat.
+- It also finds the word in a file name or in data: "chess2024.pdf", "my_chess.pdf", "my%20chess.pdf", "ChessClub.pdf" and
+  JSON inside JSON. A digit, an underscore and a capital after a small letter end a word, and look-alike letters and
+  invisible characters don't hide one. Nor do colour codes, whether they start with a real escape character, a written one (such
+  as \x1b, \33, \e, ^[ or &#27;) or none at all ("[31mchess[0m"), nor a trade mark sign or Chinese letters around it. It isn't
+  found when small letters are stuck to it with nothing in between, as in "mychess", or in a pair of brackets that reads like a
+  name: "[mchess]". A longer ordinary word doesn't count: "art" isn't found in "party". A single line of
+  more than 100,000 characters, or one escaped more than 5 times over, counts as being about the topic.
 - Arty can't see that a misspelt topic means another word: "never send boliers online" doesn't cover boilers. It reads
   rules in English only.
 
@@ -319,6 +345,48 @@ this topic at home and that you picked an online model.
 - The steps of a reply show the model and the reason. Coding agents, background jobs, messages
   with a picture, recording or file, and quick replies that need no model (a sum, a reminder, the weather) are not sorted.
   When an app runs its own tools, the later steps stay on the model chosen for the message.
+
+## Taking over Arty's own PC
+
+In the [full setup](setup.md#6-artys-pc) Arty has a computer of its own. You can watch its screen and use its mouse and keyboard from your
+iPhone, for a step you'd rather do yourself: signing in to a website, solving a "are you human" check, or closing something
+Arty got stuck on.
+
+**Before the first time:** it is off until you add this to Arty's settings file on the server, `/srv/ai/brain/brain.json`
+(`/srv/ai/brain/live-settings/brain.json` if the brain has [its own account](setup.md#its-own-account)):
+
+```json
+"pc_takeover": {"enabled": true}
+```
+
+The iPhone needs Arty's own key, or remote control switched on for it. Only the iPhone app has the page for now, not
+the Android app or Arty Desktop.
+
+**How:**
+
+1. Open **More > Arty's PC** and tap **Watch**. You see the screen as it is now. Watching changes nothing.
+2. Tap **Take over**, then **Tap again to take over**. If Arty is in the middle of a step there, it finishes that first. After a
+   minute the step is ended instead.
+3. Touch the picture to use the mouse. Switch on **Tap is a right click** for the other mouse button. Write in the text box below to
+   type.
+4. Tap **Hand back** when you are done.
+
+**What it means:**
+
+- While you have the PC, Arty does nothing there. It can still chat with you and work elsewhere, and its tasks on that PC wait.
+- Closing the page or losing the connection doesn't give the PC back. Arty waits until you open the page again and tap
+  **Hand back**.
+- After that Arty looks at the screen afresh, and asks again for anything you had said yes to before.
+- What you type isn't kept or shown to Arty. What you leave on the screen is there for it to see, so close anything private
+  first. A website you signed in to stays signed in, and Arty can use it.
+
+## Waking your PC
+
+Arty can switch on your own PC when it is off or asleep. Say "turn on my PC". Arty asks first, every time, and then sends the
+PC a signal over your home network. It can't see whether the PC really came on, so give it a minute or so and look.
+
+Arty only offers this once you have told it which PC to wake: [how to set it up](setup.md#waking-your-pc). It works in a
+chat, not in a job Arty does by itself later.
 
 ## Safety
 

@@ -47,7 +47,7 @@ itself and [Arty for your browser](../../extensions/browser/README.md).
   Kokoro on this PC when it doesn't. Kokoro loads the first time it has to speak and is let go after 10 minutes without
   speaking (`tts.kokoro.idle_unload_seconds`), which gives about 600 MB back. If `models/kokoro/kokoro-v1.0.int8.onnx`
   (about 90 MB, fetched with `./download-kokoro.sh light`) is there it is used instead of the 325 MB model. Click the
-  orb or press **Ctrl+Shift+Space** to talk; tap the orb or press Esc to stop it talking. **WAKE** listens for
+  orb or press **Ctrl+Shift+Space** to talk; tap the orb or press Esc to stop it. **WAKE** listens for
   "Arty, ..." hands-free. The names it answers to are the one wake word list kept on the brain
   (`GET`/`PUT /v1/wake-words`), shared with the room speakers and the headset: **Wake words...** in the tray menu edits
   it, and the change reaches every device within a minute. This computer keeps the last list it was sent in
@@ -55,6 +55,15 @@ itself and [Arty for your browser](../../extensions/browser/README.md).
   uses the built-in names (Arty, Artie, Arti, Ardy, Hearty, Harty). On the first start with no saved list, a `wake.words`
   entry in an older `arty_config.yaml` is copied to the shared list once, but only while the brain still has the
   built-in list (the log says which happened); after that it is no longer read.
+- **Noticing when you've finished speaking** - a clear drop in loudness ends what you say, for the microphone button
+  (after `listen.pause_ms`), the wake word and talking over Arty. With `silero_vad.onnx` and `smart-turn-v3.2-cpu.onnx`
+  in `models/turn/` (beside `arty_config.yaml`), a small model also listens to how your words end. If they sound
+  unfinished, Arty waits up to 0.9 s longer, once per request, so a few more words still fit in, and no sound in
+  the room makes that longer. A request that starts after a pause behind the wake word is always kept whole. Without the files, or with **Simple** chosen under **Wake words...** in the tray
+  menu (`listen.finished_speaking`), there is no extra wait. The panel and the log say which way is in use and why. Arty
+  does not offer these files for download yet, and it refuses a file whose SHA-256 is not the one in
+  `voice/fetch-models.sh`. The models only run once a sound is loud enough to be speech, not in silence. Not tried with a
+  real voice.
 - **Thinking steps** - while Arty works, a line in the chat names the step it is on; click it (or press Enter or
   Space) for a **Summary** of every step, with search words and pages, which open in your browser. The finished reply
   keeps it as **Thought for 12s**, stored with the chat history on this computer and cleared with it. It needs a brain
@@ -63,6 +72,15 @@ itself and [Arty for your browser](../../extensions/browser/README.md).
   time zone; held notifications arrive as one summary, with the always-allowed alerts listed) and its watchers (model
   servers, CI runs, jobs, speed, graphics memory, queue and disk), through the local service's `/quiet-hours` and
   `/watchers` routes, which pass on to `/v1/quiet-hours` and `/v1/watchers`.
+- **Check-ins** - a [check-in](../../docs/background-jobs.md#check-ins) that waits shows above the message box with
+  **Start** and **Skip**; starting it opens a new conversation. **Check-ins...** in the tray menu lists them, pauses and
+  resumes them, and has the switch **Let Arty ring on this computer** (off by default) for those you asked for as a voice
+  call. It never rings while you present, are in a call with Arty or get an answer.
+- **Live camera** - off until it is switched on in Arty's settings file. The camera button by the message box asks once, then Arty watches through the webcam
+  while you talk, with a red sign and Stop at the top of the window. See [the live camera](../../docs/live-camera.md).
+- **Arty's PC and Arty's settings** - in the tray menu, the same pages as on the iPhone: watch Arty's own PC and take it
+  over, and [change Arty's settings](../../docs/settings-in-apps.md). A key you type there is used while the page is open
+  and not kept. `node tools/copy-iphone-pages.js` in `app/` writes them anew after a change to the iPhone's.
 - **Presentation mode** - for showing Arty to other people. The screen chip beside the orb, or **Ctrl+Shift+P** while
   the window is in front, hides the Memory, Updates, Later and Undo views, the chat history on screen, the read-aloud chip, desktop
   notifications and spoken updates, models from the private add-on, addresses in error messages and tooltips, and the
@@ -220,10 +238,12 @@ Open `Arty-1.9.0-x64.dmg` (Intel Macs) or `Arty-1.9.0-arm64.dmg` (Apple Silicon)
 `-mac.zip` of the same app is there too. The app is not notarised, because that needs a paid Apple developer account,
 so macOS blocks it the first time:
 
-1. Open Applications, right-click **Arty** and choose **Open**, then **Open** again in the dialog.
-2. If macOS 15 or later only offers **Done**, open **System Settings > Privacy & Security**, scroll to the message
-   about Arty and choose **Open Anyway**, then confirm with your password.
-3. Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/Arty.app`.
+1. Open Arty from Applications and choose **Done** (not the button that moves it to the Trash).
+2. Open **System Settings > Privacy & Security**, scroll down to **Security**, choose **Open Anyway** beside the message
+   about Arty, then **Open Anyway** again, and confirm with your password or Touch ID. The button goes away about an hour
+   after a try: open Arty again to bring it back.
+3. On macOS 14 or older, right-click **Arty** and choose **Open**, then **Open** again, does the same.
+4. Or, in Terminal: `xattr -dr com.apple.quarantine /Applications/Arty.app`.
 
 Never turn Gatekeeper off for this. Arty asks for the microphone the first time you talk to it, the camera when it first uses it, and
 **System Settings > Privacy & Security** is where **Screen Recording** and **Accessibility** are allowed so it can
@@ -295,6 +315,8 @@ the source setup and the AppImage's bundled Python 3.12.14, with the brain on th
 Windows 10 Pro 22H2 (build 19041) in a virtual machine, with the installer's bundled Python 3.12.10 and Electron 44.
 Typing, clicking, screenshots, window moves and the command tool were run on its real desktop. A machine with a
 microphone, speakers, Wi-Fi, Bluetooth, a screen with brightness control and a Windows 11 install have not been tried.
+
+macOS: tried on an Intel Mac. Not tried on Apple Silicon.
 
 ## License
 

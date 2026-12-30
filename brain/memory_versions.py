@@ -213,6 +213,20 @@ def is_latest(versions: list[dict], snapshot: list[dict]) -> bool:
     return bool(versions) and versions[-1].get("hash") == fingerprint(snapshot)
 
 
+def latest_id() -> int:
+    try:
+        versions = stored_versions()
+    except OSError as error:
+        log.warning("memory: couldn't read which version is the latest: %s", type(error).__name__)
+        return 0
+    return versions[-1]["id"] if versions else 0
+
+
+def was_name_gone_since(name: str, version_id: int) -> bool:
+    return any(version["id"] > version_id and all(entity["name"] != name for entity in version["entities"])
+               for version in stored_versions())
+
+
 def seen(snapshot: list[dict]) -> None:
     with _versions_lock:
         versions = stored_versions()
@@ -307,6 +321,19 @@ def note_forgotten(forgotten: list[tuple[str, str]]) -> None:
         return
     marks = list(dict.fromkeys([*stored_marks(), *(mark(key, name, fact) for name, fact in forgotten)]))
     write_privately(forgotten_file(), json.dumps({"marks": marks[-MOST_FORGOTTEN_MARKS:]}))
+
+
+def remember_again(name: str, fact: str) -> None:
+    try:
+        with _versions_lock:
+            marks = stored_marks()
+            if not marks:
+                return
+            key = recall_left_out.read_key()
+            taken_back = {mark(key, linked, fact) for linked in name_chain(name, known_renames())}
+            write_privately(forgotten_file(), json.dumps({"marks": [item for item in marks if item not in taken_back]}))
+    except (recall_left_out.KeyUnavailable, OSError) as error:
+        log.error("memory: couldn't take the forgotten mark off a fact that was put back: %s", type(error).__name__)
 
 
 def forget(forgotten: list[tuple[str, str]], now: float | None = None) -> None:

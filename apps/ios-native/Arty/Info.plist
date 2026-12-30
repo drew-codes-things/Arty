@@ -49,7 +49,7 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Arty uses the camera to scan your setup code and when you ask Arty to look at something.</string>
+	<string>Arty uses the camera to scan your setup code, when you ask Arty to look at something and while you have the live camera on.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Arty connects to your Arty server on your local network.</string>
 	<key>NSMicrophoneUsageDescription</key>

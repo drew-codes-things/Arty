@@ -166,6 +166,7 @@ class CardsReadably(unittest.TestCase):
     def test_nothing_is_shown_outside_a_spoken_turn_or_for_unlocking_tools(self):
         self.assertIsNone(result_cards.show_result(CALL_ID, GIT_TOOL, DIFF))
         self.assertEqual(self.shown("unlocked the git tools", tool="use_tools"), [])
+        self.assertEqual(self.shown("The question is on their screen. Wait for the answer.", tool="ask_user"), [])
         self.assertEqual(self.shown("   "), [])
 
     def test_a_spoken_turn_is_a_voice_client_a_voice_mode_note_or_the_spoken_flag(self):

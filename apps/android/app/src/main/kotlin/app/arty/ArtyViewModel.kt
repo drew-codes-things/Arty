@@ -30,12 +30,20 @@ import app.arty.core.ArtyException
 import app.arty.core.ArtyTask
 import app.arty.core.Cancellable
 import app.arty.core.CalendarEvent
+import app.arty.core.CheckIn
+import app.arty.core.CheckInStart
+import app.arty.core.CheckIns
 import app.arty.core.ChatIds
+import app.arty.core.ChatJob
 import app.arty.core.ConfidenceSetting
 import app.arty.core.DrawnPicture
 import app.arty.core.Delivery
 import app.arty.core.Handover
 import app.arty.core.Outbox
+import app.arty.core.ScreenPlan
+import app.arty.core.ScreenReport
+import app.arty.core.ScreenReading
+import app.arty.core.ScreenReadings
 import app.arty.core.Snooze
 import app.arty.core.SnoozeChoice
 import app.arty.core.SnoozeRefused
@@ -59,7 +67,10 @@ import app.arty.core.OpenSteps
 import app.arty.core.ReplySteps
 import app.arty.core.Timeline
 import app.arty.core.RatingOutcome
+import app.arty.core.UndoEntry
+import app.arty.core.UndoList
 import app.arty.core.UndoOutcome
+import app.arty.core.UndoPage
 import app.arty.core.WaitNote
 import app.arty.core.Lecture
 import app.arty.lectures.LectureRecorder
@@ -74,19 +85,27 @@ import app.arty.core.MemoryVersion
 import app.arty.core.MemoryWarning
 import app.arty.core.ModelOption
 import app.arty.core.Schedule
+import app.arty.core.SpeechQueue
+import app.arty.core.Spoken
+import app.arty.core.SpokenTurn
 import app.arty.core.TurnReport
 import app.arty.core.TurnStatus
 import app.arty.core.batteryNote
 import app.arty.core.recentWindow
 import app.arty.core.sentSeconds
 import app.arty.core.withDeviceNote
+import app.arty.core.withScreenNote
 import app.arty.data.Conversation
 import app.arty.data.ConversationStore
 import app.arty.data.MessagePatch
 import app.arty.data.Retries
+import app.arty.phone.InstalledApp
+import app.arty.phone.ScreenService
+import app.arty.phone.ScreenSwitch
 import app.arty.data.identity
 import app.arty.data.StoredMessage
 import app.arty.notify.Announcements
+import app.arty.notify.CheckInCalls
 import app.arty.notify.LiveConnection
 import app.arty.core.PhoneAction
 import app.arty.core.ArtyClient
@@ -120,9 +139,11 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     private companion object {
         const val HISTORY_MESSAGES = 14 // sent with each message: 14 to 21 (see recentWindow)
         const val HISTORY_STEP = 8
-        const val POLL_MS = 1_500L
         const val GIVE_UP_MS = 20 * 60 * 1000L
         const val LATER_KEY = "later"
+        const val UNDO_KEY = "undo"
+        const val CHECK_IN_CHAT_TITLE = "Check-in"
+        const val NO_READ_ALOUD = "Read-aloud isn't available: install or enable a text-to-speech engine in Android settings."
         const val NOT_FOUND = 404
         const val PREFS = "arty"
         const val PREF_AUTO_SPEAK = "autoSpeak"
@@ -168,6 +189,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     /** The reply's first sentences, shown (and read out, when replies are spoken) while Arty writes the rest. */
     var partialReply by mutableStateOf<String?>(null); private set
     private var spokenEarly = ""
+    var busyLine by mutableStateOf<String?>(null); private set
     var liveSteps by mutableStateOf<Timeline?>(null); private set
     var countedFrom by mutableStateOf<Long?>(null); private set
     var openSteps by mutableStateOf<OpenSteps?>(null); private set
@@ -192,6 +214,43 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     fun openPhoneAction(action: PhoneAction) {
         if (action.kind == PhoneAction.CAMERA) return requestPhoto(action)
         phoneRequest = action
+    }
+
+    private var screenChatId: String? = null
+    private val screenReadings = ScreenSwitch.readings
+
+    fun screenReadingOf(plan: ScreenPlan): ScreenReading? = screenReadings.of(plan, current.id, SystemClock.elapsedRealtime())
+
+    fun workScreen(plan: ScreenPlan, app: InstalledApp) {
+        val card = screenReadings.useFor(plan, app.packageName, current.id, SystemClock.elapsedRealtime()) ?: return askToLookAgain(plan)
+        screenChatId = current.id
+        ScreenService.start(plan, app, card.shownBefore, ::tellWhatTheScreenShowed)?.let { notice = it }
+    }
+
+    fun askToLookAgain(plan: ScreenPlan) {
+        if (thinkingSince != null || heldMessage() != null) {
+            notice = ScreenReadings.OUT_OF_DATE
+            return
+        }
+        sayForTheScreen(ScreenReadings.askToLookAgain(plan.app))
+    }
+
+    private fun tellWhatTheScreenShowed(report: ScreenReport) {
+        val reading = screenReadings.keep(report, screenChatId.orEmpty(), SystemClock.elapsedRealtime())
+        val isBusy = current.id != screenChatId || thinkingSince != null || heldMessage() != null
+        if (report.isInterrupted || isBusy) {
+            notice = report.inTheChat()
+            return
+        }
+        sayForTheScreen(report.inTheChat(), report.note(reading?.number))
+    }
+
+    private fun sayForTheScreen(words: String, note: String = "") {
+        val turnId = UUID.randomUUID().toString()
+        screenReadings.keepNote(turnId, note)
+        update(current.copy(messages = current.messages +
+            StoredMessage("user", words, System.currentTimeMillis(), turnId = turnId, delivery = Delivery.SENDING, isTyped = false)))
+        startTurn()
     }
 
     var photoRequests by mutableStateOf(0); private set
@@ -298,6 +357,9 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var speakNextReply = false
     private var ttsReady = false
+    private var ttsAnswered = false
+    private var sayOnceReady: Spoken? = null
+    private val speech = SpeechQueue()
     private var utterances = 0
     @Volatile private var lastUtterance = ""
     private lateinit var tts: TextToSpeech
@@ -315,6 +377,9 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
                     override fun onError(utteranceId: String?) = finishedSpeaking(utteranceId)
                 })
             }
+            ttsAnswered = true
+            sayOnceReady?.let { say(it, TextToSpeech.QUEUE_FLUSH) }
+            sayOnceReady = null
         }
         conversations = store.list()
         current = Conversation(model = newChatModel())
@@ -539,8 +604,10 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun startTurn() {
         val recent = recentWindow(current.messages.filterNot { it.failed }, HISTORY_MESSAGES, HISTORY_STEP) { it.role == "user" }
-            .map { ChatMessage(it.role, it.content, it.attachments, sentSeconds(it.time)) }
-        val history = withDeviceNote(if (inCall) listOf(ChatMessage("system", CALL_INSTRUCTIONS)) + recent else recent, deviceNote())
+            .map { ChatMessage(it.role, it.content, it.attachments, sentSeconds(it.time), it.isTyped) }
+        val noted = withDeviceNote(if (inCall) listOf(ChatMessage("system", CALL_INSTRUCTIONS)) + recent else recent, deviceNote())
+        val history = withScreenNote(noted, screenReadings.noteOf(current.messages.lastOrNull()?.turnId))
+        val mayTellApps = !inCall && ScreenSwitch.isReady(getApplication())
         thinkingSince = SystemClock.elapsedRealtime()
         turnChanged()
         noteWaitWhileSending()
@@ -548,10 +615,12 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         askedThinking = turnMode.thinks
         val conversationId = current.id
         val turnId = current.messages.lastOrNull()?.turnId
+        val isSpoken = speakNextReply || inCall
+        val workApps = if (mayTellApps) ScreenSwitch.tickedNames(getApplication()) else null
         waitJob = viewModelScope.launch {
             val jobId = try {
                 withContext(Dispatchers.IO) { client.startChat(history, current.model, ChatIds.plain(conversationId), turnMode,
-                    ConfidenceSetting.forTurn(confidenceOn, confidencePercent), turnId) }
+                    ConfidenceSetting.forTurn(confidenceOn, confidencePercent), turnId, workApps, isSpoken) }
             } catch (error: ArtyException) {
                 failStart(conversationId, error)
                 return@launch
@@ -679,6 +748,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun awaitReply(conversationId: String, jobId: String) {
         val wait = AnswerWait(System.currentTimeMillis(), GIVE_UP_MS)
         var isAway = false
+        val spokenTurn = SpokenTurn()
         while (!wait.isOver(System.currentTimeMillis())) {
             val asked = System.currentTimeMillis()
             val job = try {
@@ -691,7 +761,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
                         waitCheck.jobSpoke()
                         waitNote = awayReason
                     }
-                    delay(POLL_MS)
+                    delay(SpokenTurn.POLL_MS)
                     wait.wasAway(System.currentTimeMillis() - asked)
                     continue
                 }
@@ -715,6 +785,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
                     waitCheck.jobSpoke()
                     waitNote = WaitNote.text(job.wait)
                 }
+                sayBusyLine(conversationId, spokenTurn, job)
                 showPartial(conversationId, job.partial)
                 showSteps(conversationId, job.timeline)
                 if (current.id == conversationId) thinkingPick = job.report
@@ -730,7 +801,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
                 finishTurn(conversationId, reply.copy(timeline = ReplySteps.stored(job.timeline)))
                 return
             }
-            delay(POLL_MS)
+            delay(spokenTurn.pollMs(speakNextReply))
         }
         holdLastMessage(conversationId, Delivery.UNSURE)
     }
@@ -768,6 +839,13 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun sayBusyLine(conversationId: String, turn: SpokenTurn, job: ChatJob) {
+        if (current.id != conversationId) return
+        val line = turn.lineToSay(job, speakNextReply, speaking) ?: return
+        busyLine = line.text
+        say(Spoken(line.text, isBusyLine = true), TextToSpeech.QUEUE_ADD)
+    }
+
     private fun showPartial(conversationId: String, partial: String?) {
         if (partial.isNullOrBlank() || current.id != conversationId || partial == partialReply) return
         partialReply = partial
@@ -786,6 +864,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun clearLiveReply() {
         partialReply = null
+        busyLine = null
         spokenEarly = ""
         liveSteps = null
         countedFrom = null
@@ -854,6 +933,38 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         } finally {
             inFlight.finish("undo:${item.id}")
         }
+        watchHeld { refresh() }
+    }
+
+    var undoList by mutableStateOf<UndoList?>(null); private set
+    var undoStatus by mutableStateOf<String?>(null); private set
+
+    fun refreshUndo() {
+        undoStatus = null
+        reloadUndo()
+    }
+
+    fun reloadUndo() = viewModelScope.launch {
+        if (!inFlight.tryStart(UNDO_KEY)) return@launch
+        try {
+            undoList = withContext(Dispatchers.IO) { client.undoList() }
+        } catch (error: ArtyException) {
+            undoStatus = UndoPage.problem(error)
+        } finally {
+            inFlight.finish(UNDO_KEY)
+        }
+    }
+
+    fun undoEntry(entry: UndoEntry) = viewModelScope.launch {
+        if (!inFlight.tryStart("undo:${entry.id}")) return@launch
+        undoStatus = try {
+            withContext(Dispatchers.IO) { client.undoEntry(entry.id) }
+        } catch (error: ArtyException) {
+            error.message
+        } finally {
+            inFlight.finish("undo:${entry.id}")
+        }
+        reloadUndo()
         watchHeld { refresh() }
     }
 
@@ -985,45 +1096,82 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- voice ----
 
-    fun speak(text: String) = say(text, TextToSpeech.QUEUE_FLUSH)
+    fun speak(text: String) = say(Spoken(text), TextToSpeech.QUEUE_FLUSH)
 
     /** Reads [text] out after whatever is being said now. */
     private fun speakMore(text: String) {
-        if (text.isNotBlank()) say(text, TextToSpeech.QUEUE_ADD)
+        if (text.isNotBlank()) say(Spoken(text), TextToSpeech.QUEUE_ADD)
     }
 
-    private fun say(text: String, queueMode: Int) {
-        if (!ttsReady) {
-            notice = "Read-aloud isn't available: install or enable a text-to-speech engine in Android settings."
+    private fun say(spoken: Spoken, queueMode: Int) {
+        val utterance = "arty-${++utterances}"
+        if (queueMode == TextToSpeech.QUEUE_FLUSH || !ttsAnswered) speech.startOver()
+        if (!ttsAnswered) {
+            speech.add(utterance, spoken)
+            sayOnceReady = spoken
+            speaking = true
             return
         }
-        val utterance = "arty-${++utterances}"
+        if (!ttsReady) {
+            speaking = false
+            notice = NO_READ_ALOUD
+            return
+        }
         lastUtterance = utterance
+        speech.add(utterance, spoken)
         speaking = true
-        if (tts.speak(speakableText(text), queueMode, null, utterance) != TextToSpeech.SUCCESS) speaking = false
+        if (tts.speak(speakableText(spoken.text), queueMode, null, utterance) != TextToSpeech.SUCCESS) finishedSpeaking(utterance)
     }
 
     fun stopSpeaking() {
+        val stillToSay = speech.stop() ?: return stopTheAnswer()
+        silence()
+        stillToSay.forEach { say(it, TextToSpeech.QUEUE_ADD) }
+    }
+
+    private fun stopTheAnswer() {
+        silence()
+        if (thinkingSince != null) speakNextReply = false
+    }
+
+    private fun silence() {
+        speech.startOver()
+        sayOnceReady = null
         tts.stop()
         speaking = false
-        if (thinkingSince != null) speakNextReply = false // interrupted: don't read out the rest when it arrives
     }
 
     // TTS reports on its own thread. Speech is queued, so it's over when the last queued part is.
     private fun finishedSpeaking(utterance: String?) {
-        if (utterance == lastUtterance) viewModelScope.launch(Dispatchers.Main) { speaking = false }
+        viewModelScope.launch(Dispatchers.Main) {
+            speech.finished(utterance)
+            if (utterance == lastUtterance) speaking = false
+        }
     }
 
     // ---- voice calls ----
 
+    private var callReports: Job? = null
+
     fun startCall() {
         inCall = true
+        CheckInCalls.beginArtyCall(getApplication())
+        callReports?.cancel()
+        callReports = viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                CheckInCalls.report(getApplication(), client)
+                delay(CheckIns.IN_CALL_REPORT_MS)
+            }
+        }
     }
 
     fun endCall() {
         inCall = false
+        CheckInCalls.endArtyCall()
+        callReports?.cancel()
+        reportRinging()
         speakNextReply = autoSpeak // a reply still on its way shouldn't be read out after hanging up
-        stopSpeaking()
+        stopTheAnswer()
     }
 
     fun toggleAutoSpeak() {
@@ -1047,6 +1195,74 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     fun nextConfidencePercent() {
         confidencePercent = ConfidenceSetting.nextPercent(confidencePercent)
         prefs.edit().putInt(PREF_CONFIDENCE_PERCENT, confidencePercent).apply()
+    }
+
+    var checkIns by mutableStateOf<List<CheckIn>?>(null); private set
+    var checkInProblem by mutableStateOf<String?>(null); private set
+    var checkInsRequests by mutableStateOf(0); private set
+    var ringAllowed by mutableStateOf(CheckInCalls.isAllowed(application)); private set
+    var ringNote by mutableStateOf<String?>(null); private set
+
+    fun showCheckIns() {
+        checkInsRequests++
+        refreshCheckIns()
+    }
+
+    fun refreshCheckIns() = load {
+        checkInProblem = try {
+            checkIns = withContext(Dispatchers.IO) { client.checkIns() }
+            null
+        } catch (error: ArtyException) {
+            CheckIns.listProblem(error)
+        }
+    }
+
+    fun refreshRingNote() {
+        val application = getApplication<Application>()
+        ringNote = CheckIns.ringNote(ringAllowed, CheckInCalls.isBlocked(application), LiveConnection.enabled(application))
+    }
+
+    fun allowRing(on: Boolean) {
+        ringAllowed = on
+        CheckInCalls.setAllowed(getApplication(), on)
+        refreshRingNote()
+        reportRinging()
+    }
+
+    private fun reportRinging() = viewModelScope.launch(Dispatchers.IO) { CheckInCalls.report(getApplication(), client) }
+
+    fun stepCheckIn(id: Long, step: String, due: Double? = null) = changeCheckIn(id) { client.stepCheckIn(id, step, due) }
+
+    fun deleteCheckIn(checkIn: CheckIn) = changeCheckIn(checkIn.id) { client.deleteCheckIn(checkIn.id) }
+
+    private fun changeCheckIn(id: Long, change: () -> Unit) = load {
+        withContext(Dispatchers.IO) { change() }
+        CheckInCalls.clear(getApplication(), id)
+        refreshCheckIns()
+    }
+
+    fun startCheckIn(id: Long, due: Double, byCall: Boolean) {
+        if (inCall || !inFlight.tryStart("check-in:$id")) return
+        load {
+            try {
+                val started = withContext(Dispatchers.IO) { client.startCheckIn(id, due, byCall) }
+                CheckInCalls.clear(getApplication(), id)
+                openCheckInChat(started, byCall)
+            } finally {
+                inFlight.finish("check-in:$id")
+            }
+        }
+    }
+
+    private fun openCheckInChat(started: CheckInStart, byCall: Boolean) {
+        newChat()
+        val opening = StoredMessage("assistant", started.opening, System.currentTimeMillis(), noRating = true)
+        update(Conversation(id = started.chatId, title = CHECK_IN_CHAT_TITLE, model = newChatModel(), messages = listOf(opening)))
+        prefs.edit().putString(PREF_LAST_CHAT, started.chatId).apply()
+        showChat()
+        if (!byCall) return
+        startCall()
+        speak(started.opening)
     }
 
     // ---- tasks, schedules, memory ----
@@ -1106,12 +1322,12 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     /** Approve, Deny, Done or Cancel from an update about a paused task. */
     fun decideUpdate(update: Announcement, action: String) = load {
         val taskId = update.taskId ?: return@load
-        notice = withContext(Dispatchers.IO) { client.decideTask(taskId, action) }
+        notice = withContext(Dispatchers.IO) { client.decideTask(taskId, action, card = update.card) }
         tasks = withContext(Dispatchers.IO) { client.tasks() }
     }
 
     fun decide(task: ArtyTask, action: String) = load {
-        notice = withContext(Dispatchers.IO) { client.decideTask(task.id, action) }
+        notice = withContext(Dispatchers.IO) { client.decideTask(task.id, action, card = task.waitingCard) }
         tasks = withContext(Dispatchers.IO) { client.tasks() }
     }
 
@@ -1472,8 +1688,10 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        screenReadings.forget()
         networkCallback?.let { getApplication<Application>().getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(it) }
         Announcements.onFresh = null
+        CheckInCalls.endArtyCall()
         tts.shutdown()
     }
 }

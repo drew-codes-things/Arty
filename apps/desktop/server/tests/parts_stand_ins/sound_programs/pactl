@@ -1,0 +1,7 @@
+#!/bin/sh
+if [ "$1" = get-default-sink ]; then
+  echo "front"
+else
+  printf 'Sink #1\n\tName: other\n\tActive Port: analog-output-headphones\n'
+  printf 'Sink #2\n\tName: front\n\tActive Port: %s\n' "${STAND_IN_PORT:-analog-output-speaker}"
+fi

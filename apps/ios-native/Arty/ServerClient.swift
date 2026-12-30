@@ -76,22 +76,23 @@ final class ServerClient: NSObject, URLSessionDataDelegate {
 
     private var isPlainHttp: Bool { connection.origin.hasPrefix("http://") }
 
-    private func urlRequest(_ method: String, _ path: String, headers: [String: String], keyUse: KeyUse) -> URLRequest? {
+    private func urlRequest(_ method: String, _ path: String, headers: [String: String], keyUse: KeyUse, typedKey: String?) -> URLRequest? {
         guard let url = serverURL(origin: connection.origin, path: path) else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.httpShouldHandleCookies = false
-        let own = credentialHeaders(connection.credentials, for: keyUse, isPlainHttp: isPlainHttp)
+        let sender = credentialsToSend(connection.credentials, typedKey: typedKey)
+        let own = credentialHeaders(sender, for: keyUse, isPlainHttp: isPlainHttp)
         for (name, value) in headers.merging(own, uniquingKeysWith: { $1 }) { request.setValue(value, forHTTPHeaderField: name) }
         return request
     }
 
     @discardableResult
     func start(_ method: String, _ path: String, headers: [String: String] = [:], body: Body = .empty, keyUse: KeyUse = .withKey,
-               onHead: @escaping (HTTPURLResponse) -> Void, onData: @escaping (Data) -> Void,
+               typedKey: String? = nil, onHead: @escaping (HTTPURLResponse) -> Void, onData: @escaping (Data) -> Void,
                onEnd: @escaping (ServerFailure?) -> Void) -> ServerCall {
         let call = ServerCall(onHead: onHead, onData: onData, onEnd: onEnd)
-        guard let request = urlRequest(method, path, headers: headers, keyUse: keyUse) else {
+        guard let request = urlRequest(method, path, headers: headers, keyUse: keyUse, typedKey: typedKey) else {
             call.finish(ServerFailure(reason: .unreachable, message: "That address can't be asked for.", neverSent: true))
             return call
         }

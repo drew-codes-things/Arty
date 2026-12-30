@@ -25,6 +25,7 @@ from process.asr_func.recorder import (
     close_input,
     open_input,
 )
+from process.asr_func.turn_watch import no_watch, turn_is_over
 
 FRAME = int(SAMPLERATE * 0.03)
 
@@ -42,8 +43,10 @@ def _db(frame):
 
 
 class Ear:
-    def __init__(self, vad=None, max_seconds=10.0, pause_ms=PAUSE_MS):
+    def __init__(self, vad=None, max_seconds=10.0, pause_ms=PAUSE_MS, new_watch=no_watch):
         self.vad = vad
+        self.new_watch = new_watch
+        self._watch = None
         self.max_seconds = float(max_seconds)
         self.max_samples = int(max_seconds * SAMPLERATE)
         self.pause_frames = max(1, int(pause_ms / 30))
@@ -53,6 +56,8 @@ class Ear:
         self._pending = None
         self._preroll = collections.deque(maxlen=max(1, int(PREROLL_SECONDS / 0.03)))
         self._phrase = None
+        self._paused_at = None
+        self._resumed = None
         self._finish = False
         self._opened = None
         self._phrase_began = None
@@ -68,6 +73,7 @@ class Ear:
         self._pending = np.zeros(0, dtype="float32")
         if self.vad is None:
             self._phrase = []
+            self._watch = self.new_watch()
         self._opened = time.monotonic()
         self._phrase_began = None
         self._stream = open_input(self._callback)
@@ -76,8 +82,17 @@ class Ear:
     def close(self):
         with self._lock:
             stream, self._stream = self._stream, None
-        if stream is not None:
-            close_input(stream)
+        try:
+            if stream is not None:
+                close_input(stream)
+        finally:
+            self._forget_the_sound()
+
+    def _forget_the_sound(self):
+        self._phrase = self._watch = self._paused_at = self._resumed = None
+        self._preroll.clear()
+        if self._pending is not None:
+            self._pending = self._pending[:0].copy()
 
     def finish(self):
         """Stop now and hand back what has been said so far."""
@@ -109,22 +124,52 @@ class Ear:
         import numpy as np
 
         audio = np.concatenate(self._phrase) if self._phrase else np.zeros(0, "float32")
-        self._phrase = None
-        self.events.put(("phrase", audio))
+        has_waited = self._paused_at is not None and self._paused_at < len(self._phrase)
+        up_to_the_pause = (np.concatenate(self._phrase[:self._paused_at]),) if has_waited else ()
+        resumed = self._resumed
+        self._phrase = self._watch = self._paused_at = self._resumed = None
+        self.events.put(("phrase", audio, *up_to_the_pause))
+        if resumed is not None:
+            self._begin(resumed)
+
+    def _new_phrase(self):
+        phrase, watch = list(self._preroll), self.new_watch()
+        for earlier in phrase:
+            turn_is_over(watch, earlier, False)
+        self._preroll.clear()
+        return phrase, watch, time.monotonic()
+
+    def _begin(self, new_phrase):
+        self._phrase, self._watch, self._phrase_began = new_phrase
+        self.events.put(("start",))
+
+    def _keep_what_follows_the_pause(self, frame, event):
+        if self._resumed is not None:
+            phrase, watch, _began = self._resumed
+            phrase.append(frame)
+            turn_is_over(watch, frame, False)
+            return
+        self._preroll.append(frame)
+        if event == "start":
+            self._resumed = self._new_phrase()
 
     def _phrases(self, frame):
         event = self.vad.update(frame)
         if self._phrase is None:
             self._preroll.append(frame)
             if event == "start":
-                self._phrase = list(self._preroll)
-                self._preroll.clear()
-                self._phrase_began = time.monotonic()
-                self.events.put(("start",))
+                self._begin(self._new_phrase())
             return
+        if event == "end" and self._resumed is not None:
+            self._emit()
         self._phrase.append(frame)
+        over = turn_is_over(self._watch, frame, event == "end")
+        if self._paused_at is not None:
+            self._keep_what_follows_the_pause(frame, event)
+        elif event == "end":
+            self._paused_at = len(self._phrase)
         # A TV or a long ramble mustn't make one endless phrase.
-        if (event == "end" or len(self._phrase) * FRAME >= self.max_samples
+        if (over or len(self._phrase) * FRAME >= self.max_samples
                 or self._overdue(self._phrase_began)):
             self._emit()
 
@@ -144,8 +189,11 @@ class Ear:
                 self.events.put(("start",))
         else:
             self._quiet = 0 if loud else self._quiet + 1
+        over = self._quiet >= self.pause_frames
+        if self._loud:
+            over = turn_is_over(self._watch, frame, over)
         done = (self._finish
-                or (self._heard and self._quiet >= self.pause_frames)
+                or (self._heard and over)
                 or len(self._phrase) * FRAME >= self.max_samples
                 or self._overdue(self._opened))
         if done:
@@ -185,3 +233,10 @@ def wake_match(text, words):
         if m:
             return text[:m.start()].strip(" ,.!?:;-")
     return None
+
+
+def request_in(read, audio, up_to_the_pause=None):
+    if up_to_the_pause is None:
+        return read(audio)
+    begun = read(up_to_the_pause)
+    return begun and (read(audio) or begun)

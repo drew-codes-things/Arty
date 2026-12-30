@@ -4,7 +4,9 @@ export const CLIENT_NAME = "ios";
 export const PICTURES_FEATURE = "pictures";
 export const ANSWERED_VIA = "iphone";
 export const POLL_MS = 1500;
+export const SPOKEN_POLL_MS = 1000;
 export const GIVE_UP_MS = 20 * 60 * 1000;
+const SPOKEN_TURN = { arty_spoken: true, arty_quick_first: true, arty_busy_voice: true };
 const ANSWER_KEPT_MS = 60 * 60 * 1000;
 
 const REQUEST_TIMEOUT_MS = 45000;
@@ -23,6 +25,7 @@ const MEMORY_VERSION_ID = /^\d{1,9}$/;
 const FORBIDDEN = 403;
 const GONE = 410;
 const NETWORK_FAILURE = 0;
+export const LOST_WHILE_WAITING = "Can't reach Arty just now. It carries on, and the answer shows here once the connection is back.";
 const NOT_SENT_TO_THIS_SERVER = -1;
 const TOO_MANY_REQUESTS = 429;
 const SERVER_ERROR = 500;
@@ -126,7 +129,7 @@ export class ArtyApi {
   }
 
   authHeaders() {
-    if (this.settings.native) return {};
+    if (this.settings.native && !this.settings.apiKey) return {};
     const headers = { Authorization: `Bearer ${this.settings.apiKey}` };
     if (this.settings.accessId) {
       headers["CF-Access-Client-Id"] = this.settings.accessId;
@@ -184,6 +187,7 @@ export class ArtyApi {
       id: model.id, name: model.name || model.id, model: model.model || "", description: model.description || "",
       available: model.available !== false, label: model.label || "", private: model.private === true,
       canThink: typeof model.can_think === "boolean" ? model.can_think : null,
+      tierWords: typeof model.tier_words === "string" ? model.tier_words : "",
     }));
   }
 
@@ -240,6 +244,22 @@ export class ArtyApi {
     return this.request("POST", "/v1/settings/connections/test", { id, provider, ...(agreed ? { agreed } : {}) });
   }
 
+  async onlineModels() {
+    return this.request("GET", "/v1/online-models");
+  }
+
+  async trustOnlineModel(provider, change) {
+    return this.request("PUT", `/v1/online-models/${encodeURIComponent(provider)}/trust`, change);
+  }
+
+  async extraRuntimes(model) {
+    return this.request("GET", `/v1/engine/extra-runtimes${model ? `?model=${encodeURIComponent(model)}` : ""}`);
+  }
+
+  async changeExtraRuntimes(change) {
+    return this.request("POST", "/v1/engine/extra-runtimes", change);
+  }
+
   async settingsVersions() {
     return (await this.request("GET", "/v1/settings/versions")).versions ?? [];
   }
@@ -292,6 +312,22 @@ export class ArtyApi {
     return this.request("DELETE", `/v1/watchers/${encodeURIComponent(id)}`);
   }
 
+  async checkIns() {
+    return this.request("GET", "/v1/check-ins");
+  }
+
+  async waitingCheckIns() {
+    return (await this.request("GET", "/v1/check-ins/waiting")).waiting ?? [];
+  }
+
+  async checkInStep(id, step, body = {}) {
+    return this.request("POST", `/v1/check-ins/${encodeURIComponent(id)}/${step}`, body);
+  }
+
+  async deleteCheckIn(id) {
+    return this.request("DELETE", `/v1/check-ins/${encodeURIComponent(id)}`);
+  }
+
   async setRemoteControl(id, allow) {
     return this.request("POST", `/v1/devices/${encodeURIComponent(id)}/remote-control`, { allow: Boolean(allow) });
   }
@@ -323,12 +359,14 @@ export class ArtyApi {
     return this.request("POST", this.remotePath(sessionId, "interrupt"), {});
   }
 
-  chatBody(messages, model, chatId = "", thinking = null, confidence = null, turnId = "", fix = null) {
+  chatBody(messages, model, chatId = "", thinking = null, confidence = null, turnId = "", fix = null, isAloud = false) {
     const history = messages.map((message) => ({ role: message.role, content: messageContent(message), ...sentTime(message) }));
     if (fix && history.at(-1)?.role === "user") history[history.length - 1] = { ...history.at(-1), fix };
     return { model, messages: history, client: CLIENT_NAME, features: [PICTURES_FEATURE], arty_named_model: true, arty_steps: true, ...(chatId ? { chat_id: chatId } : {}),
+      ...(chatId && this.live?.chat === chatId ? { live_camera: this.live.session } : {}),
       ...(typeof thinking === "boolean" ? { arty_thinking: thinking } : {}),
-      ...(Number.isInteger(confidence) ? { arty_confidence: confidence } : {}), ...(turnId ? { turn_id: turnId } : {}) };
+      ...(Number.isInteger(confidence) ? { arty_confidence: confidence } : {}), ...(turnId ? { turn_id: turnId } : {}),
+      ...(isAloud ? SPOKEN_TURN : {}) };
   }
 
   async startChat(...asked) {
@@ -360,10 +398,11 @@ export class ArtyApi {
     return {
       id, status: job.status, answer: job.answer ?? null, toolsUsed: job.tools_used ?? [],
       error: job.error ?? null, partial: job.partial ?? null, arty: job.arty ?? null, wait: job.wait ?? null,
+      speech: job.speech ?? "", busyLine: job.busy_line ?? null, results: job.result_cards ?? [],
     };
   }
 
-  async waitForAnswer(id, { onPartial = () => {}, onPick = () => {}, onWait = () => {}, onSteps = () => {}, onAway = () => {}, isCancelled = () => false, sleep = realSleep, now = Date.now } = {}) {
+  async waitForAnswer(id, { onPartial = () => {}, onPick = () => {}, onWait = () => {}, onSteps = () => {}, onAway = () => {}, onSpoken = () => {}, isCancelled = () => false, pollMs = POLL_MS, sleep = realSleep, now = Date.now } = {}) {
     const started = now();
     let awayMs = 0;
     while (now() - started - awayMs < GIVE_UP_MS && now() - started < ANSWER_KEPT_MS) {
@@ -382,16 +421,19 @@ export class ArtyApi {
           continue;
         }
         if (!TUNNEL_BLIPS.has(error.status)) return { failed: true, text: error.message };
+        if (error.status === NETWORK_FAILURE) onAway(LOST_WHILE_WAITING);
       }
       if (job && job.status === "done") {
-        return { failed: false, text: job.answer ?? "", toolsUsed: job.toolsUsed, ...(job.arty ? { arty: job.arty } : {}) };
+        return { failed: false, text: job.answer ?? "", toolsUsed: job.toolsUsed, ...(job.arty ? { arty: job.arty } : {}),
+          ...(job.speech ? { speech: job.speech } : {}), ...(job.results.length ? { results: job.results } : {}) };
       }
       if (job && job.status !== "running") return { failed: true, text: `Arty hit an error: ${job.error}` };
       if (job) onWait(job.wait);
       if (job?.arty) onPick(job.arty);
       if (job?.arty?.timeline) onSteps(job.arty.timeline);
       if (job?.partial) onPartial(job.partial);
-      await sleep(POLL_MS);
+      if (job) onSpoken(job);
+      await sleep(pollMs);
     }
     return { failed: true, text: GAVE_UP_MESSAGE };
   }
@@ -468,8 +510,8 @@ export class ArtyApi {
     return this.request("POST", "/v1/tasks", { instructions, title });
   }
 
-  async decideTask(id, action, note = "") {
-    return (await this.request("POST", `/v1/tasks/${id}/${encodeURIComponent(action)}`, { message: note, via: ANSWERED_VIA })).message ?? "";
+  async decideTask(id, action, note = "", card = "") {
+    return (await this.request("POST", `/v1/tasks/${id}/${encodeURIComponent(action)}`, { message: note, via: ANSWERED_VIA, ...(card ? { card } : {}) })).message ?? "";
   }
 
   async schedules() {

@@ -23,6 +23,7 @@ import connections  # noqa: E402
 import held_actions  # noqa: E402
 import notify  # noqa: E402
 import turn_records  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 API_DOCS = Path(__file__).resolve().parents[2] / "docs" / "API.md"
 ON = {"undo_window": {"seconds": 10}}
@@ -258,7 +259,7 @@ class AFailedTurn(WithAHolding):
 
 class TheAgentLoopHolds(WithAHolding):
     def turn(self):
-        return types.SimpleNamespace(config=ON, run=types.SimpleNamespace(background=False, task=None), revision_offered=False,
+        return types.SimpleNamespace(config=ON, is_unproven=False, run=types.SimpleNamespace(background=False, task=None), revision_offered=False,
                                      requested=set(), context={}, recent_tools=(), allowed_sends=[], rules={}, approvals=False,
                                      chat_approved=None, memory_changes=agent_loop.memory_facts.ModelChanges())
 
@@ -382,7 +383,7 @@ class ApprovedInABackgroundTask(WithAHolding):
         state = {"messages": []}
         results = iter(["tool error 500: refused", "Sent."])
         with unittest.mock.patch.object(connections, "load_config", return_value=ON), \
-                unittest.mock.patch.object(background_tasks, "run_approved_call", side_effect=lambda call: next(results)) as ran:
+                unittest.mock.patch.object(background_tasks, "run_approved_call", side_effect=lambda call, job: next(results)) as ran:
             background_tasks.run_approved_calls(state, calls, "", lambda _: None)
             self.assertEqual(ran.call_count, 0)
             self.assertTrue(all("Held, not done yet" in message["content"] for message in state["messages"]))
@@ -395,7 +396,7 @@ class ApprovedInABackgroundTask(WithAHolding):
         calls = [{"name": "workspace__gmail_send", "arguments": {"to": f"{name}@example.org", "body": "hi"}} for name in ("a", "b", "c")]
         outcomes = iter(["Sent.", OSError("the mail window closed"), "Sent."])
 
-        def run(call):
+        def run(call, job):
             outcome = next(outcomes)
             if isinstance(outcome, Exception):
                 raise outcome

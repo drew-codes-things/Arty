@@ -31,6 +31,10 @@ def gives_something(messages):
     return given.any_site or bool(given.sites or given.addresses)
 
 
+def after_the_answer(said, *reply):
+    return [*phrases.chat_of(phrases.READING_QUESTION, said), *reply, {"role": "user", "content": "and now?"}]
+
+
 def is_wide(before, said):
     return yes_in(phrases.chat_of(before, said)).any_site
 
@@ -48,11 +52,22 @@ class TheTables(unittest.TestCase):
         self.assertEqual([row for row in phrases.NOT_WIDE if is_wide(*row)], [])
 
     def test_an_answer_to_a_card_that_was_no_longer_open_counts_for_nothing(self):
-        for reply in (*web_yes.YES_NOT_USED, allow_cards.ANSWERED_REPLY.format(line="Allowed by a yes in the chat")):
-            with self.subTest(reply=reply):
-                chat = [*phrases.chat_of(phrases.READING_QUESTION, "any website"), {"role": "assistant", "content": reply},
-                        {"role": "user", "content": "and now?"}]
-                self.assertFalse(gives_something(chat))
+        for refusal in allow_cards.REFUSED_YES_REPLIES:
+            reply = refusal.format(line="Allowed by a yes in the chat")
+            for kept in (reply, f"{reply[:40]}...", reply[:25], f"  {reply}\n", f"One moment. {reply}", f"One moment.\n\n{reply[:40]}...", f"{reply}\n\nMore."):
+                for said in ("yes", "any website"):
+                    with self.subTest(kept=kept, said=said):
+                        self.assertFalse(gives_something(after_the_answer(said, {"role": "assistant", "content": kept})))
+
+    def test_every_reply_that_refuses_a_yes_is_on_the_one_list(self):
+        replies = {text for name, text in vars(allow_cards).items() if name.endswith("_REPLY")}
+        self.assertEqual(replies, set(allow_cards.REFUSED_YES_REPLIES))
+        self.assertFalse(allow_cards.refuses_a_yes(" "))
+
+    def test_a_yes_that_was_never_answered_counts_for_nothing_later(self):
+        self.assertFalse(gives_something(after_the_answer("any website")))
+        self.assertFalse(gives_something(after_the_answer("any website", {"role": "assistant", "content": " "})))
+        self.assertTrue(gives_something(after_the_answer("any website", {"role": "assistant", "content": "I read it. It is current."})))
 
     def test_a_withdrawal_ends_the_wide_yes(self):
         self.assertEqual([said for said in phrases.WITHDRAWALS if gives_something(phrases.after_a_wide_yes(said))], [])

@@ -199,6 +199,9 @@ class Connection:
 
     def _run_handlers(self):
         while (event := self._handled.get()) is not None:
+            if isinstance(event, threading.Event):
+                event.set()
+                continue
             handler = self._handlers.get(event.get("method"))
             try:
                 handler(event.get("params") or {}, event.get("sessionId"))
@@ -238,6 +241,11 @@ class Connection:
             else:
                 self._events = (self._events + [message])[-MAX_KEPT_EVENTS:]
             self._ready.notify_all()
+
+    def wait_until_handled(self, timeout=CALL_SECONDS):
+        are_handled = threading.Event()
+        self._handled.put(are_handled)
+        return are_handled.wait(timeout)
 
     @property
     def closed(self):

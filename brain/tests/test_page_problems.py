@@ -19,6 +19,7 @@ tearDownModule = isolated_state.clear
 from short_pages import BARE_ERRORS, ERRORS_WITH_A_STATUS, HONEST, NEEDS_NO_SCRIPT  # noqa: E402
 from test_busy_voice import PAGE_TEXT, RESULTS, Spoken  # noqa: E402
 from tool_result_cases import WEB_PAGE  # noqa: E402
+from watched_calls import setUpModule  # noqa: E402,F401
 
 import busy_voice  # noqa: E402
 import docs_reading  # noqa: E402

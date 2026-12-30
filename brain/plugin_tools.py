@@ -5,6 +5,8 @@ import urllib.parse
 
 import code_sandbox
 import connections
+import leak_guard
+import plugin_calls
 import plugin_names
 import plugin_permissions
 import plugin_store
@@ -41,6 +43,8 @@ FITS_TYPE = {"string": lambda value: isinstance(value, str), "boolean": lambda v
              "integer": lambda value: isinstance(value, int) and not isinstance(value, bool),
              "number": lambda value: isinstance(value, (int, float)) and not isinstance(value, bool)}
 CANNOT_KEEP_INSIDE = "files can't be read now, because the tool hub can't keep a read inside the allowed folders"
+SWITCHED_OFF = ("That plugin was switched off while it was running, so I ended the call and threw away what it had. Tell the user that the "
+                "plugin was switched off.")
 GONE = "That plugin tool isn't installed, or plugins are switched off, so nothing was run."
 CHANGED = "Couldn't run it: that plugin was changed after this call was checked. Nothing was run."
 NO_RUNNER = "Plugin tools only run in the code runner, and it isn't set up, so nothing was run."
@@ -70,9 +74,7 @@ def definition(plugin: dict, tool: dict) -> dict:
 
 
 def definitions() -> list[dict]:
-    if not plugin_store.is_on():
-        return []
-    return [definition(plugin, tool) for plugin in plugin_store.listed() for tool in plugin["manifest"]["tools"]]
+    return [definition(plugin, tool) for plugin in plugin_store.in_use() for tool in plugin["manifest"]["tools"]]
 
 
 def with_group(config: dict, tools: list[dict]) -> dict:
@@ -125,6 +127,8 @@ def address_problem(permissions: dict, url: str) -> str | None:
 def page_from(name: str, permissions: dict, url) -> dict:
     if problem := address_problem(permissions, str(url)):
         refuse(name, problem)
+    if held := leak_guard.refusal(name, {"url": url}):
+        return {"error": held}
 
     def check(address: str) -> None:
         if moved := address_problem(permissions, address):
@@ -234,6 +238,7 @@ def carried_out(name: str, plugin: dict, tool: dict, arguments: dict) -> str:
     answers, ends = [], time.monotonic() + MOST_SECONDS
     while (left := ends - time.monotonic()) > 0:
         said = run_once(plugin, tool, given_input(tool, arguments, answers), min(left, code_sandbox.CHECK_ROUND_SECONDS))
+        turn_trace.end_if_stopped(turn_trace.current())
         if "ask" not in said:
             return finished_text(name, plugin, said)
         if len(answers) == MOST_ASKS:
@@ -249,9 +254,14 @@ def confined_answer(name: str, plugin: dict, tool: dict, arguments: dict) -> str
         return reply_steps.failed(str(stopped))
 
 
-def run(name: str, arguments: dict, checked_content: str) -> str:
-    if kept_inside := tryout_tools.held(name, arguments):
-        return kept_inside
+def answer_while_on(call, work) -> str:
+    try:
+        return plugin_calls.until_switched_off(call, work)
+    except plugin_calls.SwitchedOff:
+        return reply_steps.failed(SWITCHED_OFF)
+
+
+def run_listed(call, name: str, arguments: dict, checked_content: str) -> str:
     found = plugin_store.tool_named(name)
     if found is None:
         return GONE
@@ -264,4 +274,13 @@ def run(name: str, arguments: dict, checked_content: str) -> str:
         return BAD_INPUTS.format(problem=problem)
     tool_names.tell(name)
     with reply_steps.tool(name, arguments) as ran:
-        return ran.came_back(turn_trace.ended_by_a_stop(lambda: confined_answer(name, plugin, tool, arguments)))
+        return ran.came_back(answer_while_on(call, lambda: confined_answer(name, plugin, tool, arguments)))
+
+
+def run(name: str, arguments: dict, checked_content: str) -> str:
+    if refused := leak_guard.refusal(name, arguments):
+        return refused
+    if kept_inside := tryout_tools.held(name, arguments):
+        return kept_inside
+    with plugin_calls.listed(name) as call:
+        return run_listed(call, name, arguments, checked_content)

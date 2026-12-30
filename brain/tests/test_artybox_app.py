@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import http.client
 import io
@@ -6,8 +7,10 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
+from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -21,6 +24,7 @@ for key, name in (("BRAIN_DB", "arty.db"), ("BRAIN_FILES", "files"), ("STYLE_FIL
     os.environ.setdefault(key, os.path.join(_scratch, name))
 
 import api_keys  # noqa: E402
+import artybox_addons  # noqa: E402
 import artybox_app  # noqa: E402
 import brain  # noqa: E402
 
@@ -34,6 +38,7 @@ DEFAULT_BYTES = b"glTF bundled default character"
 DISTINCT_KEY = "artybox-distinct-key-7f3c9e1a5b"
 CHUNK_PLUS_SOME = (1 << 20) + 4096
 HUNDRED_MB = 100 * 1024 * 1024
+MOST_SECONDS_HELD, MOST_SECONDS_FOR_THE_OTHERS = 10, 2
 WARDROBE_MANIFEST = {
     "format": "artybox-addons",
     "version": 2,
@@ -390,6 +395,129 @@ class ListingTheCharactersFolder(unittest.TestCase):
         os.utime(self.folder, ns=(folder_time, folder_time))
         self.assertEqual(artybox_app.current_scan().manifest, changed)
 
+    def test_a_manifest_that_could_not_be_opened_is_tried_again_after_a_short_wait_and_logged_once(self):
+        self.configured(str(self.folder))
+        self.write_manifest(json.dumps(WARDROBE_MANIFEST))
+        really_open, now, reasons, opened = os.open, [1000.0], [errno.EMFILE], []
+
+        def refusing(path, *rest, **named):
+            if Path(path).name != artybox_app.MANIFEST_NAME:
+                return really_open(path, *rest, **named)
+            opened.append(now[0])
+            if reasons[0]:
+                raise OSError(reasons[0], os.strerror(reasons[0]))
+            return really_open(path, *rest, **named)
+
+        def scanned_after(seconds):
+            now[0] += seconds
+            scanned = artybox_app.current_scan()
+            self.assertEqual(len(scanned.characters), 2)
+            return scanned.manifest
+
+        with unittest.mock.patch("time.monotonic", lambda: now[0]), unittest.mock.patch.object(artybox_app.os, "open", refusing), \
+                self.assertLogs(brain.log, "WARNING") as captured:
+            self.assertEqual([scanned_after(0) for _ in range(3)], [None] * 3)
+            self.assertEqual(len(opened), 1)
+            self.assertIsNone(scanned_after(60))
+            self.assertEqual((len(opened), len(captured.output)), (2, 1))
+            for reason in (errno.EACCES, errno.EMFILE, errno.EACCES):
+                reasons[0] = reason
+                self.assertIsNone(scanned_after(60))
+            self.touch_folder()
+            self.assertIsNone(scanned_after(0))
+            self.assertEqual((len(opened), len(captured.output)), (6, 2))
+            reasons[0] = 0
+            self.assertEqual(scanned_after(60), WARDROBE_MANIFEST)
+            self.assertEqual(scanned_after(60), WARDROBE_MANIFEST)
+        self.assertEqual((len(opened), len(captured.output)), (7, 2))
+
+    def held_manifest(self, folder):
+        is_opening, may_go_on = threading.Event(), threading.Event()
+        self.addCleanup(may_go_on.set)
+        really_open = os.open
+
+        def slow_and_failing(path, *rest, **named):
+            if Path(path) != folder / artybox_app.MANIFEST_NAME:
+                return really_open(path, *rest, **named)
+            is_opening.set()
+            may_go_on.wait(MOST_SECONDS_HELD)
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return is_opening, may_go_on, unittest.mock.patch.object(artybox_app.os, "open", slow_and_failing)
+
+    def test_while_one_tries_a_slow_manifest_again_the_others_get_the_last_list_at_once(self):
+        self.configured(str(self.folder))
+        self.write_manifest(json.dumps(WARDROBE_MANIFEST))
+        is_opening, may_go_on, held = self.held_manifest(self.folder)
+        with unittest.mock.patch.object(artybox_app, "MANIFEST_RETRY_SECONDS", 0), held, self.assertLogs(brain.log, "WARNING"), \
+                ThreadPoolExecutor(5) as pool:
+            may_go_on.set()
+            artybox_app.current_scan()
+            may_go_on.clear()
+            is_opening.clear()
+            reader = pool.submit(artybox_app.current_scan)
+            self.assertTrue(is_opening.wait(MOST_SECONDS_HELD))
+            others = [pool.submit(artybox_app.character_by_id, id_for("First-Look.vrm")) for _ in range(4)]
+            try:
+                self.assertEqual([other.result(MOST_SECONDS_FOR_THE_OTHERS).name for other in others], ["First Look"] * 4)
+                self.assertFalse(reader.done())
+            finally:
+                may_go_on.set()
+            self.assertEqual(len(reader.result(MOST_SECONDS_HELD).characters), 2)
+
+    def test_with_no_list_yet_the_others_soon_hear_that_it_is_not_ready(self):
+        self.configured(str(self.folder))
+        is_opening, may_go_on, held = self.held_manifest(self.folder)
+        with unittest.mock.patch.object(artybox_app, "MOST_SECONDS_WITHOUT_A_LIST", 0.05, create=True), held, \
+                self.assertLogs(brain.log, "WARNING"), ThreadPoolExecutor(2) as pool:
+            reader = pool.submit(artybox_app.current_scan)
+            self.assertTrue(is_opening.wait(MOST_SECONDS_HELD))
+            other = pool.submit(artybox_app.current_scan)
+            try:
+                self.assertIsInstance(other.exception(MOST_SECONDS_FOR_THE_OTHERS), artybox_app.StillBeingRead)
+            finally:
+                may_go_on.set()
+            self.assertEqual(len(reader.result(MOST_SECONDS_HELD).characters), 2)
+
+    def test_with_no_list_yet_the_others_wait_2_seconds_and_no_longer(self):
+        self.configured(str(self.folder))
+        is_opening, may_go_on, held = self.held_manifest(self.folder)
+        with held, self.assertLogs(brain.log, "WARNING"), ThreadPoolExecutor(2) as pool:
+            pool.submit(artybox_app.current_scan)
+            self.assertTrue(is_opening.wait(MOST_SECONDS_HELD))
+            asked_at = time.monotonic()
+            other = pool.submit(artybox_app.current_scan)
+            try:
+                self.assertIsInstance(other.exception(MOST_SECONDS_HELD / 2), artybox_app.StillBeingRead)
+                self.assertGreaterEqual(time.monotonic() - asked_at, 1.9)
+            finally:
+                may_go_on.set()
+
+    def test_a_manifest_that_could_not_be_opened_is_tried_again_after_2_seconds(self):
+        self.configured(str(self.folder))
+        self.write_manifest(json.dumps(WARDROBE_MANIFEST))
+        with unittest.mock.patch("time.monotonic", return_value=1000.0) as now:
+            with unittest.mock.patch.object(artybox_app, "manifest_in", side_effect=artybox_app.ManifestNotOpened(errno.EMFILE, "busy")), \
+                    self.assertLogs(brain.log, "WARNING"):
+                self.assertIsNone(artybox_app.current_scan().manifest)
+            for seconds, manifest in ((1.9, None), (2.0, WARDROBE_MANIFEST)):
+                now.return_value = 1000.0 + seconds
+                self.assertEqual(artybox_app.current_scan().manifest, manifest)
+
+    def test_a_folder_that_hangs_holds_up_no_other_folder(self):
+        self.configured(str(self.folder))
+        is_opening, may_go_on, held = self.held_manifest(self.folder)
+        with held, self.assertLogs(brain.log, "WARNING"), ThreadPoolExecutor(2) as pool:
+            reader = pool.submit(artybox_app.current_scan)
+            self.assertTrue(is_opening.wait(MOST_SECONDS_HELD))
+            self.configured(str(make_characters_folder()))
+            other = pool.submit(artybox_app.current_scan)
+            try:
+                self.assertEqual(len(other.result(MOST_SECONDS_FOR_THE_OTHERS).characters), 2)
+            finally:
+                may_go_on.set()
+            reader.result(MOST_SECONDS_HELD)
+            self.assertEqual(len(artybox_app.current_scan().characters), 2)
+
     def test_only_an_id_from_the_listing_finds_a_character(self):
         self.configured(str(self.folder))
         self.assertEqual(artybox_app.character_by_id(id_for("First-Look.vrm")).name, "First Look")
@@ -658,12 +786,44 @@ class ServingOverHttp(unittest.TestCase):
         self.assertEqual(response.getheader("Content-Type"), "model/gltf-binary")
         self.assertEqual(response.getheader("Cache-Control"), "private, no-store")
 
+    def test_only_the_character_that_was_checked_is_served_when_opening_it_takes_long(self):
+        folder = make_characters_folder()
+        self.configure_folder(folder)
+        first, address, really_open = folder / "First-Look.vrm", f"{CHARACTERS}/{id_for('First-Look.vrm')}", os.open
+
+        def replace_it():
+            (folder / "new").write_bytes(b"glTF another character")
+            (folder / "new").replace(first)
+
+        for change in (replace_it, lambda: first.write_bytes(b"glTF written over it")):
+            changes = [change]
+
+            def changed_first(path, *rest, **named):
+                if Path(path) == first and changes:
+                    changes.pop()()
+                return really_open(path, *rest, **named)
+            with self.subTest(change=change), unittest.mock.patch.object(artybox_app.os, "open", changed_first):
+                response, body = self.get(address, AUTH)
+                self.assertEqual((response.status, changes), (404, []))
+                self.assertNotIn(b"glTF", body)
+                response, body = self.get(address, AUTH)
+                self.assertEqual((response.status, body), (200, first.read_bytes()))
+
     def test_an_empty_or_missing_folder_lists_no_characters(self):
         for folder in (Path(tempfile.mkdtemp(prefix="arty-artybox-empty-")), Path(tempfile.mkdtemp()) / "gone"):
             with self.subTest(folder=folder):
                 self.configure_folder(folder)
                 response, body = self.get(CHARACTERS, AUTH)
                 self.assertEqual((response.status, json.loads(body)), (200, {"characters": [], "skipped": [], "manifest": None}))
+
+    def test_a_folder_that_is_still_being_read_is_a_plain_503_without_an_alarm(self):
+        for path, module, reads in (("characters", artybox_app, "current_scan"), (f"characters/{id_for('First-Look.vrm')}", artybox_app, "current_scan"),
+                                    ("addons", artybox_addons, "current_reading"), (f"addons/{id_for('hat.glb')}", artybox_addons, "current_reading")):
+            self.configure_folder(make_characters_folder())
+            with self.subTest(path=path), self.assertNoLogs(brain.log, "ERROR"), \
+                    unittest.mock.patch.object(module, reads, side_effect=artybox_app.StillBeingRead(artybox_app.NOT_READY)):
+                response, body = self.get(f"/v1/artybox/{path}", self.use_distinct_key())
+                self.assertEqual((response.status, json.loads(body)), (503, {"error": {"message": artybox_app.NOT_READY}}))
 
     def test_traversal_never_reaches_another_file(self):
         folder = make_characters_folder()

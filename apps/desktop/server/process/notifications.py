@@ -84,7 +84,8 @@ def record_announcement(item):
     """Something Arty's brain announced (reminder, briefing, alert, approval request); the window adds it to
     Updates and says it out loud, with Approve / Deny (or Done) for a paused task."""
     _record("Arty", item.get("title", ""), item.get("message", ""), kind="arty", update_kind=item.get("kind", "message"),
-            update_id=item.get("id"), created=item.get("created"), task_id=item.get("task_id"), actions=item.get("actions") or [])
+            update_id=item.get("id"), created=item.get("created"), task_id=item.get("task_id"), actions=item.get("actions") or [],
+            check_in=item.get("check_in"))
 
 
 def record_notice(summary, notice_id):

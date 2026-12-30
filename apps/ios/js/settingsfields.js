@@ -7,7 +7,7 @@ const FIELD_WORDS = { temperature: "Variety (temperature)", top_k: "Words to pic
   min_p: "Least likely word (min_p)", presence_penalty: "New subjects (presence_penalty)" };
 let made = 0;
 
-function newId(what) {
+export function newId(what) {
   made += 1;
   return `settings-${what}-${made}`;
 }
@@ -60,7 +60,7 @@ export function pickLine(label, options, value, ...lines) {
   return { select, element: h("label", {}, label, select) };
 }
 
-function tick(label, isOn, props = {}, ...lines) {
+export function tick(label, isOn, props = {}, ...lines) {
   const box = h("input", described({ type: "checkbox", checked: isOn, ...props }, ...lines));
   box.checked = isOn;
   return { box, element: h("label", { class: "toggle" }, h("span", {}, label), box) };

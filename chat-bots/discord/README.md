@@ -31,6 +31,11 @@ apps.
 - **Ask Arty** - right-click a message > Apps > **Ask Arty** to have Arty reply to it or explain it, privately.
   The other person's words are never learned as facts about you.
 - **DMs and mentions** - message the bot directly, or @mention it in servers it's been added to.
+  Pictures and files up to 20 MB in the message go to Arty too, but not in a channel with group memory.
+- **Stop** - send `stop` in the same chat (or `/arty stop`, or an @mention with `stop`) while Arty is answering.
+- **After a restart** - Arty says which of your messages it didn't finish, and runs none of them again by itself. Only their numbers are
+  kept, in `unanswered.json` beside the bot. A `/arty` command that was cut off isn't named.
+- **Not read** - changes to a message you already sent, and forwarded messages.
 - **Group memory** - off by default. `/groupmemory on:True` in a channel of a server the bot is in (from you, or from the
   server's owner while you are in it) lets everyone there use `/arty` and @mentions, and Arty remembers simple
   things about each person, only for that person and only in that channel. The bot says so once in the channel.
@@ -52,7 +57,7 @@ apps.
 - **Follow-ups** - each channel keeps a short history, so follow-ups work, including saying "yes" to an approval.
 - **Allow cards** - each Allow card a background job raises arrives as a DM with Allow and Deny buttons. Answer it
   here or anywhere else and the DM changes to "Allowed by ...", "Denied by ...", "Withdrawn" or "Expired" and loses
-  its buttons. Which cards were sent is kept in `sent-cards.json` beside the bot.
+  its buttons. Its words are shown exactly as they are, never as markup. Which cards were sent is kept in `sent-cards.json` beside the bot.
 
 ---
 
@@ -75,7 +80,7 @@ apps.
    to set the bot's picture. `DISCORD_MEMBERS_INTENT=on` is optional, for group memory: Discord then tells the bot at once
    when you leave a server. Turn on the **Server Members** intent in the portal first, or the bot can't connect.
 
-4. Set `ARTY_DISCORD_ID` in `deploy.sh` to the server's id and run `./deploy.sh`, which copies `arty_discord.py`
+4. Set `ARTY_DISCORD_ID` in `deploy.sh` to the server's id and run `./deploy.sh`, which copies `arty_discord.py` and the shared `arty_bot.py`
    there. Start the server, then add the app to your account from the portal's install link.
 
 After a deploy, restart the server in PufferPanel to run the new code.

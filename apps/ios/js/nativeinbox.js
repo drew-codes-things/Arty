@@ -9,10 +9,11 @@ async function readSharedFile({ id, name, mime }) {
 }
 
 export class NativeInbox {
-  constructor({ native, chat, showView, readShared = readSharedFile }) {
+  constructor({ native, chat, showView, checkIns, readShared = readSharedFile }) {
     this.native = native;
     this.chat = chat;
     this.showView = showView;
+    this.checkIns = checkIns;
     this.readShared = readShared;
     this.opening = Promise.resolve();
     native.on("inbox", () => this.open());
@@ -46,11 +47,13 @@ export class NativeInbox {
       this.showView("chat");
       return this.chat.addText(item.text);
     }
-    if (item.type === "open") return this.openPlace(item.what);
+    if (item.type === "open") return this.openPlace(item);
     return undefined;
   }
 
-  async openPlace(what) {
+  async openPlace({ what, checkIn, due }) {
+    if (what === "checkIns") return this.checkIns.show();
+    if (what === "checkIn") return this.checkIns.start({ id: checkIn, due });
     if (what === "updates") return this.showView("updates");
     this.showView("chat");
     if (what === "talk") return this.chat.listen();

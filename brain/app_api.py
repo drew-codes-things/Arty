@@ -18,6 +18,7 @@ import share_links
 import skill_requests
 import skill_use
 import undo_list
+import voice_help
 import waiting_list
 
 JSON_LINES = "application/x-ndjson"
@@ -79,7 +80,8 @@ def undo_one(held_id: str, viewer: str | None) -> tuple[int, object]:
 def wait_answer(method: str, rest: list[str], query: dict, body) -> tuple[int, object] | None:
     if method != "GET" or rest:
         return None
-    return 200, gpu_wait.estimate(connections.load_config())
+    own_reply = 1 if (query.get("answering") or [""])[0] == "1" else 0
+    return 200, gpu_wait.estimate(connections.load_config(), ahead=max(0, gpu_wait.ahead_now() - own_reply))
 
 
 def later_answer(method: str, rest: list[str], query: dict, body, viewer: str | None) -> tuple[int, object] | None:
@@ -161,7 +163,8 @@ def plugins_answer(method: str, rest: list[str], query: dict, body) -> tuple[int
 
 ROUTES = {"wait": wait_answer, "lectures": lecture_answer, "digests": digests_answer,
           "check-ins": check_ins_answer, "coach": coach_answer, "openers": openers_answer,
-          "shares": share_links.answer, "skills": skills_answer, "meetings": meetings.answer, "plugins": plugins_answer}
+          "shares": share_links.answer, "skills": skills_answer, "meetings": meetings.answer, "plugins": plugins_answer,
+          "voice": voice_help.answer}
 
 
 def shares_an_answer_of_another_device(method: str, rest: list[str], body, viewer: str | None) -> bool:

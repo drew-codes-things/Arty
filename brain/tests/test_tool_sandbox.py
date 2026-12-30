@@ -30,6 +30,7 @@ import outbound_watch  # noqa: E402
 import personal  # noqa: E402
 import reckon  # noqa: E402
 import store  # noqa: E402
+from watched_calls import setUpModule  # noqa: E402,F401
 
 REPO = Path(__file__).resolve().parents[2]
 MCP_FOLDER = REPO / "mcp"

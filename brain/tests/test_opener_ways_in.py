@@ -78,7 +78,7 @@ WHO_CALLS = {"run_turn": {"_answer_traced_job", "answer_chat", START_UP}, "answe
              "solo_turn": {"turn_answer"}, "arty_turn": {"turn_answer"}, "reply_to_turn": {"arty_turn"}, "agent_turn": {"reply_to_turn"},
              "limited_chat": {"dispatch_post"}, "chat_in_a_slot": {"limited_chat"}, "answer_chat": {"answer_in_the_slot"}, "vision": {"answer_chat"},
              "chat_jobs": {"dispatch_get", "dispatch_post"}, "limits_once_heard": {"dispatch_post", "limited_chat"},
-             "limits_of": {"limits_once_heard"}, "listen_at_the_door": {"limits_once_heard"}, "listen_to_a_form": {"do_POST", "do_PUT", "dispatch_get"},
+             "limits_of": {"limits_once_heard"}, "listen_at_the_door": {"limits_once_heard"}, "listen_to_a_form": {"do_POST", "do_PUT", "do_PATCH", "dispatch_get"},
              "listen_for_a_hard_time": {"listen_at_the_door", "run_turn"}}
 
 

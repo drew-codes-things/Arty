@@ -24,8 +24,8 @@ from mcp.server.fastmcp import FastMCP
 
 import key_proxy_client
 import media_library
-from remote import (PRIVATE_EXIT, PRIVATE_REFUSAL, clip, load_env_file, private_path, quoted,
-                    resolve_outside_private_folders, ssh)
+from remote import (CHANGED_EXIT, CHANGED_REFUSAL, LAST_SEEN_META, PRIVATE_EXIT, PRIVATE_REFUSAL, beside_a_call, clip, load_env_file,
+                    private_path, quoted, refuse_a_changed_target, resolve_outside_private_folders, ssh)
 from remote import text as remote_text
 
 load_env_file(os.environ.get("HOMELAB_ENV", "/srv/ai/secrets/homelab.env"))
@@ -633,7 +633,10 @@ def nextcloud_get(path: str) -> str:
         return str(error)
     relative = "/".join(part for part in path.strip("/").split("/") if part and part != "..")
     local = f"{NC_LOCAL_DIR}/{relative}"
-    code, output = ssh(f'mkdir -p "$(dirname {quoted(local)})" && cat > {quoted(local)}', stdin=content, timeout=300)
+    unchanged = refuse_a_changed_target(beside_a_call(mcp, LAST_SEEN_META))
+    code, output = ssh(f'target={quoted(local)}; mkdir -p "$(dirname "$target")" && {unchanged} cat > "$target"', stdin=content, timeout=300)
+    if code == CHANGED_EXIT:
+        return CHANGED_REFUSAL
     if code != 0:
         return f"could not save it on your computer: {output.decode(errors='replace')[:200]}"
     code, extracted = remote_text(f"doc2text {quoted(local)}", timeout=600)

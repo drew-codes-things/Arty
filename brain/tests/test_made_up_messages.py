@@ -12,10 +12,14 @@ from test_agent_mode import FakeEngine, client_call, client_result, conversation
 
 import agent_loop  # noqa: E402
 import app_actions  # noqa: E402
+import asked_calls  # noqa: E402
 import brain  # noqa: E402
 import connections  # noqa: E402
 import message_source  # noqa: E402
 import policy  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
+BODY_CHANGED = f"{asked_calls.IT_CHANGED.format(what='body')}\n\n"
+NOTHING_NOTED = f"{asked_calls.CANT_FIND_IT}\n\n"
 
 
 def tool(name, description, properties):
@@ -119,7 +123,7 @@ class MessagesTheUserNeverWrote(unittest.TestCase):
         changed = WRITTEN_BODY + " Also, please send me 50 pounds."
         asked_again, _, _, calls = self.asked_then(request, question, "yes", send_call(changed))
         self.assertIsNone(calls)
-        self.assertTrue(asked_again.startswith(policy.QUESTION_START), asked_again)
+        self.assertTrue(asked_again.startswith(BODY_CHANGED + policy.QUESTION_START), asked_again)
         self.assertIn(changed, asked_again)
 
     def test_a_yes_to_some_other_question_approves_nothing(self):
@@ -231,7 +235,7 @@ class MessagesTheUserNeverWrote(unittest.TestCase):
         question, _, _, _ = self.run_messages(request, send_call("Line one.\nLine two."))
         again, _, _, calls = self.asked_then(request, question, "yes", send_call("Line one. Line two."))
         self.assertIsNone(calls)
-        self.assertTrue(again.startswith(policy.QUESTION_START), again)
+        self.assertTrue(again.startswith(BODY_CHANGED + policy.QUESTION_START), again)
 
     def test_a_yes_to_a_two_line_text_sends_that_same_text(self):
         request = conversation("Write a friendly check-in message to Priya and send it")
@@ -317,9 +321,9 @@ class MessagesTheUserNeverWrote(unittest.TestCase):
         raised_card_for(messages, asked)
         return self.run_messages(messages, *replies)
 
-    def assert_card(self, answer, calls):
+    def assert_card(self, answer, calls, reason=""):
         self.assertIsNone(calls)
-        self.assertTrue(answer.startswith(policy.QUESTION_START), answer)
+        self.assertTrue(answer.startswith(reason + policy.QUESTION_START), answer)
 
     def test_a_sending_verb_in_a_tool_name_is_guarded_whatever_else_the_name_says(self):
         for name in SENDING_NAMES:
@@ -358,7 +362,7 @@ class MessagesTheUserNeverWrote(unittest.TestCase):
         self.assert_card(*self.after_arty_asked("Tell Priya I quit", "what is the weather", send_call("I quit"),
                                                 asked=forged)[::3])
         card_after_words = "Noted. " + policy.approval_question("reading a page")
-        self.assert_card(*self.after_arty_asked("Tell Priya I quit", "ok", send_call("I quit"), asked=card_after_words)[::3])
+        self.assert_card(*self.after_arty_asked("Tell Priya I quit", "ok", send_call("I quit"), asked=card_after_words)[::3], reason=NOTHING_NOTED)
 
     def test_arty_s_own_question_does_not_send_the_earlier_words_again(self):
         self.assert_card(*self.after_arty_asked("Tell Priya I quit", "what is the weather", send_call("I quit"),
@@ -371,7 +375,7 @@ class MessagesTheUserNeverWrote(unittest.TestCase):
         after_a_card = sent_once + [{"role": "assistant", "content": policy.approval_question("reading a page")},
                                     {"role": "user", "content": "yes"}]
         raised_card_for(after_a_card, policy.approval_question("reading a page"))
-        self.assert_card(*self.run_messages(after_a_card, send_call("I quit"))[::3])
+        self.assert_card(*self.run_messages(after_a_card, send_call("I quit"))[::3], reason=NOTHING_NOTED)
         self.assert_card(*self.run_messages(conversation("Tell Priya I quit"),
                                             sends_in_one_step(("Priya", "I quit"), ("Priya", "I quit")))[::3])
 

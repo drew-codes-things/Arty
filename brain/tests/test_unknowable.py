@@ -21,6 +21,7 @@ import archive  # noqa: E402
 import brain  # noqa: E402
 import connections  # noqa: E402
 import honesty  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 JUDGE_START = "A user sent an assistant this message"
 GATE_NOTE = "Nobody can know the answer to this for certain"

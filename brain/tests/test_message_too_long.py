@@ -29,6 +29,7 @@ import background_tasks  # noqa: E402
 import brain  # noqa: E402
 import connections  # noqa: E402
 import store  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 ENTRIES = ("auto", "Arty")
 OLDER_ENGINE_WORDING = "the request exceeds the context size"

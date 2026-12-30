@@ -21,7 +21,7 @@ class UploadingHub(FakeDesktopHub):
         super().__init__(tools=(*browser_apps.TOOLS, UPLOAD))
         self.uploads = []
 
-    def call(self, name, arguments, limit=8000):
+    def call(self, name, arguments, limit=8000, approved_press=""):
         if name != UPLOAD:
             return super().call(name, arguments, limit)
         self.used.append(name)

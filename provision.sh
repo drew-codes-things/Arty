@@ -348,6 +348,71 @@ INNER
   fi
 fi
 
+echo "== CT $CT: a main model that fits this machine (a suggestion only, nothing is downloaded)"
+pct exec $CT -- bash -s <<'INNER' || echo "   WARNING: no model could be suggested; the rest goes on"
+set -uo pipefail
+engine_settings=${ARTY_ENGINE_ENV:-/srv/ai/secrets/engine.env}
+engine_setting() {
+  [ ! -r "$engine_settings" ] || sed -n "s/^$1=//p" "$engine_settings" | tail -n 1
+}
+engine=${ARTY_ENGINE_URL:-$(engine_setting ARTY_ENGINE_URL)}
+engine=${engine:-http://127.0.0.1:11438}
+engine_key=$(engine_setting ARTY_ENGINE_KEY)
+sysfs=${SYSFS_ROOT:-/sys}
+meminfo=${MEMINFO_FILE:-/proc/meminfo}
+ask_for_a_suggestion() {
+  { [ -z "$engine_key" ] || printf 'Authorization: Bearer %s\n' "$engine_key"; } \
+    | curl -H @- -fsS --max-time 60 -H 'Content-Type: application/json' -d '{}' "$engine/api/suggest" 2>/dev/null
+}
+card_mb() {
+  {
+    nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null
+    for card in "$sysfs"/class/drm/card*/device/mem_info_vram_total; do
+      [ ! -r "$card" ] || echo $(( $(cat "$card") / 1048576 ))
+    done
+  } | grep -E '^[0-9]+$' | sort -n | tail -n 1
+}
+say_the_tier() {
+  echo "   nothing was downloaded. Every model starts in the careful tier until it passes the check-up: docs/setup.md, Which model"
+}
+suggestion_in_words() {
+  jq -er 'def plain: tostring | gsub("[[:cntrl:]]"; " ");
+    if (has("suggested") | not) or (.why | type) != "string" then error("not a suggestion")
+    elif .suggested == null then "   ArtyEngine suggests no model: \(.why | plain)"
+    elif (.suggested.model | type) != "string" or (.suggested.model | test("[^[:space:]]") | not) then error("no model named")
+    else "   ArtyEngine suggests \(.suggested.model | plain) (\(if .suggested.installed then "installed" else "not installed" end))",
+         "   why: \(.why | plain)" end' 2>/dev/null
+}
+if answer=$(ask_for_a_suggestion) && words=$(printf '%s' "$answer" | suggestion_in_words); then
+  printf '%s\n' "$words"
+  say_the_tier
+  exit 0
+fi
+echo "   ArtyEngine gave no suggestion at $engine (not installed yet, not running, too old, or its answer couldn't be read), so this goes by memory alone"
+card=$(card_mb)
+memory=$(awk '/^MemTotal:/ {print int($2 / 1024)}' "$meminfo")
+if [ "${card:-0}" -ge 23000 ]; then
+  echo "   suggested: a 27B to 32B model at 4-bit"
+  echo "   why: it needs roughly 20 GB and the card has $card MiB"
+elif [ "${card:-0}" -ge 11500 ]; then
+  echo "   suggested: bonsai2.5-27b-ptq1"
+  echo "   why: the card has $card MiB, and this is the main model Arty runs on a 12 GB card"
+elif [ "${card:-0}" -ge 7500 ]; then
+  echo "   suggested: a 7B to 8B model at 4-bit"
+  echo "   why: its file is about 5 GB by estimate, which leaves room for the chat in the card's $card MiB"
+elif [ "${card:-0}" -ge 3500 ]; then
+  echo "   suggested: a 3B to 4B model at 4-bit"
+  echo "   why: its file is about 2.5 GB by estimate, which leaves room for the chat in the card's $card MiB"
+elif [ "${memory:-0}" -ge 5500 ]; then
+  echo "   suggested: a 3B to 4B model at 4-bit, on the processor and slow"
+  echo "   why: no card with enough memory was found, its file is about 2.5 GB by estimate and this container has $memory MiB of memory"
+else
+  echo "   suggested: none"
+  echo "   why: the card has ${card:-0} MiB and this container ${memory:-0} MiB of memory, too little for a chat model beside the brain"
+fi
+say_the_tier
+INNER
+
 echo "== CT $CT: media tools (ffmpeg, ImageMagick, tesseract, faster-whisper speech-to-text)"
 pct exec $CT -- bash -s <<'INNER'
 set -euo pipefail
@@ -399,4 +464,41 @@ if [ -f /etc/pve/jobs.cfg ]; then
 fi
 fi
 REMOTE
+
+echo "== the key the tool servers sign in to Arty's PC with"
+new_public_key=$(ssh "$PROXMOX" pct exec "$CT" -- bash -s <<'INNER'
+set -euo pipefail
+key=/srv/ai/mcp/workspace_key
+if [ -e "$key" ] || [ -L "$key" ]; then
+  if [ -n "$(head -c 1 "$key" 2>/dev/null | tr '\0' x)" ]; then exit 0; fi
+  echo "$key is empty or can't be read, so Arty's PC can't be reached with it. Move it away and run this again" >&2
+  exit 1
+fi
+command -v ssh-keygen >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-client </dev/null >/dev/null
+umask 077
+if [ ! -s "$key.new" ] || [ ! -s "$key.new.pub" ]; then
+  rm -f "$key.new" "$key.new.pub"
+  ssh-keygen -q -t ed25519 -N "" -C arty-workspace -f "$key.new" </dev/null >/dev/null
+fi
+cat "$key.new.pub"
+INNER
+)
+if [ -z "$new_public_key" ]; then
+  echo "   already there, left as it is"
+else
+  printf '%s\n' "$new_public_key" | ssh "$DESKTOP" 'set -e
+umask 077
+mkdir -p ~/.ssh
+allowed=~/.ssh/authorized_keys
+line=$(cat)
+if [ -s "$allowed" ] && [ -n "$(tail -c 1 "$allowed")" ]; then echo >> "$allowed"; fi
+grep -qxF "$line" "$allowed" 2>/dev/null || printf "%s\n" "$line" >> "$allowed"'
+  ssh "$PROXMOX" pct exec "$CT" -- bash -s <<'INNER'
+set -euo pipefail
+key=/srv/ai/mcp/workspace_key
+mv "$key.new.pub" "$key.pub"
+mv "$key.new" "$key"
+INNER
+  echo "   made, and Arty's PC accepts it"
+fi
 echo "== provisioned. Now run ./deploy.sh"

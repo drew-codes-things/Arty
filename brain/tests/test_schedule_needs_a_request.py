@@ -17,6 +17,7 @@ from test_round_timings import WARM, TimedEngine, answer, offline_turns  # noqa:
 import brain  # noqa: E402
 import connections  # noqa: E402
 import store  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 PING_ARGUMENTS = {"title": "Oven", "when": "in 5 minutes", "reminder_text": "Check the oven."}
 
@@ -57,14 +58,19 @@ class ScheduleNeedsARequest(unittest.TestCase):
         self.assertIn("schedule_task", used)
         self.assertEqual(len(store.list_schedules()), 1)
 
+    def after_a_yes_to(self, offer):
+        conversation = [{"role": "user", "content": "the oven is on"}, {"role": "assistant", "content": offer}, {"role": "user", "content": "yes please"}]
+        return self.turn(conversation, schedule_call(), answer("Reminder set."))[:2]
+
     def test_schedule_task_runs_when_the_user_says_yes_to_an_offered_reminder(self):
-        conversation = [{"role": "user", "content": "the oven is on"},
-                        {"role": "assistant", "content": "Want me to set a reminder to check it in 5 minutes?"},
-                        {"role": "user", "content": "yes please"}]
-        reply, used, _ = self.turn(conversation, schedule_call(), answer("Reminder set."))
+        _, used = self.after_a_yes_to("Want me to set a reminder to check the oven in 5 minutes?")
         self.assertIn("schedule_task", used)
         self.assertEqual(len(store.list_schedules()), 1)
 
+    def test_an_offer_that_does_not_say_what_the_reminder_is_about_is_asked_again(self):
+        reply, _ = self.after_a_yes_to("Want me to set a reminder to check it in 5 minutes?")
+        self.assertIn("Check the oven", reply)
+        self.assertEqual(store.list_schedules(), [])
 
 
 if __name__ == "__main__":

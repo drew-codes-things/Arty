@@ -24,6 +24,7 @@ import reply_rules  # noqa: E402
 import tool_guide  # noqa: E402
 import written_calls  # noqa: E402
 from test_round_timings import TimedEngine, answer, asked, offline_turns  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 CHECK_CLAIMS = brain.be_honest
 

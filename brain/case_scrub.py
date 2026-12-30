@@ -71,17 +71,9 @@ def ip_replaced(match: re.Match) -> str:
     return IP
 
 
-def passes_the_check_digit(digits: str) -> bool:
-    total = 0
-    for position, digit in enumerate(reversed(digits)):
-        value = int(digit) * (2 if position % 2 else 1)
-        total += value - 9 if value > 9 else value
-    return total % 10 == 0
-
-
 def card_replaced(match: re.Match) -> str:
     digits = "".join(character for character in match.group(0) if character.isdigit())
-    if FEWEST_CARD_DIGITS <= len(digits) <= MOST_CARD_DIGITS and passes_the_check_digit(digits):
+    if FEWEST_CARD_DIGITS <= len(digits) <= MOST_CARD_DIGITS and secret_scrub.passes_the_check_digit(digits):
         return CARD
     return match.group(0)
 
@@ -169,13 +161,12 @@ class Scrubber:
         self.homes = whole_words([str(home) for home in homes if isinstance(home, str)])
 
     def text(self, text) -> str:
-        text = secret_scrub.scrubbed(str(text)).replace(secret_scrub.MASK, KEY)
+        text = secret_scrub.scrubbed(CARD_CANDIDATE.sub(card_replaced, str(text))).replace(secret_scrub.MASK, KEY)
         text = LONG_TOKEN.sub(KEY, text)
         text = EMAIL_ADDRESS.sub(EMAIL, text)
         text = IPV4.sub(ip_replaced, text)
         text = IPV6.sub(ip_replaced, text)
         text = SHORT_SECRET.sub(lambda match: f"{match.group(1)}{match.group(2)}{KEY}{match.group(2)}", text)
-        text = CARD_CANDIDATE.sub(card_replaced, text)
         text = STREET.sub(ADDRESS, text)
         text = LOWER_STREET.sub(ADDRESS, text)
         text = POSTCODE.sub(ADDRESS, text)

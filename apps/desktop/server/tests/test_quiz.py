@@ -92,6 +92,10 @@ def test_general_quiz_sites_are_not_mistaken_for_courses(url):
     assert not quiz.is_learning_page(url, "Quiz", "Question 1 of 10")
 
 
+def asks_as_any_button_does(name):
+    return f"Let Arty click “{name}” in Arty's own browser? That could act in your name. It is on trivia.example."
+
+
 def test_picking_the_answer_asks_every_time_even_for_a_plain_button(asked, monkeypatch):
     monkeypatch.setattr(own_browser, "_site_now", lambda: "trivia.example")
     registry.start_reply("do this quiz for me")
@@ -99,12 +103,12 @@ def test_picking_the_answer_asks_every_time_even_for_a_plain_button(asked, monke
     question = registry.needs_ok("arty_browser_click", json.dumps({"item": 12}), {"gui"})
     assert question == "Let Arty pick “Canberra” as the quiz answer in Arty's own browser?"
     assert registry.needs_ok("arty_browser_click", json.dumps({"item": 12}), {"gui", "arty_browser_click"}) == question
-    assert registry.needs_ok("arty_browser_click", json.dumps({"item": 14}), set()) is None
+    assert registry.needs_ok("arty_browser_click", json.dumps({"item": 14}), set()) == asks_as_any_button_does("Next")
     registry.start_reply("yes, pick it")
     assert registry.needs_ok("arty_browser_click", json.dumps({"text": "canberra"}), set()) == \
         "Let Arty pick “canberra” as the quiz answer in Arty's own browser?"
     registry.start_reply("now something else")
-    assert registry.needs_ok("arty_browser_click", json.dumps({"item": 12}), set()) is None
+    assert registry.needs_ok("arty_browser_click", json.dumps({"item": 12}), set()) == asks_as_any_button_does("Canberra")
 
 
 def test_reading_a_quiz_makes_later_commands_ask(asked):

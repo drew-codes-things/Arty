@@ -91,7 +91,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        folder: [chat-bots/telegram, chat-bots/discord]
+        folder: [chat-bots/telegram, chat-bots/discord, chat-bots/whatsapp]
     defaults:
       run:
         working-directory: ${{ matrix.folder }}
@@ -166,7 +166,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        folder: [apps/ios, apps/desktop/app, extensions/browser, extensions/gmail]
+        folder: [apps/ios, apps/authorise, apps/desktop/app, extensions/browser, extensions/gmail]
     defaults:
       run:
         working-directory: ${{ matrix.folder }}

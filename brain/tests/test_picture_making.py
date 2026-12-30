@@ -28,6 +28,7 @@ import turn_limits  # noqa: E402
 from test_round_timings import CONFIG as TURN_CONFIG  # noqa: E402
 from test_round_timings import offline_turns  # noqa: E402
 from picture_store import DONE, DRAWING, FAILED, REFUSED, STOPPED, WAITING  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 BOAT = "draw me a boat on a lake"
 SHOWN = ({"role": "user", "content": BOAT}, {"role": "assistant", "content": making.STARTING})

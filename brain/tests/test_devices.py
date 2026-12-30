@@ -12,7 +12,9 @@ import caller_origin  # noqa: E402
 import devices  # noqa: E402
 from test_review_brain import KEY, Server  # noqa: E402
 
+import api_keys  # noqa: E402
 import brain  # noqa: E402
+import room  # noqa: E402
 import store  # noqa: E402
 
 
@@ -92,13 +94,55 @@ class Requests(unittest.TestCase):
         self.assertIsNone(self.requests.pending(request.user_code))
         self.assertFalse(self.requests.answer(request.user_code, approve=False))
 
+    def test_each_way_a_code_ends_is_told_apart(self):
+        allowed, refused, left = (self.requests.start("x", "192.0.2.1") for _ in range(3))
+        self.requests.answer(allowed.user_code, approve=True)
+        self.requests.answer(refused.user_code, approve=False)
+        for collected in (False, True):
+            with self.subTest(collected=collected):
+                self.assertEqual(self.requests.how_it_ended(allowed.user_code), devices.USED)
+                self.assertEqual(self.requests.how_it_ended(refused.user_code.lower().replace("-", "")), devices.REFUSED)
+            self.requests.collect(allowed.device_code, "k")
+            self.requests.collect(refused.device_code, "k")
+        self.clock.now += devices.LIFETIME_SECONDS + 1
+        self.assertEqual(self.requests.how_it_ended(left.user_code), devices.EXPIRED)
+        self.assertEqual(self.requests.how_it_ended(allowed.user_code), devices.USED)
+        for never_made in ("ABCD-EFGH", "", "x"):
+            self.assertEqual(self.requests.how_it_ended(never_made), devices.UNKNOWN)
+
+    def test_an_allowed_code_nobody_collected_stays_used_when_its_time_is_up(self):
+        request = self.requests.start("x", "192.0.2.1")
+        self.requests.answer(request.user_code, approve=True)
+        self.clock.now += devices.LIFETIME_SECONDS + 1
+        self.assertEqual(self.requests.how_it_ended(request.user_code), devices.USED)
+
+    def test_how_a_code_ended_is_forgotten_in_the_end(self):
+        request = self.requests.start("x", "192.0.2.1")
+        self.clock.now += devices.LIFETIME_SECONDS + 1
+        self.assertEqual(self.requests.how_it_ended(request.user_code), devices.EXPIRED)
+        self.clock.now += devices.ENDED_KEPT_SECONDS + 1
+        self.assertEqual(self.requests.how_it_ended(request.user_code), devices.UNKNOWN)
+        self.assertEqual(self.requests.ended, {})
+
+    def test_a_new_code_is_never_one_that_ended_a_moment_ago(self):
+        first = self.requests.start("x", "192.0.2.1")
+        self.requests.answer(first.user_code, approve=False)
+        self.requests.collect(first.device_code, "k")
+        with unittest.mock.patch.object(devices, "new_user_code", side_effect=[first.user_code, "WXYZ-2345"]):
+            self.assertEqual(self.requests.start("x", "192.0.2.1").user_code, "WXYZ-2345")
+
+    def test_the_wait_is_counted_from_the_start(self):
+        request = self.requests.start("x", "192.0.2.1")
+        self.clock.now += 125.5
+        self.assertEqual(self.requests.seconds_waited(request), 125)
+
 
 class DeviceApi(Server):
     def test_the_whole_flow_over_http(self):
         status, body = self.request("POST", "/v1/device/start", body={"name": "Arty CLI on test"}, authorised=False)
         self.assertEqual(status, 200)
         started = json.loads(body)
-        self.assertEqual(started["verify_path"], f"/ios/?authorise={started['user_code']}")
+        self.assertEqual(started["verify_path"], f"/authorise?code={started['user_code']}")
         self.assertGreater(started["expires_in"], 0)
         status, _ = self.request("POST", "/v1/device/token", body={"device_code": started["device_code"]}, authorised=False)
         self.assertEqual(status, 202)
@@ -144,6 +188,49 @@ class DeviceSafety(Server):
         self.request("POST", "/v1/device/approve", body={"user_code": started["user_code"], "approve": True})
         return json.loads(self.request("POST", "/v1/device/token", body={"device_code": started["device_code"]},
                                        authorised=False)[1])["api_key"]
+
+    def looked_up(self, code, key=KEY):
+        status, body = self.request("GET", f"/v1/device/pending?code={code}", headers={"Authorization": f"Bearer {key}"},
+                                    authorised=False)
+        return status, json.loads(body)
+
+    def answered(self, code, approve, key=KEY):
+        status, body = self.request("POST", "/v1/device/approve", body={"user_code": code, "approve": approve},
+                                    headers={"Authorization": f"Bearer {key}"}, authorised=False)
+        return status, json.loads(body)
+
+    def test_a_waiting_request_says_how_long_it_waited_and_whether_this_key_may_answer(self):
+        device_key, code = self.approved_key(), json.loads(self.start()[1])["user_code"]
+        for key, may_approve in ((KEY, True), (device_key, False)):
+            status, waiting = self.looked_up(code, key)
+            self.assertEqual((status, waiting["may_approve"]), (200, may_approve))
+            self.assertIn(waiting["waited_seconds"], range(0, 30))
+
+    def test_a_code_that_can_not_be_answered_says_why(self):
+        used, refused = (json.loads(self.start()[1])["user_code"] for _ in range(2))
+        self.assertEqual([self.answered(used, True)[0], self.answered(refused, False)[0]], [200, 200])
+        for code, reason in ((used, "used"), (refused, "refused"), ("ABCD-EFGH", "unknown")):
+            for status, body in (self.looked_up(code), self.answered(code, True)):
+                with self.subTest(code=code):
+                    self.assertEqual((status, body["error"]["reason"]), (404, reason))
+                    self.assertIn("that code has run out", body["error"]["message"])
+
+    def test_a_code_that_ran_out_says_so(self):
+        code = json.loads(self.start()[1])["user_code"]
+        waiting = brain.device_requests
+        with unittest.mock.patch.object(waiting, "clock", lambda: waiting.recent_starts[-1] + devices.LIFETIME_SECONDS + 1):
+            for status, body in (self.looked_up(code), self.answered(code, True)):
+                self.assertEqual((status, body["error"]["reason"]), (404, "expired"))
+
+    def test_a_device_key_and_the_room_key_can_not_answer(self):
+        device_key, code = self.approved_key(), json.loads(self.start()[1])["user_code"]
+        with unittest.mock.patch.object(api_keys, "ROOM_KEY", "a-room-key"), \
+                unittest.mock.patch.object(room, "ROOM_ADDRESSES", frozenset({"127.0.0.1"})):
+            for key in (device_key, "a-room-key"):
+                for approve in (True, False):
+                    self.assertEqual(self.answered(code, approve, key)[0], 403)
+            self.assertEqual(self.looked_up(code, "a-room-key")[0], 403)
+        self.assertEqual(self.looked_up(code)[0], 200)
 
     def test_a_forwarded_address_from_an_untrusted_peer_is_ignored(self):
         started = json.loads(self.start(headers={"Cf-Connecting-Ip": "203.0.113.9"})[1])

@@ -1,0 +1,43 @@
+[Unit]
+Description=ArtyCode's local API for one project folder, in an account of its own, for a brain that isn't root
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=arty-code
+Group=arty-code
+WorkingDirectory=/srv/projects/webshop
+Environment=HOME=/run/arty-code
+RuntimeDirectory=arty-code
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=no
+ExecStartPre=/usr/bin/install -D -m 600 -t /run/arty-code/.config/arty-cli /etc/arty-code/arty-cli/config.json /etc/arty-code/arty-cli/settings.json /etc/arty-code/arty-cli/serve.key
+ExecStart=/opt/arty-code/venv/bin/arty-cli serve --port 7787 --max-sessions 1 --permission-mode auto-edit --project /srv/projects/webshop
+KillMode=control-group
+Restart=on-failure
+RestartSec=5
+UMask=0027
+ReadWritePaths=/srv/projects/webshop
+InaccessiblePaths=-/srv/ai/secrets -/srv/ai/memory -/srv/ai/brain -/srv/ai/backups -/srv/ai/mcp -/etc/arty-backup.key
+ProtectProc=invisible
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+AmbientCapabilities=
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

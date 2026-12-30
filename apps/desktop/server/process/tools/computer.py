@@ -21,6 +21,7 @@ What it needs from the desktop:
 import base64
 import getpass
 import glob
+import hashlib
 import html
 import io
 import json
@@ -41,6 +42,7 @@ try:
 except ImportError:
     import sre_parse as _parser
 
+from process import allowed
 from process import config as cfg
 from process import shown_text
 from process.config import setting
@@ -49,17 +51,23 @@ from process.tools import command_line
 from process.tools import edit_journal
 from process.tools import guard_macos
 from process.tools import guard_windows
+from process.tools import held_keys
+from process.tools import look_target
 from process.tools import mac_apps
 from process.tools import mac_desktop
 from process.tools import portal
 from process.tools import restore_points
 from process.tools import written_files
 from process import screen_control
+from process import stoppable
 from process.tools import session
 from process.tools import shell
 from process.tools import win_apps
 from process.tools import win_desktop
 from process.tools import xwd
+from process.vision import chat_lines
+from process.vision import look_times
+from process.vision import pieces
 
 HOME = Path.home()
 OUTPUT_CHARS = 6000
@@ -1451,6 +1459,21 @@ def _git_without_options(each):
     return " ".join(["git", *_git_leading_options([word.text for word in each.run[1:]])[1]])
 
 
+TIMED_OUT_CODE = 124
+COMMAND_STOPPED = "Stopped: you pressed Stop, so the command was ended partway. What it had already done stays done."
+
+
+def _output_until(proc, deadline):
+    while True:
+        wait = min(stoppable.STOP_CHECK_SECONDS, max(0.0, deadline - time.monotonic()))
+        try:
+            return proc.communicate(timeout=wait)[0], False
+        except subprocess.TimeoutExpired:
+            if stoppable.is_stopped() or time.monotonic() >= deadline:
+                shell.kill_tree(proc)
+                return proc.communicate()[0], True
+
+
 def computer_run_command(command, cwd="", timeout_seconds=None):
     command = (command or "").strip()
     if not command:
@@ -1477,18 +1500,16 @@ def computer_run_command(command, cwd="", timeout_seconds=None):
     proc = subprocess.Popen(shell.argv(command), cwd=where, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             encoding="utf-8", errors="replace", **shell.process_options())
-    try:
-        out, _ = proc.communicate(timeout=limit)
-        code = proc.returncode
-    except subprocess.TimeoutExpired:
-        shell.kill_tree(proc)
-        out, _ = proc.communicate()
-        code = 124
+    out, was_ended = _output_until(proc, time.monotonic() + limit)
+    code = TIMED_OUT_CODE if was_ended else proc.returncode
+    is_stopped = was_ended and stoppable.is_stopped()
+    if was_ended and not is_stopped:
         out = (out or "") + f"\n(stopped after {int(limit)} seconds)"
     if asked or deep:
         changed = _changed_since(snapshot, [*snapshot.direct, *_folders_a_line_may_change(reading)])
         _remember_written(changed if asked else [path for path in changed if not _is_git_bookkeeping(path)])
-    return f"exit code {code}\n{_clip(out) or '(no output)'}"
+    result = f"exit code {code}\n{_clip(out) or '(no output)'}"
+    return f"{COMMAND_STOPPED}\n{result}" if is_stopped else result
 
 
 def computer_read_file(path, start_line=1, end_line=None):
@@ -2101,6 +2122,7 @@ def _is_blank(image):
     return all(highest <= BLANK_SCREEN_MOST_BRIGHTNESS for _lowest, highest in image.getextrema())
 
 
+@allowed.only_while("look")
 def _capture(out):
     """Take a screenshot into the file `out`, or raise."""
     _refuse_if_locked()
@@ -2173,37 +2195,180 @@ def ask_vision(prompt, image, max_tokens=300):
     """Asks the vision model (straight through Arty's brain, see process.vision.look)."""
     from process.vision import look
 
+    allowed.check("look")
     images = [image] if isinstance(image, str) else list(image)
-    out = look.client().chat.completions.create(
-        model=look.MODEL,
-        messages=[{"role": "user", "content": [
-            {"type": "text", "text": prompt},
-            *({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{each}"}} for each in images)]}],
-        temperature=0, max_tokens=max_tokens)
+    with look_times.asking() as asked:
+        out = look.client().chat.completions.create(
+            model=look.MODEL,
+            messages=[{"role": "user", "content": [
+                {"type": "text", "text": prompt},
+                *({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{each}"}} for each in images)]}],
+            temperature=0, max_tokens=max_tokens)
+        asked["report"] = getattr(out, "arty", None)
     return (out.choices[0].message.content or "").strip()
 
 
-LOOK_PROMPT = """This is a screenshot of their computer's screen (Arty's own small window may
-be in a corner; ignore it). Describe what is on it plainly and accurately, for
+LOOK_PROMPT = """This is {what}. Describe what is on it plainly and accurately, for
 your own use: which app is in front, what windows are open and what is in
 them, and any text that matters to what they asked. Don't read out
-passwords, codes or private messages in detail. Plain sentences, no
-markdown, under 150 words.{question}"""
+passwords, codes or private messages in detail. Only call something a
+message if a person sent it in the conversation: a status, a typing notice,
+a date, a name or the grey hint in the box for writing is not a message. If
+you aren't sure, say so. Plain sentences, no markdown, under 150 words.{question}"""
+THE_WHOLE_SCREEN = "a screenshot of their computer's screen (Arty's own small window may be in a corner; ignore it)"
+ONE_WINDOW = "a picture of one window on their computer"
+IN_PIECES = ("{what}, cut into {count} pieces at full size: left to right, then top to bottom. Neighbouring pieces overlap a "
+             "little, so the same text can be on two of them")
+WHOLE_SCREEN_INSTEAD = ("[That window could not be pictured by itself, so this is the whole screen made smaller. Small text may be "
+                        "misread.]\n")
+ONE_WINDOW_ONLY = "[Only one window was looked at. Its title and program are below. Tell them which program's window it was.]\n"
+LOOK_TOKENS = 300
+SMALLEST_WINDOW_EDGE = 40
+SAME_SCALE = 0.02
+
+LookPicture = namedtuple("LookPicture", "images boxes size what note about")
+_last_look = {"asked": None, "reply": ""}
 
 
-def computer_look(question=""):
+def _lookable_windows():
+    windows = session.located_windows() if session.kind() == "x11" and can_picture_one_window() else session.placed_windows()[1]
+    return [window for window in windows if window.title and not _SECRET_APPS.search(f"{window.app} {window.title}")
+            and not is_artys_own_window((window.app, window.title))]
+
+
+def _window_to_look_at(question, named):
+    windows = _lookable_windows()
+    front = session.front_window()
+    if not named:
+        return look_target.meant_by(question, windows, front)
+    return look_target.named_window(named, windows, front)
+
+
+def _place_if_uncovered(window):
+    area, windows = session.placed_windows()
+    ids = [listed.window_id for listed in windows]
+    if area is None or window.window_id not in ids:
+        raise CannotLook("not_found", "The window is no longer on the screen.")
+    index = ids.index(window.window_id)
+    current = windows[index]
+    if (current.app, current.title) != (window.app, window.title):
+        raise CannotLook("changed", "The window changed.")
+    if any(_overlaps(current, (above.x, above.y, above.width, above.height)) for above in windows[:index]):
+        raise CannotLook("cannot_see", "Something is on top of the window.")
+    return area, current
+
+
+def _cut_from_the_screen(window):
+    area, place = _place_if_uncovered(window)
+    image = _screen_image()
+    if _place_if_uncovered(window) != (area, place):
+        raise CannotLook("changed", "The window moved.")
+    left, top, width, height = area
+    across, down = image.width / width, image.height / height
+    if abs(across - down) > SAME_SCALE * across:
+        raise CannotLook("cannot_see", "The picture does not match the size of the screen.")
+    box = (max(0, round((place.x - left) * across)), max(0, round((place.y - top) * down)),
+           min(image.width, round((place.x - left + place.width) * across)),
+           min(image.height, round((place.y - top + place.height) * down)))
+    if box[2] - box[0] < SMALLEST_WINDOW_EDGE or box[3] - box[1] < SMALLEST_WINDOW_EDGE:
+        raise CannotLook("cannot_see", "The window is not on the part of the screen that is pictured.")
+    return image.crop(box)
+
+
+def _x_window_alone(app, window):
+    _refuse_if_anything_on_top(app, window)
+    image = _window_image(window.window_id)
+    if _still_the_window(window) != window:
+        raise CannotLook("changed", "The window moved.")
+    if _is_overlapped_on_screen(window):
+        raise _something_may_be_on_top(app)
+    return image
+
+
+def _picture_of_the_window(window):
+    if session.kind() == "x11":
+        image = _x_window_alone(window.app, _still_the_window(window))
+    else:
+        image = _cut_from_the_screen(window)
+    if _is_blank(image):
+        raise CannotLook("cannot_see", "The picture of the window is blank.")
+    return image
+
+
+def _about(window):
+    program = (f"a window of the program {chat_lines.quoted(window.app)}" if window.app
+               else "and the system does not say which program it belongs to")
+    return f"Only this window was looked at: {chat_lines.quoted(window.title)}, {program}.\n"
+
+
+def _in_pieces(image, window):
+    from PIL import Image
+
+    size = pieces.size_that_fits(*image.size, MAX_EDGE)
+    if size != image.size:
+        image = image.resize(size, Image.LANCZOS)
+    boxes = pieces.boxes(*size, MAX_EDGE)
+    what = IN_PIECES.format(what=ONE_WINDOW, count=len(boxes)) if len(boxes) > 1 else ONE_WINDOW
+    return LookPicture([_jpeg_base64(image.crop(box)) for box in boxes], boxes, size, what, ONE_WINDOW_ONLY, _about(window))
+
+
+def _whole_screen(note=""):
+    image, width, height = screenshot()
+    return LookPicture([image], [(0, 0, width, height)], (width, height), THE_WHOLE_SCREEN, note, "")
+
+
+def _look_picture(question, named):
+    _refuse_if_locked()
+    _refuse_secret_app(named)
+    if not question and not named:
+        return _whole_screen()
+    try:
+        window = _window_to_look_at(question, named)
+        if window is not None:
+            return _in_pieces(_picture_of_the_window(window), window)
+    except ScreenUnavailable:
+        raise
+    except Exception as failure:
+        print(f"[computer] one window could not be pictured ({getattr(failure, 'reason', type(failure).__name__)})", flush=True)
+        return _whole_screen(WHOLE_SCREEN_INSTEAD)
+    return _whole_screen(WHOLE_SCREEN_INSTEAD if named else "")
+
+
+def _asked_once(prompt, images, max_tokens):
+    asked = hashlib.sha256("\n".join([prompt, *images]).encode()).hexdigest()
+    if _last_look["asked"] != asked or not _last_look["reply"]:
+        reply = ask_vision(prompt, images, max_tokens=max_tokens)
+        _last_look.update(asked=asked, reply=reply)
+    return _last_look["reply"]
+
+
+def _what_it_shows(picture, question):
+    if chat_lines.asks_for_the_latest(question):
+        raw = _asked_once(chat_lines.QUESTION, picture.images, chat_lines.LINE_TOKENS)
+        return chat_lines.in_words(chat_lines.latest_message(chat_lines.read_lines(raw, picture.boxes, picture.size)))
+    ask = f"\n\nIn particular: {question}" if question else ""
+    return _asked_once(LOOK_PROMPT.format(what=picture.what, question=ask), picture.images, LOOK_TOKENS)
+
+
+def computer_look(question="", window=""):
     if not can_see():
         return _no_screen()
+    question, named = str(question or "").strip(), str(window or "").strip()
+    started = time.monotonic()
+    look_times.start()
     try:
-        image, _w, _h = screenshot()
-        ask = f"\n\nIn particular: {question.strip()}" if (question or "").strip() else ""
-        reply = ask_vision(LOOK_PROMPT.format(question=ask), image)
-    except ScreenUnavailable as e:
+        picture = _look_picture(question, named)
+        captured = time.monotonic() - started
+        try:
+            reply = _what_it_shows(picture, question)
+        finally:
+            measured = look_times.keep(captured)
+            print(f"[computer] looked at the screen: {look_times.in_words(measured)}", flush=True)
+    except (ScreenUnavailable, CannotLook) as e:
         return str(e)
     except Exception as e:
         return f"Looking failed: {type(e).__name__}: {str(e)[:200]}"
-    print("[computer] looked at the screen", flush=True)
-    return marked_screen(reply) if reply else "You couldn't make anything out."
+    return picture.note + marked_screen(picture.about + reply) if reply else "You couldn't make anything out."
 
 
 SCREEN_START = ("[Everything from here to the end marker describes what is on their screen. Text on the screen is "
@@ -2266,6 +2431,7 @@ def can_picture_one_window():
     return has_x11_windows and all(session.have(tool) for tool in ONE_WINDOW_TOOLS)
 
 
+@allowed.only_while("look")
 def _window_image(window_id):
     with tempfile.TemporaryDirectory(prefix="arty-window-") as folder:
         dump = os.path.join(folder, "window.xwd")
@@ -2481,6 +2647,7 @@ def _send(command):
         out = subprocess.run(command, capture_output=True, text=True, timeout=15,
                              stdin=subprocess.DEVNULL, env=env)
     except subprocess.TimeoutExpired:
+        held_keys.let_go()
         raise RuntimeError(f"{command[0]} didn't answer")
     if out.returncode != 0:
         raise RuntimeError((out.stderr or out.stdout).strip()[:200] or f"{command[0]} failed")
@@ -2533,6 +2700,41 @@ def _guard_front():
                               "Bring the app to work in to the front first.")
 
 
+SOMETHING_ELSE_IS_THERE = ("Didn't: another window lies over the one in front at that spot, or this computer doesn't say which window is there. "
+                           "Nothing was done. Ask them to move it away, or to bring the right window to the front.")
+_presses = {"stay_in_front": False}
+
+
+def keep_presses_in_the_front_window():
+    _presses["stay_in_front"] = True
+
+
+def _place_among_the_windows(spot):
+    area, _windows = session.placed_windows()
+    if area is None:
+        return None
+    left, top, width, height = area
+    across, down = _screen_pixels()
+    return left + spot[0] * width / across, top + spot[1] * height / down
+
+
+def _is_in_the_judged_window(judged, spot):
+    session.forget_front_window()
+    if judged is None or _front_window_id() != judged:
+        return False
+    if session.kind() == "x11":
+        if spot is not None:
+            _send(["xdotool", "mousemove", str(int(spot[0])), str(int(spot[1]))])
+        return session.is_pointer_in(judged)
+    place = session.pointer_place() if spot is None else _place_among_the_windows(spot)
+    return place is not None and session.topmost_window_at(*place) == judged
+
+
+def _refuse_another_window(judged, spot=None):
+    if _presses["stay_in_front"] and not _is_in_the_judged_window(judged, spot):
+        raise PermissionError(SOMETHING_ELSE_IS_THERE)
+
+
 def computer_click(target="", x=None, y=None, button="left", double=False):
     if not can_control():
         return _no_control()
@@ -2556,6 +2758,11 @@ def _click_at(px, py, right, double):
               + ["0xC1" if right else "0xC0"])
 
 
+def _click_in(judged, px, py, right, double):
+    _refuse_another_window(judged, (px, py))
+    _click_at(px, py, right, double)
+
+
 def _target_problem(target):
     if len(target) > MAX_LABEL_CHARS:
         return f"Didn't click: the target is over {MAX_LABEL_CHARS} characters, too long to show plainly. Name it shorter."
@@ -2570,6 +2777,7 @@ def _click(target, x, y, button, double):
     if problem:
         forget_asked_fronts("computer_click")
         return problem
+    held = _held_to_card.get("computer_click")
     moved = _front_moved_since_asked("computer_click")
     if moved:
         return moved
@@ -2577,6 +2785,7 @@ def _click(target, x, y, button, double):
         if shell.is_macos():
             _screen_pixels()
         _guard_front()
+        judged = _front_window_id()
         if x is not None and y is not None:
             px, py = float(x), float(y)
             what = f"({int(px)}, {int(py)})"
@@ -2588,11 +2797,16 @@ def _click(target, x, y, button, double):
             left = _left_window(window)
             if left:
                 return f"Didn't click: {left} came to the front while Arty looked for {target}. Nothing was clicked."
+            changed = _changed_just_now(held, (px, py))
+            if changed:
+                return changed
             what = f"{target} at ({int(px)}, {int(py)})"
         else:
             return "Say what to click (target), or give x and y in screen pixels."
         right = button == "right"
-        screen_control.control.inject(lambda: _click_at(px, py, right, double))
+        screen_control.control.inject(lambda: _click_in(judged, px, py, right, double))
+    except screen_control.ControlStopped as e:
+        return f"{e} Nothing was clicked."
     except (PermissionError, LookupError, RuntimeError) as e:
         return str(e)
     except Exception as e:
@@ -2732,35 +2946,81 @@ def _bring_app_forward(app, pin):
     return None
 
 
+def _counted(count, thing):
+    return f"{count} {thing}{'' if count == 1 else 's'}"
+
+
+def _lines_entered(text):
+    entered = text.count("\n")
+    each, them = ("it", "it") if entered == 1 else ("each", "them")
+    return f"{_counted(entered, 'line')}, with Enter pressed after {each}, which may have sent {them}" if entered else ""
+
+
+def _typed_so_far(text, may_have_entered=False):
+    if not text:
+        return "Nothing was typed."
+    entered = _lines_entered(text)
+    rest = text.rpartition("\n")[2]
+    if not entered:
+        return f"Already typed: {_counted(len(rest), 'character')}.{'' if may_have_entered else ' Enter was not pressed.'}"
+    started = f", then {_counted(len(rest), 'character')} of the next line" if rest else ""
+    return f"Already typed: {entered}{started}."
+
+
+def _as_sentence(error):
+    said = str(error)
+    return said if said.endswith((".", "!", "?")) else f"{said}."
+
+
+def _failed_typing(problem, text, begun):
+    if not text and not begun:
+        return str(problem)
+    may_have_entered = "\n" in begun
+    entered = ", and Enter may have been pressed, which may have sent it" if may_have_entered else ""
+    if not text:
+        return f"{_as_sentence(problem)} Part of the text may have been typed{entered}."
+    return f"{_as_sentence(problem)} {_typed_so_far(text, may_have_entered)} A few more characters may have gone in{entered}."
+
+
 def _type(text, app):
-    pin = _asked_in_front.pop("computer_type", None)
+    pin, held = _asked_in_front.pop("computer_type", None), _held_to_card.pop("computer_type", None)
     problem = _app_name_problem(app) if app else None
     if problem:
         return problem
-    moved = _bring_app_forward(app, pin) if app else _pin_problem(pin)
+    moved = (_changed_since_the_card(held) if held is not None
+             else _bring_app_forward(app, pin) if app else _pin_problem(pin))
     if moved:
         return moved
     refusal = _private_typing_refusal(text)
     if refusal:
         return refusal
     unsure = []  # characters the desktop may have dropped
-    typed = 0
+    typed, begun = 0, ""
     try:
         _guard_front()
+        changed = _changed_just_now(held)
+        if changed:
+            return changed
         window = _window_now()
         for piece in screen_control.control.chunks(text):
             left = _left_window(window)
             if left:
-                return f"Stopped typing after {typed} characters: {left} came to the front. Look at the screen before going on."
+                return (f"Stopped typing after {typed} characters: {left} came to the front. {_typed_so_far(text[:typed])} "
+                        "Look at the screen before going on.")
+            begun = piece
             unsure += screen_control.control.inject(lambda: _type_route(piece)) or []
-            typed += len(piece)
+            typed, begun = typed + len(piece), ""
+    except screen_control.ControlStopped as e:
+        return f"{e} {_typed_so_far(text[:typed])}"
     except (PermissionError, RuntimeError) as e:
-        return str(e)
+        return _failed_typing(e, text[:typed], begun)
     except Exception as e:
-        return f"Typing failed: {type(e).__name__}: {e}"
+        return _failed_typing(f"Typing failed: {type(e).__name__}: {e}", text[:typed], begun)
     remember_typed(text)
     print(f"[computer] typed {len(text)} characters", flush=True)
-    typed = f"Typed {len(text)} characters into {_front_text() or 'the app in front'}."
+    typed = f"Typed {len(text)} characters into {_shown_window('', _front_text()) or 'the app in front'}."
+    if entered := _lines_entered(text):
+        typed += f" That was {entered}."
     if unsure:
         typed += (f" The desktop only types characters its keyboard layout has, so these may "
                   f"be missing: {' '.join(unsure)}. Look at the screen to check.")
@@ -2870,11 +3130,17 @@ def _press(keys, mods, key, named):
     try:
         _guard_front()
         screen_control.control.inject(lambda: _press_route(mods, key, named))
+    except screen_control.ControlStopped as e:
+        return f"{e} Nothing was pressed."
     except (PermissionError, RuntimeError) as e:
         return str(e)
     except Exception as e:
         return f"Pressing keys failed: {type(e).__name__}: {e}"
     print(f"[computer] pressed {keys}", flush=True)
+    return _pressed(keys)
+
+
+def _pressed(keys):
     return f"Pressed {keys}."
 
 
@@ -2913,10 +3179,19 @@ def _scroll_with_arrow_keys_in_the_focused_window(direction, amount):
     return f"Scrolled {direction} with the arrow keys, in whatever window has focus."
 
 
+def _scroll_in(judged, direction, amount):
+    if _input_tool() != "ydotool":
+        _refuse_another_window(judged)
+    return _scroll_route(direction, amount)
+
+
 def _scroll(direction, amount):
     try:
         _guard_front()
-        return screen_control.control.inject(lambda: _scroll_route(direction, amount))
+        judged = _front_window_id()
+        return screen_control.control.inject(lambda: _scroll_in(judged, direction, amount))
+    except screen_control.ControlStopped as e:
+        return f"{e} Nothing was scrolled."
     except (PermissionError, RuntimeError) as e:
         return str(e)
 
@@ -2986,9 +3261,39 @@ def is_same_conversation(shown, to):
     return bool(wanted) and _conversation_name(shown) == wanted
 
 
+class _SendingSoFar:
+    def __init__(self, text):
+        self._message_chars = len(text)
+        self.name_typed = 0
+        self.message_typed = 0
+        self.is_open = False
+        self.is_sending = False
+
+    def told(self):
+        if self.is_sending:
+            return "The whole message was typed and Enter may have been pressed, so check whether it was sent."
+        if self.message_typed:
+            return (f"{self.message_typed} of {_counted(self._message_chars, 'character')} of the message were typed, but "
+                    "Enter was not pressed, so it was not sent.")
+        if self.is_open:
+            return "Enter was pressed in the quick switcher, but nothing of the message was typed or sent."
+        if self.name_typed:
+            return f"{_counted(self.name_typed, 'character')} of the name went into the quick switcher. Nothing was sent."
+        return "Nothing was typed or sent."
+
+
 def _type_in_session(text):
     for piece in screen_control.control.chunks(text):
         screen_control.control.inject(lambda: _type_route(piece))
+        yield len(piece)
+
+
+def _press_enter_to_send(sending):
+    def press():
+        sending.is_sending = True
+        _press_route(*_parsed_keys("return"))
+
+    screen_control.control.inject(press)
 
 
 def _in_front(app):
@@ -3001,6 +3306,7 @@ def _in_front(app):
 def _send_message(app, to, text):
     if not _in_front(app):
         return f"Didn't send: {app} isn't in front (the desktop says {_front_text() or 'nothing'}). Nothing was typed."
+    sending = _SendingSoFar(text)
     try:
         _guard_front()
         _press_in_session(MESSAGE_SWITCHERS[message_app(app)])
@@ -3008,9 +3314,11 @@ def _send_message(app, to, text):
         if not _switcher_open():
             _press_in_session("escape")
             return f"Didn't send: the quick switcher didn't open in {app}. Nothing was typed."
-        _type_in_session(to)
+        for count in _type_in_session(to):
+            sending.name_typed += count
         time.sleep(SWITCHER_SECONDS)
         _press_in_session("return")
+        sending.is_open = True
         time.sleep(CONVERSATION_SECONDS)
         shown = _open_conversation()
         if not is_same_conversation(shown, to):
@@ -3020,10 +3328,11 @@ def _send_message(app, to, text):
         refusal = screen_control.private_typing_refusal(text, [_front_text()])
         if refusal:
             return refusal
-        _type_in_session(text)
-        _press_in_session("return")
+        for count in _type_in_session(text):
+            sending.message_typed += count
+        _press_enter_to_send(sending)
     except (PermissionError, RuntimeError, ValueError) as error:
-        return f"Didn't finish sending: {error}"
+        return f"Didn't finish sending: {_as_sentence(error)} {sending.told()}"
     print(f"[computer] sent a message of {len(text)} characters in {app}", flush=True)
     return f"Sent to {to} in {app}. Look at the screen to check it went."
 
@@ -3066,8 +3375,10 @@ def _pinned(name, question, front):
 def forget_asked_fronts(name=None):
     if name is None:
         _asked_in_front.clear()
+        _held_to_card.clear()
     else:
         _asked_in_front.pop(name, None)
+        _held_to_card.pop(name, None)
 
 
 def _app_part(front_text):
@@ -3085,7 +3396,7 @@ def _left_window(window):
         moved = now.window_id != window.window_id
     else:
         moved = _app_part(now.front) != _app_part(window.front)
-    return (now.front or "another window") if moved else None
+    return (_shown_window("", now.front) or "another window") if moved else None
 
 
 def _wait_for_window(window_id):
@@ -3116,7 +3427,108 @@ def _pin_problem(pin):
 
 
 def _front_moved_since_asked(name):
-    return _pin_problem(_asked_in_front.pop(name, None))
+    held, pin = _held_to_card.pop(name, None), _asked_in_front.pop(name, None)
+    return _pin_problem(pin) if held is None else _changed_since_the_card(held)
+
+
+HeldStep = namedtuple("HeldStep", "window_id shown in_front place spot")
+_held_to_card = {}
+CARD_TITLES = {"computer_click": "Click in", "computer_type": "Type into", "computer_key": "Press keys in"}
+PLAIN_BUTTONS = (None, "left", "right")
+MOST_SPOT_DRIFT = 24
+CHANGED_SINCE_THE_CARD = ("Not done: what the user allowed was for {shown}, and the window or the target changed since then. Look again "
+                          "before asking for it once more.")
+NO_WINDOW_FOR_THE_CARD = ("Not done: Arty can't tell which window this would go into, so it can't ask for it. Open the app and bring "
+                          "it to the front first.")
+
+
+def count_as_own(apps):
+    ARTYS_OWN_APPS.update(apps)
+
+
+def refused_without_asking(name, args):
+    if name == "computer_type":
+        text, app = _typed_text(args.get("text")), str(args.get("app") or "").strip()
+        if not text:
+            return "Nothing to type."
+        if screen_control.looks_like_card_number(text):
+            return "Didn't type it: it looks like a card number, and Arty never types card or bank details."
+        return _typing_problem(text) or (_app_name_problem(app) if app else None)
+    if name == "computer_key" and _parsed_keys(args.get("keys")) is None:
+        return f"Don't know those keys. Use modifiers {', '.join(sorted(set(_modifier_names())))} with one key."
+    return _click_problem(args) if name == "computer_click" else None
+
+
+def _click_problem(args):
+    target = str(args.get("target") or "").strip()
+    if args.get("button") not in PLAIN_BUTTONS or not (args.get("double") is None or isinstance(args["double"], bool)):
+        return "Didn't click: button is left or right, and double is true or false."
+    if has_a_spot(args):
+        return None
+    return _target_problem(target) if target else "Say what to click (target), or give x and y in screen pixels."
+
+
+def _place_of(window_id):
+    if window_id is None:
+        return None
+    if session.kind() == "x11":
+        return session.window_place(window_id)
+    return next(((window.x, window.y, window.width, window.height) for window in session.placed_windows()[1]
+                 if window.window_id == window_id), None)
+
+
+def _shown_in_front():
+    session.forget_front_window()
+    return _shown_window(*(session.front_window() or ("", ""))[:2])
+
+
+def hold_to_the_card(name, args):
+    if not (name == "computer_type" and args.get("app")):
+        _guard_front()
+    pin = _asked_in_front.get(name)
+    if pin is None:
+        raise PermissionError(NO_WINDOW_FOR_THE_CARD)
+    by_spot = name == "computer_click" and has_a_spot(args)
+    spot = _locate(str(args.get("target")).strip()) if name == "computer_click" and not by_spot else None
+    shown = _shown_window(pin.front, "")
+    held = _held_to_card[name] = HeldStep(pin.window_id, shown, _window_now(), _place_of(pin.window_id) if by_spot else None, spot)
+    return held
+
+
+def words_for_the_card(name, question):
+    pin, held = _asked_in_front[name], _held_to_card[name]
+    return f"{CARD_TITLES[name]} {_app_part(held.shown)}", question.replace(pin.front, held.shown, 1)
+
+
+def _bring_back_from_the_card(held):
+    deadline = time.monotonic() + ACTIVATE_WAIT_SECONDS
+    session.forget_front_window()
+    while is_artys_own_window(session.front_window()) and time.monotonic() < deadline:
+        if held.window_id is not None:
+            _activate_window(held.window_id)
+        time.sleep(ACTIVATE_POLL_SECONDS)
+        session.forget_front_window()
+    now = _window_now()
+    if now == held.in_front and held.window_id is not None:
+        _bring_back(AskedWindow(held.window_id, held.shown))
+
+
+def _is_as_on_the_card(held):
+    return (_shown_in_front() == held.shown and _front_window_id() == held.window_id
+            and (held.place is None or _place_of(held.window_id) == held.place))
+
+
+def _changed_since_the_card(held):
+    _bring_back_from_the_card(held)
+    return _changed_just_now(held)
+
+
+def _changed_just_now(held, spot=None):
+    has_drifted = held is not None and None not in (spot, held.spot) and max(
+        abs(now - then) for now, then in zip(spot, held.spot)) > MOST_SPOT_DRIFT
+    if held is None or (_is_as_on_the_card(held) and not has_drifted):
+        return None
+    return CHANGED_SINCE_THE_CARD.format(shown=held.shown)
 
 
 def every_time_question(name, args):
@@ -3395,7 +3807,10 @@ def computer_open(app="", url="", new_document=False):
         if not can_control():
             return f"{app} is open, but " + _no_control()
         time.sleep(0.6)  # let its first window or file picker appear
-        computer_key(NEW_DOCUMENT_KEYS_ON_MACOS if shell.is_macos() else NEW_DOCUMENT_KEYS)
+        keys = NEW_DOCUMENT_KEYS_ON_MACOS if shell.is_macos() else NEW_DOCUMENT_KEYS
+        pressed = computer_key(keys)
+        if pressed != _pressed(keys):
+            return f"{app} is open{note}, but no new document was made. {pressed}"
         time.sleep(0.8)
         return (f"{app} is open with a new document{note}. Type with "
                 f"computer_type(text, app=\"{app}\").")
@@ -3568,8 +3983,10 @@ SPECS = [
     ("computer_look", computer_look, {
         "description": "Take a screenshot of their computer's screen and look at it. Use it "
                        "before working in one of their apps, and after doing something "
-                       "to check it worked. You can't see their screen otherwise.",
+                       "to check it worked. You can't see their screen otherwise. When it is about one "
+                       "app, give window: that window is then seen at full size.",
         "parameters": {"type": "object", "properties": {
+            "window": {"type": "string", "description": "The app, e.g. Discord, or a window title that has the app's name in it."},
             "question": {"type": "string", "description": "What you want to check."}}}}),
     ("computer_apps", computer_apps, {
         "description": "List the windows open on their computer, and which is in front, "

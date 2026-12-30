@@ -4,6 +4,7 @@ import json
 import os
 import time
 
+import plugin_calls
 import plugin_permissions
 import store
 
@@ -18,6 +19,14 @@ CREATE TABLE IF NOT EXISTS plugin_requests (
   task_id INTEGER PRIMARY KEY, name TEXT NOT NULL, manifest TEXT NOT NULL, files TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS plugin_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS plugins_off (name TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS plugin_origins (task_id INTEGER PRIMARY KEY, name TEXT NOT NULL, origin TEXT NOT NULL);
+"""
+INSTALLED = """
+SELECT plugins.*, name NOT IN (SELECT name FROM plugins_off) AS is_on,
+  (SELECT origin FROM plugin_origins WHERE plugin_origins.name = plugins.name
+     AND task_id NOT IN (SELECT task_id FROM plugin_requests)) AS origin
+FROM plugins ORDER BY name
 """
 SWITCH, ON, OFF = "plugins", "on", "off"
 CALL_MARK = " (fingerprint {mark})"
@@ -54,6 +63,8 @@ def is_on() -> bool:
 def switch(wanted: bool) -> None:
     with writing() as connection:
         connection.execute("INSERT OR REPLACE INTO plugin_settings (name, value) VALUES (?, ?)", (SWITCH, ON if wanted else OFF))
+    if not wanted:
+        plugin_calls.end()
 
 
 def from_row(row) -> dict:
@@ -63,14 +74,26 @@ def from_row(row) -> dict:
 
 
 def installed_from(row) -> dict:
-    return {**from_row(row), "skills": json.loads(row["skills"]), "installed": row["installed"]}
+    return {**from_row(row), "skills": json.loads(row["skills"]), "installed": row["installed"], "on": bool(row["is_on"]),
+            "origin": row["origin"] or ""}
 
 
 def listed() -> list[dict]:
     if not has_a_database():
         return []
     with connected() as connection:
-        return [installed_from(row) for row in connection.execute("SELECT * FROM plugins ORDER BY name").fetchall()]
+        return [installed_from(row) for row in connection.execute(INSTALLED).fetchall()]
+
+
+def in_use() -> list[dict]:
+    return [plugin for plugin in listed() if plugin["on"]] if is_on() else []
+
+
+def switch_one(name: str, wanted: bool) -> None:
+    with writing() as connection:
+        connection.execute("DELETE FROM plugins_off WHERE name = ?" if wanted else "INSERT OR IGNORE INTO plugins_off (name) VALUES (?)", (name,))
+    if not wanted:
+        plugin_calls.end(name)
 
 
 def get(name: str) -> dict | None:
@@ -78,9 +101,9 @@ def get(name: str) -> dict | None:
 
 
 def tool_named(name: str) -> tuple[dict, dict] | None:
-    if not is_plugin_tool(name) or not is_on():
+    if not is_plugin_tool(name):
         return None
-    return next(((plugin, tool) for plugin in listed() for tool in plugin["manifest"]["tools"]
+    return next(((plugin, tool) for plugin in in_use() for tool in plugin["manifest"]["tools"]
                  if tool_name(plugin["name"], tool["name"]) == name), None)
 
 
@@ -104,10 +127,11 @@ def private_reads(name: str) -> list[str]:
     return [tool for kind, tool in READS_LIKE.items() if found[0]["permissions"][kind]] if found else []
 
 
-def keep_request(task_id: int, name: str, manifest: dict, files: dict) -> None:
+def keep_request(task_id: int, name: str, manifest: dict, files: dict, origin: str) -> None:
     with writing() as connection:
         connection.execute("INSERT INTO plugin_requests (task_id, name, manifest, files) VALUES (?, ?, ?, ?)",
                            (task_id, name, json.dumps(manifest), json.dumps(files)))
+        connection.execute("INSERT INTO plugin_origins (task_id, name, origin) VALUES (?, ?, ?)", (task_id, name, origin))
 
 
 def requests() -> list[dict]:
@@ -123,6 +147,7 @@ def request(task_id: int) -> dict | None:
 def drop_request(task_id: int) -> None:
     with writing() as connection:
         connection.execute("DELETE FROM plugin_requests WHERE task_id = ?", (task_id,))
+        connection.execute("DELETE FROM plugin_origins WHERE task_id = ?", (task_id,))
 
 
 def install(asked: dict, earlier_skills: list[int]) -> None:
@@ -131,6 +156,7 @@ def install(asked: dict, earlier_skills: list[int]) -> None:
                            (asked["name"], json.dumps(asked["manifest"]), json.dumps(asked["files"]), json.dumps(earlier_skills),
                             time.time()))
         connection.execute("DELETE FROM plugin_requests WHERE task_id = ?", (asked["task_id"],))
+        connection.execute("DELETE FROM plugin_origins WHERE name = ? AND task_id != ?", (asked["name"], asked["task_id"]))
 
 
 def note_skills(name: str, skills: list[int]) -> None:
@@ -140,10 +166,11 @@ def note_skills(name: str, skills: list[int]) -> None:
 
 def remove(name: str) -> None:
     with writing() as connection:
-        connection.execute("DELETE FROM plugins WHERE name = ?", (name,))
+        for table in ("plugins", "plugins_off", "plugin_origins"):
+            connection.execute(f"DELETE FROM {table} WHERE name = ?", (name,))
+    plugin_calls.end(name)
 
 
 def resting_skills() -> frozenset[int]:
-    if is_on():
-        return frozenset()
-    return frozenset(skill for plugin in listed() for skill in plugin["skills"])
+    used = {plugin["name"] for plugin in in_use()}
+    return frozenset(skill for plugin in listed() if plugin["name"] not in used for skill in plugin["skills"])

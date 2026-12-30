@@ -1,5 +1,8 @@
+import itertools
 import json
 import sys
+import time
+import unicodedata
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -150,6 +153,89 @@ NO_LONGER_PLAIN_ENOUGH = (
     "keep trams at home and send boilers online", "only boilers go online",
 )
 
+NEVER_CHESS, NEVER_ART = "never send chess online", "never send art online"
+GOES_WITH_NO_CHESS = (
+    "tea at five", "a cheese sandwich", "The duchess came by.", "Manchester", "an archness of tone", "chestnuts roast", "a chest of drawers",
+    "richest man", "chessboxing", "chessmen", "Duchess2024.pdf", "duchess_portrait.png", "my%20duchess.pdf", '{"text":"Hi\\nduchess"}',
+    "mychess", "duchess\u2122", "\x1b[31mduchess\x1b[0m", "\u56fd\u9645duchess\u6bd4\u8d5b", "\u73a9cheese", "[mduchess]", "[31mduchess[0m", "[Mchess]",
+    "DuchessPortrait.jpg", "che ss", "che-ss", "ches", "CHEST", "\u0434\u0443\u0447\u0435\u0441\u0441\u0430", "100% of trains", "C:\\cheese\\new",
+)
+GOES_WITH_NO_ART = (
+    "party", "Party", "PARTY", "PARTs", "party2024.pdf", "PartyPlan.pdf", "my%20party.pdf", "my_party", "p%61rty", "start", "restart_guest",
+    "startUp", "smart", "Smart-TV", "article 4", "artist", "cart", "carts", "heart2heart", "department", "quarter", "earth", "partial",
+    "artichoke", "apartment 12", "a\u00adparty", "p\u200barty", '{"text":"Hi\\nparty"}', "\\u0070arty", "martArticle", "Stuttgart", "[Mart]", "[mart]", "[Mart](page)", "[31Mart]",
+)
+STAYS_WITH_NO_CHESS = (
+    "chess2024.pdf", "2024chess.pdf", "my%20chess.pdf", "my%2520chess.pdf", "ChessClub.pdf", "myChess.pdf", "MyChessClub.pdf", "my_chess_club",
+    "PDFChess.pdf", "CHESSclub.pdf", "PlayCHESS", "chess_2024", "v2chess3", '{"text":"Hi\\nchess"}', '{"text":"Hi\\tchess2024"}',
+    '{"text":"{\\"text\\":\\"Hi\\\\nchess\\"}"}', "\\u0063hess", "%63hess", "&#99;hess", "Hi%0Achess", "che\u200bss", "che\u00adss", "ch%E2%80%8Bess",
+    "CHESS\u2122", "CHESS\u2122Club", "Chess\u2120", "\x1b[31mchess\x1b[0m", "\x1b[1;38;5;196mCHESS\x1b[m", "my\x1b[31mchess\x1b[0mclub", "c\x1b[4mhess\x1b[0m",
+    "\\u001b[31mchess\\u001b[0m", "\\033[31mchess\\033[0m", "\\x1b[31mchess\\x1b[0m", "\\e[31mchess\\e[0m", "^[[31mchess^[[0m", "\x1b]8;;about:blank\x1b\\chess\x1b]8;;\x1b\\", "\u00a7cchess\u00a7r", "[31mchess[0m",
+    "\u56fd\u9645chess\u6bd4\u8d5b", "chess\u6bd4\u8d5b", "\u73a9chess", "\u73a9CHESS2024", "\u30c1\u30a7\u30b9chess\u306e", "\u24d2\u24d7\u24d4\u24e2\u24e2",
+    "che\\u200bss", "ch\u0435ss", "\u0421hess", "\u0421\u041d\u0415SS", "ch\u00e9ss", "che\u0301ss", "\uff43\uff48\uff45\uff53\uff53", "\U0001d41c\U0001d421\U0001d41e\U0001d42c\U0001d42c",
+    "\\ud835\\udc1chess", "che\u3164ss", "C:\\new\\chess2024", "the chess's end", "CHESS",
+)
+STAYS_WITH_ANOTHER_RULE = (
+    (NEVER_ART, "art2024.pdf"), (NEVER_ART, "MyArt.png"), (NEVER_ART, "party_art"), ("never send youtube online", "MyYouTubeList.txt"),
+    ("never send covid19 online", "MyCovid19Notes.pdf"), ("never send boilers online", "BoilerPlan2.pdf"), ("never send stra\u00dfe online", "STRASSE_4.pdf"),
+    ("never send \u0432\u043e\u0434\u043a\u0430 online", "\u0412\u041e\u0414\u041a\u04102024.pdf"), ("never send news online", "C:\\news2024"),
+    ("never send health online", "MyMigraine2024.pdf"), ("never send money online", "mortgage_2024.pdf"), ("never send gas boilers online", "GasBill.pdf"),
+)
+
+
+NEVER_HEALTH = "never send health online"
+WAYS_TO_WRITE_AN_ESCAPE = (
+    "", "\x1b", "\\33", "\\033", "\\0033", "\\x1b", "\\x1B", "\\x{1b}", "\\x{001B}", "\\u001b", "\\u{1b}", "\\U0000001b", "\\o{33}", "\\e", "\\E", "\\27",
+    "\\027", "\\c[", "\\C-[", "\\^[", "\\N{ESCAPE}", "\\N{ESC}", "\\\\x1b", "\\\\033", "^[", "&#27;", "&#027;", "&#27", "&#x1b;", "&#x1B;", "&amp;#27;",
+    "%1b", "%1B", "%251B", "=1B", "ESC", "<ESC>", "<esc>", "[ESC]", "0x1b", "<0x1B>", "U+001B", "\u241b", "\u2190",
+)
+OTHER_CODES_AROUND_A_HEALTH_WORD = (
+    "[mdiabetes[m", "[01;31m[Kdiabetes[m[K", "dia[01;31m[Kbetes[m[K", "[2K[1Adiabetes", "[2Jdiabetes", "[38;5;196mdiabetes", "[38:2::255:0:0mdiabetes",
+    "[?25ldiabetes[?25h", "\x9b31mdiabetes", "dia\x9b31mbetes", "dia\\x9b31mbetes", "\x1b(B\x1b[mdiabetes", "dia\x1b(Bbetes", "dia\x1b]8;;about:blank\x07betes",
+    "dia[3[31m1mbetes", "\\u00[31m64iabetes", "\uff3b31mdiabetes", "[3\u200b1mdiabetes", "[31MDIABETES[0M", "blood[31mpressure[0m", "dia[31m[1m[4mbetes",
+    "\u00a7cdiabetes", "[31mdiabetes]",
+)
+HIDDEN_HEALTH_WORDS = (*(shape.replace("ESCAPE", escape) for escape in WAYS_TO_WRITE_AN_ESCAPE[:36]
+                         for shape in ("ESCAPE[31mdiabetesESCAPE[0m", "diaESCAPE[1;31mbetes", "myESCAPE[4mdiabetesESCAPE[24mnotes")),
+                       *OTHER_CODES_AROUND_A_HEALTH_WORD)
+MORE_CODES_IN_A_HEALTH_WORD = (*(f"dia{escape}[31mbetes" for escape in WAYS_TO_WRITE_AN_ESCAPE[36:]), "dia\\1b[31mbetes", "dia\\23331mbetes", "dia\x1b7betes",
+                               "\x1bcdiabetes", "dia(B[mbetes")
+ORDINARY_TEXTS_WITH_BRACKETS = (
+    "[3m rope]", "matrix[31]", "matrix[31][0]", "rows[0m]", "a [5m] cable", "[10m walk]", "[2] see the notes", "[x] buy milk", "[ ] buy bread", "[link](about:blank)",
+    "[1, 2, 3]", "list[int]", "dict[str, int]", "[Mill]", "[Mart]", "[31Mart]", "[Kill switch]", "[Hill walk]", "[3D model]", "[2D game]", "[4K film]", "[1A] left seat",
+    "[12:30] tea", "[2024-12-24] log", "[INFO] started", "[WARN] slow", "[a-z]+", "[^0-9]", "x[i][j]", "[...]", "[sic]", "[31;1]", "[me] hello", "[max 3m]",
+    "[30m2 flat]", "arr[1:3]", "[H2O]", "[C major]", "desc[Mill]", "[10 min] call",
+)
+
+
+LONG_TEXT_CHARACTERS, MOST_MILLISECONDS, TRIES = 20_000, 150, 5
+MOST_SECONDS_FOR_CODES = 3
+MOST_SECONDS_FOR_ANY_TEXT, MOST_CHARACTERS_AT_ONCE = 1, 200_000
+A_LOG_LINE = "\x1b[32m10:15:0{}\x1b[0m [\x1b[1;34mINFO\x1b[0m] server{} handled item {}\n"
+SLOW_PIECES = ("[3" * 4 + "1m" * 4 + "\uff3b3" * 4 + "1m" * 4 + "\u2122aB1", "aB1\u2122[3m;", "\ufdfa", "\ufdfa[3m", "\\e]", "aB1", "\u2122[3m\u2713 ")
+EVERY_KIND_OF_RULE = ("never send word{}x online", "never send health and gas{}y online", "never send code{} and money online", "health goes to the small model",
+                      "coding and tea{}t go to the big model", "only quick questions use the small model", "trains{} can go online", "hard questions go online")
+FIRST_IDEOGRAPH, IDEOGRAPHS, FIRST_KANA, KANA = 0x4e00, 20_000, 0x3041, 86
+
+
+def mixed_with_english(first, letters, run):
+    others = itertools.cycle(chr(first + number * 7 % letters) for number in range(letters))
+    english = itertools.cycle(("python", "Server", "cloudFront", "HTTP2", "robot", "planes"))
+    text = "".join("".join(itertools.islice(others, run)) + next(english) for _ in range(LONG_TEXT_CHARACTERS // run))
+    return text[:LONG_TEXT_CHARACTERS]
+
+
+def filled_with(piece, characters=routing_rules.MOST_CHARACTERS_COMPARED):
+    return (piece * (characters // len(piece) + 1))[:characters]
+
+
+def a_long_log(characters):
+    lines, length = [], 0
+    while length < characters:
+        lines.append(A_LOG_LINE.format(len(lines) % 10, len(lines) % 7, len(lines)))
+        length += len(lines[-1])
+    return "".join(lines)[:characters]
+
 
 def refused(rule, text):
     return ONLINE in routing_rules.refused_targets(routing_rules.read([rule]), [text])
@@ -158,6 +244,152 @@ def refused(rule, text):
 def goes_online(rule, text):
     chosen = routing_rules.plain_choice(routing_rules.read([rule]), text, [SMALL, BIG, ONLINE])
     return chosen is not None and chosen[1] == ONLINE
+
+
+class WordsStuckToOthers(unittest.TestCase):
+    def test_a_longer_word_goes(self):
+        self.assertGreaterEqual(len({*GOES_WITH_NO_CHESS, *GOES_WITH_NO_ART}), 40)
+        for rule, texts in ((NEVER_CHESS, GOES_WITH_NO_CHESS), (NEVER_ART, GOES_WITH_NO_ART)):
+            for text in texts:
+                with self.subTest(rule=rule, text=text):
+                    self.assertFalse(refused(rule, text))
+
+    def test_the_word_itself_stays_whatever_it_sticks_to(self):
+        self.assertGreaterEqual(len(set(STAYS_WITH_NO_CHESS)), 30)
+        for rule, text in (*((NEVER_CHESS, text) for text in STAYS_WITH_NO_CHESS), *STAYS_WITH_ANOTHER_RULE):
+            with self.subTest(rule=rule, text=text):
+                self.assertTrue(refused(rule, text))
+
+    def test_a_name_in_brackets_is_no_colour_code(self):
+        for rule, text in (("never send health online", "[Mill]"), ("never send money online", "[Mtax]"), (NEVER_ART, "the [Mart] list")):
+            with self.subTest(rule=rule, text=text):
+                self.assertFalse(refused(rule, text))
+
+    def test_a_colour_code_never_hides_a_word_however_its_escape_is_written_or_lost(self):
+        self.assertEqual(len(set(HIDDEN_HEALTH_WORDS)), 131)
+        for text in (*HIDDEN_HEALTH_WORDS, *MORE_CODES_IN_A_HEALTH_WORD):
+            with self.subTest(text=ascii(text)):
+                self.assertTrue(refused(NEVER_HEALTH, text))
+
+    def test_a_code_inside_a_word_hides_it_neither_when_a_bracket_closes_later(self):
+        for text in ("dia[Kbetes]", "dia[31Kbetes]", "[dia[Hbetes]", "dia[mbetes]", "(dia[2Jbetes) [1]", "dia\uff3bKbetes]", "{\"log\": [\"dia[Kbetes\"]}"):
+            with self.subTest(text=ascii(text)):
+                self.assertTrue(refused(NEVER_HEALTH, text))
+        for text in ("desc[Mill]", "rows[Hill]", "matrix[Kill]", "\u2713 \x1b[0m[Mill]", "\u00a7c[Mill]", "a [Kill switch]", "arr[Till]"):
+            with self.subTest(text=text):
+                self.assertFalse(refused(NEVER_HEALTH, text) or refused("never send money online", text))
+
+    def test_ordinary_square_brackets_still_go(self):
+        self.assertEqual(len(set(ORDINARY_TEXTS_WITH_BRACKETS)), 40)
+        for rule in (NEVER_HEALTH, NEVER_ART, NEVER_CHESS):
+            for text in ORDINARY_TEXTS_WITH_BRACKETS:
+                with self.subTest(rule=rule, text=text):
+                    self.assertFalse(refused(rule, text))
+
+    def test_a_text_without_its_codes_never_sends_anything_online(self):
+        for text in ("[31mchess[0m", "ch\\33[31mess", "\x1b[31mch\x1b[0mess"):
+            with self.subTest(text=text):
+                self.assertFalse(goes_online("chess can go online", text))
+                self.assertTrue(refused(NEVER_CHESS, text))
+
+    def test_codes_nested_too_deep_to_take_out_keep_the_text_home(self):
+        nested = "[3" * 50 + "1m" * 50
+        self.assertTrue(refused(NEVER_CHESS, f"{nested}tea"))
+
+    def test_codes_in_a_long_text_are_taken_out_quickly(self):
+        for piece in ("[", "[3", "[1;", "\\", "&#0", "\x1b[", "\x1b]", "[K a", "[31m", "\\e[31mtea "):
+            text = (piece * routing_rules.MOST_CHARACTERS_COMPARED)[:routing_rules.MOST_CHARACTERS_COMPARED]
+            before = time.process_time()
+            refused(NEVER_CHESS, text)
+            with self.subTest(piece=ascii(piece)):
+                self.assertLess(time.process_time() - before, MOST_SECONDS_FOR_CODES)
+
+    def test_any_text_is_compared_with_many_rules_in_under_a_second(self):
+        rules = routing_rules.read([rule.format(number) for number in range(25) for rule in EVERY_KIND_OF_RULE])
+        log = a_long_log(60_000)
+        texts = (*map(filled_with, SLOW_PIECES), json.dumps(json.dumps({"log": log})), json.dumps({"log": f"\u2122{log}"}, ensure_ascii=False),
+                 *(filled_with(piece, MOST_CHARACTERS_AT_ONCE) for piece in ("\ufdfa", "aB1", "tea ")))
+        for text in texts:
+            before = time.process_time()
+            routing_rules.refused_targets(rules, [text])
+            with self.subTest(text=ascii(text[:20]), length=len(text)):
+                self.assertLess(time.process_time() - before, MOST_SECONDS_FOR_ANY_TEXT)
+
+    def test_a_long_log_with_codes_is_compared_and_not_just_kept_home(self):
+        log = a_long_log(60_000)
+        for wrapped in (str, lambda text: json.dumps({"log": text}), lambda text: json.dumps(json.dumps({"log": text})),
+                        lambda text: json.dumps({"log": f"\u2713 {text}"}, ensure_ascii=False)):
+            with self.subTest(start=ascii(wrapped(log)[:20])):
+                self.assertFalse(refused(NEVER_CHESS, wrapped(log)))
+                self.assertTrue(refused(NEVER_CHESS, wrapped(f"{log}\nch\x1b[31mess")))
+
+    def test_each_copy_of_a_text_is_looked_through_once(self):
+        for text in (a_long_log(3_000), json.dumps({"log": f"\u2122{a_long_log(3_000)}"}), "tea"):
+            copies = routing_rules.readings_of(text)
+            with self.subTest(text=ascii(text[:20])):
+                self.assertEqual(len(copies), len(set(copies)))
+
+    def test_a_text_with_too_much_behind_its_codes_or_too_many_odd_words_stays_whole(self):
+        odd_words = " ".join(f"\u0434{number}" for number in range(routing_rules.MOST_WORDS_MADE_PLAIN))
+        for text in (filled_with(SLOW_PIECES[0]), filled_with("\ufdfa"), filled_with("\\e]"), odd_words[:routing_rules.MOST_CHARACTERS_COMPARED]):
+            with self.subTest(text=ascii(text[:20])):
+                self.assertTrue(refused(NEVER_CHESS, text))
+                self.assertFalse(refused("chess can go online", text))
+                self.assertFalse(refused(NEVER_CHESS, text[:3_000]))
+
+    def test_a_kind_is_known_by_phrases_of_at_most_two_words(self):
+        for _, pattern in routing_rules.KINDS_KNOWN_BY_WORDS:
+            for phrase in pattern.pattern.split("|"):
+                with self.subTest(phrase=phrase):
+                    self.assertLessEqual(phrase.count(" "), 1)
+        for text in ("blood\x1b[31m pressure", "bloodPressure", "tea blood-pressure", "blood\n\npressure tea"):
+            with self.subTest(text=ascii(text)):
+                self.assertTrue(refused(NEVER_HEALTH, text))
+
+    def test_a_text_spelt_in_pieces_is_spelt_as_in_one(self):
+        for piece in ("e\u0301\u0327", "\u1112\u1161\u11ab", "\uac00\u11a8", "\u0995\u09c7\u09be", "\ufb01\u2460 ", "\u0301"):
+            for shift in range(4):
+                text = "a" * shift + piece * routing_rules.CHARACTERS_SPELT_AT_ONCE
+                with self.subTest(piece=ascii(piece), shift=shift):
+                    self.assertEqual(routing_rules.in_one_spelling(text), unicodedata.normalize("NFKC", text))
+
+    def test_a_link_code_of_up_to_200_characters_hides_no_word(self):
+        for length in (21, 60, 200):
+            for end in ("\x07", "\x1b\\"):
+                with self.subTest(length=length, end=ascii(end)):
+                    self.assertTrue(refused(NEVER_HEALTH, f"dia\x1b]{'8;;about:'.ljust(length, 'x')}{end}betes"))
+
+    def test_a_sound_mark_split_off_or_left_out_hides_no_japanese_word(self):
+        gas, without_the_mark = "\u30ac\u30b9", "\u30ab\u30b9"
+        for text in (gas, "\u30ab\u200b\u3099\u30b9", without_the_mark, f"{gas}2024"):
+            with self.subTest(text=ascii(text)):
+                self.assertTrue(refused(f"never send {gas} online", text))
+        self.assertFalse(refused(f"never send {gas} online", "\u30d0\u30b9"))
+
+    def test_a_long_text_of_chinese_or_japanese_with_english_words_is_compared_quickly(self):
+        def milliseconds(text):
+            routing_rules.words_with_parts.cache_clear()
+            routing_rules.readings_of.cache_clear()
+            before = time.process_time()
+            self.assertFalse(refused(NEVER_CHESS, text))
+            return (time.process_time() - before) * 1000
+        for first, letters, run in ((FIRST_IDEOGRAPH, IDEOGRAPHS, 6), (FIRST_IDEOGRAPH, IDEOGRAPHS, 2), (FIRST_KANA, KANA, 6)):
+            text = mixed_with_english(first, letters, run)
+            with self.subTest(start=ascii(text[:12])):
+                self.assertLess(min(milliseconds(text) for _ in range(TRIES)), MOST_MILLISECONDS)
+                self.assertTrue(refused(NEVER_CHESS, f"{text[:-6]}\u4e2dchess"))
+
+    def test_a_text_too_long_or_too_deep_to_compare_stays_whole(self):
+        def wrapped(times):
+            text = "Hi\ntea"
+            for _ in range(times):
+                text = json.dumps(text)
+            return text
+        most = routing_rules.MOST_CHARACTERS_COMPARED
+        for text, stays in (("t" * most, False), ("t" * (most + 1), True), (wrapped(4), False), (wrapped(9), True)):
+            with self.subTest(length=len(text), stays=stays):
+                self.assertIs(refused(NEVER_CHESS, text), stays)
+                self.assertFalse(refused("chess can go online", text))
 
 
 class NeverRules(unittest.TestCase):

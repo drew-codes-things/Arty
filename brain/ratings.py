@@ -5,6 +5,7 @@ import time
 
 import held_actions
 import made_things
+import secret_scrub
 import store
 from api_support import ApiError, list_limit
 from archive import archive_records, is_from_a_remote_model
@@ -73,13 +74,17 @@ def text_of(body: dict, field: str, required: bool, limit: int) -> str:
     return value
 
 
+def saved_words(text: str) -> str:
+    return folded(secret_scrub.scrubbed_for_saving(text))
+
+
 def rated_turn(config: dict, reply: str, message: str) -> dict | None:
-    wanted_reply, wanted_message = folded(held_actions.without_undo_note(reply)), folded(message)
+    wanted_reply, wanted_message = saved_words(held_actions.without_undo_note(reply)), saved_words(message)
     first = None
     for _, record in zip(range(ARCHIVE_SEARCHED), archive_records(config)):
-        if folded(record["assistant"]) != wanted_reply:
+        if saved_words(record["assistant"]) != wanted_reply:
             continue
-        if not wanted_message or folded(record["user"]) == wanted_message:
+        if not wanted_message or saved_words(record["user"]) == wanted_message:
             return record
         first = first or record
     return first
@@ -116,12 +121,12 @@ def saved(record: dict, rating: str, note: str, client: str) -> tuple[int, dict]
         existing = connection.execute("SELECT id FROM ratings WHERE turn_key = ?", (key,)).fetchone()
         if existing:
             connection.execute("UPDATE ratings SET rating = ?, note = ?, client = ?, updated = ? WHERE id = ?",
-                               (rating, note, client, now, existing["id"]))
+                               (rating, secret_scrub.scrubbed_for_saving(note), client, now, existing["id"]))
         else:
             connection.execute("INSERT INTO ratings (turn_key, turn_time, user, assistant, tools, model, rating, note, client, created, updated) "
                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                               (key, record["time"], record["user"], record["assistant"], tools, str(record.get("model") or ""),
-                                rating, note, client, now, now))
+                               (key, record["time"], *map(secret_scrub.scrubbed_for_saving, (record["user"], record["assistant"])), tools,
+                                str(record.get("model") or ""), rating, secret_scrub.scrubbed_for_saving(note), client, now, now))
         row = connection.execute("SELECT * FROM ratings WHERE turn_key = ?", (key,)).fetchone()
         made_things.note_row(connection, "ratings", row["id"])
     return (200 if existing else 201), public(row)

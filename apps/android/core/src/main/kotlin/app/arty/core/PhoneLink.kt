@@ -137,6 +137,8 @@ object LinkMath {
 }
 
 data class LinkCode(val address: String, val offer: String, val code: String, val homeAddress: String = "") {
+    override fun toString(): String = "LinkCode($address)"
+
     companion object {
         const val FORMAT_VERSION = 2
         private val OFFER_FORMAT = Regex("[A-Za-z0-9_-]{8,64}")

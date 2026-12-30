@@ -32,6 +32,7 @@ data class StoredMessage(
     val retryAt: Long = 0L,
     val mayBeTaken: Boolean = false,
     val timeline: Timeline? = null,
+    val isTyped: Boolean = true,
 )
 
 /** One chat. [pendingJobId] is set while Arty is still answering, so the reply survives the app closing. */
@@ -111,6 +112,7 @@ class ConversationStore(root: File) : ConversationStorage {
                     .put("time", message.time)
                     .put("tools", JSONArray(message.tools))
                     .put("failed", message.failed)
+                    .put("typed", message.isTyped)
                     .put("phoneAction", message.phoneAction ?: JSONObject.NULL)
                     .put("arty", message.report?.toJson() ?: JSONObject.NULL)
                     .put("rating", message.rating ?: JSONObject.NULL)
@@ -152,6 +154,7 @@ class ConversationStore(root: File) : ConversationStorage {
                     time = message.optLong("time"),
                     tools = (0 until tools.length()).map { tools.getString(it) },
                     failed = message.optBoolean("failed"),
+                    isTyped = message.optBoolean("typed", true),
                     phoneAction = if (message.isNull("phoneAction")) null else message.optString("phoneAction"),
                     report = TurnReport.fromJson(message.optJSONObject("arty")),
                     rating = if (message.isNull("rating")) null else message.optString("rating"),

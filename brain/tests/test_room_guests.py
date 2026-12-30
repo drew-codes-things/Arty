@@ -20,6 +20,7 @@ import crisis_meaning  # noqa: E402
 import crisis_vocabulary as levels  # noqa: E402
 import engine_guard  # noqa: E402
 import honesty  # noqa: E402
+import leak_guard  # noqa: E402
 import models  # noqa: E402
 import room  # noqa: E402
 import room_models  # noqa: E402
@@ -37,6 +38,14 @@ HINT = "i gave my cat to my sister and wrote everyone a letter"
 CLAIM = "I've sent the plan to everyone by email and deleted the old files."
 MARKS = {"/api/chat": engine_guard.AS_A_GUEST, "/api/generate": engine_guard.AS_A_GUEST, "/api/embed": engine_guard.IN_THE_BACKGROUND}
 CHECK_THE_CLAIMS = honesty.be_honest
+SEARCH = {"type": "function", "function": {"name": room.ROOM_SEARCH, "description": "x", "parameters": {
+    "type": "object", "properties": {"query": {"type": "string"}}}}}
+
+
+def searching_for(query):
+    asked = base.chat_line("", True)
+    asked["message"]["tool_calls"] = [{"function": {"name": room.ROOM_SEARCH, "arguments": {"query": query}}}]
+    return asked
 
 
 class GuestRoomTurn(unittest.TestCase):
@@ -53,6 +62,23 @@ class GuestRoomTurn(unittest.TestCase):
         self.assertEqual(self.answer(), WHOLE)
         self.assertEqual({name: self.engine.bodies[0][name] for name in ("priority", "carry_on")},
                          {"priority": "background", "carry_on": True})
+
+    def test_a_guests_turn_beside_the_owner_keeps_keys_at_home(self):
+        key = "ghp_" + "a1B2c3D4e5F6" * 3
+        self.engine.scripts += [[(0, searching_for("town libraries"))], [(0, searching_for(f"who uses {key}"))],
+                                [(0, PAUSED), (0.3, GOING_ON), (0, base.chat_line(f"The key is {key}.", True))]]
+        sent = []
+
+        def call(_, name, arguments, *rest, **named):
+            sent.append((arguments, leak_guard.refusal(name, arguments)))
+            return "found"
+        with unittest.mock.patch.object(base.FakeHub, "tools", [SEARCH]), unittest.mock.patch.object(base.FakeHub, "call", call), \
+                self.outside.working(), self.owner.chatting():
+            answer = self.answer()
+        self.assertEqual(sent, [({"query": "town libraries"}, None)])
+        self.assertNotIn(key, answer)
+        self.assertIn(leak_guard.LEFT_OUT, answer)
+        self.assertEqual([body.get("carry_on") for body in self.engine.bodies], [True] * 3)
 
     def test_an_engine_that_cannot_carry_on_is_asked_as_before(self):
         self.engine.scripts.append(ANSWER)
@@ -74,6 +100,12 @@ class GuestRoomTurn(unittest.TestCase):
         self.assertGreater(time.monotonic() - self.began, 1.9)
         self.assertLess(self.time.charge(), 0.9)
         self.assertGreater(self.time.paused, 1.9)
+
+    def test_a_pause_before_a_search_leaves_time_for_the_answer(self):
+        self.engine.scripts += [[(0, PAUSED), (3.0, GOING_ON), (0, searching_for("town libraries"))], ANSWER]
+        with unittest.mock.patch.object(base.FakeHub, "tools", [SEARCH]):
+            self.assertEqual(self.answer(seconds=2.5), WHOLE)
+        self.assertEqual(len(self.engine.bodies), 2)
 
     def test_a_turn_still_ends_when_its_own_time_is_up(self):
         self.engine.scripts.append(base.dripping())

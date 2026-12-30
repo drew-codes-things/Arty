@@ -128,6 +128,24 @@ test("a waiting task on the Tasks screen ignores Approve, Deny and Cancel for a 
   assert.deepEqual(decided, [[7, "approve"]]);
 });
 
+test("an answer on the Tasks screen or in Updates names the card that was shown", async (t) => {
+  fakePage();
+  stopTheClock(t);
+  const { renderTasks } = await import("../js/manage.js");
+  const { UpdatesFeed } = await import("../js/updates.js");
+  const cards = [];
+  const waiting = { ...WAITING_TASK, waiting: { ...WAITING_TASK.waiting, card: "cardontasks" } };
+  const api = { tasks: async () => [waiting], decideTask: async (_id, _action, _note, card) => { cards.push(card); return "ok"; } };
+  const container = new FakeElement("div");
+  await renderTasks(container, api);
+  const view = Object.assign(Object.create(UpdatesFeed.prototype), { api, waitingTaskIds: new Set([7]), refreshWaitingTasks: async () => {}, render: () => {} });
+  const update = view.card({ kind: "approval", task_id: 7, actions: ["approve", "deny"], card: "cardinupdates", message: "Delete?", created: 1 });
+  t.mock.timers.tick(QUESTION_PAUSE_MS);
+  await press(findButton(container, "Approve"));
+  await press(findButton(update, "Approve"));
+  assert.deepEqual(cards, ["cardontasks", "cardinupdates"]);
+});
+
 test("a running task's Cancel is not held back", async (t) => {
   fakePage();
   stopTheClock(t);

@@ -26,6 +26,7 @@ import connections  # noqa: E402
 import content_screen  # noqa: E402
 import fact_check  # noqa: E402
 import models  # noqa: E402
+import owner_named  # noqa: E402
 import person_memory  # noqa: E402
 import quick_first  # noqa: E402
 import reply_steps  # noqa: E402
@@ -33,6 +34,7 @@ import step_words  # noqa: E402
 import test_tool_names  # noqa: E402
 import tool_sandbox  # noqa: E402
 import turn_records  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 ASKS = {"arty_steps": True}
 ASKS_BY_HEADER = {"X-Arty-Steps": "1"}
@@ -260,7 +262,8 @@ class StepsAndTheContentCheck(StepTurns):
     def test_a_turn_that_crashes_after_its_tool_calls_were_held_back_empties_the_steps(self):
         tool = {"type": "function", "function": {"name": "write_note", "parameters": {"type": "object", "properties": {}}}}
         script = (calls(SEARCH, query=WORDS), calls("write_note", text=self.CROSSING_QUERY))
-        with unittest.mock.patch.object(content_screen, "finish_reading", side_effect=RuntimeError("broken")):
+        with unittest.mock.patch.object(content_screen, "finish_reading", side_effect=RuntimeError("broken")), \
+                unittest.mock.patch.object(owner_named, "names_the_tool_and_its_inputs", return_value=True):
             body = self.searched(script=script, headers={"X-Arty-Client-Tools": "1"}, tools=[tool], **ASKS)
         self.assertNotIn(YOUNG.encode(), body)
         self.assert_emptied(self.timeline(body)["steps"])

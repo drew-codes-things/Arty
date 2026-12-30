@@ -226,7 +226,8 @@ def background(is_cancelled=None, task: bool = False, is_a_question: bool = Fals
 
 
 def run_background(function, *args, is_a_question: bool = False, **kwargs):
-    with background(is_a_question=is_a_question):
+    import leak_guard
+    with background(is_a_question=is_a_question), leak_guard.kept_or_new():
         return function(*args, **kwargs)
 
 
@@ -433,7 +434,10 @@ def watched_guarded_call(url: str, body: dict, guard: Guard, timeout: float, on_
         except Exception as error:  # noqa: BLE001
             outcome["error"] = error
 
-    worker = threading.Thread(target=run, daemon=True)
+    import leak_guard
+
+    watched = leak_guard.carrying(run)
+    worker = threading.Thread(target=watched, daemon=True)
     worker.start()
     try:
         while worker.is_alive():

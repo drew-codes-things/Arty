@@ -641,7 +641,7 @@ def test_the_room_assistant_gets_the_ear_that_reads_overlaps(monkeypatch):
             raise Wired
 
     senses = types.SimpleNamespace(wake_spotter=None, barge_in=None, thought_pause=None, timings=None,
-                                   listening=types.SimpleNamespace(live=ear))
+                                   listening=types.SimpleNamespace(live=ear), voice_guard=object())
     monkeypatch.setenv("VOICE_HEARING", "off")
     monkeypatch.setattr(arty_voice, "hearing_setting", lambda environment: False)
     monkeypatch.setattr(arty_voice, "Senses", lambda: senses)
@@ -649,6 +649,7 @@ def test_the_room_assistant_gets_the_ear_that_reads_overlaps(monkeypatch):
     with pytest.raises(Wired):
         asyncio.run(arty_voice.main())
     assert given["live"] is ear
+    assert given["voice_gate"].guard is senses.voice_guard
 
 
 def test_a_headset_knows_when_you_are_still_talking():

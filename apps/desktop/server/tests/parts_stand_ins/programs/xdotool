@@ -1,0 +1,13 @@
+#!/bin/sh
+if [ "$1" = windowactivate ]; then
+  echo "activated: $3" >> "$STAND_IN_NOTES"
+  [ ! -e "$STAND_IN_NOTES.behind" ] || mv "$STAND_IN_NOTES.behind" "$STAND_IN_NOTES.front"
+elif [ "$1" = getmouselocation ]; then
+  front="$(cat "$STAND_IN_NOTES.front" 2>/dev/null || echo 0x1)"
+  printf 'X=5\nY=5\nSCREEN=0\nWINDOW=%d\n' "$(cat "$STAND_IN_NOTES.under" 2>/dev/null || echo "${front%%|*}")"
+elif [ "$1" = mousemove ] && [ $# = 3 ]; then
+  echo "pointed: $2 $3" >> "$STAND_IN_NOTES"
+else
+  echo "pressed: $*" >> "$STAND_IN_NOTES"
+  exec sleep "${STAND_IN_PRESS_SECONDS:-0}"
+fi

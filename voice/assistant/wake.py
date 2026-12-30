@@ -14,6 +14,7 @@ WORD = re.compile(r"[a-z0-9]", re.IGNORECASE)
 SPOKEN_WORD = re.compile(r"[a-z0-9']+", re.IGNORECASE)
 FILLER_WORDS = {"oh", "ah", "aw", "eh", "um", "umm", "uh", "er", "erm", "hmm", "mm", "huh", "wait", "wow", "lol", "ooh",
                 "my", "god", "gosh", "up", "what", "ow", "ouch", "yay", "whoa", "oops", "shh", "the", "a", "and"}
+STOP_SOUNDS = frozenset({"stop", "stops", "stopped", "off", "of", "top", "tops"})
 LAUGH = re.compile(r"^(?:ha|he|ah)+h?$", re.IGNORECASE)
 
 
@@ -61,7 +62,7 @@ def rules_for(words: tuple[str, ...], names: list[str]) -> WakeRules:
         words=words,
         wake=re.compile(rf"\b{GREETING}[\s,.!?-]*{every}{NAME_END}[\s,.!?-]*", re.IGNORECASE),
         bare=bare_pattern(names),
-        switch=re.compile(rf"^\W*(?:{SWITCH_GREETING}[\s,.!?-]*)?{every}[\s,.!?-]+(?:turn[\s-]+)?(?P<state>on|off|of)\W*$",
+        switch=re.compile(rf"^\W*(?:{SWITCH_GREETING}[\s,.!?-]*)?{every}[\s,.!?-]+(?:(?P<verb>(?:turn|switch)[\s-]+)?(?P<state>on|off|of)|(?P<end>stop\s+listening))\W*$",
                           re.IGNORECASE),
         primer=f"Hey {first}. {first} on. {first} off.")
 
@@ -91,7 +92,24 @@ def find_switch(text: str, rules: WakeRules = DEFAULT_RULES) -> bool | None:
     match = rules.switch.match(text)
     if not match:
         return None
-    return match.group("state").lower() == "on"
+    return (match.group("state") or "").lower() == "on"
+
+
+def is_clearly_off(text: str, rules: WakeRules = DEFAULT_RULES) -> bool:
+    match = rules.switch.match(text)
+    return bool(match) and find_switch(text, rules) is False and bool(match.group("verb") or match.group("end"))
+
+
+def is_a_stop_sound(text: str) -> bool:
+    words = [word.lower() for word in SPOKEN_WORD.findall(text)]
+    return bool(words) and STOP_SOUNDS.issuperset(words)
+
+
+def sounds_like_stop(text: str, rules: WakeRules = DEFAULT_RULES) -> bool:
+    if find_switch(text, rules) is not None:
+        return find_switch(text, rules) is False and not is_clearly_off(text, rules)
+    woke, rest = find_wake(text, bare_name=True, rules=rules)
+    return woke and is_a_stop_sound(rest)
 
 
 def is_filler(text: str) -> bool:

@@ -2,6 +2,8 @@ import Foundation
 
 private let approvalKind = "approval"
 private let answeredKind = "answered"
+private let checkInKind = "check_in"
+private let pastDuePhase = "past_due"
 private let knownCategories: Set<String> = ["email", "server", "tasks", "approvals", "reminders", "calendar", "lectures", "arty", "other"]
 private let categoryOfOldKind = ["approval": "approvals", "reminder": "reminders", "alert": "server"]
 private let previewCharacters = 60
@@ -14,6 +16,7 @@ struct Announcement: Equatable {
     let title: String
     let message: String
     let taskId: Int?
+    let checkIn: Int?
 
     init?(_ object: [String: Any]) {
         guard let id = object["id"] as? Int else { return nil }
@@ -25,10 +28,12 @@ struct Announcement: Equatable {
         title = object["title"] as? String ?? ""
         message = object["message"] as? String ?? ""
         taskId = object["task_id"] as? Int
+        checkIn = object["check_in"] as? Int
     }
 
     var hidesTextWhenLocked: Bool { kind == approvalKind || taskId != nil }
     var asksForAnswer: Bool { kind == approvalKind && taskId != nil }
+    var isCheckIn: Bool { kind == checkInKind }
     var closesQuestion: Bool { kind == answeredKind && taskId != nil }
 }
 
@@ -41,6 +46,34 @@ struct NoticeText: Equatable {
 
 func noticeText(for item: Announcement) -> NoticeText {
     item.hidesTextWhenLocked ? .hidden : NoticeText(title: item.title.isEmpty ? "Arty" : item.title, body: item.message)
+}
+
+struct WaitingCheckIn: Equatable {
+    let id: Int
+    let due: Double
+    let title: String
+    let isPastDue: Bool
+}
+
+struct CheckInNotice: Equatable {
+    let text: NoticeText
+    let entry: WaitingCheckIn?
+    let isSilent: Bool
+}
+
+func readWaitingCheckIns(_ answer: [String: Any]) -> [WaitingCheckIn] {
+    (answer["waiting"] as? [[String: Any]] ?? []).compactMap { entry in
+        guard let id = entry["id"] as? Int, let due = entry["due"] as? Double, let title = entry["title"] as? String else { return nil }
+        return WaitingCheckIn(id: id, due: due, title: title, isPastDue: entry["phase"] as? String == pastDuePhase)
+    }
+}
+
+func checkInNotice(for item: Announcement, waiting: [WaitingCheckIn]?) -> CheckInNotice? {
+    let asAnnounced = noticeText(for: item)
+    guard let waiting else { return CheckInNotice(text: asAnnounced, entry: nil, isSilent: false) }
+    guard let id = item.checkIn else { return waiting.isEmpty ? nil : CheckInNotice(text: asAnnounced, entry: nil, isSilent: true) }
+    guard let entry = waiting.first(where: { $0.id == id }) else { return nil }
+    return CheckInNotice(text: NoticeText(title: entry.title, body: item.message), entry: entry, isSilent: entry.isPastDue)
 }
 
 struct NewsCheck: Equatable {

@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -175,6 +176,10 @@ def _event_blocks(lines: list[str]) -> list[list[str]]:
         elif current is not None:
             current.append(line)
     return blocks
+
+
+def is_from_someone_else(event: Event) -> bool:
+    return any(re.match(r"ORGANIZER[;:]", line, re.IGNORECASE) for line in _unfolded(event.ics))
 
 
 def parse_event(href: str, etag: str, ics: str, zone: ZoneInfo) -> Event | None:

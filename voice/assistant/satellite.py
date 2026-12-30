@@ -147,8 +147,10 @@ def checked_audio_format(data: dict, current: dict) -> dict:
 
 class Session:
 
-    def __init__(self, senses, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, client: str):
+    def __init__(self, senses, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, client: str,
+                 voice_gate=None):
         self.senses = senses
+        self.voice_gate = voice_gate
         self.reader = reader
         self.writer = writer
         self.client = client
@@ -190,6 +192,8 @@ class Session:
             log.error("transcribing for %s failed: %s", self.client, error)
             await self.send("error", {"text": "Arty couldn't transcribe that audio."})
             return
+        if self.voice_gate is not None:
+            text = await self.voice_gate.words_to_pass_on(audio, text)
         log.info("satellite %s heard something (%d chars)", self.client, len(text))
         await self.send("transcript", {"text": text})
 
@@ -215,14 +219,14 @@ class Session:
         await self.send("audio-stop")
 
 
-def connection_handler(senses, allowed: set[str]):
+def connection_handler(senses, allowed: set[str], voice_gate=None):
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         client = (writer.get_extra_info("peername") or ("?",))[0]
         try:
             if client not in allowed:
                 log.warning("satellite refused %s: not in SATELLITE_ALLOW", client)
                 return
-            await Session(senses, reader, writer, client).run()
+            await Session(senses, reader, writer, client, voice_gate).run()
         except HungUp:
             pass
         except (ValueError, ConnectionError) as error:
@@ -232,16 +236,17 @@ def connection_handler(senses, allowed: set[str]):
     return handle
 
 
-async def start_server(senses, allowed: set[str], host: str, port: int) -> asyncio.Server:
-    return await asyncio.start_server(connection_handler(senses, allowed), host, port, limit=MAX_HEADER_BYTES)
+async def start_server(senses, allowed: set[str], host: str, port: int, voice_gate=None) -> asyncio.Server:
+    return await asyncio.start_server(connection_handler(senses, allowed, voice_gate), host, port, limit=MAX_HEADER_BYTES)
 
 
-async def serve(senses, allowed: set[str] | None = None, host: str = SATELLITE_HOST, port: int = SATELLITE_PORT) -> None:
+async def serve(senses, allowed: set[str] | None = None, host: str = SATELLITE_HOST, port: int = SATELLITE_PORT,
+                voice_gate=None) -> None:
     allowed = parse_allow(os.environ.get("SATELLITE_ALLOW", "")) if allowed is None else allowed
     if not allowed:
         log.info("SATELLITE_ALLOW isn't set, so no speaker can use Arty's Wyoming speech server")
         return
-    server = await start_server(senses, allowed, host, port)
+    server = await start_server(senses, allowed, host, port, voice_gate)
     log.info("Wyoming speech server on %s:%d for %s", host, port, ", ".join(sorted(allowed)))
     async with server:
         await server.serve_forever()

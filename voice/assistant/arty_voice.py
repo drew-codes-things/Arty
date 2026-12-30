@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -14,21 +15,28 @@ from faster_whisper import WhisperModel
 from barge_in import BargeInDetector, barge_in_from_settings
 from headset_commands import parse_volume
 from hearing import HearingPrimer, brain_fetch, hearing_setting
-from listening import FRAME_MS, WHISPER_RATE, Downsampler, LiveEar, Utterance, UtteranceCollector, to_float
+from listening import FRAME_MS, WHISPER_RATE, Downsampler, LiveEar, Utterance, UtteranceCollector
 from lazy_model import LazyModel
 from live_text import LiveTextFailed
-from overlap import (GO_ON, OVERLAPPED_YES, STOP, UNDECIDED, Overlap, is_a_yes, is_only_listening_noise, limit_frames_from,
-                     words_of)
+from overlap import (GO_ON, OVERLAPPED_YES, POLITE_WORDS, STOP, UNDECIDED, YES_WORDS, Overlap, is_a_yes, is_only_listening_noise,
+                     limit_frames_from, words_of)
 from speaking import (NOT_FOR_ME, SentenceBuffer, SpokenPosition, SpokenTurn, Voice, expressive_setting, might_be_ignored,
                       plain_speech, wav_seconds)
 from talk_modes import MODES, MUTED, PUSH_TO_TALK, WAKE, is_exit
 from thinking_cue import ThinkingCue, acknowledgement_wav, cue_seconds_from
 from thought_pause import ThoughtPause, thought_pause_from_settings
 from turn_end import load_listening
+from turn_models import to_float
+from voice_gate import SETTLED, STAYS_OUT, VoiceGate, brain_help_fetch
+from voice_guard import voice_guard_from_settings
+from voice_id import voice_model_from_settings
 from voice_metrics import END_OF_SPEECH_TO_FIRST_WORD, INTERRUPTION_TO_SILENCE, VoiceTimings, timings_from_settings
 from wake_spotter import WakeSpotter, wake_spotter_from_settings
-from wake import DEFAULT_RULES, WakeRules, find_switch, find_wake, has_words, is_filler
+from wake import (DEFAULT_RULES, WakeRules, find_switch, find_wake, has_words, is_a_stop_sound, is_filler, names_in,
+                  sounds_like_stop)
 from wake_list import WakeList, brain_wake_fetch, cache_path_from
+from voice_overlap import TaughtVoiceOverlap
+from whisper_files import folder_from, how_to_get, source_of
 
 HUB_URL = os.environ.get("HUB_URL", "http://127.0.0.1:8780").rstrip("/")
 BRAIN_URL = os.environ.get("BRAIN_URL", "http://127.0.0.1:8081/v1").rstrip("/")
@@ -37,13 +45,16 @@ BRAIN_KEY = os.environ["ARTY_API_KEY"]
 VOICE_MODEL = os.environ.get("VOICE_MODEL", "/opt/ai-arty/models/en_GB-alan-medium.onnx")
 WAKE_MODEL = os.environ.get("WAKE_MODEL", "tiny.en")
 COMMAND_MODEL = os.environ.get("COMMAND_MODEL", "small.en")
+WHISPER_FOLDER = folder_from(os.environ)
 COMMAND_IDLE_UNLOAD_SECONDS = float(os.environ.get("COMMAND_IDLE_UNLOAD_SECONDS", "300"))
 NEVER_UNLOAD = 0
 WAKE_CHECK_SECONDS = 3
-WAKE_CHECK_BYTES = WAKE_CHECK_SECONDS * WHISPER_RATE * 2
+WHISPER_BYTES_PER_SECOND = WHISPER_RATE * 2
+WAKE_CHECK_BYTES = WAKE_CHECK_SECONDS * WHISPER_BYTES_PER_SECOND
 LISTEN_AFTER_WAKE_SECONDS = 8
 FOLLOW_UP_SECONDS = 6
 ECHO_GUARD_SECONDS = 0.6
+ONLY_STOPS_SECONDS = 5
 LISTEN_AFTER_BARGE_SECONDS = 10
 PLAYBACK_START_SECONDS = 0.15
 STOP_TIMEOUT_SECONDS = 3
@@ -51,10 +62,13 @@ TALK_RELEASE_GRACE_SECONDS = 2.0
 UNFINISHED_MARKS = " ,.-\u2026"
 HISTORY_SECONDS = 5 * 60
 HISTORY_MESSAGES = 8
-SLOW_ANSWER_SECONDS = 6
 BRAIN_SILENCE_SECONDS = 120
 CLIENT_NAME = "voice"
 REQUEST_ID_HEADER = "X-Arty-Request-Id"
+QUICK_FIRST_FIELD = "arty_quick_first"
+BUSY_VOICE_FIELD = "arty_busy_voice"
+BUSY_LINE = "busy_line"
+BUSY_LINE_CHARS = 300
 FIRST_AUDIO = "first_audio"
 NO_SPEECH_LIMIT = 0.6
 RETRY_SECONDS = (1, 2, 5, 10, 30)
@@ -66,10 +80,14 @@ SPOKEN_STYLE = ("You are speaking out loud through speakers at home (voice mode)
                 "full answer is long, give the gist and offer to put the details in a chat. The microphone also "
                 "overhears people talking to each other: if this message isn't meant for you (a fragment, an "
                 f"exclamation, or part of someone else's conversation), reply with exactly {NOT_FOR_ME} and nothing else.")
-TURNED_ON = "I'm on. Say Hey Arty when you need me."
+TURNED_ON = "I'm on. Say Hey {name} when you need me."
 ALREADY_ON = "I'm here."
 WAS_THAT_A_YES = "Sorry, was that a yes?"
-TURNED_OFF = "Okay, going quiet. Say Arty on when you need me."
+TURNED_OFF = "Okay, going quiet. Say {name} on when you need me."
+
+SHALL_I_STOP_LISTENING = "Shall I stop listening?"
+CLEARLY_OFF = frozenset({"turn off", "switch off", "stop listening"})
+NO_WORDS = frozenset({"no", "nope", "nah", "thanks", "thank", "you"})
 
 log = logging.getLogger("arty-voice")
 
@@ -86,7 +104,13 @@ class Output(Protocol):
 
 
 def load_whisper(name: str) -> WhisperModel:
-    return WhisperModel(name, device="cpu", compute_type="int8")
+    try:
+        return WhisperModel(source_of(name, WHISPER_FOLDER), device="cpu", compute_type="int8", local_files_only=True)
+    except (FileNotFoundError, RuntimeError) as error:
+        if isinstance(error, RuntimeError) and "model.bin" not in str(error):
+            raise
+        raise FileNotFoundError(f"whisper {name} is missing or not whole in {WHISPER_FOLDER} and in the download cache: "
+                                f"{how_to_get(name, WHISPER_FOLDER)}") from error
 
 
 class Senses:
@@ -106,6 +130,7 @@ class Senses:
         self.thought_pause = thought_pause_from_settings(os.environ)
         self.timings = timings_from_settings(os.environ)
         self.hearing = HearingPrimer()
+        self.voice_guard = voice_guard_from_settings(os.environ, voice_model_from_settings(os.environ))
 
     def new_collector(self) -> UtteranceCollector:
         return self.listening.new_collector()
@@ -185,8 +210,19 @@ class Filler(str):
     pass
 
 
-ONE_MOMENT = Filler("One moment.")
+class BusyLine(Filler):
+    pass
+
+
 BRAIN_UNREACHABLE = Filler("Sorry, I can't reach my brain right now.")
+NOTHING_MORE_TO_DO = Filler("")
+
+
+def busy_line_in(event: dict) -> BusyLine | None:
+    arty = event.get("arty")
+    busy = arty.get(BUSY_LINE) if isinstance(arty, dict) else None
+    words = busy.get("text") if isinstance(busy, dict) else None
+    return BusyLine(words.strip()[:BUSY_LINE_CHARS]) if isinstance(words, str) and words.strip() else None
 
 
 def release(utterance: bytes) -> None:
@@ -212,8 +248,9 @@ class Assistant:
                  act: Callable[[str], Awaitable[bool]] | None = None, wake_spotter: WakeSpotter | None = None,
                  barge: BargeInDetector | None = None, wake_list: WakeList | None = None,
                  thought: ThoughtPause | None = None, timings: VoiceTimings | None = None,
-                 live: LiveEar | None = None):
+                 live: LiveEar | None = None, voice_gate: VoiceGate | None = None):
         self.senses = senses
+        self.voice_gate = voice_gate
         self.thought = thought or ThoughtPause()
         self.timings = timings or VoiceTimings()
         self.clock = time.monotonic
@@ -231,6 +268,7 @@ class Assistant:
         self.last_answered_turn = ""
         self.request_id = ""
         self.first_sound_pending = False
+        self.answer_has_begun = False
         self.reports: set[asyncio.Task] = set()
         self.interrupted = False
         self.prepared: deque[tuple[str, asyncio.Task]] = deque()
@@ -243,6 +281,8 @@ class Assistant:
         self.utterances: asyncio.Queue[bytes] = asyncio.Queue(maxsize=4)
         self.muted_until = 0.0
         self.speaking = False
+        self.spoke_until = -math.inf
+        self.is_near_speech = False
         self.listening_until = 0.0
         self.wake_enabled = True
         self.cue_seconds = cue_seconds_from(os.environ)
@@ -253,6 +293,7 @@ class Assistant:
         self.was_cut_off = False
         self.request_overlapped = False
         self.answers_the_question = True
+        self.may_stop_listening = False
         self.still_talking: Callable[[], bool] = lambda: False
 
     def muted(self) -> bool:
@@ -391,8 +432,14 @@ class Assistant:
     def judges_overlaps(self) -> bool:
         return self.overlap_limit_frames is not None and self.live is not None and self.mode == WAKE
 
-    def overlap_for(self, audio: bytes) -> Overlap:
-        return Overlap(self.live.start(), audio, self.last_said, self.overlap_limit_frames)
+    def checks_voices(self) -> bool:
+        return self.voice_gate is not None and self.voice_gate.is_on
+
+    def overlap_for(self, audio: bytes) -> Overlap | TaughtVoiceOverlap:
+        words = Overlap(self.live.start(), audio, self.last_said, self.overlap_limit_frames) if self.judges_overlaps() else None
+        if self.checks_voices():
+            return TaughtVoiceOverlap(self.voice_gate.guard.verdict, audio, self.last_said, words)
+        return words
 
     async def interrupt(self, by_voice: bool = True, listen_after: bool = True) -> bool:
         task = self.turn_task
@@ -403,7 +450,7 @@ class Assistant:
         began = self.clock()
         self.listen_after_stop = listen_after
         self.interrupted = True
-        self.speaking = False
+        self.stop_speaking(is_cut_off=True)
         self.muted_until = 0.0
         self.heard_at_stop = self.turn.position(began, PLAYBACK_START_SECONDS) if self.turn else SpokenPosition.of("")
         log.info("barge-in: stopping to listen after %d words", self.heard_at_stop.words)
@@ -419,6 +466,15 @@ class Assistant:
                 log.warning("couldn't %s: %r", what, error)
         await withdrawing
         return True
+
+    def stop_speaking(self, is_cut_off: bool = False) -> None:
+        now = self.clock()
+        self.speaking = False
+        self.spoke_until = now if is_cut_off else max(now, self.spoke_until)
+
+    def began_near_speech(self, utterance: bytes) -> bool:
+        ended = speech_ended_of(utterance) or self.clock()
+        return ended - len(utterance) / WHISPER_BYTES_PER_SECOND - self.spoke_until < ONLY_STOPS_SECONDS
 
     async def close_open_question(self) -> None:
         asking_turn, self.last_answered_turn = self.last_answered_turn, ""
@@ -478,7 +534,7 @@ class Assistant:
             log.info("kept what was heard before the interruption (%d characters)", len(heard))
 
     async def recover_after_failed_turn(self) -> None:
-        self.speaking = False
+        self.stop_speaking()
         try:
             await self.show_resting_state()
         except Exception as error:
@@ -487,7 +543,9 @@ class Assistant:
     async def handle_utterance(self, utterance: bytes) -> None:
         self.speech_ended_at = speech_ended_of(utterance)
         self.request_overlapped = is_overlapped(utterance)
+        self.is_near_speech = self.began_near_speech(utterance)
         self.answers_the_question = self.awaits_a_yes() and not self.request_overlapped
+        self.may_stop_listening = self.awaits_leave_to_stop_listening() and not self.request_overlapped
         try:
             await self.handle_turn(utterance)
         finally:
@@ -495,14 +553,13 @@ class Assistant:
             release(utterance)
 
     async def handle_turn(self, utterance: bytes) -> None:
+        if self.voice_gate and await self.voice_gate.settles(self, utterance):
+            return
         if await self.handled_by_spotter(utterance):
             return
         rules = self.wake_rules()
-        opening = await asyncio.to_thread(self.senses.transcribe, self.senses.wake_model,
-                                          utterance[:WAKE_CHECK_BYTES], 1, rules.primer, False)
-        switch_to = find_switch(opening, rules)
-        if switch_to is not None:
-            await self.switch(switch_to)
+        opening = await self.opening_of(utterance, rules)
+        if await self.stopped_or_switched(opening, rules):
             return
         if not self.wake_enabled:
             return
@@ -511,6 +568,43 @@ class Assistant:
             return
         await self.carry_out(command, utterance)
 
+    async def stopped_or_switched(self, text: str, rules: WakeRules) -> bool:
+        if self.wake_enabled and self.is_near_speech and sounds_like_stop(text, rules):
+            await self.end_conversation()
+            return True
+        switch_to = find_switch(text, rules)
+        if switch_to is None:
+            return False
+        if self.wake_enabled and sounds_like_stop(text, rules):
+            await self.say_all([SHALL_I_STOP_LISTENING], follow_up=True)
+            return True
+        await self.switch(switch_to)
+        return True
+
+    def awaits_leave_to_stop_listening(self) -> bool:
+        return self.last_said == SHALL_I_STOP_LISTENING and time.time() < self.listening_until
+
+    async def settled_whether_to_stop_listening(self, command: str) -> bool:
+        words = words_of(command)
+        if not self.may_stop_listening or not words:
+            return False
+        without_yes = " ".join(word for word in words if word not in YES_WORDS | POLITE_WORDS)
+        if is_a_yes(words) or without_yes in CLEARLY_OFF:
+            await self.switch(False)
+            return True
+        if not NO_WORDS.issuperset(words):
+            return False
+        self.listening_until = 0.0
+        await self.show_resting_state()
+        return True
+
+    def only_stops(self, command: str) -> bool:
+        return self.is_near_speech and is_a_stop_sound(command) and not self.conversation.awaits_reply()
+
+    async def opening_of(self, utterance: bytes, rules: WakeRules) -> str:
+        return await asyncio.to_thread(self.senses.transcribe, self.senses.wake_model,
+                                       utterance[:WAKE_CHECK_BYTES], 1, rules.primer, False)
+
     async def handled_by_spotter(self, utterance: bytes) -> bool:
         if self.wake_spotter is None or not is_live(utterance):
             return False
@@ -518,9 +612,7 @@ class Assistant:
             return False
         text = await self.command_text(utterance)
         rules = self.wake_rules()
-        switch_to = find_switch(text, rules)
-        if switch_to is not None:
-            await self.switch(switch_to)
+        if await self.stopped_or_switched(text, rules):
             return True
         woke, rest = find_wake(text, self.bare_wake, rules)
         if not woke or not self.wake_enabled:
@@ -530,18 +622,25 @@ class Assistant:
         return True
 
     async def carry_out(self, command: str, utterance: bytes = b"") -> None:
-        if is_exit(command):
+        if await self.settled_whether_to_stop_listening(command):
+            return
+        if is_exit(command) or self.only_stops(command):
             await self.end_conversation()
             return
         if self.request_overlapped and await self.settled_as_a_listening_noise(command):
             return
         command = await self.finish_thought(command, utterance)
+        if command is NOTHING_MORE_TO_DO:
+            return
         if command is None:
             await self.end_conversation()
             return
         if not has_words(command):
             self.listening_until = time.time() + LISTEN_AFTER_WAKE_SECONDS
-            await self.say_all(["Yes?"])
+            if self.still_talking() or not self.utterances.empty():
+                await self.show_resting_state()
+            else:
+                await self.say_all(["Yes?"])
             return
         await self.output.state("thinking", command)
         if await self.acted_on(command):
@@ -565,6 +664,11 @@ class Assistant:
                 log.info("waited for the rest of an unfinished thought; answering what was said")
                 return command
             try:
+                belongs = await self.voice_gate.continues(self, more) if self.voice_gate else ""
+                if belongs == SETTLED:
+                    return NOTHING_MORE_TO_DO
+                if belongs == STAYS_OUT:
+                    continue
                 rest = self.without_wake(await self.command_text(more))
             finally:
                 release(more)
@@ -616,10 +720,13 @@ class Assistant:
     async def whisper_text(self, utterance: bytes) -> str:
         return await asyncio.to_thread(self.senses.transcribe, self.senses.command_model, utterance, 2, "")
 
+    def with_its_name(self, words: str) -> str:
+        return words.format(name=names_in(self.wake_rules().words)[0])
+
     async def switch(self, enabled: bool) -> None:
         if not enabled and not self.wake_enabled:
             return
-        reply = ALREADY_ON if enabled and self.wake_enabled else TURNED_ON if enabled else TURNED_OFF
+        reply = ALREADY_ON if enabled and self.wake_enabled else self.with_its_name(TURNED_ON if enabled else TURNED_OFF)
         self.wake_enabled = enabled
         self.listening_until = 0.0
         await self.output.wake_changed(enabled)
@@ -655,6 +762,7 @@ class Assistant:
         self.turn_id = uuid.uuid4().hex
         self.request_id = uuid.uuid4().hex
         self.first_sound_pending = True
+        self.answer_has_begun = False
         speaker = asyncio.create_task(self.speak_queue(spoken))
         answer, ignored = "", False
         self.speaking = True
@@ -685,11 +793,17 @@ class Assistant:
         sentences = SentenceBuffer()
         answer = ""
         fed = 0
-        reminder = asyncio.create_task(self.slow_answer_reminder(spoken, lambda: answer))
         cue = self.new_cue()
         try:
             async for delta in self.ask_brain(question):
+                if isinstance(delta, BusyLine):
+                    if not self.answer_has_begun:
+                        if cue:
+                            await cue.answer_began()
+                        spoken.put_nowait(delta)
+                    continue
                 answer += delta
+                self.answer_has_begun = bool(answer.strip())
                 if might_be_ignored(answer):
                     continue
                 if cue:
@@ -698,7 +812,7 @@ class Assistant:
                     spoken.put_nowait(chunk)
                 fed = len(answer)
         finally:
-            reminder.cancel()
+            self.answer_has_begun = True
             if cue:
                 cue.abandon()
         if answer.strip() == NOT_FOR_ME:
@@ -722,7 +836,7 @@ class Assistant:
         await self.output.play(wav)
 
     async def finish_speaking(self, follow_up: bool) -> None:
-        self.speaking = False
+        self.stop_speaking()
         self.was_cut_off = False
         self.muted_until = time.time() + ECHO_GUARD_SECONDS
         if follow_up:
@@ -738,17 +852,13 @@ class Assistant:
         else:
             await self.output.state("idle" if self.wake_enabled else "off")
 
-    async def slow_answer_reminder(self, spoken: asyncio.Queue, answer_so_far) -> None:
-        await asyncio.sleep(SLOW_ANSWER_SECONDS)
-        if not answer_so_far():
-            spoken.put_nowait(ONE_MOMENT)
-
     async def ask_brain(self, question: str):
         history = (self.conversation.history() if self.answers_the_question
                    else self.conversation.history_with_the_question_cut_off())
+        style = self.voice_gate.style(SPOKEN_STYLE) if self.voice_gate else SPOKEN_STYLE
         body = {"model": "Arty", "stream": True, "client": CLIENT_NAME, "turn_id": self.turn_id,
-                "chat_id": self.conversation.chat_id,
-                "messages": [{"role": "system", "content": SPOKEN_STYLE}, *history, self.conversation.ask(question)]}
+                "chat_id": self.conversation.chat_id, QUICK_FIRST_FIELD: True, BUSY_VOICE_FIELD: True,
+                "messages": [{"role": "system", "content": style}, *history, self.conversation.ask(question)]}
         headers = {"Authorization": f"Bearer {BRAIN_KEY}", REQUEST_ID_HEADER: self.request_id}
         timeout = aiohttp.ClientTimeout(total=None, sock_read=BRAIN_SILENCE_SECONDS)
         async with self.http.post(f"{BRAIN_URL}/chat/completions", json=body, headers=headers,
@@ -759,7 +869,10 @@ class Assistant:
                 line = raw_line.decode(errors="replace").strip()
                 if not line.startswith("data:") or line == "data: [DONE]":
                     continue
-                choices = json.loads(line[5:]).get("choices") or [{}]
+                event = json.loads(line[5:])
+                if busy := busy_line_in(event):
+                    yield busy
+                choices = event.get("choices") or [{}]
                 delta = (choices[0].get("delta") or {}).get("content")
                 if delta:
                     yield delta
@@ -818,11 +931,16 @@ class Assistant:
         if not words:
             return
         wav = await self.synthesis_of(words)
+        is_busy_line = isinstance(text, BusyLine)
+        if is_busy_line and (self.answer_has_begun or self.interrupted):
+            return
         self.last_said = words
         self.heard_overlapped_yes = False
         await self.output.state("speaking", words)
-        if self.turn:
-            self.turn.begin(words, wav_seconds(wav, words), self.clock())
+        seconds, now = wav_seconds(wav, words), self.clock()
+        self.spoke_until = max(now, self.spoke_until) + seconds
+        if self.turn and not is_busy_line:
+            self.turn.begin(words, seconds, now)
         if self.barge:
             self.barge.play(wav)
         self.note_first_word()
@@ -873,6 +991,15 @@ class HubOutput:
                 raise ValueError(f"hub said {response.status}: {(await response.text())[:200]}")
             return await response.json(content_type=None)
 
+    async def voice_check_changed(self, status: dict) -> None:
+        try:
+            async with self.http.post(f"{HUB_URL}/assistant/voice-check", json=status, headers=self.headers,
+                                      timeout=aiohttp.ClientTimeout(total=STOP_TIMEOUT_SECONDS)) as response:
+                if response.status != 200:
+                    log.warning("hub didn't take the state of the voice check: %s", response.status)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as error:
+            log.warning("couldn't tell the hub about the voice check: %r", error)
+
     async def wake_changed(self, enabled: bool) -> None:
         try:
             async with self.http.post(f"{HUB_URL}/assistant/wake", json={"enabled": enabled},
@@ -904,6 +1031,8 @@ class HubLink:
     async def follow_mic_stream(self, downsampler: Downsampler, collector: UtteranceCollector, headers: dict) -> None:
         async with self.assistant.http.ws_connect(f"{HUB_URL}/ws/mic", headers=headers, heartbeat=20) as ws:
             log.info("listening to the server mic")
+            if self.assistant.voice_gate:
+                await self.assistant.voice_gate.show()
             async for message in ws:
                 if message.type == aiohttp.WSMsgType.ERROR:
                     raise ConnectionError(f"mic stream failed: {ws.exception()}")
@@ -939,7 +1068,7 @@ class HubLink:
             return
         if not self.assistant.speaking and not self.assistant.has_just_asked():
             return
-        barge.keeps_playing = self.assistant.judges_overlaps()
+        barge.keeps_playing = self.assistant.judges_overlaps() or self.assistant.checks_voices()
         found = barge.feed(mic)
         if found is None:
             return
@@ -968,18 +1097,21 @@ class HubLink:
 
     async def settle_overlap(self, collector: UtteranceCollector) -> None:
         overlap, speaking = self.overlap, self.assistant.speaking
-        if not self.assistant.judges_overlaps():
+        checks_voice = isinstance(overlap, TaughtVoiceOverlap)
+        if not (checks_voice or self.assistant.judges_overlaps()):
             self.drop_overlap()
             return
         verdict = overlap.verdict
         lost_track = verdict == UNDECIDED and self.assistant.barge.listener is None
         if lost_track or (not speaking and verdict != GO_ON):
-            verdict = STOP
+            verdict = GO_ON if checks_voice and speaking else STOP
         if verdict == UNDECIDED:
             return
         self.drop_overlap()
         log.info("talked over: %s after %d ms", verdict, overlap.frames * FRAME_MS)
         if verdict == GO_ON:
+            if checks_voice and overlap.is_someone_else:
+                self.assistant.voice_gate.listen_beside(self.assistant, bytes(overlap.audio))
             return
         if verdict == OVERLAPPED_YES:
             self.assistant.note_overlapped_yes(overlap.sentence)
@@ -1017,6 +1149,9 @@ class HubLink:
             await self.assistant.release_talk()
         if settings.get("end") is True:
             await self.assistant.end_conversation()
+        wish = settings.get("voice_check")
+        if isinstance(wish, str) and self.assistant.voice_gate:
+            await self.assistant.voice_gate.follow(self.assistant, wish)
 
     async def keep_listening(self) -> None:
         attempt = 0
@@ -1085,16 +1220,20 @@ async def main() -> None:
             senses.hearing = HearingPrimer(brain_fetch(http, BRAIN_URL, BRAIN_KEY))
         wake_list = WakeList(brain_wake_fetch(http, BRAIN_URL, BRAIN_KEY), cache_path_from(os.environ))
         output = HubOutput(http)
+        ask_for_help = brain_help_fetch(http, BRAIN_URL, BRAIN_KEY)
+        speakers_gate = VoiceGate(senses.voice_guard, brain_help_fetch(http, BRAIN_URL, BRAIN_KEY, for_a_speaker=True),
+                                  wake_rules=lambda: wake_list.rules)
         server_room = Assistant(senses, output, http, wake_spotter=senses.wake_spotter, barge=senses.barge_in,
                                 wake_list=wake_list, thought=senses.thought_pause, timings=senses.timings,
-                                live=senses.listening.live)
+                                live=senses.listening.live,
+                                voice_gate=VoiceGate(senses.voice_guard, ask_for_help, output.voice_check_changed))
         server_room.act = lambda command: room_command(server_room, output, command)
         await asyncio.gather(keep_running("the server mic", HubLink(server_room).keep_listening),
                              keep_running("the room assistant", server_room.handle_utterances),
                              keep_running("the hearing words", senses.hearing.keep_fresh),
                              keep_running("the wake words", wake_list.keep_fresh),
-                             keep_running("the headset server", lambda: headset.serve(senses, http, wake_list)),
-                             keep_running("the speech server", lambda: satellite.serve(senses)))
+                             keep_running("the headset server", lambda: headset.serve(senses, http, wake_list, ask_for_help)),
+                             keep_running("the speech server", lambda: satellite.serve(senses, voice_gate=speakers_gate)))
 
 
 if __name__ == "__main__":

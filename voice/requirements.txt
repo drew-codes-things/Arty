@@ -1,0 +1,8 @@
+aiohttp
+bcrypt
+faster-whisper==1.2.1
+moonshine-voice==0.1.6
+numpy
+onnxruntime==1.31.1
+piper-tts==1.8.0
+webrtcvad-wheels

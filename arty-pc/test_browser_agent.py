@@ -4,10 +4,12 @@ import io
 import itertools
 import json
 import os
+import re
 import stat
 import sys
 import threading
 import types
+from pathlib import Path
 
 import pytest
 
@@ -370,11 +372,21 @@ class TestPrivateUploads:
 
 
 class FakeElement:
-    def __init__(self, selector, kind, label, stable=True):
+    def __init__(self, selector, kind, label, stable=True, enter="", is_unclear=False):
+        self.enter = enter
+        self.is_unclear = is_unclear
         self.selector = selector
         self.kind = kind
         self.label = label
         self.stable = stable
+
+
+def item(number, name, kind="button"):
+    return {"number": str(number), "kind": kind, "name": name}
+
+
+def named(label):
+    return {"name": label, "shown": label, "acts": agent.click_rules.tells_an_act(label)}
 
 
 class FakeElements:
@@ -399,13 +411,34 @@ class FakeElements:
         if script == agent.MATCHES_STEP_JS:
             step, kind = argument
             return element.kind == kind and step in element.label.lower()
+        if script == agent.CLICK_NAME_JS:
+            return named(element.label)
+        if script == agent.ENTER_IN_FIELD_JS:
+            return element.enter
+        if script == agent.ENTER_UNCLEAR_JS:
+            return element.is_unclear
+        if script == agent.MARK_THE_PRESS_JS:
+            self.page.marked = element
+            return None
+        if script == "e => !e.isContentEditable":
+            return True
+        if script == agent.HAS_SEVERAL_LINES_JS:
+            return element.kind.startswith("textarea")
         raise AssertionError("unexpected element script")
 
-    def click(self):
+    def fill(self, text):
+        self.page.typed.append(text)
+
+    def get_attribute(self, name):
+        return None
+
+    def click(self, trial=False):
         if not self.matches:
             raise FakePlaywrightError("no element")
         if self.page.broken_clicks:
             raise FakePlaywrightError("click timed out")
+        if trial:
+            return
         self.page.clicked.append(self.matches[0].selector)
 
 
@@ -418,9 +451,29 @@ class FakeSelectorPage:
         self.card_field = card_field
         self.clicked = []
         self.broken_clicks = False
-        self.frames = []
+        self.frames = [self]
+        self.typed = []
+        self.keyboard = types.SimpleNamespace(type=lambda text, delay: self.typed.append(text), press=self.typed.append)
+        self.enter = ""
+        self.is_unclear = False
+        self.listed = []
+        self.numbered = []
+        self.marked = None
+
+    def what_is_pressed(self):
+        there = next((found for found in self.listed if self.marked.selector == f'[data-agent-id="{found["number"]}"]'), {})
+        return {**named(self.marked.label), "kind": there.get("kind", self.marked.kind), "number": there.get("number", ""), "hasList": True,
+                "isField": self.marked.kind.startswith(("input", "textarea"))}
 
     def evaluate(self, script, *args):
+        if script in (agent.MARK_SCRIPTS_JS, agent.FOCUS_JS):
+            return None
+        if script == agent.WHAT_IS_PRESSED_JS:
+            return self.what_is_pressed()
+        if script == agent.FIND_AGAIN_JS:
+            return True
+        if script == agent.NAMES_NOW_JS:
+            return [list(found) for found in self.numbered]
         if script == agent.VISIBLE_CHALLENGE_JS:
             return self.challenge_frame
         if script == agent.VISIBLE_PASSWORD_JS:
@@ -428,11 +481,17 @@ class FakeSelectorPage:
         if script == agent.CARD_FIELD_JS:
             return self.card_field
         if script == agent.LIST_ELEMENTS_JS:
-            return []
+            return self.listed
+        if script == agent.ACCEPT_COOKIES_JS:
+            return False
+        if script == agent.ENTER_ON_PAGE_JS:
+            return self.enter
+        if script == agent.ENTER_ON_PAGE_UNCLEAR_JS:
+            return self.is_unclear
         raise AssertionError("unexpected page script")
 
     def matching(self, text):
-        return FakeElements(self, [element for element in self.elements if text.lower() in element.label.lower()])
+        return FakeElements(self, [element for element in self.elements if " ".join(text.lower().split()) in element.label.lower()])
 
     def locator(self, selector):
         return FakeElements(self, [element for element in self.elements if element.selector == selector])
@@ -472,6 +531,7 @@ def shop_browser(tmp_path, monkeypatch):
     browser.selectors = agent.SelectorCache(str(tmp_path / "selectors.json"))
     browser.current = None
     monkeypatch.setattr(browser, "page", lambda: browser.current)
+    monkeypatch.setattr(browser, "apart", lambda page: page)
     return browser
 
 
@@ -489,6 +549,8 @@ class TestSavedSelectors:
         click_on(shop_browser, FakeSelectorPage(SHOP, [FIND]))
         decoy = FakeElement("header > button:nth-of-type(2)", "button:submit", "Find stores")
         later = FakeSelectorPage("http://shop.test/other", [decoy, FIND])
+        shop_browser.current = later
+        shop_browser.handle("read", {})
         result = click_on(shop_browser, later)
         assert later.clicked == [FIND.selector]
         assert result["used_saved_selector"] is True
@@ -570,10 +632,156 @@ class TestSavedSelectors:
     def test_a_saved_selector_is_not_used_on_a_payment_page(self, shop_browser):
         click_on(shop_browser, FakeSelectorPage(SHOP, [FIND]))
         decoy = FakeElement("form#pay > button:nth-of-type(1)", "button:submit", "Find")
-        page = FakeSelectorPage("http://shop.test/checkout", [decoy, FIND])
+        page = shop_browser.current = FakeSelectorPage("http://shop.test/checkout", [decoy, FIND])
+        shop_browser.handle("read", {})
         result = click_on(shop_browser, page)
         assert page.clicked == [decoy.selector]
         assert "used_saved_selector" not in result
+
+
+DELETE_ACCOUNT = FakeElement("main > button:nth-of-type(1)", "button:submit", "Delete account")
+
+
+class TestTheNameOfWhatIsClicked:
+    def refused(self, browser, page, action, **args):
+        browser.current = page
+        with pytest.raises(ValueError) as refusal:
+            browser.handle(action, args)
+        assert page.clicked == [] and page.typed == []
+        return str(refusal.value)
+
+    @pytest.mark.parametrize("label", ["Delete account", "Move to Trash", "Unsubscribe from all", "Pay \u00a320", "Send to everyone", "Sign out of all",
+                                       "Log out everywhere", "Confirm changes", "Close account"])
+    def test_a_part_of_a_name_that_acts_clicks_nothing_and_tells_the_whole_name(self, shop_browser, label):
+        page = FakeSelectorPage(SHOP, [FakeElement("#act", "button:submit", label)])
+        for part in {label.split()[0], label.split()[-1]} - {label}:
+            told = self.refused(shop_browser, page, "click", target=part)
+            assert "nothing was clicked" in told and f'"{label}"' in told
+        assert shop_browser.selectors.load() == {}
+
+    @pytest.mark.parametrize("target", ["Delete account", " delete  ACCOUNT "])
+    def test_the_whole_name_clicks(self, shop_browser, target):
+        page = FakeSelectorPage(SHOP, [DELETE_ACCOUNT])
+        click_on(shop_browser, page, target)
+        assert page.clicked == [DELETE_ACCOUNT.selector]
+
+    def test_a_part_of_a_harmless_name_clicks(self, shop_browser):
+        page = FakeSelectorPage(SHOP, [FakeElement("#more", "a", "Read more about gardens")])
+        click_on(shop_browser, page, "more")
+        assert page.clicked == ["#more"]
+
+    def test_a_number_only_clicks_what_was_listed_under_it(self, shop_browser):
+        page = FakeSelectorPage(SHOP, [FakeElement('[data-agent-id="4"]', "button", "Delete account")])
+        assert "read the page again" in self.refused(shop_browser, page, "click", target="4")
+        for name in ("Next", "Delete draft"):
+            page.listed = [item(4, name)]
+            shop_browser.handle("read", {})
+            assert "read the page again" in self.refused(shop_browser, page, "click", target="4")
+        page.listed = [item(3, "Home"), item(4, "Delete account")]
+        shop_browser.handle("read", {})
+        click_on(shop_browser, page, "4")
+        assert page.clicked == ['[data-agent-id="4"]']
+
+    def test_typing_uploading_and_downloading_click_no_other_name_either(self, shop_browser, tmp_path, monkeypatch):
+        monkeypatch.setattr(agent, "DOWNLOADS", str(tmp_path))
+        (tmp_path / "a.txt").write_text("a")
+        page = FakeSelectorPage(SHOP, [DELETE_ACCOUNT])
+        for action, more in (("type", {"text": "x"}), ("download", {}), ("upload", {"path": str(tmp_path / "a.txt")})):
+            assert '"Delete account"' in self.refused(shop_browser, page, action, target="account", **more)
+
+    @pytest.mark.parametrize("keys", ["Enter", "NumpadEnter", "Control+Enter", "Space", " ", "Return", "\n"])
+    def test_enter_on_a_form_that_acts_is_not_pressed(self, shop_browser, keys):
+        page = FakeSelectorPage(SHOP, [])
+        page.enter = "Delete account"
+        told = self.refused(shop_browser, page, "press", keys=keys)
+        assert "nothing was pressed" in told and '"Delete account"' in told
+
+    def test_other_keys_and_other_forms_are_pressed(self, shop_browser):
+        page = shop_browser.current = FakeSelectorPage(SHOP, [])
+        shop_browser.handle("press", {"keys": "Enter"})
+        page.enter = "Delete account"
+        shop_browser.handle("press", {"keys": "Escape"})
+        assert page.typed == ["Enter", "Escape"]
+
+    @pytest.mark.parametrize("args", [{"text": "DELETE", "submit": True}, {"text": "DELETE\n"}, {"text": "DELETE\r"}, {"text": "DELETE\r\n"}])
+    def test_typing_that_sends_a_form_that_acts_types_nothing(self, shop_browser, args):
+        field = FakeElement("#sure", "input:text", "Type the word", enter="Delete account")
+        told = self.refused(shop_browser, FakeSelectorPage(SHOP, [field]), "type", target="Type the word", **args)
+        assert "nothing was typed" in told and '"Delete account"' in told
+
+    def test_enter_in_any_frame_is_looked_at(self, shop_browser):
+        page, inner = FakeSelectorPage(SHOP, []), FakeSelectorPage(SHOP, [])
+        page.frames, inner.enter = [page, FakeSelectorPage(SHOP, []), inner], "Delete account"
+        assert '"Delete account"' in self.refused(shop_browser, page, "press", keys="Enter")
+
+    @pytest.mark.parametrize("target", ["5 ", " 5", "5\n", "5\u200b", "\u200b5", "05", "5.0", "+5", "-5", "\uff15", "\u0665", "[5]", "#5", 5, 5.0, True, ["5"], {"5": 5},
+                                        None, "", " ", "Del\u200bete", "Del\u00adete account"])
+    def test_a_target_that_can_be_misread_is_refused(self, shop_browser, target, tmp_path, monkeypatch):
+        monkeypatch.setattr(agent, "DOWNLOADS", str(tmp_path))
+        (tmp_path / "a.txt").write_text("a")
+        page = FakeSelectorPage(SHOP, [FakeElement('[data-agent-id="5"]', "button", "Like"), DELETE_ACCOUNT])
+        for action, more in (("click", {}), ("type", {"text": "x"}), ("download", {}), ("upload", {"path": str(tmp_path / "a.txt")})):
+            assert "can't be read exactly" in self.refused(shop_browser, page, action, target=target, **more)
+
+    @pytest.mark.parametrize("look, told, now", [("Delete draft", "Next", "Delete draft"), ("Next", "Delete draft", "Next"), ("Next", "Next", "Later")])
+    def test_a_name_that_flips_between_the_look_the_question_and_the_press_is_not_pressed(self, shop_browser, look, told, now):
+        page = shop_browser.current = FakeSelectorPage(SHOP, [FakeElement('[data-agent-id="4"]', "button", now)])
+        page.listed, page.numbered = [item(4, look)], [("4", told, "button")]
+        shop_browser.handle("read", {})
+        shop_browser.handle("listed", {})
+        assert "read the page again" in self.refused(shop_browser, page, "click", target="4")
+
+    @pytest.mark.parametrize("kind", ["button:submit+unclear", "button+unclear", "button:submit+form"])
+    def test_an_older_brain_that_reads_the_list_has_no_name_for_what_nobody_can_tell(self, shop_browser, kind):
+        line_an_older_brain_reads = re.compile(r'^\[(\d+)\] \S+ "(.*)"$', re.MULTILINE)
+        page = shop_browser.current = FakeSelectorPage(SHOP, [])
+        page.listed = [item(3, "Next", "a+opens-a-page"), item(4, "Release funds" if "form" in kind else "", kind), item(5, "\u00d7", "button")]
+        assert dict(line_an_older_brain_reads.findall("\n".join(shop_browser.handle("read", {})["elements"]))) == {"3": "Next"}
+
+    def test_typing_never_clicks_something_that_is_not_a_field(self, shop_browser):
+        for target, listed in (("Delete account", []), ("4", [item(4, "Delete account")]), ("Next", [item(4, "Next")])):
+            page = shop_browser.current = FakeSelectorPage(SHOP, [FakeElement('[data-agent-id="4"]', "button", "Next" if target == "Next" else "Delete account")])
+            page.listed = listed
+            shop_browser.handle("read", {})
+            assert "is not a field" in self.refused(shop_browser, page, "type", target=target, text="hello")
+
+    def test_the_names_are_those_the_items_have_now(self, shop_browser):
+        page = shop_browser.current = FakeSelectorPage(SHOP, [])
+        page.listed = [item(4, "Like"), item(5, 'Read "more"', 'x" [6] link+opens-a-page')]
+        assert shop_browser.handle("read", {})["elements"] == ['[4] button (asks first) Like', '[5] x" [6] link+opens-a-page "Read "more""']
+        page.numbered = [("4", "Delete account", "button+unclear"), ("4", "Like", "a"), ("5", "Read more", "a"), ("6", "Never listed", "a")]
+        assert shop_browser.handle("listed", {}) == {"url": SHOP, "names": {"4": "Delete account", "5": "Read more"},
+                                                     "kinds": {"4": "button+unclear", "5": "a"}}
+
+    @pytest.mark.parametrize("enter, is_unclear, press", [("Delete account", False, "Delete%20account"), ("", True, "?")])
+    def test_a_yes_to_type_and_submit_covers_the_button_it_named_and_no_other(self, shop_browser, enter, is_unclear, press):
+        field = FakeElement("#sure", "input:text", "Type the word", enter=enter, is_unclear=is_unclear)
+        sending = {"target": "Type the word", "text": "DELETE", "submit": True}
+        for other in ("", "Pay%20now", "?" if enter else "Delete%20account"):
+            assert "nothing was typed" in self.refused(shop_browser, FakeSelectorPage(SHOP, [field]), "type", **sending, approved_press=other)
+        page = shop_browser.current = FakeSelectorPage(SHOP, [field])
+        shop_browser.handle("type", {**sending, "approved_press": press})
+        assert page.typed == ["", "DELETE", "Enter"]
+
+    def test_enter_that_only_the_page_understands_is_pressed_after_a_yes(self, shop_browser):
+        page = FakeSelectorPage(SHOP, [])
+        page.is_unclear = True
+        assert "does not say what Enter does" in self.refused(shop_browser, page, "press", keys="Enter")
+        shop_browser.handle("press", {"keys": "Enter", "approved_press": "?"})
+        assert page.typed == ["Enter"]
+        page.enter = "Delete account"
+        with pytest.raises(ValueError, match="Delete account"):
+            shop_browser.handle("press", {"keys": "Enter", "approved_press": "?"})
+
+    def test_a_new_line_in_a_box_of_several_lines_never_presses_enter_by_itself(self, shop_browser):
+        page = shop_browser.current = FakeSelectorPage(SHOP, [FakeElement("#say", "textarea:textarea", "Say something", is_unclear=True)])
+        shop_browser.handle("type", {"target": "Say something", "text": "one\ntwo\r\nthree"})
+        assert page.typed == ["", "one", "Shift+Enter", "two", "Shift+Enter", "three"]
+
+    def test_every_word_the_server_asks_about_is_known_here(self):
+        rules = json.loads((Path(__file__).resolve().parents[1] / "brain/brain.json").read_text())["approval"]
+        for word in (*rules["commit_words"], *rules["money_words"]):
+            assert agent.click_rules.tells_an_act(f"{word} it"), word
 
 
 class TestSelectorCacheFile:
@@ -658,6 +866,8 @@ class FakeTab:
         pass
 
     def evaluate(self, script, *args):
+        if script == agent.WHAT_IS_PRESSED_JS:
+            return {**named("Continue"), "kind": "a", "number": "", "hasList": True, "isField": False}
         return [] if script == agent.LIST_ELEMENTS_JS else False
 
     def inner_text(self, selector):
@@ -770,6 +980,7 @@ def attached_browser(monkeypatch):
     browser.playwright = types.SimpleNamespace(
         chromium=types.SimpleNamespace(connect_over_cdp=lambda address: chrome), stop=lambda: None)
     monkeypatch.setattr(agent, "chrome_listening", lambda: True)
+    monkeypatch.setattr(browser, "apart", lambda page: page)
     return browser, context
 
 
@@ -1016,8 +1227,12 @@ class TestOwnAppsStayOutOfArtysBrowser:
         tab = context.pages[-1]
 
         class Link:
-            def click(self):
-                tab.url = "https://starfire.example.org/api/session"
+            def evaluate(self, script):
+                assert script == agent.MARK_THE_PRESS_JS
+
+            def click(self, trial=False):
+                if not trial:
+                    tab.url = "https://starfire.example.org/api/session"
         monkeypatch.setattr(browser, "locate", lambda page, target: Link())
         with pytest.raises(ValueError, match="own apps"):
             browser.handle("click", {"target": "Continue"})

@@ -15,6 +15,7 @@ import brain
 import attachments
 import connections
 import model_choice
+import turn_trace
 
 CONFIG = {"model": "qwen3:14b", "keep_alive": -1, "options": {"num_ctx": 12288}}
 VISION = {"name": "qwen2.5vl:7b", "vision": True}
@@ -77,6 +78,25 @@ class VisionGpu(unittest.TestCase):
                 unittest.mock.patch.object(model_choice, "main_model_return", **{"keeps.return_value": False}):
             self.direct_vision()
         self.assertEqual(self.calls[0][1]["keep_alive"], brain.VISION_KEEP_ALIVE)
+
+    def answered_with(self, reply):
+        with self.fake_http(reply), unittest.mock.patch.object(model_choice, "main_model_return", **{"keeps.return_value": False}):
+            return self.direct_vision().send_json.call_args.args[1]
+
+    def test_a_direct_picture_says_where_its_time_went(self):
+        trace = turn_trace.TurnTrace("look-times-0001")
+        trace.engine_answered({"load_duration": 9_000_000_000, "prompt_eval_duration": 2_000_000_000, "eval_duration": 500_000_000})
+        with turn_trace.tracing(trace):
+            answer = self.answered_with({"message": {"content": "a cat"}})
+        times = answer["arty"]["look_ms"]
+        self.assertEqual((times["model_load"], times["prompt_eval"], times["writing"]), (9000, 2000, 500))
+        self.assertIsInstance(times["total"], int)
+        self.assertNotIn("a cat", str(answer["arty"]))
+
+    def test_a_direct_picture_the_engine_did_not_time_says_so(self):
+        with turn_trace.tracing(turn_trace.TurnTrace("look-times-0002")):
+            times = self.answered_with({"message": {"content": "a cat"}})["arty"]["look_ms"]
+        self.assertEqual(times["model_load"], turn_trace.UNAVAILABLE)
 
     def test_back_to_back_direct_pictures_bring_the_main_model_back_once_after_a_pause(self):
         with self.fake_http({"message": {"content": "a cat"}}), \

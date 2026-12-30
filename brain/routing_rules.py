@@ -1,11 +1,15 @@
+import collections
 import difflib
 import functools
 import logging
 import re
 import unicodedata
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
+import borrowed_words
 import coding
+import content_screen
 import named_model
 import online_choice
 
@@ -121,6 +125,30 @@ HEALTH_WORDS = frozenset({"health", "medical", "medicine"})
 MONEY_WORDS = frozenset({"money", "finance", "finances", "financial"})
 MOST_WORDS_IN_A_SHORT_MESSAGE = 12
 FEWEST_STEM_LETTERS = 3
+MOST_CHARACTERS_COMPARED = 100_000
+MOST_PARTS_OF_A_WORD = 4
+COMPARED_TEXTS_KEPT = 16
+LETTERS_AND_DIGITS = re.compile(r"[^\W_]+")
+WRITTEN_WITHOUT_SPACES = re.compile(rf"[{borrowed_words.WRITTEN_WITHOUT_SPACES}]")
+NOTHING_TO_MAKE_PLAIN = re.compile(rf"[\x00-\x7f{borrowed_words.WRITTEN_WITHOUT_SPACES}]*")
+FIRST_IDEOGRAPH = "\u3400"
+LETTERS_WITHOUT_CASE_OR_DIGITS = "\u3005-\u3007\u3040-\u30ff\u3400-\u9fff"
+MAY_END_A_WORD = re.compile(rf"(?!^|$)(?:(?<=[^{LETTERS_WITHOUT_CASE_OR_DIGITS}])|(?=[^{LETTERS_WITHOUT_CASE_OR_DIGITS}]))(?:(?<![a-z])|(?![a-z]))")
+ESCAPE_CHARACTER = r"(?:\x1b|\\(?:x0?1b|x\{0{0,6}1b\}|u001b|u\{0{0,6}1b\}|U0000001b|0{0,2}33|o\{0{0,6}33\}|e|N\{esc(?:ape)?\}|c\[|C-\[|\^\[)|\^\[)"
+MAYBE_AN_ESCAPE = r"(?:\\0?27|\\1b|&#0{0,6}27;?|&#x0{0,6}1b;?|&esc;?|[%=]1b|[<\[({]?(?:esc|0x1b|1b|u\+001b)[>\])}]?|[\u241b\u2190])"
+NOT_CLOSED = r"(?![^\[\]\n]*\])"
+BARE_CODE = rf"(?:\(B(?=\[m))?\[(?:[0-9;:]+(?-i:m|[A-HJKSTM]{NOT_CLOSED})|(?-i:[mKJH]){NOT_CLOSED}|\?[0-9;]+[hl])"
+COLOUR_CODE = re.compile(rf"{ESCAPE_CHARACTER}\[[0-?]*[ -/]*[@-~]|(?:\x9b|\\x9b|\\u009b|\\233)[0-?]*[ -/]*[@-~]|{ESCAPE_CHARACTER}[()][0-9AB]|\x1b[78c]"
+                         rf"|{ESCAPE_CHARACTER}\][^\x07\x1b\n]{{0,200}}(?:\x07|{ESCAPE_CHARACTER}\\)|{MAYBE_AN_ESCAPE}?{BARE_CODE}"
+                         r"|\u00a7[0-9a-fk-orx]", re.IGNORECASE)
+CODE_INSIDE_A_WORD = re.compile(r"\[(?<=[^\W_]\[)[0-9;:]*[A-HJKSTMm](?=[^\W_])")
+MOST_LAYERS_OF_CODES = 5
+LINK_CODE_START = re.compile(rf"{ESCAPE_CHARACTER}\]", re.IGNORECASE)
+MOST_LINK_CODES = 5_000
+MOST_CHARACTERS_LOOKED_THROUGH = 12 * MOST_CHARACTERS_COMPARED
+MOST_WORDS_COMPARED, MOST_WORDS_MADE_PLAIN = 200_000, 15_000
+CHARACTERS_SPELT_AT_ONCE = 1_000
+SECOND_HALF_OF_A_KOREAN_LETTER = re.compile("[\u1160-\u11ff]")
 HEALTH = re.compile(r"\b(?:health\w*|ill|illness\w*|sick\w*|diseases?|diagnos\w*|symptoms?|treatments?|medic\w*|doctors?|gp|hospitals?|"
                     r"pains?|painful|hurts?|headaches?|migraines?|allerg\w*|injur\w*|pregnan\w*|anxi\w*|depress\w*|diabet\w*|"
                     r"blood pressure|pills?|tablets)\b", re.IGNORECASE)
@@ -140,7 +168,7 @@ class Clause:
         return not self.subjects or any(is_on_the_subject(words, said) for words in self.subjects)
 
     def touches(self, said: str) -> bool:
-        return not self.subjects or any(is_on_the_subject(frozenset({word}), said) for words in self.subjects for word in words)
+        return not self.subjects or is_too_much_to_compare(said) or any(names_the_word(word, said) for words in self.subjects for word in words)
 
     def refuses(self, said: str) -> bool:
         if self.forbids:
@@ -180,8 +208,27 @@ def stem(word: str) -> str:
     return word
 
 
-def words_in(text: str) -> list[str]:
-    return WORD.findall(unicodedata.normalize("NFKC", text).translate(APOSTROPHES).lower())
+def can_start_a_piece(char: str) -> bool:
+    first = unicodedata.normalize("NFKD", char)[0]
+    return not unicodedata.category(first).startswith("M") and not SECOND_HALF_OF_A_KOREAN_LETTER.match(first)
+
+
+def in_one_spelling(text: str) -> str:
+    if text.isascii():
+        return text
+    pieces, start = [], 0
+    while start < len(text):
+        later = range(start + CHARACTERS_SPELT_AT_ONCE, len(text))
+        end = next((at for at in later if can_start_a_piece(text[at])), len(text))
+        pieces.append(unicodedata.normalize("NFKC", text[start:end]))
+        start = end
+    return "".join(pieces)
+
+
+@functools.lru_cache(maxsize=COMPARED_TEXTS_KEPT)
+def words_in(text: str) -> tuple[str, ...]:
+    plain = in_one_spelling(text).replace("\u2018", "'").replace("\u2019", "'").lower()
+    return tuple(found.group() for found in WORD.finditer(plain))
 
 
 def is_short(said: str) -> bool:
@@ -192,14 +239,170 @@ def is_code(said: str) -> bool:
     return coding.is_request(coding.classified_part(said))
 
 
+KINDS_KNOWN_BY_WORDS = ((HEALTH_WORDS, HEALTH), (MONEY_WORDS, MONEY))
 KINDS = ((CODE_WORDS, is_code), (HARD_WORDS, online_choice.is_hard), (SHORT_WORDS, is_short),
          (HEALTH_WORDS, HEALTH.search), (MONEY_WORDS, MONEY.search))
 
 
+@functools.lru_cache(maxsize=COMPARED_TEXTS_KEPT)
+def stems_in(said: str) -> frozenset[str]:
+    return frozenset(map(stem, set(words_in(said))))
+
+
+@functools.lru_cache(maxsize=COMPARED_TEXTS_KEPT * len(KINDS))
+def is_of_the_kind(matches: Callable, said: str) -> bool:
+    return bool(matches(said))
+
+
 def is_on_the_subject(words: frozenset, said: str) -> bool:
-    if {stem(word) for word in words} <= {stem(word) for word in words_in(said)}:
+    if {stem(word) for word in words} <= stems_in(said):
         return True
-    return any(words & kind and matches(said) for kind, matches in KINDS)
+    return any(words & kind and is_of_the_kind(matches, said) for kind, matches in KINDS)
+
+
+def is_written_without_spaces(char: str) -> bool:
+    return bool(WRITTEN_WITHOUT_SPACES.match(char))
+
+
+def ends_a_word(run: str, at: int) -> bool:
+    before, after = run[at - 1], run[at]
+    if before.isdigit() != after.isdigit() or is_written_without_spaces(before) != is_written_without_spaces(after):
+        return True
+    if before.islower() and after.isupper():
+        return True
+    if not before.isupper():
+        return False
+    starts_a_word = after.isupper() and len(run) > at + 2 and run[at + 1:at + 3].islower()
+    return starts_a_word or after.islower() and run[at - 2:at - 1].isupper()
+
+
+def parts_of(run: str) -> list[str]:
+    if run.isalpha() and run[1:].islower() and not WRITTEN_WITHOUT_SPACES.search(run):
+        return [run]
+    places = (found.start() for found in MAY_END_A_WORD.finditer(run))
+    starts = [0, *(at for at in places if ends_a_word(run, at)), len(run)]
+    return [run[start:end] for start, end in zip(starts, starts[1:])]
+
+
+def with_each_replaced(text: str, is_replaced: Callable[[str], bool], by: str) -> str:
+    table = {} if text.isascii() else {ord(char): by for char in set(text) if is_replaced(char)}
+    return text.translate(table) if table else text
+
+
+def is_a_sign(char: str) -> bool:
+    return unicodedata.category(char) == "So"
+
+
+def length_in_plain_characters(text: str) -> int:
+    if text.isascii():
+        return len(text)
+    return sum(times * len(unicodedata.normalize("NFKC", char)) for char, times in collections.Counter(text).items())
+
+
+def is_too_much_to_look_through(copies: Iterable[str], length: Callable[[str], int] = len) -> bool:
+    return sum(map(length, copies)) > MOST_CHARACTERS_LOOKED_THROUGH
+
+
+def without_a_layer_of_codes(text: str) -> tuple[str, str, str, str]:
+    apart = COLOUR_CODE.sub(" ", text)
+    bare = text if apart == text else COLOUR_CODE.sub("", text)
+    return apart, CODE_INSIDE_A_WORD.sub("", bare), bare, borrowed_words.without_a_layer(bare, str)
+
+
+def with_and_without_colour_codes(copies: Iterable[str], known: dict[str, tuple]) -> dict[str, None] | None:
+    copies = dict.fromkeys(copies)
+    found = dict(copies)
+    for _ in range(MOST_LAYERS_OF_CODES):
+        if is_too_much_to_look_through(found) or any(len(LINK_CODE_START.findall(text)) > MOST_LINK_CODES for text in copies):
+            return None
+        for text in copies.keys() - known.keys():
+            known[text] = without_a_layer_of_codes(text)
+        if all(known[text][0] == text for text in copies):
+            return found | dict.fromkeys(known[text][1] for text in copies)
+        found |= dict.fromkeys(form for text in copies for form in known[text])
+        copies = dict.fromkeys(known[text][-1] for text in copies)
+    return None
+
+
+def in_plain_characters(copies: Iterable[str]) -> tuple[str, ...] | None:
+    known = {}
+    found = with_and_without_colour_codes(copies, known)
+    if found is None or all(map(str.isascii, found)):
+        return found and tuple(found)
+    apart = dict.fromkeys(form for text in found for form in (text, with_each_replaced(text, is_a_sign, " ")))
+    if is_too_much_to_look_through(apart, length_in_plain_characters):
+        return None
+    seen = (with_each_replaced(in_one_spelling(text), content_screen.is_invisible, "") for text in apart)
+    found = with_and_without_colour_codes(seen, known)
+    return found and tuple(found)
+
+
+@functools.lru_cache(maxsize=COMPARED_TEXTS_KEPT)
+def readings_of(text: str) -> tuple[str, ...] | None:
+    readings = [text]
+    while len(text) <= MOST_CHARACTERS_COMPARED and len(readings) <= borrowed_words.MOST_LAYERS_OF_ESCAPES + 1:
+        undone = borrowed_words.without_a_layer(readings[-1], str)
+        if undone == readings[-1]:
+            return in_plain_characters(readings)
+        readings.append(undone)
+    return None
+
+
+@functools.cache
+def plain_letters_without_spaces() -> dict[int, str]:
+    letters = filter(is_written_without_spaces, map(chr, range(ord(FIRST_IDEOGRAPH))))
+    return {ord(letter): content_screen.plain_text(letter) for letter in letters}
+
+
+def with_plain_letters_without_spaces(text: str) -> str:
+    return text if text.isascii() else text.translate(plain_letters_without_spaces())
+
+
+def in_plain_letters(words: Iterable[str]) -> frozenset[str] | None:
+    found, others = set(), []
+    for word in words:
+        if word.isascii() or NOTHING_TO_MAKE_PLAIN.fullmatch(word):
+            found.add(word.lower())
+        else:
+            others.append(word)
+    if len(others) > MOST_WORDS_MADE_PLAIN:
+        return None
+    for word in others:
+        plain, folded = content_screen.plain_text(word), word.casefold()
+        found |= {plain.casefold(), plain if folded == word else content_screen.plain_text(folded)}
+    return frozenset(map(stem, found))
+
+
+@functools.lru_cache(maxsize=COMPARED_TEXTS_KEPT)
+def words_with_parts(text: str) -> tuple[frozenset, str] | None:
+    copies = readings_of(text)
+    if copies is None:
+        return None
+    runs = [run for seen in copies for run in LETTERS_AND_DIGITS.findall(with_plain_letters_without_spaces(seen))]
+    parts_by_run = {run: parts_of(run) for run in dict.fromkeys(runs)}
+    words = {"".join(parts[start:end]) for parts in parts_by_run.values() for start in range(len(parts))
+             for end in range(start + 1, min(len(parts), start + MOST_PARTS_OF_A_WORD) + 1)}
+    plain = in_plain_letters(words) if len(words) <= MOST_WORDS_COMPARED else None
+    if plain is None:
+        return None
+    spaced = {run: " ".join(parts) for run, parts in parts_by_run.items()}
+    neighbours = dict.fromkeys(zip(runs, [*runs[1:], ""]))
+    return plain, "\n".join(f"{spaced[run]} {spaced.get(following, '')}" for run, following in neighbours)
+
+
+def is_too_much_to_compare(text: str) -> bool:
+    return words_with_parts(text) is None
+
+
+@functools.lru_cache(maxsize=COMPARED_TEXTS_KEPT * len(KINDS_KNOWN_BY_WORDS))
+def is_of_the_kind_by_its_parts(pattern: re.Pattern, said: str) -> bool:
+    return pattern.search(words_with_parts(said)[1]) is not None
+
+
+def names_the_word(word: str, said: str) -> bool:
+    words, _ = words_with_parts(said)
+    return is_on_the_subject(frozenset({word}), said) or not words.isdisjoint(in_plain_letters([with_plain_letters_without_spaces(word)])) \
+        or any(word in kind and is_of_the_kind_by_its_parts(pattern, said) for kind, pattern in KINDS_KNOWN_BY_WORDS)
 
 
 def normalised(text: str) -> str:

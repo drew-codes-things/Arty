@@ -65,6 +65,8 @@ private const val ERROR_MIME = "text/plain"
 private const val FIRST_ERROR_STATUS = 400
 private const val GET = "GET"
 private const val POST = "POST"
+private const val PATCH = "PATCH"
+private const val DELETE = "DELETE"
 private const val LOST_BODY = "ArtyBox's message did not reach the app. Try again."
 private const val FETCH_FAILED = "The app could not reach Arty for ArtyBox."
 
@@ -243,8 +245,8 @@ private class ArtyBoxClient(
             return errorResponse(gate.problem.orEmpty())
         }
         val body = when (request.method) {
-            GET -> null
-            POST -> held.take(heldBodyId(request)) ?: return errorResponse(LOST_BODY)
+            GET, DELETE -> null
+            POST, PATCH -> held.take(heldBodyId(request)) ?: return errorResponse(LOST_BODY)
             else -> return null
         }
         return try {

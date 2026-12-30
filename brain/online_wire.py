@@ -49,6 +49,7 @@ class Reply:
     reason: str = ""
     finished: bool = False
     usage: Usage | None = None
+    answered_as: str = ""
 
     def written_bytes(self) -> int:
         calls = [f"{call.name}{call.arguments if isinstance(call.arguments, str) else json.dumps(call.arguments)}"
@@ -196,6 +197,11 @@ def messages_usage(raw) -> Usage | None:
     return usage_of(prompt + sum(cached), raw.get("output_tokens"))
 
 
+def model_in(raw) -> str:
+    name = raw.get("model") if isinstance(raw, dict) else None
+    return name if isinstance(name, str) else ""
+
+
 def refuse_a_reported_error(raw) -> None:
     if not isinstance(raw, dict):
         raise BadReply("the reply isn't an object")
@@ -209,7 +215,7 @@ class ChatReader:
 
     def read_whole(self, raw) -> Reply:
         refuse_a_reported_error(raw)
-        self.reply.usage = chat_usage(raw.get("usage"))
+        self.reply.usage, self.reply.answered_as = chat_usage(raw.get("usage")), model_in(raw)
         answer = raw["choices"][0]
         message = answer["message"]
         self.reply.text = text_of(message.get("content"))
@@ -225,6 +231,7 @@ class ChatReader:
         event = json.loads(data)
         refuse_a_reported_error(event)
         self.reply.usage = chat_usage(event.get("usage")) or self.reply.usage
+        self.reply.answered_as = model_in(event) or self.reply.answered_as
         text = ""
         for answer in (event.get("choices") or [])[:1]:
             delta = answer.get("delta") or {}
@@ -252,7 +259,7 @@ class MessagesReader:
 
     def read_whole(self, raw) -> Reply:
         refuse_a_reported_error(raw)
-        self.reply.usage = messages_usage(raw.get("usage"))
+        self.reply.usage, self.reply.answered_as = messages_usage(raw.get("usage")), model_in(raw)
         for index, block in enumerate(raw["content"]):
             if block["type"] == "text":
                 self.reply.text += block["text"]
@@ -267,6 +274,7 @@ class MessagesReader:
         kind, text = event.get("type"), ""
         if kind == "message_start":
             self.count(event["message"].get("usage"))
+            self.reply.answered_as = model_in(event["message"])
         elif kind == "content_block_start":
             text = self.start_block(event["index"], event["content_block"])
         elif kind == "content_block_delta":

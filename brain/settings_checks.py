@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 
 import connections
 import content_rules
+import home_assistant
 import models
 import online_models
 import remote_tools
@@ -257,6 +258,14 @@ def online_choice(value, around: Around) -> str:
              for provider_id, kept in {**around.saved_providers, **around.private}.items() if kept for model in kept["models"]}
     if value != "" and (not isinstance(value, str) or value not in known):
         raise NotAllowed("Pick a model of one of your connections.")
+    return value
+
+
+def home_tick(value, _around: Around, item: str) -> str:
+    if not home_assistant.is_device_id(item):
+        raise NotAllowed("That isn't the id of a device, such as light.kitchen.")
+    if value not in home_assistant.TICKS:
+        raise NotAllowed("Arty doesn't know this kind of tick.")
     return value
 
 

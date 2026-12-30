@@ -1,3 +1,4 @@
+import inspect
 import json
 import os
 import sys
@@ -97,7 +98,7 @@ class ExtractionKeepsTheChatCached(unittest.TestCase):
                 mock.patch.object(brain, "be_honest", side_effect=lambda answer, *args, **kwargs: answer), \
                 mock.patch.object(brain.threading, "Thread", Thread):
             brain.run_turn([{"role": "user", "content": "my sister Ella starts uni next month"}])
-        extraction = [entry for entry in started if entry[0] is brain.extract_memories]
+        extraction = [entry for entry in started if inspect.unwrap(entry[0]) is inspect.unwrap(brain.extract_memories)]
         self.assertEqual(len(extraction), 1)
         target, args, kwargs = extraction[0]
         self.assertEqual(kwargs.get("prefix", args[4] if len(args) > 4 else None), prefix)

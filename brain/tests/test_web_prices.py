@@ -20,6 +20,7 @@ tearDownModule = isolated_state.clear
 import prices
 import shopping
 import web_pages
+from watched_calls import setUpModule  # noqa: F401
 
 FIXTURES = Path(__file__).resolve().parent / "web_fixtures"
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost"}

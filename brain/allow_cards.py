@@ -30,7 +30,7 @@ CHAT_CARD_SECONDS = 24 * 3600
 STOPPED_TURNS_KEPT = 500
 PRIVATE_CARDS_KEPT = 500
 PRIVATE_CARD_TEXT = "a private chat is waiting for your answer there"
-SURFACES = {"telegram": "Telegram", "discord": "Discord", "iphone": "the iPhone app", "android": "the Android app",
+SURFACES = {"telegram": "Telegram", "discord": "Discord", "whatsapp": "WhatsApp", "iphone": "the iPhone app", "android": "the Android app",
             "desktop": "Arty Desktop", "voice": "voice", "web": "the web page"}
 NOT_AN_ANSWER_SOURCE = ("Only a tap in one of Arty's apps or bots, or a spoken or typed yes, answers an Allow card. A "
                         "camera, a gesture or an unnamed source never does, so nothing was done.")
@@ -51,6 +51,11 @@ EXPIRED_REPLY = "That request expired, so I haven't done it and nothing was sent
 ANSWERED_REPLY = "That request was already answered ({line}), so this yes changed nothing."
 NO_OPEN_CARD_REPLY = ("I don't have that request open any more, so I haven't done it and nothing was sent or changed. "
                       "Ask me again if you still want it.")
+SPOKEN_YES_REPLY = ("I don't take a spoken yes for that, because a recording of your voice could say it too. Nothing was done. Ask me for it in "
+                    "one of your apps and allow it there.")
+UNPROVEN_YES_REPLY = ("I can't tell whether that yes was typed or spoken, or by whom, so I don't count it. Nothing was done. Ask me for it in one of "
+                      "your apps and allow it there.")
+REFUSED_YES_REPLIES = (WITHDRAWN_REPLY, EXPIRED_REPLY, ANSWERED_REPLY, NO_OPEN_CARD_REPLY, SPOKEN_YES_REPLY, UNPROVEN_YES_REPLY)
 WITHDRAWN_TOOL = "allow_card_withdrawn"
 WITHDRAWN_RESULT = "Not run: the user interrupted, so this request was withdrawn and nothing was done."
 EXPIRED_RESULT = "Not run: nobody answered the Allow card before it expired, so nothing was done."
@@ -88,10 +93,10 @@ def tell_followers() -> None:
         changed.notify_all()
 
 
-def hold_task_on_card(task_id: int, waiting: dict, only_while: str = "", **task_fields) -> str:
+def hold_task_on_card(task_id: int, waiting: dict, only_while: str = "", lasts_seconds: float = TASK_CARD_SECONDS, **task_fields) -> str:
     card_id = new_card_id()
     held = {**task_fields, "waiting": {**waiting, "card": card_id}}
-    card = store.add_task_card(card_id, OWNER, TASK_KIND, str(waiting.get("message", "")), time.time() + TASK_CARD_SECONDS, task_id, held,
+    card = store.add_task_card(card_id, OWNER, TASK_KIND, str(waiting.get("message", "")), time.time() + lasts_seconds, task_id, held,
                                only_while)
     tell_followers()
     return card_id if card is not None else ""
@@ -236,6 +241,12 @@ def announce_task_withdrawn(task_id: int) -> None:
         announce_closed(card)
     else:
         tell_followers()
+
+
+def refuses_a_yes(reply: str) -> bool:
+    starts = [refusal.partition("{line}")[0].rstrip(". ") for refusal in REFUSED_YES_REPLIES]
+    paragraphs = [" ".join(part.split()).rstrip(".\u2026 ") for part in reply.split("\n\n")]
+    return any(start in said or start.startswith(said) for said in filter(None, paragraphs) for start in starts)
 
 
 def use_chat_yes(owner: str, reason: str, answer_key: str, by: str = CHAT_YES_LABEL) -> str | None:

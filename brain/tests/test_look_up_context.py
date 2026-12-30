@@ -31,6 +31,7 @@ import models  # noqa: E402
 import native_calls  # noqa: E402
 import tool_sandbox  # noqa: E402
 import turn_trace  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 PER_THREAD, PER_CONTEXT = "local", "ContextVar"
 BELONGS_TO_ONE_THREAD = {("tool_sandbox", "inside_the_watch"), ("turn_trace", "_lines")}

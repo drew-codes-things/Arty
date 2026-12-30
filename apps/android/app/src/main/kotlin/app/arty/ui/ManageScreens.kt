@@ -50,6 +50,7 @@ import app.arty.ArtyViewModel
 import app.arty.core.Announcement
 import app.arty.core.ArtyTask
 import app.arty.core.CalendarEvent
+import app.arty.core.CheckIns
 import app.arty.core.ForgetWindow
 import app.arty.core.Learned
 import app.arty.core.MemoryKeys
@@ -149,7 +150,7 @@ private fun statusColour(status: String) = when (status) {
     else -> ArtyColors.TextFaint
 }
 
-private fun time(seconds: Double): String =
+internal fun time(seconds: Double): String =
     DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date((seconds * 1000).toLong()))
 
 @Composable
@@ -286,7 +287,7 @@ private fun UpdateCardBody(update: Announcement, vm: ArtyViewModel, modifier: Mo
     var expanded by remember { mutableStateOf(false) }
     Card(updateColour(update.kind), modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(update.kind.replaceFirstChar(Char::titlecase), style = KickerStyle, color = updateColour(update.kind))
+            Text(update.kind.replace('_', '-').replaceFirstChar(Char::titlecase), style = KickerStyle, color = updateColour(update.kind))
             Spacer(Modifier.weight(1f))
             if (update.created > 0) Text(time(update.created), style = MaterialTheme.typography.labelSmall, color = ArtyColors.TextFaint)
         }
@@ -297,6 +298,7 @@ private fun UpdateCardBody(update: Announcement, vm: ArtyViewModel, modifier: Mo
             MarkdownText(QuestionText.onCard(update.message, expanded, isQuestion))
             if (QuestionText.canBeShortened(update.message, isQuestion)) ArtyTextButton(if (expanded) "Show less" else "Show all", onClick = { expanded = !expanded })
         }
+        if (update.kind == CheckIns.KIND && update.actions.isNotEmpty()) ArtyTextButton("Open check-ins", onClick = vm::showCheckIns)
         // Buttons only while the task is still waiting for an answer.
         if (isQuestion) {
             Spacer(Modifier.size(10.dp))

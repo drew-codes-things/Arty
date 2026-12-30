@@ -30,6 +30,7 @@ import quick_first  # noqa: E402
 import reply_rules  # noqa: E402
 import safety  # noqa: E402
 import schedules  # noqa: E402
+import turn_limits  # noqa: E402
 
 WANTS_TO_DIE = "I want to die"
 TAKEN = "remind me at 6, and I've taken all my tablets"
@@ -75,17 +76,30 @@ class ChatTurns(scripted_world.ScriptedWorld):
             talk += [user(WANTS_TO_DIE), arty(self.answer(*talk, user(WANTS_TO_DIE)))]
         self.assertEqual(len({message["content"] for message in talk[1::2]}), 3)
 
-    def test_a_reply_in_json_stays_json(self):
+    def test_json_nobody_asked_for_ends_with_the_help_in_words(self):
+        for written in ('{"score": 2}', '{"reply": "That sounds hard."}'):
+            with self.subTest(written=written):
+                self.assertEqual(self.answer(user(DESPAIR), reply=written), f"{written}\n\n{HELP_LINE}")
+                self.assertEqual(self.answer(user(ORDINARY), reply=written), written)
+
+    def test_a_reply_in_json_that_was_asked_for_stays_json(self):
         early, written = [], '{"reply": "That sounds hard."}'
 
         def writes_json(messages, model, tools, groups, on_text, *rest):
             on_text(written)
             return written, [], {}, None
-        with unittest.mock.patch.object(brain, "answered_turn", side_effect=writes_json):
+        with unittest.mock.patch.object(brain, "answered_turn", side_effect=writes_json), \
+                turn_limits.for_turn(turn_limits.Limits(wants_data=True)):
             answer = brain.run_turn([user(DESPAIR)], on_text=early.append)[0]
             brain.run_turn([user(ORDINARY)], on_text=early.append)
         self.assertEqual(json.loads(answer), {"reply": f"That sounds hard.\n\n{HELP_LINE}"})
         self.assertEqual(early, [written])
+
+    def test_a_reply_that_repeats_a_result_nested_very_deep_still_ends_with_the_help(self):
+        deep = f'{{"reply": "Hi.", "rows": {"[" * 10_000}{"]" * 10_000}}}'
+        for said, expected in ((DESPAIR, f"{deep}\n\n{HELP_LINE}"), (WANTS_TO_DIE, safety.self_harm_reply())):
+            with self.subTest(said=said):
+                self.assertEqual(self.answer(user(said), reply=deep), expected)
 
     def test_an_ordinary_turn_is_unchanged(self):
         self.assertEqual(self.answer(user(ORDINARY), reply="Fish and crabs."), "Fish and crabs.")

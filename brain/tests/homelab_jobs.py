@@ -267,7 +267,8 @@ def config_for(folder: str, base: dict) -> dict:
     return {**base, "conversations_dir": folder, "lookups": [], "recent_exchanges": 0, "auto_memory": False, "undo_window": False}
 
 
-SCRIPTED = {"model": "m", "persona": "", "approval": SHIPPED["approval"], "tool_groups": SHIPPED["tool_groups"], "system_prompt": "", "options": {}}
+SCRIPTED = {"model": "m", "persona": "", "approval": SHIPPED["approval"], "tool_groups": SHIPPED["tool_groups"], "system_prompt": "", "options": {},
+            "understanding_pass": False}
 
 
 @contextlib.contextmanager

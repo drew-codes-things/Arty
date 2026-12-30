@@ -1,0 +1,195 @@
+{
+ "switched_on": true,
+ "switch_note": "",
+ "read_at": 1.0,
+ "best_pick": {
+  "id": "extra-3",
+  "why": "this machine meets every requirement and the download is pinned"
+ },
+ "runtimes": [
+  {
+   "id": "extra-3",
+   "name": "Quick runtime",
+   "summary": "faster answers on one kind of card",
+   "version": "1.0",
+   "licence": "Apache-2.0",
+   "licence_notice": "Quick runtime is under the Apache License 2.0 of its own project.",
+   "official_project": "https://example.org/some/engine",
+   "download_mb": 3,
+   "requirements": [
+    {
+     "kind": "system",
+     "needs": "Linux",
+     "has": "Linux",
+     "status": "met",
+     "source": "https://example.org/some/engine/README.md",
+     "read_on": "2026-12-23"
+    },
+    {
+     "kind": "memory",
+     "needs": "16 GB of memory",
+     "has": "31 GB",
+     "status": "met",
+     "source": "https://example.org/some/engine/README.md",
+     "read_on": "2026-12-23"
+    }
+   ],
+   "not_stated": [],
+   "reads": [
+    "gguf"
+   ],
+   "can_run": true,
+   "greyed_out": false,
+   "why_not": "",
+   "can_be_installed": true,
+   "installed": false,
+   "install_note": "",
+   "start_note": "",
+   "models": [],
+   "went_back": {}
+  },
+  {
+   "id": "extra-2",
+   "name": "Odd runtime",
+   "summary": "an example",
+   "version": "1.0",
+   "licence": "MIT",
+   "licence_notice": "an example",
+   "official_project": "https://example.org/some/engine",
+   "download_mb": null,
+   "requirements": [
+    {
+     "kind": "driver",
+     "needs": "NVIDIA driver 580 or newer",
+     "has": "the driver version could not be read",
+     "status": "not sure",
+     "source": "https://example.org/some/engine/README.md",
+     "read_on": "2026-12-23"
+    }
+   ],
+   "not_stated": [
+    "video memory",
+    "disk"
+   ],
+   "reads": [
+    "gguf"
+   ],
+   "can_run": false,
+   "greyed_out": true,
+   "why_not": "not sure: needs NVIDIA driver 580 or newer, the driver version could not be read",
+   "can_be_installed": false,
+   "installed": false,
+   "install_note": "there is no download of it for this machine that this engine can check; install it yourself and give its path under extra_runtime_paths in engine.json",
+   "start_note": "",
+   "models": [],
+   "went_back": {}
+  },
+  {
+   "id": "extra-4",
+   "name": "Big runtime",
+   "summary": "an example",
+   "version": "1.0",
+   "licence": "MIT",
+   "licence_notice": "an example",
+   "official_project": "https://example.org/some/engine",
+   "download_mb": null,
+   "requirements": [
+    {
+     "kind": "memory",
+     "needs": "512 GB of memory",
+     "has": "31 GB",
+     "status": "not met",
+     "source": "https://example.org/some/engine/README.md",
+     "read_on": "2026-12-23"
+    },
+    {
+     "kind": "system",
+     "needs": "Linux",
+     "has": "Linux",
+     "status": "met",
+     "source": "https://example.org/some/engine/README.md",
+     "read_on": "2026-12-23"
+    }
+   ],
+   "not_stated": [],
+   "reads": [
+    "gguf"
+   ],
+   "can_run": false,
+   "greyed_out": true,
+   "why_not": "needs 512 GB of memory, you have 31 GB",
+   "can_be_installed": false,
+   "installed": false,
+   "install_note": "it needs pinning: this engine does not hold the size and the checksum of its download yet; install it yourself and give its path under extra_runtime_paths in engine.json",
+   "start_note": "",
+   "models": [],
+   "went_back": {}
+  },
+  {
+   "id": "extra-5",
+   "name": "Later runtime",
+   "summary": "an example",
+   "version": "1.0",
+   "licence": "MIT",
+   "licence_notice": "an example",
+   "official_project": "https://example.org/some/engine",
+   "download_mb": null,
+   "requirements": [
+    {
+     "kind": "system",
+     "needs": "Linux",
+     "has": "Linux",
+     "status": "met",
+     "source": "https://example.org/some/engine/README.md",
+     "read_on": "2026-12-23"
+    }
+   ],
+   "not_stated": [],
+   "reads": [
+    "gguf"
+   ],
+   "can_run": true,
+   "greyed_out": false,
+   "why_not": "",
+   "can_be_installed": false,
+   "installed": false,
+   "install_note": "it needs pinning: this engine does not hold the size and the checksum of its download yet; install it yourself and give its path under extra_runtime_paths in engine.json",
+   "start_note": "",
+   "models": [],
+   "went_back": {}
+  },
+  {
+   "id": "extra-6",
+   "name": "Other runtime",
+   "summary": "an example",
+   "version": "1.0",
+   "licence": "MIT",
+   "licence_notice": "an example",
+   "official_project": "https://example.org/some/engine",
+   "download_mb": 3,
+   "requirements": [
+    {
+     "kind": "system",
+     "needs": "Linux",
+     "has": "Linux",
+     "status": "met",
+     "source": "https://example.org/some/engine/README.md",
+     "read_on": "2026-12-23"
+    }
+   ],
+   "not_stated": [],
+   "reads": [
+    "odd-files"
+   ],
+   "can_run": true,
+   "greyed_out": false,
+   "why_not": "",
+   "can_be_installed": true,
+   "installed": false,
+   "install_note": "",
+   "start_note": "",
+   "models": [],
+   "went_back": {}
+  }
+ ]
+}

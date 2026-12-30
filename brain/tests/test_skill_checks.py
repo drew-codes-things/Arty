@@ -26,6 +26,7 @@ import store  # noqa: E402
 import weather  # noqa: E402
 import web_pages  # noqa: E402
 import working  # noqa: E402
+from watched_calls import set_up_with_a_proven_model as setUpModule  # noqa: E402, F401
 
 PAGE = "https://shop.example.org/lamp"
 WORDS = "<html><head><title>Lamps</title></head><body><p>" + "A lamp costs 12 pounds and lasts for years. " * 20 + "</p></body></html>"

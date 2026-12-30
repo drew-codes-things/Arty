@@ -320,11 +320,14 @@ class WithAHome(unittest.TestCase):
 
         cls.enterClassContext(unittest.mock.patch.object(settings, "ARTY_ENGINE_URL", cls.engine.url))
         cls.home = cls.enterClassContext(task_home.scoring_home(model=fake_engine.MODEL_NAME))
+        import models
+
+        cls.enterClassContext(unittest.mock.patch.dict(models._cache, {"at": 0.0, "models": []}))
         if sys.platform == "win32":
             import tool_sandbox
 
             cls.enterClassContext(unittest.mock.patch.object(tool_sandbox, "run_confined", lambda name, work, refused: work()))
-        for name in ("connections", "engine_guard", "agent_loop", "honesty", "models"):
+        for name in ("attachments", "connections", "engine_guard", "agent_loop", "honesty", "models"):
             module = __import__(name)
             if hasattr(module, "ARTY_ENGINE_URL"):
                 cls.enterClassContext(unittest.mock.patch.object(module, "ARTY_ENGINE_URL", cls.engine.url))

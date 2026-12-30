@@ -208,7 +208,7 @@ class TurnsAreTimed(Quiet):
     def test_agent_remote_and_queued_turns_are_not_timed(self):
         remote = {"eval_count": 9, "model": "remote/nova"}
         with unittest.mock.patch.object(connections, "load_config", return_value=self.config), \
-                unittest.mock.patch.object(gpu_wait.content_rules, "is_remote", side_effect=lambda model: model.startswith("remote/")), \
+                unittest.mock.patch.object(gpu_wait.models, "is_remote", side_effect=lambda model: model.startswith("remote/")), \
                 unittest.mock.patch.object(brain, "turn_answer", side_effect=[("Hi.", [], ENGINE_RAN, None), ("Hi.", [], remote, None),
                                                                               ("Hi.", [], ENGINE_RAN, None)]):
             brain.run_turn([{"role": "user", "content": "hello"}], agent=True)

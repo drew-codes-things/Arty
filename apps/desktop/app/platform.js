@@ -29,4 +29,8 @@ function usesLoginItems(platform = process.platform) {
   return platform !== 'linux';
 }
 
-module.exports = { pythonExecutable, requirementsName, setupCommand, usesLoginItems, trayIconName, asksMediaAccess };
+function endsProgramsUnasked(platform = process.platform) {
+  return platform === 'win32';
+}
+
+module.exports = { endsProgramsUnasked, pythonExecutable, requirementsName, setupCommand, usesLoginItems, trayIconName, asksMediaAccess };

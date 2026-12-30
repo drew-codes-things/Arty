@@ -8,6 +8,7 @@ import isolated_state
 isolated_state.isolate()
 tearDownModule = isolated_state.clear
 
+from proven_model import setUpModule  # noqa: E402, F401
 from skill_world import SEARCH, SkillWorld  # noqa: E402
 
 from test_review_brain import Server  # noqa: E402

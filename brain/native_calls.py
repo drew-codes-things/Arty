@@ -16,10 +16,12 @@ import held_actions
 import homelab_plans
 import helper_jobs
 import job_tools
+import leak_guard
 import media
 import media_tools
 import models
 import notify
+import pc_takeover
 import personal
 import private_saves
 import queue_tools
@@ -146,6 +148,9 @@ def look_up_first(config, said: str) -> LookedUp:
         turn_trace.end_if_stopped(turn_trace.current())
         query = QUERY_PADDING.sub("", said).strip(" ?.!")[:200]
         arguments = {key: filled_in(value, query, said) for key, value in (rule.get("arguments") or {}).items()}
+        if leak_guard.needs_a_yes(name, arguments):
+            log.info("lookup %s would send a password or key the user wrote, so it is left to the model, which asks first", name)
+            continue
         if not tool_sandbox.refusal(name, arguments):
             quick_first.about_to_use(name)
         try:
@@ -240,17 +245,21 @@ def weather_for(arguments: dict, home: dict | None) -> str:
 
 def run_native(name, arguments, config, background, task):
     arguments = tool_arguments.in_the_schema(arguments, NATIVE_TOOLS.get(name))
-    if refused := tool_sandbox.refusal(name, arguments):
+    if refused := tool_sandbox.refusal(name, arguments) or leak_guard.refusal(name, arguments):
         return refused, None
     if kept_inside := tryout_tools.held(name, arguments):
         return kept_inside, None
     tool_names.tell(name)
     def confined():
-        return tool_sandbox.run_confined(name, lambda: native_tool_result(name, arguments, config, background, task),
-                                         lambda refused: (reply_steps.failed(refused), None))
-    with reply_steps.tool(name, arguments) as ran:
+        try:
+            return tool_sandbox.run_confined(name, lambda: native_tool_result(name, arguments, config, background, task),
+                                             lambda refused: (reply_steps.failed(refused), None))
+        except pc_takeover.PcNotFree as held:
+            return reply_steps.failed(str(held)), None
+    with reply_steps.tool(name, arguments) as ran, pc_takeover.scope():
         result, waiting = turn_trace.ended_by_a_stop(confined) if name in WAITS_ON_ANOTHER_COMPUTER else confined()
         ran.came_back(result)
+    leak_guard.hear_from(name, result)
     return held_actions.scrubbed_result(result), waiting
 
 
@@ -305,6 +314,8 @@ def native_tool_result(name, arguments, config, background, task):
     if name in app_actions.TOOLS:
         return app_actions.run(name, arguments, config), None
     if name in sharing.TOOLS:
+        if name in sharing.DESKTOP_TOOLS:
+            pc_takeover.touch()
         return sharing.TOOLS[name][0](arguments), None
     if name in working.TOOLS:
         return working.TOOLS[name][0](arguments), None

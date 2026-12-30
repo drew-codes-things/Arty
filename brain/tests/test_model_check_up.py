@@ -1,4 +1,5 @@
 import ast
+import contextlib
 import json
 import os
 import sys
@@ -25,6 +26,7 @@ import answer_reading  # noqa: E402
 import brain  # noqa: E402
 import connections  # noqa: E402
 import fail_cases  # noqa: E402
+import gpu_queue  # noqa: E402
 import gpu_wait  # noqa: E402
 import model_check_up  # noqa: E402
 import model_levels  # noqa: E402
@@ -33,6 +35,8 @@ import notify  # noqa: E402
 import reply_wait  # noqa: E402
 import turn_compare  # noqa: E402
 import turn_limits  # noqa: E402
+
+from api_support import ApiError  # noqa: E402
 
 API_DOCS = Path(__file__).resolve().parents[2] / "docs" / "API.md"
 MAIN, SMALL = "bonsai:8b", "qwen-small:latest"
@@ -193,6 +197,22 @@ class Running(CheckUps):
         model_check_up.start(MAIN, self.config)
         self.assertEqual(self.level(MAIN, feature), model_levels.TRUSTED)
 
+    def test_a_slip_while_an_unproven_model_is_checked_is_kept(self):
+        feature = model_levels.TOOL_REPAIR
+
+        def slips_meanwhile(model, messages, **rest):
+            if NEXT_MONDAY in messages[-1]["content"]:
+                model_levels.drop(MAIN, feature, model_levels.REPAIRED_A_CALL)
+            return perfect(model, messages, **rest)
+        for first in ("never checked", "checked and strict"):
+            with self.subTest(first=first):
+                with unittest.mock.patch.object(model_check_up, "ask_engine", slips_meanwhile):
+                    model_check_up.start(MAIN, self.config)
+                self.assertEqual((self.level(MAIN, feature), self.level(MAIN)), (model_levels.STRICT, model_levels.TRUSTED))
+                self.assertFalse(model_levels.is_proven(MAIN))
+        model_check_up.start(MAIN, self.config)
+        self.assertTrue(model_levels.is_proven(MAIN))
+
     def test_a_note_that_could_not_be_sent_does_not_turn_a_saved_result_into_a_failure(self):
         lock, told = threading.Lock(), unittest.mock.Mock(side_effect=OSError("no feed"))
         self.patch(fail_cases, "replay_running", lock)
@@ -284,6 +304,175 @@ class Starting(CheckUps):
         started = [path.name for path in Path(brain.__file__).parent.glob("*.py")
                    if "model_check_up" in path.read_text(encoding="utf-8") and path.name != "model_check_up.py"]
         self.assertEqual(started, ["brain.py"])
+
+    def after_an_update(self, quiet_seconds=float("inf")):
+        self.clock_ticks = 0
+
+        def tick(seconds):
+            self.clock_ticks += 1
+            if self.clock_ticks > 3:
+                raise InterruptedError
+        with contextlib.suppress(InterruptedError):
+            model_check_up.check_after_an_update(lambda: quiet_seconds, sleep=tick)
+        return self.updates
+
+    def test_an_update_starts_one_check_up_of_the_main_model_and_only_one(self):
+        self.assertEqual(len(self.after_an_update()), 1)
+        self.assertTrue(model_levels.is_proven(MAIN))
+        self.assertEqual(len(self.after_an_update()), 1)
+        self.patch(model_levels, "release", lambda: "the next release")
+        self.assertEqual(len(self.after_an_update()), 2)
+
+    def test_one_that_did_not_finish_is_not_started_again_by_itself(self):
+        self.patch(model_check_up, "ask_engine", unittest.mock.Mock(side_effect=urllib.error.URLError("refused")))
+        for _ in range(2):
+            self.assertEqual(len(self.after_an_update()), 1)
+        self.assertEqual(model_check_up.latest["state"], model_check_up.FAILED)
+
+    def test_a_model_checked_in_this_release_by_hand_is_not_checked_again(self):
+        model_check_up.start(MAIN, self.config)
+        self.assertEqual(len(self.after_an_update()), 1)
+        model_levels.drop(MAIN, model_levels.TOOL_REPAIR, model_levels.REPAIRED_A_CALL)
+        self.updates.clear()
+        self.assertEqual(self.after_an_update(), [])
+
+    def test_it_waits_until_the_machine_is_idle(self):
+        self.assertEqual(self.after_an_update(quiet_seconds=model_check_up.IDLE_SECONDS - 1), [])
+        for target, name, value in ((gpu_queue, "is_quiet", lambda: False), (reply_wait, "is_replying", lambda: True),
+                                    (turn_compare, "gpu_busy", lambda config: gpu_wait.Busy(gpu_wait.LOCKED)),
+                                    (turn_compare, "local_chat_names", unittest.mock.Mock(side_effect=ApiError(503, "engine down")))):
+            with self.subTest(busy=name), unittest.mock.patch.object(target, name, value):
+                self.assertEqual(self.after_an_update(), [])
+        with fail_cases.replay_running:
+            self.assertEqual(self.after_an_update(), [])
+        self.assertEqual(len(self.after_an_update()), 1)
+
+    def interrupted_after(self, questions, happens):
+        self.quiet_seconds, asked, waits = 900, [], []
+
+        def ask(*call, **named):
+            asked.append(call)
+            if len(asked) == questions:
+                happens()
+            return perfect(*call, **named)
+
+        def tick(seconds):
+            waits.append(seconds)
+            if len(waits) == 3:
+                self.quiet_seconds = 900
+                self.replying = False
+            if len(waits) > 5:
+                raise InterruptedError
+        self.replying = False
+        self.patch(reply_wait, "is_replying", lambda: self.replying)
+        self.patch(model_check_up, "ask_engine", ask)
+        threads = [lambda: model_check_up.check_after_an_update(lambda: self.quiet_seconds, sleep=tick)]
+        self.patch(model_check_up, "start_thread", threads.append)
+        self.patch(model_check_up.check_after_an_update, "__defaults__", (tick,))
+        with contextlib.suppress(InterruptedError):
+            while threads:
+                threads.pop(0)()
+        return asked, waits
+
+    def test_one_that_started_by_itself_gives_way_to_a_chat_and_starts_again_when_idle(self):
+        def chat_begins():
+            self.replying = True
+
+        def chat_was_short():
+            self.quiet_seconds = 1
+        for happens in (chat_begins, chat_was_short):
+            with self.subTest(happens=happens.__name__):
+                model_levels.state_file().unlink(missing_ok=True)
+                self.updates.clear()
+                asked, waits = self.interrupted_after(5, happens)
+                self.assertEqual(len(asked), 5 + sum(map(len, model_check_up.CASES.values())))
+                self.assertEqual(len(waits), 3)
+                self.assertEqual([title for title, _ in self.updates], [model_check_up.RESULT_TITLE.format(model=MAIN)])
+                self.assertIn("Done.", self.updates[0][1])
+                self.assertTrue(model_levels.is_proven(MAIN))
+                self.assertFalse(fail_cases.replay_running.locked())
+
+    def test_one_that_gave_way_and_never_found_the_time_leaves_nothing_behind(self):
+        seen = []
+
+        def chat_begins():
+            self.replying = True
+            self.patch(model_check_up, "is_machine_idle", lambda quiet_for: seen.append(dict(model_check_up.latest)) and False)
+        asked, _ = self.interrupted_after(2, chat_begins)
+        self.assertEqual((len(asked), self.updates), (2, []))
+        self.assertEqual(model_levels.started_by_itself_for(), "")
+        self.assertEqual(seen[-1]["state"], model_check_up.FAILED)
+        self.assertEqual(seen[-1]["error"], model_check_up.GAVE_WAY)
+
+    def test_one_the_owner_asked_for_goes_on_during_a_chat(self):
+        self.patch(reply_wait, "is_replying", lambda: True)
+        model_check_up.start(MAIN, self.config)
+        self.assertIn("Done.", self.updates[0][1])
+
+    def test_a_start_that_fails_is_taken_back_and_tried_again(self):
+        starts = []
+        real = model_check_up.start
+
+        def fails_once(*given, **named):
+            starts.append(model_levels.started_by_itself_for())
+            if len(starts) == 1:
+                raise ApiError(409, model_check_up.BUSY)
+            return real(*given, **named)
+        self.patch(model_check_up, "start", fails_once)
+        self.after_an_update()
+        self.assertEqual(starts, [model_levels.release()] * 2)
+        self.assertEqual(len(self.updates), 1)
+
+    def test_a_saved_check_up_and_a_slip_keep_the_mark_of_the_release(self):
+        model_levels.note_started_by_itself("this release")
+        model_check_up.start(MAIN, self.config)
+        self.assertEqual(model_levels.started_by_itself_for(), "this release")
+        model_levels.drop(MAIN, model_levels.TOOL_REPAIR, model_levels.REPAIRED_A_CALL)
+        self.assertEqual(model_levels.started_by_itself_for(), "this release")
+
+    def test_only_a_model_of_the_owners_own_engine_is_checked_by_itself(self):
+        asked = []
+        self.patch(model_check_up, "ask_engine", lambda model, *rest, **named: asked.append(model))
+        self.patch(models, "is_manual_rpc_model", lambda name: name == "on-the-pc:35b")
+        self.patch(turn_compare, "local_chat_names", lambda: ["remote/online/a/b", "remote/elsewhere/m", "on-the-pc:35b"])
+        for model in ("remote/online/a/b", "remote/elsewhere/m", "on-the-pc:35b", ""):
+            with self.subTest(model=model):
+                self.config["model"] = model
+                self.assertEqual((self.after_an_update(), asked), ([], []))
+
+    def test_the_owner_can_switch_it_off_and_still_ask_for_one(self):
+        self.config[model_check_up.AFTER_UPDATE] = False
+        self.assertEqual(self.after_an_update(), [])
+        self.assertIs(model_check_up.report()["after_update"], False)
+        model_check_up.start(MAIN, self.config)
+        self.assertEqual(len(self.updates), 1)
+        del self.config[model_check_up.AFTER_UPDATE]
+        self.assertIs(model_check_up.report()["after_update"], True)
+
+    def test_other_ways_to_write_no_switch_it_off_too_and_anything_unclear_is_said_in_the_log(self):
+        for value in (0, None, "false", " False "):
+            with self.subTest(value=value), self.assertNoLogs("brain", "WARNING"):
+                self.config[model_check_up.AFTER_UPDATE] = value
+                self.assertIs(model_check_up.report()["after_update"], False)
+                self.assertEqual(self.after_an_update(), [])
+        for value in ("later", 1, "true", [], 0.5):
+            with self.subTest(value=value):
+                self.config[model_check_up.AFTER_UPDATE] = value
+                with self.assertLogs("brain", "WARNING") as logged:
+                    self.assertIs(model_check_up.report()["after_update"], False)
+                    model_check_up.report()
+                self.assertEqual(len(logged.output), 1)
+                self.assertIn(model_check_up.AFTER_UPDATE, logged.output[0])
+                self.assertIn(repr(value), logged.output[0])
+                self.assertEqual(self.after_an_update(), [])
+
+    def test_an_update_never_switches_it_back_on(self):
+        deploy = (API_DOCS.parents[1] / "deploy.sh").read_text(encoding="utf-8")
+        kept = next(line for line in deploy.splitlines() if line.startswith("home_owned="))
+        self.assertIn(f".{model_check_up.AFTER_UPDATE}", kept)
+        shipped = json.loads((Path(brain.__file__).parent / "brain.json").read_text(encoding="utf-8"))
+        self.assertTrue(model_check_up.starts_after_an_update(shipped))
+        self.assertIn(model_check_up.AFTER_UPDATE, shipped)
 
     def test_no_reading_question_is_answered_by_its_own_instructions(self):
         for case in model_check_up.CASES[model_levels.ANSWER_READING]:
@@ -384,6 +573,10 @@ class Judging(unittest.TestCase):
         last = ast.parse(Path(brain.__file__).read_text(encoding="utf-8")).body[-1]
         self.assertEqual(ast.unparse(last.test), "__name__ == '__main__'")
         self.assertIn("models.pick_listeners.append(model_check_up.start_for_a_pick)", [ast.unparse(line) for line in last.body])
+
+    def test_a_running_brain_looks_for_a_missing_check_up_after_an_update(self):
+        last = ast.unparse(ast.parse(Path(brain.__file__).read_text(encoding="utf-8")).body[-1])
+        self.assertIn("model_check_up.start_thread(lambda: model_check_up.check_after_an_update(owner_activity.quiet_for))", last)
 
     def test_guessing_and_repaired_calls_do_not_pass(self):
         cases = {case.message: case for cases in model_check_up.CASES.values() for case in cases if hasattr(case, "message")}

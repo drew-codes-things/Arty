@@ -40,6 +40,7 @@ import turn_sources  # noqa: E402
 from test_agent_mode import CONFIG, READ_FILE  # noqa: E402
 from test_review_tonight import FakeEngine, FakeHub, said  # noqa: E402
 from test_round_timings import TimedEngine, answer, offline_turns  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 SYSTEM_PROMPT = "\n\n".join((BRAIN_FOLDER / name).read_text().strip() for name in ("system-prompt.md", "safety-prompt.md"))
 PERSONA = (Path(__file__).resolve().parent / "persona_fixture.md").read_text().strip()
@@ -759,8 +760,9 @@ class CallsHoldingArtysTextAreNotRun(HubTurns):
 
     def test_ordinary_calls_still_run_as_written(self):
         command = "cd /tmp/arty-notes && echo 'meeting moved to Friday' > notes.txt\nls -la"
-        ran, native, messages = self.run_calls(command_call(command),
-                                               {"function": {"name": "note_save", "arguments": {"title": "t", "text": "milk"}}})
+        with unittest.mock.patch.object(agent_loop.auto_ask, "is_beyond_a_job", return_value=False):
+            ran, native, messages = self.run_calls(command_call(command),
+                                                   {"function": {"name": "note_save", "arguments": {"title": "t", "text": "milk"}}})
         self.assertEqual(ran, [("workspace__run_command", {"command": command})])
         native.assert_called_once()
         self.assertFalse(any(NOT_RUN.search(result) or SIBLING_NOT_RUN.search(result) for result in tool_results(messages)))

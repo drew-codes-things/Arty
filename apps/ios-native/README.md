@@ -6,7 +6,7 @@ An app of its own for iOS 16 and later. It carries its own pages (the files of `
 
 - **Pages.** `index.html`, `app.css`, `js`, `fonts` and `icons` of `apps/ios` go into the app bundle and are shown from `arty-app://app/` by a `WKURLSchemeHandler`. A content policy and a WebKit rule list block every web address in the view. Links open in Safari, Phone, Messages or Mail.
 - **Bridge.** The page posts messages to the handler `arty` (`apps/ios/js/native.js`, `Arty/PageBridge.swift`). Only the main frame of the app's own page is answered. A call names a path under `/v1/` or `/arty-files/`; Swift adds the key and sends it with `URLSession` to the one paired server. Answers stream back in pieces. A stop or a time-out in the page ends the real request.
-- **Key.** Address and key are stored together in the Keychain, on this iPhone only. The page never gets them.
+- **Key.** Address and key are stored together in the Keychain, on this iPhone only. The page never gets them. Arty's own key, which the settings pages ask for, is typed on the page: the page holds it while it is open, and it goes over the bridge as a field of its own, with those requests only and to the same proven server.
 - **At home over plain http** (private addresses and `.local` names only) the server first proves with `/v1/identity` that it knows the key; until then neither the key nor the access token is sent. A proof lasts five minutes and ends when the network changes.
 - **Outside over https** the Cloudflare access id and secret go with every request. No redirect is ever followed; one to the access page is told as "access refused".
 - **Linking.** Scan the link code from Arty Desktop: the iPhone works out its own key (SPAKE2, in Swift). Or type address, key and access token.
@@ -19,6 +19,8 @@ An app of its own for iOS 16 and later. It carries its own pages (the files of `
 | Chat, models, reply mode, confidence, ratings, retry, steps, wait note, share links | Same | The app's own page |
 | Files, photos, camera | Same | iOS's own pickers |
 | Files Arty made, pictures | Same | Opened in the chat or handed to the iOS share sheet |
+| Arty's PC: watch it and take over | Same | The app's own page |
+| Check-ins | Another way | A notification with Start and Skip, never a ring: iOS lets an app that isn't open ring only through push. The app always tells Arty that it can't ring, and that a call goes on |
 | Outbox, messages dropped when the address changes, snooze | Same | A message that never left the phone waits and is sent again |
 | Undo bar, answer later, memory (search, text, history), quiet hours, watchers, wake words | Same | |
 | Updates, tasks, Allow cards, calendar, schedules | Same | |
@@ -26,7 +28,7 @@ An app of its own for iOS 16 and later. It carries its own pages (the files of `
 | Approve a computer that asks to join | Extra | More > Approve a computer |
 | ArtyBox and the character page | Same | Own view; hold to talk uses the iPhone's speech recognition |
 | Microphone, answers read aloud | Same | Tap the microphone; it sends after a short silence and reads the answer out |
-| Calls | Same, and you can talk over Arty | Android only lets you tap to interrupt. The call goes on with the phone locked |
+| Calls | Same, and you can talk over Arty | Android only lets you tap to interrupt. Arty says a short first sentence at once, or how far it is when it takes long. The call goes on with the phone locked |
 | Lecture recording | Same | Goes on with the phone locked. While it runs the microphone, calls, reading aloud and ArtyBox are off and say why. A phone call pauses it; it goes on afterwards, or it stops, the page says so at once and what was recorded stays. A recording is kept on the iPhone until you send or delete it, or choose Forget everything |
 | Saved chats while the server is away | Same | A line at the top says what is wrong: can't be reached, too old, not your Arty, key refused, access refused |
 | Link by QR code, keys in secure storage | Same | Keychain instead of Keystore |
@@ -93,7 +95,10 @@ Newer Xcode versions may need the iOS platform downloaded first (Xcode, Settings
 6. A call: on the speaker, does Arty stop for you and not for its own voice? With a headset, with the phone locked, muted and locked, and when a real phone call comes in.
 7. A lecture of an hour with the phone locked, one cut off by killing the app, and one with a phone call in the middle: is the whole recording there, and does the page say Paused during the call? Read aloud, the microphone, a call and ArtyBox during a lecture: each says why not.
 8. Notifications: lock the phone while Arty is thinking; Approve and Deny from the lock screen; a kind switched off; a check by iOS after some hours.
-9. Files from the share sheet, the three Shortcuts, and both when the app was closed.
-10. ArtyBox: loading at home (http) and outside (https), the character, chat, hold to talk, stop.
-11. Scanning the link code: the question comes once the scanner has closed. Linking the same Arty again while a call's answer is pending.
-12. After an update of the app and after 7 days: are chats and link still there?
+9. A check-in: the notification, its Start and Skip from the lock screen, one that is past due (no sound), one already answered on another device, and none during a call.
+10. A question that takes long, in a call and read aloud: one busy line before the answer, none after it began, and the next sentence waits for the last.
+11. Arty's settings on a linked iPhone with Arty's own key typed, and taking over Arty's PC.
+12. Files from the share sheet, the three Shortcuts, and both when the app was closed.
+13. ArtyBox: loading at home (http) and outside (https), the character, chat, hold to talk, stop.
+14. Scanning the link code: the question comes once the scanner has closed. Linking the same Arty again while a call's answer is pending.
+15. After an update of the app and after 7 days: are chats and link still there?

@@ -306,6 +306,11 @@ class AYesOnTheWay(Jobs):
         return self.request("POST", f"/v1/allow-cards/{card}/{action}", {"via": "android"}, {"Authorization": f"Bearer {self.phone}"},
                             authorised=False)[0]
 
+    def test_the_card_shows_letters_nobody_sees_as_marks(self):
+        number = self.begun()
+        self.assertEqual(self.call(self.pc, "POST", f"/{number}/ask", {"text": "delete a\u202eb"})[0], 200)
+        self.assertEqual(self.seen(number)["card"]["text"], "On Study PC: delete a[U+202E]b")
+
     def test_the_card_waits_and_the_pc_goes_on_only_after_the_yes(self):
         number, card = self.held()
         shown = self.seen(number)

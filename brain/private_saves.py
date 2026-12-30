@@ -3,6 +3,7 @@ import memory_facts
 import plain_requests
 import policy
 import turn_limits
+from archive import message_text
 from reply_rules import reminder_from
 
 KEEPS_NOTHING = frozenset({
@@ -18,7 +19,7 @@ KEEPS_NOTHING = frozenset({
     "workspace__read_terminal", "workspace__list_files", "workspace__read_file", "workspace__look_at_desktop",
     "workspace__read_screen_text", "workspace__find_on_screen", "workspace__screen_size", "workspace__active_window",
     "workspace__list_windows", "workspace__get_clipboard", "workspace__scroll", "workspace__move_mouse",
-    "workspace__browser_read", "workspace__browser_back", "workspace__browser_scroll", "workspace__browser_sight_look", "workspace__browser_sight_point",
+    "workspace__browser_read", "workspace__browser_back", "workspace__browser_scroll", "workspace__browser_listed", "workspace__browser_sight_look", "workspace__browser_sight_point",
     "workspace__gmail_unread",
     "recall_conversations", "list_scheduled", "list_tasks", "list_models", "list_jobs", "calendar_events", "calendar_app_events",
     "weather", "week_recap", "list_show", "note_search", "deadlines_show", "quiz_next", "quiz_progress", "calculate", "date_maths",
@@ -76,6 +77,23 @@ def request_behind(typed: list[str]) -> str:
     return typed[-1] if typed else ""
 
 
+def request_behind_every_yes(typed: list[str]) -> str:
+    return next((text for text in reversed(typed) if not policy.is_plain_approval(text)), request_behind(typed))
+
+
+def answers_a_question_of_the_brain(messages: list[dict], asked_at: int) -> bool:
+    before = [message for message in messages[:asked_at] if message.get("role") in ("user", "assistant")]
+    return bool(before) and before[-1]["role"] == "assistant" and policy.asked_reason(message_text(before[-1])) is not None
+
+
+def since_the_request(typed: list[str], messages: list[dict]) -> list[str]:
+    asked_at = [at for at, message in enumerate(messages) if message.get("role") == "user"]
+    first = len(typed) - 1
+    while first > 0 and policy.is_plain_approval(typed[first]) and answers_a_question_of_the_brain(messages, asked_at[first]):
+        first -= 1
+    return typed[max(first, 0):]
+
+
 def asking_words(name: str, said: str) -> str:
     if name in MEMORY_DELETES and memory_facts.forget_ask(plain_requests.own_words(plain_requests.tidied(said)), "") is not None:
         return said
@@ -96,7 +114,7 @@ def needs_a_request(name: str, task: dict | None = None) -> bool:
 def refusal(name: str, typed: list[str], task: dict | None = None) -> str | None:
     if not needs_a_request(name, task):
         return None
-    return None if not is_private_task(task) and asking_words(name, request_behind(typed)) else NOT_ASKED
+    return None if not is_private_task(task) and asking_words(name, request_behind_every_yes(typed)) else NOT_ASKED
 
 
 def reminder_of_the_request(words: str, when) -> dict:
@@ -107,7 +125,7 @@ def reminder_of_the_request(words: str, when) -> dict:
 def only_the_request(name: str, arguments: dict, typed: list[str]) -> dict:
     if name not in ("schedule_task", "start_background_task") or not turn_limits.is_private():
         return arguments
-    words = asking_words(name, request_behind(typed))
+    words = asking_words(name, request_behind_every_yes(typed))
     if name == "schedule_task" and not arguments.get("instructions"):
         return reminder_of_the_request(words, arguments.get("when"))
     kept = {"instructions": words, "title": words[:TITLE_CHARS]}

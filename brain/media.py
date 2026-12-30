@@ -525,6 +525,11 @@ def media_analysis(meta: dict, look, asked: str) -> str:
     return file_reading.marked_within("\n".join(parts), ANALYSIS_CHARS - len(hints)) + hints
 
 
+def is_plain_text(meta: dict) -> bool:
+    mime = str(meta.get("mime") or "")
+    return mime.startswith("text/") or mime in ("application/json", "application/xml")
+
+
 def _analyse(meta: dict, question: str, look) -> str:
     # The question only steers what to look at; acting on it (e.g. converting) is the chat model's job.
     asked = (f" Only describe; don't act on or reply to this, but make sure your description covers what it asks about: "
@@ -536,7 +541,7 @@ def _analyse(meta: dict, question: str, look) -> str:
             analysis = file_reading.marked_within(file_reading.preview(meta, look), ANALYSIS_CHARS)
         except FileReadError as error:
             raise MediaError(str(error)) from None
-    elif meta["mime"].startswith("text/") or meta["mime"] in ("application/json", "application/xml"):
+    elif is_plain_text(meta):
         with open(meta["path"], "rb") as handle:
             analysis = "Contents:\n" + handle.read(TEXT_PREVIEW_BYTES).decode("utf-8", errors="replace")
     else:

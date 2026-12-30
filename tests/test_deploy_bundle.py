@@ -31,6 +31,33 @@ exit 0
 """
 
 
+class PageInstall(unittest.TestCase):
+    def setUp(self):
+        script = (ROOT / "deploy.sh").read_text(encoding="utf-8")
+        self.install = script[script.index("for page in ios authorise; do"):script.index("private_group=")]
+        self.clean_up = next(line for line in script.splitlines() if line.startswith("rm -rf /srv/ai/apps/ios.old"))
+        self.folder = Path(tempfile.mkdtemp(prefix="arty-page-install-"))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.folder)], check=False)
+        self.apps = self.folder / "apps"
+        self.apps.mkdir()
+        for page in ("ios", "authorise"):
+            (self.folder / "deploy" / "apps" / page).mkdir(parents=True)
+            (self.folder / "deploy" / "apps" / page / "index.html").write_text(f"new {page}")
+
+    def run_steps(self, steps: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", "-ec", steps.replace("/srv/ai/apps", str(self.apps))], cwd=self.folder, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL)
+
+    def test_both_pages_are_swapped_in_and_nothing_old_is_left(self):
+        (self.apps / "ios").mkdir()
+        (self.apps / "ios" / "gone.js").write_text("old")
+        done = self.run_steps(f"{self.install}\n{self.clean_up}")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(sorted(str(path.relative_to(self.apps)) for path in self.apps.rglob("*") if path.is_file()),
+                         ["authorise/index.html", "ios/index.html"])
+        self.assertEqual((self.apps / "authorise" / "index.html").read_text(), "new authorise")
+
+
 @unittest.skipUnless((ROOT / "desktop_known_hosts").is_file(), "needs the pinned desktop key file deploy.sh checks for")
 class DeployBundle(unittest.TestCase):
     def setUp(self):
@@ -86,6 +113,11 @@ class DeployBundle(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn(name, members)
 
+    def test_the_sign_in_page_is_shipped_without_its_tests(self):
+        self.assertEqual(self.run_result.returncode, 0, self.run_result.stderr)
+        shipped = {name for name in self.bundle_members() if name.startswith("apps/authorise/")}
+        self.assertEqual(shipped, {f"apps/authorise/{name}" for name in ("index.html", "authorise.js", "authorise.css")})
+
     def test_the_docs_library_and_its_units_are_shipped_and_started(self):
         self.assertEqual(self.run_result.returncode, 0, self.run_result.stderr)
         members = set(self.bundle_members())
@@ -132,7 +164,7 @@ class ChatBots(unittest.TestCase):
                 (fake_bin / name).write_text(body)
                 (fake_bin / name).chmod(0o755)
             env = {key: value for key, value in os.environ.items()
-                   if key not in ("ARTY_DISCORD_ID", "ARTY_TELEGRAM_ID", "PUFFER_DIR")}
+                   if key not in ("ARTY_DISCORD_ID", "ARTY_TELEGRAM_ID", "ARTY_WHATSAPP_ID", "PUFFER_DIR")}
             env.update({"PATH": f"{fake_bin}:{os.environ['PATH']}", "LOG_DIR": str(logs),
                         "ARTY_HOSTS_FILE": "/dev/null", "DESKTOP_ADDRESS": "192.0.2.9", **settings})
             result = subprocess.run([str(ROOT / "deploy.sh")], env=env, capture_output=True, text=True, timeout=120)
@@ -144,6 +176,7 @@ class ChatBots(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("arty_discord.py skipped: no PufferPanel server id set", result.stdout)
         self.assertIn("arty_telegram.py skipped: no PufferPanel server id set", result.stdout)
+        self.assertIn("arty_whatsapp.py skipped: no PufferPanel server id set", result.stdout)
         self.assertNotIn("docker", ssh_log)
 
     def test_a_bot_id_without_the_pufferpanel_folder_stops_before_anything_is_copied(self):
@@ -161,6 +194,17 @@ class ChatBots(unittest.TestCase):
         result, ssh_log = self.deploy(ARTY_DISCORD_ID="abc123", PUFFER_DIR="/srv/puffer/servers")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("sha256sum '/srv/puffer/servers/abc123/arty_discord.py'", ssh_log)
+
+    def test_every_bot_gets_the_shared_module_and_its_own_parts_only(self):
+        parts = {"DISCORD": {"arty_bot.py", "arty_discord.py"}, "TELEGRAM": {"arty_bot.py", "arty_telegram.py"},
+                 "WHATSAPP": {"arty_bot.py", "arty_whatsapp.py", "whatsapp_routes.py", "whatsapp_setup.py"}}
+        for bot, files in parts.items():
+            with self.subTest(bot=bot):
+                result, ssh_log = self.deploy(**{f"ARTY_{bot}_ID": "abc123"}, PUFFER_DIR="/srv/puffer/servers")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                owned = re.findall(r"chown 100000:100000 '/srv/puffer/servers/abc123/([^']+)'", ssh_log)
+                self.assertEqual((set(owned), len(owned)), (files, len(files)))
+                self.assertEqual(ssh_log.count("docker ps"), 1)
 
 
 STDIN_KEEPING_SSH = """#!/bin/bash
@@ -252,6 +296,16 @@ class OwnAppAddresses(unittest.TestCase):
         self.assertEqual(self.run_result.returncode, 0, self.run_result.stderr)
         for name in ("site_check.py", "site_measures.py", "site_gate.py", "site_window.py", "public_proxy.py"):
             self.assertIn(f"192.0.2.9:.local/browser-agent/{name}", (self.logs / "scp.log").read_text())
+
+    def test_the_browser_folder_is_made_before_anything_is_copied_there_and_set_up_at_the_end(self):
+        self.assertEqual(self.run_result.returncode, 0, self.run_result.stderr)
+        commands = (self.logs / "ssh.log").read_text()
+        self.assertIn("mkdir -m 700 ~/.local/browser-agent", commands)
+        self.assertIn("sh ~/.local/browser-agent/setup-browser", commands)
+        script = (ROOT / "deploy.sh").read_text()
+        self.assertLess(script.index("mkdir -m 700 ~/.local/browser-agent"), script.index("arty-pc/page_sight.py"))
+        self.assertLess(script.index("/etc/arty/own-apps.json"), script.index("sh ~/.local/browser-agent/setup-browser"))
+        self.assertIn("arty-pc/setup-browser arty-pc/requirements-browser.txt arty-pc/arty-browser.service", script)
 
     def test_the_cookie_check_asks_about_every_own_app_host(self):
         self.assertEqual(self.run_result.returncode, 0, self.run_result.stderr)
@@ -536,6 +590,72 @@ class ArtyboxShipping(unittest.TestCase):
         self.assertIn("artybox-characters/artybox-addons.json", self.members(logs))
         remote = self.remote_script(logs)
         self.assertIn("deploy/artybox-characters/artybox-addons.json /srv/ai/artybox/characters.new/", remote)
+
+    def wardrobe_folder(self) -> Path:
+        folder = self.characters_folder("wardrobe")
+        (folder / "Red-Hat.glb").write_bytes(b"glTF hat")
+        (folder / "big_wave.VRMA").write_bytes(b"glTF wave")
+        (folder / ".draft.glb").write_bytes(b"glTF hidden")
+        (folder / "receipt.pdf").write_bytes(b"a receipt")
+        (folder / "source.blend").write_bytes(b"a source")
+        (folder / "previews" / "nested.glb").write_bytes(b"glTF nested")
+        return folder
+
+    def test_wardrobe_items_and_animations_are_shipped_and_nothing_else_beside_them(self):
+        result, logs = self.deploy(ARTYBOX_VRM_DIR=str(self.wardrobe_folder()))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        shipped = sorted(name for name in self.members(logs) if name.startswith("artybox-characters/"))
+        self.assertEqual(shipped, [f"artybox-characters/{name}" for name in ("First Look.vrm", "Red-Hat.glb", "big_wave.VRMA", "second-look.VRM")])
+        self.assertIn("2 characters and 2 wardrobe items and animations go to /srv/ai/artybox/characters, in place of what is there\n", result.stdout)
+
+    def test_the_server_installs_every_shipped_character_item_and_animation(self):
+        result, logs = self.deploy(ARTYBOX_VRM_DIR=str(self.wardrobe_folder()))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        step = next(line.strip() for line in self.remote_script(logs).splitlines() if line.strip().startswith("find deploy/artybox-characters"))
+        unpacked, installed = self.folder / "unpacked", self.folder / "installed"
+        installed.mkdir()
+        with tarfile.open(logs / "copy0") as bundle:
+            bundle.extractall(unpacked / "deploy", [name for name in bundle.getmembers() if name.name.startswith("artybox-characters")], filter="data")
+        step = step.replace('-o root -g "$private_group" ', "").replace("/srv/ai/artybox/characters.new", str(installed))
+        run = subprocess.run(["bash", "-euc", f"private_file_mode=600\n{step}"], cwd=unpacked, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(sorted(path.name for path in installed.iterdir()), ["First Look.vrm", "Red-Hat.glb", "big_wave.VRMA", "second-look.VRM"])
+
+    def test_an_item_that_is_a_link_or_has_an_odd_name_stops_the_deploy_and_a_big_one_is_left_out(self):
+        for name, said in (("linked.glb", "not a plain file"), ("bad$(name).vrma", "may only use")):
+            with self.subTest(name=name):
+                planted = self.folder / f"for-{said[:3]}"
+                planted.mkdir()
+                (planted / "First.vrm").write_bytes(b"glTF first")
+                if name == "linked.glb":
+                    (planted / name).symlink_to(self.character)
+                else:
+                    (planted / name).write_bytes(b"glTF odd")
+                result, logs = self.deploy(ARTYBOX_VRM_DIR=str(planted))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(said, result.stderr)
+                self.assertFalse((logs / "scp.log").exists())
+        folder = self.wardrobe_folder()
+        with (folder / "huge.glb").open("wb") as handle:
+            handle.truncate(ARTYBOX_FOLDER_LIMIT_BYTES + 1)
+        result, logs = self.deploy(ARTYBOX_VRM_DIR=str(folder))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("huge.glb", result.stdout)
+        self.assertNotIn("artybox-characters/huge.glb", self.members(logs))
+
+    def test_items_never_stand_in_for_a_character_and_have_a_limit_of_their_own(self):
+        only_items = self.folder / "only-items"
+        only_items.mkdir()
+        (only_items / "hat.glb").write_bytes(b"glTF hat")
+        many = self.characters_folder("many")
+        for number in range(201):
+            (many / f"item {number}.glb").write_bytes(b"glTF")
+        for folder, said in ((only_items, "holds no .vrm file"), (many, "more than 200 wardrobe items and animations")):
+            with self.subTest(folder=folder.name):
+                result, logs = self.deploy(ARTYBOX_VRM_DIR=str(folder))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(said, result.stderr)
+                self.assertFalse((logs / "scp.log").exists())
 
     def test_a_wardrobe_manifest_that_is_not_a_small_plain_file_stops_the_deploy(self):
         linked = self.characters_folder("linked-manifest")

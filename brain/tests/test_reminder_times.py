@@ -27,6 +27,7 @@ import test_schedule_day  # noqa: E402
 import weather  # noqa: E402
 from reminder_sentences import (ASKED_ABOUT, ASKED_TWICE, CANCELLED, CORRECTED, CORRECTED_REPEATS, NOT_CORRECTED, NOT_REMINDERS, READ_AT_OTHER_MOMENTS, READ_ON_A_WEDNESDAY_MORNING,  # noqa: E402
                                 SEVERAL_ASKS, UNCLEAR_CORRECTIONS, UNCLEAR_REPEAT_CORRECTIONS, WEDNESDAY_AFTERNOON, WEDNESDAY_MORNING)
+from proven_model import setUpModule  # noqa: E402, F401
 
 
 def moment_of(row: dict) -> str:

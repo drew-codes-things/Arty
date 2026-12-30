@@ -4,7 +4,7 @@ from typing import Callable, Mapping, Protocol
 
 import numpy
 
-from listening import to_float
+from turn_models import to_float
 
 EMBEDDING_SIZE = 96
 FIRST_EMBEDDING_SAMPLES = 12400

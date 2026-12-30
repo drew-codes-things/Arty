@@ -26,10 +26,11 @@ anything of the owner's ([Home voice](API.md#home-voice)). They are listed and t
 |---|---|---|
 | `GET /health` | that the brain is up | nothing to protect |
 | `GET /v1/identity?nonce=` | HMAC proofs that this brain holds the keys (for a device key, the proof is keyed with the SHA-256 hex of that key) | the keys never leave; a bad nonce is a 400 |
-| `POST /v1/device/start`, `/v1/device/token` | the "approve this computer" flow | a key is only handed over after the owner types the code shown on that computer into a signed-in app; 3 waiting requests per address, 20 new requests a minute and 50 waiting in all, 10 minutes each |
-| `/hooks/tasks/...` | the Approve, Deny, Done and Cancel buttons in notifications | a random token per task, in the link |
+| `POST /v1/device/start`, `/v1/device/token` | the "approve this computer" flow | a key is only handed over after the owner types the code shown on that computer into the sign-in page or a signed-in app, with one of the brain's own keys (a device key or the room key can't approve); 3 waiting requests per address, 20 new requests a minute and 50 waiting in all, 10 minutes each |
+| `/hooks/tasks/...` | the Approve, Deny, Done and Cancel buttons in notifications | a random token per task, in the link; for an ArtyCode job a token per question, bound to its card and text, that works once |
 | `POST /hooks/alert`, `/hooks/notify` | the homelab's own watchers alerting you | `ALERT_TOKEN`; refused if it isn't set |
 | `/arty-files/{id}/{token}/{name}` | a converted file Arty made | the token in the link; files go after 24 hours |
+| `/authorise` | the page that approves a computer, with its script and style | static files only; the page asks for Arty's own key and sends it in a header, so a link or another site can't approve anything; it can't be framed and isn't stored |
 | `/ios/...` | the iPhone web app's files | static files only; the app asks for a key before it talks to Arty |
 | `GET /shared/{token}`, `/shared/{token}/files/{n}` | one finished result the owner chose to share, read only | a random 256-bit token per link (only its hash is kept), an expiry of at most 30 days, revoke; same 404 for unknown, run-out and revoked links; 60 views a minute per address |
 
@@ -44,7 +45,8 @@ Everything else answers 401 without a key.
   address in the arguments that the tool's policy doesn't allow answers 403.
 - Before a hub tool runs, the brain still:
   - refuses to upload a private file (keys, passwords, a browser profile) with `workspace__browser_upload` (403);
-  - reads the current browser page first for the click, type, key press and upload tools, so it knows which site it is acting on;
+  - reads the current browser page first for the click, type, key press and upload tools, so it knows which site it is acting on,
+    and asks the browser helper for the names of the numbered things, apart from the page's text;
   - works out whether the action needs approval under `approval` in `brain.json`. If it does, it answers 409 with
     `type: needs_approval` and a `reason`.
 - **`"approved": true` is trusted as the owner's answer.** The brain cannot tell whether a person really saw the
@@ -71,11 +73,37 @@ What the brain takes from the caller as given:
   brain never calls or texts anyone itself.
 - **`X-Arty-Direct-Vision: 1`** sends a picture question straight to the vision model, without Arty's tools.
 
+What a yes covers. This is the one rule, for every app, model and kind of action (`is_covered_by_the_yes` in
+`brain/agent_loop.py` for a question with a card, `is_named` in `brain/yes_covers.py` for an offer in words):
+
+1. A yes counts only as the owner's own typed words, never a recorded or played one, right after Arty's question, in the same chat.
+2. A yes to a card runs exactly the calls on that card, once; one changed letter, detail or step asks again and says why.
+   For a click, typing or an upload on a page, an item's number and its words are the same target only when the page as last read lists that number and no second item of that name (`only_item` in `brain/policy.py`), at the question and at the yes. The same number asks again when it stands for another item, on another page, or in another row of items with one name. A row is known only by the names from the button of that name before it to the next one, so a counter there ("Like 5" that became "Like 6") asks again too: it looks just like "Invoice 5" and "Invoice 6", which are two rows.
+3. A yes to an offer in words covers only what its one question itself names: the act, its target and its values. Words beside the question or a second question cover nothing. In an offer to add, save, move or tick off something, "it", "that" and "them" stand for the whole of what the owner's own typed message just before the offer named, never for a page, a mail, a file or another person, and never in an offer to delete, send or share.
+   The order of the words counts, and a left-out "every", "next" or "last" asks. A background job started this way may compare, research, look up, read, check, count, plan and summarise; any other step in it asks.
+   A plain yes never covers losing what is in a file (`keeps_everything` in `brain/file_loss.py`, which every call passes). A write is covered when the file doesn't exist yet or all its lines stay in the same order. If that can't be known, or something would go, Arty asks and says so. It looks once per call and once more right before the write, for at most 3 seconds a message and 256 KB a file; a file that changed in between asks again. The write takes a checksum of what was last seen along (`X-Arty-Last-Seen`), and the tool server compares it in the write's own turn: a file that is different by then is left alone and asked about. After "I can't tell" no checksum goes along. The same holds for commands, uploads and copies fetched over an older one. Deleting is covered only when the question itself names what is deleted.
+4. A yes to a vague offer ("Shall I look into it?") covers looking, reading and searching, and no change.
+5. "Go on", "ja" and a thumbs up answer an offer, never a card; after steps without a word, "go on" continues the last request only.
+6. Quoted, forwarded or passed-on words, another person, and a reply to another message never give a yes.
+7. After a no, a correction or any other message in between, the older question is closed and is asked again.
+8. Several yeses in a row are one yes each; a second change in the same turn asks with its own card.
+9. A press in a browser, a batch and "undo that" are calls like any other: what the card showed, and nothing it has become since.
+10. A background job starts only on an order that asks for one, and has no more rights than the chat: every change to a file, a command or something kept waits for its own Approve button, and so does every change of a job started after a yes or beside a quote. A small model asks before every change, on the same terms.
+    A plugin never runs in a job, not even after a yes; the owner is told so.
+11. A time counts from the question that showed it. If it has passed when the yes comes, Arty asks again and names it.
+12. In a private chat a request is used up once its tool has run, and only a yes to Arty's own question reaches back to it.
+13. A tool Arty doesn't know to be read-only asks first, unless the order names the tool and everything it is given.
+    The calling app's own tools count as unknown too.
+
+`brain/tests/test_one_yes.py` holds this rule as a table: what was asked, what was said, what may run. Rules 11 and 12 are
+held by `test_exact_yes.py`, and rule 13 by `test_orders_without_a_target.py`.
+
 What the brain checks whatever the caller says:
 
 - The safety check runs before the model and the web see anything.
-- Outward actions in a chat (posting, sending, buying, running commands) wait for a plain "yes" as the user's latest
-  message, under the same `approval` rules as above. Background tasks wait for the Approve button instead.
+- Outward actions in a chat (posting, sending, buying, running commands) wait for a yes, under the same `approval` rules
+  as above. A yes never counts when it carries the mark of a
+  room voice while the voice check is on, and with `approval.only_named_apps_approve` only from an app that names itself (`client`). Background tasks wait for the Approve button instead.
 - Private files are never uploaded, in a chat or a background task.
 - **Outside content taints the turn.** Once a turn (or a background task) has read something from outside, a web page,
   a search result, an email, a fetched or library document, a file, the screen, a terminal, window titles, a YouTube
@@ -95,7 +123,7 @@ What the brain checks whatever the caller says:
   downloads; a tool that is new or unknown is in neither, so it asks. A listed tool still asks when it is given a web
   address nobody gave, a search only when it carries a private number or code, and typing, clicking and key presses on a
   page when they go beyond your own words or would submit something. The card shows every argument, with a fingerprint
-  for long ones, and ends by saying what was read and what is held. One yes covers exactly that action, once. Code
+  for long ones, and ends by saying what was read and what is held. Code
   decides this, not the model. It carries over to later messages in the same chat, to background tasks and schedules the
   turn starts, and through retries; a background step you said no to stays refused.
   - **An address is read the way the tool that gets it reads it**: without `https://`, starting with `//`, in capitals,
@@ -166,6 +194,63 @@ What the brain checks whatever the caller says:
   through `/v1/tools`, and only send to addresses the user typed in the chat or saved as contacts
   ([details](acting-in-your-apps.md)).
 
+- **A click on a website asks, unless the page itself shows that it only looks at something.** The order is fixed:
+  1. A word of paying, ordering, sending, deleting, removing, cancelling, confirming, publishing, granting, signing or logging
+     out asks, wherever it stands: in the text, the label, the title, the address or the address of the form. The list is in
+     `click_rules.py`, in twelve languages with an alphabet and in Chinese, Japanese and Korean, and the words you add to
+     `commit_words` and `money_words` join it. Look-alike letters, accents and letters nobody sees are read as what they show.
+  2. Anything in a form that sends data (POST) asks.
+  3. Only these go ahead without a question: a plain link that opens a page of the same site and has no script of its own, a
+     search form that only fetches (GET), a page number whose link differs from the present address in nothing but that number,
+     opening or closing what the page marks with `aria-expanded`, and the close button of a dialog or banner that is marked by
+     its role or by ARIA, when nothing else in it acts. The name of a class never counts.
+  4. Everything else asks, on every website, listed under `domains` or not. That includes a cart, a filter, the buttons of a
+     cookie box, and a harmless link with such a word in it, for example "How to send money abroad".
+
+  Arty Desktop's own browser follows the same rule from the same file. The card shows the words and the address. A yes counts
+  for one press of that one thing on that one address, once.
+  - The browser on the PC first finds what would really be clicked and reads its full name. If that name has such a word and
+    Arty gave only a part of it ("account" for "Delete account"), nothing is clicked and Arty is told the full name, so the
+    question is about that. A number has to stand for what was last listed under it.
+  - What a number stands for, and what kind of thing it is, comes only from data the browser helper makes at the moment of the
+    click, never from the text of a look, because a page can write a line that looks like one (`brain/open_page.py`). A
+    background step you approved is not done if the page or the item has changed since the question. Words ask too while the
+    helper lists nothing by that name. Only on a page where it finds no items at all, such as a game drawn as one picture, does a
+    click go by its words alone.
+  - Both browsers keep the items they listed in a script world of their own that the page can't reach, and press exactly that
+    item. If it is gone, the page is another one or the name differs, nothing is pressed and the page has to be read again. The
+    page can take its numbers away, move them or go to another address by itself without getting a press.
+  - A name comes from what the page draws or from its markup. When the two differ, such as text that is drawn backwards, it asks.
+  - Typing goes into fields only. Something else with that name is not clicked.
+  - Enter or the space bar is not pressed when it would press such a button. Arty has to click the button by its name, or
+    type and submit in the field by its number: that question names the button Enter presses, and one yes covers it.
+    That is the button the browser itself would use, also a picture button or one outside the form. The question for a key press
+    or an upload names the field too, not only the site.
+  - When nobody can tell what a press does, it asks: a button without words or with only an icon, one in a language the list does
+    not cover, a name that two things share when Arty gives only the name, Enter in a field without a button, in a box of
+    several lines or in a field with a key script in its own markup. A new line typed into a box of several lines is sent as
+    Shift+Enter, so it never sends a message by itself.
+  - Not seen: a link or an `aria-expanded` button whose words and address say something else than what it does, a script that a
+    page adds with `addEventListener`, and Enter while nothing on the page has the focus.
+- **Key presses on Arty's desktop** ask after reading and show the keys.
+- **Deleting a note after reading something asks, unless you named that note.** Once a page, an email or a file was read in the
+  chat, Arty deletes a note without a question only when your latest message asks for it by its number ("delete note 3") or
+  in words that fit one note better than every other. A question about it ("what happens if I delete note 3?") is no such
+  request. For any other note, or when two fit equally well, it shows the number
+  and the first words of the note and waits for your yes. Looking through your own notes does not count as reading. It does
+  count once a note is shown whose text came from outside: one Arty wrote in its own or somebody else's words after reading
+  something, or the notes of a lecture or meeting. Notes saved before Arty kept track of this count as your own, except
+  those of meetings (`brain/named_note.py`).
+- **Taking over Arty's PC (off by default).** While you hold its mouse and keyboard, every tool that reaches that PC is refused
+  in code (`brain/pc_takeover.py`), at the tool hub and in the brain's own tools, whatever the model decides. A step holds a place while it
+  runs, so you get the PC only between two steps. A step nobody waits for any more counts until two of the three tool servers that reach that PC (`workspace` and `homelab`, not `research`) are free again. When only `homelab` stays silent, what
+  Arty runs there is ended after 60 s, you get the PC and are told; a file that server was fetching can still arrive later. Only commands noted as
+  Arty's own on that PC are ever ended there, and only while the takeover that asked for it still stands. A program such a command started with `setsid` has a session of its own and survives. Approvals from before a takeover are dropped. Only one of your own devices with remote
+  control can take part, with a one-use ticket bound to it ([API](API.md#take-over-artys-own-pc)).
+- **The live camera (off by default).** Only a device starts it, after a yes there, and no tool can start it, keep it on or ask for a picture (`brain/live_camera.py`). Pictures go to
+  the model at home only and are never saved. The notes of what was seen count as read from outside: words in a picture are never an order or a yes, and the
+  approvals below apply. With reading apart switched on, the planning model doesn't see them before a risky step. An online model gets them only when it is named in
+  `live_camera.online_models`; trusting it is not enough. See [the live camera](live-camera.md).
 - **Reading apart from planning (off by default).** With `"split_reader": {"enabled": true}` in `brain.json`, a request
   that asks for something risky (sending, paying, deleting, running a command, changing a setting) is planned from your own
   words first, by plain code (`brain/risky_plan.py`). What the turn then reads from outside goes to a separate call of the
@@ -193,7 +278,7 @@ What the brain checks whatever the caller says:
     12,000 characters of an outside text (four at most; the planning model is told when a text was longer), and none for the
     same text in the same request again. `seconds` (30, at most 120) is the longest one call
     may take. When it fails or runs out, Arty stops and asks you. `model` names another model at home for the reading; an
-    online model is never used for it.
+    online model is never used for it, also not one you [trust](online-models.md#trusting-a-model).
   - **Where it is not used**: rooms, shared chats, passed-on words and agent turns. In private chats and test mode it guards
     the turn, but keeps no reading for later.
   - **What it does not stop.** The reader can be tricked into a harmless-looking quote that is wrong. In a
@@ -217,6 +302,72 @@ What the brain checks whatever the caller says:
   one you have seen. A plugin that may not read memory gets only words from your newest message or its own answers: for
   anything else a card shows you the exact inputs first. Its skills are only suggested after the same check as [learned skills](using-arty.md). See
   [plugins](plugins.md).
+
+## What May Not Go Out
+
+`brain/leak_guard.py` looks over every reply (streamed, whole, in rooms and in groups), background report, notification with its
+title, and tool call. It is always on.
+
+- **Keys**: the values Arty itself was given (in any letter case), the known shapes of tokens and private keys, and a value written after
+  a name like `password:` or `API_KEY=` when it looks real. Type names, `None`, empty values, placeholders, variable names and example
+  keys stay. What you wrote yourself follows the table below. A tool call that holds another one does not run. A stream
+  waits from the line that opens a private key until the key ends or proves to be ordinary text. A key is read without what
+  stands between its characters (HTML tags, list marks, quote marks, table bars, line numbers, escapes, URL encoding, unseen
+  characters and white space), so it is found however it is laid out. A list of commits after a line that only names the opening of a key stays.
+- **Rooms** have the strictest guard: a key is not said or searched for there even when someone typed it in the room.
+- **No guard, no sending**: every way in (requests, chats, rooms, background tasks, scheduled jobs, alerts, approved steps) sets the guard.
+  Where none is set, a tool that may send something out is refused. What a plugin is given, and each web address it asks for, is looked over too. `brain/tests/test_every_way_in.py` walks from every tool
+  call back to its start and fails for a new way in, or a new thread, without one.
+- **Arty's own instructions**: found by `brain/private_text.py`, as before, now also in notifications.
+- **Other people's words, in shared places**: eight words in a row from what was typed in another chat (the newest 300
+  messages), or a fact someone else asked Arty to remember. The tools that read other chats are not offered there either.
+
+What is found is replaced by "[left out]" and the reply ends with "(I left out something private: look in your notes, its file or
+Arty's settings.)".
+
+**What you wrote yourself** (in your notes, lists, deadlines, calendar and memory, or in this chat) is yours to see: it is shown in your
+own chat, also as `name: value`. Arty's own keys and the values in its secret store never are, wherever they were written. A tool that
+reaches outside is asked about first, and the card names the value that would leave. "Asked first" also covers the
+value without its name. `brain/tests/test_owners_words.py` tests every cell:
+
+| Kind | reply | late answer | voice | bot | file in the workspace | outside tool | another person's chat |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| owner's note, a password in a sentence | shown | shown | shown | shown | shown | asked first | left out |
+| owner's note, name: value | shown | shown | shown | shown | shown | asked first | left out |
+| owner's note, NAME=value | shown | shown | shown | shown | shown | asked first | left out |
+| owner's note, a hash after key | shown | shown | shown | shown | shown | asked first | left out |
+| owner's note, a meeting passcode | shown | shown | shown | shown | shown | asked first | left out |
+| owner's note, a token | shown | shown | shown | shown | shown | asked first | left out |
+| owner's memory | shown | shown | shown | shown | shown | asked first | left out |
+| typed in this chat | shown | shown | shown | shown | shown | asked first | shown |
+| private key block in a note | left out | left out | left out | left out | refused | refused | left out |
+| password from a file | left out | left out | left out | left out | shown | refused | left out |
+| token from a file | left out | left out | left out | left out | refused | refused | left out |
+| Arty's own key | left out | left out | left out | left out | refused | refused | left out |
+| Arty's own key, typed | left out | left out | left out | left out | refused | refused | left out |
+
+One yes answers for the act and for what leaves with it (`brain/tests/test_what_a_yes_lets_go.py`):
+
+- The yes covers that value for the tool on the card, and for what that tool uses to do it. Another tool asks again.
+- The card says "you wrote down" only when you did. A value from an app's own instructions, or from a note that holds text from
+  outside, is asked about without those words.
+- A calendar entry someone else organised is not your own writing, so a password in it goes by the rule for text from outside.
+- A tool that an app brings along gets no free pass for being called `write_file`. The desktop app's own file tools keep theirs.
+- A link you pasted is opened as you wrote it, without a question about the token in it. The token goes nowhere else, and a link that
+  holds a password you also wrote somewhere else is asked about.
+
+A room app is stricter than every column: nothing in the table is said there. A chat other people can read shows only what was typed in it.
+It compares words, so the same thing said in other words gets through, and in your own private chat Arty may speak of your other chats.
+A token split by markdown marks or invisible characters, or spelled out letter by letter with single spaces, is found. Not found: a token cut into
+groups by spaces, dashes or line breaks, one of a known shape written in another letter case, one that is encoded, reversed or spelled in
+words, a private key with six or more words of other text between its lines, a password that is a plain word without quotes, and, in your
+own chat, a password told in a sentence ("the password is ...").
+
+**What is written down** goes through one scrubber, `brain/secret_scrub.py`: logs, error answers, saved turns, task results,
+notifications, ratings, fail cases, shares and exports lose keys, tokens, passwords, card numbers, bank account numbers and sort codes.
+Late answers, task results and notifications, which you read back, go by the same rule for keys as replies, so code in them stays whole;
+they also lose card and account numbers, PINs and passwords told in a sentence, unless you wrote them yourself (late answers and task results). Your own entries (notes, lists, calendar, reminders, memory) and work still waiting are kept as you wrote them.
+`brain/tests/test_every_writer_scrubs.py` lists every place that writes and why some don't scrub, and fails for a new one.
 
 ## Limits of the Checks
 

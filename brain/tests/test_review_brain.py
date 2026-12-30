@@ -37,8 +37,8 @@ import store  # noqa: E402
 
 KEY = os.environ["BRAIN_API_KEY"]
 RULES = json.loads((Path(__file__).resolve().parents[1] / "brain.json").read_text())["approval"]
-NEWS_PAGE = "News | https://news.example.org/a\n[3] link \"Read more\""
-LINKEDIN_PAGE = "Feed | https://www.linkedin.com/feed/\n[3] button \"Post\""
+NEWS_PAGE = "News | https://news.example.org/a", {"3": "Read more"}
+LINKEDIN_PAGE = "Feed | https://www.linkedin.com/feed/", {"3": "Post"}
 
 
 CLIENT_SECONDS = 10
@@ -188,10 +188,10 @@ class ChatJobs(Server):
 
 
 class FakeHub:
-    def __init__(self, page):
-        self.page = page
+    def __init__(self, page, names=None):
+        self.page, self.names = page, names or {}
         self.calls = []
-        self.routes = {name: "x" for name in ("workspace__browser_click", "workspace__browser_read", "workspace__browser_upload")}
+        self.routes = {name: "x" for name in ("workspace__browser_click", "workspace__browser_listed", "workspace__browser_read", "workspace__browser_upload")}
 
     @property
     def tools(self):
@@ -201,14 +201,16 @@ class FakeHub:
     def refresh(self):
         pass
 
-    def call(self, name, arguments):
+    def call(self, name, arguments, limit=0):
         self.calls.append(name)
+        if name == "workspace__browser_listed":
+            return json.dumps({"url": self.page.rpartition(" | ")[2], "names": self.names, "kinds": dict.fromkeys(self.names, "a+opens-a-page")})
         return self.page if name == "workspace__browser_read" else "done"
 
 
 class ApiTools(Server):
     def call_tool(self, page, name, arguments, approved=False):
-        hub = FakeHub(page)
+        hub = FakeHub(*page)
         with unittest.mock.patch.object(connections, "hub", hub), \
                 unittest.mock.patch.object(connections, "load_config", return_value={"approval": RULES}):
             status, body = self.request("POST", f"/v1/tools/{name}", body={"arguments": arguments, "approved": approved})
@@ -216,11 +218,11 @@ class ApiTools(Server):
 
     def test_an_api_click_reads_the_page_first_and_goes_ahead_on_an_ordinary_site(self):
         status, calls = self.call_tool(NEWS_PAGE, "workspace__browser_click", {"target": "3"})
-        self.assertEqual((status, calls), (200, ["workspace__browser_read", "workspace__browser_click"]))
+        self.assertEqual((status, calls), (200, ["workspace__browser_read", "workspace__browser_listed", "workspace__browser_click"]))
 
     def test_an_api_click_on_a_sensitive_site_needs_approval(self):
         status, calls = self.call_tool(LINKEDIN_PAGE, "workspace__browser_click", {"target": "3"})
-        self.assertEqual((status, calls), (409, ["workspace__browser_read"]))
+        self.assertEqual((status, calls), (409, ["workspace__browser_read", "workspace__browser_listed"]))
 
     def test_one_request_s_page_is_not_used_for_the_next(self):
         self.call_tool(NEWS_PAGE, "workspace__browser_click", {"target": "3"})
@@ -255,7 +257,7 @@ class NativeTools(unittest.TestCase):
 
 class ChatApproval(unittest.TestCase):
     def test_the_held_call_gets_a_result_so_the_conversation_stays_valid(self):
-        hub = FakeHub(NEWS_PAGE)
+        hub = FakeHub(*NEWS_PAGE)
         hub.routes["workspace__run_command"] = "x"
         reply = {"message": {"role": "assistant", "content": "", "tool_calls": [
             {"function": {"name": "workspace__run_command", "arguments": {"command": "git push"}}}]}}

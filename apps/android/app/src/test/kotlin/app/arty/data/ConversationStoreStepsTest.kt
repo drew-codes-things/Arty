@@ -37,6 +37,15 @@ class ConversationStoreStepsTest {
         assertNull(ConversationStore(root).load("c2")!!.messages.single().timeline)
     }
 
+    @Test
+    fun `a message the owner didn't type is still marked so when the chat is opened again`() {
+        val messages = listOf(StoredMessage("user", "Open my notes", 1L), StoredMessage("user", "The steps in Notes are done.", 2L, isTyped = false))
+        ConversationStore(root).save(Conversation(id = "c3", messages = messages))
+        assertEquals(listOf(true, false), ConversationStore(root).load("c3")!!.messages.map { it.isTyped })
+        assertTrue(ConversationStore(root).apply { File(root, "conversations/c4.json").writeText("""{"id":"c4","messages":[{"role":"user","content":"old"}]}""") }
+            .load("c4")!!.messages.single().isTyped)
+    }
+
     private fun loadedSteps(id: String, steps: String): Timeline {
         File(root, "conversations").mkdirs()
         File(root, "conversations/$id.json").writeText(

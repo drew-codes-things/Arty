@@ -27,6 +27,7 @@ import style  # noqa: E402
 import owner  # noqa: E402
 import replies  # noqa: E402
 import time  # noqa: E402
+import turn_limits  # noqa: E402
 import web_pages  # noqa: E402
 
 ROOM_SECRET = "room-test-key"
@@ -673,6 +674,14 @@ class RoomKeyOverHttp(Server):
         turned.assert_called_once()
         ordinary.assert_not_called()
 
+    def test_a_room_turn_knows_whether_json_was_asked_for(self):
+        for asked, wants_data in (({}, False), ({"response_format": {"type": "text"}}, False), ({"response_format": {"type": "json_object"}}, True)):
+            seen = []
+            with self.subTest(asked=asked), unittest.mock.patch.object(
+                    room, "room_turn", side_effect=lambda *_: seen.append(turn_limits.wants_data()) or room.RoomReply("Hi.", [])):
+                status, _ = self.as_room("POST", "/v1/chat/completions", {**asked, "messages": [{"role": "user", "content": "hi"}]})
+                self.assertEqual((status, seen), (200, [wants_data]))
+
     def test_the_room_key_opens_nothing_else(self):
         for method, path, body in (("GET", "/v1/memory", None), ("GET", "/v1/conversations", None), ("GET", "/v1/tasks", None),
                                    ("GET", "/v1/calendar", None), ("POST", "/v1/tools/weather", {}), ("POST", "/v1/notify", {}),
@@ -689,18 +698,22 @@ class RoomKeyOverHttp(Server):
         self.assertEqual((status, body), (401, wrong_body))
         self.assertEqual(wrong_status, 401)
 
-    def status_of_a_room_turn_during_an_owner_chat(self, carries_on):
+    def owner_answer_and_room_status_during_it(self, carries_on):
+        answers = []
+
+        def asked_in_the_room_meanwhile(*_, **__):
+            answers.append(self.as_room("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}]})[0])
+            return "Hello.", [], {}, None
         with unittest.mock.patch.object(brain.engine_guard.engine_version, "carries_on", return_value=carries_on), \
-                unittest.mock.patch.object(brain, "turn_answer", side_effect=lambda *a, **k: (
-                (self.as_room("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}]})[0], [], {}, None))), \
+                unittest.mock.patch.object(brain, "turn_answer", side_effect=asked_in_the_room_meanwhile), \
                 unittest.mock.patch.object(brain, "room_gate", room.Gate(owner=brain.owner_activity)), \
                 unittest.mock.patch.object(room, "room_turn", return_value=room.RoomReply("Hi.", [])):
-            status_during, _, _, _ = brain.run_turn([{"role": "user", "content": "hello"}])
-        return status_during
+            shown, _, _, _ = brain.run_turn([{"role": "user", "content": "hello"}])
+        return shown, answers
 
     def test_an_owner_chat_holds_room_turns_back_unless_the_engine_carries_them_on(self):
-        self.assertEqual(self.status_of_a_room_turn_during_an_owner_chat(carries_on=False), 429)
-        self.assertEqual(self.status_of_a_room_turn_during_an_owner_chat(carries_on=True), 200)
+        self.assertEqual(self.owner_answer_and_room_status_during_it(carries_on=False), ("Hello.", [429]))
+        self.assertEqual(self.owner_answer_and_room_status_during_it(carries_on=True), ("Hello.", [200]))
 
     def test_a_room_key_equal_to_a_main_key_is_refused(self):
         with unittest.mock.patch.object(api_keys, "BRAIN_KEY", "same-key"):

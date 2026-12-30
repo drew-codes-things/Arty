@@ -19,6 +19,7 @@ import connections  # noqa: E402
 import honesty  # noqa: E402
 import run_requests  # noqa: E402
 import steering  # noqa: E402
+import understanding  # noqa: E402
 
 PRIMES = "Write a python script that prints the first 10 primes"
 LOGS = "Write a bash script that deletes logs older than 30 days"
@@ -163,7 +164,7 @@ class RunRequestsAreJudged(unittest.TestCase):
     def test_a_failed_judge_leaves_the_code_only_note_and_no_run_tools(self):
         engine = FakeEngine([said("```python\nprint(1)\n```")] * 4)
         with unittest.mock.patch.object(honesty, "ask_judge", side_effect=TimeoutError("timed out")) as judge, \
-                self.assertLogs("brain", "WARNING"):
+                unittest.mock.patch.object(understanding, "is_on", return_value=False), self.assertLogs("brain", "WARNING"):
             run_agent(engine, [{"role": "user", "content": f"{PRIMES}. Can you run it?"}], hub=FakeHub(COMPUTER))
         judge.assert_called_once()
         body = engine.chat_bodies[0]

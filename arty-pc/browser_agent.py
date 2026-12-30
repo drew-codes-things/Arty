@@ -26,12 +26,15 @@ from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
+import click_rules
 import page_sight
+import page_target
 import site_check
 import site_gate
 import site_measures
 import site_window
 import web_host
+from click_rules import NAMES_JS, SHOWN_NAME_CHARS
 
 PROFILE = os.path.expanduser("~/.browser-profile")
 # Google Chrome, not Playwright's "Chrome for Testing" build: Google refuses to sign in on
@@ -59,25 +62,96 @@ MEDIA_STATE_JS = """() => {
           x: box.x + box.width / 2, y: box.y + box.height / 2};
 }"""
 
+PRESSED_AT_JS = NAMES_JS + """
+  const pressedAt = (found) => {
+  const box = found.getClientRects()[0];
+  const hit = box ? document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) : null;
+  const at = hit && found.contains(hit) ? hit : found;
+  let el = at.closest(controls);
+  if (!el) {
+    el = at;
+    while (el.parentElement && el.parentElement !== document.body && getComputedStyle(el.parentElement).cursor === 'pointer') el = el.parentElement;
+  }
+  return el;
+  };
+  const toldOf = (el) => ({name: nameOf(el), shown: shownName(el), acts: !isTypedIn(el) && !goesAhead(el)});
+"""
+CLICK_NAME_JS = "(found, askingWords) => {" + PRESSED_AT_JS + "  return toldOf(pressedAt(found));\n}"
+MARK_SCRIPTS_JS = f"() => {{ {click_rules.MARK_SCRIPTS_JS} }}"
+MARK_THE_PRESS_JS = """(el) => {
+  document.querySelectorAll('[data-agent-press]').forEach(old => old.removeAttribute('data-agent-press'));
+  el.setAttribute('data-agent-press', '');
+}"""
+WHAT_IS_PRESSED_JS = "(askingWords) => {" + PRESSED_AT_JS + """
+  const marked = (root) => [...root.querySelectorAll('[data-agent-press]'), ...Array.from(root.querySelectorAll('*')).filter(el => el.shadowRoot).flatMap(el => marked(el.shadowRoot))];
+  const found = marked(document), items = globalThis.artyItems;
+  found.forEach(el => el.removeAttribute('data-agent-press'));
+  if (found.length !== 1) return null;
+  const el = pressedAt(found[0]), number = (Array.from(items || []).find(([, item]) => item === el) || [''])[0];
+  return {...toldOf(el), kind: pressKind(el), number, isField: isTypedIn(found[0]), hasList: !!items};
+}"""
+FIND_AGAIN_JS = """(number) => {
+  const el = (globalThis.artyItems || new Map()).get(number);
+  if (!el || !el.isConnected) return false;
+  document.querySelectorAll('[data-agent-id]').forEach(other => { if (other !== el && other.getAttribute('data-agent-id') === number) other.removeAttribute('data-agent-id'); });
+  el.setAttribute('data-agent-id', number);
+  return true;
+}"""
+ENTER_IN_FIELD_JS = "(el, askingWords) => {" + NAMES_JS + "  return decodeURIComponent(enterHere(el, false, false)).replace(/^[?]$/, '');\n}"
+ENTER_UNCLEAR_JS = "(el, askingWords) => {" + NAMES_JS + "  return enterHere(el, false, false) === '?';\n}"
+ENTER_ON_PAGE_JS = "([isForced, isSpace, askingWords]) => {" + NAMES_JS + """
+  const name = decodeURIComponent(enterHere(document.activeElement, isForced, isSpace));
+  return actIn(name) ? name : '';
+}"""
+ENTER_ON_PAGE_UNCLEAR_JS = "([isForced, isSpace, askingWords]) => {" + NAMES_JS + "  return !!enterHere(document.activeElement, isForced, isSpace);\n}"
+HAS_SEVERAL_LINES_JS = "(el, askingWords) => {" + NAMES_JS + "  return hasSeveralLines(el);\n}"
+LINE_BREAK_KEYS = "Shift+Enter"
+SPACE_KEYS = frozenset({"space", " "})
+ENTER_KEYS = frozenset({"enter", "return", "numpadenter", "\n", "\r"})
+FORCING_KEYS = re.compile(r"\b(?:control|controlormeta|meta)\+", re.IGNORECASE)
+ANOTHER_NAME = ('nothing was {done}: "{target}" is only a part of "{name}", and that is what would be clicked. Only if that is what was asked for, '
+                "click it by {how}")
+ANOTHER_ITEM = 'nothing was {done}: item {target} is not listed as "{name}", which is what would be clicked. First read the page again'
+PAGE_HAS_CHANGED = "nothing was {done}: the page or that item is not what it was when it was last read. First read the page again"
+NOT_A_FIELD = 'nothing was typed: "{name}" is not a field to type into. Read the page again and take the number of a field'
+ENTER_ENDS = ('nothing was {done}: Enter here would press "{name}". Only if that is what was asked for, click that button by its full name '
+              "or number; fill in the field without submit first")
+ENTER_IS_UNCLEAR = ("nothing was {done}: this page does not say what Enter does here. Only if that is what was asked for, read the page again and type "
+                    "into the field by its number with submit, or click the button by its number")
+NEW_LINE = re.compile(r"\r\n|\r|\n")
+
 LIST_ELEMENTS_JS = """
-(limit) => {
+(given) => {
+  const [limit, askingWords] = [].concat(given);
+""" + NAMES_JS + """
   const selector = 'a[href], button, input:not([type=hidden]), textarea, select, [role=button], [role=link], [role=textbox], [role=menuitem], [role=tab], [contenteditable=true]';
   const visible = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 2 && r.height > 2 && s.visibility !== 'hidden' && s.display !== 'none' && r.bottom > 0 && r.top < innerHeight * 3; };
   document.querySelectorAll('[data-agent-id]').forEach(el => el.removeAttribute('data-agent-id'));
   const items = [];
+  globalThis.artyItems = new Map();
   for (const el of document.querySelectorAll(selector)) {
     if (!visible(el)) continue;
-    const label = (el.getAttribute('aria-label') || el.innerText || el.value || el.placeholder || el.title || el.getAttribute('name') || '').trim().replace(/\\s+/g, ' ').slice(0, 80);
-    const kind = el.isContentEditable ? 'textbox' : (el.getAttribute('role') || el.tagName.toLowerCase() + (el.type ? ':' + el.type : ''));
-    if (!label && !['input:text','input:search','input:email','textarea','textbox'].includes(kind) && !kind.startsWith('input')) continue;
+    const label = shownName(el);
+    if (!label && isPlainLink(el)) continue;
     const id = items.length + 1;
     el.setAttribute('data-agent-id', String(id));
-    items.push(`[${id}] ${kind} "${label}"`);
+    globalThis.artyItems.set(String(id), el);
+    items.push({number: String(id), kind: pressKind(el), name: label});
     if (items.length >= limit) break;
   }
   return items;
 }
 """
+NAMES_NOW_JS = "(askingWords) => {" + NAMES_JS + """
+  return globalThis.artyItems ? Array.from(globalThis.artyItems).filter(([, el]) => el.isConnected).map(([number, el]) => [number, shownName(el), pressKind(el)]) : null;
+}"""
+FOCUS_JS = "(askingWords) => {" + NAMES_JS + """
+  let at = document.activeElement;
+  while (at && at.shadowRoot && at.shadowRoot.activeElement) at = at.shadowRoot.activeElement;
+  if (!at || at === document.body || at === document.documentElement) return null;
+  return {name: shownName(at), enter: enterHere(at, false, false)};
+}"""
+LISTED = "listed"
 
 
 CHALLENGE_FRAMES = page_sight.CHECK_ADDRESSES
@@ -447,6 +521,10 @@ def tidy_step(target) -> str:
     return " ".join(str(target).lower().split())[:STEP_MAX_CHARS]
 
 
+def last_key(keys: str) -> str:
+    return keys.rsplit("+", 1)[-1].lower()
+
+
 def site_of(url: str) -> str:
     address = urllib.parse.urlparse(url)
     if address.scheme not in ("http", "https") or not address.hostname:
@@ -625,6 +703,12 @@ class Browser:
         self.own_hosts = frozenset()
         self.blocked_route = None
         self.answered = ("", 0)
+        self.listed = {}
+        self.told = {}
+        self.listed_on = None
+        self.told_focus = None
+        self.own_look = None
+        self.asking_words = []
 
     def page(self):
         if self.context is None or self.browser is None or not self.browser.is_connected() or not self.browser.contexts:
@@ -697,7 +781,7 @@ class Browser:
             self.browser.close()
         except PlaywrightError as error:
             print(f"could not let go of the old browser connection: {first_line(error)}", flush=True)
-        self.browser = self.context = None
+        self.browser = self.context = self.own_look = None
 
     def block_own_apps(self):
         pattern = own_app_requests(self.own_hosts)
@@ -734,9 +818,24 @@ class Browser:
         self.playwright.stop()
         print("let go of the browser (still running, sessions kept)", flush=True)
 
-    def locate(self, page, target):
-        target = str(target).strip()
-        if target.isdigit():
+    def apart(self, page):
+        if self.own_look is None or self.own_look[0] is not page:
+            self.own_look = (page, page.context.new_cdp_session(page))
+        session = self.own_look[1]
+        return page_sight.FrameApart(session, page_sight.own_world(session, session.send("Page.getFrameTree")["frameTree"]["frame"]["id"]))
+
+    def by_its_number(self, target, is_typing=False):
+        read = page_target.read(target)
+        wanted = click_rules.same_name(read.text)
+        named = [number for number, (name, kind) in self.told.items() if click_rules.same_name(name) == wanted and click_rules.is_field(kind) >= is_typing]
+        return read.text if read.is_item or not named else named[0]
+
+    def locate(self, page, target, done="clicked"):
+        read = page_target.read(target)
+        target = read.text
+        if read.is_item:
+            if self.listed_on is not None and not self.apart(page).evaluate(FIND_AGAIN_JS, target):
+                raise ValueError(PAGE_HAS_CHANGED.format(done=done))
             return page.locator(f'[data-agent-id="{target}"]').first
         step = tidy_step(target)
         if not step or PERSONAL_STEP.search(step) or not cacheable_page(page):
@@ -750,6 +849,75 @@ class Browser:
         found = self.search(page, target)
         self.pending_selector = (site, step, stable_selector(found))
         return found
+
+    def click(self, page, found, target, approved_press):
+        found.click(trial=True)
+        self.refuse_another_name(page, found, target, "clicked", approved_press)
+        found.click()
+
+    def what_is_pressed(self, page, found):
+        page.evaluate(MARK_SCRIPTS_JS)
+        found.evaluate(MARK_THE_PRESS_JS)
+        return self.apart(page).evaluate(WHAT_IS_PRESSED_JS, self.asking_words)
+
+    def is_what_was_listed(self, page, there):
+        if there is None:
+            return False
+        if self.listed_on is None:
+            return True
+        is_told = not there["number"] or self.told.get(there["number"]) == (there["shown"], there["kind"])
+        return there["hasList"] and page.url == self.listed_on and is_told
+
+    def refuse_another_name(self, page, found, target, done, approved_press=""):
+        read = page_target.read(target)
+        target = read.text
+        there = self.what_is_pressed(page, found)
+        is_judged = there is not None and (there["acts"] or self.listed_on is not None)
+        if read.is_item and is_judged and self.listed.get(target) != there["shown"]:
+            raise ValueError(ANOTHER_ITEM.format(done=done, target=target, name=there["shown"]))
+        if not self.is_what_was_listed(page, there):
+            raise ValueError(PAGE_HAS_CHANGED.format(done=done))
+        if done == "typed" and not there["isField"]:
+            raise ValueError(NOT_A_FIELD.format(name=there["shown"]))
+        is_unlisted = self.listed_on is not None and not there["number"] and bool(self.told or there["acts"])
+        is_inside_another = there["acts"] and read.is_item and self.listed_on is not None and there["number"] != target
+        if is_unlisted and not read.is_item and approved_press != click_rules.ENTER_UNCLEAR or is_inside_another:
+            raise ValueError(ANOTHER_ITEM.format(done=done, target=target, name=there["shown"]))
+        if read.is_item or not there["acts"]:
+            return
+        if click_rules.same_name(target) != click_rules.same_name(there["name"]):
+            how = "that full name" if there["name"] == there["shown"] else "its number, after reading the page again"
+            raise ValueError(ANOTHER_NAME.format(done=done, target=target[:SHOWN_NAME_CHARS], name=there["shown"], how=how))
+
+    def refuse_an_enter_in_a_field(self, field, approved_press):
+        name = field.evaluate(ENTER_IN_FIELD_JS, self.asking_words)
+        if name and approved_press != urllib.parse.quote(name, safe=click_rules.LEFT_AS_THEY_ARE):
+            raise ValueError(ENTER_ENDS.format(done="typed", name=name))
+        if approved_press != click_rules.ENTER_UNCLEAR and field.evaluate(ENTER_UNCLEAR_JS, self.asking_words):
+            raise ValueError(ENTER_IS_UNCLEAR.format(done="typed"))
+
+    @staticmethod
+    def type_text(page, field, text):
+        if not NEW_LINE.search(text) or not field.evaluate(HAS_SEVERAL_LINES_JS):
+            page.keyboard.type(text, delay=25)
+            return
+        for at, line in enumerate(NEW_LINE.split(text)):
+            if at:
+                page.keyboard.press(LINE_BREAK_KEYS)
+            page.keyboard.type(line, delay=25)
+
+    def refuse_an_enter_that_ends(self, page, keys, approved_press):
+        is_space = last_key(keys) in SPACE_KEYS
+        if not is_space and last_key(keys) not in ENTER_KEYS:
+            return
+        if self.told_focus is not None and self.told_focus != [self.apart(page).evaluate(FOCUS_JS, self.asking_words)]:
+            raise ValueError(PAGE_HAS_CHANGED.format(done="pressed"))
+        is_forced = bool(FORCING_KEYS.search(keys))
+        for frame in page.frames:
+            if name := frame.evaluate(ENTER_ON_PAGE_JS, [is_forced, is_space, self.asking_words]):
+                raise ValueError(ENTER_ENDS.format(done="pressed", name=name))
+            if approved_press != click_rules.ENTER_UNCLEAR and frame.evaluate(ENTER_ON_PAGE_UNCLEAR_JS, [is_forced, is_space, self.asking_words]):
+                raise ValueError(ENTER_IS_UNCLEAR.format(done="pressed"))
 
     def saved_element(self, page, site, step):
         saved = self.selectors.get(site, step)
@@ -773,7 +941,12 @@ class Browser:
 
     def snapshot(self, page, with_text=True):
         page.wait_for_load_state("domcontentloaded")
-        elements = page.evaluate(LIST_ELEMENTS_JS, ELEMENT_LIMIT)
+        page.evaluate(MARK_SCRIPTS_JS)
+        items = self.apart(page).evaluate(LIST_ELEMENTS_JS, [ELEMENT_LIMIT, self.asking_words])
+        self.listed = {item["number"]: item["name"] for item in items}
+        self.told = {item["number"]: (item["name"], item["kind"]) for item in items}
+        self.listed_on, self.told_focus = page.url, None
+        elements = [self.listed_line(item["number"], item["kind"], item["name"]) for item in items]
         full_text = page.inner_text("body")
         title = page.title()
         result = {"title": title, "url": page.url, "text": full_text[:TEXT_LIMIT] if with_text else "", "elements": elements}
@@ -785,9 +958,28 @@ class Browser:
             result["blocked"] = reason
         return result
 
+    def listed_line(self, number, kind, name):
+        if click_rules.is_field(kind) or not click_rules.click_asks(name, kind, self.asking_words):
+            return f'[{number}] {kind} "{name}"'
+        return f"[{number}] {kind} ({'does not say what it does' if click_rules.is_unclear(kind) or not name else 'asks first'}) {name}".rstrip()
+
+    def names_now(self, page):
+        names, kinds = {}, {}
+        page.evaluate(MARK_SCRIPTS_JS)
+        now = self.apart(page).evaluate(NAMES_NOW_JS, self.asking_words)
+        for number, name, kind in now or []:
+            if number in self.listed:
+                names.setdefault(number, name)
+                kinds.setdefault(number, kind)
+        focus = self.apart(page).evaluate(FOCUS_JS, self.asking_words)
+        self.told, self.told_focus = {number: (names[number], kinds[number]) for number in names}, [focus]
+        self.listed_on = "" if now is None else page.url
+        return {"url": page.url, "names": names, "kinds": kinds, **({"moved": True} if now is None else {}), **({"focus": focus} if focus else {})}
+
     def handle(self, action, args):
         self.pending_selector = None
         self.used_saved_selector = False
+        self.asking_words = [str(word) for word in args.get("asking_words") or []]
         if action in OWN_APP_ACTIONS:
             return self.app_call(args) if action == "app_call" else self.app_upload(args)
         self.own_hosts = own_app_hosts()
@@ -838,22 +1030,32 @@ class Browser:
             return self.snapshot(page)
         if action == "read":
             return self.snapshot(page)
+        if action == LISTED:
+            return self.names_now(page)
         if action == "click":
-            self.locate(page, args["target"]).click()
+            target = self.by_its_number(args["target"])
+            self.click(page, self.locate(page, target), target, args.get("approved_press", ""))
             page.wait_for_timeout(1200)
             accept_cookies(page)
             return self.snapshot(page, with_text=False)
         if action == "type":
-            field = self.locate(page, args["target"])
+            target = self.by_its_number(args["target"], is_typing=True)
+            field = self.locate(page, target, "typed")
+            field.click(trial=True)
+            self.refuse_another_name(page, field, target, "typed", args.get("approved_press", ""))
+            sends = args.get("submit") or bool(NEW_LINE.search(str(args["text"]))) and not field.evaluate(HAS_SEVERAL_LINES_JS)
+            if sends:
+                self.refuse_an_enter_in_a_field(field, args.get("approved_press", ""))
             field.click()
             if args.get("replace", True):
                 field.fill("") if field.evaluate("e => !e.isContentEditable") else page.keyboard.press("Control+A")
-            page.keyboard.type(args["text"], delay=25)
+            self.type_text(page, field, str(args["text"]))
             if args.get("submit"):
                 page.keyboard.press("Enter")
                 page.wait_for_timeout(1500)
             return self.snapshot(page, with_text=False)
         if action == "press":
+            self.refuse_an_enter_that_ends(page, str(args["keys"]), args.get("approved_press", ""))
             page.keyboard.press(args["keys"])
             page.wait_for_timeout(800)
             return self.snapshot(page, with_text=False)
@@ -862,12 +1064,14 @@ class Browser:
             page.wait_for_timeout(600)
             return self.snapshot(page)
         if action == "download":
-            return self.download(page, str(args["target"]).strip())
+            return self.download(page, page_target.read(args["target"]).text)
         if action == "upload":
             path = os.path.expanduser(args["path"])
             if not os.path.isfile(path):
                 raise ValueError(f"no such file: {path}")
-            target = self.locate(page, args["target"])
+            named = self.by_its_number(args["target"])
+            target = self.locate(page, named, "uploaded")
+            self.refuse_another_name(page, target, named, "uploaded", args.get("approved_press", ""))
             try:
                 with page.expect_file_chooser(timeout=5000) as chooser:
                     target.click()
@@ -897,7 +1101,7 @@ class Browser:
 
     def what_sight_says(self, page, title, action, args):
         if action == page_sight.LOOK:
-            if self.is_in_the_structure(page, str(args["target"]).strip()):
+            if self.is_in_the_structure(page, page_target.read(args["target"]).text):
                 return {"title": title, "url": page.url, "in_structure": True}
             return page_sight.look(page)
         if action == page_sight.POINT:
@@ -1021,9 +1225,10 @@ class Browser:
         os.makedirs(DOWNLOADS, exist_ok=True)
         url = target if target.startswith(("http://", "https://")) else None
         if url is None:
-            element = self.locate(page, target)
+            element = self.locate(page, target, "downloaded")
             href = element.get_attribute("href")
             if not href:
+                self.refuse_another_name(page, element, target, "downloaded")
                 with page.expect_download(timeout=DOWNLOAD_WAIT_MS) as pending:
                     element.click()
                 return self.save(page, pending.value.suggested_filename, pending.value.save_as)

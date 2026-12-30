@@ -8,7 +8,7 @@ from typing import Callable, Mapping, Protocol
 
 import numpy
 
-from echo_cancel import DEFAULT_PARTITIONS, DEFAULT_STEP, DelayTracker, EchoCanceller
+from echo_cancel import DEFAULT_PARTITIONS, DEFAULT_STEP, DelayTracker, EchoCanceller, LevelFollower, level_that_fits
 from listening import WebrtcSpeech
 
 SAMPLE_RATE = 16000
@@ -23,8 +23,15 @@ LOUD_LEARNING_RATE = 0.2
 DIVERGED_MARGIN_DB = 6.0
 DIVERGED_MIN_DB = -50.0
 POWER_MEMORY = 0.8
+REMOVED_ECHO_SHARE = 0.1
 LONGEST_GAP_SECONDS = 0.5
 UNLOCATED_WARMUP_FACTOR = 3
+NEW_SENTENCE_FRAMES = 50
+NEW_SENTENCE_CUT_DB = 14.0
+LEARNED_CUT_DB = 18.0
+ECHO_RINGS_FRAMES = 3
+SURE_MOVE_SHARE = 0.04
+LIKELY_MOVE_SHARE = 0.9
 
 log = logging.getLogger("arty-voice")
 
@@ -111,9 +118,11 @@ class BargeInDetector:
         self._last_heard = clock()
         self.canceller = EchoCanceller(FRAME_SAMPLES, self.settings.partitions, self.settings.step)
         self.delay = DelayTracker(FRAME_SAMPLES)
+        self.level = LevelFollower()
         self.speech_frames = max(1, round(self.settings.speech_ms / 1000 / FRAME_SECONDS))
         self.warmup_frames = round(self.settings.warmup_ms / 1000 / FRAME_SECONDS)
         self._floor_window: deque[float] = deque(maxlen=max(4, round(self.settings.floor_seconds / FRAME_SECONDS)))
+        self._expected_echo: deque[float] = deque(maxlen=ECHO_RINGS_FRAMES)
         self._preroll: deque[bytes] = deque(maxlen=max(1, round(self.settings.preroll_ms / 1000 / FRAME_SECONDS)))
         self.keeps_playing = False
         self.listener: Callable[[bytes, bool], None] | None = None
@@ -129,8 +138,12 @@ class BargeInDetector:
         self._mic_power = 0.0
         self._residual_power = 0.0
         self._preroll.clear()
+        self._expected_echo.clear()
         self.canceller.clear_history()
         self.delay.clear_signals()
+        self.level.clear()
+        self._before_the_sentence = self.canceller.history()
+        self._unjudged = self._knows_the_room = False
 
     def forget_room(self) -> None:
         self.reset_turn()
@@ -151,6 +164,11 @@ class BargeInDetector:
         except (wave.Error, EOFError, ValueError) as error:
             log.warning("can't use this speech as the echo reference, barge-in stays off for it: %s", error)
             return
+        if len(self._pending) == 0:
+            self._playing_frames = 0
+            self.delay.expect_a_move()
+            self._before_the_sentence = self.canceller.history()
+            self._unjudged = self._knows_the_room = self.delay.is_searching
         self._pending = numpy.concatenate((self._pending, reference))
 
     @property
@@ -185,9 +203,40 @@ class BargeInDetector:
             reference = numpy.concatenate((reference, numpy.zeros(FRAME_SAMPLES - len(reference))))
         return reference
 
+    def _aligned(self, reference: numpy.ndarray, mic: numpy.ndarray) -> numpy.ndarray:
+        was_lost = self.delay.lag is None
+        aligned = self.delay.push(reference, mic, self._removes_the_echo())
+        if was_lost and self.delay.lag is not None:
+            self._floor_window.clear()
+        if not self.delay.is_time_to_look:
+            return aligned
+        history = self.canceller.history()
+        moved, seen_before = self.delay.look_for_the_move(self.canceller.echo_of)
+        explained = self._echo_left_at(moved) / (self._echo_left_at(self.delay.max_lag) + 1e-12)
+        if explained < (LIKELY_MOVE_SHARE if seen_before else SURE_MOVE_SHARE):
+            self.delay.move_to(moved)
+        self.canceller.return_to(history)
+        return aligned
+
+    def _removes_the_echo(self) -> bool:
+        return self._residual_power < REMOVED_ECHO_SHARE * self._mic_power
+
+    def _echo_left_at(self, lag: int) -> float:
+        heard = self._heard_since_the_start(lag)
+        mic = numpy.concatenate([frame for frame, _ in heard])
+        echo = mic - numpy.concatenate([residual for _, residual in heard])
+        left = mic - level_that_fits(float(numpy.dot(mic, echo)), float(numpy.dot(echo, echo))) * echo
+        return float(numpy.dot(left, left))
+
+    def _heard_since_the_start(self, lag: int) -> list[tuple[numpy.ndarray, numpy.ndarray]]:
+        self.canceller.return_to(self._before_the_sentence)
+        mics, references = self.delay.recent_frames(self.delay.frames_kept, lag)
+        heard = list(zip(mics, self.canceller.cancel_all(mics, references)))
+        return heard if self.delay.keeps_the_start else heard[self.canceller.partitions:]
+
     def _track_playback(self, reference_db: float) -> None:
         if reference_db > REFERENCE_ACTIVE_DB:
-            if self._playing_frames == 0:
+            if self._playing_frames == 0 and not self._knows_the_room:
                 self._floor_window.clear()
             self._playing_frames += 1
             self._idle_frames = 0
@@ -212,20 +261,71 @@ class BargeInDetector:
     def _frame(self, frame: bytes) -> BargeIn | None:
         mic = to_float(frame)
         reference = self._next_reference()
-        residual = self.canceller.cancel(mic, self.delay.push(reference, mic))
-        mic_db, residual_db = level_db(mic), level_db(residual)
+        residual = self.canceller.cancel(mic, self._aligned(reference, mic))
         self._track_playback(level_db(reference))
+        if self.delay.is_searching:
+            return None
+        if self._unjudged:
+            self._unjudged = False
+            if self.delay.lag is not None:
+                return self._judge_the_start()
+            self._knows_the_room = False
+            self._floor_window.clear()
+        residual = self._at_the_new_level(mic, mic - residual)
+        mic_db, residual_db = level_db(mic), level_db(residual)
         if self._has_diverged(mic_db, residual_db):
             self.canceller.reset()
-            residual, residual_db = mic, mic_db
-        residual_pcm = to_pcm(residual)
+            residual = mic
+        return self._judge(mic, residual)
+
+    def _at_the_new_level(self, mic: numpy.ndarray, echo: numpy.ndarray) -> numpy.ndarray:
+        change = self.level.change(mic, echo)
+        self._take_the_new_level(change)
+        return mic - change * echo
+
+    def _take_the_new_level(self, change: float) -> None:
+        if change == 1.0:
+            return
+        self.canceller.change_level(change)
+        self._score = 0.0
+        louder_db = max(0.0, 20.0 * float(numpy.log10(change)))
+        self._floor_window = deque((floor + louder_db for floor in self._floor_window), self._floor_window.maxlen)
+
+    def _start_at_the_new_level(self, lag: int) -> list[tuple[numpy.ndarray, numpy.ndarray]]:
+        level, heard = 1.0, []
+        for mic, residual in self._heard_since_the_start(lag):
+            change = self.level.change(mic, level * (mic - residual))
+            self._take_the_new_level(change)
+            level *= change
+            heard.append((mic, mic - level * (mic - residual)))
+        return heard
+
+    def _echo_cut_db(self) -> float:
+        return NEW_SENTENCE_CUT_DB if self._playing_frames < NEW_SENTENCE_FRAMES else LEARNED_CUT_DB
+
+    def _judge_the_start(self) -> BargeIn | None:
+        heard = self._start_at_the_new_level(self.delay.lag)
+        for index, (mic, residual) in enumerate(heard):
+            found = self._judge(mic, residual, may_learn=False)
+            if found:
+                later = [to_pcm(frame) for _, frame in heard[index + 1:]]
+                return BargeIn(found.audio + b"".join(later), found.heard_frames + len(later))
+        return None
+
+    def _judge(self, mic: numpy.ndarray, residual: numpy.ndarray, may_learn: bool = True) -> BargeIn | None:
+        residual_db, residual_pcm = level_db(residual), to_pcm(residual)
         self._preroll.append(residual_pcm)
+        self._expected_echo.append(level_db(mic - residual))
         floor = self._floor()
         loud = (floor is not None and residual_db > floor + self.settings.margin_db
-                and residual_db > self.settings.min_level_db)
-        self.canceller.learn(LOUD_LEARNING_RATE if loud else 1.0)
-        if self.listener is None or not loud:
-            self._floor_window.append(residual_db)
+                and residual_db > self.settings.min_level_db
+                and residual_db > max(self._expected_echo) - self._echo_cut_db())
+        if may_learn:
+            self.canceller.learn(LOUD_LEARNING_RATE if loud else 1.0)
+        highest = floor + self.settings.margin_db if loud and self._knows_the_room else residual_db
+        is_quiet_between_sentences = self._knows_the_room and self._playing_frames == 0
+        if not is_quiet_between_sentences and (self.listener is None or not loud):
+            self._floor_window.append(min(residual_db, highest))
         voiced = loud and (self.speech is None or self.speech.is_speech(residual_pcm))
         if self.listener is not None:
             self.listener(residual_pcm, voiced)

@@ -1,13 +1,17 @@
+import functools
+import hashlib
 import json
 import logging
 import os
 import threading
 import urllib.error
+from collections import Counter
 from pathlib import Path
 
 import models
 import notify
 import tryout_places
+import turn_limits
 
 log = logging.getLogger("brain")
 
@@ -21,12 +25,23 @@ ADJUSTABLE = {TOOL_REPAIR: "tool calls", ANSWER_READING: "reading your answers",
 NEVER_ADJUSTED = ("injection_guards", "owner_approval", "secrets", "owner_facts", "crisis_and_content_safety")
 HIGHEST = {TOOL_REPAIR: ASSISTED, FACT_CHECKS: STRICT}
 TRUSTED_SCORE, ASSISTED_SCORE = 1.0, 0.8
+UNCHECKED, UNPROVEN, PROVEN = "unchecked", "unproven", "proven"
+CAREFUL = "Arty asks you before every step that changes something and gives it fewer tools"
+TIER_WORDS = {
+    UNCHECKED: f"not checked yet. Until it passes the check-up, {CAREFUL}. Say \"run the model check-up\" to check it.",
+    UNPROVEN: f"checked, but it didn't do well enough or has slipped since. Until it passes, {CAREFUL}. "
+              "Say \"run the model check-up\" to check it again.",
+    PROVEN: "passed its check-up. Arty asks you before the steps that always need your yes, and can still be wrong."}
+REMOTE_WORDS = f"runs on another server, where Arty can't check it, so {CAREFUL}."
 DROPPED_TITLE = "Arty: checking {model} more closely"
-DROPPED = "{feature}: {before} to {after}, because {reason}. It only goes back up when {model} passes the check-up again."
+DROPPED = ("{feature}: {before} to {after}, because {reason}. It only goes back up when {model} passes the check-up again. "
+           "Say \"run the model check-up\" to start it.")
 REPAIRED_A_CALL = "a tool call had to be repaired"
 EMPTY_REPLY = "a reply came back empty"
 CORRECTED_BY_THE_OWNER = "you corrected a reply"
+STARTED_BY_ITSELF = "started_by_itself_for"
 _lock = threading.Lock()
+_slips: Counter = Counter()
 
 
 def state_file() -> Path:
@@ -44,11 +59,32 @@ def read_record() -> dict[str, dict]:
         return {}
 
 
-def write_record(record: dict[str, dict]) -> None:
+@functools.cache
+def release() -> str:
+    code = hashlib.sha256()
+    for path in sorted(Path(__file__).resolve().parent.glob("*.py")):
+        code.update(path.name.encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    return code.hexdigest()[:16]
+
+
+def started_by_itself_for() -> str:
+    try:
+        return str(json.loads(state_file().read_text(encoding="utf-8")).get(STARTED_BY_ITSELF) or "")
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return ""
+
+
+def note_started_by_itself(for_release: str) -> None:
+    with _lock:
+        write_record(read_record(), for_release)
+
+
+def write_record(record: dict[str, dict], started_for: str | None = None) -> None:
+    started_for = started_by_itself_for() if started_for is None else started_for
     path = state_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps({"models": record}, indent=1), encoding="utf-8")
+    temporary.write_text(json.dumps({"models": record, STARTED_BY_ITSELF: started_for}, indent=1), encoding="utf-8")
     temporary.replace(path)
 
 
@@ -102,8 +138,23 @@ def entry_of(model: str) -> dict | None:
     return entry if entry is not None and is_still_the_checked_model(model, entry) else None
 
 
+def was_checked_in_this_release(model: str) -> bool:
+    return (entry_of(model) or {}).get("release") == release()
+
+
 def levels_in(entry: dict | None) -> dict[str, str]:
     return {feature: saved_level(entry or {}, feature) for feature in ADJUSTABLE}
+
+
+def tier_in(entry: dict | None) -> str:
+    if entry is None:
+        return UNCHECKED
+    is_proven = all(level != STRICT for feature, level in levels_in(entry).items() if HIGHEST.get(feature) != STRICT)
+    return PROVEN if is_proven else UNPROVEN
+
+
+def is_proven(model: str) -> bool:
+    return tier_in(entry_of(model)) == PROVEN
 
 
 def level(model: str, feature: str) -> str:
@@ -113,15 +164,26 @@ def level(model: str, feature: str) -> str:
 def shown(model: str) -> dict:
     entry = entry_of(model)
     checked_at = (entry or {}).get("checked_at")
-    return {"levels": levels_in(entry), "levels_checked_at": checked_at if is_score(checked_at) else None}
+    tier = tier_in(entry)
+    return {"levels": levels_in(entry), "levels_checked_at": checked_at if is_score(checked_at) else None,
+            "tier": tier, "tier_words": REMOTE_WORDS if models.is_remote(model) else TIER_WORDS[tier]}
 
 
 def saved_levels(model: str) -> dict[str, str]:
     return levels_in(read_record().get(plain_name(model)))
 
 
+def slip_key(model: str, feature: str) -> tuple[str, str, str]:
+    return str(turn_limits.test_mark()), plain_name(model), feature
+
+
+def slips_of(model: str) -> dict[str, int]:
+    with _lock:
+        return {feature: _slips[slip_key(model, feature)] for feature in ADJUSTABLE}
+
+
 def save_check_up(model: str, digest: str, scores: dict[str, float], now: float,
-                  levels_before: dict[str, str] | None = None) -> dict[str, str]:
+                  levels_before: dict[str, str] | None = None, slips_before: dict[str, int] | None = None) -> dict[str, str]:
     with _lock:
         levels = {feature: level_for(feature, scores.get(feature)) for feature in ADJUSTABLE}
         levels_now = saved_levels(model)
@@ -129,7 +191,11 @@ def save_check_up(model: str, digest: str, scores: dict[str, float], now: float,
             has_dropped = LEVELS.index(levels_now[feature]) < LEVELS.index(before)
             if has_dropped:
                 levels[feature] = lower(levels[feature], levels_now[feature])
-        entry = {"checked_at": now, "digest": digest, "scores": scores, "levels": levels}
+        for feature, count in (slips_before or {}).items():
+            has_slipped_while_strict = _slips[slip_key(model, feature)] > count and levels_now[feature] == STRICT
+            if has_slipped_while_strict:
+                levels[feature] = STRICT
+        entry = {"checked_at": now, "digest": digest, "scores": scores, "levels": levels, "release": release()}
         write_record({**read_record(), plain_name(model): entry})
     log.info("the check-up of %s set its levels: %s", model, levels)
     return levels
@@ -137,6 +203,8 @@ def save_check_up(model: str, digest: str, scores: dict[str, float], now: float,
 
 def drop(model: str, feature: str, reason: str) -> None:
     with _lock:
+        if feature in ADJUSTABLE:
+            _slips[slip_key(model, feature)] += 1
         record = read_record()
         entry = record.get(plain_name(model), {})
         before = saved_level(entry, feature)

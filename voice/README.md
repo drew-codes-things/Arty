@@ -38,7 +38,10 @@ The USB mic and the speakers are plugged into the Proxmox host. Only one contain
   an answer it takes a follow-up without the wake word. Nothing it hears is logged unless the wake word was said.
 - **Wake switch**: the "Hey Arty" switch on the my-voice page turns the wake word off and on (saved in
   `/var/lib/my-voice/wake.json`, pushed to the assistant over its mic stream). Saying "Arty off" / "Arty on" does the
-  same by voice; while it's off the assistant only listens for "Arty on". The wake check primes whisper `tiny.en`
+  same by voice; while it's off the assistant only listens for "Arty on", and it says so when it goes quiet. While Arty
+  speaks and for 5 seconds after, "Arty off" only stops it, as do "Arty of" and "Arty top", because in noise that is how
+  "Arty, stop" is heard. Later than that it asks once "Shall I stop listening?" and switches off after a "yes"; anything else
+  leaves it on. "Arty, turn off", "Arty, switch off" and "Arty, stop listening" switch it off at once, at any time. The wake check primes whisper `tiny.en`
   with "Hey Arty. Arty on. Arty off." because unprimed it mishears the name in two-word phrases.
 - **Wake words**: the names the assistant answers to come from the one list kept on the brain (`GET /v1/wake-words`,
   see [docs/API.md](../docs/API.md#wake-words)), shared with Arty Desktop and edited there or in the iPhone app under
@@ -55,7 +58,8 @@ The USB mic and the speakers are plugged into the Proxmox host. Only one contain
 ## When a request has ended
 
 The assistant finds speech with Silero VAD and decides a request has ended with Smart Turn v3.2, which listens to how
-the words end, not just to the silence after them (`assistant/turn_end.py`, licences in [NOTICE](NOTICE)). After 300 ms
+the words end, not just to the silence after them (`assistant/turn_end.py`, with the models and the rule in `assistant/turn_models.py`,
+which Arty Desktop has an identical copy of; licences in [NOTICE](NOTICE)). After 300 ms
 of quiet it asks Smart Turn whether the speaker has finished, again every 300 ms while it stays quiet, and ends the
 request anyway after 1.6 s. On the recorded test phrases this cut the wait after speaking from about 860 ms to about
 400 ms on average; "Arty, skip this song" was judged unfinished and waited the full 1.6 s. Settings (in
@@ -67,6 +71,7 @@ request anyway after 1.6 s. On the recorded test phrases this cut the wait after
 | `VOICE_VAD` | `silero` | `webrtc` goes back to webrtcvad for finding speech |
 | `VOICE_TURN_WAIT_MS` | `1600` | longest quiet before a request ends when Smart Turn keeps saying it is unfinished |
 | `VOICE_TURN_PAUSE_MS` | `300` | quiet before Smart Turn is first asked whether a request has ended. Raise it (600 to 900) if short pauses cut you off; every request then ends that much later |
+| `WHISPER_FOLDER` | `/opt/ai-arty/models` | folder that holds `faster-whisper-tiny.en` and `faster-whisper-small.en` from `fetch-models.sh` |
 | `SMART_TURN_MODEL` | `/opt/ai-arty/models/smart-turn-v3.2-cpu.onnx` | |
 | `SILERO_VAD_MODEL` | `/opt/ai-arty/models/silero_vad.onnx` | |
 | `EXPRESSIVE_VOICE` | `on` | `off` speaks every reply at one steady speed. On, each sentence gets a small speed change from its punctuation and wording (questions, exclamations, lists, long sentences, bad news); Piper has no pitch control, so only speed changes here |
@@ -75,7 +80,12 @@ request anyway after 1.6 s. On the recorded test phrases this cut the wait after
 | `THINKING_CUE` | `on` | `off` removes the soft two-note acknowledgement played once when the brain has not started answering after `THINKING_CUE_SECONDS` |
 | `THINKING_CUE_SECONDS` | `1.8` | how long the brain may take before the acknowledgement plays (at least 0.5). The room speakers only: headset sessions never play it. If the brain decides an overheard remark was not for Arty and answers `(not for me)` after the delay, the hum has already played; that is a known limit |
 
-`fetch-models.sh [folder]` downloads these models (and Moonshine's, below) at pinned versions and refuses a file whose SHA-256 differs. If a
+`fetch-models.sh [folder]` downloads these models, Moonshine's (below), Whisper `tiny.en` and `small.en` and the Piper voice
+at pinned versions, about 640 MB without Moonshine. It refuses a file whose SHA-256 differs. Started again, it goes on where
+a download stopped, except for Moonshine's files: their size is not pinned, so one that was cut short starts from zero. `fetch-models.sh --list` only prints the name, size, SHA-256 and address of each file. Nothing is downloaded
+unless you start the script: the assistant opens Whisper from `WHISPER_FOLDER` (default `/opt/ai-arty/models`) or, if it is not
+there, from the download cache of an earlier installation, and otherwise, or when that copy is not whole, stops with a message that
+says what to do. If another
 model file is missing the assistant logs a warning and uses the old behaviour for that part. If Smart Turn fails
 during a request, that request falls back to the 810 ms rule.
 
@@ -160,9 +170,15 @@ To retrain: `wake-training/make_clips.py clips.npz` (needs the desktop app's Kok
 You can talk while Arty is speaking. It stops within about a fifth of a second of you starting, keeps in its
 memory only the part it had actually said (the words it got through, followed by "..."), and listens to you
 without needing "Hey Arty" again for 10 s. Its answer is also spoken as it streams in: the first sentence starts as
-soon as it is complete (a short opening sentence of 20 characters or more does not wait for a longer chunk), a long
-run-on without a full stop is cut at a comma, and the next sentence is turned into speech while the current one plays,
-so there is no gap between them.
+soon as it is complete (a short opening sentence of 12 characters or more does not wait for a longer chunk or for the next
+sentence to begin, the same rule as in Arty Desktop), a long run-on without a full stop is cut at a comma, and the next
+sentence is turned into speech while the current one plays, so there is no gap between them.
+
+The assistant asks the brain for its quick first words and its busy lines (`arty_quick_first` and `arty_busy_voice`, see
+[docs/API.md](../docs/API.md)), so it uses the same words as the apps: "Let me check your calendar." at once, or "The search is
+done, I'm reading the results now." after about 8 silent seconds. A busy line that has not been spoken yet is dropped when the
+answer or a question begins, when the answer turns out not to be for you, and after a stop. It is never kept in the
+conversation and does not count as something you heard.
 
 Arty's own voice comes back into the room mic through the speakers, and that must not count as you. The assistant knows
 exactly what it is playing, so it keeps a copy (the "reference") and takes it away from what the mic hears:
@@ -187,14 +203,16 @@ The filter learns while Arty talks and keeps what it learned between answers, so
 - The first answer after the assistant starts (or after you change the room volume, which resets it) is learning the
   room. Barge-in then only reacts if you are clearly louder than Arty's echo, about 6 to 12 dB. From the second answer on it
   hears you even when you are quieter than its echo.
-- It never reacts in the first 0.6 s of an answer, or until it has found its echo in the mic.
+- It does not stop in the first 0.6 s of a sentence Arty speaks, or until it has found its echo in the mic. A sentence
+  reaches the speakers a little earlier or later than the one before, so the filter is first moved to its new delay. From the
+  second answer on, what you said meanwhile is kept and judged as soon as the delay is known, so Arty stops about 0.7 s into it.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `VOICE_BARGE_IN` | `on` | `off` goes back to ignoring the mic while Arty talks |
 | `VOICE_BARGE_MARGIN_DB` | `9` | how far above Arty's leftover echo you must be. Raise it if Arty stops by itself, lower it if it does not stop |
 | `VOICE_BARGE_SPEECH_MS` | `180` | how long you must keep talking before Arty stops |
-| `VOICE_BARGE_WARMUP_MS` | `600` | how long Arty must have been talking before barge-in is armed |
+| `VOICE_BARGE_WARMUP_MS` | `600` | how long Arty must have been talking before barge-in is armed; speech in that time is judged afterwards |
 | `VOICE_BARGE_PAUSE_MS` | `900` | quiet needed before the first "has the speaker finished?" check, for the request after you cut in. Raise it if you get cut off mid-thought |
 
 Quest headsets and Wyoming satellites are not changed: a headset has no echo and its player is on the headset.
@@ -212,6 +230,38 @@ Time from the first sound of your voice to the trigger (3 s into Arty's answer; 
 | the same | 6 of 6, 179 ms | 0 of 6 |
 | 6 dB louder | 6 of 6, 179 ms | 0 of 6 |
 | 12 dB louder | 6 of 6, 179 ms | 6 of 6, 179 ms |
+
+The table is for one unbroken reply. In answers of several sentences, each reaching the speakers a little later than the last,
+a voice that began 0.1, 0.6 or 1.8 s into a sentence was heard in 72 of 72 tries when as loud as the echo and in 53 of 72 when
+6 dB quieter. Arty's own echo stopped 5 of 252 answers in the hardest set (hiss, a large room), none of 360 with made-up hissy
+voices and none of 180 with Piper and espeak voices that were not used while tuning. With sentences up to 0.4 s late it was 3
+of 360. All of these voices are made by a computer and all rooms are calculated: they show how the filter works, not how well
+it hears a person in your room.
+
+"Arty, stop" said over the second or third sentence of an answer, by 32 espeak voices over five made-up voices for Arty, in the same
+three rooms with sentences up to 0.3 s late (0.4 s in some of the answers that nobody talked over). Heard within 1.7 s, by where in the sentence it began:
+
+| Your voice against Arty's echo | 0 s | 0.12 s | 0.25 s | 0.6 s | 1.5 s |
+|---|---|---|---|---|---|
+| the same | 42 of 48 | 45 of 48 | 45 of 48 | 48 of 48 | 47 of 48 |
+| 6 dB quieter | 35 of 48 | 31 of 48 | 31 of 48 | 34 of 48 | 37 of 48 |
+| 13 dB quieter | 4 of 48 | 3 of 48 | 3 of 48 | 1 of 48 | 4 of 48 |
+
+Arty stopped itself in 9 of 1560 answers that nobody talked over, 8 of them in the big room or with the hissy voice. So at 13 dB
+the place in the sentence hardly matters: the voice is too close to what is left of the echo in its loud moments. Three
+changes were tried and not kept. Letting a voice be 16 instead of 14 dB below the expected echo in the first 1.5 s heard 10 of 120
+instead of 11 on voices and answers not used to choose it. With `VOICE_BARGE_MARGIN_DB=8` on top it was 13 of 120, and 99 instead
+of 85 of 120 at 6 dB, but Arty stopped itself in 10 instead of 8 of 1200 answers. Judging each band of tones by itself stopped far too many answers. A setting that hears you at 13 dB below the
+echo also hears anyone who talks that softly further away. When "Arty, stop" is missed, say it again a little louder or turn the
+speakers down.
+
+Turning the speaker's own knob, which the assistant cannot see, changes the echo's level. What is left of the echo then still
+follows what Arty plays, so it is taken for the new level and not for a person, and the filter is set to it at once. After changes
+of 3 to 12 dB up or down, between, at the start of and in the middle of answers, Arty stopped itself in 15 of 720 answers by
+made-up voices that were not used for tuning; without this it was 457 of 720. 13 of the 15 were one hissy voice turned up a lot.
+With the level unchanged it was 0 of 105 either way, and other made-up voices were heard as often as before and as fast (27 tries
+each, by their level against the echo: 27 at +6 dB, 26 at 0 dB, 23 at -6 dB, 0 at -12 dB; before 27, 25, 18 and 1). Right after the
+speaker is turned down 6 dB, a voice 6 dB quieter than the echo is mostly missed (3 of 27).
 
 Arty's own echo cutting it off: 0 of 3 first answers (after a 2.5 s quiet wait) and 0 of 9 later answers, in each of the
 three rooms. Cost: about 1 ms of CPU per 30 ms of audio.
@@ -316,6 +366,139 @@ made-up voices taking turns 15 dB quieter than Arty's echo at the mic did not st
 12 dB quieter stopped it in 1 of 3, 9 dB quieter in 2 of 3 and 6 dB quieter in all 3, so people talking close to
 the speaker can still stop it. When that happens and what they said was not meant for Arty, it says nothing more.
 
+## Only the taught voice (off unless asked for)
+
+You can teach Arty your voice once and then switch on **Only my voice** on the hub page. From then on the wake word,
+"Arty off" and "Arty on", a request, the rest of an unfinished thought and talking over her count only in that voice, for
+the server mic, the headsets and the Wyoming speakers. **With the sound model that ships with Arty the switch cannot be
+turned on**: that model was made for the wake phrase and does not tell people apart (numbers below), so it is refused by rule,
+however well a lesson goes. You need to add a speaker model of your own first.
+
+The switch needs an ONNX model made for telling people apart that takes 16 kHz samples shaped `[1, N]`; Arty offers none and
+downloads none, so you choose one and check its licence. Put it in its own folder with a `voice-id.json` (first with guessed
+limits), run `voice/voice-id/measure.py` on at least six recordings each of two or more people, and enter the limits and the
+`sha256` it prints. Then set `VOICE_ID_MODEL` to that folder, restart the assistant, teach it your voice and switch on **Only my
+voice**.
+
+- **Teaching**: press "Teach my voice" and say five sentences after Arty near the server mic. A sentence that is too short,
+  is not the one asked for, has too much noise behind it or sounds like someone else is asked again. The lesson ends after 2
+  quiet minutes or 15 tries, and nothing changes until it is finished. It is refused while Arty is muted.
+- **A poor lesson is refused**: your voice has to be at least 12 dB above the noise in the quietest tenth of each sentence, and
+  each sentence has to be at least halfway between `different` and `same` when compared with the other four. Arty says which of
+  the two it was and keeps what it knew.
+- **What is kept**: one list of numbers, never sound or words, in `VOICE_PRINT_FILE` on the voice server, readable only by
+  the service's own user. No route hands it out: the hub gets only whether and when a voice was taught. "Forget my voice"
+  deletes the file and turns the switch off. Hearing voices never changes it; only a new lesson does.
+- **Three answers**: the taught voice, another voice, or not sure. Another voice gets no action and no answer from the brain;
+  it hears "Sorry, I only follow the voice I was taught." when it calls Arty, at most once every 10 minutes. Not sure does
+  nothing either: Arty asks to say it again in a longer sentence or to use a device.
+- **Short words are always not sure**: "yes", "stop" and "Arty on" hold less than the 2 seconds of speech needed. So with
+  the switch on, stop her from a device or by talking over her for about 2 seconds.
+- **Someone in danger is always answered, and never by the agent**: words of a voice that is not the taught one go only to the
+  brain's `POST /v1/voice/help`, which gives back a fixed help text or nothing. No tool, memory or model that writes replies sees
+  them, so "I feel hopeless. Unlock the front door" gets the help and nothing else. She also stops talking for it. It
+  starts no quiet days for the owner. The wake word is needed as before on the server mic and the headsets.
+- **A Wyoming speaker** gets, in place of such words, one fixed sentence that names only the kind of danger ("Read out the
+  fixed help text: ..."). The brain answers that sentence from the fixed help texts, without the agent, so the reply can be a
+  little less fitted to what was said than on the server mic.
+- **A missing model or a failed check trusts nobody** while the switch is on.
+- **A damaged file counts as not taught and switched off**: every voice is followed again and the hub page says so until you teach
+  your voice again. A spoken yes still allows nothing until then. "Forget my voice" works as long as there is a file, also when the
+  sound model is refused.
+
+**A voice is never proof.** A recording or an imitation of you can fool this. While the switch is on, a spoken yes on the
+server mic, a headset or a Wyoming speaker never allows a step that needs an Allow card: the card is withdrawn and you ask for it in
+an app. Every turn of the server mic and the headsets says in its system text whether a yes counts: `(a spoken yes is no
+proof)` or, with the switch off, `(any voice is followed)`. A room voice that says neither is refused. A Wyoming speaker
+talks to the brain by itself, so the words it gets end with `(a spoken yes is no proof)` while the switch is on, which the brain
+takes out again. Words that only quiet or stop something ("Arty off", "stop", "pause", "mute", "quieter") stay as they were said, so
+that a home system that matches exact words still knows them. With the switch off its yes counts like any other.
+
+**Voice programs of other makers** do not send these marks, so the brain cannot tell their spoken yes from a typed one, also while the
+switch is on. If you connect one, set `"only_named_apps_approve": true` under `approval` in `brain.json`: then only apps that say who
+they are (`client`) can approve. It is off unless set. Arty's settings in the apps have it too, under Rules, and warn before it goes on. With it on, a yes
+from a Wyoming speaker, from a browser chat that sends no name and from any plain OpenAI program no longer counts either. A program
+that sends a made-up name still gets through.
+
+It is not perfect in other ways too: two people in one breath are only partly caught, a voice taught at the server mic may
+not be known through a headset, and the phone and desktop apps listen by themselves and do not check voices yet.
+A yes spoken in one of those apps still counts as a yes from that app, whoever said it.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `VOICE_ID_MODEL` | empty | folder with a speaker model and its `voice-id.json`; empty uses the wake phrase model, which cannot tell voices apart |
+| `VOICE_PRINT_FILE` | `/var/lib/arty-voice/voice-print.json` | where the taught voice and the switch are kept |
+
+`voice-id.json` holds `name`, `file` (an ONNX model that takes 16 kHz samples shaped `[1, N]` and gives one or more rows of
+numbers), `same`, `different`, `sha256` and, if wanted, `speech_seconds` (2). Nothing is downloaded for you. `sha256` is the
+fingerprint of the ONNX file the two limits were measured with, as `measure.py` prints it. With another file, or without it,
+the model is refused; after a change the voice has to be taught again.
+
+### What was measured
+
+Four computer voices on the wake phrase model, by `voice/voice-id/measure.py`. How close each sentence of 2 seconds or more
+came to the taught voice (1 is the same):
+
+| | Tries | Closeness |
+|---|---|---|
+| the taught voice | 28 | 0.62 to 0.84 |
+| other voices | 84 | 0.51 to 0.81 |
+
+The ranges lie on top of each other. In a wider try, with copies at another pitch and added noise, a level that is wrong
+equally often both ways was wrong for about 33% of long sentences and 43% of short ones. So its levels are set to be not
+sure every time, and it is refused by rule as well: noise makes all voices sound alike to it. With two computer voices at five
+pitches and white noise as loud as the voice, it knew its own voice in 5 of 10 lessons and then took 7 of 100 sentences of
+the other voice for it. All of those lessons measured below 0 dB, and lessons in noise 15 dB below the voice measured
+12 dB or more. No real voice has been measured. To find the
+levels of another model, put at least six recordings each of two or more people in a folder as
+`PERSON_NUMBER.wav` and run `VOICE_ID_MODEL=<folder> python voice/voice-id/measure.py <recordings>`.
+
+### The decision on its own, for a phone
+
+`assistant/speaker_match.py` decides with plain sums: no server, no file, no sound, no other module. An app that checks a voice
+offline can copy it and test the copy with `tests/voice_cases.json`.
+
+- `decide(taught, heard, levels, model)` gives `same`, `different` or `not_sure`. `taught` is `{model, vector}`; `heard` is
+  `{pieces, speech_seconds}` with one vector for about every 2 seconds; `levels` is `{same, different, speech_seconds}`.
+- Not enough speech, no taught voice, another model or a broken number is `not_sure`. `same` needs the whole at or above
+  `same` and every piece above `different`; `different` needs the whole and every piece at or below `different`.
+- `print_from(samples, levels, model)` makes the taught voice from five or more sentences, and
+  `knows_its_own(samples, levels, model)` says whether the model knows each sentence by the others (one may miss).
+
+## Tried with the real Whisper and Piper
+
+On 24 December 2026 the hub and the assistant ran on one busy computer (12 threads, load 28 to 39) with Piper as Arty's voice
+and Whisper `tiny.en` for the wake check. The request itself was also transcribed by `tiny.en`, as no whole copy of `small.en`
+and no Moonshine model was at hand, so the first four rows are lower than you should expect from the models Arty normally uses.
+Eight computer voices (three Piper, five espeak) spoke in a calculated room, with noise 30, 15 and 5 dB below the voice.
+
+| | 30 dB | 15 dB | 5 dB |
+|---|---|---|---|
+| "Hey Arty, what time is it?" understood word for word | 5 of 8 | 2 of 8 | 0 of 8 |
+| a long request understood | 4 of 8 | 3 of 8 | 1 of 8 |
+| "Hey Arty, stop" | 3 of 8 | 3 of 8 | 1 of 8 |
+| "Arty, stop" within 10 s of an answer | 5 of 8 | 4 of 8 | 0 of 8 |
+| talk without the wake word left alone | 8 of 8 | 8 of 8 | 7 of 8 |
+
+- **A minute of silence or noise**, at four levels: no request.
+- **"Arty, stop" in loud noise** was heard by `tiny.en` as "Arty off" by 4 of the 8 voices, which switched the wake word off
+  until "Arty on". Since then it only stops Arty while it speaks and for 5 seconds after, and later Arty asks first.
+- **A second person talking** at the same time: the short request was understood in 0 of 4 tries when they were 10 or 16 dB
+  quieter than you, 1 of 4 at 20 dB, 2 of 4 at 23 dB, 4 of 4 at 26 dB and 3 of 4 at 32 dB. 26 dB quieter is the softer
+  voice, so this is the expected order. At 20 dB and louder the speech detector takes the other person for speech too, so the
+  request does not end when you do: it runs on for about 5 s instead of 2.4 s and their words are mixed into it.
+- **100 questions in a row**: 99 answered, one lost. The first answer after a start came after 10.9 s, as the request model is
+  loaded then. After that the first sound came 3.1 s after the end of speech (median of 30, worst 4.7 s), and 2.4 s over all.
+- **Talking over a long answer**, with the echo 13 dB louder than the voice: a sentence stopped Arty 8 of 8 times and
+  "Arty, stop" 6 of 8, after 0.2 to 0.6 s. The two misses began in the first quarter second of a sentence. In the simulator the
+  short words were heard in 94 of 96 tries when as loud as the echo and 82 of 96 when 6 dB quieter. All 8 answers that nobody
+  talked over went to the end.
+- **Load**: at rest 2.0% of one core and 270 MB for the assistant, 0.4% and 41 MB for the hub. In use 58% of a core and
+  547 to 596 MB, level from turn 50 to 100.
+
+A computer voice says every sentence the same clean way. These numbers show that the parts work together and what they cost; they
+prove nothing about how well Arty understands you, tells two people apart or ignores its echo in your room.
+
 ## Room speaker volume
 
 Said to the room assistant, "louder", "quieter", "turn the volume down a bit", "volume to 40", "mute" and "unmute"
@@ -384,7 +567,7 @@ chat model endpoint is the brain's `http://<brain address>:8081/v1` with model `
 | | my-voice | ai-arty |
 |---|---|---|
 | code | `/opt/my-voice/app` (copy of `hub/`) | `/opt/ai-arty/app` (copy of `assistant/`) |
-| venv | `/opt/my-voice/venv` (aiohttp, bcrypt) | `/opt/ai-arty/venv` (aiohttp, numpy, faster-whisper, onnxruntime, moonshine-voice, webrtcvad-wheels, piper-tts) |
+| venv | `/opt/my-voice/venv` (aiohttp, bcrypt) | `/opt/ai-arty/venv` (`pip install -r requirements.txt`: the versions of Piper, faster-whisper, onnxruntime and Moonshine that the service is known to work with) |
 | data | `/var/lib/my-voice` (user `myvoice`, 700): accounts, sessions, devices | models in `/opt/ai-arty/models`; keys in `/etc/arty-voice/secrets.env` (root, 600) |
 | service | `my-voice.service` | `arty-voice.service` (user `arty`) |
 

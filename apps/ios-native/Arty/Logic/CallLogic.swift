@@ -65,6 +65,10 @@ struct CallState {
         phase = .speaking
     }
 
+    mutating func speakWhileThinking(_ text: String) {
+        spoken += (spoken.isEmpty ? "" : " ") + text
+    }
+
     mutating func finishedTurn() {
         phase = isMuted ? .muted : .listening
     }
@@ -81,8 +85,20 @@ struct CallState {
     }
 }
 
+struct BusyLine: Equatable {
+    let id: Int
+    let text: String
+}
+
 struct SpokenAnswer {
     private var said = ""
+    private var lastBusyLine = 0
+
+    mutating func newBusyLine(_ line: BusyLine?) -> String? {
+        guard let line, said.isEmpty, line.id > lastBusyLine else { return nil }
+        lastBusyLine = line.id
+        return line.text
+    }
 
     mutating func newWords(in speech: String) -> String? {
         if speech.isEmpty { return nil }
@@ -91,6 +107,10 @@ struct SpokenAnswer {
         said = speech
         return rest.isEmpty ? nil : rest
     }
+}
+
+func callReport(isInCall: Bool) -> [String: Any] {
+    ["app": "iphone", "calls": false, "in_call": isInCall]
 }
 
 struct CallTalk {
@@ -110,7 +130,7 @@ struct CallTalk {
     func body(asking said: String, turnId: String, at now: Date) -> [String: Any] {
         let asked: [String: Any] = ["role": "user", "content": said, "time": Int(now.timeIntervalSince1970)]
         var recent = Array(messages.suffix(keptMessages - 1))
-        while let first = recent.first, first["role"] as? String != "user" { recent.removeFirst() }
+        while recent.count < messages.count, let first = recent.first, first["role"] as? String != "user" { recent.removeFirst() }
         var made = base
         made["messages"] = instructions + recent + [asked]
         made["turn_id"] = turnId
@@ -124,15 +144,21 @@ struct CallTalk {
 }
 
 enum JobState: Equatable {
-    case running(speech: String)
+    case running(speech: String, busyLine: BusyLine? = nil)
     case done(answer: String, speech: String)
     case failed(String)
+}
+
+private func busyLine(of job: [String: Any]) -> BusyLine? {
+    let hasBegun = !(job["speech"] as? String ?? "").isEmpty || !(job["partial"] as? String ?? "").isEmpty
+    guard !hasBegun, let line = job["busy_line"] as? [String: Any], let id = line["id"] as? Int, let text = line["text"] as? String else { return nil }
+    return BusyLine(id: id, text: text)
 }
 
 func readJob(_ job: [String: Any]) -> JobState {
     let speech = job["speech"] as? String ?? ""
     switch job["status"] as? String {
-    case "running": return .running(speech: speech)
+    case "running": return .running(speech: speech, busyLine: busyLine(of: job))
     case "done":
         let answer = job["answer"] as? String ?? ""
         return .done(answer: answer, speech: speech.isEmpty ? withoutPhoneAction(answer) : speech)

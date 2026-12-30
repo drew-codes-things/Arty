@@ -121,7 +121,20 @@
             </intent-filter>
         </service>
 
+        <service
+            android:name=".phone.ScreenService"
+            android:enabled="false"
+            android:exported="true"
+            android:label="Arty: work other apps"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/screen_service" />
+        </service>
+
         <!-- Approve / Deny buttons on approval notifications. -->
         <receiver android:name=".notify.DecisionReceiver" android:exported="false" />
+        <receiver android:name=".notify.CheckInReceiver" android:exported="false" />
     </application>
 </manifest>

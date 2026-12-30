@@ -222,7 +222,7 @@ def test_the_wake_check_is_primed_with_the_shared_list_s_first_name(tmp_path):
 
 def test_the_shared_list_s_name_switches_her_off(tmp_path):
     wake_list = jarvis_list(tmp_path)
-    senses, output = HeardSenses("Jarvis off."), Quiet()
+    senses, output = HeardSenses("Jarvis, turn off."), Quiet()
     assistant = arty_voice.Assistant(senses, output, None, wake_list=wake_list)
     asyncio.run(assistant.handle_utterance(bytes(WHISPER_RATE * 2)))
     assert output.wake_states == [False]
@@ -249,7 +249,7 @@ def test_a_spotted_wake_word_without_the_name_in_the_text_falls_back_to_whisper(
 
 
 def test_a_spotted_switch_phrase_turns_the_wake_word_off():
-    used, acted, output, assistant = run_turn(Spotter(True), live_utterance("Hey Arty off"))
+    used, acted, output, assistant = run_turn(Spotter(True), live_utterance("Hey Arty, turn off"))
     assert output.wake_states == [False]
     assert not assistant.wake_enabled
     assert acted == [] and used == []

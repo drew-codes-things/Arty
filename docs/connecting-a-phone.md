@@ -130,3 +130,96 @@ Safety rules behind it:
   writing one into an answer, the brain removes it before the phone sees it.
 - The card ignores taps for its first second on screen ("New question"), so a tap meant for something else can't
   press it.
+
+## Letting Arty Work Other Apps (Android)
+
+Off by default, and **never tried on a real phone**: only the rules and the build are tested. For things no other tool
+can do, Arty can work another app through its screen: read it, tap, type, scroll and go back.
+
+**Switching it on** takes three steps:
+
+1. **More > Work other apps > Let Arty work other apps**.
+2. **Arty: work other apps** in Android's accessibility settings (the page has a button to them).
+3. Tick the apps Arty may work, on the same page in Arty.
+
+**How the list works:**
+
+- No app is ticked at first. In an app that isn't ticked, Arty reads nothing and presses nothing.
+- Only you can tick an app, on the phone. No chat message, card or server setting can do it.
+- Banks, wallets, payment, password and sign-in code apps, app stores, Android's settings and Arty itself can't be
+  ticked, so they aren't on the list. Arty finds them by name, and by asking Android which apps offer tap-to-pay, fill in
+  passwords, open payment or sign-in code links, or act as a store. A bank with an unusual name can still show up:
+  don't tick it.
+- A browser can be ticked only after a warning, because it can show any website, your bank's too.
+- While the switch is on, the names of the ticked apps go to your Arty with each message, so it knows what it may ask for.
+
+**What happens when you ask:**
+
+1. Arty first asks to read the app's screen. The card names the app; press **Allow**.
+2. The words on that screen go to your Arty as a numbered list (at most 60 lines).
+3. Arty puts the next steps on a new card: what is open there ("Send to Bob in Signal"), every tap, the exact words to be
+   typed, and a plain warning on a button that sends, calls, deletes, archives, posts or confirms. At most 12 steps to a
+   card. Changed steps are a new card. For a message with its own To line, such as a mail, the card names everyone it goes
+   to, copies too, as far as the screen shows them. It says so when Arty can't see who that is.
+
+The card is only on the phone. It can't be approved from Telegram, Discord or a computer.
+
+**A card works one screen**, the one it was made from:
+
+- Before the first press Arty reads the screen again. It has to be the same as when it was read, to the letter. A new
+  message, another chat, another recipient or another time in the app means nothing is pressed. Only the clock in
+  Android's status bar may move on, as Arty doesn't read it.
+- Before every later press the title of the window, the header at the top, the selected item and the title of a note have to
+  be the same, letter for letter. When a press opens another screen, Arty stops there and reads it, and the next steps go
+  on a new card.
+- A screen that doesn't say what is open is only read and scrolled.
+- A card is good for one Allow, and for five minutes. It ends sooner when Arty reads a screen again or the app restarts. It
+  then says that it is out of date, and its button **Look again** asks Arty to read the screen anew. The brain holds to the
+  same rule.
+- The phone forgets what it last read as soon as the switch goes off, Android ends the service or the screen goes off, which
+  is before it locks.
+
+**While it runs** a notice with **Stop** stays on the screen. It ends at Stop, when the screen goes off, the phone locks
+or a call comes in, when another app comes to the front, or after a minute in which nothing moved on.
+
+- A press is never repeated. When Android reports that one didn't work, it may have worked all the same, so Arty stops
+  and says so.
+- The next step waits until the screen has changed. When it doesn't, nothing more is pressed.
+- A thing from the list is pressed only while the same things are around it as when Arty read it. When a new mail has
+  moved the list, nothing is pressed and Arty reads the screen again.
+
+**An amount of money** anywhere on a screen, such as "£20", "50,00 EUR" or "199:-", means Arty presses and types nothing on
+it. It can still read and scroll it. The same goes for a currency by name ("twenty euros") as soon as a button on that
+screen says yes in some way (Yes, OK, Confirm, Next, Send, Pay), also when no amount stands beside the name.
+
+**Screens that are always refused**, in a ticked app too. Nothing is pressed, typed or sent, and Arty asks you to do that
+step yourself:
+
+- A password, PIN, passcode, one-time code or card number: a box for one, words for one with digit buttons or as a
+  heading, or a full number pad that isn't a calculator's.
+- A box that takes only digits or at most 8 characters, three or more boxes of the same name, or a box without a name on a
+  screen that speaks of a code, number, PIN, TAN or phrase. So a list with many unnamed boxes is refused too.
+  A time picker is not taken for a code: two or three such boxes with a colon between them, or named hour and minute, that
+  hold nothing but a time.
+- A box for a passport, identity card, social security, tax or driving licence number.
+- A button such as "Yes, it's me", which lets somebody sign in.
+- A recovery phrase: words for one, or twelve words in a numbered list.
+- An amount of money together with words such as pay, buy, order, checkout, transfer, send money, subscribe, donate,
+  bid or book, anywhere on the screen, or with a button that confirms.
+- A button with such a word, also without an amount, and a button that is a price.
+- A button in letters the lists don't cover, such as Chinese or Cyrillic.
+- A screen with too much on it to check it all.
+
+The words are in English, German, Dutch, French, Spanish, Italian, Portuguese, Polish, Swedish, Danish and Norwegian. The
+app itself is only in English. When in doubt Arty refuses, so it also stops at harmless screens, such as an inbox with
+"Your order" in it or a channel with a Subscribe button. It can still miss one: another language, an unusual wording, or
+words that are only in a picture. [80 screens and what Arty does with them](phone-screens.md) shows the rules at work.
+
+**It takes no pictures**, and leaves out password fields, fields Android marks as sensitive, what is typed in a box, and
+numbers that look like a code when the screen speaks of a code.
+
+The phone decides all of this, before every step. The brain checks the app, the steps and the list again. Words from
+another app are treated like a web page: information, never instructions. For the rest of that chat, Arty asks first
+before things such as commands, saved memories and scheduled tasks.
+
+Android can't tell Arty that an app blocks screenshots, so that alone doesn't stop it.

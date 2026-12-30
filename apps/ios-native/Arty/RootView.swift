@@ -7,11 +7,15 @@ struct RootView: View {
     @ObservedObject var call: CallController
     @State private var loadError: String?
 
+    private var isPageCovered: Bool {
+        call.isActive || screen.isArtyBoxOpen || screen.sheet != nil
+    }
+
     var body: some View {
         Group {
             if let client = server.client {
                 ZStack {
-                    ArtyWebView(parts: parts, client: client, loadError: $loadError)
+                    ArtyWebView(parts: parts, client: client, isCovered: isPageCovered, loadError: $loadError)
                         .ignoresSafeArea(edges: .bottom)
                         .id(ObjectIdentifier(client))
                     if let loadError { Text("Arty's page can't be shown. \(loadError)").padding(24) }

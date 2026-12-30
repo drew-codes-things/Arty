@@ -66,9 +66,11 @@ class TheRequestField(unittest.TestCase):
 
     def test_json_and_tool_requests_are_told_apart(self):
         for request in ({"response_format": {"type": "json_object"}}, {"response_format": {"type": "json_schema"}},
-                        {"response_format": "json"}, {"format": "json"}, {"format": {"type": "object"}}, {"tools": [{"type": "function"}]}):
+                        {"response_format": "json"}, {"format": "json"}, {"format": {"type": "object"}}, {"tools": [{"type": "function"}]},
+                        {"format": {"anyOf": [{"type": "object"}]}}, {"format": {"$ref": "#/a"}}, {"format": "text", "response_format": "json"}, {"format": "text", "tools": [{"type": "function"}]}):
             self.assertTrue(reply_tags.wants_structured_output(request), request)
-        for request in ({}, {"response_format": {"type": "text"}}, {"response_format": None}, {"tools": []}, {"format": None}):
+        for request in ({}, {"response_format": {"type": "text"}}, {"response_format": None}, {"tools": []}, {"format": None},
+                        {"format": "text"}, {"format": ""}, {"format": {"type": "text"}}, {"format": "text", "response_format": {"type": "text"}}):
             self.assertFalse(reply_tags.wants_structured_output(request), request)
 
 

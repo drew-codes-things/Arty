@@ -14,6 +14,7 @@ from test_code_in_the_reply import COMPUTER, CODE_REQUESTS, COMPUTER_REQUESTS  #
 from test_review_tonight import FakeHub, FakeEngine, calls, run_agent, said, tool  # noqa: E402
 
 import run_requests  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 DEPLOYED_WINDOW = json.loads((Path(__file__).resolve().parents[1] / "brain.json").read_text())["options"]["num_ctx"]
 

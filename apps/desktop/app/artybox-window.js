@@ -6,8 +6,11 @@ const ARTYBOX_PATH = '/artybox/';
 const NATIVE_SEARCH = '?native=1';
 const KEYED_PATHS = new Set(['/v1/chat/completions', '/v1/artybox/character', '/v1/artybox/characters']);
 const KEYED_CHARACTER_PATH = /^\/v1\/artybox\/characters\/[0-9a-f]{16}$/;
-const KEYED_GET_PATH = '/v1/artybox/jobs';
-const KEYED_POST_PATH = /^\/v1\/(speech|chat\/turns\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/stop)$/;
+const KEYED_GET_PATHS = new Set(['/v1/artybox/jobs', '/v1/artybox/addons', '/v1/artybox/memory', '/v1/artybox/memory/facts']);
+const KEYED_ADDON_PATH = /^\/v1\/artybox\/addons\/[0-9a-f]{16}$/;
+const KEYED_FACT_PATH = /^\/v1\/artybox\/memory\/facts\/[0-9a-f]{32}$/;
+const KEYED_FACT_METHODS = new Set(['PATCH', 'DELETE']);
+const KEYED_POST_PATH = /^\/v1\/(speech|artybox\/memory\/undo|chat\/turns\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/stop)$/;
 const DESKTOP_PRELOAD = path.join(__dirname, 'artybox-preload.js');
 const KEY_HEADER = 'Authorization';
 const ACCESS_HEADERS = ['CF-Access-Client-Id', 'CF-Access-Client-Secret'];
@@ -56,11 +59,19 @@ function isPlainPath(url) {
 }
 
 function isKeyedGet(url, method) {
-  return method === 'GET' && isPlainPath(url) && url.pathname === KEYED_GET_PATH;
+  return method === 'GET' && isPlainPath(url) && (KEYED_GET_PATHS.has(url.pathname) || KEYED_ADDON_PATH.test(url.pathname));
 }
 
 function isKeyedPost(url, method) {
   return method === 'POST' && isPlainPath(url) && KEYED_POST_PATH.test(url.pathname);
+}
+
+function isKeyedFactChange(url, method) {
+  return KEYED_FACT_METHODS.has(method) && isPlainPath(url) && KEYED_FACT_PATH.test(url.pathname);
+}
+
+function isKeyed(url, method) {
+  return isKeyedPath(url.pathname) || isKeyedGet(url, method) || isKeyedPost(url, method) || isKeyedFactChange(url, method);
 }
 
 function handedHeaders(raw) {
@@ -90,7 +101,7 @@ function createBrainAuth({ url, headers, now = Date.now }) {
     if (target === null || target.origin !== origin) return {};
     const extra = {};
     for (const name of ACCESS_HEADERS) if (proven.headers[name]) extra[name] = proven.headers[name];
-    if (isKeyedPath(target.pathname) || isKeyedGet(target, method) || isKeyedPost(target, method)) extra[KEY_HEADER] = proven.headers[KEY_HEADER];
+    if (isKeyed(target, method)) extra[KEY_HEADER] = proven.headers[KEY_HEADER];
     return extra;
   }
 

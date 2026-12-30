@@ -46,15 +46,23 @@ except Allow cards (below).
   itself off; you writing in the group starts those days again. They are kept in `group-checks.json` beside the bot.
   In your private chat, `/groupmemory` lists the groups where it is on and `/groupmemory off <number>` switches one off.
 - **Forwards** - a message you forward to Arty is someone else's words: Arty can explain or answer it, but never
-  saves it as something you said and can't change its memory on its say-so.
+  saves it as something you said and can't change its memory on its say-so. A command, a code or a yes in it does nothing.
+  The same goes for a message sent through another bot ("via @...") and for one that is only a quote.
+- **Your own photos and voice notes** - words you write under a photo or file count as yours, and so does what you say in a voice
+  note or video message you record. What is in a picture, a file or a music file doesn't, and neither does anything forwarded.
 - **Attachments** - photos, voice notes, audio, video and files go to Arty; files it makes come back as Telegram
   files.
+  An album counts as one message.
+- **Stop** - send `stop` or `/stop` while Arty is answering. In a group it has to be meant for Arty, such as `/arty stop`.
+- **After a restart** - Arty says which of your messages it didn't finish, and runs none of them again by itself. Only their numbers are
+  kept, in `unanswered.json` beside the bot.
+- **Not read** - changes to a message you already sent, and locations, contacts and polls.
 - **Fresh start** - `/new` forgets the current conversation in that chat.
 - **Owner only** - after pairing, everyone else is ignored and their messages never reach Arty, except in groups where
   group memory is on.
 - **Allow cards** - each Allow card a background job raises arrives with Allow and Deny buttons. Answer it here or
   anywhere else and the message changes to "Allowed by ...", "Denied by ...", "Withdrawn" or "Expired" and loses its
-  buttons. Which cards were sent is kept in `sent-cards.json` beside the bot.
+  buttons. Characters that turn or hide words are written out, such as `[U+202E]`. Which cards were sent is kept in `sent-cards.json` beside the bot.
 
 ---
 
@@ -73,7 +81,7 @@ except Allow cards (below).
 
    `BRAIN_URL` is optional (that's the default). `ARTY_API_KEY` is the brain's Arty API key.
 
-4. Set `ARTY_TELEGRAM_ID` in `deploy.sh` to the server's id and run `./deploy.sh`, which copies `arty_telegram.py`
+4. Set `ARTY_TELEGRAM_ID` in `deploy.sh` to the server's id and run `./deploy.sh`, which copies `arty_telegram.py` and the shared `arty_bot.py`
    there. Start the server.
 5. Pair it: send the bot `/pair <code>` with the code from `config.env`. Your user id is saved to `owner.txt`.
    After 5 wrong codes in an hour (from anyone) pairing is locked for a while, and a private `/pair` gets "Too many

@@ -120,3 +120,12 @@ def test_the_firefox_extension_passes_the_cors_check():
     assert preflight.headers.get("access-control-allow-origin") == FIREFOX_EXTENSION
     other = client.options("/browser/next", headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"})
     assert other.headers.get("access-control-allow-origin") is None
+
+
+def test_an_answer_goes_to_the_brain_with_the_card_it_is_for(monkeypatch):
+    told = []
+    monkeypatch.setattr(arty_server.brain, "decide_task", lambda *given: told.append(given) or "Approved.")
+    signed = {"X-Arty-Token": arty_server.TOKEN}
+    assert client.post("/task/7/approve", params={"card": "0123456789abcdef"}, headers=signed).json() == {"message": "Approved."}
+    assert client.post("/task/7/deny", headers=signed).status_code == 200
+    assert told == [(7, "approve", "0123456789abcdef"), (7, "deny", "")]

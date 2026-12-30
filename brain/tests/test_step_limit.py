@@ -21,6 +21,7 @@ import room  # noqa: E402
 import source_check  # noqa: E402
 import steering  # noqa: E402
 import weekly_recap  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 ASKED = "verify the garden rules with the newest version"
 ROUNDS = 4

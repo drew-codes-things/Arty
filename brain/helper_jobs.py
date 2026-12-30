@@ -11,6 +11,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+import guest_pairing
 import inbox_tidy
 import person_memory
 import plain_requests
@@ -32,7 +33,8 @@ BACKGROUND_TITLE = "Background task"
 CHAT_TITLE = "Answering a chat"
 SCHEDULED_TITLE = "Scheduled job"
 SOURCE_TITLES = {inbox_tidy.SOURCE: "Tidy the inbox", "self-heal": "Fix a server problem", "schedule": SCHEDULED_TITLE,
-                 store.VOICE_NOTE: "Record a voice note", store.PC_JOB: "Working on your PC", "plugins": "Install a plugin"}
+                 store.VOICE_NOTE: "Record a voice note", store.PC_JOB: "Working on your PC", "plugins": "Install a plugin",
+                 store.ARTY_CODE: "Coding with ArtyCode", guest_pairing.SOURCE: "Pair a guest"}
 SHOWN_TITLE_CHARS = 40
 CUT_MARK = "\u2026"
 MOST_WORDING_CHARS = 120

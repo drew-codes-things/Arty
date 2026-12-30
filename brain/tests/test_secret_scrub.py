@@ -28,10 +28,12 @@ import later_queue  # noqa: E402
 import lectures  # noqa: E402
 import main_calls  # noqa: E402
 import native_calls  # noqa: E402
+import open_page  # noqa: E402
 import reading_tools  # noqa: E402
 import scheduler  # noqa: E402
 import secret_scrub  # noqa: E402
 from api_support import ApiError  # noqa: E402
+from watched_calls import setUpModule  # noqa: E402,F401
 
 LOADED_KEY = "made-up-loaded-key-4f9a2c71e0"
 SETTINGS_PASSWORD = "made-up-settings-pass-8812ab"
@@ -63,7 +65,8 @@ AWKWARD_KINDS = (*ADVERSARIAL_UNITS, "\\", '\\"', "\\\\'", '\\"token\\":', '\\"t
 OPENINGS = {"PROSE_SECRET": "password: ", "QUOTED_FIELD": '"token": "', "COLON_FIELD": "token: '", "URL_PASSWORD": "a://", "AUTH_SCHEME": "bearer ",
             "HEADER_VALUE": "cookie", "ASSIGNED_FIELD": "token=", "OPTION_VALUE": "--token ", "ESCAPED_QUOTED_FIELD": '\\"token\\": '}
 USED_FROM_THE_START = {"WHOLE_WORDS": "match", "LOWER_THEN_UPPER": "match", "HOST_NAME": "fullmatch", "SECRET_NAME": "search", "KEY_LINE": "fullmatch",
-                       "KEY_START": "search", "KEY_END": "search"}
+                       "KEY_START": "search", "KEY_END": "search", "STANDS_FOR_A_VALUE": "match", "CALLS_OR_LOOKS_UP": "match",
+                       "DOTTED_NAME": "fullmatch", "FILE_NAME": "fullmatch", "TYPE_WITH_DIGITS": "fullmatch", "KEY_HEADER_STARTING": "fullmatch"}
 KEY_LINES = ("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7madeup0123456", "bWFkZXVwa2V5Ym9keQ0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ", "c2hvcnQ=")
 
 
@@ -597,7 +600,7 @@ class ApprovedCalls(Remembered):
         with unittest.mock.patch.object(background_tasks, "held_kinds", return_value=False), \
                 unittest.mock.patch.object(background_tasks, "approved_call_result", return_value=said):
             background_tasks.run_approved_calls(state, [{"name": "made_up_tool"}], "", lambda kept: None)
-            in_order = background_tasks.run_in_order([{"name": "made_up_tool"}])
+            in_order = background_tasks.run_in_order([{"name": "made_up_tool"}], background_tasks.Job({"messages": []}))
         self.assertNotIn(LOADED_KEY, state["messages"][0]["content"])
         self.assertNotIn(LOADED_KEY, in_order)
         self.assertIn(secret_scrub.MASK, in_order)
@@ -614,7 +617,7 @@ class ApprovedCalls(Remembered):
 class Producers(Remembered):
     def hub_answers(self, answer=None):
         said = answer if answer is not None else f"Done. The page says {LOADED_KEY} at the top."
-        routes = {name: "http://hub/made/up" for name in ("made_up_tool", agent_loop.PAGE_READER, "research__web_search",
+        routes = {name: "http://hub/made/up" for name in ("made_up_tool", open_page.PAGE_READER, "research__web_search",
                                                          "workspace__gmail_unread")}
         return (unittest.mock.patch.dict(connections.hub.routes, routes),
                 unittest.mock.patch.object(connections, "http_json", return_value=said))
@@ -657,7 +660,7 @@ class Producers(Remembered):
         routes, answer = self.hub_answers()
         with routes, answer, unittest.mock.patch.object(agent_loop.policy, "page_unknown", return_value=True), \
                 unittest.mock.patch.object(agent_loop.policy, "remember_tool_result") as remembered:
-            agent_loop.know_the_page("made_up_tool", {})
+            agent_loop.know_the_page("workspace__browser_click", {})
         self.assertNotIn(LOADED_KEY, remembered.call_args.args[2])
 
     def test_a_search_run_for_the_model_is_scrubbed(self):
@@ -688,7 +691,7 @@ class AppFacingErrors(Remembered):
         self.assertHidden(state["messages"][0]["content"])
         with unittest.mock.patch.object(background_tasks, "run_approved_call", side_effect=RuntimeError(CARRIED)), \
                 self.assertLogs(level="ERROR"):
-            self.assertHidden(background_tasks.run_in_order([{"name": "made_up_tool"}]))
+            self.assertHidden(background_tasks.run_in_order([{"name": "made_up_tool"}], background_tasks.Job({"messages": []})))
 
     def test_a_failed_job_reason_is_masked(self):
         schedule = {"id": 9, "title": "made up"}

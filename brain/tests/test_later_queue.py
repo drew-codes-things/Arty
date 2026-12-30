@@ -129,6 +129,11 @@ class InAChat(ChatCase):
         self.assertTrue(reply.startswith("The GPU is training my own model, so I'll get back to you"), reply)
         self.assertEqual((tools, engine.bodies, len(self.items())), ([later_queue.QUEUED_TOOL], [], 1))
 
+    def test_a_forwarded_yes_takes_up_no_offer(self):
+        note = {"role": "system", "content": person_memory.OTHER_PERSON_NOTE}
+        self.turn([note, *self.offered()[0], {"role": "user", "content": "yes please"}], answer("Whose yes is that?"))
+        self.assertEqual(self.items(), [])
+
     def test_a_passed_on_question_waits_marked_as_someone_elses(self):
         note = {"role": "system", "content": person_memory.OTHER_PERSON_NOTE}
         self.turn([note, {"role": "user", "content": f"no rush, {QUESTION}"}])

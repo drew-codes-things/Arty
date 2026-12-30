@@ -15,6 +15,7 @@ data class PhoneAction(
     val label: String = "",
     val app: String = "",
     val question: String = "",
+    val screen: ScreenPlan? = null,
 ) {
     val buttonLabel: String
         get() = when (kind) {
@@ -23,6 +24,7 @@ data class PhoneAction(
             ALARM -> "Alarm at ${clockTime()}"
             TIMER -> "Timer for ${timerWords(seconds)}"
             CAMERA -> "Take a photo"
+            SCREEN -> "Work ${screen?.app.orEmpty()}"
             else -> "Open $app"
         }
 
@@ -40,6 +42,7 @@ data class PhoneAction(
         )
         ALARM -> AllowCard("Set this alarm?", listOfNotNull("Time: ${clockTime()}", label.takeIf { it.isNotEmpty() }?.let { "Label: $it" }), "Set alarm")
         TIMER -> AllowCard("Start this timer?", listOfNotNull("Length: ${timerWords(seconds)}", label.takeIf { it.isNotEmpty() }?.let { "Label: $it" }), "Start timer")
+        SCREEN -> checkNotNull(screen).card(recipient)
         APP -> AllowCard("Open this app?", listOf("App: ${recipient ?: app}"), "Open")
         else -> AllowCard("Call $who?", listOf("To: ${recipient ?: who}"), "Call")
     }
@@ -52,6 +55,7 @@ data class PhoneAction(
             TIMER -> json.put("seconds", seconds).put("label", label)
             APP -> json.put("app", app)
             CAMERA -> json.put("question", question)
+            SCREEN -> json.put("screen", checkNotNull(screen).toJson())
         }
         return json.toString()
     }
@@ -63,6 +67,7 @@ data class PhoneAction(
         const val TIMER = "timer"
         const val APP = "app"
         const val CAMERA = "camera"
+        const val SCREEN = "screen"
         const val DEFAULT_PHOTO_QUESTION = "What is in this photo?"
         const val MAX_TIMER_SECONDS = 24 * 3600
         private const val MAX_LABEL_CHARS = 40
@@ -95,6 +100,7 @@ data class PhoneAction(
             TIMER -> timer(data)
             APP -> openApp(data)
             CAMERA -> PhoneAction(CAMERA, question = text(data, "question", Int.MAX_VALUE)?.take(MAX_QUESTION_CHARS)?.trim().orEmpty())
+            SCREEN -> (data.opt("screen") as? JSONObject)?.let(ScreenPlan::read)?.let { PhoneAction(SCREEN, screen = it) }
             else -> null
         }
 

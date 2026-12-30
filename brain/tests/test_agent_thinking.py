@@ -21,6 +21,7 @@ import agent_turns  # noqa: E402
 import connections  # noqa: E402
 import content_screen  # noqa: E402
 import keepalive  # noqa: E402
+import leak_guard  # noqa: E402
 import models  # noqa: E402
 
 PLAN = "The user wants main.py explained, so I should read it first."
@@ -161,6 +162,18 @@ class ReasoningOverHttp(Server):
         _, deltas, _ = self.streamed({**AGENT_HEADERS, "X-Arty-Reasoning": "1"}, thoughts=thoughts)
         sent = "".join(delta.get("reasoning_content", "") for delta in deltas)
         self.assertEqual(sent, "Once upon a time.")
+
+    def test_no_line_of_a_key_is_shown_in_the_reasoning(self):
+        lines = [f"MIIEvQIBADANBgkqhkiG9w0BAQEFAASC{number}KcwggSjAgEAAoIBAQC7mW3x" for number in range(1, 7)]
+        block = "\n".join(["-----BEGIN PRIVATE KEY-----", *lines, "-----END PRIVATE KEY-----"])
+        for spaced in ("\n", "\n\n"):
+            thoughts = [f"{line}{spaced}" for line in f"The key is here.\n{block}\nI must not show it. I will stop.".split("\n")]
+            with self.subTest(spaced=spaced):
+                _, deltas, _ = self.streamed({**AGENT_HEADERS, "X-Arty-Reasoning": "1"}, thoughts=thoughts)
+                shown = "".join(delta.get("reasoning_content", "") for delta in deltas)
+                self.assertNotIn("MIIE", shown)
+                self.assertIn(leak_guard.LEFT_OUT, shown)
+                self.assertIn("I will stop.", shown)
 
     def test_the_request_field_asks_for_it_too(self):
         asked, deltas, _ = self.streamed(AGENT_HEADERS, {"arty_reasoning": True})

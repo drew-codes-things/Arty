@@ -1,7 +1,7 @@
 """Split an LLM reply into speech and animation cues.
 
   display - text for the speech bubble
-  speech  - cleaned text for TTS (no markdown, emoji or *actions*)
+  speech  - cleaned text for TTS (no markdown, emoji or listed *actions*)
   cues    - the *actions*, mapped to animations, with their position in speech
 """
 import re
@@ -48,24 +48,51 @@ _EMOJI = re.compile(
 
 _FENCE = re.compile(r"```.*?```", re.S)
 _INLINE_CODE = re.compile(r"`([^`]*)`")
-_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
-_BULLET = re.compile(r"^\s*[-*+]\s+", re.M)
+_LINK = re.compile(r"\[((?:[^\[\]\n]|\[[^\[\]\n]*\])+)\]\(<?(?:https?://|mailto:|/|#)[^)\n]*\)")
+_BULLET = re.compile(r"^\s*[-*+]\s+(?:\[[ xX]\]\s)?", re.M)
 _HEADING = re.compile(r"^\s*#{1,6}\s*", re.M)
 _QUOTE = re.compile(r"^\s*>\s*", re.M)
 # Quoted lines are a draft for the user to copy (a post, an email): shown, not read out.
 _QUOTED_LINE = re.compile(r"^\s*>.*(?:\n|$)", re.M)
+_TIMES = re.compile(r"(?<=\d)([ ]?)\*([ ]?)(?=\d)")
 _WS = re.compile(r"\s+")
 
+_GESTURES = (r"(?:sighs|shrugs|snaps|blinks|nods|smiles|grins|smirks|laughs|chuckles|giggles|snickers|snorts|winks|yawns|"
+             r"gasps|pouts|frowns|scowls|blushes|groans|exhales)")
+_GESTURES_AND_NOUNS = r"(?:waves|beams|pauses|stretches|stares|glances|hums|thinks|leans|looks)"
+_MANNER = (r"(?: (?:[a-z]+ly|at (?:you|her|him|them)|to (?:her|him|them)sel(?:f|ves)|away|back|down|off|up|over|along|in|closer|"
+           r"forward|hello|goodbye))")
+_SURE_GESTURE = (rf"(?:{_GESTURES}{_MANNER}*|(?:tilts|shakes|cocks)(?: (?:her|his|their))? head|rolls(?: (?:her|his|their))? eyes|"
+                 r"(?:raises|arches|quirks|lifts) (?:an|her|his|their) (?:eye)?brow)")
+_GESTURE = rf"(?:{_SURE_GESTURE}|{_GESTURES_AND_NOUNS}{_MANNER}+|trails off)"
+_AND = "(?:, | and |, and )"
+_DIRECTIONS = re.compile(rf"{_GESTURE}(?:{_AND}{_GESTURE})*", re.I)
+_SURE_DIRECTIONS = re.compile(rf"{_SURE_GESTURE}(?:{_AND}{_SURE_GESTURE})*", re.I)
+_ALSO_A_NOUN = re.compile(_GESTURES_AND_NOUNS, re.I)
 _SPAN = re.compile(
-    r"\*\*(?P<bold>[^\n]+?)\*\*"
-    r"|\*(?P<italic>[^*\n]+?)\*"
-    r"|\((?P<paren>[^)\n]{1,80})\)"
-    r"|\[(?P<bracket>[^\]\n]{1,80})\]"
-    r"|\*(?P<unclosed>[^\n]+)",
-    re.M,
+    r"(?<![\w*])\*(?P<star>[^\s*][^*\n]*)\*(?![\w*])"
+    r"|\((?P<round>[^()\n]+)\)"
+    r"|\[(?P<square>[^\[\]\n]+)\]"
 )
+_BOLD = re.compile(r"\*\*(?=[^\s*])([^\n]*?[^\s*])\*\*")
+_PLURAL_ENDING = re.compile(r"(?<=\w)\((e?s)\)")
+_WORD_BEFORE = re.compile(r"\w[ \t]*\Z")
+_WORD_AFTER = re.compile(r"[ \t]*\w")
+_SMALL_WORD_AFTER = re.compile(r"[ \t]*[a-z]")
+_GREETING_AFTER = re.compile(r"[ \t]*(?:hi|hey|hello|bye|goodbye)\b")
+_SENTENCE_BEFORE = re.compile(r"(?:\A|[.!?\u2026\n])[\"'\u201d\u2019)]*(?:[ \t]|\*[^*\n]+\*)*"
+                              r"(?:(?:hi|hey|hello|bye|goodbye)(?:[ \t]+\w+)?[ \t]*)?\Z", re.I)
+_SENTENCE_AFTER = re.compile(r"[ \t]*(?:\Z|[^\s\w,;:|/])|[ \t]*\n|[ \t]*[^\W_a-z]")
+_THING = r"(?:the|an?|his|her|their|every|each|my(?! (?:bad|pleasure|god|goodness)\b))(?:[ \t]+\w+){1,2}"
+_JOINING_WORD = r"\b(?:when|whenever|if|while|until|because|and|but|as|that)[ \t]+"
+_ITS_OWN_SUBJECT_BEFORE = re.compile(r"(?:\b(?:he|she|it|who|everyone|everybody|someone|somebody|nobody)|"
+                                     rf"(?:(?:\A|[.!?\u2026\n])[ \t]*|{_JOINING_WORD}){_THING}|"
+                                     rf"{_JOINING_WORD}(?-i:[A-Z])\w+)[ \t]*\Z", re.I)
+_OPENING_WORDS_BEFORE = re.compile(r"(?:\A|[.!?,\u2026\n])[ \t]*(?:well|oh|ok|okay|alright|right|fine|sure|yeah|hm+|um+|uh+|ugh|"
+                                   r"ah+|aw+|so|but|and|anyway|look|honestly|i (?:guess|suppose|think|mean))[ \t]*\Z", re.I)
+_LIST_ITEM = "|"
 
-_RESIDUAL = str.maketrans({c: " " for c in "*_#`~<>|"})
+_RESIDUAL = str.maketrans({c: " " for c in "*_#`~<>|()[]"})
 
 
 def classify(action):
@@ -76,35 +103,45 @@ def classify(action):
     return "emote"
 
 
-_NOT_ACTION = {
-    "yes", "no", "this", "that", "these", "those", "his", "hers", "theirs",
-    "its", "us", "was", "is", "as", "less", "plus", "always", "perhaps",
-    "nothing", "everything", "anything", "something", "everyone", "anyone",
-    "someone", "please", "really", "actually", "very", "just", "never",
-    "ever", "all", "none", "obviously", "literally", "definitely",
-}
-
-_VERBISH = re.compile(r"^[a-z]+(?:s|es|ing|ed)$", re.I)
+TOOLS_NOTE_ECHO = re.compile(r"[ \t]*(?:\[\s*|<context>\s*)?(?:Tools you used or tried on their computer|"
+                             r"For your reply above, you used or tried these tools on their computer)[^\]\n<]*(?:\]|</context>)?",
+                             re.IGNORECASE)
 
 
-def _is_action(inner, kind):
-    """Is this *span* an action ("snaps", "walks off") or emphasis ("so annoying")?"""
-    if not any(char.isalpha() for char in inner):
-        return False  # "[30]", "(2)": part of the answer, not a stage direction
-    if classify(inner) != "emote":
-        return True
-    if kind == "bracket":
-        return True
-    if kind == "paren":
+_TOOLS_NOTE_WORDS = (r"(?:Tools you used or tried on their computer|"
+                     r"For your reply above, you used or tried these tools on their computer)[^\[\]<>:\n]*:")
+_TOOLS_NOTE = (rf"(?:\[[ \t]*{_TOOLS_NOTE_WORDS}(?:[^\[\]\n]|\[[^\[\]\n]*\])*(?:\]|(?=\n|\Z))"
+               rf"|<context>[ \t]*{_TOOLS_NOTE_WORDS}[^<\n]*(?:</context>|(?=\n|\Z)))")
+_WHOLE_TOOLS_NOTE = re.compile(rf"(?:\A|(?<=\n)){_TOOLS_NOTE}[ \t]*|(?<![ \t])[ \t]*{_TOOLS_NOTE}", re.I)
+
+
+def without_tools_note(text):
+    return _WHOLE_TOOLS_NOTE.sub("", text)
+
+
+def _opens_its_sentence(match):
+    return bool(_SENTENCE_BEFORE.search(_EMOJI.sub(" ", match.string[:match.start()])))
+
+
+def _stands_alone(match):
+    text, end = match.string, match.end()
+    return _opens_its_sentence(match) and bool(_SENTENCE_AFTER.match(text, end) or _GREETING_AFTER.match(text, end))
+
+
+def _is_direction(match):
+    inner = _WS.sub(" ", match[match.lastgroup]).strip()
+    if _ALSO_A_NOUN.fullmatch(inner):
+        return _stands_alone(match)
+    text, start, end = match.string, match.start(), match.end()
+    if not _DIRECTIONS.fullmatch(inner) or _ITS_OWN_SUBJECT_BEFORE.search(text, 0, start):
         return False
-
-    words = inner.split()
-    if not words:
+    goes_on = bool(_SMALL_WORD_AFTER.match(text, end))
+    if not _SURE_DIRECTIONS.fullmatch(inner):
+        return _opens_its_sentence(match) and not (inner[0].isupper() and goes_on)
+    if inner.istitle() and " " not in inner and goes_on:
         return False
-    first = words[0].strip(".,!?;:'\"").lower()
-    if first in _NOT_ACTION:
-        return False
-    return bool(_VERBISH.match(first))
+    is_inside = _WORD_BEFORE.search(text, 0, start) and _WORD_AFTER.match(text, end)
+    return not is_inside or bool(_OPENING_WORDS_BEFORE.search(text, 0, start))
 
 
 def split_reply(text):
@@ -118,37 +155,31 @@ def split_reply(text):
     quoted = "\n".join(_QUOTE.sub("", line) for line in display.splitlines() if line.lstrip().startswith(">")).strip()
     # Small models escape their asterisks (\*sighs\*) as if writing markdown.
     body = _FENCE.sub(" ", _QUOTED_LINE.sub("", display)).replace("\\*", "*")
+    body = _TIMES.sub("\\1\u00d7\\2", body)
     body = _INLINE_CODE.sub(r"\1", body)
     body = _LINK.sub(r"\1", body)
-    body = _BULLET.sub("", body)
     body = _HEADING.sub("", body)
     body = _QUOTE.sub("", body)
+    body = _BULLET.sub(_LIST_ITEM, body)
+    body = _BOLD.sub(r"\1", body)
+    body = _PLURAL_ENDING.sub(r"\1", body)
 
     speech_parts = []
     cues = []
     cursor = 0
     length = 0
 
-    for match in _SPAN.finditer(body):
-        kind = match.lastgroup
-        inner = _WS.sub(" ", match.group(kind) or "").strip()
-        if not inner:
-            continue
-
+    for match in filter(_is_direction, _SPAN.finditer(body)):
+        inner = _WS.sub(" ", match[match.lastgroup]).strip()
         before = body[cursor:match.start()]
         speech_parts.append(before)
         length += len(before)
         cursor = match.end()
-
-        if _is_action(inner, kind):
-            cues.append({
-                "action": inner,
-                "animation": classify(inner),
-                "at": length,
-            })
-        else:
-            speech_parts.append(inner)
-            length += len(inner)
+        cues.append({
+            "action": inner,
+            "animation": classify(inner),
+            "at": length,
+        })
 
     speech_parts.append(body[cursor:])
     speech = "".join(speech_parts)
@@ -184,9 +215,10 @@ LATER_MIN_CHARS = 70
 MAX_CHARS = 320
 
 _SENTENCE_END = re.compile(r"[.!?…]['\")\]]*(\s|$)|[\n]+")
+_WHOLE_SENTENCE = re.compile(r"[^\d\s.!?…][.!?…]+['\")\]]*\s*\Z")
 _SOFT_BREAK = re.compile(r"[,;:\u2014\u2013]\s|\s")
 
-_PAIRS = {"(": ")", "[": "]"}
+_PAIRS = {"(": ")", "[": "]", "<context>": "</context>"}
 
 
 def _in_quote(buf, position):
@@ -198,7 +230,7 @@ def _in_quote(buf, position):
 def _open_spans(text):
     if text.count("```") % 2:
         return True
-    if text.count("*") % 2:
+    if _TIMES.sub("", text).count("*") % 2:
         return True
     for opener, closer in _PAIRS.items():
         if text.count(opener) > text.count(closer):
@@ -243,6 +275,15 @@ class SentenceSplitter:
                 self._emitted += 1
         return out
 
+    def feed_whole_sentence(self, delta):
+        segments = self.feed(delta)
+        return segments or ([self.flush()] if self._holds_a_whole_first_sentence() else [])
+
+    def _holds_a_whole_first_sentence(self):
+        buf = self._buf
+        is_long_enough = self._emitted == 0 and len(buf.strip()) >= self._first_min
+        return is_long_enough and bool(_WHOLE_SENTENCE.search(buf)) and not _open_spans(buf) and not _in_quote(buf, len(buf))
+
     def _find_cut(self):
         buf = self._buf
         minimum = self.minimum
@@ -280,3 +321,23 @@ class SentenceSplitter:
         if segment:
             self._emitted += 1
         return segment or None
+
+
+class WrittenText:
+    def __init__(self):
+        self._arrived = ""
+        self._reached = 0
+        self._taken = 0
+
+    def feed(self, delta):
+        self._arrived += delta or ""
+
+    def reach(self, segment):
+        self._reached = self._arrived.index(segment, self._reached) + len(segment)
+
+    def take(self):
+        text = without_tools_note(self._arrived[self._taken:self._reached])
+        if not text.strip():
+            return ""
+        self._taken = self._reached
+        return text

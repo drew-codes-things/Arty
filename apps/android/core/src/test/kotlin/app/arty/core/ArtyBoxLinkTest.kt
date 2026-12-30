@@ -39,7 +39,7 @@ class ArtyBoxLinkTest {
         assertEquals(key, ArtyBoxLink.headersFor(home, homePage, "http://192.0.2.7:8081/v1/artybox/character"))
         for (other in listOf(
             "http://192.0.2.7:8081/artybox/", "http://192.0.2.7:8081/artybox/assets/x.js", "http://192.0.2.7:8081/v1/memory",
-            "http://192.0.2.7:8081/artybox/avatar.vrm", "http://192.0.2.7:8081/v1/artybox/character/x", "http://192.0.2.7:8081/v1/artybox/addons",
+            "http://192.0.2.7:8081/artybox/avatar.vrm", "http://192.0.2.7:8081/v1/artybox/character/x", "http://192.0.2.7:8081/v1/artybox/outfits",
             "http://192.0.2.7:8081/v1/chat/completions/x", "http://192.0.2.7:9999/v1/chat/completions", "https://192.0.2.7:8081/v1/chat/completions",
             "http://192.0.2.7.evil.test:8081/v1/chat/completions", "http://192.0.2.7:8081@evil.test/v1/chat/completions", "not a url",
         )) {
@@ -114,6 +114,54 @@ class ArtyBoxLinkTest {
             "http://u:p@192.0.2.7:8081/v1/artybox/jobs", "http://evil.test/v1/artybox/jobs",
         )) {
             assertTrue(ArtyBoxLink.headersFor(home, homePage, other, "GET").isEmpty(), other)
+        }
+    }
+
+    @Test
+    fun theKeyGoesToTheMemoryPanelRoutesEachWithItsOwnMethodsAndToNothingNearThem() {
+        val memory = "http://192.0.2.7:8081/v1/artybox/memory"
+        val fact = "$memory/facts/" + "0123456789abcdef".repeat(2)
+        val allowed = mapOf(
+            memory to listOf("GET"), "$memory/facts" to listOf("GET"), fact to listOf("PATCH", "DELETE"), "$memory/undo" to listOf("POST"),
+        )
+        for ((url, methods) in allowed) {
+            for (method in listOf("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "patch", "delete")) {
+                val expected = if (method in methods) mapOf("Authorization" to "Bearer k-123") else emptyMap()
+                assertEquals(expected, ArtyBoxLink.headersFor(home, homePage, url, method), "$method $url")
+            }
+            val near = listOf(
+                "$url/", "$url/x", "${url}x", "$url?via=web", "$url?", "$url#x", "$url%2Fx", url.replace("/artybox/", "/artybox//"),
+                url.replace("/v1/", "/V1/"), url.replace("memory", "%6Demory"), url.replace(":8081", ":9999"), url.replace("http:", "https:"),
+                url.replace("192.0.2.7", "192.0.2.7.evil.test"), url.replace("//", "//u:p@"), url.replace("/artybox/", "/"),
+            )
+            for (other in near) for (method in methods) {
+                assertTrue(ArtyBoxLink.headersFor(home, homePage, other, method).isEmpty(), "$method $other")
+            }
+        }
+        for (id in listOf("fact_1", "0".repeat(31), "0".repeat(33), "A".repeat(32), "0".repeat(32) + "%00", "..")) {
+            assertTrue(ArtyBoxLink.headersFor(home, homePage, "$memory/facts/$id", "DELETE").isEmpty(), id)
+        }
+    }
+
+    @Test
+    fun theKeyGoesToAGetOfTheAddOnListAndOfAnAddOnIdFromItAndToNothingNearThem() {
+        val list = "http://192.0.2.7:8081/v1/artybox/addons"
+        for (url in listOf(list, "$list/0123456789abcdef")) {
+            for (method in listOf("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "get")) {
+                val expected = if (method == "GET") mapOf("Authorization" to "Bearer k-123") else emptyMap()
+                assertEquals(expected, ArtyBoxLink.headersFor(home, homePage, url, method), "$method $url")
+            }
+            for (other in listOf(
+                "$url/", "$url/x", "${url}x", "$url?x=1", "$url?", "$url#x", "$url%2Fx", url.replace("/artybox/", "/artybox//"),
+                url.replace("/v1/", "/V1/"), url.replace("addons", "%61ddons"), url.replace(":8081", ":9999"), url.replace("http:", "https:"),
+                url.replace("192.0.2.7", "192.0.2.7.evil.test"), url.replace("//", "//u:p@"), url.replace("/artybox/", "/"),
+                url.replace("/v1/", "/artybox/v1/"),
+            )) {
+                assertTrue(ArtyBoxLink.headersFor(home, homePage, other, "GET").isEmpty(), other)
+            }
+        }
+        for (id in listOf("Red-Hat.glb", "0".repeat(15), "0".repeat(17), "A".repeat(16), "0".repeat(16) + "%00", "..", "%2e%2e")) {
+            assertTrue(ArtyBoxLink.headersFor(home, homePage, "$list/$id", "GET").isEmpty(), id)
         }
     }
 

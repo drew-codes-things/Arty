@@ -10,6 +10,7 @@ import store
 announced = threading.Condition()
 CHECK_IN_BUTTON = re.compile(r"c:(?P<id>\d{1,9}):(?P<action>[a-z]+)")
 OPENER_BUTTON = re.compile(r"o:(?P<action>[a-z]+)")
+TASK_BUTTON = re.compile(r"t:(?P<id>\d+):(?P<action>[a-z]+)(?::(?P<card>[0-9a-f]*))?")
 ANNOUNCEMENT_WAIT_SECONDS = 55  # under Cloudflare's 100 s request limit
 
 
@@ -21,11 +22,12 @@ def record_announcement(title, message, actions, urgent, category=notify.OTHER):
     if steps := [found["action"] for action in actions if (found := OPENER_BUTTON.fullmatch(str(action.get("callback", ""))))]:
         store.add_announcement(store.OPENER_KIND, title, message, actions=steps, category=category)
         return tell_the_apps()
-    task_ids = {int(a["callback"].split(":")[1]) for a in actions if str(a.get("callback", "")).startswith("t:")}
+    answers = [found for action in actions if (found := TASK_BUTTON.fullmatch(str(action.get("callback", ""))))]
+    task_ids = {int(found["id"]) for found in answers}
     kind = "approval" if task_ids else "reminder" if title.startswith(("⏰", "📅")) else "alert" if urgent else "message"
     store.add_announcement(kind, title, message, next(iter(task_ids), None),
-                           [a["callback"].split(":")[2] for a in actions if str(a.get("callback", "")).startswith("t:")],
-                           category=notify.known_category(category))
+                           [found["action"] for found in answers], category=notify.known_category(category),
+                           card=next((found["card"] for found in answers if found["card"]), ""))
     tell_the_apps()
 
 

@@ -23,25 +23,23 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from collections import defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "deps"))
+sys.path.append(str(HERE.parent / "shared"))
 
-
-def load_config(path: Path):
-    if not path.exists():
-        return
-    for line in path.read_text().splitlines():
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            key, value = line.split("=", 1)
-            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+import arty_bot  # noqa: E402
+from arty_bot import (BRAIN_TIMEOUT_SECONDS, CARD_BUTTON, CARD_BUTTONS, CARD_BUTTONS_WHEN_CUT, CARD_CUT_MARK, CARD_ID, CARD_OPEN_THE_APP,  # noqa: E402
+                      DOWNLOAD_LINK, FENCE, FENCE_LINE, GROUPS_PATH, NETWORK_ERRORS, OTHER_PERSON_NOTE, PENDING, SHARED_PLACE_NOTE, TASK_CARD_KIND,
+                      as_asked, as_history, load_config, new_cards, save_json, trimmed, trouble_line, with_unseen_shown)
 
 
 load_config(HERE / "config.env")
 
+import aiohttp  # noqa: E402
 import discord  # noqa: E402  (after the deps path and config are set up)
 from discord import app_commands  # noqa: E402
 
@@ -66,39 +64,27 @@ API_KEY = os.environ["ARTY_API_KEY"]
 BRAIN_URL = os.environ.get("BRAIN_URL", "http://127.0.0.1:8081/v1/chat/completions")
 BRAIN_BASE = BRAIN_URL.split("/v1/", 1)[0]
 CLIENT_NAME = "discord"
-DOWNLOAD_LINK = re.compile(r"!?\[([^\]]*)\]\((https?://[^)\s]+?(/arty-files/[^)\s]+))\)")
 DISCORD_FILE_BYTES = 10 * 1024 * 1024
 DISCORD_FILES_PER_MESSAGE = 10
 AVATAR_FILE = HERE / "avatar.png"
 AVATAR_STAMP = HERE / ".avatar.sha256"
 CARDS_FILE = HERE / "sent-cards.json"
 GROUP_CHECKS_FILE = HERE / "group-checks.json"
-CARD_ID = re.compile(r"[0-9a-f]{16}")
-CARD_BUTTON = re.compile(rf"c:({CARD_ID.pattern}):(allow|deny)")
-CARD_WAIT_SECONDS = 50
+UNANSWERED_FILE = HERE / "unanswered.json"
 CARD_RETRY_SECONDS = 5
 CARD_TEXT_CHARS = 1800
-CARD_HEADING = "Arty wants your OK (task #{task}):"
-CARD_CUT_MARK = "... [cut here]"
-CARD_OPEN_THE_APP = "This card is too long to show here, so it can't be allowed here. Open the Arty app to read all of it and answer."
-CARD_BUTTONS = (("Allow", "allow"), ("Deny", "deny"))
-CARD_BUTTONS_WHEN_CUT = (("Deny", "deny"),)
-TASK_CARD_KIND = "task"
-PENDING = "pending"
 VIA = "discord"
-HISTORY_MESSAGES = 8  # sent with each message: 8 to 12 (see trimmed)
-HISTORY_STEP_MESSAGES = 4
 DISCORD_LIMIT = 2000
-BRAIN_TIMEOUT_SECONDS = 900
+MARKUP_SIGNS = re.compile(r"[*_~`|\[\]<>#\\]")
 NOT_YOURS = "Arty is a personal assistant and only works for its owner."
+TOKEN_REFUSED = ("Discord doesn't know this bot token. Copy it again from the Developer Portal (your application > Bot) into DISCORD_BOT_TOKEN "
+                 "in config.env, using PufferPanel's Files tab, then start again.")
+INTENTS_REFUSED = ("Discord didn't let the bot connect. In the Developer Portal (your application > Bot) turn on the Message Content intent, and "
+                   "the Server Members intent if config.env has DISCORD_MEMBERS_INTENT=on, then start again.")
 DISCORD_NOTE = (
     "You are replying on Discord. Keep replies short (under 1800 characters unless asked for more), "
     "use Discord markdown, and no tables."
 )
-SHARED_PLACE_NOTE = "This chat is shared: other people can read Arty's replies here."
-OTHER_PERSON_NOTE = "This message passes on words written by someone other than the owner."
-PASSED_ON_FIELD = "passed_on"
-GROUPS_PATH = "/v1/groups"
 GROUP_MEMORY_ON = ("Group memory is on: from now on I remember simple things each person here tells me about themselves, only for them and only in "
                    "this group, and anyone can say \"what do you know about me here\", \"forget what I said\" or \"don't remember me\".")
 GROUP_MEMORY_OFF = "Group memory is off, and I've deleted everything I kept about people in this group."
@@ -106,6 +92,15 @@ GROUP_MEMORY_SAME = "Group memory was already {state} here."
 GROUP_MEMORY_NOT_YOURS = "Only this group's owner or the person who runs me can switch group memory."
 GROUP_MEMORY_FAILED = "I couldn't switch group memory just now. Try again in a moment."
 GROUP_ANSWER_FAILED = "I couldn't answer just now. Try again in a moment."
+RESTARTED = ("I was restarted before I finished with this message. I may have done part of what you asked for, so check before you "
+             "send it again.")
+FILE_FAILED = "I couldn't get that file from Discord to my brain, so this isn't answered. Send it again in a moment."
+FILE_TOO_BIG = "I can only take files up to 20 MB from Discord. Send it through the Arty app instead."
+MOST_ATTACHED_BYTES = 20 * 1024 * 1024
+STOPPED_TOO_LATE = "That answer is nearly finished, so I can't stop it any more."
+STOP_FAILED = "I couldn't reach my brain to stop it. Send stop again in a moment."
+STOPPED = "Stopped."
+STOP_WORD = re.compile(r"/?stop[.!]*", re.IGNORECASE)
 OWNER_CHECK_SECONDS = 300
 OWNER_UNKNOWN_SECONDS = 7 * 24 * 3600
 NO_GROUPS_ON = "Group memory is off everywhere."
@@ -115,60 +110,110 @@ UNKNOWN_CHANNEL, UNKNOWN_MEMBER = 10003, 10007
 SWITCHED = "Done."
 GROUPS_HELP = "Use on:True or on:False in a channel."
 GROUPS_IN_PRIVATE_HELP = "Use /groupmemory on:False with a group from this list to switch it off there."
-GROUP_ERRORS = (OSError, http.client.HTTPException, ValueError, RuntimeError)
+LINE_ERRORS = (OSError, aiohttp.ClientError)
+GROUP_ERRORS = (aiohttp.ClientError, *NETWORK_ERRORS)
+SEND_AGAIN_SECONDS = (2, 5, 15)
+BAD_REQUEST = 400
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("arty-discord")
 histories: dict[str, list] = defaultdict(list)
+running_turns: dict[str, list[str]] = defaultdict(list)
+unheard: dict[str, str] = {}
 group_histories: dict[tuple[str, int], list] = defaultdict(list)
 groups_with_memory: set[str] = set()
 groups_lock = asyncio.Lock()
 owner_seen: dict[int, float] = {}
 
 
-def as_history(asked: dict, passes_on: bool) -> dict:
-    return {**asked, PASSED_ON_FIELD: True} if passes_on else asked
-
-
-def trimmed(history: list) -> list:
-    """Cuts the conversation back to HISTORY_MESSAGES in one go once it's grown by HISTORY_STEP_MESSAGES.
-    Its start then stays put for a few messages, so the brain's cached prompt stays valid; dropping the
-    oldest message every time would make the model re-read the whole conversation on every message."""
-    return history[-HISTORY_MESSAGES:] if len(history) > HISTORY_MESSAGES + HISTORY_STEP_MESSAGES else history
-
-
 def ask_brain(messages: list[dict], channel_key: str) -> str:
-    body = json.dumps({"model": "Arty", "messages": messages, "client": CLIENT_NAME, "chat_id": f"{CLIENT_NAME}-{channel_key}",
-                       "from_owner": True}).encode()
-    request = urllib.request.Request(BRAIN_URL, data=body, headers={"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"})
-    with urllib.request.urlopen(request, timeout=BRAIN_TIMEOUT_SECONDS) as response:
-        return json.loads(response.read())["choices"][0]["message"]["content"].strip() or "(no reply)"
+    turn_id = uuid.uuid4().hex
+    running_turns[channel_key].append(turn_id)
+    try:
+        return arty_bot.ask_brain(BRAIN_URL, API_KEY, CLIENT_NAME, messages, channel_key, turn_id)
+    finally:
+        running_turns[channel_key].remove(turn_id)
+
+
+def stop_turns(channel_key: str) -> str:
+    stopped = []
+    for turn_id in list(running_turns[channel_key]):
+        try:
+            status, body = brain_call("POST", f"/v1/chat/turns/{turn_id}/stop", {"chat_id": f"{CLIENT_NAME}-{channel_key}"})
+        except GROUP_ERRORS as error:
+            log.warning("couldn't stop an answer: %s", error)
+            return STOP_FAILED
+        if status != 200:
+            log.warning("the brain answered %s when stopping an answer", status)
+            return STOP_FAILED
+        stopped.append(bool(body.get("stopped")))
+    return STOPPED if any(stopped) else STOPPED_TOO_LATE
 
 
 FORWARD_REFERENCE = "forward"
+TYPED_KINDS = ("default", "reply")
+
+
+def kind_of(found) -> str:
+    return str(getattr(found, "type", "")).rsplit(".", 1)[-1]
 
 
 def passes_on_words(message) -> bool:
-    reference = getattr(message, "reference", None)
-    is_forward = str(getattr(reference, "type", "")).rsplit(".", 1)[-1] == FORWARD_REFERENCE
+    is_forward = kind_of(getattr(message, "reference", None)) == FORWARD_REFERENCE
     return bool(getattr(message, "message_snapshots", None)) or is_forward
+
+
+def is_vouched_for(message) -> bool:
+    return kind_of(message) in TYPED_KINDS and not passes_on_words(message)
+
+
+def answers_another(message, history: list) -> bool:
+    if (reference := getattr(message, "reference", None)) is None:
+        return False
+    replied = getattr(reference, "resolved", None)
+    is_from_arty = getattr(getattr(replied, "author", None), "id", None) == client.user.id
+    return not is_from_arty or not arty_bot.is_from_the_last_answer(getattr(replied, "content", "") or "", history)
 
 
 def system_note(shared: bool = False, passes_on: bool = False) -> str:
     return "\n\n".join([DISCORD_NOTE, *([SHARED_PLACE_NOTE] if shared else []), *([OTHER_PERSON_NOTE] if passes_on else [])])
 
 
-async def answer(channel_key: str, prompt: str, shared: bool = False, passes_on: bool = False) -> str:
+async def file_part(attached) -> dict:
+    mime = attached.content_type or "application/octet-stream"
+    file_id = await asyncio.to_thread(arty_bot.upload_to_brain, BRAIN_BASE, API_KEY, await attached.read(), attached.filename, mime)
+    return {"type": "file", "file": {"file_id": file_id, "filename": attached.filename}}
+
+
+async def answer_with_files(channel_key: str, prompt: str, attachments: list, **place) -> str:
+    if any(attached.size > MOST_ATTACHED_BYTES for attached in attachments):
+        return FILE_TOO_BIG
+    try:
+        files = [await file_part(attached) for attached in attachments]
+    except (*GROUP_ERRORS, discord.HTTPException, KeyError) as error:
+        log.error("couldn't pass a file on to Arty: %s", error)
+        unheard.setdefault(channel_key, prompt)
+        return FILE_FAILED
+    return await answer(channel_key, prompt or arty_bot.NO_WORDS, files=files, **place)
+
+
+async def answer(channel_key: str, prompt: str, shared: bool = False, passes_on: bool = False, is_vouched_for: bool = False,
+                 answers_another: bool = False, files: list = ()) -> str:
+    if running_turns[channel_key] and is_vouched_for and STOP_WORD.fullmatch(prompt):
+        return await asyncio.to_thread(stop_turns, channel_key)
     history = histories[channel_key]
-    asked = {"role": "user", "content": prompt, "time": int(time.time())}
+    content = [{"type": "text", "text": prompt}, *files] if files else prompt
+    asked = as_asked(content, int(time.time()), is_vouched_for, answers_another or unheard.get(channel_key, prompt) != prompt)
     messages = [{"role": "system", "content": system_note(shared, passes_on)}, *history, asked]
     try:
         reply = await asyncio.to_thread(ask_brain, messages, channel_key)
-    except (OSError, KeyError, ValueError) as error:  # OSError covers URLError, timeouts and dropped connections
+    except (OSError, http.client.HTTPException, LookupError, ValueError) as error:
         log.error("brain request failed: %s", error)
-        return f"I couldn't reach my brain just now ({error}). The AI server may be switched off."
+        unheard.setdefault(channel_key, prompt)
+        return trouble_line(error)
+    unheard.pop(channel_key, None)
     answered = {"role": "assistant", "content": reply, "time": int(time.time())}
-    histories[channel_key] = trimmed(history + [as_history(asked, passes_on), answered])
+    histories[channel_key] = trimmed(histories[channel_key] + [as_history(asked, passes_on), answered])
     return reply
 
 
@@ -195,29 +240,55 @@ async def reply_parts(reply: str) -> tuple[list[str], list[discord.File]]:
     return chunks(text) or ["(attached)"], [discord.File(io.BytesIO(data), filename=name) for name, data in files]
 
 
+async def until_sent(send, content: str, files: list, **options):
+    for wait in SEND_AGAIN_SECONDS:
+        try:
+            return await send(content, **options, **({"files": files} if files else {}))
+        except LINE_ERRORS as error:
+            log.warning("sending again after a dropped line: %s", error)
+            await asyncio.sleep(wait)
+            rewind(files)
+    return await send(content, **options, **({"files": files} if files else {}))
+
+
+def rewind(files: list) -> None:
+    for file in files:
+        file.reset()
+
+
+async def send_reply(message, content: str, files: list) -> None:
+    try:
+        await until_sent(message.reply, content, files, mention_author=False)
+    except discord.HTTPException as error:
+        if error.status != BAD_REQUEST:
+            raise
+        log.warning("couldn't answer under the message, so it goes without it: %s", error)
+        rewind(files)
+        await until_sent(message.channel.send, content, files)
+
+
+def open_fence(text: str) -> str:
+    opening = ""
+    for line in text.split("\n"):
+        if FENCE_LINE.fullmatch(line):
+            opening = "" if opening else line
+    return opening
+
+
 def chunks(text: str) -> list[str]:
-    """Split a reply into Discord-sized messages, preferring line breaks."""
-    parts = []
+    parts, room = [], DISCORD_LIMIT - len(f"\n{FENCE}")
     while len(text) > DISCORD_LIMIT:
-        cut = text.rfind("\n", 0, DISCORD_LIMIT)
-        cut = cut if cut > DISCORD_LIMIT // 2 else DISCORD_LIMIT
-        parts.append(text[:cut])
-        text = text[cut:].lstrip("\n")
+        line_end = text.rfind("\n", 0, room)
+        cut = line_end if line_end > room // 2 else room
+        part, text = text[:cut], text[cut:].lstrip("\n")
+        opening = open_fence(part)
+        parts.append(f"{part}\n{FENCE}" if opening else part)
+        text = f"{opening}\n{text}" if opening else text
     return parts + [text] if text else parts
 
 
 def brain_call(method: str, path: str, body: dict | None = None, http_timeout: int = 30) -> tuple[int, dict]:
-    data = json.dumps(body).encode() if body is not None else None
-    request = urllib.request.Request(f"{BRAIN_BASE}{path}", data=data, method=method,
-                                     headers={"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"})
-    try:
-        with urllib.request.urlopen(request, timeout=http_timeout) as response:
-            return response.status, json.loads(response.read() or b"{}")
-    except urllib.error.HTTPError as error:
-        try:
-            return error.code, json.loads(error.read() or b"{}")
-        except ValueError:
-            return error.code, {}
+    return arty_bot.brain_call(BRAIN_BASE, API_KEY, method, path, body, http_timeout)
 
 
 class GroupMemoryIsOff(RuntimeError):
@@ -470,32 +541,31 @@ async def follow_groups() -> None:
 
 
 def answer_card(card_id: str, answer: str) -> tuple[str, dict | None]:
-    try:
-        status, body = brain_call("POST", f"/v1/allow-cards/{card_id}/{answer}", {"via": VIA})
-    except (OSError, ValueError) as error:
-        return f"Couldn't reach the AI server ({error}).", None
-    card = body.get("card") if isinstance(body.get("card"), dict) else None
-    message = body.get("message") if isinstance(body.get("message"), str) else ""
-    if not message and isinstance(body.get("error"), dict):
-        message = str(body["error"].get("message") or "")
-    return message or (card or {}).get("line") or f"Error {status}", card
+    return arty_bot.answer_card(brain_call, VIA, card_id, answer)
+
+
+def as_written(words: str) -> str:
+    return re.sub("`(?=`)", "`\u200b", with_unseen_shown(words))
+
+
+def without_markup(words: str) -> str:
+    return f"{FENCE}\n{words}\n{FENCE}" if MARKUP_SIGNS.search(words) else words
 
 
 def is_too_long_to_show(card: dict) -> bool:
-    return len(str(card.get("text", ""))) > CARD_TEXT_CHARS
+    return len(as_written(str(card.get("text", "")))) > CARD_TEXT_CHARS
 
 
 def shown_words(card: dict) -> str:
     if not is_too_long_to_show(card):
-        return str(card.get("text", ""))
-    words, room = str(card.get("short") or card["text"]), CARD_TEXT_CHARS - len(CARD_OPEN_THE_APP) - len("\n\n")
+        return without_markup(as_written(str(card.get("text", ""))))
+    words, room = as_written(str(card.get("short") or card["text"])), CARD_TEXT_CHARS - len(CARD_OPEN_THE_APP) - len("\n\n")
     kept = words if len(words) <= room else words[:room - len(CARD_CUT_MARK)] + CARD_CUT_MARK
-    return f"{kept}\n\n{CARD_OPEN_THE_APP}"
+    return f"{without_markup(kept)}\n\n{CARD_OPEN_THE_APP}"
 
 
 def card_text(card: dict) -> str:
-    text = f"{CARD_HEADING.format(task=card.get('task_id'))}\n{shown_words(card)}"
-    return text if card.get("state") == PENDING else f"{text}\n\n**{card.get('line', '')}**"
+    return arty_bot.card_text(card, shown_words(card), closed="**{line}**")
 
 
 def card_view(card_id: str, buttons=CARD_BUTTONS):
@@ -507,19 +577,11 @@ def card_view(card_id: str, buttons=CARD_BUTTONS):
 
 
 def load_sent_cards() -> dict:
-    try:
-        saved = json.loads(CARDS_FILE.read_text())
-    except (FileNotFoundError, ValueError):
-        return {"last": 0, "sent": {}}
-    if not isinstance(saved, dict) or not isinstance(saved.get("sent"), dict) or not isinstance(saved.get("last"), int):
-        return {"last": 0, "sent": {}}
-    return saved
+    return arty_bot.load_sent_cards(CARDS_FILE)
 
 
 def save_sent_cards(state: dict) -> None:
-    pending = CARDS_FILE.with_name(CARDS_FILE.name + ".tmp")
-    pending.write_text(json.dumps(state))
-    os.replace(pending, CARDS_FILE)
+    save_json(CARDS_FILE, state)
 
 
 async def close_card_message(channel_id: int, message_id: int, card: dict) -> None:
@@ -542,19 +604,14 @@ async def show_card(card: dict, sent: dict, owner) -> None:
 
 
 async def follow_cards_once(state: dict) -> None:
-    status, body = await asyncio.to_thread(brain_call, "GET", f"/v1/allow-cards?after={state['last']}&wait={CARD_WAIT_SECONDS}",
-                                           None, CARD_WAIT_SECONDS + 30)
-    if status != 200:
-        raise RuntimeError(f"the brain answered {status} for Allow cards")
+    cards, last = await asyncio.to_thread(new_cards, brain_call, state["last"])
     owner = await client.fetch_user(OWNER_ID)
-    for card in body.get("cards") or []:
-        if not isinstance(card, dict):
-            continue
+    for card in cards:
         try:
             await show_card(card, state["sent"], owner)
         except discord.HTTPException as error:
             log.warning("couldn't send or update an Allow card: %s", error)
-    state["last"] = max(state["last"], int(body.get("last") or 0))
+    state["last"] = last
     save_sent_cards(state)
 
 
@@ -563,7 +620,7 @@ async def follow_cards() -> None:
     while True:
         try:
             await follow_cards_once(state)
-        except (OSError, ValueError, RuntimeError, discord.HTTPException) as error:
+        except (*GROUP_ERRORS, discord.HTTPException) as error:
             log.warning("following Allow cards failed: %s", error)
             await asyncio.sleep(CARD_RETRY_SECONDS)
 
@@ -608,11 +665,11 @@ async def arty(interaction: discord.Interaction, prompt: str, private: bool = Fa
     if in_group:
         reply = await answer_in_group(interaction.guild, interaction.channel_id, interaction.user, prompt, own_words=True, private=private)
     if reply is None:
-        reply = await answer(f"channel-{interaction.channel_id}", prompt, shared=not private) if is_owner else NOT_YOURS
+        reply = await answer(f"channel-{interaction.channel_id}", prompt, shared=not private, is_vouched_for=True) if is_owner else NOT_YOURS
     parts, files = await reply_parts(reply)
     for index, part in enumerate(parts):
         last = index == len(parts) - 1
-        await interaction.followup.send(part, ephemeral=private, **({"files": files} if last and files else {}))
+        await until_sent(interaction.followup.send, part, files if last else [], ephemeral=private)
 
 
 @tree.command(name="groupmemory", description="Remember what each person here says about themselves (server owner only)")
@@ -645,7 +702,37 @@ async def ask_about_message(interaction: discord.Interaction, message: discord.M
               "Explain it or draft a reply to it, whichever is more useful.")
     reply = await answer(f"menu-{interaction.channel_id}", prompt, passes_on=True)
     for part in chunks(reply):
-        await interaction.followup.send(part, ephemeral=True)
+        await until_sent(interaction.followup.send, part, [], ephemeral=True)
+
+
+unanswered: list[list[int]] = []
+
+
+def note_unanswered(message, is_waiting: bool) -> None:
+    (unanswered.append if is_waiting else unanswered.remove)([message.channel.id, message.id])
+    try:
+        save_json(UNANSWERED_FILE, unanswered)
+    except OSError as error:
+        log.warning("couldn't keep which messages are waiting for an answer: %s", error)
+
+
+def take_unanswered() -> list[tuple[int, int]]:
+    try:
+        places = [(int(channel_id), int(message_id)) for channel_id, message_id in json.loads(UNANSWERED_FILE.read_text())]
+    except (FileNotFoundError, ValueError, TypeError):
+        return []
+    UNANSWERED_FILE.unlink()
+    return places
+
+
+async def tell_about_the_restart(places: list[tuple[int, int]]) -> None:
+    for channel_id, message_id in places:
+        try:
+            channel = client.get_channel(channel_id) or await client.fetch_channel(channel_id)
+            question = discord.MessageReference(message_id=message_id, channel_id=channel_id, fail_if_not_exists=False)
+            await until_sent(channel.send, RESTARTED, [], reference=question)
+        except (*LINE_ERRORS, discord.HTTPException) as error:
+            log.warning("couldn't say that a message went unanswered: %s", error)
 
 
 @client.event
@@ -660,22 +747,35 @@ async def on_message(message: discord.Message):
     if not is_dm and client.user not in message.mentions:
         return
     prompt = re.sub(rf"<@!?{client.user.id}>", "", message.content).strip()
-    if not prompt:
+    attachments = [] if in_group else message.attachments
+    if not prompt and not attachments:
         return
     if not is_owner and not (in_group and await owner_is_here(message.guild)):
         return
+    if is_owner:
+        note_unanswered(message, is_waiting=True)
+    try:
+        await reply_to_message(message, prompt, attachments, in_group, is_owner)
+    finally:
+        if is_owner:
+            note_unanswered(message, is_waiting=False)
+
+
+async def reply_to_message(message, prompt: str, attachments: list, in_group: bool, is_owner: bool) -> None:
     async with message.channel.typing():
         reply = None
         if in_group:
-            reply = await answer_in_group(message.guild, message.channel.id, message.author, prompt, not passes_on_words(message))
+            reply = await answer_in_group(message.guild, message.channel.id, message.author, prompt, is_vouched_for(message))
         if reply is None and not is_owner:
             return
         if reply is None:
-            reply = await answer(f"channel-{message.channel.id}", prompt, shared=not is_dm, passes_on=passes_on_words(message))
+            channel_key, is_dm = f"channel-{message.channel.id}", isinstance(message.channel, discord.DMChannel)
+            reply = await answer_with_files(channel_key, prompt, attachments, shared=not is_dm, passes_on=passes_on_words(message),
+                                            is_vouched_for=is_vouched_for(message), answers_another=answers_another(message, histories[channel_key]))
     parts, files = await reply_parts(reply)
-    await message.reply(parts[0], mention_author=False, **({"files": files} if len(parts) == 1 and files else {}))
+    await send_reply(message, parts[0], files if len(parts) == 1 else [])
     for index, part in enumerate(parts[1:], start=2):
-        await message.channel.send(part, **({"files": files} if index == len(parts) and files else {}))
+        await until_sent(message.channel.send, part, files if index == len(parts) else [])
 
 
 async def update_avatar():
@@ -726,13 +826,24 @@ async def on_raw_thread_delete(payload):
 
 @client.event
 async def on_ready():
+    cut_off = [] if following_cards else take_unanswered()
     synced = await tree.sync()
     log.info("logged in as %s; %d commands synced; owner %s", client.user, len(synced), OWNER_ID)
     await update_avatar()
     if not following_cards:
         following_cards.append(asyncio.create_task(follow_cards()))
         following_cards.append(asyncio.create_task(follow_groups()))
+        await tell_about_the_restart(cut_off)
+
+
+def main() -> None:
+    try:
+        client.run(TOKEN, log_handler=None)
+    except discord.LoginFailure:
+        print(TOKEN_REFUSED)
+    except discord.PrivilegedIntentsRequired:
+        print(INTENTS_REFUSED)
 
 
 if __name__ == "__main__":
-    client.run(TOKEN, log_handler=None)
+    main()

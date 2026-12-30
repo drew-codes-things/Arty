@@ -26,6 +26,7 @@ import room  # noqa: E402
 import room_safety  # noqa: E402
 import safety  # noqa: E402
 import starfire_rules  # noqa: E402
+import turn_limits  # noqa: E402
 
 OWN_HELP = "Ring the harbour line on 0555 123 456, day or night."
 WORDS_ONLY_HELP = "Knock on the night porter's door."
@@ -272,7 +273,28 @@ class TheAddedLine(unittest.TestCase):
         self.assertEqual(crisis.with_help("Hi.", crisis_words.NOTHING, said("hello")), "Hi.")
 
 
+class JsonInAnOrdinaryChat(unittest.TestCase):
+    def test_the_line_is_always_readable_beside_it(self):
+        for answer in ('{"score": 2}', "[1, 2]", '["a", "b"]', '{"reply": {"a": 1}}', "{}", '{"mood": "low", "reply": "Hi."}', '```json\n{"score": 2}\n```',
+                       '{"call": "116 123"}', json.dumps({"note": HELP_LINE})):
+            with self.subTest(answer=answer):
+                self.assertEqual(crisis.with_help(answer, crisis_words.DESPAIR, said(DESPAIR)), f"{answer}\n\n{HELP_LINE}")
+
+    def test_help_for_another_person_is_beside_it_too(self):
+        helped = crisis.with_help('{"score": 2}', crisis_words.SOMEONE_ELSE, said(FRIEND))
+        self.assertIn("they may be in danger", helped)
+
+    def test_the_line_is_not_repeated_in_the_same_talk(self):
+        talk = said(DESPAIR, f"Hi.\n\n{HELP_LINE}", DESPAIR)
+        self.assertEqual(crisis.with_help('{"score": 2}', crisis_words.DESPAIR, talk), '{"score": 2}')
+
+
 class RepliesAProgramReads(unittest.TestCase):
+    def setUp(self):
+        asked_for_json = turn_limits.for_turn(turn_limits.Limits(wants_data=True))
+        asked_for_json.__enter__()
+        self.addCleanup(asked_for_json.__exit__, None, None, None)
+
     def helped(self, answer):
         return crisis.with_help(answer, crisis_words.DESPAIR, said(DESPAIR))
 
@@ -288,6 +310,17 @@ class RepliesAProgramReads(unittest.TestCase):
         for answer in ('{"score": 2}', '[1, 2]', '["a", "b"]', '{"reply": {"a": 1}}'):
             with self.subTest(answer=answer):
                 self.assertEqual(self.helped(answer), answer)
+
+    def test_a_reply_nested_too_deep_to_read_still_gets_the_help(self):
+        deep = f'{{"reply": "Hi.", "rows": {"[" * 10_000}{"]" * 10_000}}}'
+        for answer in (deep, f"[{deep}]", "[" * 10_000 + "]" * 10_000, "[" * 10_000):
+            with self.subTest(answer=answer[:30], length=len(answer)):
+                self.assertEqual(self.helped(answer), f"{answer}\n\n{HELP_LINE}")
+
+    def test_a_reply_that_can_be_read_but_not_written_again_still_gets_the_help(self):
+        answer = '{"reply": "Hi."}'
+        with unittest.mock.patch.object(crisis.json, "dumps", side_effect=RecursionError):
+            self.assertEqual(self.helped(answer), f"{answer}\n\n{HELP_LINE}")
 
     def test_words_in_brackets_are_not_json(self):
         for answer in ("[sighs] That sounds hard.", "{That} sounds {hard}"):

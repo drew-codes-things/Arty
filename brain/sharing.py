@@ -18,6 +18,7 @@ from pathlib import Path
 
 import connections
 import media
+import pc_takeover
 import web_host
 
 sys.path.insert(0, os.environ.get("ARTY_MCP_DIR", str(Path(__file__).resolve().parent.parent / "mcp")))
@@ -189,9 +190,11 @@ def is_private(path: str) -> bool:
     return any(f"/{folder}/" in f"{lowered}/" for folder in PRIVATE_FOLDERS) or any(part in name for part in PRIVATE_NAMES)
 
 
+@pc_takeover.scope()
 def desktop_file(path, source: str = "desktop file") -> tuple[dict, str]:
     if not str(path or "").strip():
         raise ShareError("Say which file, e.g. ~/Pictures/cat.jpg.")
+    pc_takeover.touch()
     code, real = remote.text(f"realpath -e {remote.quoted(remote.expand(str(path)))}")
     target = real.strip()
     if code != 0 or not target:
@@ -539,3 +542,4 @@ TOOLS = {
          "format": {"type": "string", "description": "one of " + ", ".join(DOCUMENT_FORMATS)}},
         ["title", "content", "format"])),
 }
+DESKTOP_TOOLS = frozenset(TOOLS) - {"send_picture"}

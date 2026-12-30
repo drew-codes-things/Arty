@@ -74,6 +74,7 @@ CHECKS_FOR_A_SEARCH = Words(CHECK, "Checking whether a search is needed", "Check
 TRIES_CODE = Words(CODE, "Trying out the code", "Tried out the code")
 LOADS_MODEL = Words(OTHER, "Loading the model", "Loaded the model")
 CHOOSES_MODEL = Words(OTHER, "Choosing the model", "Chose the model")
+NOTES_FOR_YOU = Words(OTHER, "Leaving you a note", "Left you a note", is_own=True, joins=False)
 WAITS_FOR_ENGINE = Words(OTHER, "Waiting for the engine", "Waited for the engine")
 LOOKS_IN_MEMORY = Words(MEMORY, "Looking in my memory", "Looked in my memory", is_own=True)
 SEARCHES = Words(SEARCH, "Searching the web", "Searched the web", joins=False)
@@ -120,7 +121,7 @@ TOOLS_BY_WORDS = {
     THINKS: ("sequential_thinking__sequentialthinking",),
     SEARCHES: ("research__web_search",),
     LOOKS_IN_SECURITY_LIBRARY: ("security_reference",),
-    READS_PAGE: ("fetch__fetch", "read_web_page", "workspace__browser_open", "workspace__browser_read", "workspace__youtube_info",
+    READS_PAGE: ("fetch__fetch", "read_web_page", "workspace__browser_open", "workspace__browser_read", "workspace__browser_listed", "workspace__youtube_info",
                  "workspace__linkedin_posts"),
     GRADES_WEBSITE: ("workspace__browser_grade",),
     CHECKS_PRICE: ("check_price",),

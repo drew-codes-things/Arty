@@ -15,9 +15,12 @@ from urllib.parse import urlsplit
 
 from process import browser
 from process import cdp
+from process import click_rules
 from process import config as cfg
 from process import home_network
 from process import learning_pages
+from process import page_target
+from process import stoppable
 
 PROFILE_FOLDER = "own-browser"
 OWN_BROWSER_PAGES = "own"
@@ -47,6 +50,7 @@ NETWORK_PREDICTION_OFF = 2
 CONTENT_SETTING_BLOCK = 2
 LOCAL_NETWORK_PERMISSIONS = ("local_network_access", "local_network", "loopback_network")
 PRIVATE_CHECK_WORLD = "arty-private-field-check"
+READING_WORLD = "arty-reading"
 SESSION_NOT_FOUND = "Session with given id not found"
 PROFILE_PREFERENCES = {
     "net": {"network_prediction_options": NETWORK_PREDICTION_OFF},
@@ -60,18 +64,43 @@ FIRST_FREE_FD = 10
 START_SECONDS = 20.0
 LOAD_SECONDS = 15.0
 STOP_SECONDS = 5.0
+FRAME_NEWS_SECONDS = 10.0
 QUIET_MS = 400
 SETTLE_LIMIT_MS = 3000
 AFTER_CLICK_SECONDS = 1.5
 SCROLL_TEXT_CHARS = 4000
 SCREENSHOT_QUALITY = 70
 FIRST_ITEM_NUMBER = 1
-ITEM_NUMBER_LIMIT = 100000
+ITEM_NUMBER_LIMIT = 9000
 HINTS = object()
 HINTS_CONSTANT = "PRIVATE_FIELD_HINTS"
 PAGE_FUNCTIONS = ("readPage", "waitForQuiet", "playersOnPage", "privateFieldFilled", "scrollPage", "clickItem", "typeInto")
 GESTURE_FUNCTIONS = ("clickItem", "typeInto")
 WHERE_EXPRESSION = "({title: document.title, url: location.href})"
+KEEP_THE_ITEMS_JS = """((page) => {
+  globalThis.artyItems = new Map(Array.from(document.querySelectorAll('[data-arty-n]')).map(el => [Number(el.getAttribute('data-arty-n')), el]));
+  return page;
+})"""
+PRESSES_ON_PAGE_JS = "((askingWords) => {" + click_rules.NAMES_JS + """
+  const items = Array.from(globalThis.artyItems || []).filter(([, el]) => el.isConnected).map(([n, el]) => ({n, name: shownName(el), kind: pressKind(el)}));
+  return {url: location.href, items};
+})"""
+PRESS_CHANGED_JS = "((askingWords, n, name, kind, address) => {" + click_rules.NAMES_JS + """
+  const kept = (globalThis.artyItems || new Map()).get(n), el = kept && kept.isConnected ? kept : null;
+  if (location.href !== address || el && (shownName(el) !== name || pressKind(el) !== kind)) return true;
+  document.querySelectorAll(`[data-arty-n="${n}"]`).forEach(other => { if (other !== el) other.removeAttribute('data-arty-n'); });
+  if (el) el.setAttribute('data-arty-n', n);
+  return false;
+})"""
+CHANGED_PRESS = "the page or that item is not what it was when Arty decided on this step, so nothing was done; read it again"
+READ_FIRST = ("Couldn't: read the page first with arty_browser_read, then {act} by an item's number in plain digits, such as 7, "
+              "or its exact label.")
+NOT_A_FIELD = "Couldn't: that is not a field to type into. Read the page and give the number of a field."
+NOT_ON_THE_PAGE = "The page Arty read has nothing by that number or name now, so it can't tell what that is."
+UNLABELLED = "(unlabelled)"
+MOST_SHOWN = 80
+MOST_ASKING_WORDS = 500
+MOST_AGREED_STEPS = 50
 PRIVATE_FIELD_REFUSAL = ("a password or payment field on this page has something typed in it, so Arty will not take a "
                          "picture of it. Read the page instead")
 UNCHECKED_FRAME_REFUSAL = ("part of this page could not be checked for password or payment fields, so Arty will not "
@@ -499,6 +528,9 @@ class OwnBrowser:
         self._hints = ""
         self.next_number = FIRST_ITEM_NUMBER
         self.numbered = {}
+        self.asking_words = []
+        self.address = ""
+        self.agreed_steps = {}
         self._last_visit = {}
         self._home_frames = {}
         self._home_answers = set()
@@ -794,8 +826,21 @@ class OwnBrowser:
         return (answer.get("result") or {}).get("value")
 
     def run_page_function(self, name, *args, session=None):
-        return self._evaluate(call_expression(self._functions[name], args, self._hints), session=session,
-                              gesture=name in GESTURE_FUNCTIONS)
+        action = call_expression(self._functions[name], args, self._hints)
+        if name in GESTURE_FUNCTIONS:
+            return self._evaluate_out_of_reach(action, gesture=True)
+        return self._evaluate(action, session=session)
+
+    def _evaluate_out_of_reach(self, expression, gesture=False):
+        tree = self._connection.call("Page.getFrameTree", session=self._session).get("frameTree") or {}
+        return self._evaluate(expression, gesture=gesture, context=self._world_in(self._session, (tree.get("frame") or {}).get("id"), READING_WORLD))
+
+    def _world_in(self, session, frame, name):
+        world = self._connection.call("Page.createIsolatedWorld", {"frameId": frame, "worldName": name}, session=session)
+        context = world.get("executionContextId")
+        if context is None:
+            raise OwnBrowserError("the browser gave no separate world to look at the page from")
+        return context
 
     def where(self):
         found = self._evaluate(WHERE_EXPRESSION) or {}
@@ -817,6 +862,8 @@ class OwnBrowser:
         wait = self._last_visit.get(site, float("-inf")) + SITE_GAP_SECONDS - time.monotonic()
         if wait > 0:
             time.sleep(wait)
+        if stoppable.is_stopped():
+            raise OwnBrowserError(browser.STOPPED_FIRST)
         self._last_visit[site] = time.monotonic()
 
     def navigate(self, url):
@@ -860,32 +907,73 @@ class OwnBrowser:
             self.started()
             self._leave_a_home_network_page()
             self.run_page_function("waitForQuiet", QUIET_MS, SETTLE_LIMIT_MS)
-            page = self.run_page_function("readPage", HINTS, self.next_number) or {}
+            reading = call_expression(self._functions["readPage"], (HINTS, self.next_number), self._hints)
+            page = self._evaluate_out_of_reach(f"{KEEP_THE_ITEMS_JS}({reading})") or {}
             self._leave_a_home_network_page()
             numbers = [item.get("n", 0) for item in page.get("items") or [] if isinstance(item.get("n"), int)]
             following = max([self.next_number - 1, *numbers]) + 1
             self.next_number = FIRST_ITEM_NUMBER if following >= ITEM_NUMBER_LIMIT else following
             page["media"] = self.run_page_function("playersOnPage") or []
             browser.remember_page(page, self.numbered)
+            self._note_what_each_item_does()
             remember_links(page)
             return page
 
-    def click(self, item, text, expected, acts):
+    def _forget_what_each_item_does(self):
+        self.address = ""
+        for item in self.numbered.values():
+            item.pop("name", None)
+            item.pop("press", None)
+
+    def _note_what_each_item_does(self):
+        self._forget_what_each_item_does()
+        self._evaluate(click_rules.MARK_SCRIPTS_JS)
+        seen = self._evaluate_out_of_reach(f"{PRESSES_ON_PAGE_JS}({json.dumps(self.asking_words)})") or {}
+        self.address = seen.get("url") or ""
+        for found in seen.get("items") or []:
+            item = self.numbered.get(found["n"])
+            if item is not None and "press" not in item:
+                item.update(name=found["name"], press=found["kind"])
+
+    def look_again(self):
+        with self._lock:
+            if not self.is_running():
+                return
+            try:
+                self._note_what_each_item_does()
+            except (OwnBrowserError, cdp.CdpError) as error:
+                print(f"[own browser] what is on the page could not be looked up, so its items count as unknown: {error}", flush=True)
+
+    def agreed_on(self, item):
+        with self._lock:
+            return {"address": self.address, **item} if "press" in item or not self.is_running() else None
+
+    def _unless_it_changed(self, agreed, name, *args):
+        if not agreed or "press" not in agreed:
+            raise OwnBrowserError(CHANGED_PRESS)
+        action = call_expression(self._functions[name], args, self._hints)
+        looked = ", ".join(json.dumps(value) for value in (self.asking_words, agreed["n"], agreed["name"], agreed["press"], agreed["address"]))
+        self._evaluate(click_rules.MARK_SCRIPTS_JS)
+        return self._evaluate_out_of_reach(f"{PRESS_CHANGED_JS}({looked}) ? {{error: {json.dumps(CHANGED_PRESS)}}} : {action}", gesture=True)
+
+    def click(self, item, text, expected, acts, agreed=None):
         with self._lock:
             self.started()
             self._leave_a_home_network_page()
-            clicked = self.run_page_function("clickItem", item, text or "", expected, acts) or {}
+            clicked = self._unless_it_changed(agreed, "clickItem", item, text or "", expected, acts) or {}
             if clicked.get("error"):
                 raise OwnBrowserError(clicked["error"])
             time.sleep(AFTER_CLICK_SECONDS)
             self._leave_a_home_network_page()
             return {"clicked": clicked.get("label"), **self.where(), "media": self.run_page_function("playersOnPage") or []}
 
-    def type(self, text, item, label, submit, expected):
+    def type(self, text, item, label, submit, expected, agreed=None):
         with self._lock:
             self.started()
             self._leave_a_home_network_page()
-            typed = self.run_page_function("typeInto", item, label or "", text, bool(submit), expected, HINTS) or {}
+            given = (item, label or "", text, bool(submit), expected, HINTS)
+            needs_a_field = item is not None or submit
+            typed = (self._unless_it_changed(agreed, "typeInto", *given) if needs_a_field else self.run_page_function("typeInto", *given)) or {}
             if typed.get("error"):
                 raise OwnBrowserError(typed["error"])
             return typed
@@ -902,11 +990,7 @@ class OwnBrowser:
                 if tab == self._session and child in self._frame_targets]
 
     def _private_field_in_frame(self, session, frame):
-        world = self._connection.call("Page.createIsolatedWorld", {"frameId": frame, "worldName": PRIVATE_CHECK_WORLD},
-                                      session=session)
-        context = world.get("executionContextId")
-        if context is None:
-            raise OwnBrowserError("the browser gave no separate world to check a frame in")
+        context = self._world_in(session, frame, PRIVATE_CHECK_WORLD)
         check = call_expression(self._functions["privateFieldFilled"], [HINTS], self._hints)
         return self._evaluate(check, session=session, context=context)
 
@@ -952,6 +1036,8 @@ class OwnBrowser:
         return None, gone
 
     def _private_field_filled(self):
+        if not self._connection.wait_until_handled(FRAME_NEWS_SECONDS) or self._left_after_an_unguarded_part():
+            return UNCHECKED_FRAME_REFUSAL
         frame_sessions = self._frame_sessions_of_arty_s_tab()
         refusal, gone = self._check_every_frame(frame_sessions)
         if refusal or not gone:
@@ -1143,11 +1229,21 @@ def arty_browser_find(words):
     return "In Arty's own browser, the items matching those words:\n" + browser.found_report(matches)
 
 
-def _numbered(item):
+def _read_target(target):
     try:
-        return _browser.numbered.get(int(item))
-    except (TypeError, ValueError):
-        return None
+        return page_target.read(target)
+    except page_target.UnclearTarget:
+        return page_target.Target("", False)
+
+
+def _numbered(item):
+    read = _read_target(str(item) if type(item) is int else item)
+    return _browser.numbered.get(int(read.text)) if read.is_item else None
+
+
+def _words_in(text):
+    read = _read_target(text)
+    return "" if read.is_item else read.text
 
 
 def _labelled(text):
@@ -1156,25 +1252,69 @@ def _labelled(text):
             if wanted and wanted in {" ".join(str(item.get(key) or "").split()).lower() for key in ("label", "also")}]
 
 
+def know_asking_words(words):
+    if isinstance(words, list) and all(isinstance(word, str) for word in words):
+        _browser.asking_words = words[:MOST_ASKING_WORDS]
+
+
+def _meant(item, text):
+    known = [_numbered(item)] if item is not None else _labelled(_words_in(text))
+    return [found for found in known if found is not None]
+
+
+def _step_key(name, item, words, text="", submit=False):
+    return json.dumps([name, item, words or "", text or "", bool(submit)], default=str)
+
+
+def _agree_on(key, item):
+    steps = _browser.agreed_steps
+    steps.pop(key, None)
+    while len(steps) >= MOST_AGREED_STEPS:
+        steps.pop(next(iter(steps)))
+    steps[key] = _browser.agreed_on(item) if item else None
+
+
+def _what_was_agreed(key, item):
+    return _browser.agreed_steps.pop(key) if key in _browser.agreed_steps else _browser.agreed_on(item) if item else None
+
+
 def arty_browser_click(item=None, text=""):
-    known = _numbered(item) if item is not None else next(iter(_labelled(text)), None)
-    if known is None:
-        return "Couldn't: read the page first with arty_browser_read, then click by an item's number or exact label."
+    agreed = _what_was_agreed(_step_key("arty_browser_click", item, text), next(iter(_meant(item, text)), None))
+    if agreed is None:
+        return READ_FIRST.format(act="click")
     capped = _page_cap_reached()
     if capped:
         return f"Couldn't: {capped}."
     try:
-        clicked = _browser.click(item, text, known.get("label") or "", known.get("acts") or "")
+        label = "" if agreed.get("label") == UNLABELLED else agreed.get("label") or ""
+        clicked = _browser.click(agreed["n"], text, label, agreed.get("acts") or "", agreed)
     except (OwnBrowserError, cdp.CdpError) as error:
         return f"Couldn't: {error}."
     details = f"Clicked: {clicked.get('clicked') or 'it'}\nNow on: {clicked.get('title', '')} ({clicked.get('url', '')})"
     return "Clicked it in Arty's own browser.\n" + browser.marked(details)
 
 
+def _field(item, label):
+    if item is not None:
+        return _numbered(item)
+    fields = [known for known in _browser.numbered.values() if known.get("kind") in browser.FIELD_KINDS]
+    wanted = click_rules.same_name(_words_in(label))
+    names = [(known, click_rules.same_name(known.get("label"))) for known in fields]
+    return next((known for known, name in names if name == wanted), None) or next((known for known, name in names if wanted and wanted in name), None)
+
+
 def arty_browser_type(text, item=None, label="", submit=False):
-    known = _numbered(item) if item is not None else None
+    needs_a_field = item is not None or click_rules.submits(text, submit)
+    agreed = None
+    if needs_a_field:
+        agreed = _what_was_agreed(_step_key("arty_browser_type", item, label, text, submit), _field(item, label))
+        if agreed is None:
+            return READ_FIRST.format(act="type")
+        if agreed.get("kind") not in browser.FIELD_KINDS:
+            return NOT_A_FIELD
     try:
-        typed = _browser.type(text, item, label, submit, (known or {}).get("label") or None)
+        known = agreed or {}
+        typed = _browser.type(text, known.get("n"), label, submit, known.get("label") or None, agreed)
     except (OwnBrowserError, cdp.CdpError) as error:
         return f"Couldn't: {error}."
     done = " and submitted it." if submit else "."
@@ -1236,19 +1376,63 @@ def _on_site():
 
 
 def needs_ok(name, args):
-    if name == "arty_browser_click":
-        known = _numbered(args.get("item")) if args.get("item") is not None else next(iter(_labelled(args.get("text"))), None)
-        if known is None:
-            return None
-        if not str(known.get("label") or "").strip():
-            return f"Let Arty click item {str(args.get('item'))[:20]} {WHERE}? It has no label to say what it does.{_on_site()}"
-        question = browser.outward_click_question(known, WHERE)
-        return question + _on_site() if question else None
-    if name == "arty_browser_type" and args.get("submit"):
-        known = _numbered(args.get("item")) if args.get("item") is not None else None
-        field = (known or {}).get("label") or args.get("label") or "the field"
-        return f"Let Arty type this into “{field}” and submit it {WHERE}?{_on_site()}\n{args.get('text', '')}"
-    return None
+    if name not in ("arty_browser_click", "arty_browser_type"):
+        return None
+    _browser.look_again()
+    if name == "arty_browser_type":
+        return _type_question(args)
+    question = _click_question(args)
+    return question + _on_site() if question else None
+
+
+def _is_unknown(item):
+    return _browser.agreed_on(item) is None
+
+
+def _type_question(args):
+    text, item, label, submit = args.get("text"), args.get("item"), args.get("label"), args.get("submit")
+    known = _field(item, label)
+    _agree_on(_step_key("arty_browser_type", item, label, text, submit), known)
+    submits, is_unknown = click_rules.submits(text, submit), known is None or _is_unknown(known)
+    is_somewhere_unknown = is_unknown and (item is not None or not label)
+    press = (known or {}).get("press") or ""
+    does = click_rules.what_enter_does(press) if submits else ""
+    is_a_search = not is_unknown and click_rules.SEARCHES in click_rules.marks_of(press) and not does
+    if not is_somewhere_unknown and (not submits or is_a_search):
+        return None
+    field = (known or {}).get("label") or label or (f"item {str(item)[:20]}" if item is not None else "the field")
+    sending = " and submit it" if submit else ", with a line break that can send it," if submits else ""
+    told = f" There, {does}." if does else f" {NOT_ON_THE_PAGE}" if is_unknown else ""
+    return f"Let Arty type this into “{field}”{sending} {WHERE}?{told}{_on_site()}\n{text or ''}"
+
+
+def _click_question(args):
+    known = _meant(args.get("item"), args.get("text"))
+    _agree_on(_step_key("arty_browser_click", args.get("item"), args.get("text")), known[0] if known else None)
+    if not known or any(map(_is_unknown, known)):
+        shown = f"item {str(args['item'])[:20]}" if args.get("item") is not None else f"“{str(args.get('text') or '')[:80]}”"
+        return f"Let Arty click {shown} {WHERE}? {NOT_ON_THE_PAGE}"
+    if args.get("item") is None and len(known) > 1 and not all(click_rules.is_plain_link(item.get("press") or "") for item in known):
+        return f"Let Arty click “{str(args.get('text'))[:80]}” {WHERE}? {len(known)} things have that name, so it can't tell which one is meant."
+    question = _press_question(known[0])
+    twins = _labelled(known[0].get("label"))
+    if question is None or len(twins) < 2:
+        return question
+    return f"{question} It is item {known[0]['n']}, one of {len(twins)} with that name."
+
+
+def _press_question(item):
+    press, acts = item.get("press") or "", item.get("acts") or ""
+    label, name = str(item.get("label") or "").strip(), str(item.get("name") or "").strip()
+    is_a_search = click_rules.SEARCHES in click_rules.marks_of(press) and acts == browser.SUBMITS_A_FORM
+    why = "" if is_a_search else browser.ASKED_KINDS.get(acts, "")
+    if not why and not click_rules.click_asks(name, press, _browser.asking_words):
+        return None
+    shown = name or ("" if label == UNLABELLED else label)
+    if not shown:
+        return f"Let Arty click item {item['n']} {WHERE}? It has no label to say what it does."
+    why = why or ("Arty can't tell what it does." if click_rules.is_unclear(press) else "That could act in your name.")
+    return f"Let Arty click “{shown if len(shown) <= MOST_SHOWN else shown[:MOST_SHOWN - 1] + '…'}” {WHERE}? {why}"
 
 
 SPECS = [

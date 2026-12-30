@@ -7,7 +7,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "assistant"))
 sys.path.insert(0, os.path.dirname(__file__))
 
-from echo_cancel import FRAME_SAMPLES, DelayTracker, EchoCanceller
+from echo_cancel import FRAME_SAMPLES, DelayTracker, EchoCanceller, LevelFollower
 from sim_audio import RATE, frames_of, level_db, room_response, speaker_to_mic, synthetic_speech
 
 
@@ -160,3 +160,62 @@ def test_noise_that_has_nothing_to_do_with_the_reference_gives_no_delay():
 def test_the_room_response_puts_its_main_peak_at_the_delay():
     response = room_response(numpy.random.default_rng(1), 0.1, 0.2)
     assert int(numpy.argmax(numpy.abs(response))) == int(0.1 * RATE)
+
+
+def heard_frames(change=1.0, person=0.0, level=0.1, count=12):
+    rng = numpy.random.default_rng(9)
+    echoes = [rng.standard_normal(FRAME_SAMPLES) * level for _ in range(count)]
+    return [(change * echo + person * rng.standard_normal(FRAME_SAMPLES), echo) for echo in echoes]
+
+
+@pytest.mark.parametrize("change", [0.25, 0.5, 1.5, 2.0, 4.0])
+def test_a_new_level_of_the_echo_is_known_from_its_first_frame(change):
+    assert LevelFollower().change(*heard_frames(change)[0]) == pytest.approx(change)
+
+
+def test_a_new_level_is_told_once_and_then_expected():
+    follower, level = LevelFollower(), 1.0
+    for mic, echo in heard_frames(2.0):
+        level *= follower.change(mic, level * echo)
+    assert level == pytest.approx(2.0)
+
+
+def test_a_person_is_never_taken_for_a_new_level():
+    follower = LevelFollower()
+    assert [follower.change(mic, echo) for mic, echo in heard_frames(person=0.2)] == [1.0] * 12
+
+
+def test_a_faint_echo_says_nothing_about_the_level():
+    follower = LevelFollower()
+    assert [follower.change(mic, echo) for mic, echo in heard_frames(0.2, level=0.002)] == [1.0] * 12
+
+
+def test_a_learned_echo_follows_the_level_at_once():
+    reference = reply_audio(8.0)
+    mic = speaker_to_mic(reference, numpy.random.default_rng(3), 0.03, 0.2, 0.5)
+    canceller = EchoCanceller()
+    before = run_canceller(canceller, reference, mic)
+    louder, spoken = frames_of(2 * mic), frames_of(reference)
+    canceller.clear_history()
+    canceller.change_level(2.0)
+    after = numpy.concatenate([canceller.cancel(heard, said) for heard, said in zip(louder, spoken)])
+    assert erle(2 * mic, after, 4, 8) > 15
+
+
+def test_the_end_of_the_last_sentence_still_rings_into_the_next_one():
+    tracker = DelayTracker()
+    tracker.move_to(tracker.margin + 2 * FRAME_SAMPLES)
+    last, silence = numpy.ones(FRAME_SAMPLES), numpy.zeros(FRAME_SAMPLES)
+    for _ in range(3):
+        tracker.push(last, silence)
+    tracker.expect_a_move()
+    assert [tracker.push(silence, silence).mean() for _ in range(3)] == [1.0, 1.0, 0.0]
+
+
+@pytest.mark.parametrize("echo_is_removed, lag", [(True, 0), (False, 0.3 * RATE)])
+def test_the_delay_is_not_moved_while_the_echo_is_being_removed(echo_is_removed, lag):
+    tracker = DelayTracker()
+    tracker.move_to(0)
+    for reference, mic in zip(*map(frames_of, delayed_echo(0.3))):
+        tracker.push(reference, mic, echo_is_removed)
+    assert tracker.lag == pytest.approx(lag, abs=0.01 * RATE)

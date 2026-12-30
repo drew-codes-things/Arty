@@ -1,6 +1,9 @@
+import signal
 import socket
 import subprocess
 import sys
+import time
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -13,6 +16,8 @@ DESKTOP_FOLDER = Path(__file__).resolve().parents[2]
 SERVER_SCRIPT = DESKTOP_FOLDER / "server" / "arty_server.py"
 OLD_TOKEN = "the-token-of-the-running-service"
 START_TIMEOUT_SECONDS = 120
+LONG_POLL_SECONDS = 40
+STOP_TIMEOUT_SECONDS = 15
 
 
 def free_port():
@@ -91,3 +96,36 @@ def test_nothing_else_can_take_a_port_the_service_has_bound():
             arty_server.bind_service_socket("127.0.0.1", port)
     finally:
         first.close()
+
+
+def open_when_ready(route, token_file, port):
+    deadline = time.monotonic() + START_TIMEOUT_SECONDS
+    while True:
+        try:
+            request = urllib.request.Request(f"http://127.0.0.1:{port}{route}", headers={"X-Arty-Token": token_file.read_text()})
+            return urllib.request.urlopen(request, timeout=START_TIMEOUT_SECONDS)
+        except OSError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.1)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows ends a program without asking it first")
+def test_the_service_stops_soon_while_the_window_waits_for_news(tmp_path):
+    port = free_port()
+    write_config(tmp_path, port)
+    token_file = tmp_path / ".arty_token"
+    environment = {"PATH": "", "HOME": str(tmp_path), "ARTY_ROOT": str(DESKTOP_FOLDER), "ARTY_DATA": str(tmp_path), "PYTHONUNBUFFERED": "1"}
+    service = subprocess.Popen([sys.executable, str(SERVER_SCRIPT)], cwd=DESKTOP_FOLDER, env=environment,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        open_when_ready("/health", token_file, port).close()
+        with socket.create_connection(("127.0.0.1", port)) as window:
+            window.sendall(f"GET /control?timeout={LONG_POLL_SECONDS} HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                           f"X-Arty-Token: {token_file.read_text()}\r\n\r\n".encode())
+            time.sleep(1)
+            service.send_signal(signal.SIGTERM)
+            service.wait(STOP_TIMEOUT_SECONDS)
+    finally:
+        service.kill()
+        service.wait()

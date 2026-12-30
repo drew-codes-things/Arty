@@ -6,6 +6,7 @@ from pathlib import Path
 
 import abilities
 import app_actions
+import auto_ask
 import calendar_feed
 import chat_search
 import connections
@@ -20,6 +21,7 @@ import own_web_apps
 import thinking_choice
 import personal
 import phone
+import pointed_text
 import policy
 import quick
 import recall_left_out
@@ -59,7 +61,7 @@ KEPT_HOME_BY_A_RULE = "One of your rules keeps that at home, and this would have
 
 
 def judging_config(config: dict) -> dict:
-    return connections.load_config() if content_rules.is_remote(config.get("model", "")) else config
+    return connections.load_config() if models.is_remote(config.get("model", "")) else config
 
 
 def needs_owner_data(said: str, client: str = "") -> bool:
@@ -142,7 +144,7 @@ def undo_last_turn(config) -> str:
         last, finished = None, None
     if last is not None and app_actions.ASKS_FIRST & set(last.get("tools") or []):
         card, nothing = app_actions.undo_card()
-        return policy.approval_question(card) if card else nothing
+        return policy.approval_question(auto_ask.in_sight(card)) if card else nothing
     if last is None or finished is None or not MAKING_TOOLS & set(last.get("tools") or []):
         return NOTHING_TO_UNDO
     return undo.undo_last(made_between=(finished - TURN_SECONDS, finished + TURN_SLACK_SECONDS))
@@ -179,23 +181,23 @@ def asks_for_something_else(said: str) -> bool:
                 or undo.is_request(said) or quick.calendar_add(said) or quick.list_add(said) or TALKED_ABOUT.search(said))
 
 
-def quick_action(said: str, after_a_question: bool = False) -> tuple[str, str] | None:
+def quick_action(said: str, after_a_question: bool = False, may_change: bool = True) -> tuple[str, str] | None:
     """(reply, what was done) for an everyday request done directly by code (reminders, calendar, lists), or None.
     A small model mangles these tool calls and then says they worked; code does them reliably."""
     if not after_a_question and greetings.is_bare_greeting(said):
         return greetings.reply(datetime.now()), "greeting"
     if REMIND_REQUEST.search(said):
         ask = reminder_ask(said)
-        if ask.has_more:
+        if ask.has_more or not may_change:
             return None
         if ask.question:
             reminder_replies.note_question(NOT_SET_AS_ASKED)
             return ask.question, "schedule_task"
         if ask.parts():
             return set_reminder(ask.parts(), bool(CHAT_APP.search(said))), "schedule_task"
-    if (cancelled := cancel_by_name(said)) is not None:
+    if may_change and (cancelled := cancel_by_name(said)) is not None:
         return cancelled, "cancel_scheduled"
-    if undo.is_request(said):
+    if may_change and undo.is_request(said):
         return undo_last_turn(connections.load_config()), "undo"
     if abilities.is_question(said):
         connections.hub.refresh()
@@ -209,9 +211,9 @@ def quick_action(said: str, after_a_question: bool = False) -> tuple[str, str] |
         connections.hub.refresh()
         if listed := quick.ip_list(connections.hub.call("homelab__proxmox_status", {})):
             return "Your servers' IP addresses:\n\n" + listed, "homelab__proxmox_status"
-    if found := quick.calendar_add(said):
+    if may_change and (found := quick.calendar_add(said)):
         return calendar_feed.add(*found), "calendar_add"
-    if found := quick.list_add(said):
+    if may_change and (found := quick.list_add(said)):
         return personal.list_add(found[1], found[0]), "list_add"
     if not REMIND_REQUEST.search(said) and not quick.MORE_THAN_ONE_THING.search(said) and \
             (honest := quick.cant_do(said, web_app_tools.is_set_up(own_web_apps.HOME_ASSISTANT))):
@@ -272,8 +274,10 @@ def solo_turn(model_name, messages, client=""):
     config = connections.load_config()
     said = user_words(message_text(next((m for m in reversed(messages) if m.get("role") == "user"), {})), client)
     earlier = content_screen.earlier_text(message_text(m) for m in messages[:-1] if m.get("role") in content_screen.GUARD_ROLES)
-    if declined := safety.check(said, config.get("crisis_help"), content_rules.safety_checks(config, model_name), earlier) \
-            or screen_review.declined(config, model_name, said, earlier):
+    kinds = content_rules.safety_checks(config, model_name)
+    if declined := safety.check(said, config.get("crisis_help"), kinds, earlier) \
+            or screen_review.declined(config, model_name, said, earlier) \
+            or pointed_text.declined({**config, "model": model_name}, said, earlier, messages, kinds):
         kind, reply = declined
         return reply, [f"safety_{kind}"], {}, None
     body = thinking_choice.for_solo_model(models.for_runner(config, {

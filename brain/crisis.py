@@ -9,6 +9,7 @@ import crisis_replies
 import crisis_turn
 import crisis_words
 import safety
+import turn_limits
 import turn_manner
 
 from archive import message_text
@@ -76,19 +77,31 @@ def is_no_reply(answer: str) -> bool:
     return not answer.strip() or answer.strip() == NOT_FOR_ME
 
 
-def with_the_line(answer: str, line: str) -> str:
+def data_in(answer: str) -> dict | list | None:
     found = JSON_REPLY.fullmatch(answer)
     try:
-        told = json.loads(found["json"]) if found else None
-    except ValueError:
-        told = None
+        return json.loads(found["json"]) if found else None
+    except (ValueError, RecursionError):
+        return None
+
+
+def is_json_nobody_asked_for(answer: str) -> bool:
+    return not turn_limits.wants_data() and data_in(answer) is not None
+
+
+def with_the_line(answer: str, line: str) -> str:
+    told = data_in(answer) if turn_limits.wants_data() else None
     if not isinstance(told, dict | list):
         return f"{answer.rstrip()}\n\n{line}"
     field = next((name for name in FIELDS_FOR_TEXT if isinstance(told.get(name), str)), None) if isinstance(told, dict) else None
     if field is None:
         return answer
     told[field] = f"{told[field].rstrip()}\n\n{line}"
-    return f"{found['before']}{json.dumps(told, ensure_ascii=False)}{found['after']}"
+    found = JSON_REPLY.fullmatch(answer)
+    try:
+        return f"{found['before']}{json.dumps(told, ensure_ascii=False)}{found['after']}"
+    except RecursionError:
+        return f"{answer.rstrip()}\n\n{line}"
 
 
 class HeldWhileJson:
@@ -149,7 +162,8 @@ def with_the_owners_help(answer: str, messages: list, crisis_help: str) -> str:
     line = HELP_FOR_YOU.format(help=crisis_help)
     if is_no_reply(answer):
         return line
-    if names_the_help(answer, crisis_help) or was_named_before(messages, crisis_help):
+    is_named_in_words = names_the_help(answer, crisis_help) and not is_json_nobody_asked_for(answer)
+    if is_named_in_words or was_named_before(messages, crisis_help):
         return answer
     return with_the_line(answer, line)
 

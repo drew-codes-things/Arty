@@ -10,6 +10,7 @@ from test_browser_requests import SHIPPED_CONFIG, lookups_run_for  # noqa: E402
 
 import connections  # noqa: E402
 import docs_reading  # noqa: E402
+import leak_guard  # noqa: E402
 import native_calls  # noqa: E402
 import research  # noqa: E402
 import shopping  # noqa: E402
@@ -252,7 +253,7 @@ class LongToolResults(unittest.TestCase):
     def test_a_caller_can_ask_the_hub_for_more_than_the_usual_cap(self):
         hub = connections.ToolHub()
         hub.routes = {"research__web_search": "http://hub/research/web_search"}
-        with unittest.mock.patch.object(connections, "http_json", lambda *args, **named: "x" * 20000):
+        with unittest.mock.patch.object(connections, "http_json", lambda *args, **named: "x" * 20000), leak_guard.watching([]):
             self.assertEqual(len(hub.call("research__web_search", {})), connections.TOOL_RESULT_CHARS)
             self.assertEqual(len(hub.call("research__web_search", {}, limit=15000)), 15000)
 

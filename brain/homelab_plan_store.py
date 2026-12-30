@@ -3,6 +3,7 @@ import re
 import time
 from dataclasses import dataclass
 
+import secret_scrub
 import store
 
 SCHEMA = """
@@ -180,7 +181,7 @@ def note_progress(plan_id: int, done: list[int], doing: int | None, unsure: list
 def end(plan_id: int, was: str, state: str, result: str = "") -> bool:
     with store.write_lock, connect() as connection:
         cursor = connection.execute("UPDATE homelab_plans SET state = ?, result = ? WHERE id = ? AND state = ?",
-                                    (state, result, plan_id, was))
+                                    (state, secret_scrub.scrubbed_for_saving(result), plan_id, was))
         return cursor.rowcount == 1
 
 

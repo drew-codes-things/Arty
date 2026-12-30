@@ -55,6 +55,7 @@ import turn_records  # noqa: E402
 import voice_notes  # noqa: E402
 import voice_script  # noqa: E402
 import voice_sound  # noqa: E402
+from watched_calls import set_up_with_a_proven_model as setUpModule  # noqa: E402, F401
 
 RATE = 22050
 AMPLITUDE = 8000

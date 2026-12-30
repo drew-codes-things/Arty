@@ -24,15 +24,8 @@ handles "turn on the lamp" itself, and Arty answers the rest.
 
 ## Setup
 
-1. Make a key. On the brain's container, as root:
-
-   ```bash
-   . /srv/ai/secrets/brain.env
-   curl -s -X POST http://127.0.0.1:8081/v1/devices -H "Authorization: Bearer $BRAIN_API_KEY" \
-     -H "Content-Type: application/json" -d '{"name": "Home Assistant", "kind": "home_voice"}'
-   ```
-
-   The answer holds `api_key`, which starts with `arty_home_`. It is shown only this once.
+1. Make a key. On the iPhone open **More > Home Assistant**, tap **Make a key**, then **Copy the key**. It starts with `arty_home_` and is shown only
+   this once. When the page asks, type Arty's own key: the key of a linked phone can't make other keys. No iPhone? See [With curl](#with-curl).
 2. Copy the folder `custom_components/arty` into the `custom_components` folder next to Home Assistant's
    `configuration.yaml` (make that folder if it isn't there), and restart Home Assistant.
 3. In Home Assistant open **Settings > Devices & services > Add integration**, choose **Arty**, and give Arty's address
@@ -43,8 +36,20 @@ Over plain `http` the key and the words cross your home network unprotected, so 
 address on your own network and `https` for anything else. It never follows a redirect. Home Assistant keeps the key in
 its own settings storage.
 
-To stop it, delete the integration in Home Assistant and turn the key off: it is in the **Approved devices** list, or use
-`DELETE /v1/devices/{id}`. For a new key, delete the integration and add it again.
+The same page shows when each key was last used. To stop it, delete the integration in Home Assistant and tap **Take back** on the key; it stops
+working at once. For a new key, delete the integration and add it again.
+
+### With curl
+
+On the brain's container, as root:
+
+```bash
+. /srv/ai/secrets/brain.env
+curl -s -X POST http://127.0.0.1:8081/v1/devices -H "Authorization: Bearer $BRAIN_API_KEY" \
+  -H "Content-Type: application/json" -d '{"name": "Home Assistant", "kind": "home_voice"}'
+```
+
+The answer holds `api_key`, shown only this once. `GET /v1/devices` lists the keys with `last_used`, and `DELETE /v1/devices/{id}` turns one off.
 
 ## Tests
 

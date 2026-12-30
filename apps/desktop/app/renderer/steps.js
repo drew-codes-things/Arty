@@ -25,8 +25,8 @@ function stepNumber(value) {
   return Number.isFinite(value) && value >= 0 ? Math.round(value) : null;
 }
 
-function stepAddress(value) {
-  if (typeof value !== 'string' || value.length > STEP_URL_CHARS) return null;
+function webAddress(value, mostCharacters) {
+  if (typeof value !== 'string' || value.length > mostCharacters) return null;
   try {
     const address = new URL(value);
     const isWeb = address.protocol === 'http:' || address.protocol === 'https:';
@@ -37,7 +37,7 @@ function stepAddress(value) {
 }
 
 function stepPage(page) {
-  const address = stepAddress(page?.url);
+  const address = webAddress(page?.url, STEP_URL_CHARS);
   const host = address ? address.host : stepText(page?.site ?? page?.host, STEP_LABEL_CHARS);
   const title = stepText(page?.title, STEP_LABEL_CHARS) || host;
   return title ? { title, host, url: address ? address.href : '' } : null;

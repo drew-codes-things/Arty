@@ -5,19 +5,21 @@ from dataclasses import dataclass, field
 import browser_sight
 import content_rules
 import held_actions
+import home_assistant
 import models
 import remote_tools
 import routing_rules
 import settings_checks as checks
+from click_rules import COMMIT_WORDS, MONEY_WORDS
 
 SWITCH, NUMBER, MODEL, MODELS, NAMES, RULES, CHOICES = "switch", "number", "model", "models", "names", "rules", "choices"
 MODEL_LABELS, MODEL_NUMBERS, MODEL_SAMPLING, CONNECTIONS = "model_labels", "model_numbers", "model_sampling", "connections"
-ONLINE_MODEL = "online_model"
+ONLINE_MODEL, HOME_DEVICES = "online_model", "home_devices"
 SETS = frozenset({MODELS, NAMES, CHOICES})
 LISTS = SETS | {RULES}
-TABLES = frozenset({MODEL_LABELS, MODEL_NUMBERS, MODEL_SAMPLING, CONNECTIONS})
-MODELS_GROUP, RULES_GROUP, CONNECTIONS_GROUP = "models", "rules", "connections"
-GROUPS = {MODELS_GROUP: "Models", RULES_GROUP: "Rules", CONNECTIONS_GROUP: "Connections"}
+TABLES = frozenset({MODEL_LABELS, MODEL_NUMBERS, MODEL_SAMPLING, CONNECTIONS, HOME_DEVICES})
+MODELS_GROUP, RULES_GROUP, CONNECTIONS_GROUP, HOME_GROUP = "models", "rules", "connections", "home"
+GROUPS = {MODELS_GROUP: "Models", RULES_GROUP: "Rules", CONNECTIONS_GROUP: "Connections", HOME_GROUP: "Home devices"}
 MORE, FEWER, NO_RULE, BY_ITS_QUESTION = "more", "fewer", "no_rule", "by_its_question"
 IN_APPS_SWITCH = "settings_in_apps"
 OWNER = "owner"
@@ -25,9 +27,6 @@ OWNER = "owner"
 ALWAYS_ASK_TOOLS = ("homelab__start_guest", "homelab__restart_guest", "homelab__stop_guest", "homelab__pufferpanel_power",
                     "homelab__media_scan", "homelab__media_request", "workspace__own_app_request", "workspace__drive_upload",
                     "workspace__gmail_send")
-COMMIT_WORDS = ("post", "send", "submit", "publish", "share", "comment", "reply", "connect", "follow", "message", "apply",
-                "repost", "retweet", "tweet", "like", "invite", "accept", "confirm", "delete", "remove", "upload")
-MONEY_WORDS = ("buy", "pay", "checkout", "purchase", "order", "subscribe", "donate", "bid", "book")
 SHORTEST_UNDO_SECONDS = 5
 SAFETY_FLOORS = (
     "The help Arty gives when someone may be in danger, and its checks about self-harm and children, for every model.",
@@ -126,14 +125,31 @@ def asks_about_moved_unruled_models(before, after, around) -> str | None:
     return f"Where you can use {joined(moved)} would change, and it answers without Arty's content safety rules." if moved else None
 
 
-def asks_about_unruled_route(turned_to: bool, *names):
+def asks_about_unruled_route(turned_to: bool, *names, by_rules: bool = False):
     def asks(before, after, around) -> str | None:
         picked = dict.fromkeys(str(around.config.get(name) or "") for name in names)
         unruled = [model for model in picked if checks.is_without_safety_rules(around.config, model)]
+        if by_rules and routing_rules.settings_in(around.config):
+            unruled += [model for model in unruled_picks(around.config, routing_rules.rules_in(around.config)) if model not in unruled]
         if after is not turned_to or before is turned_to or not unruled:
             return None
-        return f"Some chats would go by themselves to {joined(unruled)}, without Arty's content safety rules."
+        return unruled_route(unruled)
     return asks
+
+
+def unruled_route(unruled: list) -> str:
+    return f"Some chats would go by themselves to {joined(unruled)}, without Arty's content safety rules."
+
+
+def unruled_picks(config: dict, rules: list) -> list[str]:
+    router = config.get(routing_rules.SETTING)
+    sizes = {routing_rules.SMALL: "small_model", routing_rules.BIG: "big_model"} if isinstance(router, dict) else {}
+    named = dict.fromkeys(router.get(name) for size, name in sizes.items() if any(rule.allows(size) for rule in rules))
+    return [model for model in named if model != config.get("model") and checks.is_without_safety_rules(config, model)]
+
+
+def unruled_picks_of_the_router(config: dict, rules: list) -> list[str]:
+    return [] if config.get("one_model") is True else unruled_picks(config, rules)
 
 
 def when_taken_out(sentence: str):
@@ -168,29 +184,52 @@ def asks_about_less_undo(before, after, _around) -> str | None:
 
 
 def asks_about_rules_switched_on(before, after, around) -> str | None:
-    rules = [rule.text for rule in routing_rules.rules_in(around.config) if rule.reading == routing_rules.MAY_GO_ONLINE]
-    return f"\"{joined(rules)}\" would let questions go to an online model by itself." if rules and after and not before else None
+    if not after or before:
+        return None
+    rules = routing_rules.rules_in(around.config)
+    online = [rule.text for rule in rules if rule.reading == routing_rules.MAY_GO_ONLINE]
+    unruled = unruled_picks_of_the_router(around.config, rules)
+    told = [f"\"{joined(online)}\" would let questions go to an online model by itself."] if online else []
+    return " ".join([*told, *([unruled_route(unruled)] if unruled else [])]) or None
 
 
-def asks_about_online_rules(before, after, _around) -> str | None:
+def asks_about_online_rules(before, after, around) -> str | None:
     kept_home = [rule for rule in removed(before, after) if checks.reading_of(rule) != routing_rules.MAY_GO_ONLINE]
     is_only_reordered = sorted(map(str, before)) == sorted(map(str, after))
-    sent = [rule for rule in (after if is_only_reordered else added(before, after))
-            if checks.reading_of(rule) == routing_rules.MAY_GO_ONLINE]
+    new = after if is_only_reordered else added(before, after)
+    sent = [rule for rule in new if checks.reading_of(rule) == routing_rules.MAY_GO_ONLINE]
+    unruled = unruled_picks_of_the_router(around.config, routing_rules.read(new))
     told = [f"Without \"{joined(kept_home)}\", questions it kept at home could go to an online model."] if kept_home else []
     told += [f"\"{joined(sent)}\" lets questions go to an online model by itself."] if sent else []
+    told += [unruled_route(unruled)] if unruled else []
     return " ".join(told) or None
 
 
-def asks_about_connections(before, after, _around) -> str | None:
+def new_secrets(earlier: dict, now: dict) -> list[str]:
+    return [told for part, told in (("key", "another key"), ("headers", "other extra headers")) if now[part] != earlier[part]]
+
+
+def sent_with_new_secrets(around) -> list[str]:
+    kept = [(around.saved_providers[item], now) for item, now in around.private.items() if now and item in around.saved_providers]
+    return [f"{now['name']} would go out with {' and '.join(new)}" for was, now in kept if (new := new_secrets(was, now))]
+
+
+def asks_about_connections(before, after, around) -> str | None:
     before, after = before or {}, after or {}
     gone = [before[item]["name"] for item in before if item not in after]
     kept = [(before[item], after[item]) for item in after if item in before]
     moved = [f"{now['name']} would go to {now['address']}" for was, now in kept if now["address"] != was["address"]]
+    swapped = sent_with_new_secrets(around)
     dearer = [now["name"] for was, now in kept if could_cost_more(was, now)]
+    without_headers = [before[item]["name"] for item in before if item not in after and before[item]["header_names"]]
+    uncounted = [name for was, now in kept if now.get("monthly_cap") is not None for name in models_now_for_nothing(was, now)]
     told = [f"The key of {joined(gone)} is deleted too. Undo brings the connection back, but you have to type its key again."] if gone else []
+    told += [f"The extra headers of {joined(without_headers)} aren't kept either: type them again under Connections after an undo."] \
+        if without_headers else []
     told += [f"Questions for {joined(moved)} from now on."] if moved else []
+    told += [f"Questions for {joined(swapped)}, so they could reach another account."] if swapped else []
     told += [f"{joined(dearer)} could spend more money each month than now."] if dearer else []
+    told += [f"{joined(uncounted)} has a price of 0, so the monthly limit can't stop what it spends."] if uncounted else []
     return " ".join(told) or None
 
 
@@ -206,12 +245,25 @@ def has_a_lower_price(before: dict, after: dict) -> bool:
     return any(was is not None and now is not None and now < was for was, now in pairs)
 
 
+def models_now_for_nothing(before: dict, after: dict) -> list[str]:
+    earlier = {model["model"]: model for model in before["models"]}
+    return [model["model"] for model in after["models"]
+            if any(model[price] == 0 and earlier.get(model["model"], {}).get(price) is None for price in ("input_price", "output_price"))]
+
+
 def could_cost_more(before: dict, after: dict) -> bool:
     return is_a_higher_cap(before, after) or after.get("monthly_cap") is not None and has_a_lower_price(before, after)
 
 
 def asks_about_sending(sentence: str):
     return lambda before, after, _around: sentence if after and after != before else None
+
+
+def asks_about_home_changes(before, after, _around) -> str | None:
+    was, now = before or {}, after or {}
+    new = [device for device, tick in now.items() if tick == home_assistant.MAY_CHANGE and was.get(device) != tick]
+    return (f"Arty could change {joined(new)} after a yes from you each time, and a mistake there could let someone in, burn or "
+            "flood.") if new else None
 
 
 def undo_seconds(config: dict):
@@ -244,7 +296,7 @@ MODEL_SETTINGS = (
     Setting("arty_models", "Models Arty may use", "Only these can answer as Arty. An empty list means every model.", MODELS_GROUP,
             MODELS, checks.entries(checks.any_model), [], asks=asks_about_unruled_models, stricter=BY_ITS_QUESTION),
     switch_setting("one_model", "Use the main model for everything", "Code and pictures go to the main model too, when it can see.",
-                   MODELS_GROUP, False, stricter=BY_ITS_QUESTION, asks=asks_about_unruled_route(False, "coding_model", "vision_model")),
+                   MODELS_GROUP, False, stricter=BY_ITS_QUESTION, asks=asks_about_unruled_route(False, "coding_model", "vision_model", by_rules=True)),
     Setting("coding_model", "Model for code", "Used for code when the main model doesn't do everything.", MODELS_GROUP, MODEL,
             checks.model_or_none(), "", asks=asks_about_unruled_pick, stricter=BY_ITS_QUESTION),
     switch_setting("route_coding_chats", "Send code to the model for code", "", MODELS_GROUP, True,
@@ -284,12 +336,16 @@ RULE_SETTINGS = (
             stricter=MORE, asks=when_taken_out("Arty would stop asking you before it uses {names}.")),
     Setting("approval.domains", "Websites where Arty asks first", "Before it posts, sends, downloads or deletes something there.",
             RULES_GROUP, NAMES, checks.entries(checks.site), [], asks=asks_about_fewer_sites, stricter=MORE),
-    Setting("approval.commit_words", "Button words that ask on those websites", "", RULES_GROUP, NAMES,
+    Setting("approval.commit_words", "Button words that ask", "Words you add ask as well as the ones Arty knows.", RULES_GROUP, NAMES,
             checks.entries(checks.one_word, fixed=COMMIT_WORDS), [], fixed=COMMIT_WORDS,
-            stricter=MORE, asks=when_taken_out("Arty would stop asking you before it presses a button that says {names} on those websites.")),
-    Setting("approval.money_words", "Button words that ask everywhere", "Words about spending money.", RULES_GROUP, NAMES,
+            stricter=MORE, asks=when_taken_out("Arty would stop asking you before it presses a button that says {names}.")),
+    Setting("approval.money_words", "Button words about money that ask", "Words about spending money.", RULES_GROUP, NAMES,
             checks.entries(checks.one_word, fixed=MONEY_WORDS), [], fixed=MONEY_WORDS,
             stricter=MORE, asks=when_taken_out("Arty would stop asking you before it presses a button that says {names}.")),
+    switch_setting("approval.only_named_apps_approve", "Only apps that say their name can allow something",
+                   "Stops the spoken yes of a voice program from another maker.", RULES_GROUP, False,
+                   asks=when_turned(True, "A yes from a program that doesn't say its name, such as a browser chat or a Wyoming speaker, would no "
+                                          "longer count. Arty's own apps say their name."), stricter=MORE),
     Setting("hidden_tools", "Tools switched off", "Arty can't use these at all. A * stands for any letters.", RULES_GROUP, NAMES,
             checks.entries(checks.tool_pattern), [], asks=asks_about_tools_back, stricter=MORE),
     Setting("remote_tools", "Tools for models on other servers", "", RULES_GROUP, CHOICES,
@@ -334,7 +390,13 @@ CONNECTION_SETTINGS = (
             stricter=BY_ITS_QUESTION),
 )
 
-SETTINGS = {setting.name: setting for setting in (*MODEL_SETTINGS, *RULE_SETTINGS, *CONNECTION_SETTINGS)}
+HOME_SETTINGS = (
+    Setting(home_assistant.APP_SETTING, "Devices Arty may use", "Tick what Arty may use at home. It asks you before it changes one.", HOME_GROUP,
+            HOME_DEVICES, checks.home_tick, {}, asks=asks_about_home_changes, shown=home_assistant.shown_choice,
+            limits={"most": home_assistant.MOST_DEVICES}, stricter=BY_ITS_QUESTION),
+)
+
+SETTINGS = {setting.name: setting for setting in (*MODEL_SETTINGS, *RULE_SETTINGS, *CONNECTION_SETTINGS, *HOME_SETTINGS)}
 
 FILE_ONLY = {
     IN_APPS_SWITCH: "Changing settings in the apps",
@@ -345,10 +407,10 @@ FILE_ONLY = {
     "allow_toolless_models": "Models without tools",
     "always_tools": "Tools shown to the model every time",
     "approval.command_patterns": "Commands that ask first (safety rule)",
-    "approval.draft_words": "Button words that only open an editor (safety rule)",
     "assistant_name": "Arty's name",
     "auto_memory": "Remembering things from chats by itself",
     "busy_gpu": "Hours when the graphics card is taken",
+    "check_up_after_update": "Checking the main model once after an update",
     "conversations_dir": "Folder of past chats",
     "crisis_help": "The help line shown in a crisis (safety rule)",
     "desktop_console": "How to reach Arty's desktop",
@@ -362,10 +424,13 @@ FILE_ONLY = {
     "jobs": "Limits of background jobs",
     "keep_alive": "How long a model stays loaded",
     "later_queue": "Answering later",
+    "learn_from_failures": "Training files made of failed tasks",
+    "live_camera": "The live camera in a chat",
     "lookups": "What Arty looks up before it answers",
     "manual_rpc_connected_silence_seconds": "How long a silent PC stays connected",
     "manual_rpc_patience_seconds": "How long to wait for the PC",
     "manual_rpc_quiet_seconds": "When the PC counts as gone",
+    "mark_fixed_prompt": "Telling the engine which start of a prompt it may keep on disk",
     "memory_tidy": "The nightly tidy-up of the memory",
     "model_aliases": "Short names of models",
     "model_strengths": "What each model is good at",
@@ -373,6 +438,7 @@ FILE_ONLY = {
     "options.repeat_penalty": "Avoiding repeated words",
     "options.temperature": "How varied its wording is",
     "own_memories": "The memories a chat starts with",
+    "pc_takeover": "Taking over Arty's own PC",
     "persona": "Persona text",
     "persona_file": "Persona file",
     "persona_style": "Persona of an imported file",
@@ -403,6 +469,7 @@ FILE_ONLY = {
     "tool_budget": "How many tools a model sees",
     "tool_budget_by_size": "How many tools a model of each size sees",
     "tool_groups": "Groups of tools and their words",
+    "understanding_pass": "Working out a request before it starts",
     "unknowable_gate": "Saying when something can't be known",
     "user_name": "Your name",
     "wait_estimates": "Saying how long a wait is",

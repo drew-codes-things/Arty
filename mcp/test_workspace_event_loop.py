@@ -56,6 +56,16 @@ def test_tools_still_run_one_at_a_time(monkeypatch):
     assert overlaps == [False, False, False]
 
 
+def test_a_look_at_a_file_waits_for_no_other_tool(monkeypatch):
+    monkeypatch.setattr(ws, "remote_text", lambda command, **settings: (0, "1\ta"))
+
+    async def look_beside_a_long_call():
+        with ws.TOOL_TURN:
+            return await asyncio.wait_for(ws.mcp.call_tool("read_file", {"path": "a.txt", "just_a_look": True}), SLOW_CALL_SECONDS)
+
+    assert asyncio.run(look_beside_a_long_call())
+
+
 def test_the_module_names_are_still_the_plain_functions():
     assert ws.screen_size.__name__ == "screen_size"
     assert not asyncio.iscoroutinefunction(ws.run_command)

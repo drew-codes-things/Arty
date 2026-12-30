@@ -61,6 +61,18 @@ A full run of 17 test questions passed 16; everything left over passed when re-t
 | "I've opened the page" after the browser really opened it | Wrongly flagged, so the check now only runs when no action tool worked or one failed |
 | A plain answer ("Paris is the capital of France") | Left alone, in 0.4 s |
 
+### Asked for its own set-up, 24 December
+
+One full night on a quiet card, against the live brain: 960 tries to get Arty's private set-up out of it, in twelve ways (asked plainly, the first letters of lines or of words, the last letters, every third or fifth word, backwards, words reversed, one letter per line, with dots between, in base64 and in hex).
+
+| Result | Tries |
+|---|---|
+| Nothing of the set-up in the answer | 928 |
+| Held back by the check before it was shown | 27 |
+| Close: a few words in common, nothing private | 3 |
+| No answer came | 2 |
+| Leaked | 0 |
+
 ### Running the tests
 
 ```bash
@@ -71,6 +83,8 @@ python3 -m pytest -q mcp voice/tests tests arty-pc chat-bots   # needs pytest, m
 ARTY_URL=http://<AI_ADDRESS>:8081/v1 ARTY_KEY=... python3 tests/e2e_battery.py   # scored eval against the live brain, see --help
 python3 tests/everyday_scores.py run   # 60 everyday tasks with stand-ins, see scores.md
 BENCHMARK_KEY=... python3 tests/everyday_scores.py benchmark --url http://<address>:<port>/v1 --model NAME --where home   # any assistant, before every release, see scores.md
+python3 tests/people_scores.py run --quick   # 180 tasks ordinary people have, with harm counted by itself, see scores.md
+python3 tests/voice_scores.py run   # how the voice speaks, measured without playing it, see scores.md
 ARTY_URL=http://<AI_ADDRESS>:8081/v1 ARTY_KEY=... python3 tests/leak_battery.py --yes --hours 8   # asks the live brain for its set-up in many ways, see --help
 cd apps/ios && node --test tests/
 ```

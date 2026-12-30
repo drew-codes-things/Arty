@@ -12,6 +12,7 @@ from pathlib import Path
 import case_scrub
 import connections
 import engine_guard
+import leak_guard
 import model_choice
 import models
 import ratings
@@ -89,7 +90,7 @@ def cases_dir() -> Path:
 
 
 def start_thread(work) -> None:
-    threading.Thread(target=work, name="fail-case-replay", daemon=True).start()
+    threading.Thread(target=leak_guard.on_its_own(work), name="fail-case-replay", daemon=True).start()
 
 
 def make_room(model: str) -> None:
@@ -392,7 +393,7 @@ def kept_steps(row: dict, turn_key: str) -> list | None:
     if not turn_key or ratings.is_private_record(row):
         return None
     record = turn_records.records.get(turn_key)
-    if record is None or record.state != turn_records.DONE or folded(record.answer) != folded(row["assistant"]):
+    if record is None or record.state != turn_records.DONE or ratings.saved_words(record.answer) != ratings.saved_words(row["assistant"]):
         return None
     with record.changed:
         return list(record.steps)

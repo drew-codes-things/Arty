@@ -18,9 +18,12 @@ import requests
 from process import confirm
 from process import reply_steps
 from process import route
+from process import stoppable
 from process.config import load_config, resolve_data, write_private
+from process.text_func.speech import TOOLS_NOTE_ECHO
 from process.tools import context
 from process.tools import registry as tools
+from process.vision import look_times
 
 _config = load_config()
 _brain = _config.get("brain") or {}
@@ -48,13 +51,35 @@ def as_current_name(model_id):
 MODEL = as_current_name(str(_brain.get("model") or MAIN_MODEL))
 CLIENT_NAME = "desktop"
 CHAT_ID_HEADER = "X-Arty-Chat-Id"
+TURN_ID_HEADER = "X-Arty-Turn-Id"
+TURN_ID_BYTES = 12
+STOP_TURN_TIMEOUT_SECONDS = 10
 THINKING_FIELD = "arty_thinking"
 SPOKEN_FIELD = "arty_spoken"
+QUICK_FIRST_FIELD = "arty_quick_first"
+BUSY_VOICE_FIELD = "arty_busy_voice"
+BUSY_LINE = "busy_line"
+BUSY_LINE_CHARS = 300
 RESULT_CARD_FIELD = "arty_result_card"
 PICTURES_FEATURE = "pictures"
 PICTURE_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 BRAIN_CALL_TIMEOUT_SECONDS = 30
 FORGET_RECENT_TIMEOUT_SECONDS = 75
+OWN_PC_TIMEOUT_SECONDS = 60
+LIVE_CAMERA_PATH, LIVE_CAMERA_STOP, LIVE_CAMERA_STARTED = "/live-camera", "stop", 201
+LIVE_CAMERA_STEPS = ("frame", "alive", LIVE_CAMERA_STOP)
+LIVE_CAMERA_FIELDS = ("agreed", "session", "picture")
+_live_camera = {"session": "", "chat": ""}
+OWN_PC_STEPS = ("tickets", "sessions", "take", "input", "release", "leave", "hand-back")
+OWN_PC_SESSION_HEADER = "X-Arty-Pc-Session"
+OWN_PC_PICTURE_HEADER = "X-Arty-Pc-Picture"
+SETTINGS_NAME_PATTERN = re.compile(r"[a-z][a-z0-9_-]{0,63}")
+SETTINGS_VERSION_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
+ONLINE_MODELS_PATH = "/online-models"
+ONLINE_PROVIDER_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+EXTRA_RUNTIMES_PATH = "/engine/extra-runtimes"
+OWNER_KEY_PATTERN = re.compile(r"[!-~]{1,512}")
+NOT_THE_OWNER_KEY = "That isn't the key of Arty's server."
 HOLD_ID_PATTERN = re.compile(r"[0-9a-f]{1,64}")
 UNDO_ID_PATTERN = re.compile(r"held-[0-9a-f]{1,64}|[a-z_]{1,40}-[0-9]{1,18}(?:-[0-9a-f]{1,64})?")
 SCREEN_NOTE_TAG = "<screen>"
@@ -72,9 +97,6 @@ MEDIA_PATH = re.compile(r"/arty-files/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+/[^/?#]+$")
 MEDIA_TIMEOUT_SECONDS = 120
 TOOLS_USED_NOTE = "For your reply above, you used or tried these tools on their computer: "
 TOOLS_NOTE_END = " (a note for you, not something to repeat)"
-TOOLS_NOTE_ECHO = re.compile(r"[ \t]*(?:\[\s*|<context>\s*)?(?:Tools you used or tried on their computer|"
-                             r"For your reply above, you used or tried these tools on their computer)[^\]\n<]*(?:\]|</context>)?",
-                             re.IGNORECASE)
 REPEATED_STEP_NOTE = ("\n\n(You did exactly this step in your last turn too. Doing it a third time won't change anything: "
                       "try something different, or tell them plainly what happened.)")
 STOPPED_REPEATING = "I stopped there: I was {doing} over and over and it wasn't getting anywhere. Tell me what you'd like me to try instead."
@@ -88,10 +110,12 @@ WITHDRAWN_STEP = ("Not run: the user interrupted, so this request was withdrawn 
                   "Do not say it was done or that they said no; ask whether they still want it.")
 UNANSWERED_STEP = ("The user did not answer the question about this step in time, so it was not done. "
                    "Tell the user it was not done because they did not answer, and ask whether they want it done.")
+WITHHELD_STEPS = (DECLINED_STEP, WITHDRAWN_STEP, UNANSWERED_STEP)
 TYPED_NOTE_TAG = re.compile(r"<(\s*/?\s*(?:context|screen)\b[^<>]*)>", re.I)
 TYPED_NOTE_TAG_ESCAPED = "\u2039\\1\u203a"
 ANGLE_BRACKETS = str.maketrans("", "", "<>")
 MAX_SAVED_ACTIONS = 30
+STOP_POINT = ""
 MAX_SAVED_ACTION_CHARS = 80
 
 DESKTOP_NOTE = """
@@ -108,6 +132,10 @@ _history_lock = threading.Lock()
 
 class BrainError(RuntimeError):
     """The brain couldn't be reached or refused the request; the message is for the user."""
+
+
+class BrainUnreached(BrainError):
+    pass
 
 
 class BrainTimeout(BrainError):
@@ -136,6 +164,13 @@ class ResultCard(str):
     def __new__(cls, card):
         piece = super().__new__(cls, "")
         piece.card = card
+        return piece
+
+
+class BusyLine(str):
+    def __new__(cls, text):
+        piece = super().__new__(cls, "")
+        piece.text = text
         return piece
 
 
@@ -283,7 +318,7 @@ def reset_history():
 
 
 CHAT_ID_BYTES = 12
-CHAT_ID_PATTERN = re.compile(r"[0-9a-f]{%d}" % (CHAT_ID_BYTES * 2))
+CHAT_ID_PATTERN = re.compile(r"[0-9a-f]{%d}|check-in-[0-9]{1,18}-[0-9a-f]{16}" % (CHAT_ID_BYTES * 2))
 _unsaved_chat = {"id": ""}
 
 
@@ -300,7 +335,10 @@ def _saved_chat_id():
 
 
 def _new_chat_id():
-    chat = secrets.token_hex(CHAT_ID_BYTES)
+    return _keep_chat_id(secrets.token_hex(CHAT_ID_BYTES))
+
+
+def _keep_chat_id(chat):
     try:
         write_private(_chat_id_path(), chat)
     except OSError as error:
@@ -309,6 +347,14 @@ def _new_chat_id():
         return chat
     _unsaved_chat["id"] = ""
     return chat
+
+
+def open_chat(chat, opening):
+    if not isinstance(chat, str) or not CHAT_ID_PATTERN.fullmatch(chat) or not isinstance(opening, str) or not opening.strip():
+        raise BrainError("Arty's brain sent a check-in this app can't read")
+    _save_history([{"role": "assistant", "content": opening, "time": _now_seconds()}])
+    with _history_lock:
+        _keep_chat_id(chat)
 
 
 def chat_id():
@@ -324,6 +370,10 @@ def _base():
 
 def _headers(**extra):
     return {"Authorization": f"Bearer {API_KEY}", **extra, **route.access_headers()}
+
+
+def _typed_key_header(typed_key):
+    return {"Authorization": f"Bearer {typed_key}"} if typed_key else {}
 
 
 def _is_a_screen_look(messages):
@@ -344,23 +394,58 @@ def spoken_option(spoken):
     return {"spoken": True} if spoken else {}
 
 
+def _withheld_calls(messages):
+    return {message.get("tool_call_id") for message in messages
+            if message.get("role") == "tool" and str(message.get("content")).startswith(WITHHELD_STEPS)}
+
+
+def _busy_words(busy):
+    words = busy.get("text") if isinstance(busy, dict) else None
+    return words.strip()[:BUSY_LINE_CHARS] if isinstance(words, str) else ""
+
+
+_open_turns = {}
+
+
+def _stop_turn(turn, chat):
+    try:
+        requests.post(f"{_base()}/chat/turns/{turn}/stop", json={}, timeout=STOP_TURN_TIMEOUT_SECONDS,
+                      headers=_headers(**{TURN_ID_HEADER: turn, CHAT_ID_HEADER: chat}))
+    except (route.UnprovenBrain, requests.RequestException) as error:
+        print(f"[brain] couldn't tell Arty's brain to stop: {type(error).__name__}", flush=True)
+
+
+def stop_open_turns():
+    for turn, chat in list(_open_turns.items()):
+        threading.Thread(target=_stop_turn, args=(turn, chat), name="stop-turn", daemon=True).start()
+
+
 def _stream(messages, offer_tools, lead="", thinking=None, spoken=False):
+    turn, chat = secrets.token_hex(TURN_ID_BYTES), chat_id()
+    _open_turns[turn] = chat
+    try:
+        return (yield from _stream_turn(turn, chat, messages, offer_tools, lead, thinking, spoken))
+    finally:
+        del _open_turns[turn]
+
+
+def _stream_turn(turn, chat, messages, offer_tools, lead, thinking, spoken):
     """Asks the brain, yielding the reply's text as it arrives (the brain sends the first sentences while
     the model is still writing), with `lead` in front of the first piece. Returns the whole message."""
-    chat = chat_id()
+    withheld = _withheld_calls(messages)
     body = {"model": MODEL, "messages": messages, "stream": True, "client": CLIENT_NAME, "features": [PICTURES_FEATURE], "chat_id": chat,
-            reply_steps.FIELD: True}
+            reply_steps.FIELD: True, **_live_camera_field(chat)}
     if offer_tools:
         body["tools"] = offer_tools
     if thinking is not None:
         body[THINKING_FIELD] = thinking
     if spoken:
-        body[SPOKEN_FIELD] = True
+        body.update({SPOKEN_FIELD: True, QUICK_FIRST_FIELD: True, BUSY_VOICE_FIELD: True})
     try:
         response = requests.post(
             f"{_base()}/chat/completions", json=body, timeout=(10, TIMEOUT_SECONDS), stream=True,
             # This app drives the user's own browser, screen and windows; the brain's versions act on its VM.
-            headers=_headers(**_turn_headers(messages), **{CHAT_ID_HEADER: chat}),
+            headers=_headers(**_turn_headers(messages), **{CHAT_ID_HEADER: chat, TURN_ID_HEADER: turn}),
         )
     except route.UnprovenBrain as error:
         raise BrainError(str(error)) from None
@@ -371,8 +456,10 @@ def _stream(messages, offer_tools, lead="", thinking=None, spoken=False):
         route.recheck()
         raise BrainError("Arty's brain took too long to answer.") from None
     with response:
-        if response.status_code == 401:
-            raise BrainError("Arty's brain refused the API key. Change it under Connect to another Arty in the tray menu.")
+        if stoppable.is_stopped():
+            _stop_turn(turn, chat)
+        if route.refused_key(response):
+            raise BrainError(route.KEY_REFUSED)
         if response.status_code >= 400:
             try:
                 detail = response.json().get("error", {}).get("message", "")
@@ -392,12 +479,16 @@ def _stream(messages, offer_tools, lead="", thinking=None, spoken=False):
                 if isinstance(arty, dict) and "step" in arty:
                     showed_steps = True
                     yield StepNews(arty["step"])
+                elif isinstance(arty, dict) and BUSY_LINE in arty:
+                    if line := _busy_words(arty[BUSY_LINE]):
+                        yield BusyLine(line)
                 elif isinstance(arty, dict):
                     timeline = arty.get("timeline", timeline)
                     rest = {name: value for name, value in arty.items() if name != "timeline"}
                     report = rest if rest or "timeline" not in arty else None
-                if isinstance(event.get(RESULT_CARD_FIELD), dict):
-                    yield ResultCard(event[RESULT_CARD_FIELD])
+                card = event.get(RESULT_CARD_FIELD)
+                if isinstance(card, dict) and card.get("call_id") not in withheld:
+                    yield ResultCard(card)
                 delta = ((event.get("choices") or [{}])[0]).get("delta") or {}
                 if delta.get("content"):
                     yield (lead if not content else "") + delta["content"]
@@ -441,12 +532,12 @@ def watch_announcements(on_announcement):
     threading.Thread(target=follow, name="announcements", daemon=True).start()
 
 
-def decide_task(task_id, action):
+def decide_task(task_id, action, card=""):
     """Answers a paused background task (approve, deny, done or cancel); returns the brain's reply."""
     try:
-        response = requests.post(f"{_base()}/tasks/{int(task_id)}/{action}", json={"via": ANSWERED_VIA}, timeout=30, headers=_headers())
+        response = requests.post(f"{_base()}/tasks/{int(task_id)}/{action}", json={"via": ANSWERED_VIA, **({"card": card} if card else {})}, timeout=30, headers=_headers())
     except requests.RequestException as error:
-        raise BrainError(f"Couldn't reach Arty's brain: {error}") from None
+        raise BrainError(route.trouble(error)) from None
     try:
         return response.json().get("message") or response.json().get("error", {}).get("message", "") or "Done."
     except ValueError:
@@ -461,7 +552,7 @@ def media(link):
         response = requests.get(f"{_base().removesuffix('/v1')}{found.group(0)}", headers=_headers(),
                                 timeout=(10, MEDIA_TIMEOUT_SECONDS), stream=True)
     except requests.RequestException as error:
-        raise BrainError(f"Couldn't fetch that file from Arty's brain: {error}") from None
+        raise BrainError(f"Couldn't fetch that file: {route.trouble(error)}") from None
     if response.status_code != 200:
         response.close()
         raise BrainError(f"Arty's brain answered {response.status_code} for that file; it may have expired.")
@@ -479,7 +570,7 @@ def updates():
         waiting.raise_for_status()
         return feed.json()["announcements"], [task["id"] for task in waiting.json().get("tasks", [])]
     except (requests.RequestException, ValueError, KeyError) as error:
-        raise BrainError(f"Couldn't reach Arty's updates: {error}") from None
+        raise BrainError(f"Couldn't read Arty's updates: {route.trouble(error)}") from None
 
 
 def hearing_words():
@@ -495,9 +586,11 @@ def calendar_call(method, path="", body=None):
     """Arty's calendar on the brain (GET events, POST an event, DELETE /<id>), for the window's calendar view."""
     try:
         response = requests.request(method, f"{_base()}/calendar{path}", json=body, timeout=60, headers=_headers())
+        if route.refused_key(response):
+            raise BrainError(route.KEY_REFUSED)
         return response.status_code, response.json()
     except (requests.RequestException, ValueError) as error:
-        raise BrainError(f"Couldn't reach Arty's calendar: {error}") from None
+        raise BrainError(f"Couldn't use Arty's calendar: {route.trouble(error)}") from None
 
 
 def describe_endpoint():
@@ -585,7 +678,7 @@ def list_models():
         response.raise_for_status()
         reply = response.json()
     except (requests.RequestException, ValueError) as error:
-        raise BrainError(f"Couldn't list Arty's models: {error}") from None
+        raise BrainError(f"Couldn't list Arty's models: {route.trouble(error)}") from None
     return picker_models(reply.get("data", []), reply.get("auto"))
 
 
@@ -595,7 +688,7 @@ def memory():
         response.raise_for_status()
         return response.json().get("entities") or []
     except (requests.RequestException, ValueError) as error:
-        raise BrainError(f"Couldn't read Arty's memory: {error}") from None
+        raise BrainError(f"Couldn't read Arty's memory: {route.trouble(error)}") from None
 
 
 def change_memory(action, change):
@@ -605,21 +698,141 @@ def change_memory(action, change):
     try:
         response = requests.post(f"{_base()}/memory/{action}", json=change, timeout=timeout, headers=_headers())
         return response.status_code, response.json()
-    except requests.Timeout as error:
-        raise BrainTimeout(f"Arty didn't answer in time: {error}") from None
+    except requests.Timeout:
+        raise BrainTimeout("Arty didn't answer in time.") from None
     except (requests.RequestException, ValueError) as error:
-        raise BrainError(f"Couldn't change Arty's memory: {error}") from None
+        raise BrainError(f"Couldn't change Arty's memory: {route.trouble(error)}") from None
 
 
-def _brain_call(method, path, what, body=None, params=None):
+def _brain_call(method, path, what, body=None, params=None, headers=None, timeout=BRAIN_CALL_TIMEOUT_SECONDS):
     try:
-        response = requests.request(method, f"{_base()}{path}", json=body, params=params, timeout=BRAIN_CALL_TIMEOUT_SECONDS,
-                                    headers=_headers())
+        response = requests.request(method, f"{_base()}{path}", json=body, params=params, timeout=timeout,
+                                    headers=_headers(**(headers or {})))
+        if route.refused_key(response):
+            raise BrainError(route.KEY_REFUSED)
         return response.status_code, response.json()
     except route.UnprovenBrain as error:
         raise BrainError(str(error)) from None
+    except (requests.ConnectionError, requests.Timeout) as error:
+        raise BrainUnreached(f"Couldn't {what}: {route.trouble(error)}") from None
     except (requests.RequestException, ValueError) as error:
-        raise BrainError(f"Couldn't {what}: {error}") from None
+        raise BrainError(f"Couldn't {what}: {route.trouble(error)}") from None
+
+
+def own_pc_state(seen, wait):
+    return _brain_call("GET", "/own-pc", "ask who has Arty's PC", params={"via": ANSWERED_VIA, "seen": seen, "wait": wait})
+
+
+def own_pc_step(step, session, body):
+    return _brain_call("POST", f"/own-pc/{step}", "reach Arty's PC", body, headers={OWN_PC_SESSION_HEADER: session},
+                       timeout=OWN_PC_TIMEOUT_SECONDS)
+
+
+def live_camera_state():
+    return _brain_call("GET", LIVE_CAMERA_PATH, "ask about the live camera")
+
+
+def live_camera_step(step, body):
+    chat = chat_id()
+    named = {**{field: body[field] for field in LIVE_CAMERA_FIELDS if field in body}, "chat_id": chat, "via": ANSWERED_VIA}
+    status, answer = _brain_call("POST", f"{LIVE_CAMERA_PATH}/{step}".rstrip("/"), "reach the live camera", named)
+    if status == LIVE_CAMERA_STARTED:
+        _live_camera.update(session=answer.get("session", ""), chat=chat)
+    elif step == LIVE_CAMERA_STOP or status >= 400:
+        _live_camera.update(session="", chat="")
+    return status, answer
+
+
+def _live_camera_field(chat):
+    return {"live_camera": _live_camera["session"]} if _live_camera["session"] and _live_camera["chat"] == chat else {}
+
+
+def own_pc_picture(after, session):
+    try:
+        response = requests.get(f"{_base()}/own-pc/frame", params={"after": after}, timeout=BRAIN_CALL_TIMEOUT_SECONDS,
+                                headers=_headers(**{OWN_PC_SESSION_HEADER: session}))
+    except route.UnprovenBrain as error:
+        raise BrainError(str(error)) from None
+    except requests.RequestException as error:
+        raise BrainUnreached(f"Couldn't see Arty's PC: {route.trouble(error)}") from None
+    if route.refused_key(response):
+        raise BrainError(route.KEY_REFUSED)
+    return response.status_code, response.content, response.headers.get(OWN_PC_PICTURE_HEADER, "")
+
+
+def _settings_call(method, path, typed_key, body=None):
+    return _call_with_a_typed_key(method, f"/settings{path}", typed_key, body)
+
+
+def _call_with_a_typed_key(method, path, typed_key, body=None, params=None):
+    if typed_key and not OWNER_KEY_PATTERN.fullmatch(typed_key):
+        return 403, {"error": {"message": NOT_THE_OWNER_KEY}}
+    try:
+        return _brain_call(method, path, "reach Arty's settings", body, params, headers=_typed_key_header(typed_key))
+    except BrainError as error:
+        if typed_key and str(error) == route.KEY_REFUSED:
+            return 403, {"error": {"message": NOT_THE_OWNER_KEY}}
+        raise
+
+
+def online_models(typed_key):
+    return _call_with_a_typed_key("GET", ONLINE_MODELS_PATH, typed_key)
+
+
+def trust_online_model(provider, typed_key, body):
+    return _call_with_a_typed_key("PUT", f"{ONLINE_MODELS_PATH}/{provider}/trust", typed_key, body)
+
+
+def extra_runtimes(typed_key, model):
+    return _call_with_a_typed_key("GET", EXTRA_RUNTIMES_PATH, typed_key, params={"model": model} if model else None)
+
+
+def change_extra_runtimes(typed_key, body):
+    return _call_with_a_typed_key("POST", EXTRA_RUNTIMES_PATH, typed_key, body)
+
+
+def settings_overview(typed_key):
+    return _settings_call("GET", "", typed_key)
+
+
+def settings_group(group, typed_key):
+    return _settings_call("GET", f"/{group}", typed_key)
+
+
+def save_settings(group, typed_key, body):
+    return _settings_call("PUT", f"/{group}", typed_key, body)
+
+
+def try_settings_connection(typed_key, body):
+    return _settings_call("POST", "/connections/test", typed_key, body)
+
+
+def settings_versions(typed_key):
+    return _settings_call("GET", "/versions", typed_key)
+
+
+def settings_version_step(version_id, step, typed_key, body):
+    return _settings_call("POST", f"/versions/{version_id}/{step}", typed_key, body)
+
+
+def check_ins():
+    return _brain_call("GET", "/check-ins", "read your check-ins")
+
+
+def waiting_check_ins():
+    return _brain_call("GET", "/check-ins/waiting", "see which check-ins wait")
+
+
+def check_in_step(check_in_id, step, body=None):
+    return _brain_call("POST", f"/check-ins/{int(check_in_id)}/{step}", "pass that on to Arty", body)
+
+
+def delete_check_in(check_in_id):
+    return _brain_call("DELETE", f"/check-ins/{int(check_in_id)}", "delete that check-in")
+
+
+def report_ringing(app, calls, in_call):
+    return _brain_call("POST", "/check-ins/app", "tell Arty whether this computer can ring", {"app": app, "calls": calls, "in_call": in_call})
 
 
 def _picture_path(picture_id):
@@ -647,7 +860,7 @@ def picture_image(picture_id):
     except route.UnprovenBrain as error:
         raise BrainError(str(error)) from None
     except requests.RequestException as error:
-        raise BrainError(f"Couldn't fetch that picture from Arty's brain: {error}") from None
+        raise BrainError(f"Couldn't fetch that picture: {route.trouble(error)}") from None
     if response.status_code != 200:
         raise BrainError(f"Arty's brain answered {response.status_code} for that picture.")
     return response.content
@@ -673,7 +886,7 @@ def undo_held(hold_id):
 
 
 def wait_estimate():
-    return _brain_call("GET", "/wait", "check how busy Arty is")
+    return _brain_call("GET", "/wait", "check how busy Arty is", params={"answering": 1})
 
 
 def later_items():
@@ -803,6 +1016,7 @@ def llm_stream(user_input, extra_system=None, note="", arty_started=False, think
     last_round_text = ""
     for _round in range(MAX_TOOL_ROUNDS + 1):
         reply = yield from _stream(messages, offer, lead, **thinking_option(thinking), **spoken_option(spoken))
+        yield STOP_POINT
         last_round_text = reply.get("content") or ""
         reports.append(reply.get("arty"))
         tools.note_brain_report(reply.get("arty"))
@@ -835,27 +1049,30 @@ def llm_stream(user_input, extra_system=None, note="", arty_started=False, think
                 ask = confirm.request(question)
                 yield Activity(question, where, confirm=ask.id)
                 if confirm.wait(ask):
+                    step = stoppable.allowed_step(label or question)
                     consented.add(tools.consent_key(name, question))
                     tools.consent_given(name, arguments)
-                    result = tools.run(name, arguments, card=question)
+                    result = step.run(lambda: tools.run(name, arguments, card=question))
                 else:
                     tools.consent_refused(name, arguments)
                     result = withheld_step_result(ask)
+            elif tools.runs_on_an_earlier_yes(name, arguments, consented):
+                result = stoppable.allowed_step(label or name).run(lambda: tools.run(name, arguments))
             else:
                 result = tools.run(name, arguments)
             computer_steps += 1
             print(f"[tool] {name} -> {len(str(result))} chars", flush=True)
             sent_result = _clip(result) + (REPEATED_STEP_NOTE if repeated else "")
             messages.append({"role": "tool", "tool_call_id": call.get("id") or name, "content": sent_result})
-        # Lets the caller notice a hang-up between steps of a long job.
-        yield ""
+            yield STOP_POINT
     else:
         yield "I stopped after a lot of steps. Tell me if you want me to keep going."
     if last_round_text.strip():
         yield LastRound(last_round_text.strip())
     numbers = turn_numbers(reports, computer_steps)
+    looks = look_times.taken()
     if numbers:
-        yield TurnNumbers(numbers)
+        yield TurnNumbers({**numbers, **({"looks_ms": looks} if looks else {})})
 
 
 def withheld_step_result(ask):

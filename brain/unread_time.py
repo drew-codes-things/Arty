@@ -1,6 +1,5 @@
 import contextlib
 import contextvars
-import fcntl
 import json
 import logging
 import os
@@ -8,6 +7,7 @@ import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import file_lock
 import memory_versions
 import turn_limits
 
@@ -67,7 +67,7 @@ def _alone():
             yield
             return
         try:
-            fcntl.flock(folder, fcntl.LOCK_EX)
+            file_lock.hold(folder)
             yield
         finally:
             os.close(folder)

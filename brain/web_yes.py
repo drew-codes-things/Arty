@@ -13,8 +13,6 @@ TAKEN_BACK_NOTE = "(I'll ask again before opening sites in this chat.)"
 WIDE_OFFER = ("; answer \"yes\" for this address, or \"any website\" and in this chat I also won't ask about links that a page or a search "
               "shows, or about the front page of a site")
 NOTE = "web_yes_note"
-YES_NOT_USED = (allow_cards.WITHDRAWN_REPLY, allow_cards.EXPIRED_REPLY, allow_cards.NO_OPEN_CARD_REPLY,
-                allow_cards.ANSWERED_REPLY.partition("{line}")[0])
 ASKED_TO_READ = re.compile(re.escape(policy.UNSEEN_LINK_NOTE.partition("{url}")[0]) + r"(?P<url>https?://\S+)"
                            + re.escape(policy.UNSEEN_LINK_NOTE.partition("{url}")[2].partition(" (")[0]), re.IGNORECASE)
 
@@ -113,7 +111,10 @@ def address_asked_about(reply: str) -> str:
 
 
 def was_used(chat: list[tuple[str, str]], index: int) -> bool:
-    return index + 1 == len(chat) or not chat[index + 1][1].strip().startswith(YES_NOT_USED)
+    if index + 1 == len(chat):
+        return True
+    role, reply = chat[index + 1]
+    return role == "assistant" and bool(reply.strip()) and not allow_cards.refuses_a_yes(reply)
 
 
 def given_in(messages: list[dict], typed_words, text_of) -> WebYes:

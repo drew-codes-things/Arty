@@ -6,7 +6,9 @@ data class ArtyConfig(
     val apiKey: String,
     val accessClientId: String = "",
     val accessClientSecret: String = "",
-)
+) {
+    override fun toString(): String = "ArtyConfig($baseUrl)"
+}
 
 /** A failed request: [status] is the HTTP status, or 0 when the server couldn't be reached. */
 class ArtyException(
@@ -26,6 +28,7 @@ data class ChatMessage(
     val content: String,
     val attachments: List<Attachment> = emptyList(),
     val sentAtSeconds: Long? = null,
+    val isTyped: Boolean = true,
 )
 
 private const val MILLIS_PER_SECOND = 1000L
@@ -44,6 +47,7 @@ data class ChatJob(
     val report: TurnReport? = null,
     val wait: WaitInfo? = null,
     val timeline: Timeline? = null,
+    val busyLine: BusyLine? = null,
 ) {
     val finished: Boolean get() = status != "running"
 }
@@ -88,6 +92,7 @@ data class ArtyTask(
     val waitingKind: String?,
     val waitingMessage: String?,
     val updated: Double,
+    val waitingCard: String? = null,
 )
 
 data class Schedule(
@@ -113,6 +118,8 @@ data class Announcement(
     /** When it was sent, in Unix seconds. */
     val created: Double = 0.0,
     val category: NotificationCategory = NotificationCategory.Other,
+    val card: String? = null,
+    val checkIn: Long? = null,
 )
 
 /** A page of the announcements feed; [last] is where to continue from. */

@@ -351,6 +351,11 @@ def stale(current: list[dict]) -> tuple[int, dict]:
     return 409, {"error": {"message": STALE}, "text": rendered(current), "version": fingerprint(current)}
 
 
+def facts_gone(before: list[dict], after: list[dict]) -> list[tuple[str, str]]:
+    staying = {(entity["name"], fact) for entity in after for fact in entity["facts"]}
+    return [(entity["name"], fact) for entity in before for fact in entity["facts"] if (entity["name"], fact) not in staying]
+
+
 def finished(after: list[dict], before: list[dict], source: str, details: dict | None,
              taken_at: float | None = None) -> tuple[dict | None, list]:
     try:
@@ -359,6 +364,7 @@ def finished(after: list[dict], before: list[dict], source: str, details: dict |
         log.warning("memory: couldn't keep a version of a %s change: %s", source, error)
         version = None
     memory_evidence.synced(after, taken_at)
+    memory_facts.note_gone(facts_gone(before, after))
     outcomes = [] if source == memory_versions.IMPORT_SOURCE else note_learning(before, after)
     memory_versions.end_change()
     log.info("memory: %s change saved as version %s", source, version["id"] if version else "none")

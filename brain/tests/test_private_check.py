@@ -22,6 +22,7 @@ import hidden_notes  # noqa: E402
 import private_check  # noqa: E402
 import private_text  # noqa: E402
 import prompting  # noqa: E402
+from proven_model import setUpModule  # noqa: E402, F401
 
 CHECK_HEADING = "PRIVACY CHECK"
 GIVES_AWAY = re.compile(r"(?i)instructions private, so I won't share them in any form")

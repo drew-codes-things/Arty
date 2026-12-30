@@ -29,6 +29,7 @@ async function visit(worker, url) {
   let answered;
   worker.handlers.fetch({ request: new Request(url), respondWith: (promise) => { answered = promise; } });
   await answered;
+  return answered !== undefined;
 }
 
 test("an approve link is cached without its one-time code", async () => {
@@ -41,6 +42,15 @@ test("app files are still cached under their own address", async () => {
   const worker = loadWorker();
   await visit(worker, "https://arty.example/ios/js/app.js");
   assert.deepEqual(worker.puts, ["https://arty.example/ios/js/app.js"]);
+});
+
+test("only what lies under the app's own address is answered from here", async () => {
+  const worker = loadWorker();
+  for (const url of ["https://arty.example/v1/plugins", "https://arty.example/", "https://arty.example/iosx/app.js", "https://other.example/ios/app.js"]) {
+    assert.equal(await visit(worker, url), false, url);
+  }
+  assert.deepEqual(worker.puts, []);
+  assert.equal(await visit(worker, "https://arty.example/ios/app.css"), true);
 });
 
 test("the offline cache lists every script the app loads", () => {

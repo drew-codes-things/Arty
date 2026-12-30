@@ -298,6 +298,9 @@ class RecordingAssistant:
     def judges_overlaps(self):
         return False
 
+    def checks_voices(self):
+        return False
+
     def has_just_asked(self):
         return False
 
@@ -654,6 +657,7 @@ class SlowStreamedReply(StreamedReply):
         self.content = self.slow_lines(text)
 
     async def slow_lines(self, text):
+        yield f"data: {json.dumps({'choices': [], 'arty': {'busy_line': {'text': 'Still looking.'}}})}\n".encode()
         await self.may_answer.wait()
         async for line in self.lines(text):
             yield line
@@ -672,9 +676,7 @@ class SlowTracedBrain(TracedBrain):
         return super().post(url, **options)
 
 
-def test_the_one_moment_filler_is_never_reported_as_the_first_sound(monkeypatch):
-    monkeypatch.setattr(arty_voice, "SLOW_ANSWER_SECONDS", 0.01)
-
+def test_a_busy_line_is_never_reported_as_the_first_sound():
     async def run():
         output = SlowOutput()
         output.hold_plays = False

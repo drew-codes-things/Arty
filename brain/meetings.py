@@ -113,6 +113,8 @@ def init():
 
 
 def _update(meeting_id: str, **fields):
+    if fields.get("error"):
+        fields["error"] = secret_scrub.scrubbed_for_saving(fields["error"])
     columns = ", ".join(f"{name} = ?" for name in fields)
     with store.write_lock, store.connect() as connection:
         changed = connection.execute(f"UPDATE meetings SET {columns} WHERE id = ?", (*fields.values(), meeting_id)).rowcount

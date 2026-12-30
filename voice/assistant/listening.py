@@ -7,22 +7,17 @@ import numpy
 import webrtcvad
 
 from thought_pause import finished_question
+from turn_models import (END_SILENCE_FRAMES, FRAME_MS, MIN_SPEECH_FRAMES, PAUSE_FRAMES, TURN_WAIT_FRAMES, WHISPER_RATE,
+                         quiet_ends_turn)
 
 HUB_RATE = 48000
-WHISPER_RATE = 16000
 DOWNSAMPLE = HUB_RATE // WHISPER_RATE
 SAMPLE_BYTES = 2
-FRAME_MS = 30
 FRAME_BYTES = WHISPER_RATE * FRAME_MS // 1000 * 2
 PRE_ROLL_FRAMES = 10
 START_FRAMES = 3
-END_SILENCE_FRAMES = 27
-MIN_SPEECH_FRAMES = 10
 MAX_FRAMES = 15 * 1000 // FRAME_MS
 VAD_AGGRESSIVENESS = 2
-PAUSE_FRAMES = 10
-RECHECK_FRAMES = 10
-TURN_WAIT_FRAMES = 1600 // FRAME_MS
 LOST_SOUND_SECONDS = 1.0
 RUNS_ON_FRAMES = PAUSE_FRAMES + START_FRAMES
 
@@ -219,17 +214,9 @@ class UtteranceCollector:
         return not self.judged_unfinished and self._judge_says_finished()
 
     def _turn_has_ended(self) -> bool:
-        if self.turn is None or self.judge_failed or self.speech_frames < MIN_SPEECH_FRAMES:
-            return self.silence_run >= END_SILENCE_FRAMES
-        if self.silence_run >= self.turn_wait_frames:
-            return True
-        if self._is_judging_point():
-            return self._judge_says_finished()
-        return False
-
-    def _is_judging_point(self) -> bool:
-        since_pause = self.silence_run - self.pause_frames
-        return since_pause >= 0 and since_pause % RECHECK_FRAMES == 0
+        has_judge = self.turn is not None and not self.judge_failed
+        ended = quiet_ends_turn(self.silence_run, self.speech_frames, has_judge, self.pause_frames, self.turn_wait_frames)
+        return self._judge_says_finished() if ended is None else ended
 
     def _judge_says_finished(self) -> bool:
         try:
@@ -268,7 +255,3 @@ class UtteranceCollector:
         if self.live_text is not None:
             self.live_text.cancel()
         self.live_text = None
-
-
-def to_float(audio: bytes) -> numpy.ndarray:
-    return numpy.frombuffer(audio, dtype=numpy.int16).astype(numpy.float32) / 32768.0

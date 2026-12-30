@@ -2,22 +2,44 @@
 
 # Plugins
 
-A plugin adds tools and skills somebody else made. Plugins are off until you switch them on, and they install only from a file on the computer Arty runs on. Nothing is downloaded.
+A plugin adds tools and skills somebody else made. Plugins are off until you switch them on, and they install only from a file: one on your phone, or one on the computer Arty runs on. Nothing is downloaded.
+
+**Where to find it:** on the iPhone, **More > Plugins**: what is installed, what each plugin may do, where it came from, a switch for all of them and
+one for each. Arty Desktop and the Android app don't have this page yet; there you see the Allow card and the plugin's tools at work in a chat, and
+the rest goes through the [API](API.md#plugins).
 
 ## Installing One
 
-There is no page for this in the apps yet: the [routes](API.md#plugins) do it, with Arty's own key. The Allow card itself shows up in every app.
-
-1. Switch plugins on: `PUT /v1/plugins` with `{"on": true}`.
-2. Put the plugin's folder or `.zip` in the plugin folder: `plugins` next to `arty.db`, or wherever `PLUGIN_FOLDER` points.
-3. Ask for it: `POST /v1/plugins` with `{"file": "dice.zip"}`.
-4. Read the Allow card. It starts, in Arty's words, with one line for each thing the plugin may do. Web addresses or folders that are too long for their line are only counted there and listed in full right below. Then comes what the plugin says about itself, its tools and its skills. Nothing is installed until you allow it. A card too long for Discord or Telegram shows only the first part there and can be allowed only in the apps.
+1. On the iPhone open **More > Plugins**. It needs Arty's own key: a phone that was linked has a key of its own, so the page asks for Arty's own key each
+   time you open it and doesn't keep it.
+2. Switch on **Use plugins**.
+3. Choose the plugin's `.zip` on your phone and tap **Show what it may do**. For one on the computer Arty runs on, put its folder or `.zip` in the plugin
+   folder (`plugins` next to `arty.db`, or wherever `PLUGIN_FOLDER` points), open **It is on the computer Arty runs on** and type its name.
+4. Read the card, then tap **Allow** or **Deny**. It shows up in every app. It starts, in Arty's words, with one line for each thing the plugin may do. Web addresses or folders that are too long for their line are only counted there and listed in full right below. Then comes what the plugin says about itself, its tools and its skills. Nothing is installed until you allow it. A card too long for Discord or Telegram shows only the first part there and can be allowed only in the apps. The page has no **Allow** on a card that didn't arrive whole.
 
 What gets installed is the copy Arty read when it made the card, so swapping the file afterwards changes nothing.
 
 An update is a newer version of the same name. It always shows a new card, which names what it asks for that the old one did not have. Until you say yes, the old version keeps running with its old permissions.
 
-`DELETE /v1/plugins/{name}` removes its tools, its code, its permissions, its skills and any card still open. The finished task that installed it stays in your task list.
+The switch on a plugin's card rests that one plugin: its tools and skills aren't offered and don't run until you switch it on again. A call that is running then ends at once: nothing more is fetched for it, its result is thrown away and Arty says the plugin was switched off. **Use plugins** and **Remove** do the same. An update leaves the switch as it is.
+
+**Remove** asks first, and then takes away its tools, its code, its permissions, its skills and any card still open. The finished task that installed it stays in your task list.
+
+### With curl
+
+The same through the [routes](API.md#plugins), with Arty's own key. On the brain's container, as root:
+
+```bash
+. /srv/ai/secrets/brain.env
+ask() { curl -s -X "$1" "http://127.0.0.1:8081/v1/plugins$2" -H "Authorization: Bearer $BRAIN_API_KEY" -H "Content-Type: application/json" ${3:+-d "$3"}; }
+ask PUT "" '{"on": true}'
+ask POST "" '{"file": "dice.zip"}'
+ask GET ""
+ask PUT /dice-roller '{"on": false}'
+ask DELETE /dice-roller
+```
+
+`POST` takes a name in the plugin folder and raises the card, which you answer in any app.
 
 ## What a Plugin May Do
 
@@ -30,7 +52,7 @@ An update is a newer version of the same name. It always shows a new card, which
 
 Leave a permission out and the plugin does not have it. The code of a tool runs in the [code runner](repository-layout.md), a sandbox with no network, no home folder and no keys, so without the code runner plugin tools do not run at all. Its tools are offered only in your own chats: not in background jobs, rooms or shared groups, and not to online models unless `remote_tools` names them.
 
-A plugin without `memory_read` is also never handed what Arty knows: every word and number in its inputs has to come from your newest message or from what the same plugin answered since then. If anything else is in them, you get a card with the exact inputs and nothing is sent until you say yes. In a background job the call is refused instead. A few things need no card, because your message already says them another way:
+A plugin without `memory_read` is also never handed what Arty knows: every word and number in its inputs has to come from your newest message or from what the same plugin answered since then. If anything else is in them, you get a card with the exact inputs and nothing is sent until you say yes. In a background job the call is refused instead; if a plugin call was approved on a job's card all the same, it doesn't run and Arty tells you to ask for it in your own chat. A few things need no card, because your message already says them another way:
 
 - `true`, `false`, 0, 1 and small joining words such as "from" and "to"
 - a number written as a word ("twenty five" for 25) or without zeros at its end (45.5 for 45.50), a plural, and the usual names and signs of a unit or currency ("miles" and "mi", "$" and "usd")

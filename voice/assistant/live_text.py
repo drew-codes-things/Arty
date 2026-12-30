@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from listening import WHISPER_RATE, to_float
+from turn_models import WHISPER_RATE, to_float
 
 LIVE_IDLE_SECONDS = 30.0
 FINISH_TIMEOUT_SECONDS = 10.0

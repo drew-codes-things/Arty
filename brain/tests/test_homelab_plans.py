@@ -37,6 +37,7 @@ import turn_sources
 import turn_trace
 from crisis_look_fakes import WithASecondLook, verdict
 from native_tools import API_CALLABLE_NATIVE, NATIVE_TOOLS
+from proven_model import setUpModule  # noqa: E402, F401
 
 tearDownModule = isolated_state.clear
 

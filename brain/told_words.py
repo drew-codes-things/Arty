@@ -41,6 +41,7 @@ HEARD = {
     "/v1/ratings": ("note",),
     "/v1/memory/add": ("entity", "fact"),
     "/v1/memory/edit": ("new",),
+    "/v1/artybox/memory/facts/*": ("text",),
     "/v1/memory/text": (MEMORY_TEXT,),
     "/v1/rules": (CALLER,),
     "/v1/chat/compare": (MESSAGES,),
@@ -72,19 +73,20 @@ NOT_HEARD = {
     "only a choice, a number, a key or the name of a device or a model": (
         "/v1/openers", "/v1/openers/*", "/v1/openers/*/*", "/v1/skills", "/v1/skills/*/check", "/v1/quiet-hours", "/v1/wake-words", "/v1/pc-session",
         "/v1/held/undo", "/v1/held/*/undo", "/v1/warm", "/v1/devices", "/v1/devices/*/remote-control", "/v1/device/approve", "/v1/device/start",
-        "/v1/device/token", "/v1/device/in-use", "/v1/coach/*/*", "/v1/meetings/*/*", "/v1/pictures/*/*", "/v1/models/check-up", "/v1/models/check-up/*",
+        "/v1/device/token", "/v1/device/in-use", "/v1/live-camera", "/v1/live-camera/*", "/v1/coach/*/*", "/v1/meetings/*/*", "/v1/pictures/*/*", "/v1/models/check-up", "/v1/models/check-up/*",
         "/link/phone/begin", "/link/phone/finish", "/v1/phone-link/offers", "/v1/chat/turns/*/trace", "/v1/digests/*/*",
         "/v1/check-ins/app", "/v1/check-ins/*/*", "/v1/online-models", "/v1/online-models/*", "/v1/settings", "/v1/settings/*", "/v1/settings/*/*",
-        "/v1/settings/*/*/*", "/v1/remote/sessions/*/answers", "/v1/plugins", "/v1/undo/*",
-        "/v1/remote/sessions/*/interrupt", "/v1/memory/versions/*/rollback", "/hooks/tasks/*/*"),
+        "/v1/settings/*/*/*", "/v1/engine/extra-runtimes", "/v1/undo", "/v1/undo/*", "/v1/remote/sessions/*/answers",
+        "/v1/remote/sessions/*/interrupt", "/v1/memory/versions/*/rollback", "/hooks/tasks/*/*",
+        "/v1/artybox/memory/undo"),
     "what is taken out of the memory, not something told": (
         "/v1/memory/delete", "/v1/memory/forget-learned", "/v1/memory/forget-recent"),
     "the words of a program, a server or the assistant": (
         "/hooks/alert", "/hooks/notify", "/v1/notify", "/v1/speech", "/v1/chat/turns/*/stop", "/v1/remote/sessions/*/events", "/v1/tools/*",
         "/v1/pc-jobs/*/*", "/v1/pictures/look", "/v1/pictures/wish"),
     "a file or a record made earlier": (
-        "/v1/files", "/v1/persona/*", "/v1/fail-cases", "/v1/fail-cases/*/*"),
-    "the words of other people": ("/v1/groups/*",),
+        "/v1/files", "/v1/persona/*", "/v1/plugins", "/v1/plugins/*", "/v1/fail-cases", "/v1/fail-cases/*/*"),
+    "the words of other people": ("/v1/groups/*", "/v1/guests/*", "/v1/voice", "/v1/voice/*"),
     "kept apart from the life of the owner": ("/v1/tests", "/v1/tests/*", "/v1/tests/*/tasks/*/*"),
 }
 

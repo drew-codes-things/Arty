@@ -82,6 +82,8 @@ def on_the_day_asked_for(first: datetime, description: str, now: datetime, model
 
 NOT_SET_AFTER_A_FIX = ("I haven't set that reminder: your message was corrected, so I need your OK first. "
                        "Shall I set it?")
+NOT_SET_FROM_OTHERS = ("I haven't set that reminder, because those are someone else's words. If you want it, ask me for it "
+                       "in your own.")
 NOT_SET_WITHOUT_TOOLS = "I haven't set that reminder: this message was sent for an answer only, with my tools off."
 
 

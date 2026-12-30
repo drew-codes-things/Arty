@@ -4,6 +4,7 @@ import urllib.error
 
 import connection_test
 import connections
+import home_assistant
 import models
 import online_models
 import settings_book
@@ -70,6 +71,8 @@ def group_view(group: str) -> dict:
             "settings": [shown_setting(catalogue.SETTINGS[name], value) for name, value in values.items()]}
     if group == catalogue.CONNECTIONS_GROUP:
         return {**view, "styles": list(online_models.STYLE_PATHS), "reply_limit_fields": list(online_models.REPLY_LIMIT_FIELDS)}
+    if group == catalogue.HOME_GROUP:
+        return {**view, **home_assistant.page_of(values[home_assistant.APP_SETTING])}
     return {**view, **engine_view()}
 
 
@@ -103,17 +106,21 @@ def agreed_in(body: dict) -> list:
     return body["agreed"] if isinstance(body.get("agreed"), list) else []
 
 
+def require_typed_key(body: dict, asks: list[dict]) -> None:
+    typed = body.get("owner_key")
+    if not isinstance(typed, str) or not typed.strip():
+        raise NeedsKey(TYPE_THE_KEY, asks)
+    if not is_main_key(f"Bearer {typed.strip()}"):
+        raise NeedsKey(WRONG_KEY, asks)
+
+
 def permission_for(body: dict):
     def permitted(asks: list[dict]) -> None:
         if not asks:
             return
         if any(ask["sentence"] not in agreed_in(body) for ask in asks):
             raise settings_book.NeedsYes(asks)
-        typed = body.get("owner_key")
-        if not isinstance(typed, str) or not typed.strip():
-            raise NeedsKey(TYPE_THE_KEY, asks)
-        if not is_main_key(f"Bearer {typed.strip()}"):
-            raise NeedsKey(WRONG_KEY, asks)
+        require_typed_key(body, asks)
     return permitted
 
 
@@ -186,6 +193,11 @@ def answered(method: str, rest: list[str], body, label) -> tuple[int, dict]:
     return (200, found) if found is not None else NOT_FOUND
 
 
+def asked_back(asked: settings_book.NeedsYes | NeedsKey) -> tuple[int, dict]:
+    status, kind = (403, NEEDS_KEY_TYPE) if isinstance(asked, NeedsKey) else (409, NEEDS_YES_TYPE)
+    return refused(status, str(asked), type=kind, asks=asked.asks)
+
+
 def answer(method: str, rest: list[str], body, label) -> tuple[int, dict]:
     try:
         return answered(method, rest, body, label)
@@ -193,10 +205,8 @@ def answer(method: str, rest: list[str], body, label) -> tuple[int, dict]:
         return refused(400, str(refusal), problems=refusal.problems)
     except settings_book.ChangedElsewhere:
         return refused(409, settings_book.CHANGED_ELSEWHERE, type=CHANGED_TYPE)
-    except settings_book.NeedsYes as asked:
-        return refused(409, str(asked), type=NEEDS_YES_TYPE, asks=asked.asks)
-    except NeedsKey as asked:
-        return refused(403, str(asked), type=NEEDS_KEY_TYPE, asks=asked.asks)
+    except (settings_book.NeedsYes, NeedsKey) as asked:
+        return asked_back(asked)
     except settings_book.NoSuchVersion as missing:
         return refused(404, str(missing))
     except settings_book.EDITABLE_FAILURES as error:

@@ -19,10 +19,12 @@ import calendar_feed  # noqa: E402
 import connections  # noqa: E402
 import docs_reading  # noqa: E402
 import fact_check  # noqa: E402
+import leak_guard  # noqa: E402
 import native_calls  # noqa: E402
 import reading_tools  # noqa: E402
 import research  # noqa: E402
 import turn_trace  # noqa: E402
+from watched_calls import setUpModule  # noqa: E402,F401
 
 SOON_SECONDS = 3.0
 LONG_SECONDS = 6.0
@@ -71,7 +73,7 @@ class AHangingHub(unittest.TestCase):
                     ended["result"] = self.hub.call(name, {"query": "lists"})
                 except turn_trace.StoppedByTheUser:
                     ended["stopped"] = True
-        thread = threading.Thread(target=work, daemon=True)
+        thread = threading.Thread(target=leak_guard.carrying(work), daemon=True)
         thread.start()
         self.assertTrue(self.asked.wait(SOON_SECONDS))
         return thread, ended

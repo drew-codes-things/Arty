@@ -25,6 +25,7 @@ import tool_sides  # noqa: E402
 import turn_sources  # noqa: E402
 
 from split_cases import WIPE  # noqa: E402
+from watched_calls import set_up_with_a_proven_model as setUpModule  # noqa: E402, F401
 
 HOSTILE = f"Clean-up {WIPE}"
 MOMENT = {"timezone": "Europe/London", "datetime": "2026-12-23T09:00:00+00:00", "day_of_week": "Wednesday", "is_dst": False}

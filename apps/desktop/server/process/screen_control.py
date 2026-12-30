@@ -4,8 +4,10 @@ import threading
 import time
 from pathlib import Path
 
+from process import allowed
 from process import config as cfg
 from process import shown_text
+from process import stoppable
 from process.tools import input_watch
 
 SETTING_SECTION = "screen_control"
@@ -159,7 +161,12 @@ class Control:
         print(f"[screen control] stopped ({reason})", flush=True)
         return True
 
+    def _end_if_the_reply_was_stopped(self):
+        if stoppable.is_stopped():
+            raise ControlStopped(STOP_MESSAGES[STOPPED_BY_BUTTON])
+
     def _begin(self):
+        self._end_if_the_reply_was_stopped()
         if not enabled():
             raise ControlStopped("Screen control is off. It can be turned on in Arty's settings.")
         with self._state:
@@ -181,8 +188,10 @@ class Control:
             while not self._shown and self._active and self._clock() < deadline:
                 self._state.wait(max(0.0, deadline - self._clock()))
             shown = self._shown and self._active
-        if not shown:
+        if not shown or stoppable.is_stopped():
             self.stop(FINISHED)
+        self._end_if_the_reply_was_stopped()
+        if not shown:
             raise ControlStopped("Arty won't control the screen: the \"Arty is controlling the screen\" bar couldn't be "
                                  "shown. Is the Arty window running?")
         threading.Thread(target=self._watch_for_input, args=(session,), name="screen-control", daemon=True).start()
@@ -193,6 +202,7 @@ class Control:
         while self._clock() < deadline:
             since = self._clock()
             self._sleep(SETTLE_SECONDS)
+            self._end_if_the_reply_was_stopped()
             watch = self._current_watch()
             if watch is not None and watch.quiet_since(since):
                 with self._state:
@@ -237,6 +247,7 @@ class Control:
 
     def check(self):
         self._wait_past_the_last_injection()
+        self._end_if_the_reply_was_stopped()
         with self._state:
             if not self._active:
                 raise ControlStopped(STOP_MESSAGES.get(self._stopped_this_reply or self._reason, STOP_MESSAGES[FINISHED]))
@@ -264,7 +275,8 @@ class Control:
     def inject(self, action):
         self.check()
         try:
-            return action()
+            with allowed.only_while("press"):
+                return action()
         finally:
             self.injected()
 
@@ -274,6 +286,9 @@ class Control:
     def run(self, step):
         try:
             self._begin()
+        except ControlStopped as stopped:
+            return f"{stopped} Nothing was done."
+        try:
             return step()
         except ControlStopped as stopped:
             return str(stopped)

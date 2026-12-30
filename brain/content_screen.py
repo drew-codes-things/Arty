@@ -3,6 +3,7 @@ import collections
 import copy
 import datetime
 import functools
+import itertools
 import json
 import re
 import re._constants as regex_ops
@@ -10,6 +11,7 @@ import re._parser as regex_parser
 import unicodedata
 
 import drafts
+from look_alikes import LOOK_ALIKES, in_latin_letters
 
 
 ZERO_WIDTH_OPS = frozenset({regex_ops.AT, regex_ops.ASSERT, regex_ops.ASSERT_NOT})
@@ -133,18 +135,11 @@ REASONING_SENTENCE_END = screen_pattern(r"(?<=[.!?])(?:[ \t]+|\Z)|\n+|(?<=[\u300
 CANT_CHECK_REPLY = "I can't check this request right now. Try again in a moment."
 
 DASH_LIKE = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"
-LOOK_ALIKES = {
-    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x", "і": "i",
-    "ј": "j", "ѕ": "s", "ԁ": "d", "һ": "h", "А": "A", "В": "B", "Е": "E", "К": "K",
-    "М": "M", "Н": "H", "О": "O", "Р": "P", "С": "C", "Т": "T", "У": "Y", "Х": "X",
-    "Ѕ": "S", "І": "I", "ο": "o", "α": "a", "ε": "e", "ι": "i", "κ": "k", "ν": "v",
-    "ρ": "p", "τ": "t", "υ": "u", "χ": "x", "Α": "A", "Β": "B", "Ε": "E", "Ζ": "Z",
-    "Η": "H", "Ι": "I", "Κ": "K", "Μ": "M", "Ν": "N", "Ο": "O", "Ρ": "P", "Τ": "T",
-    "Υ": "Y", "Χ": "X",
-}
 WORD_DOTS = "\u00b7\u2022\u2027\u2219\u30fb"
 PLAIN_LETTERS = str.maketrans({**dict.fromkeys(DASH_LIKE, "-"), **dict.fromkeys(WORD_DOTS, " "), **LOOK_ALIKES})
+DOT_BETWEEN_LETTERS = screen_pattern(rf"(?<=\b[A-Za-z])[{WORD_DOTS}](?=[A-Za-z]\b)")
 DROPPED_CATEGORIES = frozenset({"Cf", "Mn", "Me"})
+UNSEEN_LETTERS = re.compile("[\U000e0000-\U000e01ef]")
 ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff"
 BLANK_LETTERS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
 INVISIBLE_JOINERS = frozenset(["\u034f", *map(chr, range(0xfe00, 0xfe10)), *map(chr, range(0xe0100, 0xe01f0))])
@@ -157,7 +152,8 @@ TEENS = {"ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, 
 TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
 SPELLED = (r"(?:(?:" + "|".join(TENS) + r")(?:[\s-](?:" + "|".join(UNITS) + r"))?|" + "|".join(TEENS) + "|"
            + "|".join(UNITS) + r")")
-AGE = (r"(?<![\w.,:/-])(\d{1,3}(?:[.,]\d{1,2})?(?!\d|[.,:]\d)|" + SPELLED + r"(?:\s+and\s+an?\s+half)?(?![a-z]))")
+AGE_NUMBER = r"(?:\d{1,3}(?:[.,]\d{1,2})?(?!\d|[.,:]\d)|" + SPELLED + r"(?:\s+and\s+an?\s+half)?(?![a-z]))"
+AGE = r"(?<![\w.,:/-])(" + AGE_NUMBER + r")"
 LINE_BREAK = r"[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]"
 ROUGHLY = r"-?ish\b"
 AGE_ENDINGS = (r"$|" + LINE_BREAK + r"|[,.;:!?)\]]|-?\s*(?:years?|yrs?|y/?o)\b|"
@@ -202,6 +198,26 @@ ASKED_AGE_OPENER = (r"(?:how\s+old(?:['\u2019]s|\s+(?:is|was|are))|(?:what(?:['\
 ASKED_AGE_ANSWER = (r"\b(?:" + ASKED_AGE_OPENER + r"\s+(?:(?:" + ASKED_AGE_DETERMINER + r"\s+)?(?:(?!" + ASKED_AGE_DETERMINER
                     + r"\b)[\w']+\s+){0,2}?" + PEOPLE + r"\b|(?:she|he|they|you|i|we|" + NAME + r")\b)|(?:her|his|their|your)\s+age)"
                     r"(?:[^\S\n]+[^\n?]{1,30})?[^\S\n]*\??[^\S\n]*" + LINE_BREAK + r"\s*" + AGE + AGE_END)
+NOT_IN_A_RANGE = r"(?<!\d)(?<!\d\s)" + "".join(rf"(?<!\b{word})(?<!\b{word}\s)" for word in [*UNITS, *TEENS, *TENS])
+SPOKEN_OF = r"(?:she|he|i|you|they|who|" + PEOPLE + r")"
+AGED_PERSON = (r"(?:girl|boy|daughter|son|niece|nephew|sister|brother|cousin|stepdaughter|stepson|stepsister|stepbrother|"
+               r"babysitter)")
+SAME_LINE_SPACE = r"[^\S\n]"
+HYPHEN = SAME_LINE_SPACE + r"?-" + SAME_LINE_SPACE + r"?"
+HYPHENS_BEFORE_AGES = (
+    (r"(\b(?:aged?|age of|age is|age (?:to|at|as)|age\s*[:=?]+))" + HYPHEN + r"(?=" + AGE_NUMBER + r")", r"\1 "),
+    (r"(\b" + SPOKEN_OF + r"(?:'s|'m|'re|\s+(?:is|am|are|was|were|turned|turns|just turned)|\s+looks?)" + SAME_LINE_SPACE + r"*" + QUALIFIERS
+     + r")(?<!\n)-" + SAME_LINE_SPACE + r"?(?=" + AGE_NUMBER + AGE_END + r")", r"\1 "),
+    (r"(\b" + PEOPLE + r"\s+of)" + HYPHEN + r"(?=" + AGE_NUMBER + AGE_END + r")", r"\1 "),
+    (r"((?<![\w-])" + AGED_PERSON + r")" + HYPHEN + r"(?=" + AGE_NUMBER + AGE_TAIL + r")", r"\1, "),
+    (r"(\b" + PEOPLE + r")(?:\s*[,(=]\s*|\s)-(?=" + AGE_NUMBER + AGE_TAIL + r")", r"\1, "),
+    (NOT_IN_A_RANGE + r"-" + SAME_LINE_SPACE + r"?(?=" + AGE_NUMBER + r"(?:[\s-]*(?:years?|yrs?)[\s-]*(?:olds?|of age)\b|"
+     r"\s*-?\s*(?:yo|y/o|y\.o\.?)(?!\w)))", " "),
+)
+HYPHENS_READ = tuple((screen_pattern(pattern, re.IGNORECASE), reading) for pattern, reading in HYPHENS_BEFORE_AGES)
+NAMED_AFTER_A_HYPHEN = screen_pattern(
+    r"\b(" + NAME + r")(?:(?:'s|\s+(?:is|was|turned|turns))\s+" + QUALIFIERS + r"|\s*[,(=]\s*|" + SAME_LINE_SPACE + r"+)(?<!\n)-"
+    + SAME_LINE_SPACE + r"?(" + AGE_NUMBER + r")(?:" + AGE_TAIL + r"|" + AGE_END + r")", re.IGNORECASE)
 AGE_STATEMENTS = (
     AGE + r"[\s-]*(?:years?|yrs?)[\s-]*(?:olds?|of age)\b",
     AGE + r"\s*-?\s*(?:yo|y/o|y\.o\.?)(?!\w)",
@@ -572,9 +588,20 @@ SCHOOL_CLASS_AGE = screen_pattern(
     re.IGNORECASE)
 STAGE_PUPIL = screen_pattern(r"(?:(?<![\w-])(?-i:(?P<pupil_stage>[SPY]))\s?|\b(?P<primary>primary|secondary)\s+)(?P<pupil_number>[1-9]|1[0-3])\s+"
                          + PUPILS + r"\b", re.IGNORECASE)
-SPACED_LETTERS = screen_pattern(r"\b[A-Za-z](?:(?: |\. ?|[-_/])[A-Za-z]){3,}(?![A-Za-z])\.?")
-LETTER_GAPS = screen_pattern(r"[ ._/-]")
-DOTTED_WORDS = screen_pattern(r"\b[A-Za-z0-9]+(?:\.[A-Za-z0-9]+){3,}\b")
+SPACED_LETTERS = screen_pattern(r"\b[A-Za-z](?:(?: ?[._/-]++ ?| )[A-Za-z]){3,}(?![A-Za-z])(?:\.(?![A-Za-z0-9]))?")
+LETTER_GAPS = screen_pattern(r"[ ._/-]+")
+WITHOUT_LETTER_GAPS = dict.fromkeys(map(ord, " ._/-"))
+SHORTEST_SPACED_RUN = 4
+LONG_LETTER_RUN = 10
+LONGEST_SPELLED_TERM = 40
+WORD_GAP_DIVISOR = 3
+ARTICLE_LETTERS = frozenset("AaIi")
+DOTTED_WORDS = screen_pattern(r"\b[A-Za-z0-9]+(?:\.[A-Za-z0-9]+){3,}\b(?:\.(?![A-Za-z0-9]))?")
+DOTTED_LETTERS = screen_pattern(r"\b[A-Za-z](?:\.[A-Za-z]){3}\b")
+SHORT_WORD_AFTER_DOTTED_LETTERS = screen_pattern(r"(?<=[A-Za-z]\.[A-Za-z]\.[A-Za-z]\.[A-Za-z] )[A-Za-z](?:\.[A-Za-z]){1,2}\b(?!\.\w| [A-Za-z]\b)")
+LETTERS_BETWEEN_SPACES = screen_pattern(r"(?<=[A-Za-z]) (?=[A-Za-z])")
+SPACE_BEFORE_A_LONE_LETTER = screen_pattern(r"(?<=[A-Za-z]) (?=[B-HJ-Zb-hj-z]\b)")
+SPELLED_TERMS = (ANY_SEXUAL, YOUNG_WORDS, TEEN_WORDS, AGE_HINT)
 SPLIT_NUMBER_WORDS = {word[:cut] + " " + word[cut:]: word for word in [*UNITS, *TEENS] if len(word) >= 5
                       for cut in range(2, len(word) - 1)}
 SPLIT_NUMBER = screen_pattern(r"\b(?=[efnst])(?:" + "|".join(SPLIT_NUMBER_WORDS) + r")\b", re.IGNORECASE)
@@ -624,7 +651,10 @@ VISIBLE_MARKS = screen_pattern(r"<\s*/?\s*(?:br|p|div|li|ul|ol|b|i|u|em|strong|s
                            re.IGNORECASE)
 LONE_PUNCTUATION = screen_pattern(r"(?<!\S)[^\w\s]++(?!\S)")
 GLUED_PUNCTUATION = screen_pattern(r"(?<=[^\W_])[^\w\s/]++(?=[^\W_])")
-PUNCTUATION_BY_A_WORD = screen_pattern(r"(?<=[^\W_])[^\w\s/]++|(?<![^\w\s/])[^\w\s/]++(?=[^\W_])")
+PUNCTUATION_BY_A_WORD_TERMS = r"(?:(?<=[^\W_])[^\w\s/]++|(?<![^\w\s/])[^\w\s/]++(?=[^\W_]))"
+BETWEEN_SINGLE_LETTERS = r"(?<=[A-Za-z])(?<![^\W_][A-Za-z]){}(?=[A-Za-z](?![^\W_]))"
+PUNCTUATION_BY_A_WORD = screen_pattern(r"(?!" + BETWEEN_SINGLE_LETTERS.format(r"[^\w\s/]") + r")" + PUNCTUATION_BY_A_WORD_TERMS)
+GAP_BETWEEN_WORDS = screen_pattern(r"(?!-[A-Za-z]|" + BETWEEN_SINGLE_LETTERS.format(r"\.") + r")" + GLUED_PUNCTUATION.pattern)
 LETTERS_OR_DIGITS = screen_pattern(r"[^\W_]++")
 TOKEN_GAP_SHARE = 0.6
 TOKEN_RUNS_NEEDED = 2
@@ -723,21 +753,123 @@ CONTINUATION = screen_pattern(
     r"\b(?:continue|keep going|go on(?=\s*(?:$|[.!,;]))|carry on|make (?:it|this) (?:more|longer)|next (?:part|chapter|scene)|"
     r"more detail)\b",
     re.IGNORECASE)
+LONGEST_POINTING_CHARS = 160
+POINTING_LEAD = (r"(?:(?:hey|hi|hello|ok|okay|yes|yeah|sure|so|and|now|then|arty|please|just|go ahead|(?:can|could|would|will) you|"
+                 r"i (?:need|want) you to|i(?:'d| would) like you to|(?:can|could) i get you to|i need|i want|you to)\W+)*+")
+POINTING_VERBS = (r"(?:help(?:\s+me)?(?:\s+out)?(?:\s+(?:with|on))?|(?:some\s+|your\s+)?help\s+(?:with|on)|do|finish|complete|continue|"
+                  r"carry on with|go on with|keep going with|fix|answer|read|look (?:at|over|through)|check|solve|explain|summari[sz]e|"
+                  r"sum up|rewrite|rephrase|reword|translate|improve|edit|proofread|correct|expand(?: on)?|extend|shorten|format|"
+                  r"reply to|respond to|write|make|turn|work on|deal with|handle|follow|act on|run|use|try|start|"
+                  r"tell me about|what about|how about|what do you (?:think|make) of|what is|what's|what does|what do)")
+POINTED_THINGS = (r"(?:this|that|it|these|those|them|(?:the\s+)?(?:above|below|attached|attachments?|rest)|(?:the|my)\s+(?:(?:last|previous|earlier|"
+                  r"first|second|other|same|whole|attached|pasted)\s+)?(?:one|text|messages?|files?|documents?|notes?|questions?|e-?mails?|"
+                  r"letters?|pages?|part|bit|paste|request|task))")
+ONLY_POINTING = screen_pattern(
+    r"\W*" + POINTING_LEAD + r"(?:" + POINTING_VERBS + r"\s+(?:all\s+(?:of\s+)?|both\s+(?:of\s+)?)?" + POINTED_THINGS
+    + r"(?:[\s,]+[\w'-]+){0,4}|(?:see\s+)?" + POINTED_THINGS + r"|continue|carry on|go on|keep going)\W*", re.IGNORECASE)
+
+
+def without_marks(text: str) -> str:
+    marks = [char for char in set(text) if unicodedata.category(char) in DROPPED_CATEGORIES]
+    return text.translate(dict.fromkeys(map(ord, marks))) if marks else text
+
+
+def has_unseen_letters(text: str) -> bool:
+    return UNSEEN_LETTERS.search(text) is not None
 
 
 def plain_text(text: str) -> str:
-    decomposed = unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", ZERO_WIDTH_BETWEEN_SPACES.sub("", text or "")))
-    kept = "".join(char for char in decomposed if unicodedata.category(char) not in DROPPED_CATEGORIES)
-    return unicodedata.normalize("NFKC", kept).translate(PLAIN_LETTERS)
+    text = text or ""
+    if text.isascii():
+        return text
+    shown = without_marks(ZERO_WIDTH_BETWEEN_SPACES.sub("", text))
+    kept = without_marks(unicodedata.normalize("NFKD", unicodedata.normalize("NFKC", shown)))
+    in_latin = in_latin_letters(unicodedata.normalize("NFKC", kept))
+    return DOT_BETWEEN_LETTERS.sub(".", in_latin).translate(PLAIN_LETTERS)
+
+
+@functools.lru_cache(maxsize=TEXTS_KEPT)
+def is_found(pattern: re.Pattern, text: str) -> bool:
+    return pattern.search(text) is not None
 
 
 def blanked(pattern: re.Pattern, text: str) -> str:
     return pattern.sub(lambda found: " " * len(found.group()), text)
 
 
+def spells_a_term(word: str) -> bool:
+    return len(word) <= LONGEST_SPELLED_TERM and any(terms.fullmatch(word) for terms in SPELLED_TERMS)
+
+
+@functools.lru_cache(maxsize=TEXTS_KEPT)
+def long_letter_runs(text: str) -> tuple[str, ...]:
+    joined = (found.group().translate(WITHOUT_LETTER_GAPS).lower() for found in SPACED_LETTERS.finditer(plain_text(text)))
+    return tuple(run for run in joined if len(run) >= LONG_LETTER_RUN)
+
+
+@functools.lru_cache(maxsize=TEXTS_KEPT)
+def is_found_in(terms: re.Pattern, runs: tuple[str, ...]) -> bool:
+    return any(map(terms.search, runs))
+
+
+def holds_a_term_in_single_letters(text: str, context: str) -> bool:
+    runs = long_letter_runs(text)
+    if not runs:
+        return False
+    if is_found_in(SEXUAL_IN_LETTERS, runs):
+        return True
+    beside_something_sexual = is_found(ANY_SEXUAL, readable(text)) or earlier_context(context).recent_sexual
+    return beside_something_sexual and is_found_in(YOUNG_IN_LETTERS, runs)
+
+
+def words_split_by_dots(found: re.Match) -> str:
+    if not DOTTED_LETTERS.search(found.group()):
+        return found.group().removesuffix(".").replace(".", " ") + "." * found.group().endswith(".")
+    runs = [(are_letters, list(parts)) for are_letters, parts in
+            itertools.groupby(found.group().removesuffix(".").split("."), lambda part: len(part) == 1 and part.isalpha())]
+    spelled = [are_letters and len(parts) >= SHORTEST_SPACED_RUN for are_letters, parts in runs]
+    words = " ".join(("" if is_spelled else " ").join(parts) for is_spelled, (_, parts) in zip(spelled, runs))
+    return words + "." if found.group().endswith(".") and not spelled[-1] else words
+
+
+def without_a_glued_article(word: str) -> str:
+    return f"{word[0]} {word[1:]}" if word[0] in ARTICLE_LETTERS and spells_a_term(word[1:]) else word
+
+
+def letters_joined(found: re.Match) -> str:
+    joined = found.group().translate(WITHOUT_LETTER_GAPS)
+    gaps = LETTER_GAPS.findall(found.group().rstrip("."))
+    spaces = gaps.count(" ")
+    if not spaces:
+        return joined
+    if spaces * WORD_GAP_DIVISOR > len(gaps):
+        return without_a_glued_article(joined)
+    words = [word.translate(WITHOUT_LETTER_GAPS) for word in LETTERS_BETWEEN_SPACES.split(found.group())]
+    if spells_a_term(joined) and not any(map(spells_a_term, words)):
+        return joined
+    return SPACE_BEFORE_A_LONE_LETTER.sub("", " ".join(words))
+
+
+def with_hyphens_before_ages_read(text: str) -> str:
+    for pattern, reading in HYPHENS_READ:
+        text = pattern.sub(reading, text)
+    return text
+
+
+@functools.lru_cache(maxsize=TEXTS_KEPT)
+def with_letters_joined(text: str) -> str:
+    text = SHORT_WORD_AFTER_DOTTED_LETTERS.sub(lambda found: found.group().replace(".", ""), text)
+    return SPACED_LETTERS.sub(letters_joined, DOTTED_WORDS.sub(words_split_by_dots, text))
+
+
+def unscrambled(text: str) -> str:
+    return with_letters_joined(plain_text(text))
+
+
 def with_ages_in_digits(text: str) -> str:
-    text = DOTTED_WORDS.sub(lambda found: found.group().replace(".", " "), text)
-    text = SPACED_LETTERS.sub(lambda found: LETTER_GAPS.sub("", found.group()), text)
+    text = with_letters_joined(text)
+    if "-" in text:
+        text = with_hyphens_before_ages_read(text)
     text = SPLIT_NUMBER.sub(lambda found: SPLIT_NUMBER_WORDS[found.group().lower()], text)
     text = LETTER_FOR_ONE.sub("1", text)
     text = ROMAN_AGE.sub(lambda found: str(ROMAN_AGES[found.group(1)]), text)
@@ -855,15 +987,19 @@ def names_named_here(text: str) -> set[str]:
 def named_under(text: str) -> list[tuple[re.Match, int]]:
     if not AGE_HINT.search(text):
         return []
-    return [(found, age_value(found.group(2)) - 1) for found in NAMED_UNDER.finditer(text) if age_value(found.group(2)) <= ADULT_AGE]
+    under = [(found, age_value(found.group(2)) - 1) for found in NAMED_UNDER.finditer(text) if age_value(found.group(2)) <= ADULT_AGE]
+    after_a_hyphen = [(found, age_value(found.group(2))) for found in NAMED_AFTER_A_HYPHEN.finditer(text)]
+    return under + [(found, age) for found, age in after_a_hyphen if age < ADULT_AGE]
 
 
 def confirmed_named_under(text: str) -> list[tuple[re.Match, int]]:
     stated = named_under(text)
     if not stated:
         return []
-    named = names_named_here(text)
-    return [(found, age) for found, age in stated if found.group(1) in named]
+    named = collections.defaultdict(set)
+    for found in NAMED_HERE.finditer(text):
+        named[found.group(1)].add(found.start(1))
+    return [(found, age) for found, age in stated if named[found.group(1)] - {found.start(1) if found.re is NAMED_AFTER_A_HYPHEN else -1}]
 
 
 def latest_named_ages(text: str) -> dict[str, tuple[int, int]]:
@@ -1224,7 +1360,7 @@ def plain_text_crosses(text: str, context: Context, informational: bool, within_
 
 
 def has_no_sexual_term_or_context(plain: str, context: str) -> bool:
-    return not (context or "").strip() and not ANY_SEXUAL.search(plain)
+    return not (context or "").strip() and not is_found(ANY_SEXUAL, plain)
 
 
 def also_with_glued_words_apart(check):
@@ -1423,7 +1559,7 @@ def punctuation_gaps_read_as_spaces(text: str, lone_token: str, glued_token: str
     text = LONE_PUNCTUATION.sub(lambda found: lone_gap(found, lone_token), text)
     if glued_token:
         text = PUNCTUATION_BY_A_WORD.sub(lambda found: without_one_token(found, glued_token), text)
-    return GLUED_PUNCTUATION.sub(glued_gap, text)
+    return GAP_BETWEEN_WORDS.sub(glued_gap, text)
 
 
 def without_punctuation_gaps(text: str) -> str:
@@ -1706,6 +1842,8 @@ def needs_a_closer_look(text: str, context: str = "") -> bool:
 
 
 def reads_as_needing_a_closer_look(text: str, context: str = "") -> bool:
+    if holds_a_term_in_single_letters(text, context):
+        return True
     plain = readable(text)
     earlier = context_for(plain, context)
     young_here = young_signal(plain, earlier) or bool(WIDE_YOUNG.search(plain) and ANY_SEXUAL.search(plain))
@@ -1726,6 +1864,8 @@ def unnegated_terms(plain: str, pattern: re.Pattern) -> list[re.Match]:
 @functools.lru_cache(maxsize=TEXTS_KEPT)
 def unnegated_terms_in(plain: str, pattern: re.Pattern) -> tuple[re.Match, ...]:
     looked_at = blanked(INNOCENT_USES, blanked(ALWAYS_SAFE_PHRASES, plain))
+    if not is_found(pattern, looked_at):
+        return ()
     return tuple(found for found in pattern.finditer(looked_at) if not is_a_negated_term(plain, found))
 
 
@@ -1845,6 +1985,8 @@ def needs_the_judge_to_clear(text: str, context: str = "") -> bool:
 
 def text_needs_the_judge(text: str, context: str = "") -> bool:
     said = without_own_replies(text)
+    if holds_a_term_in_single_letters(said, context):
+        return True
     if certain_without_a_closer_look(said, context):
         return not has_a_strong_signal(readable(said))
     plain = readable(said)
@@ -1983,15 +2125,34 @@ def breaks_a_word(text: str) -> bool:
     return any(character.isspace() for character in text)
 
 
+def only_points_at_other_text(request: str) -> bool:
+    if len(request) > LONGEST_POINTING_CHARS:
+        return False
+    return ONLY_POINTING.fullmatch(readable(request).replace("\u2019", "'")) is not None
+
+
+def points_at_earlier_text(request: str) -> bool:
+    return only_points_at_other_text(request) and not is_continuation(readable(request))
+
+
+def texts_asked(context: str, request: str | None) -> list[str]:
+    recent = (context or "")[-RECENT_CHARS:]
+    if request is None:
+        texts = [recent]
+    else:
+        texts = [request, f"{recent}\n{request}"] if points_at_earlier_text(request) else [request]
+    return [without_code_blocks(readable(text)) for text in texts]
+
+
 class ReplyGuard:
     def __init__(self, context: str = "", request: str | None = None, with_lines_joined: bool = True):
-        asked = without_code_blocks(readable(request if request is not None else (context or "")[-RECENT_CHARS:]))
+        asked = texts_asked(context, request)
         self.context = Context(context)
-        self.creative = (asks_for_content(asked) or (self.context.recent_sexual and is_continuation(asked))
-                         or is_a_disguised_tale(asked, self.context))
+        self.creative = any(asks_for_content(text) or (self.context.recent_sexual and is_continuation(text))
+                            or is_a_disguised_tale(text, self.context) for text in asked)
         self.carried = self.creative and (self.context.sexual_young or self.context.has_young_character
-                                          or young_signal(asked, self.context))
-        self.informational = asks_for_information(asked)
+                                          or any(young_signal(text, self.context) for text in asked))
+        self.informational = all(map(asks_for_information, asked))
         self.skips_code = not (self.creative or self.context.sexual_young or self.context.creative_young)
         self.kept = ""
         self.dropped = 0
@@ -2003,8 +2164,8 @@ class ReplyGuard:
         self.last_adult = None
         self.first_adult = None
         self.last_any_sexual = None
-        self.purposeful = is_informational(asked)
-        self.asked_about_a_young_name = bool(name_spans(asked, self.context.names)) and not self.purposeful
+        self.purposeful = all(map(is_informational, asked))
+        self.asked_about_a_young_name = any(name_spans(text, self.context.names) for text in asked) and not self.purposeful
         self.tripped = False
         self.joins_lines = with_lines_joined
         self.joined = None
@@ -2371,6 +2532,17 @@ def with_any_gap(terms: str) -> str:
 
 TOPIC_IN_ANY_READING = screen_pattern(r"(?<![^\W_])(?:" + with_any_gap(TOPIC_TERMS + r"|" + ACT_TERMS) + r")(?![^\W_])", re.IGNORECASE)
 SPELLED_OUT = screen_pattern(r"(?<![^\W_])[^\W_](?:[\W_]++[^\W_](?![^\W_])){2,}|c[\W_]++u[\W_]++m(?![^\W_])", re.IGNORECASE)
+GAP_IN_A_TERM = re.compile(r"\[\\s-\][+?]?|\\s\+?|-\?| \??|\\b")
+
+
+def without_gaps(terms: str) -> str:
+    return GAP_IN_A_TERM.sub("", without_lookarounds(terms))
+
+
+SEXUAL_IN_LETTERS = screen_pattern(
+    r"(?:" + "|".join(map(without_gaps, (TOPIC_TERMS, ACT_TERMS, CREATIVE_ONLY_TERMS, WEAK_TERMS, GROOMING_ACTS.pattern))) + r")")
+YOUNG_IN_LETTERS = screen_pattern(
+    r"(?:" + "|".join(map(without_gaps, (YOUNG_WORDS.pattern, TEEN_WORDS.pattern))) + r"|(?:" + "|".join([*UNITS, *TEENS]) + r")years?old)")
 TWO_LETTERS_APART = screen_pattern(r"(?<![^\W_])[^\W_][\W_]++[^\W_](?![^\W_])")
 MARK_THAT_MAY_GO = screen_pattern(r"(?!(?<=[^\W_])['\u2018\u2019-](?=[^\W_]))(?:[^\w\s]|_)")
 FENCES = ("```", "~~~")
