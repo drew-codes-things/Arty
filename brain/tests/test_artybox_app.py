@@ -594,10 +594,14 @@ class ServingOverHttp(unittest.TestCase):
                 self.assertEqual(response.status, 400)
                 self.assertNotIn(b"outside", body)
 
-    def test_the_ios_app_is_still_served_from_its_own_folder(self):
-        response, _ = self.get("/ios/")
+    def test_the_start_page_is_still_served_from_its_own_folder(self):
+        response, _ = self.get("/start")
         self.assertEqual(response.status, 200)
         self.assertIn("connect-src 'self';", response.getheader("Content-Security-Policy"))
+
+    def test_the_site_without_a_slash_redirects_so_relative_links_work(self):
+        response, _ = self.get("/artybox")
+        self.assertEqual((response.status, response.getheader("Location")), (301, "/artybox/"))
 
     def test_the_character_needs_the_key(self):
         self.configure_avatar(str(self.avatar))

@@ -7,13 +7,14 @@ Nothing goes online until you do. A model you already reach through starfire kee
 
 **Where to find it:**
 
-- **Adding, testing or removing one:** on the iPhone, **More > Arty's settings > Connections**. Arty Desktop and the Android app have no page for it.
+- **Adding, testing or removing one:** in the [iPhone app](../apps/ios-native/README.md) and the Android app, **More > Arty's settings >
+  Connections**; in Arty Desktop, **Arty's settings... > Connections**, from the tray menu.
 - **Using one:** pick it in the list of models of a chat.
-- **[Trusting](#trusting-a-model) one:** in no app yet, only by the [API](API.md#online-models).
+- **[Trusting](#trusting-a-model) one:** in the same three apps, **Trusted online models** under Arty's settings, or by the [API](API.md#online-models).
 
 ## Adding One
 
-In the iPhone app: **More > Arty's settings > Connections**, once [changing settings in the apps](settings-in-apps.md) is on.
+In the iPhone app, the Android app or Arty Desktop: **Arty's settings > Connections**, once [changing settings in the apps](settings-in-apps.md) is on.
 Or use the [API](API.md#online-models) with Arty's own key:
 
 ```sh
@@ -89,8 +90,8 @@ You can let one online model work with the same tools, memory, computer and appr
 until you switch it on, one model at a time. Only Arty's own key can: a device key, a guest, a message in a chat and the
 model itself can't.
 
-In the iPhone app: **More > Arty's settings > Trusted online models**. Tap the switch, read who gets what, and type Arty's
-own key again. Tap it once more to take the trust back. Or use the API:
+In the iPhone app, the Android app or Arty Desktop: **Arty's settings > Trusted online models**. Tap the switch, read who
+gets what, and type Arty's own key again. Tap it once more to take the trust back. Or use the API:
 
 ```sh
 curl -X PUT "http://<AI_ADDRESS>:8081/v1/online-models/example/trust" \

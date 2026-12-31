@@ -113,6 +113,9 @@ class Spoken:
     def at(self) -> tuple[int, int] | None:
         return self.clock.in_part(self.part) if self.clock else None
 
+    def names_only_a_clock(self) -> bool:
+        return self.clock is not None and not (self.day or self.repeat or self.relative)
+
     def is_open(self) -> bool:
         return self.clock is not None and not self.clock.is_marked and not self.part and 1 <= self.clock.hour < NOON_HOUR
 

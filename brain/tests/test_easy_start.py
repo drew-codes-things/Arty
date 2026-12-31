@@ -26,6 +26,11 @@ import easy_start  # noqa: E402
 
 from chat_engine import MODEL, SAID  # noqa: E402
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
 BRAIN_FOLDER = Path(__file__).resolve().parents[1]
 LONGEST_SECONDS = 90
 CODE = re.compile(r"Setup code .*: ([0-9A-Z-]+)")
@@ -129,6 +134,30 @@ class FromTheFirstStart(unittest.TestCase):
         self.assertEqual(started.wait(LONGEST_SECONDS), 0)
         self.assertEqual(self.health(), {})
 
+    @unittest.skipUnless(fcntl, "folders are locked on Linux and macOS")
+    def test_a_settings_file_that_is_busy_at_the_start_does_not_end_the_brain(self):
+        started = self.start()
+        self.set_up()
+        self.wait_until(lambda: self.health() == {"ok": True}, "the brain answers")
+        self.end(started)
+        live = self.folder / "live" / "brain.json"
+        for file in (live, live.with_name("brain.json.shipped")):
+            file.write_text(json.dumps({name: value for name, value in json.loads(file.read_text()).items() if name != "max_tool_rounds"}))
+        before = live.read_bytes()
+        folder = os.open(live.parent, os.O_RDONLY)
+        try:
+            fcntl.flock(folder, fcntl.LOCK_EX)
+            started = self.start()
+            self.wait_until(lambda: self.health() == {"ok": True} or started.poll() is not None, "the brain answers while the file is busy")
+            self.assertIsNone(started.poll(), self.log()[-4000:])
+            self.assertIn("starting with the settings as they are", self.log())
+            self.assertEqual(live.read_bytes(), before)
+        finally:
+            os.close(folder)
+        self.wait_until(lambda: "the settings file is up to date now" in self.log(), "the settings are written")
+        self.assertIn("max_tool_rounds", json.loads(live.read_text()))
+        self.assertIsNone(started.poll())
+
     @unittest.skipIf(os.name == "nt", "a signal that can be caught needs a POSIX system")
     def test_a_stop_while_it_waits_for_the_setup_ends_cleanly(self):
         started = self.start()
@@ -169,6 +198,31 @@ class Together(unittest.TestCase):
         is_stopping.set()
         self.assertEqual(self.run_with(["stays.py", "stays.py"], is_stopping), 0)
         self.assertTrue(all(program.poll() is not None for program in self.made))
+
+
+class BusyAtTheStart(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.live = Path(folder.name) / "brain.json"
+        for place in (mock.patch.object(easy_start.setup_settings, "live_file", return_value=self.live), mock.patch.object(easy_start, "SECONDS_BETWEEN_WRITES", 0)):
+            place.start()
+            self.addCleanup(place.stop)
+
+    def test_without_any_settings_a_finished_setup_does_not_start(self):
+        busy = easy_start.settings_file.BusySettingsFile(easy_start.settings_file.BUSY)
+        with mock.patch.object(easy_start.setup_settings, "bring_up_to_date", side_effect=busy), \
+                mock.patch.object(easy_start.setup_state, "is_done", return_value=True), self.assertRaises(easy_start.settings_file.BusySettingsFile):
+            easy_start.bring_settings_up_to_date(threading.Event())
+
+    def test_it_tries_again_until_the_file_is_free_and_says_when_it_can_not_be_written(self):
+        busy = easy_start.settings_file.BusySettingsFile(easy_start.settings_file.BUSY)
+        for last, level, said in ((True, "INFO", "up to date now"), (OSError("the disk is full"), "ERROR", "the disk is full")):
+            with self.subTest(said), mock.patch.object(easy_start.setup_settings, "bring_up_to_date", side_effect=[busy, busy, last]) as tried, \
+                    self.assertLogs("brain.easy_start", level) as told:
+                easy_start.write_the_settings_later(threading.Event())
+            self.assertEqual(tried.call_count, 3)
+            self.assertIn(said, told.output[-1])
 
 
 class Programs(unittest.TestCase):

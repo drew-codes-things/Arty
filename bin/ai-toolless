@@ -10,8 +10,7 @@ case "${1:-}" in
   off) value=false ;;
   *) echo "Usage: ai-toolless on|off   (now: $([ "$current" = true ] && echo on || echo off))"; exit 0 ;;
 esac
-updated=$(printf '%s' "$settings" | jq --argjson v "$value" '.allow_toolless_models = $v')
-printf '%s\n' "$updated" | save_brain_settings
+set_brain_setting allow_toolless_models "$value"
 if [ "$value" = true ]; then
   echo "On: models without tools can run Arty (persona and memory only). They show as 'Arty (model, no tools)' in the dashboard."
   exit 0

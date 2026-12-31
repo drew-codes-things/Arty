@@ -140,7 +140,7 @@ TOOLS_BY_WORDS = {
     WORKS_ON_CALENDAR: ("calendar_add", "calendar_change", "calendar_remove", "calendar_app_add", "calendar_app_move",
                         "calendar_app_cancel"),
     LOOKS_AT_MAIL: ("email_inbox", "email_read", "workspace__gmail_unread", "workspace__gmail_search", "workspace__gmail_read",
-                    "workspace__gmail_message"),
+                    "workspace__gmail_message", "workspace__gmail_account"),
     WORKS_ON_MAIL: ("email_draft", "email_send", "email_reply", "workspace__email_draft_link", "workspace__gmail_send"),
     LOOKS_AT_JOBS: ("list_jobs", "list_scheduled", "list_tasks"),
     WORKS_ON_JOBS: ("schedule_task", "cancel_scheduled", "start_background_task", "add_watcher", "set_daily_briefing",

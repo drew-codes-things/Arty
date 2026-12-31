@@ -101,6 +101,29 @@ test("only a device that can do harm has a second tick, which shows once the fir
   assert.equal(change.box.checked, false);
 });
 
+test("the second tick is only shown on and only sent when the user put it there", async () => {
+  const arty = new FakeArty(view({ "lock.front": "allowed" }), [view(), view()]);
+  const container = await opened(arty);
+  const [use, change] = ticks(container, "Front lock");
+  assert.deepEqual([use.box.checked, change.box.checked, change.label.hidden], [true, false, false]);
+  setTick(ticks(container, "Desk lamp")[0].box, true);
+  await submit(container);
+  assert.deepEqual(arty.sent[0].values, { home_devices: { "light.desk": "allowed", "lock.front": "allowed" } });
+});
+
+test("a second tick given before stays, and goes with the first", async () => {
+  const arty = new FakeArty(view({ "lock.front": "may change" }), [view()]);
+  const container = await opened(arty);
+  const [use, change] = ticks(container, "Front lock");
+  assert.deepEqual([use.box.checked, change.box.checked, change.label.hidden], [true, true, false]);
+  setTick(use.box, false);
+  assert.deepEqual([change.box.checked, change.label.hidden], [false, true]);
+  setTick(use.box, true);
+  setTick(ticks(container, "Desk lamp")[0].box, true);
+  await submit(container);
+  assert.deepEqual(arty.sent[0].values, { home_devices: { "light.desk": "allowed", "lock.front": "allowed" } });
+});
+
 test("saving sends every tick, and the second one asks and wants the key typed", async () => {
   const saved = { ...view({ "light.desk": "allowed", "lock.front": "may change" }, { revision: "h2" }), saved: true, warning: "" };
   const arty = new FakeArty(view({ "light.desk": "allowed" }), [

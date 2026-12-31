@@ -18,6 +18,10 @@ class NoSafeModel(Exception):
     pass
 
 
+class CardInUse(NoSafeModel):
+    pass
+
+
 @dataclass(frozen=True)
 class RoomPick:
     model: str
@@ -50,8 +54,11 @@ def choose(config: dict, kind: str, skill: str, needed_tokens: int, seconds_left
     return RoomPick(config["model"], MAIN, NO_ROUTER_REASON)
 
 
-def needs_a_load(config: dict, pick: RoomPick) -> bool:
-    return pick.model != config["model"] and not models.is_loaded(pick.model)
+def needs_a_load(model: str) -> bool | None:
+    if models.is_remote(model):
+        return False
+    is_there = models.is_on_the_card(model)
+    return None if is_there is None else not is_there
 
 
 def safe_main(config: dict) -> str:

@@ -123,21 +123,21 @@ private fun PcButtons(pc: OwnPcViewModel) {
 }
 
 @Composable
-private fun TwoStepButton(label: String, confirmLabel: String, enabled: Boolean, onConfirm: () -> Unit) {
+internal fun TwoStepButton(label: String, confirmLabel: String, enabled: Boolean, onConfirm: () -> Unit, isQuiet: Boolean = false) {
     var isArmed by remember { mutableStateOf(false) }
     LaunchedEffect(isArmed) {
         if (!isArmed) return@LaunchedEffect
         delay(CONFIRM_MS)
         isArmed = false
     }
-    ArtyButton(
-        onClick = {
-            if (isArmed) onConfirm()
-            isArmed = !isArmed
-        },
-        enabled = enabled,
-        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-    ) { Text(if (isArmed) confirmLabel else label) }
+    val words = if (isArmed) confirmLabel else label
+    val spoken = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+    val onClick = {
+        if (isArmed) onConfirm()
+        isArmed = !isArmed
+    }
+    if (isQuiet) ArtyTextButton(words, onClick, spoken, ArtyColors.TextDim, enabled)
+    else ArtyButton(onClick, spoken, enabled) { Text(words) }
 }
 
 @Composable

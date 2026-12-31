@@ -1,6 +1,7 @@
 import posixpath
 import re
 import sqlite3
+import time
 import unicodedata
 from datetime import datetime, timedelta
 from typing import NamedTuple
@@ -17,9 +18,11 @@ OPENS_A_PROGRAM, TYPES_TEXT = "workspace__open_app", "workspace__type_text"
 WORKS_ON_A_FILE = frozenset({"workspace__write_file", "workspace__edit_file", "homelab__nextcloud_upload", "write_file", "edit_file",
                              "multi_edit", "computer_write_file", "computer_edit_file"})
 FILE_FIELDS = ("path", "file_path", "local_path", "file")
+STILL_TO_COME = {"calendar_change": "SELECT id FROM events WHERE ends > ? OR repeat IS NOT NULL", "calendar_remove": "SELECT id FROM events WHERE ends > ? OR repeat IS NOT NULL",
+                 "cancel_scheduled": "SELECT id FROM schedules WHERE next_run > ?"}
 EVENTS = "SELECT id, title || ' ' || location, starts FROM events"
 JOBS = "SELECT id, title || ' ' || description, next_run FROM schedules"
-WAITING_TASKS = "SELECT id, title, NULL FROM tasks WHERE status IN ('queued', 'running', 'waiting')"
+WAITING_TASKS = "SELECT id, title, NULL FROM tasks WHERE status IN ('queued', 'queued for ArtyCode', 'running', 'waiting')"
 KEPT_WITH_A_NUMBER = {
     "note_delete": ("note_id", "SELECT id, text, NULL FROM notes"),
     "deadline_done": ("deadline_id", "SELECT id, title, due FROM deadlines WHERE done = 0"),
@@ -99,6 +102,12 @@ AROUND_A_KEPT_THING = AROUND_A_NAME | frozenset((
     "note notes notiz notizen reminder reminders erinnerung alarm alarms timer timers job jobs schedule scheduled task tasks aufgabe deadline deadlines "
     "event events appointment appointments termin meeting meetings booking calendar kalender diary list lists liste item items memory "
     "it es one ones first second third fourth fifth last erste ersten zweite zweiten dritte dritten letzte letzten ab hinzu ein").split())
+A_REMINDER = frozenset("reminder reminders erinnerung alarm alarms timer timers".split())
+AN_EVENT = frozenset("event events appointment appointments termin meeting meetings booking".split())
+A_NOTE, A_LIST, A_DEADLINE = frozenset("note notes notiz notizen".split()), frozenset("list lists liste".split()), frozenset(("deadline", "deadlines"))
+ITS_KIND = {"cancel_scheduled": A_REMINDER, "calendar_change": AN_EVENT, "calendar_remove": AN_EVENT, "list_done": A_LIST, "list_clear": A_LIST,
+            "note_delete": A_NOTE, "deadline_done": A_DEADLINE}
+KINDS = A_REMINDER | AN_EVENT | A_NOTE | A_LIST | A_DEADLINE
 REMOVING = r"delete|remove|erase|bin|trash|scrap|forget|l\u00f6sche?|entferne?|vergiss"
 CANCELLING = rf"cancel|drop|stop|kill|call off|{REMOVING}|streiche?|sage?|beende?"
 TICKING_OFF = rf"tick|cross|check|mark|strike|finish|complete|close|take|hake?|streiche?|nimm|{REMOVING}"
@@ -239,7 +248,7 @@ def words_kept(name: str, arguments: dict) -> set[str]:
     if name not in KEPT_WITH_A_NUMBER:
         return set()
     field, query = KEPT_WITH_A_NUMBER[name]
-    number = str(arguments.get(field) or "").strip().lstrip("#")
+    number = number_given(name, arguments)
     try:
         with store.connect() as connection:
             rows = [tuple(row) for row in connection.execute(query)]
@@ -248,9 +257,46 @@ def words_kept(name: str, arguments: dict) -> set[str]:
     return words_in(" ".join(f"{text} {day_words(moment)}" for one, text, moment in rows if str(one) == number))
 
 
+def names_another_kind(name: str, what: str, kept: set[str] | frozenset) -> bool:
+    words = words_in(what)
+    kinds = {ending.group() for word in words if (ending := A_KIND_AT_THE_END.search(word))} | words
+    return name in ITS_KIND and bool(kinds & (KINDS - ITS_KIND[name]) - kept)
+
+
+def says_a_job_is_a_reminder(name: str, arguments: dict, what: str) -> bool:
+    if name != "cancel_scheduled" or not words_in(what) & A_REMINDER:
+        return False
+    with store.connect() as connection:
+        row = connection.execute("SELECT message, instructions FROM schedules WHERE id = ?", (number_given(name, arguments),)).fetchone()
+    return row is not None and bool(row["instructions"]) and not row["message"]
+
+
+def number_given(name: str, arguments: dict) -> str:
+    return str(arguments.get(KEPT_WITH_A_NUMBER[name][0]) or "").strip().lstrip("#")
+
+
+def may_mean_another(name: str, arguments: dict, named: set[str]) -> bool:
+    if name not in STILL_TO_COME:
+        return False
+    field, number = KEPT_WITH_A_NUMBER[name][0], number_given(name, arguments)
+    with store.connect() as connection:
+        others = [row["id"] for row in connection.execute(STILL_TO_COME[name], (time.time(),)) if str(row["id"]) != number]
+    return any(named <= plain_names(words_kept(name, {field: other})) for other in others)
+
+
 def names_only_what_is_kept(name: str, arguments: dict, what: str) -> bool:
     given = " ".join(str(part.value) for part in message_source.arguments_fields(arguments))
-    return plain_names(words_in(what) - AROUND_A_KEPT_THING) <= plain_names(words_in(given) | words_kept(name, arguments))
+    named = plain_names(words_in(what) - AROUND_A_KEPT_THING)
+    if names_another_kind(name, what, words_kept(name, arguments)) or says_a_job_is_a_reminder(name, arguments, what) or may_mean_another(name, arguments, named):
+        return False
+    return named <= plain_names(words_in(given) | words_kept(name, arguments)) and not (name == "list_done" and ticks_more_than(named, arguments))
+
+
+def ticks_more_than(named: set[str], arguments: dict) -> bool:
+    items = arguments.get("items")
+    each = [plain_names(words_in(str(item))) for item in (items if isinstance(items, list) else re.split(r",|\band\b", str(items or "")))]
+    is_named_by_its_words = bool(named - plain_names(words_in(str(arguments.get("list") or ""))))
+    return is_named_by_its_words and any(words and not words & named for words in each)
 
 
 def tokens_in(text: str) -> set[str]:

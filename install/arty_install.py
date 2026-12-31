@@ -25,6 +25,7 @@ sys.path[:0] = [str(SOURCE / "brain"), str(SOURCE / "install")]
 import behind_links  # noqa: E402
 import home_check  # noqa: E402
 import machine_look  # noqa: E402
+import setup_code  # noqa: E402
 import setup_parts  # noqa: E402
 import system_tools  # noqa: E402
 
@@ -56,6 +57,7 @@ SYSTEMD_RUNS = "run/systemd/system"
 OTHER_UNIT_PLACES = (SYSTEMD_RUNS, "usr/lib/systemd/system", "usr/local/lib/systemd/system")
 FOLDER, FILE, LINK = "folder", "file", "link"
 ROOT_OWNER = 0
+SERVICE_PATH = f"/usr/local/sbin:/usr/local/bin:{system_tools.SYSTEM_PATH}"
 IS_LINUX = sys.platform == "linux"
 MACOS, WINDOWS = "macos", "windows"
 OTHER_SYSTEMS = {"darwin": MACOS, "win32": WINDOWS}
@@ -71,7 +73,7 @@ APP_KEY = "ARTY_API_KEY"
 KEYS = ((HUB_KEYS, "MCPO_API_KEY", ""), (BRAIN_KEYS, "BRAIN_API_KEY", ""), (BRAIN_KEYS, APP_KEY, "sk-arty-"))
 KEY_BYTES = 24
 COPIED = ("brain/*.py", "brain/system-prompt.md", "brain/safety-prompt.md", "brain/persona.example.md", "brain/brain.json",
-          "brain/fail_case_seeds.json", "brain/crisis-examples.txt", "mcp/*.py", "apps/authorise/*.*", "apps/ios/**/*", "install/*.py",
+          "brain/fail_case_seeds.json", "brain/crisis-examples.txt", "mcp/*.py", "apps/authorise/*.*", "apps/start/*.*", "install/*.py",
           "services/brain.service", "services/own-account/brain.service.conf", "LICENSE", "NOTICE")
 LEFT_OUT = re.compile(r"(?:^|/)(?:tests|__pycache__|node_modules)/|(?:^|/)test_[^/]*\.py$|(?:^|/)\.")
 RELEASE_NAME_CHARS = 16
@@ -85,6 +87,7 @@ FIRST_FREE_PORT, LAST_PORT = 1024, 65535
 SECONDS_TO_ANSWER, ANSWER_SECONDS = 90, 5
 DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 SECONDS_BETWEEN_LOOKS = 1.0
+THIS_MACHINE = "127.0.0.1"
 FIRST_ORDINARY_ACCOUNT, NOBODY = 1000, 65534
 NUMBER_FIELD, HOME_FIELD = 2, 5
 ACCOUNT_CHANGES = frozenset({"useradd", "userdel", "groupdel"})
@@ -690,9 +693,9 @@ def write_units(machine: Machine, release: str, port: int, is_reload_due: bool) 
         machine.command("systemctl", "daemon-reload")
 
 
-def answers(port: int) -> bool:
+def answers(port: int, address: str = THIS_MACHINE) -> bool:
     try:
-        with DIRECT.open(f"http://127.0.0.1:{port}/health", timeout=ANSWER_SECONDS) as reply:
+        with DIRECT.open(f"http://{address}:{port}/health", timeout=ANSWER_SECONDS) as reply:
             return json.loads(reply.read()).get("ok") is True
     except (OSError, ValueError, AttributeError):
         return False
@@ -732,6 +735,14 @@ def apt_size(machine: Machine, names: list[str]) -> str:
     return f"{max(1, sum(sizes) // KIB_PER_MB)} MB" if len(sizes) == len(names) else ""
 
 
+def in_the_folders_of_the_service(program: str) -> str | None:
+    return shutil.which(program, path=SERVICE_PATH)
+
+
+def missing_programs(part: setup_parts.Part) -> list[str]:
+    return setup_parts.missing_programs(part, in_the_folders_of_the_service)
+
+
 def install_words(family: str, packages: tuple[str, ...], is_a_look: bool = False) -> tuple[str, ...]:
     if family == setup_parts.DEBIAN:
         return ("apt-get", "install", "--no-install-recommends", "--simulate" if is_a_look else "--yes", *packages)
@@ -740,7 +751,7 @@ def install_words(family: str, packages: tuple[str, ...], is_a_look: bool = Fals
 
 def note_the_machine(machine: Machine, report: Report) -> None:
     sizes = {part.name: size_of(machine, report.family, part.packages[report.family]) for part in setup_parts.PARTS
-             if report.family and setup_parts.missing_programs(part)}
+             if report.family and missing_programs(part)}
     machine.write(MACHINE_NOTE, json.dumps({**report.look, "family": report.family, "part_sizes": sizes}, indent=2) + "\n")
 
 
@@ -919,6 +930,21 @@ def key(machine: Machine, _) -> None:
     machine.says(values_in(machine.at(BRAIN_KEYS)).get(APP_KEY) or "there is no key yet: run arty-install")
 
 
+def apps(machine: Machine, options) -> None:
+    needs_an_install(machine)
+    words = [options.switch] if options.switch else []
+    if words:
+        refuse_while_cut_off(machine)
+    if not machine.at(SETUP_DONE).exists():
+        raise Failed(setup_code.NOT_FINISHED)
+    if options.switch == setup_code.ON:
+        machine.says(setup_code.ABOUT_APPS)
+        if not agreed(machine, False, setup_code.ASK_TO_ALLOW, setup_code.ALLOW_WORDS):
+            raise Failed("nothing was changed")
+        words.append(setup_code.AGREED)
+    machine.says(new_code(machine, setup_code.APPS, *words))
+
+
 def parts(machine: Machine, options) -> None:
     needs_an_install(machine)
     family = read_json(machine.at(MACHINE_NOTE)).get("family") or FAMILIES.get(system_name(machine.root).get("ID", ""), "")
@@ -928,7 +954,7 @@ def parts(machine: Machine, options) -> None:
         raise Failed(f"no such part: {', '.join(unknown)}. There are: {', '.join(setup_parts.NAMES)}")
     chosen = [setup_parts.named(name) for name in options.names or setup_parts.NAMES]
     for part in chosen:
-        size = size_of(machine, family, part.packages[family]) if setup_parts.missing_programs(part) else "already here"
+        size = size_of(machine, family, part.packages[family]) if missing_programs(part) else "already here"
         machine.says(f"{part.name}: {part.gives}\n  packages: {' '.join(part.packages[family])}\n  size: {size or SIZE_NOT_KNOWN}")
     if not options.names:
         return machine.says("Add one with: arty-install parts <name>. The packages come from your system, which checks their signatures.")
@@ -936,7 +962,7 @@ def parts(machine: Machine, options) -> None:
         raise Failed("nothing was changed")
     packages = tuple(package for part in chosen for package in part.packages[family])
     machine.command(*install_words(family, packages), shows=True)
-    if not machine.is_rehearsal and (missing := [program for part in chosen for program in setup_parts.missing_programs(part)]):
+    if not machine.is_rehearsal and (missing := [program for part in chosen for program in missing_programs(part)]):
         raise Failed(f"the packages are in, but these programs are still missing on this system: {', '.join(missing)}")
     return machine.says("Done. Arty uses them from now on.")
 
@@ -1405,6 +1431,7 @@ def read_options(words: list[str]):
     for name, action, told in (("install", install, "install, repair or update from this copy of Arty (the usual one)"),
                                ("setup", setup, "a new one-time code for the setup pages, also to change your answers"),
                                ("key", key, "show the key for the apps"), ("parts", parts, "list or add optional parts"),
+                               ("apps", apps, "whether the apps may change Arty's settings, and switching that on or off"),
                                ("reach", reach, "who may reach Arty: this machine, or the home network"), ("status", status, "how it stands"),
                                ("check", check, "prove that Arty's account can't read your home folder, by trying it"),
                                ("remove", remove, "remove Arty and keep your data")):
@@ -1416,6 +1443,7 @@ def read_options(words: list[str]):
     commands.choices["install"].add_argument("--system", choices=(MACOS, WINDOWS), help="with --dry-run: show the steps for this system from any machine")
     commands.choices["parts"].add_argument("names", nargs="*")
     commands.choices["reach"].add_argument("who", choices=(MACHINE_ONLY, HOME))
+    commands.choices["apps"].add_argument("switch", nargs="?", choices=(setup_code.ON, setup_code.OFF))
     commands.choices["remove"].add_argument("--data", action="store_true", help="also delete your data, after typing it out")
     commands.choices["remove"].add_argument("--dry-run", action="store_true", help="only look and show the plan")
     has_a_command = any(word in commands.choices for word in words) or not {"-h", "--help"}.isdisjoint(words)
@@ -1427,9 +1455,13 @@ def with_install(words: list[str]) -> list[str]:
     return [*words[:at], "install", *words[at:]]
 
 
+def is_a_question(options) -> bool:
+    return options.action is apps and not options.switch
+
+
 @contextlib.contextmanager
 def the_only_run(machine: Machine, options):
-    is_a_look = options.action in (key, status, check) or options.action in (install, remove) and options.dry_run
+    is_a_look = options.action in (key, status, check) or options.action in (install, remove) and options.dry_run or is_a_question(options)
     if not IS_LINUX or is_a_look or not machine.is_rehearsal and os.geteuid() != 0:
         yield
         return
@@ -1464,7 +1496,7 @@ def run_on_another_system(system: str, options) -> None:
     service, is_a_dry_run = service_for(system), getattr(options, "dry_run", False)
     if not is_a_dry_run:
         service.refuse_without_rights()
-    is_a_look = is_a_dry_run or options.action in (key, status, check)
+    is_a_look = is_a_dry_run or options.action in (key, status, check) or is_a_question(options)
     with contextlib.nullcontext() if is_a_look else service.the_only_run():
         getattr(service, options.command)(options)
 

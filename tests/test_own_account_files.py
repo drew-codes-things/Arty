@@ -126,7 +126,7 @@ def test_a_deploy_makes_no_settings_for_root_on_a_server_that_never_changed(conv
     assert not (converted / "live" / "brain.json.for-root").exists()
 
 
-@pytest.mark.parametrize("work", ["deploy", "ai-toolless", "ai-use"])
+@pytest.mark.parametrize("work", ["deploy", "ai-toolless", "ai-use", "ai-app-settings"])
 def test_a_pipe_in_place_of_the_settings_holds_nobody_up(converted, work):
     settings = converted / "live" / "live-settings" / "brain.json"
     settings.unlink()
@@ -139,7 +139,7 @@ def test_a_pipe_in_place_of_the_settings_holds_nobody_up(converted, work):
 
 
 def test_nothing_that_root_starts_runs_as_the_account_outside_its_unit():
-    for name in ("deploy.sh", "bin/ai-engine-lib", "bin/ai-use", "bin/ai-toolless", "bin/arty-settings-file", "bin/arty-own-account"):
+    for name in ("deploy.sh", "bin/ai-engine-lib", "bin/ai-use", "bin/ai-toolless", "bin/ai-app-settings", "bin/arty-settings-file", "bin/arty-own-account"):
         assert not re.search(r"setpriv|runuser|setuid|setresuid|\bsu ", (ROOT / name).read_text()), name
 
 
@@ -183,7 +183,7 @@ def model_script(folder: Path, script: str) -> Path:
     return place / script
 
 
-@pytest.mark.parametrize("script", ["ai-toolless", "ai-use"])
+@pytest.mark.parametrize("script", ["ai-toolless", "ai-use", "ai-app-settings"])
 def test_the_model_scripts_never_go_round_a_settings_file_that_is_a_link(converted, script):
     live, outside = converted / "live", converted / "outside.json"
     outside.write_text(json.dumps({"model": "from elsewhere"}))
@@ -197,7 +197,7 @@ def test_the_model_scripts_never_go_round_a_settings_file_that_is_a_link(convert
     assert (live / "brain.json").is_symlink() and (live / "live-settings" / "brain.json").is_symlink()
 
 
-@pytest.mark.parametrize(("script", "arguments", "changed"), [("ai-toolless", ["on"], ("allow_toolless_models", True))])
+@pytest.mark.parametrize(("script", "arguments", "changed"), [("ai-toolless", ["on"], ("allow_toolless_models", True)), ("ai-app-settings", ["off"], ("settings_in_apps", False))])
 def test_the_model_scripts_write_the_settings_file_and_keep_the_link(converted, script, arguments, changed):
     live = converted / "live"
     text = (ROOT / "bin" / "ai-engine-lib").read_text()
@@ -210,7 +210,7 @@ def test_the_model_scripts_write_the_settings_file_and_keep_the_link(converted, 
 
 
 def test_both_model_scripts_ask_the_library_where_the_settings_are():
-    for script in ("ai-use", "ai-toolless"):
+    for script in ("ai-use", "ai-toolless", "ai-app-settings"):
         assert "CONFIG=$(brain_settings_file)" in (ROOT / "bin" / script).read_text()
 
 

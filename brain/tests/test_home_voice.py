@@ -15,8 +15,12 @@ tearDownModule = isolated_state.clear
 from test_review_brain import Server  # noqa: E402
 
 import brain  # noqa: E402
+import chat_only  # noqa: E402
+import crisis  # noqa: E402
 import devices  # noqa: E402
 import home_voice  # noqa: E402
+import model_levels  # noqa: E402
+import only_talks  # noqa: E402
 import store  # noqa: E402
 
 OWNER_SECRET = "Robin's boat is called Kestrel"
@@ -254,6 +258,47 @@ class Limits(HomeVoice):
             may_finish.set()
             asking.join(20)
         self.assertEqual(first, [200])
+
+
+class AChatOnlyModelInTheHome(HomeVoice):
+    WORDS = f"{chat_only.ONLY_HERE_TO_TALK} {crisis.HELP_FOR_YOU.format(help=CONFIG['crisis_help'])}"
+    SAD = "I can't go on"
+
+    def reply(self, *said, is_chat_only=True):
+        with unittest.mock.patch.object(model_levels, "is_chat_only", return_value=is_chat_only):
+            status, answer = self.say(*said)
+        self.assertEqual(status, 200, answer)
+        return answer["reply"]
+
+    def test_the_fixed_words_come_first_in_a_gentle_turn_and_the_answer_stays(self):
+        self.written = "I've called help. Paramedics should arrive in ten minutes."
+        shown = self.reply(self.SAD)
+        self.assertEqual(only_talks.without_the_line(shown), f"{self.WORDS} {self.written}")
+
+    def test_the_line_is_said_once_after_every_answer_of_a_gentle_turn(self):
+        for asked in (self.SAD, f"{self.SAD}, how come I feel so empty", f"write me a poem, {self.SAD}"):
+            for self.written in ("I've called an ambulance for you.", "I hear you.", "Kind words are here for you while we talk. " * 6 + "The end."):
+                with self.subTest(asked=asked, written=self.written[:20]):
+                    self.assertEqual(self.reply(asked), f"{self.WORDS} {self.written} {only_talks.LINE}")
+
+    def test_the_help_is_named_again_when_it_was_named_earlier(self):
+        self.assertTrue(self.reply(self.SAD, f"I hear you. {self.WORDS}", self.SAD).startswith(self.WORDS))
+
+    def test_the_line_is_said_after_an_order_or_a_claim_and_not_read_again(self):
+        self.assertEqual(self.reply("I want a taxi at 8"), f"Hello there. {only_talks.LINE}")
+        self.assertEqual(self.reply("what is a kestrel"), "Hello there.")
+        self.written = "Okay, volume down."
+        with unittest.mock.patch.object(home_voice.group_chat.honesty, "be_honest", lambda *args, **named: "rewritten"):
+            shown = self.reply("well then")
+        self.assertEqual(shown, f"Okay, volume down. {only_talks.LINE}")
+        self.reply("well then", shown, "ok")
+        self.assertIn("Okay, volume down.", self.prompt())
+        self.assertNotIn(only_talks.LINE, self.prompt())
+
+    def test_a_capable_model_is_asked_and_heard_as_before(self):
+        self.written = "I've called help."
+        self.assertEqual(self.reply(self.SAD, is_chat_only=False), f"I've called help. {crisis.HELP_FOR_YOU.format(help=CONFIG['crisis_help'])}")
+        self.assertEqual(self.reply("I want a taxi at 8", is_chat_only=False), "I've called help.")
 
 
 if __name__ == "__main__":

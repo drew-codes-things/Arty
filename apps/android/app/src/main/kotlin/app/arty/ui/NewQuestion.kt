@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -24,6 +25,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.arty.core.AnswerGuard
+import app.arty.core.LiveCameraWords
 import kotlinx.coroutines.delay
 
 @Stable
@@ -65,7 +67,10 @@ fun Modifier.seenFor(hold: AnswerHold): Modifier = onGloballyPositioned { coordi
 @Composable
 fun HeldQuestion(hold: AnswerHold, modifier: Modifier = Modifier, card: @Composable BoxScope.() -> Unit) {
     Box(modifier.seenFor(hold)) {
-        card()
+        Column {
+            if (LocalIsCameraOn.current) Text(LiveCameraWords.ON_DURING_A_QUESTION, style = MaterialTheme.typography.bodyMedium, color = ArtyColors.SignalText)
+            Box(content = card)
+        }
         AnimatedVisibility(
             visible = !hold.ready,
             enter = fadeIn(ArtyMotion.quick()),

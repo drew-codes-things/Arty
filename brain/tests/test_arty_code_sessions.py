@@ -132,6 +132,17 @@ class SessionsLeftBehind(test_arty_code.Served):
             arty_code_jobs.worker([])
         step.assert_not_called()
 
+    def test_a_step_of_the_stop_that_fails_keeps_none_of_the_others_from_happening(self):
+        self.enterContext(unittest.mock.patch.object(arty_code_jobs, "is_stopping", threading.Event()))
+        broken, other = unittest.mock.Mock(side_effect=RuntimeError("can't start new thread")), unittest.mock.Mock()
+        with unittest.mock.patch.object(arty_code_jobs, "stop_listeners", [broken, other]), unittest.mock.patch.object(arty_code_jobs, "init") as ended, \
+                unittest.mock.patch.object(arty_code_jobs.archive, "finish_the_saves") as saved, unittest.mock.patch.object(arty_code_jobs.signal, "signal"), \
+                unittest.mock.patch.object(arty_code_jobs.signal, "raise_signal") as raised, self.assertLogs(level="ERROR"):
+            arty_code_jobs.stop(signal.SIGTERM, None)
+        for step in (other, ended, saved):
+            step.assert_called_once_with()
+        raised.assert_called_once_with(signal.SIGTERM)
+
     def test_a_session_whose_start_got_no_answer_in_time_is_told(self):
         with unittest.mock.patch.object(arty_code_server.Session, "begun", side_effect=TimeoutError):
             self.assertIn(arty_code_jobs.CHECK_THERE, self.allowed("succeed")["result"])

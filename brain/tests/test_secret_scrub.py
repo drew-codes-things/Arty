@@ -506,7 +506,7 @@ class ToolErrors(Remembered):
         self.assertTrue(result.endswith(secret_scrub.MASK))
 
     def ran_through_the_agent_loop(self, carried) -> str:
-        turn = unittest.mock.Mock(tool_log=[], recent_tools=(), split=None, run=unittest.mock.Mock(looked_up=None),
+        turn = unittest.mock.Mock(config={"model": "m"}, tool_log=[], recent_tools=(), split=None, run=unittest.mock.Mock(looked_up=None),
                                   context={}, messages=[], all_tools=[], state={"typed": []}, calls_made=agent_loop.repeated_calls.CallsMade())
         turn.run.client = "made-up-client"
         turn.run.client_tools = None
@@ -664,7 +664,7 @@ class Producers(Remembered):
         self.assertNotIn(LOADED_KEY, remembered.call_args.args[2])
 
     def test_a_search_run_for_the_model_is_scrubbed(self):
-        turn = unittest.mock.Mock(tool_log=[], last_request="what is new", config={"model": "home:14b"}, run=agent_loop.AgentRun(),
+        turn = unittest.mock.Mock(tool_log=[], last_request="what is new", asked="what is new", config={"model": "home:14b"}, run=agent_loop.AgentRun(),
                                   context={}, rules={})
         routes, answer = self.hub_answers()
         with routes, answer, unittest.mock.patch.object(agent_loop.policy, "remember_tool_result") as remembered, \

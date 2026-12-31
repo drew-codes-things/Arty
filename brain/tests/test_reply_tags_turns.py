@@ -91,7 +91,7 @@ class TaggedTurns(Server):
     def setUp(self):
         super().setUp()
         self.engine, self.archived, self.learned = StandInEngine(), [], []
-        turn_records.records.clear()
+        isolated_state.forget_turns()
         reply_tags.wordless_replies.words.clear()
         for patch in (unittest.mock.patch.object(connections, "hub", FakeHub()),
                       unittest.mock.patch.object(connections, "engine_or_plain_json", side_effect=self.engine.json),

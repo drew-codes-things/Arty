@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 import private_files
+import settings_file
 
 CODE = Path(__file__).parent
 SHIPPED_FILE, SHIPPED_PERSONA = "brain.json", "persona.example.md"
@@ -79,7 +80,17 @@ def current() -> dict:
     return read(live_file()) if live_file().exists() else shipped_settings()
 
 
+def held():
+    live_file().parent.mkdir(mode=private_files.FOLDER_MODE, parents=True, exist_ok=True)
+    return settings_file.held(live_file())
+
+
 def bring_up_to_date() -> bool:
+    with held():
+        return brought_up_to_date()
+
+
+def brought_up_to_date() -> bool:
     new = shipped_settings()
     if not persona_file().exists():
         private_files.write_text(persona_file(), (CODE / SHIPPED_PERSONA).read_text(encoding="utf-8"))
@@ -95,8 +106,9 @@ def bring_up_to_date() -> bool:
 
 
 def change(answers: dict) -> None:
-    bring_up_to_date()
-    private_files.write_json(live_file(), {**read(live_file()), **answers})
+    with held():
+        bring_up_to_date()
+        private_files.write_json(live_file(), {**read(live_file()), **answers})
 
 
 def answers_for_a_model(name: str, settings: dict, context_tokens: int, has_tools: bool, card_mb: int) -> dict:

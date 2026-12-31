@@ -2,7 +2,6 @@ import hashlib
 import hmac
 import http.client
 import http.server
-import importlib.util
 import json
 import logging
 import os
@@ -40,6 +39,7 @@ class FakeRoute(routes.Route):
 
     def __init__(self):
         self.sent, self.typing_for, self.fails, self.downloads = [], [], [], []
+        self.shown, self.delivered_at = {}, lambda: NOW
 
     def note(self, *sent):
         if self.fails:
@@ -51,6 +51,12 @@ class FakeRoute(routes.Route):
 
     def send_text(self, to, text):
         self.note(to, text)
+        message_id = f"wamid.sent{len(self.sent)}"
+        self.shown[message_id] = self.delivered_at()
+        return message_id
+
+    def shown_at(self, message_id):
+        return self.shown.get(message_id)
 
     def send_buttons(self, to, text, buttons):
         self.note(to, text, buttons)
@@ -88,6 +94,7 @@ class FakeBrain:
 class World:
     def __init__(self, folder):
         self.brain, self.route, self.folder, self.now, self.count = FakeBrain(), FakeRoute(), folder, NOW, 0
+        self.route.delivered_at = lambda: self.now
         self.restart()
 
     def restart(self):
@@ -428,9 +435,11 @@ def test_what_a_message_answers_is_read():
 
 
 def test_the_brain_is_told_when_an_answer_is_not_to_artys_last_message(world, monkeypatch):
-    sent_ids = iter(("wamid.first", "wamid.second", None, None, None, None))
+    sent_ids = iter(("wamid.first", "wamid.second", "wamid.third", "wamid.fourth", "wamid.fifth"))
     monkeypatch.setattr(world.route, "send_text", lambda to, text: next(sent_ids))
+    monkeypatch.setattr(world.route, "shown_at", lambda message_id: NOW)
     for replies_to in ("", "wamid.first", "wamid.first", "", "wamid.second"):
+        world.now += 1
         world.send(OWNER, "yes", replies_to=replies_to)
     assert [messages[-1].get("answers_another", False) for messages in world.brain.asked] == [False, False, True, False, True]
 
@@ -1068,10 +1077,14 @@ def test_a_finished_setup_starts_the_official_route_on_this_computer_only():
     assert bot_module.owner_number(OFFICIAL) == OWNER
 
 
-def test_the_linked_route_ships_without_an_adapter(tmp_path):
-    assert importlib.util.find_spec("linked_route") is None
+def test_the_linked_route_needs_its_adapter_beside_the_bot(tmp_path):
     with pytest.raises(routes.NoAdapter):
         bot_module.chosen_route(LINKED, tmp_path)
+
+
+def test_a_linked_number_that_is_the_owners_own_starts_nothing():
+    assert bot_module.why_not_ready({**LINKED, "WHATSAPP_LINKED_NUMBER": STRANGER}) == ""
+    assert "Link a spare one" in bot_module.why_not_ready({**LINKED, "WHATSAPP_LINKED_NUMBER": OWNER})
 
 
 ADAPTER = """from whatsapp_routes import Route
@@ -1123,3 +1136,158 @@ def test_a_signed_message_is_answered_from_end_to_end(tmp_path, monkeypatch):
 def test_an_allow_card_shows_characters_that_turn_or_hide_words():
     shown = bot_module.arty_bot.shown_words({"text": "pay \u202eneves\u202c pounds\u200b"}, bot_module.CARD_TEXT_CHARS)
     assert shown == "pay [U+202E]neves[U+202C] pounds[U+200B]"
+
+
+@pytest.mark.parametrize("hidden, shown", [("\u3164", "[U+3164]"), ("\u2800", "[U+2800]"), ("\u2028", "[U+2028]"), ("a\u200cb", "a[U+200C]b")])
+def test_an_allow_card_shows_blank_letters_and_joiners_between_plain_ones(hidden, shown):
+    assert bot_module.arty_bot.shown_words({"text": f"pay{hidden}pounds"}, bot_module.CARD_TEXT_CHARS) == f"pay{shown}pounds"
+
+
+def asked_then(world, monkeypatch, *messages, seconds=5):
+    def ask(url, api_key, client, asked, chat_key):
+        world.now += seconds
+        return world.brain.ask(url, api_key, client, asked, chat_key)
+
+    monkeypatch.setattr(bot_module.arty_bot, "ask_brain", ask)
+    world.bot.take([routes.Incoming(f"wamid.o{number}", OWNER, NOW + sent_after, text, **{"is_vouched_for": True, **more})
+                    for number, (text, sent_after, more) in enumerate(messages)])
+    world.work()
+    return [asked[-1] for asked in world.brain.asked]
+
+
+@pytest.mark.parametrize("yes", ["yes", "Ja!", "\U0001f44d", "> older words\nok"])
+def test_a_yes_written_before_the_next_question_was_shown_does_not_answer_it(world, monkeypatch, yes):
+    asked = asked_then(world, monkeypatch, ("clean up my notes", 0, {}), (yes, 2, {}))
+    assert [message["content"] for message in asked] == ["clean up my notes"]
+    assert world.texts() == ["Hello owner", bot_module.YES_TOO_EARLY]
+    world.now += 1
+    world.send(OWNER, "yes")
+    assert world.brain.asked[-1][-2]["content"] == "Hello owner" and "answers_another" not in world.brain.asked[-1][-1]
+
+
+@pytest.mark.parametrize("text, more", [("no", {}), ("yes", {"is_vouched_for": False}), ("yes", {"attachment": PICTURE})])
+def test_other_early_messages_reach_the_brain_marked(world, monkeypatch, text, more):
+    asked = asked_then(world, monkeypatch, ("clean up my notes", 0, {}), (text, 2, more))
+    assert asked[-1]["answers_another"] is True and bot_module.YES_TOO_EARLY not in world.texts()
+
+
+@pytest.mark.parametrize("shown_after, sent_after, is_early", [(30, 20, True), (30, 30, True), (30, 31, False), (1, 3, False), (None, 4, True), (None, 6, True), (None, 300, True)])
+def test_only_the_time_whatsapp_gives_for_a_delivery_decides_never_the_bots_own_clock(world, monkeypatch, shown_after, sent_after, is_early):
+    monkeypatch.setattr(world.route, "send_text", lambda to, text: world.route.note(to, text) or "wamid.B")
+    monkeypatch.setattr(world.route, "shown_at", lambda message_id: {"wamid.B": shown_after and NOW + shown_after}[message_id])
+    asked = asked_then(world, monkeypatch, ("clean up my notes", 0, {}), ("yes", sent_after, {}))
+    assert (len(asked), bot_module.YES_TOO_EARLY in world.texts()) == ((1, True) if is_early else (2, False))
+
+
+def test_a_yes_under_the_last_answer_is_never_too_early(world, monkeypatch):
+    monkeypatch.setattr(world.route, "send_text", lambda to, text: world.route.note(to, text) or "wamid.B")
+    asked = asked_then(world, monkeypatch, ("clean up my notes", 0, {}), ("yes", 2, {"replies_to": "wamid.B"}))
+    assert len(asked) == 2 and "answers_another" not in asked[-1]
+
+
+@pytest.mark.parametrize("first, last, replies_to, counts", [
+    (5, 7, "", True), (5, 30, "", False), (30, 5, "", False), (5, None, "", False), (None, 5, "", False), (None, None, "", False),
+    (5, None, "wamid.1", False), (5, 30, "wamid.1", False), (5, 7, "wamid.1", True), (None, None, "wamid.2", True), (5, 30, "wamid.2", True)])
+def test_every_part_of_the_question_has_to_be_delivered_or_the_last_one_answered(world, monkeypatch, first, last, replies_to, counts):
+    parts = {"wamid.1": first, "wamid.2": last}
+    sent_ids = iter([*parts, "wamid.3"])
+    monkeypatch.setattr(bot_module, "chunks", lambda text, limit: ["one", "two"] if text == "Hello owner" else [text])
+    monkeypatch.setattr(world.route, "send_text", lambda to, text: world.route.note(to, text) or next(sent_ids, "wamid.4"))
+    monkeypatch.setattr(world.route, "shown_at", lambda message_id: parts[message_id] and NOW + parts[message_id])
+    asked = asked_then(world, monkeypatch, ("clean up my notes", 0, {}), ("yes", 20, {"replies_to": replies_to}))
+    assert (len(asked), bot_module.YES_TOO_EARLY in world.texts()) == ((2, False) if counts else (1, True))
+    assert not counts or "answers_another" not in asked[-1]
+
+
+@pytest.mark.parametrize("ids", [("wamid.1", None), (None, "wamid.2"), ("wamid.1", ""), (None, None)])
+def test_a_part_without_an_id_is_never_known_to_be_delivered(world, monkeypatch, ids):
+    sent_ids = iter(ids)
+    monkeypatch.setattr(bot_module, "chunks", lambda text, limit: ["one", "two"] if text == "Hello owner" else [text])
+    monkeypatch.setattr(world.route, "send_text", lambda to, text: world.route.note(to, text) or next(sent_ids, None))
+    monkeypatch.setattr(world.route, "shown_at", lambda message_id: NOW + 5)
+    asked = asked_then(world, monkeypatch, ("clean up my notes", 0, {}), ("yes", 20, {}))
+    assert len(asked) == 1 and world.texts()[-1] == bot_module.YES_TOO_EARLY
+
+
+def test_without_any_delivery_a_yes_counts_as_a_reply_and_the_bot_says_so(world):
+    world.route.delivered_at = lambda: None
+    world.send(OWNER, "clean up my notes")
+    for _ in range(3):
+        world.now += 1000
+        world.send(OWNER, "yes")
+        assert len(world.brain.asked) == 1 and world.texts()[-1] == bot_module.YES_TOO_EARLY
+    assert "as a reply to that message" in bot_module.YES_TOO_EARLY
+    world.send(OWNER, "yes", replies_to="wamid.sent1")
+    assert len(world.brain.asked) == 2 and "answers_another" not in world.brain.asked[-1][-1]
+
+
+def test_a_second_yes_reaches_the_brain_marked_where_messages_have_no_id(world, monkeypatch):
+    monkeypatch.setattr(world.route, "send_text", world.route.note)
+    for text in ("clean up my notes", "yes", "yes"):
+        world.now += 1
+        world.send(OWNER, text)
+    assert len(world.brain.asked) == 2 and world.brain.asked[-1][-1]["answers_another"] is True
+
+
+def test_a_second_yes_to_an_answer_that_was_never_sent_reaches_the_brain_marked(world):
+    for _ in range(2):
+        world.route.fails.append(routes.RouteError("no"))
+        world.send(OWNER, "clean up my notes")
+        for _ in range(2):
+            world.now += 100
+            world.send(OWNER, "yes")
+        assert world.brain.asked[-1][-1]["content"] == "yes" and world.brain.asked[-1][-1]["answers_another"] is True
+        assert world.texts()[-2:] == [bot_module.YES_TOO_EARLY, "Hello owner"]
+        world.now += 100
+        world.send(OWNER, "yes")
+        assert "answers_another" not in world.brain.asked[-1][-1]
+
+
+def test_a_yes_to_an_answer_that_was_never_sent_counts_for_nothing(world, monkeypatch):
+    world.send(OWNER, "notes?")
+    world.now += 1
+    world.route.fails.append(routes.RouteError("no"))
+    world.send(OWNER, "clean up my notes")
+    world.now += 100
+    world.send(OWNER, "yes")
+    assert len(world.brain.asked) == 2 and world.texts()[-1] == bot_module.YES_TOO_EARLY
+
+
+def test_a_yes_after_a_fresh_start_is_never_too_early(world):
+    world.send(OWNER, "notes?")
+    world.send(OWNER, "/new")
+    world.send(OWNER, "yes")
+    assert len(world.brain.asked) == 2
+
+
+def status_call(*statuses, phone=PHONE):
+    call = payload(phone=phone)
+    call["entry"][0]["changes"][0]["value"]["statuses"] = list(statuses)
+    return json.dumps(call).encode()
+
+
+def status(kind="delivered", at=str(NOW), message_id="wamid.B"):
+    return {"id": message_id, "status": kind, "timestamp": at, "recipient_id": OWNER}
+
+
+def test_the_webhook_notes_when_a_message_was_first_shown():
+    route = official()
+    hook = Webhook(route)
+    threading.Thread(target=hook.server.serve_forever, args=(0.05,), daemon=True).start()
+    calls = [status_call(status("sent", str(NOW - 9))), status_call(status("read", str(NOW + 5)), status(at=str(NOW + 2))),
+             status_call(status("read", str(NOW + 7))), status_call(status(at=str(NOW - 5)), phone="999"),
+             status_call(7, status(at=5), status(at="x"), status(message_id=5), status(message_id=""), {"status": []}, status(["read"]))]
+    try:
+        assert route.shown_at("wamid.B") is None
+        assert [hook.post(call, signed(call)) for call in calls] == [200] * 5
+        assert hook.post(status_call(status(at="1")), signed(b"{}")) == 401
+    finally:
+        hook.server.shutdown()
+        hook.server.server_close()
+    assert route.shown == {"wamid.B": NOW + 2} and route.shown_at("wamid.B") == NOW + 2
+
+
+def test_only_the_newest_times_are_kept():
+    route = official()
+    route.note_shown([(f"wamid.{number}", NOW) for number in range(routes.MOST_SHOWN_KEPT + 5)])
+    assert len(route.shown) == routes.MOST_SHOWN_KEPT and route.shown_at("wamid.4") is None and route.shown_at("wamid.5") == NOW

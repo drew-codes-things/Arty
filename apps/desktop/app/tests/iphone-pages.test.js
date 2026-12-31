@@ -175,6 +175,118 @@ test('the extra runtimes of the engine are shown and installed in the window', a
   assert.deepEqual(sent.map((body) => ({ ...body })), [{ action: 'install', id: 'extra-3' }, { action: 'install', id: 'extra-3', agreed: 'c1' }]);
 });
 
+test('a model is removed in the window after the question with its size', async () => {
+  const listing = { can_change: true, why_not: '', card_bytes: 11.5e9, free_bytes: null, only_lists: false, offers: [], left_out: [], offer_note: 'Nothing fits.', cards: [], cards_note: '', cards_how: '', downloading: null,
+    last_download: null, limits: [], models: [{ name: 'spare:7b', label: 'Spare', bytes: 4e9, fits: true, in_use: '' }] };
+  const world = await openPage('showArtySettings', {
+    'GET /settings': answer(OVERVIEW), 'GET /engine/models': answer(listing),
+    'POST /engine/models': async (body) => (body.agreed ? { status: 200, body: { done: true } }
+      : refusal(409, 'Remove it?', { error: { type: 'needs_approval', message: 'Remove "spare:7b" (4.0 GB)?', agree: 'c1' } })),
+  });
+  await press(world, 'Download and remove models');
+  assert.match(page(world).textContent, /On disk: 4\.0 GB/);
+  await press(world, 'Remove');
+  assert.match(page(world).textContent, /Remove "spare:7b" \(4\.0 GB\)\?/);
+  await press(world, 'Yes, remove it');
+  assert.deepEqual(callsTo(world, 'POST', '/engine/models').map(({ body }) => ({ ...body })), [{ action: 'remove', model: 'spare:7b' }, { action: 'remove', model: 'spare:7b', agreed: 'c1' }]);
+});
+
+test('the graphics card of a model is chosen in the window, with its name as the app', async () => {
+  const card = { now: 'chosen automatically', suggested: 'chosen automatically', why: '', set_by: 'nobody, so it is automatic', note: '', fits: true, fits_why: '', waits: false,
+    choices: [{ card: 'auto', words: 'Automatic', is_now: true }, { card: 'GPU-aaaa', words: 'Card 1: Big Card', is_now: false }] };
+  const cards = ['GPU-aaaa', 'GPU-bbbb'].map((id) => ({ id, name: 'Big Card', bytes: 24e9, free_bytes: null }));
+  const listing = { can_change: true, why_not: '', card_bytes: 11.5e9, free_bytes: null, only_lists: false, offers: [], left_out: [], offer_note: '', cards, cards_note: '', cards_how: '', no_card_choice: '',
+    downloading: null, last_download: null, limits: [], models: [{ name: 'spare:7b', label: 'Spare', bytes: 4e9, fits: true, in_use: '', card }] };
+  const world = await openPage('showArtySettings', {
+    'GET /settings': answer(OVERVIEW), 'GET /engine/models': answer(listing),
+    'POST /engine/models': async (body) => (body.agreed ? { status: 200, body: { done: true, warning: '' } }
+      : refusal(409, 'Use it?', { error: { type: 'needs_approval', message: 'Use Card 1 (Big Card)?', agree: 'c1' } })),
+  });
+  await press(world, 'Download and remove models');
+  await press(world, 'Card 1: Big Card');
+  await press(world, 'Yes, change it');
+  const sent = { action: 'choose_card', model: 'spare:7b', card: 'GPU-aaaa', via: 'desktop' };
+  assert.deepEqual(callsTo(world, 'POST', '/engine/models').map(({ body }) => ({ ...body })), [sent, { ...sent, agreed: 'c1' }]);
+});
+
+test('the window says that a yes may have worked when its answer is lost, and reads the models again', async () => {
+  const listing = { can_change: true, why_not: '', card_bytes: 11.5e9, free_bytes: null, only_lists: false, offers: [], left_out: [], offer_note: '', cards: [], cards_note: '', cards_how: '', no_card_choice: '',
+    downloading: null, last_download: null, limits: [], models: [{ name: 'spare:7b', label: 'Spare', bytes: 4e9, fits: true, in_use: '', card: null }] };
+  for (const lost of [refusal(502, 'no answer', { unreached: true }), { status: 500, body: {} }]) {
+    const world = await openPage('showArtySettings', {
+      'GET /settings': answer(OVERVIEW), 'GET /engine/models': answer(listing),
+      'POST /engine/models': async (body) => (body.agreed ? lost : refusal(409, 'Remove it?', { error: { type: 'needs_approval', message: 'Remove?', agree: 'c1' } })),
+    });
+    await press(world, 'Download and remove models');
+    await press(world, 'Remove');
+    await press(world, 'Yes, remove it');
+    assert.equal(world.element('toast').textContent, 'Arty\'s answer got lost, so it may have worked or still be going on: check the list on this page.', String(lost.status));
+    assert.equal(callsTo(world, 'GET', '/engine/models').length, 2, String(lost.status));
+  }
+});
+
+const SPARE_LISTING = { can_change: true, why_not: '', card_bytes: 11.5e9, free_bytes: null, only_lists: false, offers: [], left_out: [], offer_note: '', cards: [], cards_note: '', cards_how: '', no_card_choice: '',
+  downloading: null, last_download: null, limits: [], models: [{ name: 'spare:7b', label: 'Spare', bytes: 4e9, fits: true, in_use: '', card: null }] };
+
+async function removedWith(yesAnswer, before = () => {}) {
+  const world = await openPage('showArtySettings', {
+    'GET /settings': answer(OVERVIEW), 'GET /engine/models': answer(SPARE_LISTING),
+    'POST /engine/models': async (body) => (body.agreed ? yesAnswer : refusal(409, 'Remove it?', { error: { type: 'needs_approval', message: 'Remove?', agree: 'c1' } })),
+  });
+  await press(world, 'Download and remove models');
+  await press(world, 'Remove');
+  before(world);
+  await press(world, 'Yes, remove it');
+  return { said: world.element('toast').textContent, shown: page(world).textContent };
+}
+
+test('the window says that a yes that never reached the brain was not sent', async () => {
+  const noProof = (world) => { world.context.window.arty.token = () => ''; };
+  for (const [name, outcome] of [['refused connection', await removedWith(refusal(502, 'No brain there.', { unreached: true, unsent: true }))],
+    ['unproven brain', await removedWith(refusal(502, 'Not your brain.', { unsent: true }))], ['no local service', await removedWith(answer({}), noProof)]]) {
+    assert.equal(outcome.said, '', name);
+    assert.match(outcome.shown, /That wasn't sent, so nothing changed\. (No brain there|Not your brain|Can’t reach Arty’s local service)/, name);
+  }
+});
+
+test('the window does not pull anyone back to the models when an answer is lost after they left', async () => {
+  let lose;
+  const pending = new Promise((resolve) => { lose = resolve; });
+  const world = await openPage('showArtySettings', {
+    'GET /settings': answer(OVERVIEW), 'GET /engine/models': answer(SPARE_LISTING),
+    'POST /engine/models': async (body) => (body.agreed ? pending : refusal(409, 'Remove it?', { error: { type: 'needs_approval', message: 'Remove?', agree: 'c1' } })),
+  });
+  await press(world, 'Download and remove models');
+  await press(world, 'Remove');
+  button(world, 'arty-page-body', 'Yes, remove it').click();
+  await settleAll();
+  await press(world, '\u2039 Arty\'s settings');
+  const left = page(world).textContent;
+  lose(refusal(502, 'no answer', { unreached: true }));
+  await settleAll();
+  assert.equal(world.element('toast').textContent, 'Arty\'s answer got lost, so it may have worked or still be going on: check the list on this page.');
+  assert.equal(callsTo(world, 'GET', '/engine/models').length, 1);
+  assert.equal(page(world).textContent, left);
+});
+
+test('the window shows a refused key as it is', async () => {
+  const outcome = await removedWith(refusal(502, 'The key was refused.', { refused: true }));
+  assert.equal(outcome.said, '');
+  assert.match(outcome.shown, /The key was refused\./);
+  assert.doesNotMatch(outcome.shown, /wasn't sent|may have worked/);
+});
+
+test('the window says that a cancel may have worked when its answer is lost', async () => {
+  const world = await openPage('showArtySettings', {
+    'GET /settings': answer(OVERVIEW), 'GET /engine/models': answer({ ...SPARE_LISTING, downloading: { name: 'some:8b', total: 5e9, completed: 1e9 } }),
+    'POST /engine/models': answer({ error: { message: 'no answer' }, unreached: true }, 502),
+  });
+  await press(world, 'Download and remove models');
+  await press(world, 'Cancel the download');
+  assert.equal(world.element('toast').textContent, 'Arty\'s answer got lost, so it may have worked or still be going on: check the list on this page.');
+  assert.equal(callsTo(world, 'GET', '/engine/models').length, 2);
+});
+
 test('the window says that an extra runtime is not ready yet, also without a reason', async () => {
   const recorded = JSON.parse(fs.readFileSync(path.join(APP, '..', '..', '..', 'brain', 'tests', 'fixtures', 'engine_extra_runtimes.json'), 'utf8'));
   const runtimes = [{ ...recorded.runtimes[0], can_be_installed: false, install_note: '' }];

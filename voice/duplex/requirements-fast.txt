@@ -1,0 +1,2 @@
+triton==3.9.0
+flash-linear-attention==0.6.2

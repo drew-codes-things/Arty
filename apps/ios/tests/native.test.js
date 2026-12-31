@@ -126,6 +126,7 @@ test("a server that is not the paired Arty is named, not called a lost connectio
   const failure = await new ArtyApi(NATIVE_SETTINGS, { fetchImpl: app.fetch }).tasks().catch((error) => error);
   assert.equal(failure.message, words);
   assert.equal(failure.status, -1);
+  assert.equal(failure.neverSent, true);
 });
 
 test("a time-out and a stop both end the native request", async () => {

@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -17,6 +18,7 @@ sys.modules.setdefault("faster_whisper", types.SimpleNamespace(WhisperModel=obje
 
 import arty_voice
 import whisper_files
+from speaker_match import Levels
 
 SCRIPT = Path(__file__).resolve().parents[1] / "fetch-models.sh"
 CONTENT = bytes(range(256)) * 40
@@ -69,9 +71,9 @@ def fetch(url, folder, size=len(CONTENT), name=NAME, umask="022"):
                           capture_output=True, text=True, timeout=30)
 
 
-def fetched_files():
+def fetched_files(*options):
     found = {}
-    listed = subprocess.run(["bash", str(SCRIPT), "--list"], capture_output=True, text=True, timeout=30)
+    listed = subprocess.run(["bash", str(SCRIPT), "--list", *options], capture_output=True, text=True, timeout=30)
     for line in listed.stdout.splitlines():
         name, size, sha, url = line.split()
         found[name] = (size, sha, url)
@@ -97,6 +99,26 @@ def test_every_whisper_address_is_pinned_to_one_commit():
     for name, (_, _, url) in fetched_files().items():
         if "whisper" in name:
             assert re.search(r"/resolve/[0-9a-f]{40}/", url), url
+
+
+def test_the_model_that_tells_voices_apart_is_only_fetched_when_asked_for():
+    assert not [name for name in fetched_files() if name.startswith("voice-id/")]
+    [(name, (size, sha, url))] = fetched_files("--voice-id").items()
+    assert name.startswith("voice-id/") and name.endswith(".onnx") and int(size) == 29292449
+    assert re.fullmatch(r"[0-9a-f]{64}", sha) and re.search(r"/resolve/[0-9a-f]{40}/", url)
+
+
+def test_the_model_that_tells_voices_apart_comes_with_the_limits_measured_with_that_very_file(tmp_path):
+    [(name, (_, sha, _))] = fetched_files("--voice-id").items()
+    before_the_downloads = SCRIPT.read_text(encoding="utf-8").replace("\nfetch() {", "\nreal_fetch() {").replace(
+        "\nfetch_all() {", '\nfetch() { mkdir -p "$TARGET/$VOICE_ID_DIR"; }\nfetch_all() {')
+    ran = subprocess.run(["bash", "-c", before_the_downloads, "fetch", "--voice-id", str(tmp_path)], capture_output=True, text=True, timeout=30)
+    assert ran.returncode == 0, ran.stderr
+    card = json.loads((tmp_path / "voice-id" / "voice-id.json").read_text(encoding="utf-8"))
+    assert (f"voice-id/{card['file']}", card["sha256"], card["features"]) == (name, sha, "fbank-80")
+    levels = Levels(card["same"], card["different"], card["speech_seconds"])
+    assert levels.different < 0.5 <= levels.same
+    assert os.listdir(tmp_path / "voice-id") == ["voice-id.json"]
 
 
 def test_the_script_and_the_service_share_one_default_folder():
@@ -206,6 +228,7 @@ def test_a_missing_whisper_names_the_script_instead_of_downloading(monkeypatch, 
 
 
 HALF_FILLED = RuntimeError("Unable to open file 'model.bin' in model '/home/someone/.cache/snapshots/1'")
+NO_VOCABULARY = RuntimeError("Cannot load the vocabulary from the model directory")
 
 
 def why_it_does_not_open(monkeypatch, tmp_path, name, error):
@@ -219,8 +242,9 @@ def why_it_does_not_open(monkeypatch, tmp_path, name, error):
     return str(caught.value)
 
 
-def test_a_half_filled_cache_says_what_to_do(monkeypatch, tmp_path):
-    said = why_it_does_not_open(monkeypatch, tmp_path, "tiny.en", HALF_FILLED)
+@pytest.mark.parametrize("error", [HALF_FILLED, NO_VOCABULARY])
+def test_a_half_filled_cache_says_what_to_do(monkeypatch, tmp_path, error):
+    said = why_it_does_not_open(monkeypatch, tmp_path, "tiny.en", error)
     assert said == f"whisper tiny.en is missing or not whole in {tmp_path} and in the download cache: run fetch-models.sh {tmp_path}"
 
 

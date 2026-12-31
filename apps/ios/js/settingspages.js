@@ -2,6 +2,7 @@ import { connectionsField } from "./connectionfields.js";
 import { fill, formatMoment, fromUnixSeconds, h, showToast, withBusy } from "./dom.js";
 import { extraRuntimesParts } from "./extraruntimes.js";
 import { homeDevicesField } from "./homedevices.js";
+import { modelShelfParts } from "./modelshelf.js";
 import { clearProblems, inputLine, placeProblems, settingField } from "./settingsfields.js";
 
 const TITLE = "Arty's settings";
@@ -17,9 +18,12 @@ const NO_CHANGES_YET = "Nothing was changed yet.";
 const TRUST = "Trusted online models";
 const TRUST_EXPLAINED = "A trusted model works with the same tools, memory and Allow cards as the home model. Before you switch one on, this page shows what it may then see. Switching off is one tap and works at once.";
 const EXTRAS = "Extra runtimes";
+const SHELF = "Download and remove models";
 const NO_ONLINE_MODELS = "No online model was added yet. Add one under Connections.";
 const TRUSTED = "Trusted.";
 const NOT_TRUSTED = "Not trusted any more.";
+const CHECK_UP = "Run the model check-up";
+const CHECK_UP_STARTED = "The check-up has started. It takes up to three minutes, or just over six when a result is close, and the result comes to Updates.";
 const EMPTY = "nothing";
 const NOT_SET = "not set";
 const LONGEST_VALUE = 160;
@@ -92,6 +96,7 @@ function showHome(container, api, overview) {
     overview.can_change ? null : h("p", { class: "notice" }, overview.why_not),
     h("ul", { class: "menu" }, overview.groups.map((group) => item(group.label, () => openGroup(container, api, group, home))),
       item(TRUST, () => openTrust(container, api, home)),
+      item(SHELF, () => openShelf(container, api, home)),
       item(EXTRAS, () => openExtras(container, api, home)),
       item(EARLIER, () => openVersions(container, api, home, overview.can_change))),
     foldedList("What no page can switch off", overview.safety_floors),
@@ -117,6 +122,20 @@ function fieldsOf(view, api) {
 
 function changedValues(fields) {
   return Object.fromEntries(fields.filter((field) => field.hasChanged()).map((field) => [field.name, field.read()]));
+}
+
+function checkUpCard(api, { model, label, tier_words: words }) {
+  const outcome = h("div", {});
+  const start = h("button", { type: "button", class: "button" }, CHECK_UP);
+  start.addEventListener("click", () => withBusy(start, async () => {
+    try {
+      await api.startCheckUp(model);
+      fill(outcome, h("p", { class: "notice", role: "status" }, CHECK_UP_STARTED));
+    } catch (error) {
+      fill(outcome, alertLine(error.message));
+    }
+  }));
+  return h("div", { class: "card" }, h("p", {}, `${label || model}: ${words}`), start, outcome);
 }
 
 function showGroup(container, api, view, group, home) {
@@ -146,7 +165,8 @@ function showGroup(container, api, view, group, home) {
     withBusy(save, () => carryOut(outcome, (yes) => api.saveSettings(group.id, { revision: view.revision, values, ...yes }), saved, on));
   });
   show(container, group.label, backTo(TITLE, home), view.can_change ? null : h("p", { class: "notice" }, view.why_not),
-    view.engine_answers === false ? h("p", { class: "notice" }, NO_ENGINE) : null, form, outcome);
+    view.engine_answers === false ? h("p", { class: "notice" }, NO_ENGINE) : null,
+    view.main_model?.model ? checkUpCard(api, view.main_model) : null, form, outcome);
 }
 
 async function carryOut(outcome, send, done, on, yes = {}, tellKey = null) {
@@ -233,6 +253,17 @@ function trustCard(api, provider, model, showNow) {
     return withBusy(isTrusted, () => carryOut(outcome, send, done, {}));
   } });
   return h("div", {}, h("div", { class: "card" }, h("label", { class: "toggle" }, h("span", { class: "toggle-text" }, h("span", {}, model.label || model.model), h("small", {}, provider.name)), isTrusted)), outcome);
+}
+
+async function openShelf(container, api, home) {
+  const back = backTo(TITLE, home);
+  const open = () => openShelf(container, api, home);
+  show(container, SHELF, back, h("p", { class: "notice" }, LOADING));
+  try {
+    show(container, SHELF, back, ...modelShelfParts({ api, listing: await api.engineModels(), open }));
+  } catch (error) {
+    showFailure(container, SHELF, error, open, back);
+  }
 }
 
 async function openExtras(container, api, home, picked = "", load = () => api.extraRuntimes(picked)) {

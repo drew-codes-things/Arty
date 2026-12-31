@@ -1,4 +1,6 @@
+import contextlib
 import ctypes
+import io
 import json
 import os
 import tempfile
@@ -76,6 +78,78 @@ class Code(OwnFolder):
             with self.subTest(words), mock.patch("builtins.print") as printed:
                 self.assertEqual(setup_code.main(words), code)
                 self.assertIn(said or setup_code.USAGE, printed.call_args.args[0])
+
+
+class SettingsFromTheApps(OwnFolder):
+    SWITCH = "settings_in_apps"
+
+    def setUp(self):
+        super().setUp()
+        setup_settings.bring_up_to_date()
+        setup_state.finish([])
+
+    def saved(self) -> dict:
+        return json.loads(setup_settings.live_file().read_text(encoding="utf-8"))
+
+    def told(self, *words: str, typed: str = "", at_a_terminal: bool = True) -> tuple[int, str]:
+        output = io.StringIO()
+        with mock.patch.object(setup_code.sys, "stdin", mock.Mock(isatty=lambda: at_a_terminal)), mock.patch("builtins.input", return_value=typed), \
+                contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            return setup_code.main(["apps", *words]), output.getvalue()
+
+    def test_a_person_at_a_terminal_switches_it_on_and_off(self):
+        before = self.saved()
+        self.assertEqual(self.told()[0], 0)
+        self.assertIn("is off. To switch it on: sudo arty-install apps on", self.told()[1])
+        self.assertEqual(self.saved(), before)
+        code, said = self.told("on", typed=" Allow it ")
+        self.assertEqual((code, self.saved()), (0, {**before, self.SWITCH: True}))
+        self.assertIn("Whoever has Arty's own key", said)
+        self.assertIn("is on. To switch it off: sudo arty-install apps off", said)
+        self.assertEqual(self.told("off", at_a_terminal=False)[0], 0)
+        self.assertEqual(self.saved(), {**before, self.SWITCH: False})
+
+    def test_nothing_else_switches_it_on(self):
+        before = self.saved()
+        for words, typed, at_a_terminal in ((("on",), "allow it", False), (("on",), "yes", True), (("on",), "", True), (("true",), "allow it", True),
+                                            (("on", "please"), "allow it", True), (("agreed",), "allow it", True)):
+            with self.subTest(words=words, typed=typed, at_a_terminal=at_a_terminal):
+                self.assertNotEqual(self.told(*words, typed=typed, at_a_terminal=at_a_terminal)[0], 0)
+                self.assertEqual(self.saved(), before)
+        with self.assertRaises(setup_code.Refused):
+            setup_code.answer(["apps", "on"])
+        self.assertEqual(self.saved(), before)
+
+    def test_the_end_of_what_is_typed_changes_nothing(self):
+        before, said = self.saved(), io.StringIO()
+        with mock.patch.object(setup_code.sys, "stdin", mock.Mock(isatty=lambda: True)), mock.patch("builtins.input", side_effect=EOFError), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(said):
+            self.assertEqual(setup_code.main(["apps", "on"]), 1)
+        self.assertEqual((said.getvalue(), self.saved()), (f"{setup_code.NOT_ALLOWED}\n", before))
+
+    def test_only_true_itself_is_told_as_on(self):
+        for value in ("yes", 1, None):
+            with self.subTest(value):
+                setup_settings.change({self.SWITCH: value})
+                self.assertIn("is off", self.told()[1])
+
+    def test_while_the_setup_pages_are_open_they_ask_it(self):
+        setup_state.open_again()
+        before = self.saved()
+        for words in ((), ("on",), ("off",)):
+            with self.subTest(words):
+                self.assertEqual(self.told(*words, typed="allow it"), (1, f"{setup_code.ABOUT_APPS}\n" * (words == ("on",)) + f"{setup_code.NOT_FINISHED}\n"))
+        self.assertEqual(self.saved(), before)
+
+    def test_a_settings_file_that_can_not_be_used_is_left_alone(self):
+        setup_settings.live_file().write_text("{broken", encoding="utf-8")
+        code, said = self.told("off")
+        self.assertEqual((code, setup_settings.live_file().read_text(encoding="utf-8")), (1, "{broken"))
+        self.assertIn("Nothing was changed", said)
+
+    def test_docker_gets_its_own_command(self):
+        with mock.patch.dict(os.environ, {setup_state.CONTAINER_SETTING: "1"}):
+            self.assertIn("docker compose exec arty python3 brain/setup_code.py apps on", self.told()[1])
 
 
 class Keys(OwnFolder):
@@ -190,7 +264,7 @@ class Machine(unittest.TestCase):
     def test_every_part_names_its_packages_for_both_families(self):
         for part in setup_parts.PARTS:
             with self.subTest(part.name):
-                self.assertEqual(set(part.packages), {setup_parts.DEBIAN, setup_parts.FEDORA})
+                self.assertEqual(set(part.packages), {setup_parts.DEBIAN, setup_parts.FEDORA, setup_parts.HOMEBREW})
                 self.assertTrue(part.programs and all(part.packages.values()))
 
 

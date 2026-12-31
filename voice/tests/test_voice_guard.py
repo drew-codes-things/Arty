@@ -1,22 +1,22 @@
+import importlib.util
 import json
 import os
 import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "assistant"))
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "voice-id"))
 
 import numpy
 import pytest
 
-import measure
 import voice_guard
 import voice_id
+import voice_model
 import voice_overlap
 from listening import FRAME_BYTES
 from speaker_match import DIFFERENT, NOT_SURE, SAME, Heard, Levels, VoicePrint, knows_its_own, sentences_agree
 from voice_guard import PrintFile, Saved, VoiceGuard
-from voice_id import VoiceModel
+from voice_model import VoiceModel
 from voice_overlap import TaughtVoiceOverlap
 
 LEVELS = Levels(same=0.8, different=0.4)
@@ -28,6 +28,7 @@ LONG = 90
 PAUSE = 20
 WHEN = 1_800_000_000
 MODELS = Path(__file__).resolve().parents[1] / "models" / "hey-arty"
+MEASURE = Path(__file__).resolve().parents[1] / "voice-id" / "measure.py"
 
 
 class Loud:
@@ -119,23 +120,64 @@ def test_hearing_voices_never_changes_the_print(tmp_path):
                                     '{"on": true, "knows_its_own": true, "model": "stand-in", "vector": [1, 0], "when": 1e300}',
                                     '{"on": true, "knows_its_own": true, "model": "stand-in", "vector": [1, 0], "when": -1}', "[" * 100_000,
                                     '{"on": "no", "knows_its_own": true, "model": "stand-in", "vector": [1, 0], "when": 1}'])
-def test_a_damaged_file_is_not_taught_and_switched_off_and_says_so(tmp_path, damage):
+def test_a_damaged_file_follows_nobody_until_the_voice_is_taught_again(tmp_path, damage):
     path = taught_guard(tmp_path).file.path
     path.write_text(damage, encoding="utf-8")
     guard = guard_in(tmp_path)
-    assert guard.status() == {"available": True, "taught": 0, "on": False, "kept": True, "note": voice_guard.UNREADABLE}
-    assert guard.switch(True) == voice_guard.UNREADABLE and not guard.is_on
+    assert guard.status() == {"available": True, "taught": 0, "on": True, "kept": True, "note": voice_guard.UNREADABLE}
+    assert guard.switch(True) == guard.switch(False) == voice_guard.UNREADABLE and guard.is_on
     assert guard.verdict(OWNER * LONG) == NOT_SURE
+    assert [guard.words_when_not_sure("usual") for _ in range(2)] == [voice_guard.LEARN_AGAIN, ""]
     assert guard.learn([guard.model.listen(read_out(OWNER))] * 5) == ""
-    assert guard.status() == {"available": True, "taught": WHEN, "on": False, "kept": True, "note": ""}
-    assert guard_in(tmp_path).switch(True) == ""
+    assert guard.status() == {"available": True, "taught": WHEN, "on": True, "kept": True, "note": ""}
+    assert guard_in(tmp_path).is_on and guard.words_when_not_sure("usual") == "usual"
+
+
+def test_a_file_that_may_not_be_read_follows_nobody(tmp_path, monkeypatch):
+    path = taught_guard(tmp_path).file.path
+
+    def refused(self, encoding=None):
+        raise PermissionError(str(self))
+
+    monkeypatch.setattr(type(path), "read_text", refused)
+    guard = guard_in(tmp_path)
+    assert guard.is_on and guard.verdict(OWNER * LONG) == NOT_SURE
+
+
+def test_a_poor_lesson_over_a_damaged_file_does_not_switch_the_check_off(tmp_path, monkeypatch):
+    path = taught_guard(tmp_path).file.path
+    path.write_text("{}", encoding="utf-8")
+    guard = guard_in(tmp_path)
+    monkeypatch.setattr(voice_guard, "knows_its_own", lambda *details: False)
+    assert guard.learn([guard.model.listen(read_out(OWNER))] * 5) == voice_guard.CANNOT_TELL
+    assert guard.is_on and path.read_text(encoding="utf-8") == "{}"
+
+
+def test_what_a_crash_left_of_the_print_is_removed_at_the_next_start_and_when_it_is_forgotten(tmp_path):
+    guard = taught_guard(tmp_path)
+    staged = []
+
+    def crash(source, target):
+        staged.append(Path(source))
+        raise KeyboardInterrupt
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(voice_guard.os, "replace", crash)
+        patched.setattr(Path, "unlink", lambda self, missing_ok=False: None)
+        with pytest.raises(KeyboardInterrupt):
+            guard.switch(False)
+    assert staged[0].exists()
+    assert guard_in(tmp_path).is_on and list(guard.file.path.parent.iterdir()) == [guard.file.path]
+    staged[0].write_text("left", encoding="utf-8")
+    guard.forget()
+    assert list(guard.file.path.parent.iterdir()) == []
 
 
 def test_a_damaged_file_can_be_forgotten_even_when_the_sound_model_is_refused(tmp_path):
     path = taught_guard(tmp_path).file.path
     path.write_text("{}", encoding="utf-8")
     refused = stand_in()
-    refused.problem = voice_id.NOT_MEASURED
+    refused.problem = voice_model.NOT_MEASURED
     guard = guard_in(tmp_path, refused)
     assert (guard.status()["available"], guard.status()["kept"]) == (False, True)
     guard.forget()
@@ -230,7 +272,7 @@ def test_four_sentences_are_too_few_however_alike_they_are():
 def carded(folder, sha256=None, sound_model=b"made-up sound model"):
     (folder / "mine.onnx").write_bytes(sound_model)
     card = {"name": "mine", "file": "mine.onnx", "same": 0.8, "different": 0.4, **({"sha256": sha256} if sha256 else {})}
-    (folder / voice_id.MODEL_CARD).write_text(json.dumps(card), encoding="utf-8")
+    (folder / voice_model.MODEL_CARD).write_text(json.dumps(card), encoding="utf-8")
     model = voice_id.voice_model_from_settings({"VOICE_ID_MODEL": str(folder)}, lambda path: always_the_same)
     model.speech = Loud()
     return model
@@ -244,8 +286,8 @@ def test_a_sound_model_counts_only_with_the_file_its_limits_were_measured_with(t
     assert (guard.learn(lesson), guard.switch(True), guard.verdict(OWNER * LONG)) == ("", "", SAME)
     for unmeasured in (carded(tmp_path), carded(tmp_path, "0" * 64), carded(tmp_path, fingerprint, b"another sound model")):
         other = guard_in(tmp_path, unmeasured)
-        assert other.verdict(OWNER * LONG) == NOT_SURE and other.status()["note"] == voice_id.NOT_MEASURED
-        assert other.learn(lesson) == other.switch(True) == voice_id.NOT_MEASURED and not other.status()["available"]
+        assert other.verdict(OWNER * LONG) == NOT_SURE and other.status()["note"] == voice_model.NOT_MEASURED
+        assert other.learn(lesson) == other.switch(True) == voice_model.NOT_MEASURED and not other.status()["available"]
     changed = carded(tmp_path, sound_model=b"another sound model").fingerprint
     assert guard_in(tmp_path, carded(tmp_path, changed, b"another sound model")).verdict(OWNER * LONG) == NOT_SURE
 
@@ -313,7 +355,7 @@ def test_the_vectors_are_scaled_with_the_numbers_of_the_installed_model():
 
 
 def test_a_model_of_your_own_comes_with_its_own_levels(tmp_path):
-    (tmp_path / voice_id.MODEL_CARD).write_text(json.dumps({"name": "mine", "file": "../mine.onnx", "same": 0.7, "different": 0.3}))
+    (tmp_path / voice_model.MODEL_CARD).write_text(json.dumps({"name": "mine", "file": "../mine.onnx", "same": 0.7, "different": 0.3}))
     loaded = []
 
     def load(path):
@@ -329,8 +371,69 @@ def test_a_missing_model_means_no_voice_check(tmp_path):
     assert voice_id.voice_model_from_settings({"WAKE_SPOTTER_MODEL": str(tmp_path)}, lambda path: by_loudness) is None
 
 
+def measure_of_the_voices():
+    spec = importlib.util.spec_from_file_location("measure_of_the_voices", MEASURE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_suggested_levels_never_call_another_voice_the_owner():
+    measure = measure_of_the_voices()
     overlapping = measure.suggested_levels([0.5, 0.9], [0.1, 0.7], 2.0)
     apart = measure.suggested_levels([0.8, 0.9], [0.1, 0.3], 2.0)
     assert (overlapping.same, overlapping.different) == (0.72, 0.48)
     assert (apart.same, apart.different) == (0.78, 0.32)
+
+
+def closeness_of(measure, own, others):
+    heard = [("ann", Heard(((score, (1 - score ** 2) ** 0.5),), 2.0)) for score in own]
+    heard += [("ben", Heard(((score, (1 - score ** 2) ** 0.5),), 2.0)) for score in others]
+    return measure.closeness_to_each({"ann": VoicePrint("stand-in", (1.0, 0.0))}, heard, LEVELS)
+
+
+def test_the_levels_for_one_in_so_many_tries_let_no_more_through():
+    measure = measure_of_the_voices()
+    others = [0.1] * 197 + [0.5, 0.6, 0.7]
+    case = closeness_of(measure, [0.9] * 199 + [0.3], others)
+    strict, loose = measure.levels_for([case], 200, 2.0), measure.levels_for([case], 100, 2.0)
+    assert (strict.same, loose.same) == (0.605, 0.505)
+    assert case.share(SAME, strict, False) == 0.005 and case.share(DIFFERENT, strict, True) <= 0.005
+
+
+def test_the_worst_case_sets_the_levels():
+    measure = measure_of_the_voices()
+    easy, hard = closeness_of(measure, [0.9], [0.1]), closeness_of(measure, [0.6], [0.4])
+    levels = measure.levels_for([easy, hard], 200, 2.0)
+    assert 0.4 < levels.same <= 0.405 and levels.different < 0.6
+
+
+@pytest.mark.parametrize("levels", [LEVELS, Levels(0.6, 0.5), Levels(0.95, 0.1), Levels(0.8, 0.4, 3.0)])
+def test_the_table_counts_the_answers_the_voice_check_gives(levels):
+    measure, numbers = measure_of_the_voices(), numpy.random.default_rng(0)
+    taught = VoicePrint("stand-in", (1.0, 0.0, 0.0))
+    heard = [Heard(tuple(map(tuple, numbers.normal((1, 0, 0), 0.6, (1 + index % 3, 3)))), 2.0 + index % 2) for index in range(60)]
+    case = measure.closeness_to_each({"ann": taught}, [("ann", each) for each in heard], levels)
+    answers = [measure.decide(taught, each, levels, "stand-in") for each in heard]
+    for answer in (SAME, NOT_SURE, DIFFERENT):
+        assert case.share(answer, levels, True) == pytest.approx(answers.count(answer) / len(heard))
+
+
+def test_the_first_seconds_of_speech_are_cut_and_noise_is_as_loud_as_asked():
+    measure = measure_of_the_voices()
+    cut = measure.first_speech(QUIET * 10 + OWNER * 200, 2, Loud())
+    assert stand_in().listen(cut).speech_seconds == pytest.approx(2.0, abs=0.1)
+    assert measure.first_speech(OWNER * 20, 2, Loud()) is None
+    clean = numpy.frombuffer(OWNER * LONG, dtype="<i2").astype(float)
+    noise = numpy.frombuffer(measure.in_noise(OWNER * LONG, 15, numpy.random.default_rng(0)), dtype="<i2") - clean
+    assert 10 * numpy.log10(numpy.square(clean).mean() / numpy.square(noise).mean()) == pytest.approx(15, abs=0.2)
+
+
+def test_the_suggested_levels_are_the_strictest_of_many_halves_of_the_people():
+    measure, count = measure_of_the_voices(), 6
+    closeness = numpy.full((count, count), 0.1) + 0.8 * numpy.eye(count)
+    closeness[0, 1] = 0.6
+    case = measure.Closeness(numpy.eye(count, dtype=bool), numpy.ones((count, count), dtype=bool), closeness, closeness, closeness)
+    apart = [levels.same for half in ([0, 2, 3], [0, 1, 2]) for levels in [measure.levels_for([case.among(numpy.array(half))], 200, 2.0)]]
+    assert apart == [0.105, 0.605]
+    assert measure.levels_that_hold_for_others({"made up": case}, count, 200, 2.0).same == 0.605

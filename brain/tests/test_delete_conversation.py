@@ -40,6 +40,7 @@ import personal  # noqa: E402
 import ratings  # noqa: E402
 import store  # noqa: E402
 import turn_records  # noqa: E402
+import turns_taken  # noqa: E402
 
 KEY = os.environ["BRAIN_API_KEY"]
 FIRST, SECOND = "chat-one", "chat-two"
@@ -47,6 +48,7 @@ FIRST, SECOND = "chat-one", "chat-two"
 
 FIRST, SECOND = "chat-one", "chat-two"
 WAIT = 10
+REPLY_ENDS_WITHIN = 3
 
 
 class DeleteConversation(unittest.TestCase):
@@ -97,6 +99,12 @@ class DeleteConversation(unittest.TestCase):
 
     def request(self, path, key=KEY, headers=None):
         return self.call("DELETE", path, key=key, headers=headers)
+
+    def request_once_the_reply_has_ended(self, path):
+        deadline = time.monotonic() + REPLY_ENDS_WITHIN
+        while (answer := self.request(path))[0] == 409 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return answer
 
     def remaining(self):
         return [record["user"] for record in archive.archive_records(self.config)]
@@ -212,6 +220,24 @@ class DeleteConversation(unittest.TestCase):
         self.assertEqual(self.request(f"/v1/conversations/{SECOND}")[0], 200)
         self.assertIsNone(store.reminder_reply(held, "kept"))
 
+    def test_no_table_or_file_keeps_a_word_of_a_deleted_chat_whose_turn_changed_something(self):
+        self.say(FIRST, "send the quinces", "Sent the quinces.")
+        chat = archive.chat_key(FIRST)
+        turn = turns_taken.Turn(turns_taken.Asked("a turn", "a person", chat, "", may_keep_words=lambda: True))
+        turn.step_finished(turn.step_started("workspace__gmail_send"), turns_taken.DONE, "Sent the quinces.")
+        self.assertIn("quinces", self.everything_kept())
+        self.assertEqual(self.request(f"/v1/conversations/{FIRST}")[0], 200)
+        kept = self.everything_kept()
+        self.assertIn(turn.id, kept)
+        for word in ("quinces", "gmail", "a person", FIRST, chat):
+            self.assertNotIn(word, kept)
+
+    def everything_kept(self):
+        with store.connect() as connection:
+            tables = [row["name"] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+            rows = [str(tuple(row)) for table in tables for row in connection.execute(f'SELECT * FROM "{table}"')]
+        return "\n".join([*rows, *(path.read_text() for path in Path(self.config["conversations_dir"]).rglob("*") if path.is_file())])
+
     def test_an_unknown_id_is_a_404(self):
         self.say(FIRST, "something", "reply")
         status, body = self.request("/v1/conversations/never-heard-of-it")
@@ -258,7 +284,8 @@ class DeleteConversation(unittest.TestCase):
         self.assertEqual(self.request(f"/v1/conversations/{FIRST}")[0], 409)
         self.release.set()
         worker.join(WAIT)
-        self.assertEqual(self.request(f"/v1/conversations/{FIRST}")[1]["exchanges_removed"], 2)
+        status, body = self.request_once_the_reply_has_ended(f"/v1/conversations/{FIRST}")
+        self.assertEqual((status, body.get("exchanges_removed")), (200, 2))
 
     def test_a_reply_running_in_another_chat_does_not_block_the_delete(self):
         self.say(FIRST, "something", "reply")
@@ -266,6 +293,41 @@ class DeleteConversation(unittest.TestCase):
         job_id = self.start_job(SECOND)
         self.assertEqual(self.request(f"/v1/conversations/{FIRST}")[0], 200)
         self.finish_job(job_id)
+
+    def test_while_the_disk_sticks_in_a_delete_only_that_chat_waits(self):
+        self.say(FIRST, "gone", "reply")
+        write, deleted, begun = archive.write_replacing, [], {FIRST: threading.Event(), SECOND: threading.Event()}
+
+        def stuck(*given):
+            self.reached.set()
+            self.release.wait(WAIT)
+            write(*given)
+
+        def begin(chat_id):
+            with archive.in_chat(archive.chat_key(chat_id)):
+                begun[chat_id].set()
+
+        with unittest.mock.patch.object(archive, "write_replacing", side_effect=stuck):
+            deleting = threading.Thread(target=lambda: deleted.append(self.request(f"/v1/conversations/{FIRST}")[0]))
+            deleting.start()
+            self.assertTrue(self.reached.wait(WAIT))
+            for chat_id in begun:
+                threading.Thread(target=begin, args=(chat_id,), daemon=True).start()
+            self.assertTrue(begun[SECOND].wait(1))
+            self.assertFalse(begun[FIRST].wait(0.2))
+            self.release.set()
+            deleting.join(WAIT)
+        self.assertTrue(begun[FIRST].wait(WAIT))
+        self.assertEqual((deleted, self.remaining()), ([200], []))
+
+    def test_a_delete_that_fails_lets_its_chat_reply_again(self):
+        self.say(FIRST, "kept", "reply")
+        with unittest.mock.patch.object(archive, "write_replacing", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            archive.remove_chat(self.config, archive.chat_key(FIRST))
+        begun = threading.Event()
+        threading.Thread(target=lambda: (archive.begin_chat(archive.chat_key(FIRST)), begun.set()), daemon=True).start()
+        self.assertTrue(begun.wait(1))
+        archive.end_chat(archive.chat_key(FIRST))
 
     def test_new_exchanges_in_another_chat_during_a_blocked_delete_attempt_are_never_lost(self):
         self.say(FIRST, "old", "reply")

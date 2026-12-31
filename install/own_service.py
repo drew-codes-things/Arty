@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 import behind_links
 import data_places
 import home_check
+import setup_code
 import system_tools
 
 RECORD_VERSION = 1
@@ -404,13 +405,29 @@ class OwnService:
         self.needs_an_install()
         self.says(system_tools.printable(self.run_setup_code("key")))
 
+    def apps(self, options) -> None:
+        self.needs_an_install()
+        words = [options.switch] if options.switch else []
+        if words and "step" in self.record():
+            raise Failed("the last run was cut off: run the installer again to finish it. Nothing was changed")
+        if not self.at(f"{self.DATA}/{SETUP_DONE}").exists():
+            raise Failed(setup_code.NOT_FINISHED)
+        if options.switch == setup_code.ON:
+            self.says(setup_code.ABOUT_APPS)
+            self.ask(False, setup_code.ASK_TO_ALLOW, setup_code.ALLOW_WORDS)
+            words.append(setup_code.AGREED)
+        self.says(system_tools.printable(self.run_setup_code(setup_code.APPS, *words)))
+
     def status(self, _) -> None:
         self.needs_an_install()
         record = self.record()
         if "step" in record:
             self.says("the last run was cut off: run the installer again to finish it")
         self.says(f"version: {record['release']}\naddress: http://127.0.0.1:{record['port']}\nanswers: {'yes' if self.answers(record['port']) else 'no'}\n"
-                  f"setup finished: {'yes' if self.at(f'{self.DATA}/{SETUP_DONE}').exists() else 'no'}\nreachable from: this machine only")
+                  f"setup finished: {'yes' if self.at(f'{self.DATA}/{SETUP_DONE}').exists() else 'no'}\nreachable from: {self.reachable_from()}")
+
+    def reachable_from(self) -> str:
+        return "this machine only"
 
     def check(self, _) -> None:
         self.needs_an_install()
@@ -441,7 +458,11 @@ class OwnService:
             return
         if not sys.stdin.isatty():
             raise Failed(system_tools.told_that_nobody_is_there(wanted))
-        if input(question).strip().lower() != wanted:
+        try:
+            typed = input(question)
+        except EOFError:
+            typed = ""
+        if typed.strip().lower() != wanted:
             raise Failed("nothing was changed")
 
     def remove_steps(self, has_data_to_go: bool) -> list[Step]:
@@ -548,6 +569,7 @@ def is_sound(record) -> bool:
             and ("release" not in record or is_a_note(record)) and (record.get("before") is None or isinstance(record["before"], dict) and is_a_note(record["before"]))
             and all(is_inside(path) and is_a_list_of_texts(marks) for path, marks in table(record, "written"))
             and all(RELEASE_NAME.fullmatch(name) and is_a_list_of_texts(files) and all(map(is_inside, files)) for name, files in table(record, "copied"))
+            and all(isinstance(record.get(name, ""), str) for name in ("reach", "tools")) and is_a_list_of_texts(record.get("parts", []))
             and (record.get("account") is None or type(record["account"]) is int and record["account"] > 0))
 
 

@@ -15,6 +15,7 @@ tearDownModule = isolated_state.clear
 from scripted_world import ScriptedWorld, arty, policy, user  # noqa: E402
 
 import asked_calls  # noqa: E402
+import click_rules  # noqa: E402
 import model_levels  # noqa: E402
 import turn_fixes  # noqa: E402
 import turn_sources  # noqa: E402
@@ -47,7 +48,7 @@ class SameItem(ScriptedWorld):
     def show(self, items, address=SITE, **more):
         numbered = {str(number): item for number, item in enumerate(items, 1)}
         listing = {"url": address, "names": {number: name for number, (name, _) in numbered.items()},
-                   "kinds": {number: kind for number, (_, kind) in numbered.items()}, **more}
+                   "kinds": {number: kind for number, (_, kind) in numbered.items()}, "ties": click_rules.TIES, **more}
         self.hub.results.update({READ: f"Page: Example | {address}", LISTED: json.dumps(listing)})
 
     def done(self):
@@ -143,13 +144,21 @@ class WhatIsNotProven(SameItem):
                 with self.subTest(kind=kind, asked=asked, called=called):
                     self.assert_asks_again(asked, called, ([("Learn more", kind), ("learn more", kind)],))
 
-    def test_a_number_that_is_not_listed_and_a_page_without_a_listing_ask_again(self):
+    def test_a_number_that_is_not_listed_asks_again(self):
         for page in (([],), ([("Home", LINK)],)):
             for asked, called in (("7", "Learn more"), ("Learn more", "7")):
                 with self.subTest(page=page, asked=asked):
                     self.assert_asks_again(asked, called, page)
+
+    def test_a_page_without_a_listing_gets_no_press_and_no_question(self):
+        self.show(ONE_LINK)
         del self.hub.routes[LISTED]
-        self.assert_asks_again("1", "Learn more", (ONE_LINK,))
+        for target in ("1", "Learn more"):
+            with self.subTest(target=target):
+                outcome = self.loop(SAID, (READ, {}), (CLICK, {"target": target}), "Done.")
+                self.assertEqual(self.done(), [])
+                self.assertFalse(outcome.get("asks_approval"))
+                self.assertIn(policy.NOT_DONE_TOO_OLD, str(self.state["messages"]))
 
     def test_a_part_of_a_name_is_not_the_name(self):
         for asked, called in (("1", "Learn"), ("Learn", "1")):

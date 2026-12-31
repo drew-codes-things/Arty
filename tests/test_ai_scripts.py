@@ -19,7 +19,7 @@ PLAIN_MODEL = {"name": "gemma3:4b", "size": 3_300_000_000, "capabilities": ["com
 PULLABLE = {"gemma3:12b": {"name": "gemma3:12b", "size": 4_900_000_000, "capabilities": ["completion", "tools"]}}
 PULLED_BY_OTHERS = {"qwen3:14b"}
 NOT_RUNNABLE = {"name": "split-model:7b", "size": 4_000_000_000, "capabilities": ["completion", "tools"], "runnable": False}
-ENGINE_SCRIPTS = ("ai-pull", "ai-models", "ai-use", "ai-toolless")
+ENGINE_SCRIPTS = ("ai-pull", "ai-models", "ai-use", "ai-toolless", "ai-app-settings")
 SHARED_HELPER = "ai-engine-lib"
 PROGRESS_STEP_SECONDS = 0.2
 SLOW_PULL_SECONDS = 20
@@ -36,7 +36,7 @@ SAVED = {"on_for": ["qwen3:14b"], "problems": {"gemma3:4b": "the write took too 
          "saved": [{"model": "qwen3:14b", "tokens": 2100, "restored_at": "2026-12-24T06:00:00Z"},
                    {"model": "gemma3:4b", "tokens": 1500, "restored_at": None}]}
 
-PERSONA_FILE_NOTE = "  chats with a persona file are never marked, so they gain nothing"
+PERSONA_FILE_NOTE = "  the text of a persona file is never marked: it comes after the marked part"
 
 
 class FakeEngine:
@@ -409,6 +409,53 @@ class AiScripts(unittest.TestCase):
         finished = self.run_script("ai-toolless", "on")
         self.assertEqual(0, finished.returncode, finished.stderr)
         self.assertTrue(self.config_value("allow_toolless_models"))
+
+    def at_a_terminal(self, typed, *arguments):
+        ours, theirs = os.openpty()
+        try:
+            os.write(ours, f"{typed}\n".encode())
+            return subprocess.run(["sh", str(BIN / "ai-app-settings"), *arguments], env=self.env, stdin=theirs, capture_output=True, text=True, timeout=30)
+        finally:
+            os.close(ours)
+            os.close(theirs)
+
+    def test_changing_settings_from_the_apps_is_switched_on_by_a_person_only(self):
+        before = json.loads(self.config.read_text())
+        self.assertIn("is off now", self.run_script("ai-app-settings").stdout)
+        for finished in (subprocess.run(["sh", str(BIN / "ai-app-settings"), "on"], env=self.env, input="allow it\n", capture_output=True, text=True, timeout=30),
+                         self.at_a_terminal("yes", "on")):
+            self.assertEqual(1, finished.returncode)
+            self.assertIn("Nothing was changed", finished.stderr)
+            self.assertEqual(before, json.loads(self.config.read_text()))
+        allowed = self.at_a_terminal("allow it", "on")
+        self.assertEqual(0, allowed.returncode, allowed.stderr)
+        self.assertIn("Whoever has Arty's own key", allowed.stdout)
+        self.assertEqual({**before, "settings_in_apps": True}, json.loads(self.config.read_text()))
+        self.assertIn("is on now", self.run_script("ai-app-settings").stdout)
+        self.assertEqual(0, self.run_script("ai-app-settings", "off").returncode)
+        self.assertIs(self.config_value("settings_in_apps"), False)
+
+    def test_the_switch_keeps_what_was_saved_while_the_question_waited(self):
+        ours, theirs = os.openpty()
+        waiting = subprocess.Popen(["sh", str(BIN / "ai-app-settings"), "on"], env=self.env, stdin=theirs, stdout=subprocess.PIPE, text=True)
+        try:
+            while "To allow it" not in waiting.stdout.readline():
+                self.assertIsNone(waiting.poll())
+            self.write_config({**json.loads(self.config.read_text()), "saved_meanwhile": 1})
+            os.write(ours, b"allow it\n")
+            self.assertIn("is on now", waiting.communicate(timeout=30)[0])
+        finally:
+            os.close(ours)
+            os.close(theirs)
+        self.assertEqual((self.config_value("saved_meanwhile"), self.config_value("settings_in_apps")), (1, True))
+
+    def test_the_switch_tells_what_it_finds_after_writing(self):
+        tools = Path(self.env["BRAIN_CONFIG"]).parent / "bin"
+        shutil.copytree(BIN, tools)
+        (tools / "arty-settings-file").write_text((BIN / "arty-settings-file").read_text().replace("setting: value}", "setting: not value}"))
+        finished = subprocess.run(["sh", str(tools / "ai-app-settings"), "off"], env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual((1, ""), (finished.returncode, finished.stdout))
+        self.assertIn("from the apps is on now", finished.stderr)
 
     def test_an_engine_that_is_down_is_named(self):
         self.env["ARTY_ENGINE_URL"] = DOWN_ENGINE_URL

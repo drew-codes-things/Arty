@@ -2,6 +2,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 FOLDER = Path(tempfile.mkdtemp(prefix="arty-test-state-"))
@@ -15,7 +16,8 @@ PATHS = {"RECALL_LEFT_OUT_FILE": FOLDER / "left-out-of-recall.json", "RECALL_KEY
          "MOOD_NOTES_FILE": FOLDER / "mood-notes.json", "MADE_MOVES_FILE": FOLDER / "made-moves.json",
          "UNREAD_TIME_FILE": FOLDER / "unread-time.json", "COACH_RULES_FILE": FOLDER / "coach-rules.json",
          "WRITING_VOICE_FILE": FOLDER / "writing-voice.json", "CRISIS_VECTORS_FILE": FOLDER / "crisis-vectors.json",
-         "OPENERS_FILE": FOLDER / "openers.json", "SETTINGS_VERSIONS_FILE": FOLDER / "settings-versions.json"}
+         "OPENERS_FILE": FOLDER / "openers.json", "SETTINGS_VERSIONS_FILE": FOLDER / "settings-versions.json",
+         "MODEL_DOWNLOAD_FILE": FOLDER / "model-download.json"}
 ADD_ON_STATE_FILES = Path(__file__).resolve().parents[1] / "local_addon" / "tests" / "state-files.txt"
 LIVE_FOLDER = Path("/srv/ai")
 KEPT_BETWEEN_MODULES = Path(tempfile.mkdtemp(prefix="arty-test-files-"))
@@ -73,6 +75,42 @@ def isolate() -> None:
     move_the_live_database()
     if (memory_facts := sys.modules.get("memory_facts")) is not None:
         memory_facts.LEARNED_LOG = PATHS["LEARNED_LOG"]
+
+
+def wait_for_the_turn_notes() -> None:
+    import turns_taken
+
+    turns_taken._writer.submit(int).result()
+
+
+def forget_asked_turns() -> None:
+    import reminder_replies
+    import turns_taken
+
+    wait_for_the_turn_notes()
+    turns_taken._notes_to_save.clear()
+    reminder_replies._kept.clear()
+
+
+def wait_for_the_late_saving(seconds: float = 10) -> None:
+    import archive
+
+    for thread in threading.enumerate():
+        if thread.name == archive.SAVES_AFTER_THE_HELP:
+            thread.join(seconds)
+
+
+def forget_turns() -> None:
+    import store
+    import turn_records
+    import turns_taken
+
+    forget_asked_turns()
+    turn_records.records.clear()
+    turns_taken._gone_with_their_chat.clear()
+    store.init()
+    with store.write_lock, store.connect() as connection:
+        connection.execute("DELETE FROM turns_taken")
 
 
 def clear() -> None:

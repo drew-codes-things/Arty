@@ -4,6 +4,7 @@ import pwd
 import shutil
 import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -27,6 +28,7 @@ import archive  # noqa: E402
 import arty_code  # noqa: E402
 import arty_code_checks  # noqa: E402
 import arty_code_jobs  # noqa: E402
+import arty_code_request  # noqa: E402
 import arty_code_server  # noqa: E402
 import arty_code_stand_in  # noqa: E402
 import arty_code_worker  # noqa: E402
@@ -56,6 +58,16 @@ KEY = "a-key-only-for-this-test-0123456789"
 SHORT = arty_code_worker.Limits(quiet_seconds=1.5, total_seconds=20, answer_seconds=20, output_bytes=3_000_000)
 PATIENCE_SECONDS = 15
 CHAT = "chat-code"
+KILLED_BRAIN = """
+import json, os, pwd, sys, unittest.mock
+import arty_code, arty_code_server, arty_code_worker
+command, home, folder = sys.argv[1:]
+arty_code.account_of = lambda place: pwd.struct_passwd(("arty-code", "x", os.geteuid(), os.getegid(), "", home, "/bin/sh"))
+arty_code_server.StartedServer.rights = lambda server: {}
+owner = unittest.mock.Mock(**{"is_stopped.return_value": False})
+owner.note.side_effect = lambda step: print("at work", flush=True)
+arty_code_worker.run(arty_code.Place(tuple(json.loads(command)), "arty-code", folders=(folder,)), folder, "a job", owner)
+"""
 
 
 def user(content, **marks):
@@ -150,6 +162,15 @@ class Passing(TryoutTurns):
                 self.fail(f"{entry} still runs")
         self.assertEqual([name for name in threading.enumerate() if name.name.startswith("arty-code-")], [])
 
+    def at_work_in_the_shop(self):
+        found = []
+        for entry in Path("/proc").glob("[0-9]*"):
+            try:
+                found += [entry.name] if os.readlink(entry / "cwd") == str(self.shop) else []
+            except OSError:
+                continue
+        return found
+
 
 class PassedOn:
     def goes_the_present_way(self, **fields):
@@ -177,6 +198,21 @@ class WithoutAWorker(Passing, PassedOn):
         self.set_up(command=[str(self.folder / "missing")], account=ACCOUNT)
         self.goes_the_present_way()
 
+    def test_asked_for_by_name_it_says_what_is_missing(self):
+        asked = "Have ArtyCode fix the login bug in webshop"
+        self.set_up(command=[str(self.folder / "missing")], account=ACCOUNT)
+        told = json.dumps(self.say(asked))
+        for part in ("nothing has started", str(self.folder / "missing"), "Install ArtyCode"):
+            self.assertIn(part, told)
+        self.set_up(command=[sys.executable], account=ACCOUNT)
+        with unittest.mock.patch.object(arty_code, "account_of", side_effect=ValueError(arty_code.NOT_ROOT_HERE)):
+            self.assertIn(arty_code.NOT_ROOT_HERE, json.dumps(self.say(asked)))
+        key_file = self.folder / "key"
+        key_file.write_text(KEY)
+        self.set_up(address="http://127.0.0.1:9/v1", key_file=str(key_file))
+        self.assertIn(arty_code.NO_ANSWER, json.dumps(self.say(asked)))
+        self.assertEqual(self.jobs(), [])
+
     def test_an_address_that_never_answers_costs_under_two_seconds(self):
         silent = self.enterContext(socket.create_server(("127.0.0.1", 0)))
         key_file = self.folder / "key"
@@ -199,6 +235,19 @@ class WhoAndWhereMayAsk(Passing, PassedOn):
             self.assertIn(part, card["text"])
         self.assertFalse(arty_code_jobs.step())
         self.assertEqual((self.shop / "app.py").read_text(), "fixed = False\n")
+
+    def test_the_card_and_the_work_are_in_the_folder_that_was_named(self):
+        other = self.projects / "blog"
+        other.mkdir()
+        (other / "app.py").write_text("fixed = False\n")
+        self.set_up([str(other), str(self.shop)], command=[sys.executable, str(self.program)], account=ACCOUNT)
+        self.say()
+        card = store.get_allow_card(self.job()["waiting"]["card"])["text"]
+        self.assertIn(f"Folder: {self.shop}\n", card)
+        self.assertNotIn(str(other), card)
+        self.answer("approve")
+        self.assertTrue(arty_code_jobs.step())
+        self.assertEqual([(folder / "app.py").read_text() for folder in (self.shop, other)], ["fixed = True\n", "fixed = False\n"])
 
     def test_the_same_request_twice_is_one_card(self):
         self.say()
@@ -246,6 +295,30 @@ class WhichFolder(Passing, PassedOn):
         self.goes_the_present_way(content=f"Fix the login bug in {other}")
         self.assertIn("Name one of these", json.dumps(self.say(f"Have ArtyCode fix the login bug in {other}")))
         self.assertEqual(self.jobs(), [])
+
+    def test_folders_with_spaces_and_other_letters(self):
+        names = ("web shop", "web", "Büro Grün 2", "магазин")
+        folders = {name: str(self.projects / name) for name in names}
+        for folder in folders.values():
+            Path(folder).mkdir()
+        place = arty_code.Place(folders=tuple(folders.values()))
+        for name, folder in folders.items():
+            for text in (f"in {name}", f"in {name}, please", f'in "{name}"', f"in {name.upper()}", f"in {folder}", f"in '{folder}'.", f"in {folder}/src/app.py"):
+                with self.subTest(text):
+                    self.assertEqual(arty_code_request.folders_named(f"Fix the login bug {text}", place), {folder})
+        self.assertEqual(arty_code_request.folders_named("Copy the code from web to web shop", place), {folders["web"], folders["web shop"]})
+        (Path(folders["web shop"]) / "out").symlink_to("/etc")
+        for path in ("web shop/out", "web shop/../other", "web-old"):
+            self.assertEqual(arty_code_request.folders_named(f"Fix the login bug in {self.projects}/{path}", place), {""})
+
+    def test_signs_in_a_folder_name_are_only_letters(self):
+        folders = [str(self.projects / name) for name in ("web.shop", "c++ (old)")]
+        for folder in folders:
+            Path(folder).mkdir()
+        place = arty_code.Place(folders=tuple(folders))
+        self.assertEqual(arty_code_request.folders_named("Fix the login bug in webxshop", place), set())
+        for named in ("c++ (old)", folders[1]):
+            self.assertEqual(arty_code_request.folders_named(f"Fix the login bug in {named}", place), {folders[1]})
 
     def test_a_link_out_of_a_listed_folder(self):
         (self.shop / "out").symlink_to("/etc")
@@ -463,8 +536,147 @@ class TheWork(Passing):
     def test_its_own_failed_checks_are_told(self):
         done = self.allowed("finish_with_failed_tests")
         self.assertEqual(done["status"], "done")
+        self.assertIn("`python3 -m unittest` failed", done["result"])
         self.assertIn(arty_code_worker.CHECKS_FAILED, done["result"])
         self.assertNotIn(arty_code_jobs.FINISHED, done["result"])
+
+    def test_a_job_that_it_calls_unfinished_is_never_called_done(self):
+        partly = self.allowed("finish_in_part")
+        self.assertEqual(partly["status"], "failed")
+        self.assertNotIn(arty_code_jobs.FINISHED, partly["result"])
+        for part in ('ArtyCode says: "PARTIAL".', "the logout page still breaks", "`python3 -m unittest` passed", "1 file changed",
+                     arty_code_checks.LOG_WRITTEN):
+            self.assertIn(part, partly["result"])
+
+    def test_an_unfinished_job_that_changed_nothing_is_not_done_either(self):
+        partly = self.allowed("finish_in_part_without_a_change")
+        self.assertIn("No files changed", partly["result"])
+        self.assertEqual(partly["status"], "failed")
+
+    def test_failed_checks_in_a_folder_too_big_to_compare_are_not_done(self):
+        with unittest.mock.patch.object(arty_code_checks, "MOST_FILES", 0):
+            failed = self.allowed("finish_with_failed_tests")
+        self.assertIn(arty_code_checks.TOO_MANY_FILES, failed["result"])
+        self.assertEqual(failed["status"], "failed")
+
+    def test_a_frozen_server_is_ended_soon_after_the_stop(self):
+        with unittest.mock.patch.object(arty_code_jobs, "LIMITS", arty_code_worker.Limits()):
+            doing = self.working()
+            for pid in arty_code_server.processes_under(self.keeper()):
+                os.kill(pid, signal.SIGSTOP)
+            self.say("Stop ArtyCode")
+            began = time.monotonic()
+            self.assertEqual(self.finished(doing)["status"], "cancelled")
+        self.assertLess(time.monotonic() - began, arty_code_server.ANSWER_SECONDS - 3)
+        self.nothing_is_left_running()
+
+    def stopped_while_frozen(self, step, way):
+        is_frozen = threading.Event()
+        real = getattr(arty_code_server.Session, step)
+
+        def freeze_first(*given):
+            for pid in arty_code_server.processes_under(self.keeper()):
+                os.kill(pid, signal.SIGSTOP)
+            is_frozen.set()
+            return real(*given)
+        replaced = classmethod(lambda _kind, *given: freeze_first(*given)) if step == "begun" else freeze_first
+        with unittest.mock.patch.object(arty_code_jobs, "LIMITS", arty_code_worker.Limits()), \
+                unittest.mock.patch.object(arty_code_server.Session, step, replaced):
+            doing = self.started(way)
+            if step == "answer":
+                self.until(lambda: self.job()["status"] == "waiting")
+                self.answer("approve")
+            self.assertTrue(is_frozen.wait(PATIENCE_SECONDS))
+            self.say("Stop ArtyCode")
+            began = time.monotonic()
+            self.assertEqual(self.finished(doing)["status"], "cancelled")
+        self.assertLess(time.monotonic() - began, 6)
+        self.nothing_is_left_running()
+
+    def test_a_server_frozen_at_the_start_is_ended_soon_after_the_stop(self):
+        self.stopped_while_frozen("begun", "hang")
+
+    def test_a_server_frozen_at_the_handover_is_ended_soon_after_the_stop(self):
+        self.stopped_while_frozen("hand_over", "hang")
+
+    def test_a_server_frozen_at_an_answer_is_ended_soon_after_the_stop(self):
+        self.stopped_while_frozen("answer", "ask")
+
+    def test_the_lines_to_the_program_are_closed_at_the_end(self):
+        server = arty_code_server.StartedServer(arty_code.place_in(self.config), str(self.shop))
+        server.close()
+        self.assertTrue(server.process.stdin.closed)
+        self.assertTrue(server.process.stderr.closed)
+
+    def test_the_keeper_ends_everything_on_a_system_without_a_list_of_children(self):
+        keeper = arty_code_server.KEEPER.read_text()
+        self.assertIn('"*/children"', keeper)
+        without_lists = [sys.executable, "-I", "-c", keeper.replace('"*/children"', '"*/not-there"')]
+        kept = subprocess.Popen([*without_lists, "bash", "-c", "setsid sleep 300 & sleep 300"], cwd=self.shop, stdin=subprocess.PIPE)
+        self.until(lambda: len(arty_code_server.processes_under(kept.pid)) == 3)
+        kept.stdin.close()
+        self.assertEqual(kept.wait(PATIENCE_SECONDS), 1)
+        try:
+            self.assertEqual(self.at_work_in_the_shop(), [])
+        finally:
+            for pid in self.at_work_in_the_shop():
+                os.kill(int(pid), signal.SIGKILL)
+
+    def test_failed_checks_after_a_change_are_not_done(self):
+        failed = self.allowed("change_and_finish_with_failed_tests")
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn(arty_code_worker.CHECKS_FAILED, failed["result"])
+        self.assertNotIn(arty_code_jobs.FINISHED, failed["result"])
+
+    def test_every_way_it_says_that_not_all_is_done(self):
+        open_steps = {"plan": {"steps_done": 1, "steps_total": 3}}
+        for event, said, words in (({}, "**Outcome:** BLOCKED, no network", '"BLOCKED, no network"'), ({}, "Fixed.\n- outcome: unverified", '"unverified"'),
+                                   ({}, "Not done: `make` is failing (exit code 2).", arty_code_worker.CHECKS_FAILED),
+                                   (open_steps, "Fixed.", "2 of the 3 steps"),
+                                   ({}, "Outcome: DONE", ""), ({}, "Outcome: DONE, no longer BLOCKED", '"DONE, no longer BLOCKED"'), ({}, "The outcome is partial sums.", ""),
+                                   ({"plan": {"steps_done": 3, "steps_total": 3}}, "Fixed.", ""), ({"plan": 7}, "Fixed.", "")):
+            with self.subTest(said, event=event):
+                listener = arty_code_worker.Listener(unittest.mock.Mock(), "/")
+                listener.hear({"type": "result", "is_error": False, "result": said, **event})
+                self.assertIn(words, listener.ending.why)
+                self.assertEqual((listener.ending.state, bool(listener.ending.why)),
+                                 (arty_code_worker.NOT_ALL_DONE, True) if words else (arty_code_worker.DONE, False))
+
+    def test_a_job_without_any_test_says_so(self):
+        self.assertIn(arty_code_checks.NO_OWN_CHECKS, self.allowed("succeed")["result"])
+
+    def test_a_program_that_is_too_old_or_gone_is_told_in_plain_words(self):
+        self.ends_badly("too_old", arty_code_worker.TOO_OLD)
+        self.assertNotIn("unrecognized", self.job()["result"])
+        store.remove_arty_code_tasks(self.job()["chat"])
+        self.say()
+        self.answer("approve")
+        self.set_up(command=[str(self.folder / "missing")], account=ACCOUNT)
+        arty_code_jobs.step()
+        self.assertIn(arty_code_worker.NOT_THERE, self.job()["result"])
+        self.assertNotIn("Error", self.job()["result"])
+
+    def test_twenty_quiet_minutes_are_allowed_and_an_hour_is_not(self):
+        for minutes, why in ((20, ""), (60, arty_code_worker.HUNG)):
+            run = arty_code_worker.Run(None, None, None, arty_code_worker.Limits(), "/")
+            with unittest.mock.patch.object(arty_code_worker.time, "monotonic", return_value=run.heard + minutes * 60):
+                self.assertEqual(run.overdue(), why)
+
+    def test_the_progress_is_in_plain_words(self):
+        for name, given, words in (("edit_file", {"path": "app.py", "old_text": "a"}, "changing app.py"), ("run_command", {"command": "make"}, "running make"),
+                                   ("todo_write", {"todos": []}, "updating its list of steps"), ("search", {}, "searching the project for"),
+                                   ("read_file", {"path": 7}, "reading"), ("a_new_tool", {"way": 1}, 'a_new_tool {"way": 1}')):
+            self.assertEqual(arty_code_worker.step_of({"name": name, "input": given}), words)
+
+    def test_nothing_goes_on_when_the_brain_is_killed(self):
+        self.works("hide_something_and_hang")
+        brain_process = subprocess.Popen([sys.executable, "-c", KILLED_BRAIN, json.dumps([sys.executable, str(self.program)]), str(self.home), str(self.shop)], env=os.environ,
+                                         cwd=arty_code_server.KEEPER.parent, stdout=subprocess.PIPE)
+        self.addCleanup(brain_process.stdout.close)
+        self.assertEqual(brain_process.stdout.readline(), b"at work\n")
+        brain_process.kill()
+        brain_process.wait()
+        self.until(lambda: not self.at_work_in_the_shop())
 
     def test_a_program_that_wiped_its_environment_and_left_its_group_is_ended(self):
         for way, status in (("hide_something_and_finish", "done"), ("hide_something_and_hang", "failed"), ("hide_something_and_die", "failed")):
@@ -611,6 +823,14 @@ class WhatIsChecked(Passing):
         (self.shop / "test_link.py").symlink_to(outside)
         self.assertEqual(arty_code_checks.test_units(["test_link.py"], str(self.shop)), [])
 
+    def test_only_its_own_log_is_left_out_of_the_changed_files(self):
+        words = arty_code_checks.files_words([".arty/history.md", ".arty/settings.json"], "/srv/shop")
+        self.assertIn("1 file changed", words)
+        self.assertIn(".arty/settings.json", words)
+        self.assertNotIn("history.md", words)
+        only_the_log = arty_code_checks.files_words([".arty/history.md"], "/srv/shop")
+        self.assertEqual(only_the_log, f"No files changed in /srv/shop. {arty_code_checks.LOG_WRITTEN}")
+
     def test_a_folder_too_big_to_compare(self):
         with unittest.mock.patch.object(arty_code_checks, "MOST_FILES", 0):
             self.assertIn(arty_code_checks.TOO_MANY_FILES, self.allowed("succeed")["result"])
@@ -657,6 +877,12 @@ class AtAnAddress(Served, PassedOn):
         self.worker.never_ends = True
         with unittest.mock.patch.object(arty_code_stand_in.subprocess, "Popen"):
             self.assertIn(arty_code_jobs.CHECK_THERE, self.allowed("hang")["result"])
+
+    def test_a_server_at_an_address_is_given_its_longer_time_to_end(self):
+        with unittest.mock.patch.object(arty_code_server.Session, "end", autospec=True, return_value=True) as ended:
+            self.allowed("succeed")
+        self.assertEqual([call.args[1] for call in ended.call_args_list], [arty_code_server.END_SECONDS])
+        self.assertNotEqual(arty_code_server.END_SECONDS, arty_code_server.OWN_END_SECONDS)
 
     def test_a_job_turned_down(self):
         self.worker.ceiling = "default"

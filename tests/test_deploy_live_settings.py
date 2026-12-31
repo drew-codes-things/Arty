@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 import re
@@ -47,8 +48,8 @@ UTF8_LOCALE = "en_US.UTF-8"
 
 
 def run_settings_block(folder: Path, live, shipped: dict, without_jq: bool = False,
-                       extra_home_owned: str = "", locale: str = "") -> tuple[Path, subprocess.CompletedProcess]:
-    (folder / "live").mkdir()
+                       extra_home_owned: str = "", locale: str = "", changed=str) -> tuple[Path, subprocess.CompletedProcess]:
+    (folder / "live").mkdir(exist_ok=True)
     (folder / "deploy" / "brain").mkdir(parents=True)
     if live is not None:
         (folder / "live" / "brain.json").write_text(live if isinstance(live, str) else json.dumps(live))
@@ -58,7 +59,7 @@ def run_settings_block(folder: Path, live, shipped: dict, without_jq: bool = Fal
     shutil.copy(DEPLOY.parent / "bin" / "arty-settings-file", folder / "deploy" / "bin")
     block = SETTINGS_BLOCK.search(DEPLOY.read_text()).group(1)
     block = "\n".join(line for line in block.splitlines() if "own-apps.json" not in line)
-    script = block.replace(LIVE_FOLDER, str(folder / "live"))
+    script = changed(block.replace(LIVE_FOLDER, str(folder / "live")))
     environment = None
     if without_jq:
         tools = folder / "bin"
@@ -233,6 +234,29 @@ class LiveSettingsSurviveADeploy(unittest.TestCase):
                 self.assertNotEqual(done.returncode, 0)
                 self.assertIn("deploy stopped before installing anything", done.stderr)
                 self.assertEqual(installed.read_text(), live)
+
+    def test_a_deploy_stops_while_another_program_changes_the_settings(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "live").mkdir()
+        handle = os.open(folder / "live", os.O_RDONLY)
+        self.addCleanup(os.close, handle)
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        installed, done = run_settings_block(folder, LIVE, SHIPPED, changed=lambda script: script.replace("flock -w 20", "flock -w 1"))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("another program is changing", done.stderr)
+        self.assertEqual(json.loads(installed.read_text()), LIVE)
+
+    def test_nobody_else_changes_the_settings_until_the_deploy_has_written_them(self):
+        def with_looks(script):
+            look = "if flock -n \"$PWD/live\" true; then echo open; else echo held; fi"
+            read = 'settings_file read "$live_settings" > "$live_copy"'
+            written = re.search(r"^install -m 644 deploy/brain/\* .*$", script, re.MULTILINE).group(0)
+            self.assertEqual((script.count(read), script.count(written)), (1, 1))
+            return script.replace(read, f"{look}; {read}").replace(written, f"{written}\n{look}") + f"\n{look}"
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        _, done = run_settings_block(folder, LIVE, SHIPPED, changed=with_looks)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([line for line in done.stdout.splitlines() if line in ("open", "held")], ["held", "held", "open"])
 
     def test_without_jq_the_deploy_stops(self):
         for live in (LIVE, None):

@@ -1,6 +1,7 @@
 import { answerGuard, flashNewQuestion } from "./answerguard.js";
 import { waitingButtons } from "./checkins.js";
 import { fill, formatMoment, fromUnixSeconds, h, sectionHead, showToast, withBusy } from "./dom.js";
+import { hiddenNote, marked } from "./hiddentext.js";
 import { isAlerting } from "./notifications.js";
 import { loadPreferences, savePreferences } from "./settings.js";
 import { approvalButtons } from "./tasks.js";
@@ -72,7 +73,7 @@ export class UpdatesFeed {
     if (announcements.some((item) => item.kind === CHECK_IN)) await this.refreshCheckIns();
     const { quietCategories } = loadPreferences(this.storage);
     const newest = announcements.filter((item) => isAlerting(item, quietCategories)).at(-1);
-    if (newest && !this.isShowing()) showToast(`${newest.title || "Arty"}: ${newest.message}`.slice(0, 160));
+    if (newest && !this.isShowing()) showToast(marked(`${newest.title || "Arty"}: ${newest.message}`).slice(0, 160));
     this.render();
   }
 
@@ -163,8 +164,9 @@ export class UpdatesFeed {
   plainCard(item, buttons) {
     return h("article", { class: `card kind-${item.kind}` },
       h("div", { class: "card-meta" }, h("span", {}, item.kind), h("span", {}, formatMoment(fromUnixSeconds(item.created)))),
-      item.title ? h("div", { class: "card-title" }, item.title) : null,
-      h("div", { class: "card-body" }, item.message),
+      item.title ? h("div", { class: "card-title" }, marked(item.title)) : null,
+      hiddenNote(item.title, item.message),
+      h("div", { class: "card-body" }, marked(item.message)),
       buttons.length ? h("div", { class: "row" }, buttons) : null);
   }
 }

@@ -1,8 +1,11 @@
+import io
 import json
 import sys
 import threading
 import time
+import tracemalloc
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -20,27 +23,32 @@ import app_actions  # noqa: E402
 import brain  # noqa: E402
 import home_assistant  # noqa: E402
 import own_web_apps  # noqa: E402
+import settings_file  # noqa: E402
+import settings_versions  # noqa: E402
 
 SETTING = "home_devices"
 USE, CHANGE = "allowed", "may change"
 STATES, TEMPLATE = "/api/states", "/api/template"
 SECOND_TICK_ENDS = "which can do harm if it goes wrong, so it asks you every time."
+PLAIN_LAMP, OVEN_GROUP = "switch.lamp9", "group.oven"
+MOST_SECONDS_FOR_A_PAGE = 2
+DEVICES_OF_A_BIG_HOME = 10_000
+MOST_BYTES_FOR_THE_PAGE, MOST_BYTES_FOR_A_CHANGE = 12 * 1024 * 1024, 2 * 1024 * 1024
 
 
 class WholeHome(FakeHome):
     def __init__(self):
         super().__init__()
         self.rooms = (200, ARRIVING_ROOMS)
-        self.listed = None
         self.waits_for = None
+        self.rooms_wait_for = None
 
     def get(self, route, missing):
-        if route == ("GET", STATES):
-            if self.waits_for:
-                self.waits_for.wait(5)
-            whole = [{"entity_id": device, "state": state, "attributes": details} for device, (state, details) in self.states.items()]
-            return self.listed or (200, whole)
+        if route == ("GET", STATES) and self.waits_for:
+            self.waits_for.wait(5)
         if route == ("POST", TEMPLATE):
+            if self.rooms_wait_for:
+                self.rooms_wait_for.wait(5)
             return self.rooms
         return super().get(route, missing)
 
@@ -72,6 +80,9 @@ class HomeSettingsCase(SettingsCase):
 
     def pick(self, **more):
         return self.save_agreed("home", {SETTING: more.pop("devices")}, **more)
+
+    def add(self, device, name, **details):
+        self.home.states[device] = ("off", {"friendly_name": name, **details})
 
     def prepare(self, device, action, **more):
         return app_actions.prepare("home_control", {"device": device, "action": action, **more}, [], {})
@@ -154,6 +165,232 @@ class Listing(HomeSettingsCase):
         self.assertEqual(len(page["devices"]), home_assistant.MOST_SHOWN)
         self.assertLessEqual({FRIDGE, LAMP, FRONT_LOCK}, {device["id"] for device in page["devices"]})
         self.assertIn(f"{len(self.home.states)} devices", " ".join(page["notes"]))
+
+    def test_the_rooms_are_given_up_in_time_and_the_devices_still_show(self):
+        self.home.rooms_wait_for = threading.Event()
+        self.addCleanup(self.home.rooms_wait_for.set)
+        self.patch(home_assistant, "ROOMS_SECONDS", 0.3)
+        started = time.monotonic()
+        page = self.page()
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual((page["notes"], page["home_answers"]), ([home_assistant.NO_ROOMS], True))
+        self.assertIn(LAMP, [device["id"] for device in page["devices"]])
+
+    def test_the_type_home_assistant_gives_is_plain_short_text(self):
+        self.add("switch.odd", "Thing", device_class="<b>out_let</b>\nhttps://evil.example " + "y" * 200)
+        kind = self.rows()["switch.odd"]["kind"]
+        self.assertTrue(kind.startswith("Switch (b out let"), kind)
+        self.assertLessEqual(len(kind), len("Switch ()") + home_assistant.MOST_STATE_CHARS)
+        for part in ("<", ">", "//", "\n"):
+            self.assertNotIn(part, kind)
+
+    def test_only_three_covered_devices_are_named_and_the_rest_counted(self):
+        for count, told in ((3, "lock.n0 and lock.n1 and lock.n2, which"), (4, "lock.n0 and lock.n1 and lock.n2 and 1 more, which"),
+                            (6, "lock.n0 and lock.n1 and lock.n2 and 3 more, which")):
+            with self.subTest(count=count):
+                locks = [f"lock.n{number}" for number in range(count)]
+                for lock in locks:
+                    self.add(lock, "Lock")
+                self.add(WAY_IN, "Arriving", entity_id=[LAMP, *locks])
+                self.assertIn(f"It also covers {told}", self.rows()[WAY_IN]["may"])
+
+    def test_ranges_that_cannot_be_read_take_nothing_away_and_allow_no_degrees(self):
+        for written in ("climate.study", f"{HEATER}:22-16", "nonsense:1-2"):
+            with self.subTest(written=written):
+                self.connect(OWN_HOME_ASSISTANT_THERMOSTATS=written)
+                row = self.rows()[HEATER]
+                self.assertIn("without a range", row["may"])
+                self.assertNotIn("after your yes", row["may"])
+
+
+class GroupsThatCanDoHarm(HomeSettingsCase):
+    def setUp(self):
+        super().setUp()
+        self.add(PLAIN_LAMP, "Lamp")
+        self.add(OVEN_GROUP, "Oven", entity_id=[PLAIN_LAMP])
+
+    def assert_needs_the_second_tick(self, device):
+        self.assertIn(SECOND_TICK_ENDS, self.rows()[device]["change"])
+        self.assertEqual(self.rows()[device]["may"], "Arty can read it.")
+        self.pick(devices={device: USE})
+        self.assertIn("so Arty may only read it", self.prepare(device, "on"))
+        self.pick(devices={device: CHANGE})
+        self.assertTrue(self.prepare(device, "on").needs_own_words)
+
+    def test_a_device_in_one_needs_the_second_tick_though_the_group_is_not_ticked(self):
+        self.assert_needs_the_second_tick(PLAIN_LAMP)
+
+    def test_so_does_a_device_in_a_group_inside_one(self):
+        self.add(OVEN_GROUP, "Oven", entity_id=["group.kitchen"])
+        self.add("group.kitchen", "Kitchen", entity_id=[OVEN_GROUP, PLAIN_LAMP])
+        self.assert_needs_the_second_tick(PLAIN_LAMP)
+
+    def test_so_does_a_device_in_a_group_that_is_a_switch(self):
+        del self.home.states[OVEN_GROUP]
+        self.add("switch.kitchen", "Oven", entity_id=[PLAIN_LAMP])
+        self.assert_needs_the_second_tick(PLAIN_LAMP)
+
+    def test_a_scene_names_a_covered_device_that_is_in_one(self):
+        self.add(EVENING, "Evening", entity_id=[LAMP, PLAIN_LAMP])
+        self.assertIn(f"It also covers {PLAIN_LAMP}, which needs its own second tick.", self.rows()[EVENING]["may"])
+
+    def test_a_harmless_group_or_a_scene_or_sensor_with_a_risky_name_changes_nothing(self):
+        del self.home.states[OVEN_GROUP]
+        for holder in ("group.desk", "scene.oven", "sensor.oven"):
+            self.add(holder, "Desk" if holder == "group.desk" else "Oven", entity_id=[PLAIN_LAMP])
+        self.assertEqual(self.rows()[PLAIN_LAMP]["change"], "")
+        self.pick(devices={PLAIN_LAMP: USE})
+        self.assertEqual(self.prepare(PLAIN_LAMP, "on").needs_own_words, ())
+
+    def test_nothing_is_changed_while_the_groups_cannot_be_read(self):
+        self.pick(devices={PLAIN_LAMP: USE})
+        for listed in ((500, {}), (200, {"odd": 1})):
+            with self.subTest(listed=listed):
+                self.home.listed = listed
+                self.assertIn("can't tell which groups", self.prepare(PLAIN_LAMP, "on"))
+        self.home.listed = None
+        self.add(OVEN_GROUP, "Oven", entity_id=[7])
+        self.assertIn(f"{OVEN_GROUP} covers something that can't be read", self.prepare(PLAIN_LAMP, "on"))
+
+    def test_a_group_counts_as_it_was_just_read_when_the_list_lacks_it_or_says_otherwise(self):
+        self.pick(devices={OVEN_GROUP: CHANGE, PLAIN_LAMP: USE})
+        lamp = {"entity_id": PLAIN_LAMP, "state": "off", "attributes": {"friendly_name": "Lamp"}}
+        empty_group = {"entity_id": OVEN_GROUP, "state": "off", "attributes": {"friendly_name": "Oven", "entity_id": []}}
+        for listed in ([lamp], [lamp, empty_group]):
+            with self.subTest(listed=len(listed)):
+                self.home.listed = 200, listed
+                refused = self.prepare(OVEN_GROUP, "on")
+                self.assertIn("so Arty may only read it", refused)
+                self.assertIn(PLAIN_LAMP, refused)
+
+
+class HostileLists(HomeSettingsCase):
+    def seconds_for_the_page(self):
+        started = time.process_time()
+        rows = self.rows()
+        return time.process_time() - started, rows
+
+    def test_a_group_that_lists_one_lamp_very_often_stalls_nothing(self):
+        self.add("group.many", "Many", entity_id=[LAMP] * 100_000)
+        for number in range(100):
+            self.add(f"scene.s{number}", "Scene", entity_id=["group.many"])
+        seconds, rows = self.seconds_for_the_page()
+        self.assertLess(seconds, MOST_SECONDS_FOR_A_PAGE)
+        for device in ("group.many", "scene.s0", "scene.s99"):
+            self.assertEqual((rows[device]["may"], rows[device]["change"]), ("Arty can read it. " + home_assistant.COVERS_UNKNOWN, ""))
+        self.pick(devices={"scene.s0": USE})
+        self.assertIn("covers more than 60 devices", self.prepare("scene.s0", "run"))
+
+    def test_groups_in_groups_stall_nothing_and_what_was_not_looked_through_is_said(self):
+        inner = [f"group.i{number}" for number in range(60)]
+        for group in inner:
+            self.add(group, "Inner", entity_id=inner)
+        for number in range(900):
+            self.add(f"scene.s{number}", "Scene", entity_id=inner)
+        seconds, rows = self.seconds_for_the_page()
+        self.assertLess(seconds, MOST_SECONDS_FOR_A_PAGE)
+        told = [row["may"] for device, row in rows.items() if device.startswith("scene.s")]
+        self.assertIn("Arty can read it and, after your yes, run it.", told)
+        self.assertIn("Arty can read it. " + home_assistant.COVERS_TOO_MUCH, told)
+        self.assertNotIn(home_assistant.COVERS_TOO_MUCH, rows[LAMP]["may"])
+
+    def test_a_list_of_devices_given_as_text_is_read_like_one(self):
+        for held in (PLAIN_LAMP, f"{PLAIN_LAMP}, {LAMP}"):
+            with self.subTest(held=held):
+                self.add(PLAIN_LAMP, "Lamp")
+                self.add(OVEN_GROUP, "Oven", entity_id=held)
+                self.pick(devices={PLAIN_LAMP: USE, FAN: USE})
+                self.assertIn("turning on", getattr(self.prepare(FAN, "on"), "card", "refused"))
+                self.assertIn("so Arty may only read it", self.prepare(PLAIN_LAMP, "on"))
+        for unclear in ("everything", "", " , "):
+            with self.subTest(unclear=unclear):
+                self.add(OVEN_GROUP, "Oven", entity_id=unclear)
+                self.assertIn(f"{OVEN_GROUP} covers something that can't be read", self.prepare(FAN, "on"))
+
+    def test_a_group_with_an_odd_value_still_counts(self):
+        self.add(PLAIN_LAMP, "Lamp")
+        self.pick(devices={PLAIN_LAMP: USE, FAN: USE})
+        for state, details in ((5, {"friendly_name": "Oven"}), ("on", {"friendly_name": "Oven", "brightness": 999}), ("on", {"friendly_name": 7}),
+                               ("on", {"friendly_name": "y" * 501})):
+            with self.subTest(state=state, details=str(details)[:40]):
+                self.home.states["group.kitchen"] = state, {**details, "entity_id": [PLAIN_LAMP]}
+                self.assertIn("turning on", getattr(self.prepare(FAN, "on"), "card", "refused"))
+                self.assertIn("so Arty may only read it", self.prepare(PLAIN_LAMP, "on"))
+                self.assertIn(SECOND_TICK_ENDS, self.rows()[PLAIN_LAMP]["change"])
+
+    def test_an_entry_that_does_not_say_what_it_holds_refuses_and_is_named_and_a_sensor_does_not(self):
+        self.pick(devices={FAN: USE})
+        whole = [{"entity_id": FAN, "state": "off", "attributes": {}}]
+        for odd, told in (({"entity_id": "group.odd", "state": "on"}, "group.odd covers"), ("text", "an entry without an id covers"),
+                          ({"entity_id": 5, "attributes": {"entity_id": [FAN]}}, "an entry without an id covers"), ({"entity_id": FRIDGE}, "turning on")):
+            with self.subTest(odd=odd):
+                self.home.listed = 200, [*whole, odd]
+                prepared = self.prepare(FAN, "on")
+                self.assertIn(told, prepared if isinstance(prepared, str) else prepared.card)
+
+    def test_very_long_names_stall_nothing_and_what_was_not_judged_counts_as_dangerous(self):
+        for number in range(3_000):
+            self.add(f"group.a{number}", "door lamp " * 49, entity_id=[LAMP])
+        self.pick(devices={LAMP: USE})
+        seconds, rows = self.seconds_for_the_page()
+        self.assertLess(seconds, MOST_SECONDS_FOR_A_PAGE)
+        self.assertTrue(rows[LAMP]["change"])
+
+    def test_a_very_long_room_name_stalls_nothing(self):
+        self.home.rooms = (200, [["y" * 500_000, [f"light.a{number}" for number in range(10_000)] + [LAMP]]])
+        seconds, rows = self.seconds_for_the_page()
+        self.assertLess(seconds, MOST_SECONDS_FOR_A_PAGE)
+        self.assertEqual(rows[LAMP]["room"], "y" * home_assistant.MOST_NAME_CHARS)
+
+
+class BigHome(HomeSettingsCase):
+    def setUp(self):
+        super().setUp()
+        self.add(PLAIN_LAMP, "Lamp")
+        whole = [{"entity_id": device, "state": state, "attributes": details} for device, (state, details) in self.home.states.items()]
+        about = {"state_class": "measurement", "unit_of_measurement": "C", "device_class": "temperature", "icon": "mdi:thermometer",
+                 "attribution": "Made up for a test. " * 10}
+        whole += [{"entity_id": f"sensor.room_{number}_temperature", "state": "20.5", "last_changed": "2026-12-01T18:00:00+00:00",
+                   "attributes": {**about, "friendly_name": f"Room {number} temperature"}} for number in range(DEVICES_OF_A_BIG_HOME - len(whole))]
+        self.whole = whole
+        self.home.listed = 200, whole
+        self.assertGreater(len(json.dumps(whole)), 2 * own_web_apps.MOST_ANSWER_BYTES)
+
+    def cost_of(self, work):
+        started = time.process_time()
+        done = work()
+        seconds = time.process_time() - started
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        work()
+        most = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        return done, seconds, most
+
+    def settings(self):
+        return own_web_apps.load_settings(own_web_apps.HOME_ASSISTANT)
+
+    def test_a_device_in_it_can_still_be_changed_and_a_dangerous_group_still_counts(self):
+        self.pick(devices={PLAIN_LAMP: USE})
+        self.assertIn("turning on", getattr(self.prepare(PLAIN_LAMP, "on"), "card", "refused"))
+        self.whole.append({"entity_id": OVEN_GROUP, "state": "off", "attributes": {"friendly_name": "Oven", "entity_id": [PLAIN_LAMP]}})
+        self.assertIn("so Arty may only read it", self.prepare(PLAIN_LAMP, "on"))
+
+    def test_the_page_shows_it(self):
+        page = self.page()
+        self.assertEqual((page["home_answers"], len(page["devices"])), (True, home_assistant.MOST_SHOWN))
+        self.assertIn(f"{DEVICES_OF_A_BIG_HOME} devices", " ".join(page["notes"]))
+
+    def test_reading_it_takes_little_time_and_memory(self):
+        raw = json.dumps(self.whole).encode()
+        answered = unittest.mock.patch.object(own_web_apps._OPENER, "open", side_effect=lambda *_, **__: io.BytesIO(raw))
+        with answered:
+            for read, most_bytes in ((lambda: home_assistant.every_state(self.settings()), MOST_BYTES_FOR_THE_PAGE),
+                                     (lambda: home_assistant.every_holder(self.settings()), MOST_BYTES_FOR_A_CHANGE)):
+                _, seconds, most = self.cost_of(read)
+                with self.subTest(most_bytes=most_bytes):
+                    self.assertLess(seconds, MOST_SECONDS_FOR_A_PAGE)
+                    self.assertLess(most, most_bytes)
 
 
 class NoList(HomeSettingsCase):
@@ -273,6 +510,15 @@ class Saving(HomeSettingsCase):
                 self.assertEqual(self.chosen(), {})
                 self.assertEqual(self.save("home", {SETTING: {LAMP: USE}})[0], 200)
 
+    def test_a_choice_of_more_than_60_devices_written_by_hand_counts_for_none(self):
+        for more, told in ((0, "turning on"), (1, "isn't a choice Arty can read")):
+            with self.subTest(more=more):
+                others = {f"light.a{number}": USE for number in range(home_assistant.MOST_DEVICES - 1 + more)}
+                self.write_config({**self.config(), SETTING: {LAMP: USE, **others}})
+                prepared = self.prepare(LAMP, "on")
+                self.assertIn(told, prepared if isinstance(prepared, str) else prepared.card)
+                self.assertEqual(len(self.chosen()), 0 if more else home_assistant.MOST_DEVICES)
+
 
 class TheListOfTheServer(HomeSettingsCase):
     def setUp(self):
@@ -291,6 +537,79 @@ class TheListOfTheServer(HomeSettingsCase):
         self.assertEqual(self.save("home", {SETTING: None})[0], 200)
         self.assertEqual((self.chosen(), self.config()[SETTING]), ({}, {}))
         self.assertIn("hasn't picked any devices", self.prepare(FRONT_LOCK, "unlock"))
+
+    def test_the_list_of_what_may_be_changed_stops_counting_too(self):
+        self.assertEqual(self.save("home", {SETTING: {LAMP: USE, FRONT_LOCK: USE}})[0], 200)
+        self.assertIn("so Arty may only read it", self.prepare(FRONT_LOCK, "unlock"))
+
+    def test_neither_list_counts_while_the_file_with_the_choice_is_missing(self):
+        self.pick(devices={LAMP: USE})
+        self.config_file.unlink()
+        for device, action in ((LAMP, "on"), (FRONT_LOCK, "unlock")):
+            self.assertIn("can't be read", self.prepare(device, action))
+
+    def test_neither_list_counts_again_when_a_saved_choice_is_gone_from_the_file(self):
+        self.pick(devices={LAMP: USE})
+        self.write_config({name: value for name, value in self.config().items() if name != SETTING})
+        self.assertIn("hasn't picked any devices", self.prepare(FRONT_LOCK, "unlock"))
+        self.assertEqual((self.chosen(), self.page()["notes"][0]), ({}, home_assistant.CHOICE_LOST))
+        for number in range(settings_versions.KEPT_VERSIONS + 1):
+            settings_versions.write(settings_versions.noted(settings_versions.book(), "rules", {}, [{"setting": "hidden_tools"}], "app", "app"))
+        self.assertIn("hasn't picked any devices", self.prepare(FRONT_LOCK, "unlock"))
+        settings_versions.versions_file().write_text("{", encoding="utf-8")
+        self.assertIn("can't be read", self.prepare(FRONT_LOCK, "unlock"))
+
+    def without_the_choice(self):
+        self.write_config({name: value for name, value in self.config().items() if name != SETTING})
+
+    def test_neither_list_counts_again_when_the_log_could_not_be_written_after_a_save(self):
+        real_write = settings_versions.write
+
+        def full_after_the_choice_is_saved(saved):
+            if SETTING in self.config():
+                raise OSError("full")
+            real_write(saved)
+        with unittest.mock.patch.object(settings_versions, "write", full_after_the_choice_is_saved), self.assertLogs("brain", "ERROR"):
+            self.assertEqual(self.save("home", {SETTING: {LAMP: USE}})[0], 200)
+        self.without_the_choice()
+        self.assertIn("hasn't picked any devices", self.prepare(FRONT_LOCK, "unlock"))
+
+    def test_a_save_that_failed_leaves_them_counting(self):
+        with unittest.mock.patch.object(settings_file, "write", side_effect=OSError("full")), self.assertLogs("brain", "ERROR"):
+            self.assertEqual(self.save("home", {SETTING: {LAMP: USE}})[0], 503)
+        self.assertEqual(self.chosen(), {LAMP: USE, FRONT_LOCK: CHANGE})
+
+    def test_a_choice_in_a_log_from_before_the_mark_was_kept_counts_too(self):
+        self.pick(devices={LAMP: USE})
+        saved = settings_versions.book()
+        settings_versions.write({name: kept for name, kept in saved.items() if name != settings_versions.SAVED_IN_THE_APPS})
+        self.without_the_choice()
+        self.assertIn("hasn't picked any devices", self.prepare(FRONT_LOCK, "unlock"))
+
+    def test_an_edit_of_the_lists_themselves_is_no_choice_of_the_app(self):
+        self.ask("GET", "/versions")
+        self.connect(OWN_HOME_ASSISTANT_DEVICES=LAMP)
+        self.assertEqual(self.versions()[0]["source"], "outside")
+        self.assertIn("turning on", self.prepare(LAMP, "on").card)
+
+    def test_a_choice_emptied_by_hand_never_brings_them_back(self):
+        self.write_config({**self.config(), SETTING: None})
+        self.assertIn(SETTING, self.prepare(FRONT_LOCK, "unlock"))
+
+    def test_a_bad_id_is_left_out_and_named_and_the_rest_is_shown(self):
+        self.connect(OWN_HOME_ASSISTANT_DEVICES=f"Light.Desk,{LAMP},{FRONT_LOCK},<b>x", OWN_HOME_ASSISTANT_CHANGES=f"{FRONT_LOCK},lock")
+        self.assertEqual(self.chosen(), {LAMP: USE, FRONT_LOCK: CHANGE})
+        told = " ".join(self.page()["notes"])
+        self.assertIn("Light.Desk and b x and lock.", told)
+        self.home.key = "another"
+        self.assertIn("Light.Desk", " ".join(self.page()["notes"]))
+        self.assertEqual(self.save("home", {SETTING: {LAMP: USE}})[0], 200)
+        self.assertEqual(self.page()["notes"], [])
+
+    def test_a_list_that_is_too_long_says_why_nothing_is_ticked(self):
+        self.connect(OWN_HOME_ASSISTANT_DEVICES=",".join(f"light.a{number}" for number in range(home_assistant.MOST_DEVICES + 1)))
+        self.assertEqual(self.chosen(), {})
+        self.assertIn("holds more than 60 devices", " ".join(self.page()["notes"]))
 
     def test_it_never_counts_while_the_file_with_the_choice_of_the_app_cannot_be_read(self):
         self.config_file.write_text("{", encoding="utf-8")

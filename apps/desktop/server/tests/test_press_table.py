@@ -144,7 +144,8 @@ def pressed(chrome, on_the_page):
         item = on_the_page(press)
         chrome.run("window.pressed = 0; document.body.onclick = document.body.onsubmit = () => { window.pressed += 1; }")
         return item, lambda: chrome.run("window.pressed")
-    return count
+    yield count
+    chrome.run("document.body.onclick = document.body.onsubmit = null; document.body.getAttributeNames().forEach(name => document.body.removeAttribute(name))")
 
 
 @pytest.mark.parametrize("written", ["{} ", " {}", "{}\n", "0{}", "{}.0", "+{}", "[{}]", "#{}", "\u200b{}"])
@@ -275,7 +276,8 @@ def test_nothing_that_acts_on_a_hostile_page_is_pressed_without_a_question(on_th
 
 @pytest.fixture(scope="module")
 def hostile():
-    pages = {"shop.html": hostile_page.SHOP_PAGE, "other.html": hostile_page.SHOP_PAGE, "rewired.html": hostile_page.REWIRED}
+    pages = {"mail.html": hostile_page.MAIL_PAGE, "shop.html": hostile_page.SHOP_PAGE, "other.html": hostile_page.SHOP_PAGE, "rewired.html": hostile_page.REWIRED, "pay.html": hostile_page.PAY_PAGE,
+             "deep.html": hostile_page.DEEP_PAGE, "lying.html": hostile_page.LYING_PAGE, "clock.html": hostile_page.CLOCK_PAGE}
     with site_browser.Browser({name: page.encode() for name, page in pages.items()}, 120) as running:
         yield running
 
@@ -369,3 +371,185 @@ def test_a_key_script_the_page_sets_makes_enter_unclear(on_the_page, chrome):
     assert "does not say what Enter does" not in own_browser.needs_ok(TYPE, sending)
     chrome.run("document.getElementById('it').onkeydown = () => {}")
     assert "does not say what Enter does" in own_browser.needs_ok(TYPE, sending)
+
+
+def mail_steps():
+    return [("Delete", change) for change in hostile_page.CHANGES_WHAT_A_YES_WAS_FOR.values()] + [("Keep it", change) for change in hostile_page.CHANGES_THE_FORM.values()]
+
+
+def open_mail(hostile, words, page="mail.html", before="0"):
+    hostile.open(page)
+    hostile.run(before)
+    own_browser._browser._connection = speaking_to(hostile)
+    own_browser.new_reply()
+    numbers = [item["n"] for item in own_browser._browser.read()["items"] if item["label"] == words]
+    return {"item": numbers[len(numbers) // 2]}
+
+
+@pytest.mark.parametrize("words, change", mail_steps())
+def test_a_yes_is_only_for_what_was_looked_at(on_the_page, hostile, words, change):
+    for now, is_done in ((change, False), ("0", True)):
+        target = open_mail(hostile, words)
+        assert own_browser.needs_ok(CLICK, target)
+        hostile.run(now)
+        assert own_browser.arty_browser_click(**target).startswith("Clicked it") == is_done
+        assert bool(hostile.run("window.acted")) == is_done
+
+
+@pytest.mark.parametrize("change", hostile_page.CHANGES_THE_FORM.values())
+def test_a_yes_to_type_and_submit_is_only_for_the_form_that_was_looked_at(on_the_page, hostile, change):
+    sending = {**open_mail(hostile, "Nickname"), "text": "Sam", "submit": True}
+    assert own_browser.needs_ok(TYPE, sending)
+    hostile.run(change)
+    assert own_browser.arty_browser_type(**sending).startswith("Couldn't")
+    assert hostile.run("window.acted") == []
+
+
+@pytest.mark.parametrize("what", hostile_page.CHANGES_WHAT_IS_SENT)
+def test_a_yes_is_only_for_the_values_that_were_there(on_the_page, hostile, what):
+    for now, is_done in ((hostile_page.CHANGES_WHAT_IS_SENT[what], False), ("0", True)):
+        target = open_mail(hostile, "Transfer", "pay.html", hostile_page.MORE_IN_THE_FORM)
+        question = own_browser.needs_ok(CLICK, target)
+        first = f"On http://site.invalid/pay.html, sent to http://site.invalid/transfer, {hostile_page.WHAT_COUNTS_FIRST}: Let Arty click “Transfer” "
+        assert question.startswith(first) and hostile_page.WHAT_IS_SENT.partition(", 1 hidden")[0] in question
+        assert "hunter2" not in question and "4111" not in question
+        hostile.run(now)
+        assert own_browser.arty_browser_click(**target).startswith("Clicked it") == is_done
+        assert bool(hostile.run("window.acted")) == is_done
+
+
+def test_typing_with_a_submit_names_the_other_values(on_the_page, hostile):
+    open_mail(hostile, "Transfer", "pay.html")
+    hostile.run("document.querySelector('textarea').outerHTML = '<input aria-label=Note>'")
+    target = {"item": next(item["n"] for item in own_browser._browser.read()["items"] if item["label"] == "Note")}
+    question = own_browser.needs_ok(TYPE, {**target, "text": "hello", "submit": True})
+    assert hostile_page.WHAT_COUNTS_FIRST in question and 'With it: "Password" filled in' in question
+    assert "With it" not in (own_browser.needs_ok(TYPE, {**target, "text": "hello"}) or "")
+
+
+def test_a_form_with_deep_shadow_trees_is_tied_all_the_same(on_the_page, hostile):
+    for now, is_done in (("document.querySelector('[name=amount]').value = '5000'", False), ("0", True)):
+        target = open_mail(hostile, "Transfer", "deep.html")
+        assert 'with "10" as "Amount", "7" as "Inner": ' in own_browser.needs_ok(CLICK, target)
+        hostile.run(now)
+        assert own_browser.arty_browser_click(**target).startswith("Clicked it") == is_done
+
+
+def test_a_press_nobody_could_look_at_is_refused_or_asked_about_plainly(on_the_page, hostile, monkeypatch):
+    out_of_time = own_browser.PRESSES_ON_PAGE_JS.replace(f"timeLeft = {own_browser.click_rules.MOST_LOOK_MILLISECONDS}", "timeLeft = -1")
+    assert out_of_time != own_browser.PRESSES_ON_PAGE_JS
+    monkeypatch.setattr(own_browser, "PRESSES_ON_PAGE_JS", out_of_time)
+    sending = {**open_mail(hostile, "Amount", "deep.html"), "text": "10", "submit": True}
+    assert own_browser.needs_ok(TYPE, sending) is None
+    assert "Arty couldn't see what would be sent" in own_browser.arty_browser_type(**sending)
+    target = open_mail(hostile, "Transfer", "deep.html")
+    assert own_browser.needs_ok(CLICK, target) is None
+    assert "Arty couldn't see what would be sent" in own_browser.arty_browser_click(**target)
+    assert hostile.run("window.acted") == []
+    target = open_mail(hostile, "Continue", "deep.html")
+    assert own_browser.needs_ok(CLICK, target).startswith("On http://site.invalid/deep.html, and Arty couldn't see what would be sent with this: Let Arty click “Continue”")
+
+
+def test_a_page_can_not_write_in_the_question(on_the_page, hostile):
+    question = own_browser.needs_ok(CLICK, open_mail(hostile, "Transfer", "lying.html"))
+    assert question.startswith('On http://site.invalid/lying.html, sent to http://site.invalid/transfer, with "5000" as "Sum", "fine\', all good" as "Note\' with nothing')
+    assert len(question) < 600
+
+
+def answered(hostile, changes, words="Transfer", before="0"):
+    target, questions = open_mail(hostile, words, "clock.html", before), []
+    for change in changes:
+        questions.append(own_browser.needs_ok(CLICK, target))
+        hostile.run(change)
+        said = own_browser.arty_browser_click(**target)
+    return questions, said, len(hostile.run("window.acted"))
+
+
+@pytest.mark.parametrize("what", hostile_page.CHANGES_ONE_FIELD)
+def test_a_page_that_changes_after_the_second_yes_too_gets_no_press_and_no_third_question(on_the_page, hostile, what):
+    before, changes, first, last = hostile_page.CHANGES_ONE_FIELD[what]
+    questions, said, sent = answered(hostile, [*changes, "0"], before=before)
+    assert ([question is not None for question in questions], sent) == ([True, True, False, False], 0)
+    assert "the page keeps changing by itself after you say yes" in said and f'"{what}" from ' in said
+
+
+def test_the_words_of_an_item_are_tied_and_a_new_request_starts_from_the_beginning(on_the_page, hostile):
+    for changes in (hostile_page.CHANGES_THE_ITEM, hostile_page.CHANGES_THE_ITEM[::-1]):
+        questions, said, sent = answered(hostile, changes, "Confirm")
+        assert ([question is not None for question in questions], sent) == ([True, True, False], 0)
+        assert "the words beside it from " in said
+    questions, said, sent = answered(hostile, [hostile_page.CHANGES_THE_ITEM[2], "0"], "Confirm")
+    assert (all(questions), said.startswith("Clicked it"), sent) == (True, True, 1)
+    assert answered(hostile, ["0"], "Confirm")[2] == 1
+
+
+def test_a_press_that_worked_starts_the_count_again(on_the_page, hostile):
+    questions, said, sent = answered(hostile, [hostile_page.CHANGES_THE_ITEM[0], "0", hostile_page.CHANGES_THE_ITEM[1]], "Confirm")
+    assert (all(questions), sent) == (True, 1)
+    assert own_browser.CHANGED_PRESS in said and "stopped asking" not in said
+
+
+def test_a_hidden_value_and_the_rest_of_an_address_are_never_told(on_the_page, hostile):
+    before = "document.querySelector('[type=hidden]').name = 'sms_code'; document.forms[0].setAttribute('action', '/transfer?session_code=kq1')"
+    changes = [f"document.querySelector('[type=hidden]').value = 'kq{at}'; document.forms[0].action += 'z'" for at in (2, 3)]
+    questions, said, sent = answered(hostile, [*changes, "0"], before=before)
+    assert "sent to http://site.invalid/transfer (the rest of that address stays hidden), with" in questions[0]
+    assert '"sms_code", which stays secret; a part of the address it is sent to that stays secret' in said
+    assert (sent, "kq" in f"{questions}{said}") == (0, False)
+
+
+def test_a_frame_of_another_site_in_the_item_is_tied_to_the_address_it_has(on_the_page, hostile, monkeypatch):
+    target = open_mail(hostile, "Delete")
+    hostile.run("document.querySelectorAll('ul li')[1].insertAdjacentHTML('beforeend', '<iframe sandbox src=\"other.html\"></iframe>')")
+    for addresses, is_done in ((["https://far.example.org/2"], False), (["https://far.example.org/1"], True)):
+        monkeypatch.setattr(own_browser._browser, "_frame_addresses", lambda: ["https://far.example.org/1"])
+        assert own_browser.needs_ok(CLICK, target)
+        monkeypatch.setattr(own_browser._browser, "_frame_addresses", lambda addresses=addresses: addresses)
+        assert own_browser.arty_browser_click(**target).startswith("Clicked it") == is_done
+
+
+def test_the_addresses_of_the_frames_come_from_the_browser():
+    tree = {"frame": {"id": "1", "url": "https://a.example/"}, "childFrames": [{"frame": {"id": "2", "url": "https://b.example/"}}]}
+    testing = own_browser.OwnBrowser()
+    answers = {"Page.getFrameTree": {"frameTree": tree}, "Target.getTargets": {"targetInfos": [{"targetId": "3", "url": "https://c.example/"}, {"targetId": "4", "url": "https://d.example/"}]}}
+    testing._connection = types.SimpleNamespace(call=lambda method, params=None, session=None: answers[method])
+    testing._frame_targets = {"session": "3"}
+    assert testing._frame_addresses() == ["https://a.example/", "https://b.example/", "https://c.example/"]
+
+
+def test_a_yes_is_gone_once_it_was_used(on_the_page, hostile):
+    target = open_mail(hostile, "Delete")
+    assert own_browser.needs_ok(CLICK, target)
+    assert own_browser._browser.agreed_steps
+    assert own_browser.arty_browser_click(**target).startswith("Clicked it")
+    assert own_browser._browser.agreed_steps == {}
+    own_browser._browser.numbered.clear()
+    assert own_browser.arty_browser_click(**target) == own_browser.READ_FIRST.format(act="click")
+    assert len(hostile.run("window.acted")) == 1
+
+
+NAMES_A_FORM_CAN_HIDE = ("parentElement", "tagName", "getAttribute", "id", "className", "closest", "checkVisibility", "getBoundingClientRect", "innerText", "contains",
+                         "matches", "requestSubmit")
+
+
+@pytest.mark.parametrize("name", NAMES_A_FORM_CAN_HIDE)
+def test_a_field_named_like_a_part_of_the_browser_does_not_stop_the_reading(on_the_page, chrome, name):
+    field = f"<input name={name} aria-label=Colour>"
+    page = f"<form action='/account/delete' onsubmit='window.sent = 1; return false'>Pick one {field} <input id=it aria-label=Note><button>Keep</button></form>"
+    item = on_the_page(press_table.Press(page, press_table.ASKS))
+    page_read = own_browser._browser.read()
+    assert [known["label"] for known in page_read["items"]] == ["Colour", "Note", "Keep"]
+    assert page_read["items"][2]["acts"] == "payment or account"
+    assert "Pick one" in own_browser.arty_browser_scroll("down")
+    sending = {"item": page_read["items"][1]["n"], "text": "hello", "submit": True}
+    assert item and own_browser.needs_ok(TYPE, sending)
+    assert "submitted" in own_browser.arty_browser_type(**sending)
+    assert chrome.run("window.sent") == 1
+
+
+@pytest.mark.parametrize("name", ["tagName", "matches", "parentElement"])
+def test_a_field_can_not_hide_that_the_form_around_it_sends(on_the_page, name):
+    details = press_table.button("Details", "aria-expanded=false form=far")
+    inside = press_table.form(f"<input type=hidden name={name}>", details, "method=post")
+    item = on_the_page(press_table.Press(f"<form id=far></form>{inside}", press_table.ASKS))
+    assert own_browser.needs_ok(CLICK, {"item": item})

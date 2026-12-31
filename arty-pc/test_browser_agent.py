@@ -751,7 +751,7 @@ class TestTheNameOfWhatIsClicked:
         assert shop_browser.handle("read", {})["elements"] == ['[4] button (asks first) Like', '[5] x" [6] link+opens-a-page "Read "more""']
         page.numbered = [("4", "Delete account", "button+unclear"), ("4", "Like", "a"), ("5", "Read more", "a"), ("6", "Never listed", "a")]
         assert shop_browser.handle("listed", {}) == {"url": SHOP, "names": {"4": "Delete account", "5": "Read more"},
-                                                     "kinds": {"4": "button+unclear", "5": "a"}}
+                                                     "kinds": {"4": "button+unclear", "5": "a"}, "ties": agent.click_rules.TIES}
 
     @pytest.mark.parametrize("enter, is_unclear, press", [("Delete account", False, "Delete%20account"), ("", True, "?")])
     def test_a_yes_to_type_and_submit_covers_the_button_it_named_and_no_other(self, shop_browser, enter, is_unclear, press):

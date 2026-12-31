@@ -100,4 +100,13 @@ class PhoneActionTest {
         assertEquals(emptyList(), AppMatch.rank("Netflix", installed))
         assertEquals(emptyList(), AppMatch.rank(" ", installed))
     }
+
+    @Test
+    fun `a card shows the hidden signs of a text, a name and an app, and says so`() {
+        val text = PhoneAction(PhoneAction.TEXT, who = "Robin", body = "Hi\u202E there\u001B[8m!")
+        assertEquals(listOf(HiddenText.NOTE, "To: Ro[U+200B]bin", "Text: Hi[U+202E] there^[[8m!"), text.card("Ro\u200Bbin").lines)
+        assertEquals("Call Ro[U+200B]bin?", PhoneAction(PhoneAction.CALL, who = "Ro\u200Bbin").card().title)
+        assertEquals("Open Ma[U+202E]ps", PhoneAction(PhoneAction.APP, app = "Ma\u202Eps").buttonLabel)
+        assertEquals(listOf("App: Maps"), PhoneAction(PhoneAction.APP, app = "Maps").card().lines)
+    }
 }

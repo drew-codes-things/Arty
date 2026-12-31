@@ -23,6 +23,7 @@ import file_reading  # noqa: E402
 import media  # noqa: E402
 import media_tools  # noqa: E402
 import models  # noqa: E402
+import picture_command  # noqa: E402
 import policy  # noqa: E402
 import sound_facts  # noqa: E402
 import tool_guide  # noqa: E402
@@ -163,7 +164,7 @@ class MeasuredFromGeneratedSounds(Scratch):
 
     def test_a_picture_is_refused(self):
         picture = self.folder / "p.png"
-        subprocess.run(["magick", "-size", "10x10", "xc:white", str(picture)], check=True)
+        subprocess.run(picture_command.words("-size", "10x10", "xc:white", str(picture)), check=True)
         meta = media.save_bytes(picture.read_bytes(), "p.png", "", "test")
         self.assertIn("isn't an audio or video file", media_tools.analyse_sound({"file_id": meta["id"]}))
 

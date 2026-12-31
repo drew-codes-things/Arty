@@ -55,6 +55,23 @@ itself and [Arty for your browser](../../extensions/browser/README.md).
   uses the built-in names (Arty, Artie, Arti, Ardy, Hearty, Harty). On the first start with no saved list, a `wake.words`
   entry in an older `arty_config.yaml` is copied to the shared list once, but only while the brain still has the
   built-in list (the log says which happened); after that it is no longer read.
+- **Only my voice** (off unless asked for) - under **Wake words...** in the tray menu you can teach Arty Desktop your voice with five
+  sentences read from the window. With **Follow only my voice** on, the wake word, the microphone button, calls and talking over
+  Arty then count only in that voice. Another voice gets "Sorry, I only follow the voice I was taught.", at most once every 10
+  minutes; if Arty isn't sure, or hears under 2 seconds of speech, it asks you to say it again. A plain stop ("stop", "Arty, stop",
+  "be quiet") works at once in every voice, and nothing else gets through with it. What was said is not shown, kept or
+  sent on, except to the brain's `POST /v1/voice/help`, so someone in danger still gets the fixed help text. A voice is never proof:
+  a recording can fool it, so a spoken yes allows nothing while the switch is on. The name alone only makes Arty listen on; what
+  follows is checked. Typed messages are not checked.
+  It needs the optional sound model: `bash voice/fetch-models.sh --voice-id <folder>/models`, where `<folder>` holds
+  `arty_config.yaml`; without it the switch can't be turned on, and if it goes missing while the switch is on, nobody is followed. The
+  taught voice is one list of numbers in `voice_print.json` in that folder, readable only by you, and **Forget my voice** deletes it,
+  also during a lesson, which then ends. Arty's own tools can't read, copy, search or send it, nor the model's folder. If the file is
+  damaged, the check stays on, also if it was off before, and nobody is followed by voice: Arty says once that it has to learn your voice
+  again. Until you teach it again or press **Forget my voice**, ask by typing.
+  A voice taught on the server is not shared. The voice parts for starfire Desktop don't check voices yet.
+  The rules, the limits and what was measured are in
+  [Only the taught voice](../../voice/README.md#only-the-taught-voice-off-unless-asked-for). Not tried with a real microphone.
 - **Noticing when you've finished speaking** - a clear drop in loudness ends what you say, for the microphone button
   (after `listen.pause_ms`), the wake word and talking over Arty. With `silero_vad.onnx` and `smart-turn-v3.2-cpu.onnx`
   in `models/turn/` (beside `arty_config.yaml`), a small model also listens to how your words end. If they sound
@@ -92,9 +109,18 @@ itself and [Arty for your browser](../../extensions/browser/README.md).
   sending, installing, overwriting - show an Allow / Not now card first. A command runs without a card only when
   every program in the line is on a short list of everyday tools used in ways that only read or report: listing and
   reading files, searching, `git status`, `log`, `diff` and the like, package and service listings, and network
-  lookups such as `curl -s` of a web address or `ping`. Everything else asks first, and so does any line Arty can't
-  follow: a `$(...)` or backtick, arithmetic, a variable or wildcard in a command's name, a quoted or escaped command
-  name, a here-document, `xargs`, `shopt` or `set -o`, setting or exporting a variable (`printf -v` included) other
+  lookups such as `curl -s` of a web address or `ping`.
+  The line must also be plainly readable: one line of letters, digits, spaces and `. _ - / : = , + @ % ^`, `~/` at the
+  start of a word, whole words or whole parts of a path in one pair of quotes, `*` and `?` in unquoted words, joined
+  by `|`, `&&`, `||` or `;`, and `2>&1` or `2>/dev/null`. On Linux and macOS `echo $HOME`, `$PATH`, `$USER` and
+  `$SHELL` as whole words, `My\ Files` and `[ -f x ]` (or `-d`, `-e`) are plain too. On Windows `\` separates
+  folders, and `%`, `^`, `$`, `[ ]` and .NET calls aren't plain. A line shows the card if it isn't plain, reads a
+  whole folder with a private file in it (`grep -r`, `rg`, `diff a b`, `gci | gc`), or runs something that may print
+  variables or keys (`npm run` with an unusual script name, `systemctl show`, `gci env:`). Names are judged first
+  and without a time limit; if looking up wildcards and folders then takes over a second, the card is shown.
+  Everything else asks first, and so does any line Arty can't follow: a `$(...)` or backtick, arithmetic, a variable
+  or wildcard in a command's name, a quoted or escaped command name, a here-document, `xargs`, `shopt` or `set -o`,
+  setting or exporting a variable (`printf -v` included) other
   than a few language, time zone, terminal and display ones, an invisible or control character, or a line over 8 KB.
   Lines that list every variable (`env` or `export` on their own, `printenv`, `set` with nothing after it, `jq`
   reading `env` or using escapes in its program, `ps e`), print a variable other than a short harmless list (home,
@@ -115,15 +141,31 @@ itself and [Arty for your browser](../../extensions/browser/README.md).
   tested with this check. `go` aimed at a package from the internet asks first. After Arty writes your global git
   settings or the `less` key file, `git`, `less` and `man` ask first. Arty keeps that list in a private file next to
   its restore points; if the list can't be read or goes missing, they ask. Commands that read or change that file or
-  the restore points ask first, and Arty's own file tools refuse them. On Windows, PowerShell commands are still
-  checked against a list of risky patterns instead. The card shows the whole command, keeps its line breaks and
+  the restore points ask first, and Arty's own file tools refuse them. On Windows, PowerShell commands are checked
+  against a list of risky patterns instead, and must be plainly readable too. The card shows the whole command, keeps its line breaks and
   spells out invisible characters. A new card flashes **New question** and ignores clicks, Enter and Space for its
   first second on screen, so keys or a click meant for something else cannot answer it. Commands that name a known
   mouse or keyboard tool (`xdotool`, `ydotool`, `wtype` and the like) or an input device are refused, so typing goes
   through the checked tools; a tool missing from that list gets the card like any other unknown program. A known list
   of places is off limits: password managers, keys, browser profiles, chat apps, `.env` files, shell, editor and
   console history, `pip` settings, cloud and package-registry logins and Arty's own settings. The list can't name
-  every app, so the card is still the last check. Searches such as `grep -r`, `rg` or `find`, and copies or archives
+  every app, so the card is still the last check. A command that holds the name of one of Arty's own private files
+  (the taught voice, the settings, tokens and pairing files) is refused wherever the file lies, also when the name is
+  quoted, split, escaped or a wildcard that could match it: classes such as `[[:lower:]]`, `[^a]`, ranges, braces, `@(...)`,
+  `**` and the wildcards of PowerShell and `cmd` are matched as those shells match them, and what can't be worked out counts as a
+  match. When a private name is only the text a search looks for or a commit message, the card is shown instead.
+  Folder options
+  such as `git -C`, `--work-tree`, `env -C`, `make -C` and `tar -C` are followed like `cd`, and so are paths inside
+  a git version (`HEAD:folder/.env`). In Arty's own data folder, or a git checkout that holds it, commands that can
+  pick up files nobody named always show the card: `git add -A` or a folder, `git show`, `git diff` and `git log -p`
+  without a file, content searches, copies and archives; on Windows too, where the same goes for a line that lists files there
+  and hands them on to anything but sorting, counting or showing the list (`gci -Recurse | Select-String`, `| % { gc $_ }`,
+  `| Copy-Item`), and for .NET calls such as `[IO.Directory]::GetFiles` on that folder. **What a list like this can't promise:** it
+  reads the text of a command, not what a program does. A name put together while the command runs (by a script,
+  `printf`, a decoder, PowerShell's `-f` or `[char]`) isn't recognised: on Linux and macOS such a line gets the card,
+  on Windows it may run without one. Files you let Arty copy, pack, rename or commit are ordinary files afterwards;
+  in a folder that was moved or copied only the names above are still known, and a search through that folder isn't
+  stopped. Read a card before you allow it, and keep secrets you can't lose out of reach of the account Arty runs in. Searches such as `grep -r`, `rg` or `find`, and copies or archives
   of whole folders, run inside ordinary folders and are refused when they would walk through those places, also
   through a link inside the folder; a folder with too many entries to check for such links asks first. Known gaps:
   listings that only show names (`ls -lR`, `tree -l`, `du -L`) still follow links, so a name inside an off-limits
@@ -190,7 +232,7 @@ itself and [Arty for your browser](../../extensions/browser/README.md).
 - **Arty's own browser** - from 1.6.0 Arty can also run a separate browser of its own, not signed in to anything of
   yours, to look things up: [Arty's own browser, screen control and quizzes](../../docs/desktop-control.md).
 - **Screen control** - from 1.6.0, off until you tick **Let Arty control the screen** in the tray menu: Arty can
-  click, type and send a Discord or Slack message on your screen, asking every time with the exact name and text, with
+  click, drag, type and send a Discord or Slack message on your screen, asking every time with the exact name and text, with
   a red bar and Stop button while it works, stopping the moment you touch the mouse or keyboard
   ([how](../../docs/desktop-control.md#screen-control)).
 

@@ -11,6 +11,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "brain"))
 import web_app  # noqa: E402
 
+PAGE_PREFIX = "ios"
+PAGE_FOLDER = Path(__file__).resolve().parents[1]
 TEST_KEY = "fake-brain-test-key"
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
 POLLS_BEFORE_ANSWER = 2
@@ -156,13 +158,13 @@ class FakeBrain(BaseHTTPRequestHandler):
 
     def do_GET(self):
         segments, query = self.route()
-        if segments[:1] == [web_app.PREFIX]:
+        if segments[:1] == [PAGE_PREFIX]:
             if urllib.parse.urlsplit(self.path).path == "/ios":
                 self.send_response(301)
                 self.send_header("Location", "/ios/")
                 self.end_headers()
                 return
-            found = web_app.find(segments)
+            found = web_app.find(segments, PAGE_FOLDER)
             if found is None:
                 return self.send_json(404, {"error": {"message": "not found"}})
             return self.send_bytes(found.read_bytes(), web_app.content_type(found), web_app.SECURITY_HEADERS)

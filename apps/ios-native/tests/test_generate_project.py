@@ -62,6 +62,17 @@ class GenerateProjectTest(unittest.TestCase):
             self.assertNotIn("decisionHandler", text, name)
             self.assertIn("decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy", text, name)
 
+    def test_a_load_that_was_cancelled_shows_no_error_whichever_handler_hears_of_it(self):
+        view, rules = self.swift_files()["WebView.swift"], self.swift_files()["AppPage.swift"]
+        for handler in ("didFail", "didFailProvisionalNavigation"):
+            with self.subTest(handler):
+                body = view.split(f"{handler} navigation: WKNavigation!, withError error: Error) {{\n")[1].split("\n        }")[0]
+                self.assertEqual(body.strip(), "showUnlessCancelled(error)")
+        self.assertRegex(view, r"if !isCancelledLoad\(domain: failure\.domain, code: failure\.code\) \{ loadError\.wrappedValue = failure\.localizedDescription \}")
+        self.assertIn("if !isCancelledLoad(domain: failure.domain, code: failure.code) { problem.wrappedValue", self.swift_files()["ArtyBoxView.swift"])
+        self.assertIn("domain == NSURLErrorDomain && code == NSURLErrorCancelled", rules)
+        self.assertIn("domain == webKitErrorDomain && code == frameLoadInterrupted", rules)
+
     def test_the_page_and_the_app_agree_on_the_shape_of_a_request_id(self):
         shape = re.search(r'requestIdPattern = "(.+)"', self.swift_files()["PageRequest.swift"]).group(1)
         page_test = (FOLDER.parent / "ios" / "tests" / "native.test.js").read_text()

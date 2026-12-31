@@ -93,6 +93,12 @@ def close_input(stream):
             _open_count = max(0, _open_count - 1)
 
 
+def sound_of(path):
+    import soundfile as sf
+
+    return sf.read(str(path), dtype="float32")[0]
+
+
 class Recorder:
     def __init__(self):
         self._lock = threading.Lock()

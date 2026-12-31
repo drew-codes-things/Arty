@@ -5,7 +5,7 @@ WORKDIR /opt/arty/current
 COPY LICENSE NOTICE ./
 COPY brain/*.py brain/system-prompt.md brain/safety-prompt.md brain/persona.example.md brain/brain.json brain/fail_case_seeds.json brain/crisis-examples.txt brain/
 COPY mcp/*.py mcp/
-COPY apps/ios/ apps/ios/
+COPY apps/start/ apps/start/
 COPY apps/authorise/ apps/authorise/
 
 ARG ARTY_PARTS=""

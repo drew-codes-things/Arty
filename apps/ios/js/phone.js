@@ -1,4 +1,7 @@
-const ACTION_LINE = /\s*<phone-action>([\s\S]*?)<\/phone-action>\s*/;
+import { marked } from "./hiddentext.js";
+
+const ACTION_BEGIN = "<phone-action>";
+const ACTION_END = "</phone-action>";
 const KINDS = new Set(["call", "text"]);
 const CAMERA_KIND = "camera";
 const DEFAULT_PHOTO_QUESTION = "What is in this photo?";
@@ -22,9 +25,11 @@ function readAction(json) {
 
 export function splitPhoneAction(reply) {
   const text = String(reply ?? "");
-  const found = text.match(ACTION_LINE);
-  if (!found) return { text: text.trim(), action: null };
-  return { text: text.replace(ACTION_LINE, "\n").trim(), action: readAction(found[1]) };
+  const begin = text.indexOf(ACTION_BEGIN);
+  const end = begin < 0 ? -1 : text.indexOf(ACTION_END, begin);
+  if (end < 0) return { text: text.trim(), action: null };
+  const words = `${text.slice(0, begin).trimEnd()}\n${text.slice(end + ACTION_END.length).trimStart()}`;
+  return { text: words.trim(), action: readAction(text.slice(begin + ACTION_BEGIN.length, end)) };
 }
 
 export function dialableNumber(who) {
@@ -47,8 +52,8 @@ export function phoneLink(action) {
 
 export function allowCard(action) {
   if (!action || action.kind !== "text") return null;
-  const lines = [action.body ? `Text: ${action.body}` : "Text: (you write it in Messages)",
-    `To: you pick ${action.who} from your contacts in Messages`];
+  const lines = [action.body ? `Text: ${marked(action.body)}` : "Text: (you write it in Messages)",
+    `To: you pick ${marked(action.who)} from your contacts in Messages`];
   return { title: "Arty asks to open Messages with this text", lines, button: "Open Messages" };
 }
 

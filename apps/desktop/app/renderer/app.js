@@ -530,6 +530,12 @@ function handle(event, stream) {
       if (event.error && !stream.voiceFailed) add('error', event.error);
       stream.voiceFailed ||= Boolean(event.error);
       break;
+    case 'lesson':
+      showLesson(event);
+      break;
+    case 'lesson_over':
+      stream.lessonNote = event.note;
+      break;
     case 'cancelled':
       stopWaiting();
       stream.replying = false;
@@ -829,7 +835,7 @@ function modelOption(model, current) {
   const detail = document.createElement('span');
   detail.className = 'model-detail';
   detail.textContent = model.description || model.model || model.name;
-  text.append(title, detail);
+  text.append(title, ...(model.tier_label ? [modelNote('model-detail', model.tier_label, 'span')] : []), detail);
   const tick = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   tick.setAttribute('viewBox', '0 0 24 24');
   tick.classList.add('model-tick');
@@ -868,8 +874,8 @@ function modelTabs(tabs, shown) {
   return row;
 }
 
-function modelNote(className, text) {
-  const note = document.createElement('p');
+function modelNote(className, text, tag = 'p') {
+  const note = document.createElement(tag);
   note.className = className;
   note.textContent = text;
   return note;
@@ -2557,6 +2563,57 @@ function saveFinishedSpeaking() {
   });
 }
 
+function myVoiceStatus(text, problem = false) {
+  const status = $('my-voice-status');
+  status.textContent = text;
+  status.classList.toggle('problem', problem);
+}
+
+function showMyVoice(voice) {
+  $('my-voice-only').checked = voice.on;
+  $('my-voice-only').disabled = !voice.on && (!voice.available || !voice.taught);
+  $('my-voice-teach').disabled = !voice.available;
+  $('my-voice-forget').disabled = !voice.kept;
+  const missing = voice.available ? '' : ` Its files go in ${voice.folder}.`;
+  myVoiceStatus(voice.note ? `${voice.note}${missing}` : `Arty knows your voice. The voice check is ${voice.on ? 'on' : 'off'}.`);
+}
+
+async function syncMyVoice(wish = null) {
+  try {
+    showMyVoice(await answerOf(await api('/listen/my-voice', wish ? {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ wish }),
+    } : undefined)));
+  } catch (error) {
+    if (wish) $('my-voice-only').checked = !$('my-voice-only').checked;
+    myVoiceStatus(`Couldn't reach that setting: ${error.message}`, true);
+  }
+}
+
+function showLesson({ sentence, number, of, note }) {
+  $('my-voice-sentence').hidden = false;
+  $('my-voice-sentence').textContent = `Read this out loud (${number} of ${of}): ${sentence}`;
+  myVoiceStatus(note);
+}
+
+async function teachMyVoice() {
+  if (current?.kind === 'teach') {
+    current.controller.abort();
+    return;
+  }
+  if (current?.engaged || speech.playing) {
+    myVoiceStatus('Arty is busy; try again in a moment.', true);
+    return;
+  }
+  $('my-voice-teach').textContent = 'Stop teaching';
+  const lesson = run('teach', '/listen/my-voice/teach');
+  const stream = current;
+  await lesson;
+  $('my-voice-teach').textContent = 'Teach my voice';
+  $('my-voice-sentence').hidden = true;
+  await syncMyVoice();
+  myVoiceStatus(stream.lessonNote || 'The voice lesson stopped. Nothing changed.');
+}
+
 async function showWakeWords() {
   leaveConnectForm();
   hideWatchSettings();
@@ -2569,6 +2626,7 @@ async function showWakeWords() {
   $('wake-words-save').disabled = true;
   wakeWordsStatus('Loading…');
   syncFinishedSpeaking();
+  if (current?.kind !== 'teach') syncMyVoice();
   try {
     wakeWordsStatus(wakeWordsSourceLine(await loadWakeWords()));
   } catch (error) {
@@ -2607,6 +2665,9 @@ async function saveWakeWords(event) {
 
 $('wake-words-form').addEventListener('submit', saveWakeWords);
 $('finished-speaking').addEventListener('change', saveFinishedSpeaking);
+$('my-voice-only').addEventListener('change', () => syncMyVoice($('my-voice-only').checked ? 'on' : 'off'));
+$('my-voice-teach').addEventListener('click', teachMyVoice);
+$('my-voice-forget').addEventListener('click', () => syncMyVoice('forget'));
 $('wake-words-close').addEventListener('click', hideWakeWords);
 window.arty?.onWakeWords(whenNotPresenting(showWakeWords));
 

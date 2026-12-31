@@ -40,7 +40,7 @@ SPLIT_TARGETS = (
     "*",
 )
 PLAIN_TARGETS = (
-    "/", "/health", "/artybox/", "/artybox/assets/index-abc.js", "/ios/", "/authorise?code=ABCD-EFGH", "/v1/models", "/v1/models?remote=1",
+    "/", "/health", "/artybox/", "/artybox/assets/index-abc.js", "/ios/", "/start", "/authorise?code=ABCD-EFGH", "/v1/models", "/v1/models?remote=1",
     "/v1/artybox/character", "/v1/memory/facts?limit=1&q=a/../b", "/v1/files/name%20with%20space.txt", "/v1/models/",
     "/v1/files/..name", "/v1/files/a..b", "/v1/files/%252e%252e",
 )

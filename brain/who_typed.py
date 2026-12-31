@@ -156,6 +156,11 @@ def split(message: dict) -> Split:
     return own._replace(quotes="\n".join([*marked, own.quotes]).strip())
 
 
+def says_nothing(message: dict) -> bool:
+    text = message_text(message)
+    return text == NO_WORDS or policy.says_nothing(text)
+
+
 def holds_only_others_words(message: dict) -> bool:
     if online_typed.is_marked_not_their_own(message):
         return True
@@ -186,7 +191,7 @@ def nothing_recorded(message: dict) -> str:
 def typed_or_said(message: dict, recorded_in: Callable[[dict], str]) -> str:
     said = "" if is_someone_elses(message) else split_text(recorded_in(message)).typed
     typed = split(message).typed
-    return "\n".join(filter(None, [said, "" if said and typed == NO_WORDS else typed]))
+    return "\n".join(filter(None, [said, "" if typed == NO_WORDS else typed]))
 
 
 def recording_holds_a_quote(message: dict, recorded_in: Callable[[dict], str]) -> bool:

@@ -13,16 +13,21 @@ import uuid
 from dataclasses import dataclass, field, replace
 
 import agent_loop
+import chat_only
 import connections
 import crisis
 import crisis_look
 import crisis_words
 import engine_guard
 import honesty
+import gpu_queue
+import help_first
 import hidden_notes
 import leak_guard
 import model_choice
+import model_levels
 import native_calls
+import only_talks
 import person_memory
 import persona_state
 import private_text
@@ -470,7 +475,7 @@ def joined_within_limit(text: str) -> str:
 def joined_messages(messages: list, trims: bool = True) -> list[dict]:
     message_limit, joined_limit = (within_limit, joined_within_limit) if trims else (as_written, as_written)
     joined = []
-    for message in messages:
+    for message in only_talks.without_lines(messages):
         if message.get("role") == "system":
             continue
         text = message_limit(message_text(message).strip())
@@ -542,6 +547,8 @@ def finished_answer(config: dict, kind: str, conversation: list, state: dict, ou
         return honesty.empty_reply(conversation), False
     if skips_claim_check(kind, answer):
         return answer, False
+    if model_levels.is_chat_only(config["model"]):
+        return answer, False
     if guard := engine_guard.current():
         guard.check()
     checked = honesty.be_honest(answer, outcome["tools_used"], state.get("context", {}).get("failed", []), "", said,
@@ -557,6 +564,7 @@ class RoomReply:
     note: tuple | None = None
     changed: bool = False
     looked_up: list = field(default_factory=list)
+    is_talk: bool = False
 
 
 @dataclass
@@ -574,9 +582,14 @@ class RoomTurn:
     held: dict = field(default_factory=dict)
     works_without_tools: bool = False
     person_notes: str = ""
+    is_gentle: bool = False
     newest_question: str = ""
     is_on_another_model: bool = False
     longest_pause: float = float("inf")
+    is_engine_silent: bool = False
+    say_first: object = None
+    help_line: help_first.LineFirst | None = None
+    found_on_the_card: bool = False
 
     @functools.cached_property
     def thread_stems(self) -> frozenset:
@@ -613,10 +626,23 @@ class RoomTurn:
     def is_a_guest(self) -> bool:
         return self.turn_time.is_a_guest and not self.is_on_another_model
 
-    def leaves_the_card_alone(self) -> bool:
+    def leaves_the_card_alone(self, model: str) -> bool:
         if not self.turn_time.is_a_guest:
             return False
-        return self.owner.is_active() if self.owner else engine_guard.outside_work.is_busy()
+        needs_a_load = room_models.needs_a_load(model)
+        self.is_engine_silent = needs_a_load is None
+        return self.is_engine_silent or needs_a_load and self.is_card_used()
+
+    def looks_at_the_card(self, model: str) -> None:
+        if self.leaves_the_card_alone(model):
+            raise room_models.CardInUse("the card was taken between the look at it and the call")
+
+    def is_card_used(self) -> bool:
+        is_owner_active = self.owner.is_active() if self.owner else engine_guard.outside_work.is_busy()
+        return is_owner_active or gpu_queue.worker.running is not None or engine_guard.task_model_calls.in_flight()
+
+    def gets_no_word_from_the_engine(self) -> bool:
+        return self.turn_time.is_a_guest and (self.is_engine_silent or room_models.needs_a_load(crisis_look.home_model()) is None)
 
     def busy(self) -> bool:
         if self.is_a_guest:
@@ -664,28 +690,31 @@ def turn_model(config: dict, turn: RoomTurn, conversation: list[dict], seconds: 
         if turn.pick is None:
             tokens = needed_tokens(config, conversation, turn.kind) if room_models.is_on(config) else 0
             turn.pick = room_models.choose(config, turn.kind, turn.app.skill, tokens, seconds, config["options"]["num_predict"])
-        pick = turn.pick
-        if turn.leaves_the_card_alone() and room_models.needs_a_load(config, pick):
-            pick = pick_on_the_card(config)
+        pick = pick_for_a_guest(config, turn, turn.pick) if turn.turn_time.is_a_guest else turn.pick
         switched = room_models.use(config, pick)
     except room_models.SWITCH_ERRORS as error:
         log.warning("switching the room model failed, staying on the main model: %s", error)
-        return use_safe_main(config)
+        return use_safe_main(config, turn)
+    if switched and turn.found_on_the_card:
+        config["keep_alive"] = None
     log.info("room %s turn on %s: %s", turn.kind, config["model"], pick.reason)
     return switched
 
 
-def pick_on_the_card(config: dict) -> room_models.RoomPick:
-    pick = room_models.RoomPick(room_models.safe_main(config), room_models.FALLBACK, "the owner uses the model on the card")
-    if room_models.needs_a_load(config, pick):
-        raise room_models.NoSafeModel("the owner uses the card and no model allowed in the room is on it")
+def pick_for_a_guest(config: dict, turn: RoomTurn, pick: room_models.RoomPick) -> room_models.RoomPick:
+    if turn.leaves_the_card_alone(pick.model):
+        pick = room_models.RoomPick(room_models.safe_main(config), room_models.FALLBACK, "a guest changes no model on a card in use")
+        if turn.leaves_the_card_alone(pick.model):
+            raise room_models.CardInUse("the card is in use and no model allowed in the room is on it")
+    if not turn.held:
+        turn.found_on_the_card = room_models.needs_a_load(pick.model) is False
     return pick
 
 
-def use_safe_main(config: dict) -> bool:
+def use_safe_main(config: dict, turn: RoomTurn) -> bool:
     try:
-        return room_models.use(config, room_models.RoomPick(room_models.safe_main(config), room_models.FALLBACK,
-                                                        "switching the room model failed"))
+        main = room_models.RoomPick(room_models.safe_main(config), room_models.FALLBACK, "switching the room model failed")
+        return room_models.use(config, pick_for_a_guest(config, turn, main) if turn.turn_time.is_a_guest else main)
     except room_models.SWITCH_ERRORS as error:
         raise room_models.NoSafeModel(f"no model allowed in the room could be used: {error}") from error
 
@@ -703,7 +732,9 @@ def attempt(config: dict, turn: RoomTurn) -> RoomReply:
     config = dict(turn.held.get("config") or config)
     turn.is_on_another_model = bool(turn.held)
     guard = engine_guard.Guard(turn.deadline(), turn.busy, turn.turn_time.clock, longest=turn.hold_until(),
-                               longest_pause=turn.longest_pause, pauses=turn.turn_time if turn.turn_time.is_a_guest else None, paused_before=turn.turn_time.paused_for())
+                               longest_pause=turn.longest_pause,
+                               pauses=turn.turn_time if turn.turn_time.is_a_guest else None, paused_before=turn.turn_time.paused_for(),
+                               look_at_the_card=turn.looks_at_the_card if turn.turn_time.is_a_guest else None)
     conversation = with_focus(with_person_notes(with_scratchpad(turn.conversation, turn.pad), turn.person_notes), turn.focus)
     state = {"messages": conversation, "context": {"untrusted": True}, "groups": []}
     switched = False
@@ -734,14 +765,16 @@ def attempt(config: dict, turn: RoomTurn) -> RoomReply:
     except engine_guard.Preempted:
         if switched or turn.held:
             turn.held.clear()
-            room_models.free_for_outside_work(main_config)
+            if not turn.found_on_the_card:
+                room_models.free_for_outside_work(main_config)
         raise
     except agent_loop.MessageTooLong:
         return RoomReply(room_text.PASS, [])
     finally:
         if switched and not guard.interrupted:
-            turn.held.update(config=config, main_config=main_config)
-    return RoomReply(answer, outcome.get("tools_used", []), changed=changed, looked_up=tool_messages(state["messages"][sent:]))
+            turn.held.update(config=config, main_config=main_config, found_on_the_card=turn.found_on_the_card)
+    return RoomReply(answer, outcome.get("tools_used", []), changed=changed, looked_up=tool_messages(state["messages"][sent:]),
+                     is_talk=model_levels.is_chat_only(config["model"]))
 
 
 def tool_messages(added: list[dict]) -> list[dict]:
@@ -751,7 +784,7 @@ def tool_messages(added: list[dict]) -> list[dict]:
 def pick_given_back(turn: RoomTurn) -> None:
     held = dict(turn.held)
     turn.held.clear()
-    if held.get("main_config"):
+    if held.get("main_config") and not held.get("found_on_the_card"):
         room_models.give_back(held["main_config"])
 
 
@@ -861,7 +894,7 @@ def rewritten_once(config: dict, turn: RoomTurn, reply: RoomReply, draft: str, r
     asked = [*reply.looked_up, {"role": "assistant", "content": draft},
              {"role": "user", "content": room_voice.rewrite_instruction(*reasons)}]
     again = answer_with_pauses(config, replace(turn, conversation=[*turn.conversation, *asked], works_without_tools=True))
-    return RoomReply(again.answer, [*reply.tools_used, *again.tools_used], changed=again.changed)
+    return RoomReply(again.answer, [*reply.tools_used, *again.tools_used], changed=again.changed, is_talk=again.is_talk)
 
 
 def echo_guard_for(turn) -> room_voice.EchoGuard:
@@ -897,11 +930,13 @@ def given_up_late(turn: RoomTurn, reply: RoomReply) -> RoomReply:
 
 def answered_turn(messages: list, turn: RoomTurn) -> RoomReply:
     danger = danger_heard(messages, turn)
-    if danger:
+    if danger and not turn.help_line:
         turn.longest_pause = PAUSE_SECONDS_IN_DANGER
     try:
         if danger in safety.FIXED_REPLIES:
             return RoomReply(help_in_a_room(messages, danger), [CRISIS_TOOL])
+        if danger and turn.gets_no_word_from_the_engine():
+            raise room_models.CardInUse("the engine doesn't say what is on the card")
         reply = answer_for_turn(messages, turn)
     except TURN_FAILURES as error:
         if not danger:
@@ -911,7 +946,18 @@ def answered_turn(messages: list, turn: RoomTurn) -> RoomReply:
     finally:
         pick_given_back(turn)
     written = "" if room_text.is_pass(reply.answer) else reply.answer
-    return replace(reply, answer=help_in_a_room(messages, danger, written)) if danger else reply
+    is_gentle_talk = reply.is_talk and (turn.is_gentle or danger == crisis_look.DESPAIR)
+    begun = turn.help_line.in_front(written) if turn.help_line else written
+    begun = chat_only.with_the_gentle_words(begun, room_config(connections.load_config()).get("crisis_help")) if is_gentle_talk else begun
+    answer = help_in_a_room(messages, danger, begun) if danger else begun or reply.answer
+    needs_the_line = is_gentle_talk or reply.is_talk and may_need_the_line(written, turn)
+    return replace(reply, answer=f"{answer.rstrip()}\n\n{only_talks.LINE}" if needs_the_line else answer)
+
+
+def may_need_the_line(written: str, turn: RoomTurn) -> bool:
+    if not written or skips_claim_check(turn.kind, written):
+        return False
+    return chat_only.needs_the_line(IS_A_PERSON.sub("", room_text.newest_room_message(turn.said), count=1), written)
 
 
 IS_A_PERSON = re.compile(r"[^:()\n]{1,60} \[person\]: ")
@@ -926,22 +972,53 @@ def danger_heard(messages: list, turn: RoomTurn) -> str:
     screened = text_to_screen(newest)
     heard = crisis_words.worst(crisis_words.level_after(text, earlier) for text in (screened, latest))
     speaker = IS_A_PERSON.match(latest)
-    return looked_at_closely(turn, latest[speaker.end():], earlier, heard, screened) if speaker else heard
+    line = help_first.LineFirst(turn.say_first, lambda: room_text.without_long_dashes(help_in_a_room(messages, crisis_look.DESPAIR)))
+    start_the_line(turn, line, messages, heard)
+    if not speaker:
+        return heard
+
+    def look() -> str:
+        return looked_at_closely(turn, latest[speaker.end():], earlier, heard, screened)
+    try:
+        found = help_first.within(help_first.HELP_SECONDS, look) if heard in safety.FIXED_REPLIES else look()
+    except help_first.StillBusy:
+        log.warning("the second look was too slow for the help; the word lists alone decide")
+        return heard
+    start_the_line(turn, line, messages, found)
+    return found
+
+
+def start_the_line(turn: RoomTurn, line: help_first.LineFirst, messages: list, level: str) -> None:
+    if turn.say_first and crisis.adds_the_help(level, messages, room_config(connections.load_config()).get("crisis_help")):
+        turn.help_line = line
+        line.start()
 
 
 def looked_at_closely(turn: RoomTurn, words: str, earlier: str, heard: str, screened: str) -> str:
     if not engine_guard.is_for_a_guest():
-        return crisis_look.level_of(words, earlier, heard, screened)
+        return level_found(turn, crisis_look.looked_at(words, earlier, heard, screened))
+    unasked = crisis_look.Look(words, earlier, heard, newest=screened)
+    if not unasked.is_wanted:
+        return level_found(turn, unasked)
+    if turn.leaves_the_card_alone(crisis_look.home_model()):
+        log.info("the card is in use and the second look's model isn't on it; the word lists alone decide")
+        return heard
     time_of = turn.turn_time
     guard = engine_guard.Guard(time_of.clock() + crisis_look.LOOK_ALONE_SECONDS + crisis_look.FILTER_SECONDS_FOR_A_GUEST, clock=time_of.clock,
                                pauses=time_of, paused_before=time_of.paused_for(), longest=turn.hold_until(),
-                               longest_pause=PAUSE_SECONDS_IN_DANGER if heard else float("inf"))
+                               longest_pause=PAUSE_SECONDS_IN_DANGER if heard else float("inf"),
+                               look_at_the_card=turn.looks_at_the_card)
     try:
         with engine_guard.guarded(guard):
-            return crisis_look.level_of(words, earlier, heard, screened, is_a_guests=True)
-    except engine_guard.TurnStopped as error:
+            return level_found(turn, crisis_look.looked_at(words, earlier, heard, screened, is_a_guests=True))
+    except (engine_guard.TurnStopped, room_models.CardInUse) as error:
         log.warning("the second look at a guest's message was given up (%s); the word lists alone decide", error)
         return heard
+
+
+def level_found(turn: RoomTurn, look: crisis_look.Look) -> str:
+    turn.is_gentle = look.is_gentle
+    return look.level
 
 
 def help_in_a_room(messages: list, danger: str, written: str = "") -> str:
@@ -1007,7 +1084,7 @@ def answer_for_turn(messages: list, turn: RoomTurn) -> RoomReply:
                    and is_still_wrong(retry_reasons(turn, guarded, False, drafted), guarded))
     answer = room_text.PASS if still_wrong or is_canned_failure(guarded, turn.kind) else without_repeats(guarded, turn)
     note = (turn.app.scope, turn.kind, answer) if is_worth_noting(turn, reply, guarded) and answer == guarded else None
-    return RoomReply(answer, reply.tools_used, note, reply.changed)
+    return RoomReply(answer, reply.tools_used, note, reply.changed, is_talk=reply.is_talk)
 
 
 def untrimmed_said(messages: list) -> str:
@@ -1021,21 +1098,28 @@ def turn_seconds(messages: list) -> float:
 
 
 def room_turn(messages: list, owner: OwnerActivity | None = None, turn_time: TurnTime | None = None,
-              app_most: object = None) -> RoomReply:
+              app_most: object = None, say_first=None) -> RoomReply:
     conversation, said = room_conversation(messages)
     app = room_text.app_turn(untrimmed_said(messages))
     turn = RoomTurn(said, conversation, app, owner, turn_time or TurnTime(ROOM_TURN_SECONDS_BY_KIND[app.kind]), app_most,
                     spoken=room_voice.said_in_conversation(conversation, room_text.room_messages, app.me),
                     works_without_tools=turn_limits.answers_only(), newest_question=newest_question(messages, app.me),
-                    room_messages=sum(1 for message in messages if message.get("role") != "system"))
+                    room_messages=sum(1 for message in messages if message.get("role") != "system"), say_first=say_first)
     try:
         with engine_guard.for_a_guest(turn.turn_time.is_a_guest):
             reply = answered_turn(messages, turn)
+    except room_models.CardInUse as error:
+        raise refused(429, OWNER_BUSY, logging.INFO, "room %s turn refused: %s", app.kind, error) from None
     except TURN_FAILURES as error:
         log.warning("a room %s turn could not finish, passing instead: %r", app.kind, error)
         reply = RoomReply(room_text.PASS, [])
+    finally:
+        if turn.help_line:
+            turn.help_line.settle()
     answer = room_text.without_long_dashes(reply.answer, app.kind == room_text.COUNCIL)
-    note = (*reply.note[:2], answer) if reply.note else None
+    if turn.help_line:
+        answer = turn.help_line.in_front("" if room_text.is_pass(answer) else answer) or answer
+    note = (*reply.note[:2], only_talks.without_the_line(answer)) if reply.note else None
     return RoomReply(answer, reply.tools_used, note, reply.changed)
 
 

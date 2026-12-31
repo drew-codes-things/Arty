@@ -44,6 +44,8 @@ MOST_ID_CHARS = 300
 FILE_KINDS = {"image": ("photo.jpg", "image/jpeg"), "audio": ("voice-note.ogg", "audio/ogg"), "video": ("video.mp4", "video/mp4"),
               "document": ("file", "application/octet-stream"), "sticker": ("sticker.webp", "image/webp")}
 SILENT_KINDS = ("reaction", "system")
+SHOWN_STATUSES = ("delivered", "read")
+MOST_SHOWN_KEPT = 1000
 OWN_KINDS = ("text", "interactive", *FILE_KINDS)
 OWN_CONTEXT_FIELDS = {"from", "id", "forwarded", "frequently_forwarded"}
 PICTURE_KINDS = ("image/jpeg", "image/png")
@@ -122,6 +124,25 @@ class Route(abc.ABC):
     def show_typing(self, message_id: str) -> None:
         return None
 
+    def shown_at(self, message_id: str) -> int | None:
+        return None
+
+
+class ShowsTimes(Route):
+    def __init__(self):
+        self.shown: dict[str, int] = {}
+        self.shown_lock = threading.Lock()
+
+    def note_shown(self, shown: list[tuple[str, int]]) -> None:
+        with self.shown_lock:
+            for message_id, shown_at in shown:
+                self.shown[message_id] = min(shown_at, self.shown.get(message_id, shown_at))
+            for message_id in list(self.shown)[:-MOST_SHOWN_KEPT]:
+                del self.shown[message_id]
+
+    def shown_at(self, message_id: str) -> int | None:
+        return self.shown.get(message_id)
+
 
 class RefuseRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, request, response, code, message, headers, new_url):
@@ -175,12 +196,22 @@ def incoming_from(message: dict) -> Incoming | None:
                     is_classified, as_text(context.get("id")))
 
 
-def messages_in(payload, phone_id: str) -> list[Incoming]:
+def values_in(payload, phone_id: str) -> list[dict]:
     changes = [as_dict(change) for entry in as_list(as_dict(payload).get("entry")) for change in as_list(as_dict(entry).get("changes"))]
     values = [as_dict(change.get("value")) for change in changes if change.get("field") == "messages"]
-    ours = [value for value in values if as_dict(value.get("metadata")).get("phone_number_id") == phone_id]
-    found = [incoming_from(as_dict(message)) for value in ours for message in as_list(value.get("messages"))]
+    return [value for value in values if as_dict(value.get("metadata")).get("phone_number_id") == phone_id]
+
+
+def messages_in(payload, phone_id: str) -> list[Incoming]:
+    found = [incoming_from(as_dict(message)) for value in values_in(payload, phone_id) for message in as_list(value.get("messages"))]
     return [message for message in found if message is not None]
+
+
+def shown_in(payload, phone_id: str) -> list[tuple[str, int]]:
+    statuses = [as_dict(status) for value in values_in(payload, phone_id) for status in as_list(value.get("statuses"))]
+    return [(status["id"], int(status["timestamp"])) for status in statuses
+            if status.get("status") in SHOWN_STATUSES and 0 < len(as_text(status.get("id"))) <= MOST_ID_CHARS
+            and re.fullmatch(r"[0-9]{1,12}", as_text(status.get("timestamp")))]
 
 
 def is_file_address(address: str) -> bool:
@@ -191,10 +222,11 @@ def is_file_address(address: str) -> bool:
         return False
 
 
-class OfficialRoute(Route):
+class OfficialRoute(ShowsTimes):
     window_seconds = DAY_SECONDS
 
     def __init__(self, token: str, phone_id: str, app_secret: str, verify_token: str, version: str, host: str, port: int):
+        super().__init__()
         self.token, self.phone_id, self.app_secret, self.verify_token = token, phone_id, app_secret, verify_token
         self.base, self.address = f"{GRAPH}/{version}", (host, port)
 
@@ -359,7 +391,9 @@ def webhook_handler(route: OfficialRoute, take: Take) -> type:
                 log.warning("turned away a webhook call without a right signature")
                 return self.answer(401)
             try:
-                found = messages_in(json.loads(body), route.phone_id)
+                payload = json.loads(body)
+                found = messages_in(payload, route.phone_id)
+                route.note_shown(shown_in(payload, route.phone_id))
             except (ValueError, RecursionError):
                 return self.answer(400)
             try:

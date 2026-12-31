@@ -261,7 +261,7 @@ class TheAgentLoopHolds(WithAHolding):
     def turn(self):
         return types.SimpleNamespace(config=ON, is_unproven=False, run=types.SimpleNamespace(background=False, task=None), revision_offered=False,
                                      requested=set(), context={}, recent_tools=(), allowed_sends=[], rules={}, approvals=False,
-                                     chat_approved=None, memory_changes=agent_loop.memory_facts.ModelChanges())
+                                     chat_approved=None, messages=[], agreed_addresses=[], memory_changes=agent_loop.memory_facts.ModelChanges())
 
     def test_a_native_delete_is_held(self):
         with unittest.mock.patch.object(agent_loop, "run_native_safely", return_value=("Deleted note 3.", None)) as native:

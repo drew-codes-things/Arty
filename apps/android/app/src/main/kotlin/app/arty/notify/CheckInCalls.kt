@@ -27,6 +27,7 @@ import app.arty.core.ArtyException
 import app.arty.core.CheckInNotice
 import app.arty.core.CheckInWaiting
 import app.arty.core.CheckIns
+import app.arty.core.HiddenText
 import app.arty.core.NotificationCategory
 import app.arty.core.RingConditions
 import app.arty.core.RingTurn
@@ -126,10 +127,10 @@ object CheckInCalls {
         return RingConditions(
             isAllowed = canRing(context),
             isQuietNow = isQuietNow,
-            isInCall = isInArtyCall || isInPhoneCall(context),
+            isInCall = isInArtyCall || isInPhoneCall(context) || Announcements.isQuiet,
             isPhoneSilent = audio.ringerMode != AudioManager.RINGER_MODE_NORMAL || filter > NotificationManager.INTERRUPTION_FILTER_ALL,
             isAnotherRinging = id != null && ringTurn.isTakenByAnother(id, SystemClock.elapsedRealtime()),
-            wasPutOff = wasPutOff,
+            wasPutOff = wasPutOff || Announcements.isQuiet,
         )
     }
 
@@ -163,7 +164,7 @@ object CheckInCalls {
     }
 
     private fun stopForPhoneCall(context: Context, waiting: CheckInWaiting) {
-        val cutShort = ringTurn.cutShortWhen(waiting.id, { isInPhoneCall(context) }, SystemClock::elapsedRealtime, Thread::sleep) ?: return
+        val cutShort = ringTurn.cutShortWhen(waiting.id, { isInPhoneCall(context) || Announcements.isQuiet }, SystemClock::elapsedRealtime, Thread::sleep) ?: return
         clear(context, cutShort.id)
         ringLater(context, cutShort)
     }
@@ -203,7 +204,7 @@ object CheckInCalls {
         ringTurn.begin(waiting, SystemClock.elapsedRealtime() + ringMs)
         val declined = CheckInReceiver.afterRing(context, waiting, System.currentTimeMillis() + ringMs)
         return NotificationCompat.Builder(context, RING_CHANNEL)
-            .setContentTitle(waiting.title)
+            .setContentTitle(HiddenText.marked(waiting.title))
             .setContentText("Arty is calling")
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -218,12 +219,12 @@ object CheckInCalls {
     private fun message(context: Context, waiting: CheckInWaiting) = withButtons(
         context, waiting,
         NotificationCompat.Builder(context, NotificationCategory.Arty.channelId)
-            .setContentTitle(waiting.title).setContentIntent(start(context, waiting, byCall = false)).setAutoCancel(true),
+            .setContentTitle(HiddenText.marked(waiting.title)).setContentIntent(start(context, waiting, byCall = false)).setAutoCancel(true),
     )
 
     private fun quiet(context: Context, title: String, waiting: CheckInWaiting?): NotificationCompat.Builder {
         val entry = NotificationCompat.Builder(context, QUIET_CHANNEL)
-            .setContentTitle(title).setContentIntent(openPage(context)).setAutoCancel(true).setPriority(NotificationCompat.PRIORITY_LOW)
+            .setContentTitle(HiddenText.marked(title)).setContentIntent(openPage(context)).setAutoCancel(true).setPriority(NotificationCompat.PRIORITY_LOW)
         return if (waiting == null) entry else withButtons(context, waiting, entry)
     }
 

@@ -64,6 +64,20 @@ def test_the_archive_holds_plain_files_and_folders_sorted_without_links(stage, t
     assert not any(name.split("/")[0] == "models" for name in names)
 
 
+def test_pythons_library_is_packed_once(stage, tmp_path):
+    library, second_name = stage / "python/lib/libpython3.12.so.1.0", stage / "python/lib/libpython3.12.so"
+    library.write_bytes(b"library")
+    (stage / "python/lib/libpython3.so").write_bytes(b"a small one that names the other")
+    second_name.symlink_to(library.name)
+    packed(stage, tmp_path / "a.tar.gz")
+    names = [member.name for member in members_of(tmp_path / "a.tar.gz")]
+    assert [name for name in names if "libpython" in name] == ["python/lib/libpython3.12.so.1.0", "python/lib/libpython3.so"]
+    second_name.unlink()
+    library.rename(second_name)
+    packed(stage, tmp_path / "b.tar.gz")
+    assert "python/lib/libpython3.12.so" in [member.name for member in members_of(tmp_path / "b.tar.gz")]
+
+
 def test_the_same_folder_gives_the_same_bytes(stage, tmp_path):
     first, second = tmp_path / "a.tar.gz", tmp_path / "b.tar.gz"
     entry, _sizes = packed(stage, first)

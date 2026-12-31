@@ -3,8 +3,7 @@
 # ArtyBox in Arty's apps
 
 ArtyBox is a separate web client in [its own repository](https://github.com/drew-codes-things/ArtyBox) (Vite, TypeScript, three.js) that shows an animated VRM character and talks to the
-brain's chat API. The brain serves a built copy of it at `/artybox/`, the same way it serves the iPhone app at
-`/ios/`, so the page and the API share one origin and no CORS setup is needed. The built files are not committed.
+brain's chat API. The brain serves a built copy of it at `/artybox/`, so the page and the API share one origin and no CORS setup is needed. The built files are not committed.
 ArtyBox sends no `arty_thinking`, so its chats follow the `think` setting in `brain.json`, not the apps' Instant or
 Thinking switch.
 
@@ -48,7 +47,7 @@ two freely licensed defaults (see ArtyBox's NOTICE). The brain picks the charact
 
 All three routes need the API key, like every other `/v1/` call. When the folder holds more than one character,
 ArtyBox shows a Character picker and remembers the choice on the device. The Arty desktop app's ArtyBox window loads
-characters up to 256 MB from the folder or from disk; phones, the iPhone web app and browsers load up to 64 MB and
+characters up to 256 MB from the folder or from disk; phones and browsers load up to 64 MB and
 list bigger ones as too big for this device. Add-ons stay at 64 MB everywhere.
 
 The character lives under `/v1/`, not under `/artybox/`, so it has the same login as chat: away from home it needs the
@@ -87,7 +86,6 @@ Wyoming port, and the voice assistant needs the brain's address in `SATELLITE_AL
 |---|---|
 | Desktop | Tray menu > **ArtyBox** opens `/artybox/?native=1` of the brain the app is using in its own window |
 | Android | More > **ArtyBox** opens `/artybox/?native=1` in a WebView inside the app (text chat and hold-to-talk; when the WebView has no browser speech API, the app's own speech recogniser listens through a bridge, see below) |
-| iPhone | More > **ArtyBox** is a plain link to `/artybox/` on the same address as the web app |
 | iPhone app | More > **ArtyBox** opens `/artybox/?native=1` in a view of its own; Swift fetches every file and adds the key by the same path list as Android but without the memory panel (see below), and the phone's speech recogniser answers as `ArtyBoxVoice` |
 
 No key or Cloudflare token is ever put in an ArtyBox address, fragment included. Browsers keep visited addresses in
@@ -115,9 +113,9 @@ their history even after a page rewrites them, and follow redirects with the fra
 - **iPhone app**: it passes on `X-ArtyBox-Own-Page: 1` with the add-ons, but no address of the memory panel. Only Arty's owner may
   use that panel ([docs/API.md](../../docs/API.md#memory-panel)): with Arty's own key a request has to name its app in `X-Arty-Via`,
   and a change needs `If-Match`. This app passes neither on, and it can be set up with Arty's own key.
-- **iPhone**: the page reads the key and the Cloudflare service token the web app saved in the same origin's storage
+- **In a browser**: the page reads the key and the Cloudflare service token the start page saved in the same origin's storage
   (`arty.connection`) and keeps them for the session. It sends them as headers on the character, chat and job list requests, the
-  same way the web app does. An old `#arty=` fragment is removed from the address and ignored.
+  same way the start page does. An old `#arty=` fragment is removed from the address and ignored.
 
 ### Keeping to the brain that proved itself
 
@@ -134,8 +132,8 @@ The proof rules out a wrong or passive host on the network, for example the same
 It does not stop an active relay that forwards the proof to the real brain and then serves its own page: that is the
 same limit the native apps have on plain http. Use Arty's https address on networks you do not trust.
 
-### Away from home on the iPhone
+### Away from home in a browser
 
-Safari cannot add the Cloudflare service token to a page it opens, so `/artybox/` needs its own Access Bypass
-application, like `/ios/`. See [docs/cloudflare.md](../../docs/cloudflare.md#artybox-on-the-iphone). The desktop and
-Android apps do not need it.
+A browser cannot add the Cloudflare service token to a page it opens, so there `/artybox/` needs its own Access Bypass
+application. See [docs/cloudflare.md](../../docs/cloudflare.md#artybox-in-a-browser). The desktop, Android and iPhone
+apps do not need it.

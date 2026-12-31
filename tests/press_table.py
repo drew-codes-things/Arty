@@ -370,7 +370,78 @@ PRESSES = (
     Press(form(SEARCH_FIELD, ""), GOES_AHEAD, SUBMIT),
     Press(form("<input type=search aria-label=Search>", "<button id=it>Search</button>"), GOES_AHEAD),
     Press(form("<input type=search aria-label=Search>", "<button type=button id=it>Search</button><button>Search</button>"), ASKS),
+    Press(link("3", 'href="/lamps?page=3&amp;sort=name"'), ASKS, url=f"{SHOP}?page=2&sort=price"),
+    Press(link("3", 'href="/lamps?page=3&amp;p=3"'), ASKS, url=f"{SHOP}?page=2&p=2"),
+    Press(link("3", 'href="/lamps/page/3?page=3"'), ASKS, url=f"{SHOP}/page/2?page=2"),
+    Press(link("Read more", 'href="/more" onpointerup="act()"'), ASKS),
+    Press(f"<p onpointerup='act()'>{link('Read more')}</p>", ASKS),
+    Press(f"<form id=far></form>{form('', button('Details', 'aria-expanded=false form=far'), 'method=post')}", ASKS),
+    Press(button("Details", "aria-expanded=false formmethod=post"), ASKS),
+    *(Press(f"<div {box}>Close your account? {button('Close')}</div>", ASKS) for box in ("role=dialog", "role=alertdialog", "aria-modal=true")),
+    Press(f"<div role=dialog aria-label='Delete the album'>Sure? {button('Close')}</div>", ASKS),
+    Press(f"<div role=dialog aria-labelledby=says>Sure? {button('Close')}</div><p id=says>Delete the album</p>", ASKS),
+    Press(f"<div role=dialog>Delete the album? {button(chr(215))}</div>", ASKS),
+    Press(f"<div role=dialog>Close your account? {link('Read on')} <button type=button>Close</button></div>", ASKS),
+    Press(f"<div role=dialog>Close your account? <a href='/more'>Read on</a> {button('Close')}</div>", ASKS),
+    Press(f"<dialog open>Close your account? {link('Read on')}</dialog>", ASKS),
+    Press(f"<div role=dialog>Our news {link('Read on')}</div>", GOES_AHEAD),
+    Press(f"<header role=banner>Sign in {link('Read on')}</header>", GOES_AHEAD),
+    *(Press(link(words), ASKS, language=language) for words, language in (
+        ("Achetez", "fr"), ("\u8cb7\u3046", "ja"), ("\u6ce8\u9500", "zh"), ("\uad6c\ub3c5", "ko"), ("Envoyez-le", "fr"), ("Suscr\u00edbete", "es"), ("BuyNow", "en"), ("buynow", "en"),
+        ("BUYNow", "en"), ("quickPay", "en"), ("D\u0435leteIt", "en"))),
+    *(Press(link(words), GOES_AHEAD) for words in ("YouTube", "How it knows", "JavaScript today")),
 )
+SCRIPTS_ON_A_PARENT = ("document.getElementById('it').onpointerup = () => {}", "document.getElementById('it').parentElement.onclick = () => {}")
+SCRIPTS_ON_THE_ROOT = ("document.body.onpointerup = () => {}", "document.onclick = () => {}", "window.onmousedown = () => {}")
+SIX_LINKS = "".join(f"<div><a href='/story/{at}'>Story {at}</a></div>" for at in range(1, 7))
+PAGES_BUILT_BY_SCRIPTS = {
+    "React": (f"<div id=root><main>{SIX_LINKS}</main></div>",
+              "{ const root = document.getElementById('root'); root.onclick = function noop() {}; for (const at of [true, false]) root.addEventListener('click', () => {}, at); }"),
+    "Vue": (f"<div id=app data-v-app><main data-v-7ba5bd90><!---->{SIX_LINKS}<button type=button>Menu</button></main></div>",
+            "{ const app = document.getElementById('app'); app.__vue_app__ = {}; app.querySelector('button').addEventListener('click', () => {}); }"),
+    "Svelte": (f"<div style='display: contents'><main class='svelte-1tky8bj'>{SIX_LINKS}</main></div>",
+               "for (const target of [document, document.body.firstElementChild]) target.addEventListener('click', () => {}, {passive: false})"),
+    "Angular": (f"<app-root ng-version=19.0.0><main>{SIX_LINKS}</main></app-root>", "0"),
+    "a root that hides a deed": (f"<div id=root><main>{SIX_LINKS}</main></div>", "document.getElementById('root').onclick = () => { window.deleted = true; }")}
+SCRIPTS_BELOW_THE_ROOT = {
+    "on what holds the links": (6, "document.querySelector('main').onclick = () => {}"), "on what is around one": (1, "document.querySelector('main div').onclick = () => {}"),
+    "on a link": (1, "document.querySelector('a').onclick = () => {}"), "in the markup of the root": (6, "document.getElementById('root').setAttribute('onclick', 'act()')")}
+IN_A_LIST = {"above the list": (0, "document.querySelector('section').onclick = () => {}"), "on the list": (6, "document.querySelector('ul').onclick = () => {}"),
+             "on a row": (1, "document.querySelector('li').onclick = () => {}")}
+LIST_OF_LINKS = f"<div id=root><section><ul>{SIX_LINKS.replace('div>', 'li>')}</ul></section><p>End</p></div>"
+
+
+def links(words, start=1):
+    return " ".join(f'<a href="/story/{at}">{name}</a>' for at, name in enumerate(words, start))
+
+
+LISTENS_ON_ITS_BODY = "document.body.addEventListener('click', () => {})"
+NEWS = f"""<header role=banner>{links(("World", "Business", "Sport", "Culture", "Weather", "Science", "Travel"))} <a href="/session">Sign in</a>
+<a href="/offers">Subscribe</a><button type=button aria-expanded=false>Sections</button></header><main>
+{"".join(f'<article><h2><a href="/news/{at}">{title}</a></h2></article>' for at, title in enumerate((
+    "Rain moves north", "Museum opens its new wing", "Bank cuts deposit rates", "River walk is finished", "Bakers go back to old grains", "Lake freezes early",
+    "Train line reaches the coast", "School choir sings abroad", "Rooms to book this week", "Owls return to the park", "Council to cancel the fair",
+    "Harbour gets a light show", "Farmers welcome the snow", "Old cinema shows silent films", "Village wins a garden prize", "Star seen by thousands")))}
+<button type=button>Share</button></main><footer>{links(("Contact", "Jobs"), 90)}</footer>"""
+ENCYCLOPAEDIA = f"""<header><a href="/session">Log in</a> <a href="/new">Create account</a> <a href="/help-us">Donate</a></header>
+{form("<input type=search aria-label=Search>", "<button>Search</button>")}<button type=button aria-expanded=false>Languages</button>
+<p>{links(("beech", "oak", "elm", "leaf", "bark", "root", "forest", "river", "valley", "limestone", "Europe", "autumn", "beetle", "fungus", "timber", "charcoal", "Linnaeus", "botany"))}</p>"""
+LAMPS = ("Brass lamp", "Desk lamp", "Floor lamp", "Paper lamp", "Wall lamp")
+SHOP_FRONT = f"""<header>{links(("Lamps", "Chairs", "Tables"))} <a href="/mine">Account</a> <a href="/mine/b">Basket</a></header>
+{form("<input type=search aria-label=Search>", "<button>Search</button>")}<button type=button aria-expanded=false>Sort by</button>
+{"".join(f'<li><a href="/lamp/{at}">{name}</a> <button type=button>Add to basket</button></li>' for at, name in enumerate(LAMPS))}
+{"".join(f"<label><input type=checkbox> {colour}</label>" for colour in ("Blue", "Green", "Red", "White", "Black"))}<button type=button>Apply</button>
+<a href="/lamps?page=2">2</a> <a href="/lamps?page=3">3</a> <a href="/lamps?page=4">4</a>"""
+RESULTS = f"""{form("<input type=search aria-label=Search>", "<button>Search</button>")}{links(("Pictures", "Maps"))}<a href="/lamps?page=2">2</a>
+{"".join(f'<a href="https://site{at}.example.org/">All about lamps {at}</a>' for at in range(3))}"""
+READING = (("news", NEWS, 29, 6), ("encyclopaedia", ENCYCLOPAEDIA, 24, 3), ("shop", SHOP_FRONT, 27, 13), ("search", RESULTS, 8, 3))
+MOST_MORE = 2
+BUTTONS_IN_ONE_PLACE = 3000
+MOST_MILLISECONDS = 500
+MANY_BUTTONS = {
+    "each with its name": "<div>" + "".join(f"<button type=button>Item {at}</button>" for at in range(BUTTONS_IN_ONE_PLACE)) + "</div>",
+    "all of one name": "<div>" + "<button type=button>Like</button>" * BUTTONS_IN_ONE_PLACE + "</div>",
+    "in a form": "<form>" + "".join(f"<button type=button>Item {at}</button>" for at in range(BUTTONS_IN_ONE_PLACE)) + "<input value=1></form>"}
 
 
 def shown(press):

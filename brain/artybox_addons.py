@@ -1,11 +1,10 @@
 import logging
-import re
-import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import artybox_app
+import licence_grammar
 
 ADDONS_SEGMENTS = ["v1", "artybox", "addons"]
 OWN_PAGE_HEADER = "X-ArtyBox-Own-Page"
@@ -16,40 +15,15 @@ ITEM_KIND, ANIMATION_KIND = "item", "animation"
 BINARY_GLTF_2 = b"glTF" + (2).to_bytes(4, "little")
 UNKNOWN_LICENCE = "licence unknown"
 WORDS_FOR_UNKNOWN = frozenset({"unknown", UNKNOWN_LICENCE, "license unknown", "unknown licence", "unknown license",
-                               "no licence", "no license", "none", "n/a", "-", "?"})
-NOT_TO_BE_PASSED_ON = "licence doesn't say it may be passed on"
-WORDS_THAT_ALLOW_PASSING_IT_ON = (
-    r"mit(?= licen[cs]e| \d| c | copyright| or | and | by |$)", r"expat", r"cc ?(?:by|0|zero|pdm|pddc|attribution|sa|nc|nd|\d)", r"^cc$", r"creative ?commons",
-    r"public domain", r"no rights reserved", r"unlicense", r"wtfpl", r"0?bsd\d?", r"isc", r"zlib", r"x11", r"ncsa", r"postgresql", r"mpl", r"mozilla public",
-    r"^apache$", r"apache (?:software )?(?:licen[cs]e|v?[12])", r"apache org", r"[al]?gpl(?: ?v?\d\w*)?", r"gnu (?:affero |lesser |library )?general public", r"g?fdl",
-    r"ofl", r"open font licen[cs]e", r"eupl", r"boost software", r"bsl 1 0", r"artistic (?:licen[cs]e|[12])", r"odbl", r"pddl", r"cddl", r"cecill",
-    r"eclipse public", r"(?:epl|afl|osl|lal) \d", r"free art licen[cs]e", r"ms (?:pl|rl)",
-    r"(?:redistribution|sharing) (?:is )?(?:allowed|permitted)", r"(?:free|allowed|permitted) to (?:use and |copy and )?(?:share|(?:re)?distribute)",
-    r"you (?:may|can) (?:freely )?(?:share|(?:re)?distribute)", r"(?:may|can) be (?:freely )?(?:shared|(?:re)?distributed)",
-)
-WORDS_THAT_REFUSE_OR_DOUBT = (
-    "no", "not", "non", "never", "without", "cannot", "dont", r"\w+n t", "forbidden", "prohibited", "denied", "refused", "proprietary", "confidential",
-    "private", "except", "excepting", "excluding", "unless", "if", "permission", "ask", r"(?<!\d )only", "maybe", "perhaps", "probably", "possibly", "pending",
-    "revoked", "cancell?ed", "expired", "withdrawn", "within", "anything but", "instead of", "incompatible",
-    r"disallow\w*", r"ban(?:s|ned|ning)?", r"forbids?", r"prohibits?", r"den(?:y|ies)", r"refus(?:e|es|al)", r"restrict(?:s|ed|ions?)?", "barred", "blocked",
-    r"reject(?:s|ed)?", "illegal", "unlawful", r"unauthori[sz]ed", "void", "impossible",
-)
-REFUSALS_OF_SOMETHING_ELSE = (
-    "no rights reserved", r"no deriv\w*", "no modifications?", "(?:no|without) (?:any )?warranty", "(?:no|not for) commercial use",
-    "non ?commercial(?: use| purposes)?(?: only)?", "no attribution(?: required| needed)?", "attribution (?:is )?not (?:required|needed)",
-)
-SIGNS_THAT_ALLOW_PASSING_IT_ON = ("\U0001f16d", "\U0001f16e", "\U0001f10d")
-ALLOWS_PASSING_IT_ON, REFUSES_OR_DOUBTS, REFUSES_SOMETHING_ELSE = (
-    re.compile(rf"\b(?:{'|'.join(words)})\b", re.MULTILINE)
-    for words in (WORDS_THAT_ALLOW_PASSING_IT_ON, WORDS_THAT_REFUSE_OR_DOUBT, REFUSALS_OF_SOMETHING_ELSE))
-A_WORD = re.compile(r"[^\W_]+")
-A_QUESTION = re.compile(r"\?(?!\S)")
-PRINTABLE_BUT_INVISIBLE = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
+                               "no licence", "no license", "none", "tbd", "n/a", "-", "?"})
+NOT_TO_BE_PASSED_ON = ("licence doesn't say it may be passed on: \"{part}\" wasn't understood. "
+                       "Set the licence by its short name alone, such as CC-BY-4.0")
 WRONG_TYPE_REASON = "wrong type"
 UNREADABLE_REASON = "unreadable"
 GONE = "gone"
 LICENCE_FIELDS = ("licence", "license")
 AUTHOR_FIELDS = ("author",)
+NAME_FIELDS = ("name",)
 MAX_STATED_CHARACTERS = 200
 log = logging.getLogger("brain")
 
@@ -119,28 +93,8 @@ def shown_words(text: str) -> str:
 
 
 def says_something(words: str) -> bool:
-    visible = " ".join(PRINTABLE_BUT_INVISIBLE.sub("", words).split())
+    visible = " ".join(licence_grammar.PRINTABLE_BUT_INVISIBLE.sub("", words).split())
     return bool(visible) and visible.casefold() not in WORDS_FOR_UNKNOWN
-
-
-def without_refusals_of_something_else(words: str) -> str:
-    return " ".join(REFUSES_SOMETHING_ELSE.sub(" ", words).split())
-
-
-def plain_licence(text: str) -> str:
-    return unicodedata.normalize("NFKC", PRINTABLE_BUT_INVISIBLE.sub("", text)).casefold()
-
-
-def refuses_or_doubts(text: str) -> bool:
-    plain = plain_licence(text)
-    return bool(A_QUESTION.search(plain) or REFUSES_OR_DOUBTS.search(without_refusals_of_something_else(" ".join(A_WORD.findall(plain)))))
-
-
-def allows_passing_it_on(text: str) -> bool:
-    plain = plain_licence(text)
-    words = " ".join(A_WORD.findall(plain))
-    has_a_sign = any(sign in plain for sign in SIGNS_THAT_ALLOW_PASSING_IT_ON)
-    return has_a_sign or bool(ALLOWS_PASSING_IT_ON.search(f"{words}\n{without_refusals_of_something_else(words)}"))
 
 
 def stated(entries: list[dict], fields: tuple[str, ...]) -> list[str]:
@@ -148,10 +102,19 @@ def stated(entries: list[dict], fields: tuple[str, ...]) -> list[str]:
     return [words for words in (shown_words(value) for value in values if isinstance(value, str)) if says_something(words)]
 
 
-def licence_among(texts: list[str]) -> str | None:
-    if any(map(refuses_or_doubts, texts)):
-        return None
-    return next((text[:MAX_STATED_CHARACTERS] for text in texts if allows_passing_it_on(text)), None)
+def part_not_understood(texts: list[str], names: list[str]) -> str | None:
+    return next((part for text in texts if (part := licence_grammar.part_not_understood(text, names)) is not None), None)
+
+
+def licence_among(texts: list[str], names: list[str] | None = None) -> str | None:
+    return texts[0][:MAX_STATED_CHARACTERS] if texts and part_not_understood(texts, names or []) is None else None
+
+
+def why_held_back(texts: list[str], names: list[str]) -> str | None:
+    if not texts:
+        return UNKNOWN_LICENCE
+    part = part_not_understood(texts, names)
+    return None if part is None else NOT_TO_BE_PASSED_ON.format(part=licence_grammar.named_part(part))
 
 
 def entries_by_file(manifest: dict | None) -> dict[str, list[dict]]:
@@ -221,10 +184,9 @@ def manifest_or_failure(folder: Path, was_unread: bool) -> tuple[dict | None, bo
 def addon_of(found: artybox_app.Character, entries: dict[str, list[dict]]) -> Addon:
     about = entries.get(found.file, [])
     texts = stated(about, LICENCE_FIELDS)
-    licence = licence_among(texts)
-    why_held_back = None if licence else NOT_TO_BE_PASSED_ON if texts else UNKNOWN_LICENCE
+    names = [found.name, *stated(about, NAME_FIELDS)]
     author = next(iter(stated(about, AUTHOR_FIELDS)), None)
-    return Addon(found, licence, author and author[:MAX_STATED_CHARACTERS], why_held_back)
+    return Addon(found, licence_among(texts, names), author and author[:MAX_STATED_CHARACTERS], why_held_back(texts, names))
 
 
 def read_folder(now: FolderState, before: Reading, publish: Callable[[Reading], None]) -> Reading:

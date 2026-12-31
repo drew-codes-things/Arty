@@ -43,4 +43,26 @@ class ManifestPermissionsTest {
         val declared = Regex("android:(\\w+)=").findAll(File("src/main/res/xml/screen_service.xml").readText()).map { it.groupValues[1] }.toSet()
         assertEquals(setOf("accessibilityFlags", "canRetrieveWindowContent", "description"), declared)
     }
+
+    @Test
+    fun `nothing of the app is backed up or moved to another phone`() {
+        assertEquals(1, File("src").walkTopDown().count { it.name == "AndroidManifest.xml" })
+        for (rule in listOf("allowBackup=\"false\"", "fullBackupContent=\"false\"", "dataExtractionRules=\"@xml/data_extraction_rules\"")) {
+            assertTrue("android:$rule" in manifest.substringAfter("<application").substringBefore(">"), rule)
+        }
+        val rules = File("src/main/res/xml/data_extraction_rules.xml").readText()
+        for (way in listOf("cloud-backup", "device-transfer")) {
+            val kept = rules.substringAfter("<$way>").substringBefore("</$way>")
+            assertEquals(listOf("root", "file", "database", "sharedpref"), Regex("<exclude domain=\"(\\w+)\" />").findAll(kept).map { it.groupValues[1] }.toList(), way)
+        }
+        assertTrue("<include" !in rules)
+    }
+
+    @Test
+    fun `the live camera may use the camera, and a phone without one can still install the app`() {
+        assertTrue(declares("CAMERA"))
+        for (part in listOf("camera", "camera.autofocus")) {
+            assertTrue(manifest.contains("<uses-feature android:name=\"android.hardware.$part\" android:required=\"false\" />"), part)
+        }
+    }
 }

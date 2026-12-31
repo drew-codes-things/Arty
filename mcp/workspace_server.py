@@ -1885,6 +1885,20 @@ def drive_upload(name: str, folder_id: int = 0, data_base64: str = "", path: str
     return _own_app_result(_agent_json("app_upload", UPLOAD_SECONDS, name=name, parent_id=int(folder_id), **source))
 
 
+GMAIL_ACCOUNT_LOOK = "in:sent newer_than:1d"
+ACCOUNT_IN_A_GMAIL_TITLE = re.compile(r" - ([^\s@<>\"',;]+@[^\s@<>\"',;]+\.[A-Za-z0-9-]+) - [^@]*$")
+
+
+@tool(description=ONLY_FOR_APP_ACTIONS + "The address of the Gmail signed in on your desktop, and nothing of its emails. "
+                       "Answers JSON: address, empty when Gmail doesn't show it.")
+def gmail_account() -> str:
+    page = _gmail("gmail_list", query=GMAIL_ACCOUNT_LOOK, max=1)
+    if isinstance(page, str):
+        return page
+    found = ACCOUNT_IN_A_GMAIL_TITLE.search(str(page.get("title") or ""))
+    return json.dumps({"address": found[1] if found else ""})
+
+
 def address_list(raw: str) -> list[str]:
     return [address for address in re.split(r"[,;\s]+", raw or "") if address]
 
@@ -1953,7 +1967,7 @@ def linkedin_posts(profile: str = "me", max_posts: int = 20, include_reposts: bo
 def browser_download(target: str) -> str:
     """Download a file: give a link/button (number or visible text) to click, or a direct file URL.
     The file is saved in ~/Downloads on your computer; read it with read_document."""
-    return _browser("download", target=target)
+    return _browser("download", target=target, **approved_press())
 
 
 @tool()
@@ -1968,10 +1982,11 @@ ONLY_FOR_ASKING = "Used inside Arty's own check before it acts on a page; not a 
 
 
 @tool(description=ONLY_FOR_ASKING + "The open page's address, and the name and kind each numbered item has now. Answers JSON.")
-def browser_listed() -> str:
-    answer = _agent_json("listed", SIGHT_SECONDS, **asking_words())
+def browser_listed(target: str = "", keys: str = "") -> str:
+    asked = {name: value for name, value in (("target", target), ("keys", keys)) if value}
+    answer = _agent_json("listed", SIGHT_SECONDS, **asked, **asking_words())
     return answer if isinstance(answer, str) else json.dumps({**{key: answer.get(key) for key in ("url", "names", "kinds")},
-                                                                    **{key: answer[key] for key in ("moved", "focus") if answer.get(key)}}, ensure_ascii=False)
+                                                                    **{key: answer[key] for key in ("moved", "focus", "looks", "hears_keys", "sends", "details", "ties", "unseen") if answer.get(key) is not None}}, ensure_ascii=False)
 
 
 ONLY_FOR_SIGHT = "Used inside Arty's own clicking by sight, which checks and asks first; not a tool to call yourself. "

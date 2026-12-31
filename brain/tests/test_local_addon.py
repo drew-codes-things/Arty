@@ -30,7 +30,7 @@ class FakeAddon:
     def attach(self, host):
         self.attached.append(host)
 
-    def turn(self, messages, requested_model, client_tools=None, skip_groups=(), on_text=None):
+    def turn(self, messages, requested_model, client_tools=None, skip_groups=(), on_text=None, client=""):
         self.turns.append(requested_model)
         return ("handled", [], {}, None) if requested_model == EXTRA["id"] else None
 

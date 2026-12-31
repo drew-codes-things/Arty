@@ -205,7 +205,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, home_engine.whole_chat(engine, body))
         with home_engine.chat_answer(engine, body, True) as response:
             self.start("application/x-ndjson")
-            for line in engine_wire.streamed_answer(home_engine.events_in(response), str(body.get("model") or "")):
+            for line in engine_wire.streamed_answer(home_engine.events_in(response), str(body.get("model") or ""), body.get("tools")):
                 self.send_line(line)
 
     def passed_on(self, engine: Engine, method: str, path: str, data: bytes) -> None:

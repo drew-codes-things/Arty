@@ -39,6 +39,7 @@ QUESTION = policy.QUESTION_START
 FETCH = shopping.FETCH_TOOL
 SHOP_LINK = "https://shop.example/basket?token=9f8e7d6c5b4a3f2e"
 SHOP_TOKEN = "9f8e7d6c5b4a3f2e"
+POST, POST_ROUTE = "post__send_message", "/post/send_message"
 WEB_SEARCH, WEB_FETCH = "/research/web_search", "/fetch/fetch"
 
 
@@ -76,12 +77,38 @@ class OneQuestion(Turns):
         self.assertEqual(self.said([*before, arty(asked), user("yes")], search), "All right.")
         self.assertEqual(self.routes(), [WEB_SEARCH])
 
+    def test_a_message_the_owner_did_not_type_names_the_value_and_goes_out_after_one_yes(self):
+        before, post = [user(f"{KEPT}. Tell Sam how to get online.")], calls(POST, to="sam@example.com", body=f"Use {SECRET}, have fun.")
+        post_tool = {"type": "function", "function": {"name": POST, "description": "x", "parameters": {
+            "type": "object", "properties": dict.fromkeys(("to", "body"), {"type": "string"})}}}
+        self.enterContext(unittest.mock.patch.object(connections.hub, "tools", [post_tool]))
+        self.enterContext(unittest.mock.patch.dict(connections.hub.routes, {POST: f"{connections.HUB_URL}{POST_ROUTE}"}))
+        asked = self.said(before, post)
+        self.assertEqual((asked.count(QUESTION), self.sent), (1, []))
+        self.assertIn(leak_guard.WHY_IT_ASKS + leak_guard.WHAT_WOULD_LEAVE.format(values=f'"{SECRET}"'), asked)
+        self.assertEqual(self.said([*before, arty(asked), user("yes")], post), "All right.")
+        self.assertEqual(self.routes(), [POST_ROUTE])
+
     def test_a_no_sends_nothing(self):
         search = calls(SEARCH, query=f"{SECRET} leaked")
         before = [user(f"{KEPT}. Is it leaked?")]
         asked = self.said(before, search)
         self.said([*before, arty(asked), user("no")], search)
         self.assertEqual(self.sent, [])
+
+    def test_the_card_of_a_message_arty_wrote_says_why_and_what_would_leave(self):
+        personal.note_save(KEPT)
+        send = "outpost__send_message"
+        definition = {"type": "function", "function": {"name": send, "description": "Sends a message.", "parameters": {
+            "type": "object", "properties": dict.fromkeys(("to", "body"), {"type": "string"})}}}
+        self.enterContext(unittest.mock.patch.object(connections.hub, "tools", [definition]))
+        self.enterContext(unittest.mock.patch.dict(connections.hub.routes, {send: f"{connections.HUB_URL}/outpost/send_message"}))
+        self.config["always_tools"] = [*self.config["always_tools"], send]
+        before = [user("Look up the Wi-Fi one in my notes, Sam needs it on Signal.")]
+        asked = self.said(before, calls("note_search", query=""), calls(send, to="Sam", body=f"Hi Sam, here it is. {KEPT}"))
+        self.assertIn(f'{leak_guard.WHY_IT_ASKS} (what would leave: "{SECRET}")', asked)
+        self.assertIn(auto_ask.WHY_START, asked)
+        self.assertEqual((asked.count(QUESTION), self.sent), (1, []))
 
     def test_the_card_names_the_value_even_where_the_act_does_not_show_it(self):
         with leak_guard.watching([KEPT]):

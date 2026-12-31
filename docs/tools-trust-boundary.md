@@ -31,10 +31,15 @@ anything of the owner's ([Home voice](API.md#home-voice)). They are listed and t
 | `POST /hooks/alert`, `/hooks/notify` | the homelab's own watchers alerting you | `ALERT_TOKEN`; refused if it isn't set |
 | `/arty-files/{id}/{token}/{name}` | a converted file Arty made | the token in the link; files go after 24 hours |
 | `/authorise` | the page that approves a computer, with its script and style | static files only; the page asks for Arty's own key and sends it in a header, so a link or another site can't approve anything; it can't be framed and isn't stored |
-| `/ios/...` | the iPhone web app's files | static files only; the app asks for a key before it talks to Arty |
+| `/start` | the start page, with its scripts and style | static files only, the same for everybody; asking a question and making a QR code go through `/v1/` and need the key |
+| `/ios/...` | the page that says the web app has ended, and the worker that clears it from phones | static files only; it reads the chats and the waiting messages kept in that browser, saves them as a file on that device when asked, and sends nothing |
 | `GET /shared/{token}`, `/shared/{token}/files/{n}` | one finished result the owner chose to share, read only | a random 256-bit token per link (only its hash is kept), an expiry of at most 30 days, revoke; same 404 for unknown, run-out and revoked links; 60 views a minute per address |
 
 Everything else answers 401 without a key.
+
+On a Mac these routes and all others answer the Mac itself only, until `reach home` opens them to one network. Then a device outside the agreed address
+range, or on another network, gets no answer at all (`brain/home_reach.py`). The optional parts let the brain run programs from Homebrew's folder, so the
+account that owns that folder is trusted too ([the easy way](easy-install.md#macos)).
 
 ## Running a Tool Directly: `POST /v1/tools/{name}`
 
@@ -48,7 +53,8 @@ Everything else answers 401 without a key.
   - reads the current browser page first for the click, type, key press and upload tools, so it knows which site it is acting on,
     and asks the browser helper for the names of the numbered things, apart from the page's text;
   - works out whether the action needs approval under `approval` in `brain.json`. If it does, it answers 409 with
-    `type: needs_approval` and a `reason`.
+    `type: needs_approval` and a `reason`. For an action on a web page the yes has to bring that same `reason` back, or it
+    answers 409 again with the new one.
 - **`"approved": true` is trusted as the owner's answer.** The brain cannot tell whether a person really saw the
   reason, so any key holder can approve their own request. That is fine for the owner's own apps, which show the
   reason and only send `approved` after a tap. It is the reason a key must never go to anything you don't control.
@@ -79,24 +85,51 @@ What a yes covers. This is the one rule, for every app, model and kind of action
 1. A yes counts only as the owner's own typed words, never a recorded or played one, right after Arty's question, in the same chat.
 2. A yes to a card runs exactly the calls on that card, once; one changed letter, detail or step asks again and says why.
    For a click, typing or an upload on a page, an item's number and its words are the same target only when the page as last read lists that number and no second item of that name (`only_item` in `brain/policy.py`), at the question and at the yes. The same number asks again when it stands for another item, on another page, or in another row of items with one name. A row is known only by the names from the button of that name before it to the next one, so a counter there ("Like 5" that became "Like 6") asks again too: it looks just like "Invoice 5" and "Invoice 6", which are two rows.
+   "Once" belongs to the asking, not to the words (`brain/new_asking.py`). A yes that was used counts again only when Arty itself asked again
+   afterwards, in exactly this chat, and neither the question nor the yes came with a turn id that was there at an earlier use. Without
+   turn ids for all of them the new question has to come more than 30 minutes after the last use, because an app that repeats a whole
+   chat makes Arty ask again without a person. Until then, and for every repeat, Arty says when it did it, with the day if that wasn't today.
 3. A yes to an offer in words covers only what its one question itself names: the act, its target and its values. Words beside the question or a second question cover nothing. In an offer to add, save, move or tick off something, "it", "that" and "them" stand for the whole of what the owner's own typed message just before the offer named, never for a page, a mail, a file or another person, and never in an offer to delete, send or share.
    The order of the words counts, and a left-out "every", "next" or "last" asks. A background job started this way may compare, research, look up, read, check, count, plan and summarise; any other step in it asks.
    A plain yes never covers losing what is in a file (`keeps_everything` in `brain/file_loss.py`, which every call passes). A write is covered when the file doesn't exist yet or all its lines stay in the same order. If that can't be known, or something would go, Arty asks and says so. It looks once per call and once more right before the write, for at most 3 seconds a message and 256 KB a file; a file that changed in between asks again. The write takes a checksum of what was last seen along (`X-Arty-Last-Seen`), and the tool server compares it in the write's own turn: a file that is different by then is left alone and asked about. After "I can't tell" no checksum goes along. The same holds for commands, uploads and copies fetched over an older one. Deleting is covered only when the question itself names what is deleted.
 4. A yes to a vague offer ("Shall I look into it?") covers looking, reading and searching, and no change.
 5. "Go on", "ja" and a thumbs up answer an offer, never a card; after steps without a word, "go on" continues the last request only.
+   A heart, clapping, a handshake or a smile alone answers only an offer to add or save something. Beside a yes they change nothing; a sign that can mean doubt or a no asks again.
 6. Quoted, forwarded or passed-on words, another person, and a reply to another message never give a yes.
+   Neither does a message without any word of the owner (empty, only a file, a recording heard as nothing), a no, or a yes in look-alike letters: every change asks then (`approves_nothing` in `brain/policy.py`). A message that says nothing leaves the card open.
 7. After a no, a correction or any other message in between, the older question is closed and is asked again.
 8. Several yeses in a row are one yes each; a second change in the same turn asks with its own card.
 9. A press in a browser, a batch and "undo that" are calls like any other: what the card showed, and nothing it has become since.
 10. A background job starts only on an order that asks for one, and has no more rights than the chat: every change to a file, a command or something kept waits for its own Approve button, and so does every change of a job started after a yes or beside a quote. A small model asks before every change, on the same terms.
     A plugin never runs in a job, not even after a yes; the owner is told so.
 11. A time counts from the question that showed it. If it has passed when the yes comes, Arty asks again and names it.
-12. In a private chat a request is used up once its tool has run, and only a yes to Arty's own question reaches back to it.
+    A yes to an offered reminder or wake-up sets it at the moment the offer meant, once, in English or German. Another time in the
+    answer ("yes, but at 8") counts instead. After a page, a mail, a file or another person's words were read in the chat, a card asks.
+12. In a private chat a request is used up once its tool has run, and only a yes to Arty's own question reaches back to it. The same
+    words asked in a new chat are a new request, by the same measure as in rule 2.
 13. A tool Arty doesn't know to be read-only asks first, unless the order names the tool and everything it is given.
     The calling app's own tools count as unknown too.
 
+What needs no yes at all: a small step at home that you typed yourself (`brain/small_steps.py`). Ticking off or taking off list items, changing one entry in Arty's own calendar and ending one reminder run without a question when
+
+- you typed the whole message, up to 500 characters, with no quote, paste or passed-on text in it, and nothing from outside was read in the chat;
+- the item, entry or reminder is named in the message ("I got the soap, tick it off my shopping list", "move the vet to Wednesday"), or the message puts right what Arty made for you in your last three messages ("Actually I meant soya milk, not oat", "No, almond milk", "No wait, it's Wednesday, same time").
+  A correction needs a correcting word and the new thing, and holds nothing else: "No problem", "Oh, nice" and "I meant that seriously" are none;
+- all words of each thing you name fit the one that is changed: "tick the brown bread off" never ticks brown rice. An appointment, a reminder or an item that fits more than one asks which one, with day and time;
+- the thing stands with its verb. "Call the garage and cancel my appointment" ends no garage reminder, and "it" after another order asks;
+- the call does no more than that. Everything the message says has to be understood, in English or German; otherwise Arty asks. Of French and Spanish only plain ticks and moves
+  are understood ("Raye le savon de ma liste", "Mueve la cena al miércoles").
+
+A call that does more still asks: clearing a whole list, several items when one was named, a time or a name you didn't say. So does a repeat ("every Wednesday"), another day, another list, guests, or a job in place of a reminder that you didn't type, also when something is added.
+"Undo that" takes back all that the last turn made or changed on your lists, notes, reminders, deadlines and calendar, for two hours (`brain/kept_changes.py`): ticks, moves, renames, removals and cancelled reminders too. What was changed again since stays as it is,
+and something Arty added that you edited since is only removed after a question that names what would be lost. Only the turn talked about last counts: if its step was only asked, that question closes and nothing older is touched.
+This also holds for a turn that was stopped, failed or was cut off by a restart. When it isn't clear which turn was last, Arty says so and undoes nothing.
+A private chat takes back only what it did itself, and Arty names what it took back.
+ Where a smaller call does the job, such as ticking off one item instead of clearing the list, the model is refused once and told the smaller call. If it tries the same tool again in that turn, you get the card.
+Sending, sharing, money, files, commands, devices, settings and deleting notes or chats are not small steps and follow the rules above.
+
 `brain/tests/test_one_yes.py` holds this rule as a table: what was asked, what was said, what may run. Rules 11 and 12 are
-held by `test_exact_yes.py`, and rule 13 by `test_orders_without_a_target.py`.
+held by `test_exact_yes.py` and `test_agreed_time.py`, and rule 13 by `test_orders_without_a_target.py`.
 
 What the brain checks whatever the caller says:
 
@@ -115,6 +148,11 @@ What the brain checks whatever the caller says:
   drafts, Nextcloud uploads, and starting or scheduling background work. The reason ends "asked for after reading
   outside content", so text in a page or an email can't quietly make Arty act. Reading more is never held back. Both
   lists can be changed in `brain.json`; the defaults are in `brain/policy.py`.
+  Your own lists and Arty's own calendar are the exception (`brain/kept_origin.py`). Each list item and calendar entry keeps whether its words
+  could have come from outside. When every row that `list_add`, `list_done`, `list_show` or `calendar_events` shows is known to be yours, the turn isn't
+  marked, so "add wine to the list and remind me at five" needs no yes. A row saved after reading a page, beside a quote, by a job, from an invitation, from a meeting's action items or with words of recent chats marks it as before, and the mark goes along when
+  the row is moved, merged or renamed. A calendar read by its private link counts as outside unless you said in `bin/set-calendar` that it is your own, and an entry in it that someone else organised counts as outside either way,
+  and so does every open row that was kept before Arty recorded this, until it is gone.
 - **Outside words, private things and an outside change together always ask.** The brain notes each source a turn
   touches: outside words (a page, an email, a document, a passed-on message) and private things (memory, mail, files,
   notes, the calendar). Once a chat holds both, every tool asks first unless `brain/known_tools.py` lists it, even when
@@ -128,7 +166,11 @@ What the brain checks whatever the caller says:
   turn starts, and through retries; a background step you said no to stays refused.
   - **An address is read the way the tool that gets it reads it**: without `https://`, starting with `//`, in capitals,
     with a user name, a port, a number for a host or wide characters, and `javascript:`, `data:` and `file:` too. It opens
-    without a card when you typed exactly that address or named the bare site, or when it is a known address.
+    without a card when you typed exactly that address or named the bare site, or when it is a known address. An address you typed
+    counts with or without `https://`, `www.` and a slash or full stop at the end (`is_typed_address` in `brain/policy.py`); the
+    site, the port, the path and everything after it have to be the same.
+    A site with letters that programs read in two ways (`ß`, the Greek `ς` and the two invisible joiners) only counts as typed when you typed
+    exactly those letters, and an address of more than 2,048 characters always asks.
   - **What makes an address known.** Your own words, a page, search or status result, and an address opened before
     anything private was in the chat. Text from a place the model can write to (lists, notes, memory, the calendar, tasks,
     mail and drafts, files, documents, recent chats) only counts for sites the model did not write itself while both kinds
@@ -209,6 +251,68 @@ What the brain checks whatever the caller says:
 
   Arty Desktop's own browser follows the same rule from the same file. The card shows the words and the address. A yes counts
   for one press of that one thing on that one address, once.
+  - The yes carries what was looked at: the address of the page, the thing itself as the browser helper keeps it, its words, the
+    words of the item it stands in, the address and method of its form, and every value that goes along, the hidden ones too. The
+    card begins with the address of the page and the address it is sent to, then the amounts and the receivers, before the name of
+    the button or anything else. The other fields follow, and it ends in a short mark of all that. A secret only shows
+    as "filled in"; more than twelve fields and hidden values are counted.
+    When a page gives a field another value to read out (`aria-valuetext`), the real one is shown and the other stands beside it.
+    What Enter sends is tied with the button it presses.
+    Without a form around it, the values are those of the dialog or of the whole page. Right before the press the helper compares it. When anything differs it presses nothing, says so in one sentence and
+    you are asked again. This holds for a card, a yes in the chat, a yes from the phone, a later yes and a yes after a restart.
+    A row whose words change by themselves, such as "3 minutes ago", therefore asks again too, once.
+  - Nothing is cut out of the words of an item or the values of a form. A long text is shortened with dots and its real length. A
+    secret shows as "filled in", or as "(hidden)" where it stands in the words of an item, in a name or in a list beside it.
+    A secret of one to three characters is hidden where it stands and wherever it stands alone, so a PIN "1" leaves "10" readable. A longer one hides the whole word it is found in.
+  - What may be shown of a value is decided in one place, in the page itself (`mayBeShown` in `click_rules.py`): the value of a
+    hidden field, a password, a code, a token or a card number never leaves the page, however short it is. Outside there is only the name of
+    the field and a random mark that tells whether the value changed. So no card, last message, job in the database, step list, log
+    or online model can get it. A visible field counts as secret by its type, by its names in many languages (password, PIN, TOTP, TAN,
+    code, token, card number and the like, but not a postcode or a currency code) or by a card number in it, also one written with
+    dots or spaces. That holds for text fields, editable parts and lists. An address a form or a link goes to is shown as host and path (with
+    `http://` when it isn't encrypted); when it carries more, the card says that the rest stays hidden.
+  - This covers what goes along with a press. The text of a page Arty reads, and the address of the page itself, are read as they stand.
+    A visible secret under a name nobody would expect is shown like any other value, and so is the value of a text field the page
+    draws invisibly: the card names it with "(not drawn on the page)", so that an amount can't be slipped in that way.
+  - The words around an item are read through shadow trees and through frames of the same site. A frame of another site can't be
+    read: the card says so, also when it stands outside a form, a key that goes there asks, and the yes is tied to the address the frame has. Outside a form and
+    outside the item it stands beside, that is the address in the markup, so an advert that moves on by itself doesn't make a yes too late.
+  - Everything a page wrote goes into the question through one function (`quoted` in `click_rules.py`): in quotes, without
+    letters that end the quote or can't be seen, with every run of blanks as one, and cut short. A page can still give a field a
+    name that isn't true; it stands in quotes then.
+  - When the look at the page fails, takes too long or comes back incomplete, the press is no ordinary one. If it may pay, send or
+    delete, or nobody can tell, it is refused and you can do it by hand. Anything else asks and says that Arty couldn't see what would be sent.
+  - When the page has changed again after the second yes, Arty doesn't ask a third time. It presses nothing and says that the page
+    keeps changing by itself, what changed, and that you have to press it yourself. Values that may be shown stand there whole up to 400
+    letters, all others only by the name of the field. A clock or a countdown in a form ends this way too. If you ask for it again, it starts from the
+    beginning. This holds in a chat, in a job, for calls over the API and in Arty Desktop. In a job it holds for the rest of the job, in Arty Desktop for the rest of the reply.
+    In a chat what the last card showed is kept in memory only, so after a restart Arty may not be able to name the change. A job
+    keeps it in the database with the job: the values that may be shown, and only the marks of the others.
+  - When you say yes to a press and Arty is about to open the same address again first, it reads the page that is still open instead. Loading it
+    again would put a new page in the place of the one you read, and your yes would be too late each time. An address you didn't type is
+    asked about once: that yes also covers opening the same address again in the same reply, with the same other values. While the page is
+    still open it is only read again. The yes covers no other address, no press and no typing, ends with the reply or a stop, and
+    doesn't count for an address that acts by being opened: that one asks each time.
+  - A part built by the page itself (a custom element) is named on the card as one that can't be read when it shows no words and no
+    open shadow tree, or when it is a field of the form whose value a script holds. Arty can't know about a closed shadow tree
+    inside an ordinary element or one with words of its own beside it, so those aren't mentioned and what is in them isn't tied.
+  - The brain, the browser helper on the PC and the tool server belong together, so update them together. While they don't match, nothing is
+    pressed blindly:
+    - **An older helper or tool server with a newer brain** can't say what it ties, or doesn't pass it on. A press that may pay, send or
+      delete, an upload, and anything the helper lists no name for is refused without a question. Arty tells you to update it and that you can do it
+      by hand until then. Only where it finds no items at all does a click by words go on as before. A press that does none of that works as
+      before; if it asks, the question says that the yes can't be tied.
+    - **An older brain with a newer helper and tool server** asks for the names without saying what is meant, and gives a yes without a mark.
+      The helper then refuses whatever acts, every upload, every press that needed a yes for its Enter or its key, and every key on a page that listens for keys, and says that
+      Arty has to be updated. Reading, scrolling, plain links and typing without sending work as before.
+    - A question a job asked before the update is not carried out after it. The job reads the page and asks again.
+    - A click by sight has a check of its own on both sides (a picture of the spot) and no part in this. The browser in Arty Desktop is
+      part of the app, so there both sides are always the same version.
+    - A program that talks to the helper directly and never asks for the names first is not taken for an older brain. It needs the
+      helper's own token for that.
+  - A dialog whose words act ("Close your account?") makes its Close button, its cross and the plain links in it ask.
+  - A single key such as `#` or `Delete` asks when the page listens for keys and no text field has the focus. Keys that only move,
+    such as Page Down, do not ask.
   - The browser on the PC first finds what would really be clicked and reads its full name. If that name has such a word and
     Arty gave only a part of it ("account" for "Delete account"), nothing is clicked and Arty is told the full name, so the
     question is about that. A number has to stand for what was last listed under it.
@@ -230,8 +334,16 @@ What the brain checks whatever the caller says:
     not cover, a name that two things share when Arty gives only the name, Enter in a field without a button, in a box of
     several lines or in a field with a key script in its own markup. A new line typed into a box of several lines is sent as
     Shift+Enter, so it never sends a message by itself.
+  - A script on something around a link makes the link ask when it sits between the link and the list, table or form around it, or
+    on anything below the root of the page when there is none. A script on the root itself (the body, the document, the window, or
+    the one box in the body that holds the page) does not count, because React puts an empty one there on every page. **This stays
+    open:** a hostile page can hide a deed behind a script on its root or above a list, and a link that looks plain then sets it off
+    without a question, just as with `addEventListener`.
   - Not seen: a link or an `aria-expanded` button whose words and address say something else than what it does, a script that a
-    page adds with `addEventListener`, and Enter while nothing on the page has the focus.
+    page adds to a link or to something around it with `addEventListener` (many sites keep one such script for the whole page, so
+    asking there would make every link ask), a shadow tree the page has closed, a custom field that keeps its value in a script,
+    a value the page changes while it sends, text in a form that is no field and not beside the button, a shortcut with Control, Alt or
+    Meta, and Enter while nothing on the page has the focus.
 - **Key presses on Arty's desktop** ask after reading and show the keys.
 - **Deleting a note after reading something asks, unless you named that note.** Once a page, an email or a file was read in the
   chat, Arty deletes a note without a question only when your latest message asks for it by its number ("delete note 3") or
@@ -366,7 +478,7 @@ own chat, a password told in a sentence ("the password is ...").
 **What is written down** goes through one scrubber, `brain/secret_scrub.py`: logs, error answers, saved turns, task results,
 notifications, ratings, fail cases, shares and exports lose keys, tokens, passwords, card numbers, bank account numbers and sort codes.
 Late answers, task results and notifications, which you read back, go by the same rule for keys as replies, so code in them stays whole;
-they also lose card and account numbers, PINs and passwords told in a sentence, unless you wrote them yourself (late answers and task results). Your own entries (notes, lists, calendar, reminders, memory) and work still waiting are kept as you wrote them.
+they also lose card and account numbers, PINs and passwords told in a sentence, unless you wrote them yourself (late answers and task results). Links to Arty's own files and shared pages stay whole there as long as they open, so you can still open them; logs and opened steps hide their key. Your own entries (notes, lists, calendar, reminders, memory) and work still waiting are kept as you wrote them.
 `brain/tests/test_every_writer_scrubs.py` lists every place that writes and why some don't scrub, and fails for a new one.
 
 ## Limits of the Checks

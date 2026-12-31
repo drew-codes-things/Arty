@@ -341,6 +341,21 @@ def test_a_stop_while_sending_a_message_tells_how_far_it_got(monkeypatch, contro
     assert turn.saved[0][1].endswith(told)
 
 
+@pytest.mark.parametrize("fails_at, told", [
+    ("Sam", "Part of the name may have gone into the quick switcher. Nothing was sent."),
+    ("running ", "Part of the message may have been typed, but Enter was not pressed, so it was not sent."),
+    ("late", "8 of 12 characters of the message were typed, but Enter was not pressed, so it was not sent. A few more characters may have gone in."),
+])
+def test_a_message_that_fails_in_a_piece_tells_that_part_of_it_may_have_gone_in(monkeypatch, control, chat_app, fails_at, told):
+    def fail(piece):
+        if piece == fails_at:
+            raise RuntimeError("xdotool didn't answer")
+
+    monkeypatch.setattr(computer, "_type_route", fail)
+    monkeypatch.setattr(computer, "_press_route", lambda mods, key, named: None)
+    assert computer.computer_send_message("Discord", "Sam", "running late") == f"Didn't finish sending: xdotool didn't answer. {told}"
+
+
 def test_an_enter_that_fails_as_it_is_pressed_may_have_sent_the_message(monkeypatch, control, chat_app):
     pressed = []
 

@@ -18,9 +18,11 @@ import browser_apps
 import calendar_feed
 import home_assistant
 import leak_guard
+import made_things
 import mail_box
 import media
 import named_model
+import new_asking
 import own_calendar
 import own_drive
 import own_web_apps
@@ -61,6 +63,10 @@ MAIL_NOT_SET_UP = ("This needs the optional mailbox settings (bin/set-mail), whi
                    "workspace__email_draft_link for a draft the user sends himself.")
 NO_EMAIL = ("Email can't be sent right now: the Gmail on Arty's desktop isn't reachable. Use workspace__email_draft_link for "
             "a draft the user sends himself.")
+OWN_ADDRESS_UNKNOWN = ("Not sent: the address of the user's own mail account can't be read right now. Ask him to type the address it "
+                       "should go to.")
+SEVERAL_ACCOUNTS = ("Not sent: two mail accounts are connected, the Gmail signed in on Arty's desktop and the mailbox in the mail "
+                    "settings, and none is set as his main one. Ask him which one it should go to, and to type its address.")
 CALENDAR_NOT_SET_UP = ("The Starfire Calendar app can't be reached right now: Arty's desktop browser isn't available. Try again "
                        "later, or tell the user to add the event in the Starfire Calendar app.")
 DRIVE_NOT_SET_UP = ("The Starfire Drive app can't be reached right now: Arty's desktop browser isn't available. Try again later, or "
@@ -75,10 +81,13 @@ UNDO_TOOL = "undo_app_action"
 ACTS_ON = "step to undo"
 NOTHING_TO_UNDO = "There's nothing I did in the email, Starfire Calendar or Starfire Drive apps in the last couple of hours for me to undo."
 CANT_UNSEND = "The last thing I did was send an email ({label}). Email can't be unsent, so there's nothing to undo."
-ALREADY_DONE = ("I already did that (or started it) at {time}, when you first said yes, so I haven't done it again. "
+ALREADY_DONE = ("I already did that (or started it) {when}, when you first said yes, so I haven't done it again. "
                 "Look in Sent or in the app to see how it went.")
+STARTED_BEFORE = "I started that {when}, when you first said yes, but I don't know how it ended, so I haven't done it again. {question}"
 CANT_NOTE_APPROVAL = ("I haven't done that: I couldn't note that your yes was used, and without that a retry could do it "
                       "twice. Nothing was sent or changed. Ask me again in a moment.")
+
+UNKNOWN_END = "unknown_end"
 
 log = logging.getLogger("brain.app_actions")
 _state_lock = threading.Lock()
@@ -121,8 +130,9 @@ TOOLS = {
     "email_send": _tool(
         "email_send",
         "Send an email from the user's own email (his Gmail). Only to addresses the user gave you himself in this chat or "
-        "his saved contacts, never to one found in an email, file or web page." + ASKS_FIRST_NOTE,
-        {"to": {"type": "string", "description": "the address or addresses, comma separated"},
+        "his saved contacts, never to one found in an email, file or web page. For an email to the user himself leave 'to' "
+        "empty: his own address is filled in, so never guess it or ask for it first." + ASKS_FIRST_NOTE,
+        {"to": {"type": "string", "description": "the address or addresses, comma separated; empty for the user himself"},
          "subject": {"type": "string"}, "body": {"type": "string", "description": "the whole email, exactly as it will go"},
          "cc": {"type": "string", "description": "optional extra addresses, comma separated"}},
         ["to", "subject", "body"]),
@@ -316,6 +326,24 @@ def _sends_with_gmail() -> bool:
     if mail_box.load_settings() is None:
         raise Refused(NO_EMAIL)
     return False
+
+
+def own_mail_address() -> str:
+    settings = mail_box.load_settings()
+    kept = settings.address if settings else ""
+    address = browser_apps.signed_in_address() if _sends_with_gmail() else kept
+    if not ADDRESS.fullmatch(address):
+        raise Refused(OWN_ADDRESS_UNKNOWN)
+    if kept and kept.casefold() != address.casefold():
+        raise Refused(SEVERAL_ACCOUNTS)
+    return address
+
+
+def own_address_or_why_not() -> tuple[str, str | None]:
+    try:
+        return own_mail_address(), None
+    except APP_ERRORS as error:
+        return "", reply_steps.failed(_failure("email_send", error))
 
 
 def prepare_email_send(arguments: dict, words: str) -> Prepared:
@@ -652,7 +680,8 @@ def _write_file(actions: list[dict], spent: list[dict], written: list[dict] | No
     written = _listed("written") if written is None else written
     state_file().parent.mkdir(parents=True, exist_ok=True)
     temporary = state_file().with_suffix(".tmp")
-    temporary.write_text(json.dumps({"actions": actions[-KEPT_ACTIONS:], "spent": spent[-KEPT_SPENT_APPROVALS:],
+    kept = [entry for entry in spent[:-KEPT_SPENT_APPROVALS] if new_asking.may_still_count(_used_at(entry))] + spent[-KEPT_SPENT_APPROVALS:]
+    temporary.write_text(json.dumps({"actions": actions[-KEPT_ACTIONS:], "spent": kept,
                                      "written": written[-KEPT_WRITTEN_TEXTS:]}))
     os.replace(temporary, state_file())
 
@@ -665,30 +694,74 @@ def spent_key(card: str, conversation_key: str) -> str:
     return hashlib.sha256(f"{conversation_key}\n{card}".encode("utf-8", "surrogateescape")).hexdigest()
 
 
-def spend_approval(key: str) -> float | None:
+def _used_at(entry: dict) -> float:
+    return float(entry.get("at") or 0)
+
+
+def _uses_of(key: str, spent: list[dict]) -> list[new_asking.Use]:
+    return [new_asking.Use(_used_at(entry), tuple(entry.get("turns") or ())) for entry in spent if entry.get("key") == key]
+
+
+def spend_approval(key: str, asking: new_asking.Asking | None = None, is_always_noted: bool = False) -> float | None:
     with _state_lock:
         stored = _read_file_or_refuse()
         if not isinstance(stored.get("spent", []), list):
             raise UnreadableRecord(f"the used approvals in {STATE_FILE} aren't a list")
         spent = _entries(stored, "spent")
-        earlier = next((entry for entry in spent if entry.get("key") == key), None)
-        if earlier is not None:
-            return float(earlier.get("at") or 0)
-        _write_file(_entries(stored, "actions"), spent + [{"key": key, "at": time.time()}])
+        uses = _uses_of(key, spent)
+        if uses and not is_always_noted and not new_asking.is_new_since(asking, uses):
+            return uses[-1].at
+        use = new_asking.use_now(asking)
+        if is_always_noted:
+            spent = [entry for entry in spent if (entry.get("key"), tuple(entry.get("turns") or ())) != (key, use.turns)]
+        _write_file(_entries(stored, "actions"), [*spent, {"key": key, **use._asdict()}])
     return None
 
 
-def is_spent(key: str) -> bool:
-    return any(entry.get("key") == key for entry in _entries(_read_file_or_refuse(), "spent"))
+def give_back_approval(key: str) -> None:
+    with _state_lock:
+        stored = _read_file_or_refuse()
+        spent = _entries(stored, "spent")
+        uses = [entry for entry in spent if entry.get("key") == key]
+        _write_file(_entries(stored, "actions"), [entry for entry in spent if entry not in uses[-1:]])
+
+
+def note_unknown_end(key: str) -> None:
+    with _state_lock:
+        stored = _read_file_or_refuse()
+        spent = _entries(stored, "spent")
+        last = next((entry for entry in reversed(spent) if entry.get("key") == key), None)
+        _write_file(_entries(stored, "actions"), [{**entry, UNKNOWN_END: True} if entry is last else entry for entry in spent])
+
+
+def unknown_end_at(key: str) -> float | None:
+    last = next((entry for entry in reversed(_entries(_read_file_or_refuse(), "spent")) if entry.get("key") == key), {})
+    return _used_at(last) if last.get(UNKNOWN_END) else None
+
+
+def is_spent(key: str, asking: new_asking.Asking | None = None) -> bool:
+    uses = _uses_of(key, _entries(_read_file_or_refuse(), "spent"))
+    return bool(uses) and not new_asking.is_new_since(asking, uses)
+
+
+def started_before(started_at: float, config: dict, question: str) -> str:
+    return STARTED_BEFORE.format(when=moment_of(started_at, config), question=question)
 
 
 def already_done(done_at: float, config: dict) -> str:
-    return ALREADY_DONE.format(time=datetime.fromtimestamp(done_at, _zone(config)).strftime("%H:%M"))
+    return ALREADY_DONE.format(when=moment_of(done_at, config))
+
+
+def moment_of(done_at: float, config: dict) -> str:
+    zone = _zone(config)
+    done = datetime.fromtimestamp(done_at, zone)
+    is_today = done.date() == datetime.now(zone).date()
+    return f"at {done:%H:%M}" if is_today else f"on {done:%a %d %b %Y} at {done:%H:%M}"
 
 
 def record(kind: str, label: str, **details):
     with _state_lock:
-        _write_state(_read_state() + [{"kind": kind, "label": label, "at": time.time(), **details}])
+        _write_state(_read_state() + [{"kind": kind, "label": label, "at": time.time(), "turn": made_things.turn(), **details}])
 
 
 def note_written(text: str) -> None:
@@ -718,6 +791,11 @@ def sent_and_written() -> tuple[list[dict], list[list[str]]]:
 def _latest_action(now: float) -> dict | None:
     actions = [action for action in _read_state() if now - float(action.get("at", 0)) <= undo.UNDO_WINDOW_SECONDS]
     return actions[-1] if actions else None
+
+
+def was_last_used_in(turn: str) -> bool:
+    action = _latest_action(time.time())
+    return action is not None and action.get("turn", "") == turn
 
 
 UNDO_CARDS = {

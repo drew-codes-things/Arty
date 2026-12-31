@@ -170,12 +170,17 @@ class Program:
         self._loading.start()
 
     def _reach_and_load(self, home, voice, folder, answer):
-        from process import parts_setup
+        from process import parts_setup, starfire_model
 
         try:
             parts_setup.reach(home)
             parts_setup.keep(home, voice, folder)
+            starfire_model.settle(home)
             self._temporary = empty_temporary_folder(folder)
+        except starfire_model.NoModel as problem:
+            self._teller.tell(NOTE, problem.words)
+            answer(problem.why)
+            return
         except (parts_setup.NotSet, OSError) as problem:
             answer(getattr(problem, "why", parts_setup.DATA))
             return

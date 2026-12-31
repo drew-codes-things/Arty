@@ -4,6 +4,7 @@ from datetime import datetime
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
+import beside_files
 import calendar_feed
 import connections
 import crisis
@@ -11,6 +12,7 @@ import date_gap
 import model_levels
 import notify
 import personal
+import policy
 import reminder_replies
 import reminder_words
 import reply_wait
@@ -18,10 +20,11 @@ import safety
 import spoken_time
 import store
 import timing
+import undo
 from archive import message_text
 from prompting import local_zone
 from reminder_words import WHAT_TIME, WHICH_DAY, ReminderAsk
-from reply_rules import CHAT_APP, CLAIMED, PROMISE, REMIND_REQUEST, every_reminder, reminder_ask, without_app_notes
+from reply_rules import CHAT_APP, CLAIMED, PROMISE, REMIND_REQUEST, every_reminder, reminder_ask
 
 log = logging.getLogger("brain")
 
@@ -103,7 +106,7 @@ def ensure_reminder(conversation: list[dict], tools_used: list[str], answer: str
     """"Remind me ..." must never end with a reminder that was promised but not set: if the model didn't
     call schedule_task, set it here from the user's own words, or say plainly that it wasn't set."""
     users = [m for m in conversation if m.get("role") == "user"]
-    request = without_app_notes(message_text(users[-1])) if users else ""
+    request = beside_files.request_in(users[-1]) if users else ""
     if may_set and "schedule_task" not in tools_used and (change := change_to_the_last_reminder(conversation)):
         answer = change.reply if change.is_all_that_was_said or not answer else f"{answer}\n\n{change.reply}"
     if not REMIND_REQUEST.search(request) or "schedule_task" in tools_used:
@@ -205,7 +208,7 @@ def reminders_told(told: reminder_replies.Told) -> list[dict]:
 
 
 def when_it_was_asked_for(earlier: list[dict], message: str) -> str:
-    users = [without_app_notes(message_text(m)) for m in earlier if m.get("role") == "user"]
+    users = [beside_files.request_in(m) for m in earlier if m.get("role") == "user"]
     asked_at = next((place for place in range(len(users) - 1, -1, -1) if REMIND_REQUEST.search(users[place])), None)
     if asked_at is None:
         return ""
@@ -232,10 +235,11 @@ def change_to_the_last_reminder(conversation: list[dict], only_if_all_that_was_s
     said = [m for m in conversation if m.get("role") in ("user", "assistant") and message_text(m)]
     if len(said) < 2 or said[-1].get("role") != "user":
         return None
-    earlier, words = said[:-1], without_app_notes(message_text(said[-1]))
+    earlier, words = said[:-1], beside_files.request_in(said[-1])
     asked = message_text(earlier[-1])
     corrections, is_all = reminder_words.corrections_to_an_earlier_one(words, ASKED_AGAIN in asked)
-    if not corrections or only_if_all_that_was_said and not is_all:
+    drops_a_question = undo.is_request(words) and policy.asked_reason(asked) is not None
+    if not corrections or drops_a_question or only_if_all_that_was_said and not is_all:
         return None
     if ASKED_AGAIN in asked and WHICH_DAY not in asked:
         corrections = [answer if answer.cancels or names_a_time(answer.when) else answer._replace(when="") for answer in corrections]
@@ -291,7 +295,7 @@ def changed_reminder(row: dict, corrections: list[reminder_words.Correction], as
         cron, first, description = timing.parse_when(wanted.when, now.replace(tzinfo=None), zone)
     except ValueError as error:
         return STILL_SET.format(what=what, description=row["description"], question=f"I couldn't change it: {error}"), "schedule_task"
-    store.update_schedule(row["id"], cron=cron, description=description, next_run=first.replace(tzinfo=zone).timestamp(), attempts=0)
+    store.change_reminder(row["id"], cron=cron, description=description, next_run=first.replace(tzinfo=zone).timestamp(), attempts=0)
     log.info("changed reminder %s as the owner corrected it", row["id"])
     return f'Reminder changed: "{what}" ({description}).', "schedule_task"
 
@@ -328,7 +332,7 @@ def cancellable(active: list[dict], asked_for_reminders: bool, wanted: set[str])
 
 
 def cancel(row: dict) -> None:
-    store.update_schedule(row["id"], enabled=0, next_run=None)
+    store.change_reminder(row["id"], enabled=0, next_run=None)
     if is_reminder(row):
         reminder_replies.note_cancelled()
 

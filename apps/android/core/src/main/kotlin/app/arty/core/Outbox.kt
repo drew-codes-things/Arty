@@ -25,6 +25,11 @@ object Outbox {
 
     fun refusalMayHaveBeenTaken(error: ArtyException): Boolean = error.status in mayHaveBeenTaken
 
+    fun mayHaveArrived(error: ArtyException): Boolean = classifyFailure(error, Long.MAX_VALUE) == Delivery.UNSURE
+
+    fun classifyFailure(error: ArtyException, ageMs: Long, mayGoLater: Boolean): Delivery? =
+        classifyFailure(error, ageMs).let { if (it == Delivery.WAITING && !mayGoLater) Delivery.UNSURE else it }
+
     fun classifyFailure(error: ArtyException, ageMs: Long): Delivery? = when {
         error.status == NETWORK_FAILURE -> if (error.neverSent) Delivery.WAITING else Delivery.UNSURE
         error.status == CLOUDFLARE_GATEWAY_TIMEOUT -> Delivery.UNSURE

@@ -30,6 +30,7 @@ LEFT_MOUSE_DOWN = 1
 LEFT_MOUSE_UP = 2
 RIGHT_MOUSE_DOWN = 3
 RIGHT_MOUSE_UP = 4
+LEFT_MOUSE_DRAGGED = 6
 LEFT_BUTTON = 0
 RIGHT_BUTTON = 1
 CLICK_STATE_FIELD = 1
@@ -55,9 +56,10 @@ SEE_THROUGH_OWNERS = frozenset({"Dock", "Window Server"})
 SCREEN_LOCKED_KEY = "CGSSessionScreenIsLocked"
 SYSTEM_PROMPT_OWNERS = frozenset({"SecurityAgent", "coreautha", "CoreServicesUIAgent"})
 
+FRONT_PROCESS = "frontmost is true"
 FRONT_APP_SCRIPT = (
     'tell application "System Events"',
-    "set frontProcess to first application process whose frontmost is true",
+    f"set frontProcess to first application process whose {FRONT_PROCESS}",
     'set bundleId to ""',
     "try",
     "set bundleId to bundle identifier of frontProcess",
@@ -207,6 +209,25 @@ def click(x, y, screen_size=None, right=False, double=False):
             _post(quartz, event)
 
 
+def _left_mouse(kind, x, y, screen_size):
+    quartz = _controller()
+    event = quartz.CGEventCreateMouseEvent(None, kind, to_points(x, y, screen_size, screen_points()), LEFT_BUTTON)
+    quartz.CGEventSetIntegerValueField(event, CLICK_STATE_FIELD, 1)
+    _post(quartz, event)
+
+
+def move_to(x, y, screen_size=None):
+    _left_mouse(MOUSE_MOVED, x, y, screen_size)
+
+
+def drag_to(x, y, screen_size=None):
+    _left_mouse(LEFT_MOUSE_DRAGGED, x, y, screen_size)
+
+
+def left_button(is_down, x, y, screen_size=None):
+    _left_mouse(LEFT_MOUSE_DOWN if is_down else LEFT_MOUSE_UP, x, y, screen_size)
+
+
 def utf16_units(text):
     return len(text.encode("utf-16-le")) // 2
 
@@ -335,8 +356,24 @@ def front_app_command():
     return command
 
 
+def app_command(pid):
+    return [part.replace(FRONT_PROCESS, f"unix id is {int(pid)}") for part in front_app_command()]
+
+
+def named_window(window_id):
+    window = next((listed for listed in _normal_windows() if listed.window_id == str(window_id)), None)
+    if window is None:
+        return None
+    _pid, app, bundle_id = _named_app(app_command(window.pid))
+    return FrontWindow(app, window.title, bundle_id)
+
+
 def front_app():
-    finished = _ask(front_app_command(), ASK_SECONDS)
+    return _named_app(front_app_command())
+
+
+def _named_app(command):
+    finished = _ask(command, ASK_SECONDS)
     if finished.returncode != 0:
         if NOT_AUTHORISED_FOR_APPLE_EVENTS in (finished.stderr or ""):
             raise MacUnavailable(AUTOMATION_OFF)

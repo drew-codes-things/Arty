@@ -15,15 +15,17 @@ brain_settings_file() {
 }
 
 settings_file() {
-  python3 -I "$(dirname "$0")/arty-settings-file" "$1" "$CONFIG"
+  action=$1
+  shift
+  python3 -I "$(dirname "$0")/arty-settings-file" "$action" "$CONFIG" "$@"
 }
 
 read_brain_settings() {
   settings_file read
 }
 
-save_brain_settings() {
-  settings_file save
+set_brain_setting() {
+  settings_file set "$1" "$2"
 }
 
 engine_setting() {

@@ -5,6 +5,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import missing_parts
+import picture_command
+import program_errors
 from xml_stream import FileReadError
 
 PDF_TIMEOUT_SECONDS = 120
@@ -34,7 +37,7 @@ def run(command: list[str], what: str) -> subprocess.CompletedProcess:
     try:
         result = subprocess.run(limited(command), capture_output=True, timeout=PDF_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL)
     except FileNotFoundError:
-        raise FileReadError(f"{command[0]} isn't installed on the AI server, so {what} isn't possible") from None
+        raise FileReadError(f"{what} isn't possible: {missing_parts.in_words(command[0])}") from None
     except subprocess.TimeoutExpired:
         raise FileReadError(f"{what} took too long and was stopped") from None
     return result
@@ -44,8 +47,7 @@ def failure(result: subprocess.CompletedProcess, what: str) -> FileReadError:
     message = result.stderr.decode("utf-8", errors="replace").strip()
     if "password" in message.lower() or "encrypted" in message.lower():
         return FileReadError("that PDF is password protected, so I can't open it")
-    last = message.splitlines()[-1][:200] if message else "unknown error"
-    return FileReadError(f"{what} failed: {last}")
+    return FileReadError(f"{what} failed: {program_errors.last_line(message, result.args, 200)}")
 
 
 def check_is_pdf(path: str):
@@ -104,6 +106,6 @@ def rendered_page(path: str, number: int):
                           f"-sOutputFile={target}", path], "drawing the page")
         if result.returncode != 0 or not target.exists() or target.stat().st_size == 0:
             raise failure(result, "drawing the page")
-        if have("magick"):
-            run(["magick", str(target), "-resize", f"{PAGE_IMAGE_EDGE}x{PAGE_IMAGE_EDGE}>", str(target)], "shrinking the page picture")
+        if picture_command.find():
+            run(picture_command.words(str(target), "-resize", f"{PAGE_IMAGE_EDGE}x{PAGE_IMAGE_EDGE}>", str(target)), "shrinking the page picture")
         yield str(target)

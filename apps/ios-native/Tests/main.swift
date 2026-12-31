@@ -110,6 +110,13 @@ for outside in ["https://other.example/", "http://192.168.7.10:8081/ios/", "mail
     expect(opens(outside) == .openOutside, "\(outside) opens outside")
     expect(opens(outside, main: false) == .refuse, "\(outside) is refused in a frame")
 }
+
+expect(isCancelledLoad(domain: NSURLErrorDomain, code: NSURLErrorCancelled), "a cancelled load is no failure")
+expect(isCancelledLoad(domain: "WebKitErrorDomain", code: 102), "a load the link rules stopped is no failure")
+expect(!isCancelledLoad(domain: NSURLErrorDomain, code: NSURLErrorTimedOut), "a load that ran out of time is a failure")
+expect(!isCancelledLoad(domain: "WebKitErrorDomain", code: 101), "an address that can't be shown is a failure")
+expect(!isCancelledLoad(domain: NSURLErrorDomain, code: 102), "the code of WebKit counts only with its own domain")
+expect(!isCancelledLoad(domain: "WebKitErrorDomain", code: NSURLErrorCancelled), "the code of a cancelled load counts only with its own domain")
 for refused in ["javascript:alert(1)", "file:///etc/passwd", "about:blank", "data:text/html,x", "blob:arty-app://app/1", "arty-box://app/artybox/"] {
     expect(opens(refused) == .refuse, "\(refused) refused")
 }

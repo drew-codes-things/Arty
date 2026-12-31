@@ -24,6 +24,7 @@ HISS_DB = -45.0
 HISSY_LEAD_IN_SECONDS = 0.8
 LONG_BREATH_SECONDS = 1.5
 SECOND_SENTENCE_AT = 3.04
+HUM_DB = -42.0
 ROOMS = {
     "near": dict(delay=0.08, reverb=0.2, distortion=0.0),
     "living": dict(delay=0.2, reverb=0.35, distortion=0.1),
@@ -212,6 +213,14 @@ def test_without_any_reference_loud_sound_is_left_to_the_normal_listening_path()
     loud = scale_to_db(synthetic_speech(3.0, 9), -20.0)
     for frame in frames_of(loud):
         assert detector.feed(to_pcm(frame)) is None
+    assert detector.armed is False
+
+
+@pytest.mark.parametrize("warmup_ms", [0, 10])
+def test_without_a_warm_up_a_voice_is_still_left_alone_while_nothing_plays(warmup_ms):
+    detector = BargeInDetector(BargeInSettings(warmup_ms=warmup_ms))
+    quiet_then_loud = numpy.concatenate((ambient(numpy.random.default_rng(0), RATE), scale_to_db(synthetic_speech(3.0, 9), -20.0)))
+    assert not any(detector.feed(to_pcm(frame)) for frame in frames_of(quiet_then_loud))
     assert detector.armed is False
 
 
@@ -490,6 +499,40 @@ def test_a_new_level_lifts_the_floor_with_it_and_forgets_the_loud_frames_before_
     assert list(detector._floor_window) == pytest.approx([floor_db] * 40, abs=0.1)
 
 
+def humming(samples, seed, hum_db=HUM_DB):
+    time, rng = numpy.arange(samples) / RATE, numpy.random.default_rng(seed)
+    hum = sum(numpy.sin(2 * numpy.pi * 100 * tone * time + rng.uniform(0, 6)) / tone for tone in range(1, 7))
+    return scale_to_db(hum, hum_db)
+
+
+def answer_in_a_humming_room(detector, answer, drew=None, drew_at=3.0):
+    reply = arty_reply(answer)
+    echo = scale_to_db(speaker_to_mic(reply, numpy.random.default_rng(0), 0.08, 0.2, 1.0), ECHO_DB)
+    mic = echo + ambient(numpy.random.default_rng(answer), len(echo)) + humming(len(echo), answer)
+    if drew is not None:
+        start = int(drew_at * RATE)
+        mic[start:start + len(drew)] += drew
+    detector.reset_turn()
+    detector.play(wav_of(reply))
+    return next(((index + 1) * FRAME_SECONDS for index, frame in enumerate(frames_of(mic)) if detector.feed(to_pcm(frame))), None)
+
+
+def test_most_voices_softer_than_the_echo_are_heard_over_a_hum():
+    detector = BargeInDetector(speech=WebrtcSpeech())
+    assert [answer_in_a_humming_room(detector, answer) for answer in (1, 2)] == [None, None]
+    stops = [answer_in_a_humming_room(detector, 4, drew_speech(voice, over_echo_db=-3.0)) for voice in range(50, 55)]
+    assert sum(3.0 < (stopped_at or 0.0) < 4.0 for stopped_at in stops) >= 3
+
+
+def test_forgetting_the_room_forgets_its_hum():
+    detector = BargeInDetector()
+    answer_in_a_humming_room(detector, 1)
+    hum = humming(FRAME, 1)
+    assert detector.steady.level_without_it(hum) < level_db(hum) - 20
+    detector.forget_room()
+    assert detector.steady.level_without_it(hum) == pytest.approx(level_db(hum))
+
+
 def said_after_a_long_breath(seed, seconds):
     lead_in = numpy.zeros(int(LONG_BREATH_SECONDS * RATE))
     return numpy.concatenate((lead_in, arty_reply(seed, seconds - LONG_BREATH_SECONDS)))
@@ -504,3 +547,24 @@ def test_a_sentence_that_begins_with_a_long_breath_does_not_lose_the_room():
     for frame in frames_of(echo + ambient(numpy.random.default_rng(1), len(echo))):
         assert detector.feed(to_pcm(frame)) is None
         assert detector.delay.lag is not None
+
+
+def test_a_new_answer_does_not_judge_the_level_by_the_last_one():
+    detector, echo = BargeInDetector(), noise_at(-20.0, 1)
+    for _ in range(4):
+        detector.level.change(echo, echo)
+    detector.reset_turn()
+    assert detector.level.change(2 * echo, echo) == pytest.approx(2.0)
+
+
+def test_a_sentence_that_comes_later_and_softer_is_found_at_its_new_delay():
+    detector = warmed_up("near", speech=WebrtcSpeech())
+    known, moved_by = detector.delay.lag, 1600
+    reply = arty_reply(4, 3.0)
+    echo = scale_to_db(speaker_to_mic(reply, numpy.random.default_rng(0), 0.08, 0.2, 1.0), ECHO_DB - 9.0)
+    mic = numpy.concatenate((numpy.zeros(moved_by), echo)) + ambient(numpy.random.default_rng(1), moved_by + len(echo))
+    detector.reset_turn()
+    detector.play(wav_of(reply))
+    for frame in frames_of(mic[:RATE]):
+        assert detector.feed(to_pcm(frame)) is None
+    assert detector.delay.lag == pytest.approx(known + moved_by, abs=20)

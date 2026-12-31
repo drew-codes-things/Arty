@@ -1,0 +1,20 @@
+take_the_deploy_lock() {
+  local lock_state
+  coproc DEPLOY_LOCK { ssh "$PROXMOX" 'exec 9>>/run/arty-deploy.lock && { flock -n 9 && echo free || echo taken; } && exec cat >/dev/null'; }
+  deploy_lock_pid=$DEPLOY_LOCK_PID
+  read -r -t 60 lock_state <&"${DEPLOY_LOCK[0]:-none}" || lock_state=unknown
+  case "$lock_state" in
+    free) ;;
+    taken) echo "another deploy is running, so nothing was deployed. Wait until it has ended and deploy again" >&2; exit 1 ;;
+    *) echo "couldn't find out on $PROXMOX whether another deploy is running, so nothing was deployed" >&2; exit 1 ;;
+  esac
+  ssh() { stop_without_the_deploy_lock "ssh $*"; command ssh "$@"; }
+  scp() { stop_without_the_deploy_lock "scp $*"; command scp "$@"; }
+}
+
+stop_without_the_deploy_lock() {
+  local next_step=${1%%$'\n'*}
+  kill -0 "$deploy_lock_pid" 2>/dev/null && return
+  echo "the connection to $PROXMOX that keeps other deploys out has dropped, so this deploy stopped halfway, before: ${next_step:0:160}. Deploy again" >&2
+  exit 1
+}

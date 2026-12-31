@@ -75,6 +75,17 @@ def test_a_page_address_has_one_reading(url, plain, host, port):
     assert loaded(BRAIN_COPY).page_address(page.url) == page
 
 
+@pytest.mark.parametrize(("written", "compared"), [
+    ("stra\u00dfe.example", "stra%C3%9Fe.example"), ("stra\u1e9ee.example", "stra%E1%BA%9Ee.example"), ("\u03b1\u03c2.example", "%CE%B1%CF%82.example"),
+    ("\u0391\u03a3.example", "xn--mxa0b.example"), ("ga\u200crden.example", "ga%E2%80%8Crden.example"), ("ga\u200drden.example", "ga%E2%80%8Drden.example"),
+    ("strasse.example", "strasse.example"), ("B\u00fccher.example", "xn--bcher-kva.example"), ("\u03b1\u03c3.example", "xn--mxa0b.example")])
+def test_a_host_read_in_two_ways_is_compared_as_it_is_written(written, compared):
+    web_host = loaded(BRAIN_COPY)
+    page = web_host.page_address(f"https://{written}/x")
+    assert (web_host.host_to_compare(f"https://{written}/x"), page.url) == (compared, f"https://{compared}/x")
+    assert web_host.page_address(page.url) == page
+
+
 @pytest.mark.parametrize("url", [
     "evil.example://garden.example/", "ftp://garden.example/", "https://user@garden.example/", "https://garden.example\\@evil.example/",
     "https://garden.example/a b", "https://garden.example:0/", "https://garden.example:99999/", "javascript:alert(1)", "https://", "", None])

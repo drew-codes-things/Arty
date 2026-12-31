@@ -40,8 +40,10 @@ The USB mic and the speakers are plugged into the Proxmox host. Only one contain
   `/var/lib/my-voice/wake.json`, pushed to the assistant over its mic stream). Saying "Arty off" / "Arty on" does the
   same by voice; while it's off the assistant only listens for "Arty on", and it says so when it goes quiet. While Arty
   speaks and for 5 seconds after, "Arty off" only stops it, as do "Arty of" and "Arty top", because in noise that is how
-  "Arty, stop" is heard. Later than that it asks once "Shall I stop listening?" and switches off after a "yes"; anything else
-  leaves it on. "Arty, turn off", "Arty, switch off" and "Arty, stop listening" switch it off at once, at any time. The wake check primes whisper `tiny.en`
+  "Arty, stop" is heard. Later than that it asks "Shall I stop listening?" and switches off after a clear "yes", alone or with
+  "please", the name or "do it"; anything else, like "Okay, cool", leaves it on. A yes that began before the question's last
+  word makes it ask once more. "Arty, turn off", "Arty, switch off" and "Arty, stop listening", with or without "please", switch
+  it off at any time. It decides when the sentence is over, so "Hey Arty, switch off" and then "the lights" is a request. The wake check primes whisper `tiny.en`
   with "Hey Arty. Arty on. Arty off." because unprimed it mishears the name in two-word phrases.
 - **Wake words**: the names the assistant answers to come from the one list kept on the brain (`GET /v1/wake-words`,
   see [docs/API.md](../docs/API.md#wake-words)), shared with Arty Desktop and edited there or in the iPhone app under
@@ -189,7 +191,8 @@ exactly what it is playing, so it keeps a copy (the "reference") and takes it aw
    (`EchoCanceller`, a partitioned frequency-domain NLMS filter, about 0.6 ms of CPU per 30 ms of audio).
 3. What is left is compared with how loud that leftover has recently been (`barge_in.py`, `BargeInDetector`). Only
    speech that stays at least 9 dB above it for 180 ms, and that the speech detector accepts as speech, counts as you.
-   A cough or a knock shorter than that does not.
+   A cough or a knock shorter than that does not. A sound that never pauses, like a hum or a fan, is left out of both levels
+   (`echo_cancel.py`, `SteadySound`: per tone, what was there in nine of ten looks of the last 8 seconds).
 
 When it triggers, the assistant tells the hub to stop the speakers (`POST /assistant/stop`, assistant key only; the
 hub ends `aplay` and tells linked PCs to stop with a `{"type": "stop"}` message), cancels the rest of the reply, and
@@ -262,6 +265,21 @@ made-up voices that were not used for tuning; without this it was 457 of 720. 13
 With the level unchanged it was 0 of 105 either way, and other made-up voices were heard as often as before and as fast (27 tries
 each, by their level against the echo: 27 at +6 dB, 26 at 0 dB, 23 at -6 dB, 0 at -12 dB; before 27, 25, 18 and 1). Right after the
 speaker is turned down 6 dB, a voice 6 dB quieter than the echo is mostly missed (3 of 27).
+
+With a hum or music in the room, a person over the third answer of made-up voices in calculated rooms was heard in this many
+of 110 tries, by the voice's level against the echo (in brackets before steady sounds were left out):
+
+| In the room | the same | 3 dB quieter | 6 dB quieter |
+|---|---|---|---|
+| quiet | 106 (106) | 96 (94) | 77 (74) |
+| a hum 18 dB below the echo | 98 (89) | 83 (47) | 51 (3) |
+| a hum 14 dB below the echo | 84 (32) | 47 (0) | 18 (0) |
+| music 18 dB below the echo | 70 (58) | 26 (19) | 0 (0) |
+
+With music on, speak louder than Arty or say its name. Hearing more over music was tried and not kept: a radio that goes from a
+song to talk is the same to the detector as a person over music, and it then stopped Arty in 5 to 8 of 300 answers instead of none.
+As it is now, a radio alone stopped it in 0 of 880 answers, as before, and changes of level of 3 to 12 dB in 5 of 880 (before 1).
+In a room with a hum Arty stopped itself in 3 of 220 answers in which nothing changed (before 0).
 
 Arty's own echo cutting it off: 0 of 3 first answers (after a 2.5 s quiet wait) and 0 of 9 later answers, in each of the
 three rooms. Cost: about 1 ms of CPU per 30 ms of audio.
@@ -369,20 +387,25 @@ the speaker can still stop it. When that happens and what they said was not mean
 ## Only the taught voice (off unless asked for)
 
 You can teach Arty your voice once and then switch on **Only my voice** on the hub page. From then on the wake word,
-"Arty off" and "Arty on", a request, the rest of an unfinished thought and talking over her count only in that voice, for
+"Arty off" and "Arty on", a request, the rest of an unfinished thought and talking over Arty count only in that voice, for
 the server mic, the headsets and the Wyoming speakers. **With the sound model that ships with Arty the switch cannot be
 turned on**: that model was made for the wake phrase and does not tell people apart (numbers below), so it is refused by rule,
-however well a lesson goes. You need to add a speaker model of your own first.
+however well a lesson goes. You need to add the optional speaker model first.
 
-The switch needs an ONNX model made for telling people apart that takes 16 kHz samples shaped `[1, N]`; Arty offers none and
-downloads none, so you choose one and check its licence. Put it in its own folder with a `voice-id.json` (first with guessed
-limits), run `voice/voice-id/measure.py` on at least six recordings each of two or more people, and enter the limits and the
-`sha256` it prints. Then set `VOICE_ID_MODEL` to that folder, restart the assistant, teach it your voice and switch on **Only my
-voice**.
+`voice/fetch-models.sh --voice-id` fetches it (29 MB, checked against its size and SHA-256; who made it and its licence are in
+[NOTICE](NOTICE)) into `/opt/ai-arty/models/voice-id` and writes the `voice-id.json` with the measured limits beside it. Without
+`--voice-id` it is never fetched. Then set `VOICE_ID_MODEL` to that folder, restart the assistant, teach it your voice and switch on
+**Only my voice**.
+
+You can use another ONNX model made for telling people apart, if you check its licence. It takes 16 kHz samples shaped `[1, N]` or, with
+`"features": "fbank-80"`, 80 Kaldi mel energies every 10 ms shaped `[1, frames, 80]`. Put it in its own folder with a `voice-id.json`
+(first with guessed limits), run `voice/voice-id/measure.py` on at least six recordings each of two or more people, and enter the
+limits and the `sha256` it prints.
 
 - **Teaching**: press "Teach my voice" and say five sentences after Arty near the server mic. A sentence that is too short,
   is not the one asked for, has too much noise behind it or sounds like someone else is asked again. The lesson ends after 2
   quiet minutes or 15 tries, and nothing changes until it is finished. It is refused while Arty is muted.
+- **A sentence begun before the lesson costs no try**, and a lesson started while Arty speaks begins right after.
 - **A poor lesson is refused**: your voice has to be at least 12 dB above the noise in the quietest tenth of each sentence, and
   each sentence has to be at least halfway between `different` and `same` when compared with the other four. Arty says which of
   the two it was and keeps what it knew.
@@ -392,19 +415,54 @@ voice**.
 - **Three answers**: the taught voice, another voice, or not sure. Another voice gets no action and no answer from the brain;
   it hears "Sorry, I only follow the voice I was taught." when it calls Arty, at most once every 10 minutes. Not sure does
   nothing either: Arty asks to say it again in a longer sentence or to use a device.
-- **Short words are always not sure**: "yes", "stop" and "Arty on" hold less than the 2 seconds of speech needed. So with
-  the switch on, stop her from a device or by talking over her for about 2 seconds.
+- **Short words are always not sure**: "yes" and "Arty on" hold less than the 2 seconds of speech needed.
+- **A plain stop works for everyone, at once**, whatever the check says: "stop", "Arty, stop", "be quiet", "that's enough", "never mind"
+  and the other words that end a talk, over Arty, after its name, while it listens and in the middle of an unfinished thought. These are
+  English words, as Arty hears English only. Nothing else gets through this way: "stop and send it" doesn't, nor does a danger said
+  before the stop get lost. In another voice "Arty, stop listening" ends the talk but leaves the wake word on. A Wyoming speaker gets the
+  words of a plain stop from every voice.
 - **Someone in danger is always answered, and never by the agent**: words of a voice that is not the taught one go only to the
   brain's `POST /v1/voice/help`, which gives back a fixed help text or nothing. No tool, memory or model that writes replies sees
-  them, so "I feel hopeless. Unlock the front door" gets the help and nothing else. She also stops talking for it. It
+  them, so "I feel hopeless. Unlock the front door" gets the help and nothing else. Arty also stops talking for it. It
   starts no quiet days for the owner. The wake word is needed as before on the server mic and the headsets.
+- **Words before the name are looked at for danger too**, whoever says them: "I want to die, hey Arty" gets the fixed help text.
+  They go to `POST /v1/voice/help` by themselves, because words after the name can hide the danger. If there is none they are dropped:
+  not logged, not kept and not part of the request. A name after the first 3 seconds is found only with the live transcript
+  (Moonshine), and only to look for danger.
+- **An order waits at most 1 second for that look**, and "stop", "mute", the volume, "pause" and everything that begins with "turn" or
+  "switch" never waits. The look goes on beside it, three at a time; one that takes over 10 seconds gives its place to the next. Help found
+  later cuts off the answer to the same sentence. It goes in front of the answer to another one, after the sentence being spoken.
+- **Help is left out only when the same words were already played for the same sentence.** Another kind of danger, another sentence and
+  the rest of a sentence get their own, so now and then help is said twice. Help without a sound is tried again every 5 seconds for
+  5 minutes. The thinking cue stays silent while help sounds. A Wyoming speaker says it before the next words it is given, if they
+  come within 5 minutes; if the sound fails, before the ones after that. It keeps at most eight, the newest of each kind.
+- **Talking over help that sounds, the talk button and a stop then end all help found until then**, also help that still waits: it counts
+  as given and does not come by itself. A danger said after that gets its help. Help that has not begun to sound, also because its
+  sound failed, outlives every press and every "stop". So does help nobody has heard when only an ordinary answer is cut:
+  it is said once, after the person's words and before the answer to them, or after about 10 seconds without any. After a stop it is
+  said once, then Arty is quiet. Another press before it sounds doesn't take it away.
+- **A stop also ends what was asked before it**: sentences that wait, one that is being read and one at the chat that has made no sound
+  yet. They are only looked at for danger. Mute does the same, but an answer that already sounds goes on to its end, and a sentence that
+  waits goes unread. Help that sounds in front of such an answer is said to its end. In the ordinary voice a spoken "stop" ends an answer that sounds; while Arty is still silent use the button.
+- **Danger that someone else says over the help** also ends the help that waits; they get their own.
+- **A look still running at the cut** gives its help when it ends, unless it is the help that was cut.
+- **At most eight sentences wait.** From the fifth on they are read here: those without the name go first and never leave the voice
+  server, then the oldest ones a look found harmless. One look runs at a time. If eight with the name wait unseen, the newest goes
+  with a line in the log that holds no words. Mute, wake words off and a headset that leaves empty the queue; help already found is
+  still said after the first two.
+- **While the live voice talks** ([Talking at the same time](../docs/talking-at-the-same-time.md)) the same holds: help found then
+  ends the live talk and is said once. Stop, Mute and the talk button end the live talk, and help nobody has heard is still said.
 - **A Wyoming speaker** gets, in place of such words, one fixed sentence that names only the kind of danger ("Read out the
   fixed help text: ..."). The brain answers that sentence from the fixed help texts, without the agent, so the reply can be a
   little less fitted to what was said than on the server mic.
 - **A missing model or a failed check trusts nobody** while the switch is on.
-- **A damaged file counts as not taught and switched off**: every voice is followed again and the hub page says so until you teach
-  your voice again. A spoken yes still allows nothing until then. "Forget my voice" works as long as there is a file, also when the
-  sound model is refused.
+- **A damaged file lets nobody in**: if the taught voice can't be read, the check stays on, also if it was off before, and nobody is
+  followed by voice, you neither. Only a plain stop and the help for someone in danger still work. Arty says once that your voice has to
+  be taught again, and the hub page says it until you do; a Wyoming speaker stays silent. Until then ask for things in an app. The switch
+  can't be turned off meanwhile: "Forget my voice" goes on without the check and works as long as there is a file, also when the sound
+  model is refused.
+- **Forgetting during a lesson ends the lesson**, and nothing is saved afterwards. What a crash left while saving is removed at the next
+  start. `arty-backup` doesn't copy the taught voice.
 
 **A voice is never proof.** A recording or an imitation of you can fool this. While the switch is on, a spoken yes on the
 server mic, a headset or a Wyoming speaker never allows a step that needs an Allow card: the card is withdrawn and you ask for it in
@@ -421,22 +479,52 @@ from a Wyoming speaker, from a browser chat that sends no name and from any plai
 that sends a made-up name still gets through.
 
 It is not perfect in other ways too: two people in one breath are only partly caught, a voice taught at the server mic may
-not be known through a headset, and the phone and desktop apps listen by themselves and do not check voices yet.
-A yes spoken in one of those apps still counts as a yes from that app, whoever said it.
+not be known through a headset, and the phone apps listen by themselves and do not check voices yet. A yes spoken in one of those
+still counts as a yes from that app, whoever said it. Arty Desktop has the same check with a switch and a lesson of its own
+([Only my voice](../apps/desktop/README.md)); its voice parts for starfire Desktop have none yet.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `VOICE_ID_MODEL` | empty | folder with a speaker model and its `voice-id.json`; empty uses the wake phrase model, which cannot tell voices apart |
 | `VOICE_PRINT_FILE` | `/var/lib/arty-voice/voice-print.json` | where the taught voice and the switch are kept |
 
-`voice-id.json` holds `name`, `file` (an ONNX model that takes 16 kHz samples shaped `[1, N]` and gives one or more rows of
-numbers), `same`, `different`, `sha256` and, if wanted, `speech_seconds` (2). Nothing is downloaded for you. `sha256` is the
+`voice-id.json` holds `name`, `file` (an ONNX model that gives one or more rows of numbers), `same`, `different`, `sha256` and, if
+wanted, `speech_seconds` (2) and `features` (`fbank-80`; without it the model gets plain samples). `sha256` is the
 fingerprint of the ONNX file the two limits were measured with, as `measure.py` prints it. With another file, or without it,
 the model is refused; after a change the voice has to be taught again.
 
 ### What was measured
 
-Four computer voices on the wake phrase model, by `voice/voice-id/measure.py`. How close each sentence of 2 seconds or more
+**The optional model**, with recordings of 26 people reading books aloud (open speech data, credited in [NOTICE](NOTICE)). Each was taught with five sentences of about 4 seconds and then tried with up to 20 others, cut after
+2, 3 or 5 seconds of speech, clean and with even noise 15 dB below the voice. Another person was to pass at most once in 200 tries, also
+for people the limits weren't chosen with. So they were chosen on 40 random halves of the people, and the strictest were kept:
+`same` 0.57, `different` 0.26.
+
+| Voice server | You are known | not sure | refused | Another person passes |
+|---|---|---|---|---|
+| 2 s, clean | 97.2% | 2.8% | 0 of 428 | 0.02% of 10,700 |
+| 2 s, noise | 4.4% | 95.6% | 0 of 428 | none of 10,700 |
+| 3 s, clean | 99.5% | 0.5% | 0 of 428 | 0.03% of 10,700 |
+| 3 s, noise | 88.8% | 11.2% | 0 of 428 | 0.03% of 10,700 |
+| 5 s, clean | 100% | 0% | 0 of 293 | 0.08% of 7,325 |
+| 5 s, noise | 96.6% | 3.4% | 0 of 293 | 0.03% of 7,325 |
+
+- **What it costs you**: in a quiet room Arty asks you to say it again about once in 35 short sentences and hardly ever in longer ones.
+  With noise it is about once in 9 sentences of 3 seconds and once in 30 of 5 seconds. Two seconds in noise are almost never enough,
+  as the speech detector then misses part of them: say a little more. You were never taken for someone else in these tries.
+- **Some voices are alike.** The shares are over all pairs of people. For the unluckiest of the 26 owners 1.37% of the tries by others
+  passed at 5 seconds, and 1.56% on the desktop: more than 1 in 200. A brother or sister, or someone who imitates you, was not tried and may well pass more often.
+- **Arty Desktop** finds speech with another detector and was measured the same way: 90.4%, 62.9%, 99.5%, 91.5%, 100% and 96.5% known in
+  the order of the table, never refused, and another person passed in at most 0.11%.
+- **Teaching** worked for 25 of the 26 people; one recording had too much noise and was refused, as it should be.
+- **Time** for each sentence on a busy laptop (Core i3-1115G4, four threads, load 15), one thread used: 0.12 s for 2 seconds of speech, 0.14 s for 3 and
+  0.26 s for 5 (the middle of 39 to 52 tries), at most 0.6 s.
+- People reading aloud near a good microphone are easier than you across a room. No microphone, headset, child or other language was
+  tried.
+
+To repeat it, or for another model: `VOICE_ID_MODEL=<folder> python voice/voice-id/measure.py <recordings> 200`.
+
+**The wake phrase model**, with four computer voices, by `voice/voice-id/measure.py`. How close each sentence of 2 seconds or more
 came to the taught voice (1 is the same):
 
 | | Tries | Closeness |
@@ -449,7 +537,7 @@ equally often both ways was wrong for about 33% of long sentences and 43% of sho
 sure every time, and it is refused by rule as well: noise makes all voices sound alike to it. With two computer voices at five
 pitches and white noise as loud as the voice, it knew its own voice in 5 of 10 lessons and then took 7 of 100 sentences of
 the other voice for it. All of those lessons measured below 0 dB, and lessons in noise 15 dB below the voice measured
-12 dB or more. No real voice has been measured. To find the
+12 dB or more. No real voice has been measured with it. To find the
 levels of another model, put at least six recordings each of two or more people in a folder as
 `PERSON_NUMBER.wav` and run `VOICE_ID_MODEL=<folder> python voice/voice-id/measure.py <recordings>`.
 
@@ -561,6 +649,12 @@ chat model endpoint is the brain's `http://<brain address>:8081/v1` with model `
   (a PipeWire/PulseAudio pipe source) and a user service. `--uninstall` removes it.
 - Windows: install VB-CABLE first, then run `my-voice-setup.ps1`. The mic shows up as "CABLE Output". `-Uninstall`
   removes it.
+
+## Talking at the same time (experiment, off unless asked for)
+
+[`duplex/`](duplex/) is a separate service with one model that listens and talks at once. The hub shows its switch only when
+`DUPLEX_SECRET` is set for both services, and hides it again when the graphics card has no room; the normal voice answers whenever it fails. What it may do, how to switch it on and how to try it
+on a rented card: [Talking at the same time](../docs/talking-at-the-same-time.md).
 
 ## Deploy
 

@@ -11,8 +11,8 @@ from test_talking_over import APPROVAL, CLEAR_YES, LOUD, QUIET, Room, Senses, un
 import arty_voice
 import headset
 from barge_in import BargeIn
-from listening import FRAME_BYTES, FRAME_MS, PAUSE_FRAMES, START_FRAMES, UtteranceCollector
-from overlap import YES_WORDS
+from listening import FRAME_BYTES, FRAME_MS, PAUSE_FRAMES, RUNS_ON_FRAMES, START_FRAMES, UtteranceCollector
+from overlap import GO_ON, OVERLAPPED_YES, YES_WORDS, is_a_yes, judge
 
 ECHO_GUARD_SECONDS = 0.6
 LOOK_SECONDS = 0.12
@@ -23,7 +23,7 @@ LEAD_MS = 300
 SETTLE_MS = 1800
 TASK_TURNS = 25
 CLEAR_AFTER_MS = 1200
-VOCABULARY = ("yes", "yeah", "okay", "mm", "volume down", "pay sam")
+VOCABULARY = ("yes", "yeah", "okay", "mm", "volume down", "pay sam", "arty off")
 LEVEL_STEP = 1000
 SPOKEN_APPROVAL = ["paying 500 pounds to Sam"]
 SETTINGS = [pytest.param(backchannel, eager, id=f"backchannel {backchannel}, eager judge {eager}")
@@ -133,12 +133,13 @@ class EagerJudge:
 
 class TimedSenses(Senses):
 
-    def __init__(self, ear, eager):
+    def __init__(self, ear, eager, clock):
         super().__init__(ear)
+        self.clock = clock
         self.turn = EagerJudge() if eager else None
 
     def new_collector(self):
-        return UtteranceCollector(speech=Loudness(), turn=self.turn, live=self.ear)
+        return UtteranceCollector(speech=Loudness(), turn=self.turn, live=self.ear, clock=self.clock)
 
     def transcribe(self, model, audio, beam_size, primer=None, with_names=True):
         return words_in(audio)
@@ -168,7 +169,7 @@ class TimedRoom(Room):
         monkeypatch.setattr(arty_voice, "time", self.sim)
         monkeypatch.setattr(asyncio, "to_thread", run_in_the_loop)
         self.ear = types.SimpleNamespace(start=lambda: TimedLive(self.sim))
-        self.assistant = arty_voice.Assistant(TimedSenses(self.ear, eager), self.speakers, self.network,
+        self.assistant = arty_voice.Assistant(TimedSenses(self.ear, eager, self.sim.monotonic), self.speakers, self.network,
                                               barge=ScoredBarge() if barges else None, live=self.ear)
         self.assistant.cue_seconds = None
         self.link = arty_voice.HubLink(self.assistant)
@@ -181,6 +182,11 @@ class TimedRoom(Room):
             await self.frame(frame)
         await until(lambda: bool(self.speakers.said))
         await self.reach_the_last_sentence(APPROVAL)
+
+    async def asks_whether_to_stop_listening(self):
+        for frame in [frame_saying("arty off")] * 15 + [QUIET] * 40:
+            await self.frame(frame)
+        await until(lambda: self.speakers.said == [arty_voice.SHALL_I_STOP_LISTENING])
 
     async def frame(self, frame):
         self.sim.now += FRAME_MS / 1000
@@ -222,6 +228,18 @@ def test_a_yes_that_began_over_the_question_or_just_after_it_never_approves(monk
         return room.approved(), room.speakers.said.count(CLEAR_YES) <= 1, room.times_asked_again() >= 1
 
     assert in_timed_room(monkeypatch, steps, backchannel, eager) == ([], True, True)
+
+
+@pytest.mark.parametrize("said", ["mm yes", "hmm, okay", "uh yeah", "mhm sure"])
+def test_a_hesitating_yes_over_a_question_is_no_yes_but_is_asked_about(said):
+    assert not is_a_yes(said.replace(",", "").split())
+    assert judge(said, quiet=True, overdue=False, asked=True) == OVERLAPPED_YES
+    assert judge(said, quiet=True, overdue=False, asked=False) == GO_ON
+
+
+@pytest.mark.parametrize("said", ["mm", "hmm hm", "mm nice"])
+def test_a_listening_noise_over_a_question_is_not_asked_about(said):
+    assert judge(said, quiet=True, overdue=False, asked=True) == GO_ON
 
 
 @pytest.mark.parametrize("start", YES_STARTS)
@@ -271,6 +289,39 @@ def test_a_quiet_yes_after_a_later_remark_does_not_approve_the_question_before_i
     assert in_timed_room(monkeypatch, steps, backchannel, eager) == ([], 2)
 
 
+def after_being_asked_whether_to_stop_listening(monkeypatch, *script, settings=(True, True), then=()):
+    async def run():
+        async with TimedRoom(monkeypatch, *settings) as room:
+            await room.asks_whether_to_stop_listening()
+            await room.play_out(script)
+            for later in then:
+                await room.play_out([later])
+            return not room.assistant.wake_enabled, room.speakers.said.count(arty_voice.SHALL_I_STOP_LISTENING)
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("backchannel, eager", SETTINGS)
+@pytest.mark.parametrize("start", [start for start in YES_STARTS if start > 0])
+def test_a_yes_that_began_after_the_last_word_of_the_question_switches_off(monkeypatch, start, backchannel, eager):
+    switched_off = after_being_asked_whether_to_stop_listening(monkeypatch, ("yes", start), settings=(backchannel, eager))
+    assert switched_off == (True, 1)
+
+
+@pytest.mark.parametrize("backchannel, eager", SETTINGS)
+@pytest.mark.parametrize("start", [start for start in YES_STARTS if start < 0])
+def test_a_yes_that_began_over_the_question_is_asked_about_once_more(monkeypatch, start, backchannel, eager):
+    settings = (backchannel, eager)
+    assert after_being_asked_whether_to_stop_listening(monkeypatch, ("yes", start), settings=settings) == (False, 2)
+    clear_yes = [("yes", CLEAR_AFTER_MS)]
+    assert after_being_asked_whether_to_stop_listening(monkeypatch, ("yes", start), settings=settings, then=clear_yes) == (True, 2)
+
+
+def test_without_barge_in_a_yes_that_runs_on_from_over_the_question_does_not_switch_off(monkeypatch):
+    settings = (False, True, False)
+    assert after_being_asked_whether_to_stop_listening(monkeypatch, ("mm", -150), ("yes", 390), settings=settings) == (False, 2)
+
+
 def test_a_headset_does_not_take_the_end_of_a_word_said_over_the_question_as_a_clear_one():
     async def run():
         senses = Senses(types.SimpleNamespace(start=lambda: TimedLive(Clock())))
@@ -316,3 +367,18 @@ def test_the_mark_covers_every_request_in_the_sound_taken_over_and_the_grace_aft
     found = collector.take_overlapped(talk * 2, grace_frames=20)
     found += collector.feed(QUIET * (20 - START_FRAMES) + talk + talk)
     assert [utterance.overlapped for utterance in found] == [True, True, True, False]
+
+
+@pytest.mark.parametrize("passed_over, gap, taken, began_frames_ago", [
+    (0, 0, 15, 15), (5, 0, 15, 20), (5, RUNS_ON_FRAMES, 15, 5 + RUNS_ON_FRAMES + 15), (5, RUNS_ON_FRAMES + 1, 15, 15)])
+def test_a_request_knows_when_its_first_word_began(passed_over, gap, taken, began_frames_ago):
+    collector = UtteranceCollector(speech=Loudness(), clock=lambda: 100.0)
+    collector.pass_over(LOUD * passed_over + QUIET * gap)
+    [utterance] = [found for frame in [LOUD] * taken + [QUIET] * 40 for found in collector.feed(frame)]
+    assert utterance.speech_began == pytest.approx(utterance.speech_ended - began_frames_ago * FRAME_MS / 1000)
+
+
+def test_a_request_taken_over_whole_knows_when_its_first_word_began():
+    collector = UtteranceCollector(speech=Loudness(), clock=lambda: 100.0)
+    [utterance] = collector.take_overlapped(QUIET * 5 + LOUD * 15 + QUIET * 40)
+    assert utterance.speech_began == pytest.approx(100.0 - 55 * FRAME_MS / 1000)

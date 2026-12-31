@@ -45,8 +45,8 @@ def said_with(text, topic="Tiny game", others="June"):
 
 CHAT_BOTS = Path(__file__).resolve().parents[2] / "chat-bots"
 NEEDED_FROM_THE_SHARED_MODULE = {
-    "telegram/arty_telegram.py": {"SHARED_PLACE_NOTE", "OTHER_PERSON_NOTE", "as_history"},
-    "discord/arty_discord.py": {"SHARED_PLACE_NOTE", "OTHER_PERSON_NOTE", "as_history"},
+    "telegram/arty_telegram.py": {"OTHER_PERSON_NOTE", "as_history"},
+    "discord/arty_discord.py": {"OTHER_PERSON_NOTE", "as_history"},
     "whatsapp/arty_whatsapp.py": {"OTHER_PERSON_NOTE", "as_history"}}
 
 
@@ -164,14 +164,15 @@ class SharedChatsAndPassedOnWords(unittest.TestCase):
         self.assertEqual(config, {"auto_memory": False, "hidden_tools": [person_memory.OWNER_MEMORY_TOOLS],
                                   person_memory.PASSED_ON_WORDS: True})
 
-    def test_the_chat_bots_send_the_same_notes_the_brain_reads(self):
+    def test_the_chat_bots_send_the_notes_the_brain_reads_and_mark_no_chat_as_shared(self):
         shared = shared_bot_module()
-        self.assertEqual(shared.SHARED_PLACE_NOTE, person_memory.SHARED_PLACE_NOTE)
+        self.assertFalse(hasattr(shared, "SHARED_PLACE_NOTE"))
         self.assertEqual(shared.OTHER_PERSON_NOTE, person_memory.OTHER_PERSON_NOTE)
         self.assertEqual(shared.as_history({}, True), {passed_on.PASSED_ON_FIELD: True})
         for bot, needed in NEEDED_FROM_THE_SHARED_MODULE.items():
             with self.subTest(bot=bot):
                 self.assertLessEqual(needed, taken_from_the_shared_module(CHAT_BOTS / bot))
+                self.assertNotIn(person_memory.SHARED_PLACE_NOTE, (CHAT_BOTS / bot).read_text(encoding="utf-8"))
 
     def test_passed_on_words_in_a_shared_chat_turn_off_learning_too(self):
         notes = f"{person_memory.SHARED_PLACE_NOTE}\n\n{person_memory.OTHER_PERSON_NOTE}"

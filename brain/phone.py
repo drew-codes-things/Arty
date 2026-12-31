@@ -255,7 +255,7 @@ def device_reply(action: dict, client: str) -> str:
     else:
         what = f"{action['app']}"
     if client == IPHONE_CLIENT:
-        return (f"I can't set {what} from the iPhone app: Apple doesn't let a Home Screen app set alarms or timers. "
+        return (f"I can't set {what} from the iPhone app: Apple doesn't let an app like this set alarms or timers. "
                 "Ask Siri instead, or ask me to remind you.")
     line = ACTION_LINE.format(json.dumps(action, ensure_ascii=False))
     if action["kind"] == "app":

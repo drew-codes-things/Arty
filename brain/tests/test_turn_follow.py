@@ -64,8 +64,8 @@ class Following(Server):
                       unittest.mock.patch.object(brain, "chat_jobs", brain.ChatJobs())):
             patch.start()
             self.addCleanup(patch.stop)
-        turn_records.records.clear()
-        self.addCleanup(turn_records.records.clear)
+        isolated_state.forget_turns()
+        self.addCleanup(isolated_state.forget_turns)
         self.addCleanup(self.reply.finish.set)
         self.addCleanup(self.reply.go_on.set)
         self.phone, self.phone_id = self.linked("Pixel 9")

@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,6 +22,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.arty.ArtyViewModel
+import app.arty.core.HiddenText
 import app.arty.core.UndoEntry
 import app.arty.core.UndoPage
 import kotlinx.coroutines.delay
@@ -50,10 +50,15 @@ fun UndoScreen(vm: ArtyViewModel) {
         }
     }
     asking?.let { entry ->
-        AlertDialog(
+        ArtyDialog(
             onDismissRequest = { asking = null },
             title = { Text(UndoPage.QUESTION) },
-            text = { Text(entry.what) },
+            text = {
+                Column {
+                    Text(HiddenText.marked(entry.what))
+                    HiddenNote(entry.what)
+                }
+            },
             confirmButton = { ArtyTextButton("Undo", onClick = { vm.undoEntry(entry); asking = null }) },
             dismissButton = { ArtyTextButton("Keep", onClick = { asking = null }, colour = ArtyColors.TextDim) },
         )
@@ -64,13 +69,14 @@ fun UndoScreen(vm: ArtyViewModel) {
 private fun UndoCard(entry: UndoEntry, windowMinutes: Int, onUndo: () -> Unit) {
     Card(if (entry.secondsLeft != null) ArtyColors.Caution else ArtyColors.TextDim) {
         Text(UndoPage.state(entry), style = KickerStyle, color = ArtyColors.TextDim)
-        Text(entry.what, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 4.dp))
+        Text(HiddenText.marked(entry.what), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 4.dp))
+        HiddenNote(entry.what)
         Text(time(entry.created), style = MaterialTheme.typography.labelSmall, color = ArtyColors.TextDim)
         UndoPage.until(entry, windowMinutes)?.let {
             Text("Can be undone until ${time(it)}", style = MaterialTheme.typography.labelSmall, color = ArtyColors.TextDim)
         }
         if (entry.canUndo) {
-            ArtyQuietButton(onClick = onUndo, modifier = Modifier.padding(top = 6.dp).semantics { contentDescription = "Undo: ${entry.what}" }) { Text("Undo") }
+            ArtyQuietButton(onClick = onUndo, modifier = Modifier.padding(top = 6.dp).semantics { contentDescription = "Undo: ${HiddenText.marked(entry.what)}" }) { Text("Undo") }
         }
     }
 }

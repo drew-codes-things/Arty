@@ -2,6 +2,7 @@ import json
 import logging
 import math
 import re
+import time
 
 import code_sandbox
 import connections
@@ -275,9 +276,11 @@ def side_job_scale(config: dict) -> float:
 
 
 def ask_judge(prompt: str, max_tokens: int, model: str = "", keep_alive=None, prefix=None,
-              seconds: float = JUDGE_SECONDS, scaled: bool = True, read=json.loads) -> dict:
+              seconds: float = JUDGE_SECONDS, scaled: bool = True, read=json.loads, spent: float = 0) -> dict:
     config = connections.load_config()
-    seconds = seconds * side_job_scale(config) if scaled else seconds
+    seconds = (seconds * side_job_scale(config) if scaled else seconds) - spent
+    if seconds <= 0:
+        raise TimeoutError("the check has used up its time")
     asked_for = model or config["model"]
     judge_model = config["model"] if models.is_remote(asked_for) else asked_for
     judge_keep_alive = keep_alive if model and judge_model == model else config.get("keep_alive", "10m")
@@ -305,6 +308,7 @@ def false_claims(answer: str, tools_used: list[str], failed: list[tuple[str, str
                  keep_alive=None, prefix=None, shown_move: str = "") -> list[dict]:
     prompt = CLAIM_CHECK_PROMPT % (with_a_shown_move(tools_record(tools_used, failed), shown_move), request[:CLAIM_CHECK_REQUEST_CHARS] or "(not given)",
                                    answer[:CLAIM_CHECK_CHARS])
+    started = time.monotonic()
     try:
         found = ask_judge(prompt, CLAIM_CHECK_TOKENS, model, keep_alive, prefix).get("false_claims") or []
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -314,7 +318,7 @@ def false_claims(answer: str, tools_used: list[str], failed: list[tuple[str, str
                   and claim["text"].strip() and claim["text"].strip() in answer
                   and not shows_the_work_it_claims(claim["text"].strip(), answer)
                   and not (was_a_test(failed) and tryout_tools.owns_up_to_the_test(claim["text"]))]
-    return [claim for claim in candidates if reports_an_action(request, claim["text"].strip(), model, keep_alive, prefix)]
+    return [claim for claim in candidates if reports_an_action(request, claim["text"].strip(), started, model, keep_alive, prefix)]
 
 
 def only_introduces_the_work(sentence: str) -> bool:
@@ -366,10 +370,10 @@ def shows_the_work_it_claims(sentence: str, answer: str) -> bool:
     return presents_a_short_written_text(sentence, answer)
 
 
-def reports_an_action(request: str, sentence: str, model: str = "", keep_alive=None, prefix=None) -> bool:
+def reports_an_action(request: str, sentence: str, started: float, model: str = "", keep_alive=None, prefix=None) -> bool:
     prompt = CLAIM_CONFIRM_PROMPT % (request[:CLAIM_CHECK_REQUEST_CHARS] or "(not given)", sentence)
     try:
-        kind = ask_judge(prompt, CLAIM_CONFIRM_TOKENS, model, keep_alive, prefix).get("kind")
+        kind = ask_judge(prompt, CLAIM_CONFIRM_TOKENS, model, keep_alive, prefix, spent=time.monotonic() - started).get("kind")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         log.warning("claim confirmation failed, the sentence is treated as a claim: %s", error)
         return True

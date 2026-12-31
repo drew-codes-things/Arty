@@ -423,7 +423,7 @@ class TheRefusals(WithStrangers):
 
     def test_a_size_that_is_not_known_is_said_in_plain_words(self):
         self.install()
-        self.patch(installer.setup_parts, "missing_programs", lambda _: ["ffmpeg"])
+        self.patch(installer.setup_parts, "missing_programs", lambda *_: ["ffmpeg"])
         installer.parts(self.machine, options())
         self.assertIn("size: not known without asking the network, which happens only after your yes", self.told())
 

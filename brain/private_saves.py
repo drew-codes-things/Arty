@@ -20,7 +20,7 @@ KEEPS_NOTHING = frozenset({
     "workspace__read_screen_text", "workspace__find_on_screen", "workspace__screen_size", "workspace__active_window",
     "workspace__list_windows", "workspace__get_clipboard", "workspace__scroll", "workspace__move_mouse",
     "workspace__browser_read", "workspace__browser_back", "workspace__browser_scroll", "workspace__browser_listed", "workspace__browser_sight_look", "workspace__browser_sight_point",
-    "workspace__gmail_unread",
+    "workspace__gmail_unread", "workspace__gmail_account",
     "recall_conversations", "list_scheduled", "list_tasks", "list_models", "list_jobs", "calendar_events", "calendar_app_events",
     "weather", "week_recap", "list_show", "note_search", "deadlines_show", "quiz_next", "quiz_progress", "calculate", "date_maths",
     "date_facts", "place_time", "clock_maths", "convert_units", "convert_currency", "currency_facts", "work_out", "security_reference",
@@ -78,7 +78,7 @@ def request_behind(typed: list[str]) -> str:
 
 
 def request_behind_every_yes(typed: list[str]) -> str:
-    return next((text for text in reversed(typed) if not policy.is_plain_approval(text)), request_behind(typed))
+    return next((text for text in reversed(typed) if not policy.is_a_go_ahead(text)), request_behind(typed))
 
 
 def answers_a_question_of_the_brain(messages: list[dict], asked_at: int) -> bool:
@@ -89,7 +89,7 @@ def answers_a_question_of_the_brain(messages: list[dict], asked_at: int) -> bool
 def since_the_request(typed: list[str], messages: list[dict]) -> list[str]:
     asked_at = [at for at, message in enumerate(messages) if message.get("role") == "user"]
     first = len(typed) - 1
-    while first > 0 and policy.is_plain_approval(typed[first]) and answers_a_question_of_the_brain(messages, asked_at[first]):
+    while first > 0 and policy.is_a_go_ahead(typed[first]) and answers_a_question_of_the_brain(messages, asked_at[first]):
         first -= 1
     return typed[max(first, 0):]
 

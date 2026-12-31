@@ -56,8 +56,21 @@ works: [docs/connecting-a-phone.md](../../docs/connecting-a-phone.md).
 
 Plain `http://` is only accepted for home-network addresses (`192.168.x.x`, `10.x.x.x`, `.local` and the like), so
 the API key never crosses the internet unencrypted. Anything else needs `https://`.
-Before each request to a plain `http://` address, the brain there has to prove it knows the key by answering a random
-challenge at `/v1/identity`; neither the key nor the Cloudflare Access id and secret are sent with that challenge. The
+Before the key goes to a plain `http://` address, the brain there has to prove it knows the key by answering a random
+challenge at `/v1/identity`; neither the key nor the Cloudflare Access id and secret are sent with that challenge. A proof
+counts for five minutes at most and only while the phone has exactly the same networks, the ones under a VPN and mobile
+data included; when Android doesn't tell which they are, nothing is sent. That holds for ArtyBox and for the test while
+connecting too. The live camera asks for a new proof before it starts. Every request to such an address, uploads included, gets
+a connection of its own: the app connects, looks at the networks again and only then sends the key. No connection is kept for
+the next request, because the phone would silently send that one again, with the key, if the kept connection broke.
+Android would send the start of very long headers while it still connects, so a request to such an address whose address and
+headers come to more than 7 KB is refused, and a file name is cut to 1024 encoded characters, keeping its ending. A connection of
+ArtyBox belongs to the proof it was made under: when a new proof came in between, it is closed unused.
+
+What stays: the proof and the request use two connections, so what Android itself takes for the same network isn't noticed.
+Another access point with the same Wi-Fi name and password, or another computer that takes over the brain's address, can get
+the key until the five minutes are over. If the address is a name that stands for several IP addresses, Android may also try the
+next one by itself after a failure. The
 check assumes `/v1/identity` is only reachable on your home network or behind Cloudflare Access: if it were open to the
 internet, a fake server on another Wi-Fi could pass the challenge on to the real brain.
 
@@ -68,19 +81,21 @@ internet, a fake server on another Wi-Fi could pass the challenge on to the real
 - **Chat** - type or tap the mic, with replies read aloud if you like. Past chats are in the drawer, and the
   paperclip attaches photos and files. The model picker at the top lists **Arty Auto** first (the default: it picks
   the model for each message and each reply says which model and role it used), then every model Arty offers, once
-  each; a chat keeps the model it was set to. The bar under the message box shows turns, steps, speed, tokens,
+  each; a chat keeps the model it was set to. The picker also says how the model in use did in its check-up, and marks the models that
+  can only chat. Beside or under the Instant and Thinking choice, inside the message box, are turns, steps, speed, tokens,
   cache hit and how full the context window is.
-- **Steps of a reply** - while Arty works, a line under the dots counts "Thinking... 9s"; tap it for a **Summary** of
-  what it is really doing (searches, pages, failures), and afterwards **Thought for 12s** opens the same list. It needs
-  a brain that sends steps ([docs/steps.md](../../docs/steps.md)); with an older one the chat looks as before. They are
-  kept on the phone with the reply, which then drops its "used ..." line.
+- **Steps of a reply** - while Arty works, one line says what it is doing and for how long, such as "Searching the web 4s". Tap
+  it and the steps open under it in the chat; tap a step to see what was asked and, below it, what came back. Afterwards the line sums up the
+  reply, such as "Read 2 files, ran a command", and opens the same way. It needs a brain that sends steps
+  ([docs/steps.md](../../docs/steps.md)); one that sends no details shows the list without arrows, apart from a search with pages.
+  The list is kept on the phone with the reply, which then drops its "used ..." line. The details are never kept on the phone: the brain has them for an hour.
 - **Outbox** - a message that never left the phone (no connection when the app tried to connect), or one a proxy
   refused before the brain took it, stays in the chat as **Waiting to send** and is tried again after 2, 5, 15, 30 and then every 60 seconds, and at once when the phone gets
-  a connection back; **Send now** and **Delete** are under it. If the message was sent but no reply ever came (the
+  a connection back (not one you said while the live camera was on: it shows **May not have sent** at once); **Send now** and **Delete** are under it. If the message was sent but no reply ever came (the
   request timed out or dropped after it was sent, Arty restarted, or 20 minutes passed) it shows **May not have sent**
   with **Retry** and **Delete**, and is never sent again by itself. Each message carries a `turn_id`, so if you tap
-  Retry on one that did arrive the brain follows the earlier turn instead of answering twice. The brain keeps turn ids
-  in memory for an hour and forgets them when it restarts, so Retry says "If it did arrive, Arty may answer twice" and
+  Retry on one that did arrive the brain follows the earlier turn instead of answering twice. The brain knows turn ids for seven days,
+  also after a restart. Retry still says "If it did arrive, Arty may answer twice" and
   warns again when the message is over an hour old. A gateway error that can come after the brain took the
   message (502, 504, 520, 527) is retried by itself for 50 minutes at most, then the message shows **May not have sent**. Retry on a failed reply uses a new turn id. Waiting messages are
   dropped, with a notice, when you change Arty's address. The chat can't send another message while one
@@ -107,31 +122,38 @@ internet, a fake server on another Wi-Fi could pass the challenge on to the real
 - **Tasks**, **Schedules** and **Memory** - what Arty's working on, what's planned, and what it remembers about you.
   Memory can be searched, added to, edited and deleted; changes reach every chat on every app.
   Memory also has **Recently learned** (what Arty picked up lately, with when and how, editable and deletable, paged)
-  and **Forget the last minutes** (1 to 1440, with a confirm).
+  and **Forget the last minutes** (1 to 1440, with a confirm). Under each fact it says where it came from, the day and how
+  sure Arty is, when the brain knows.
 - **Undo bar** - when Arty holds a send or a delete for a few seconds, a bar above the message box says what will
   happen, counts down and has **Undo**. The app asks the brain every 5 seconds during a long reply and every second
   while something is held, and stops when the app is in the background. A failed check keeps the bar and the
   countdown going and tries again. If the thing has already gone through, it says so; a stopped one says "Undone".
 - **Answer later** (under More) - questions Arty is saving for when its computer is free, and the answers (shown as formatted text), with **Cancel** for
-  the ones still waiting.
+  the ones still waiting and **Answer next** for one that isn't first in line. Below them are Arty's background **Jobs**, with **Cancel**.
 - **Undo** (under More) - what Arty added for you in the last two hours and what it is still holding, each with the time
   it can be undone until and one **Undo** that asks first.
 - **Chat ids** - every chat is sent with its own id (`chat_id`), so typing "undo" in one chat only stops what that chat held.
-- **Wait note** - above the message box when Arty's computer is busy and replies are slow, with the estimate when the brain has one.
+- **Wait note** - above the message box when Arty's computer is busy and replies are slow, in the brain's own words, with the estimate when it has one.
 - **Thumbs** - under each reply from one of Arty's own models (not failed replies, private models or remote models).
-  Tap again to take a rating back. The brain keeps rated replies for training Arty's own model, and refuses ones it can't
+  Tap again to take a rating back. After a thumb you can say why (**Send**) or **Skip** it. The brain keeps rated replies for training Arty's own model, and refuses ones it can't
   find or that are private; the thumbs then go quietly. They stay hidden until the model list has loaded. A lapsed
   Cloudflare sign-in is reported as that, not as a refusal.
 - **Calendar** - your events, and adding new ones.
 - **Computers** (under More) - follow Arty CLI on a computer that ran `/remote`: read what it's doing, answer its
-  permission questions with Allow or Deny, send it a message, or Stop the current turn. A phone with its own device key
+  permission questions with Allow or Deny, send it a message, or Stop the current turn. Steps between two texts share one line
+  that opens like the steps of a reply; a question always stays in sight below it. At the end of a session a new question comes on screen by itself; anywhere else a
+  red button names it and goes to it, also with large text and the keyboard open. The chat has the same button for an answer that waits for your OK. A message of more than
+  8,000 characters stays whole in the box, which says how much is too many. Characters nobody sees, such as terminal codes, are shown as marks like `^[` and named in a line. A phone with its own device key
   needs **Arty CLI** switched on for it on starfire's Arty devices page first.
 - **Arty's PC** (under More) - watch the screen of Arty's own PC, take the mouse and keyboard and hand them back. It is
   off until it is switched on at the server ([API](../../docs/API.md#take-over-artys-own-pc)). Leaving the page stops it.
-- **Arty's settings** (under More) - models, rules, connections and the devices at home Arty may use, and undoing earlier changes
+- **Arty's settings** (under More) - models, rules, connections, the devices at home Arty may use, which online models you trust, the models on the engine's disk, the engine's extra runtimes, and undoing earlier changes
   ([docs/settings-in-apps.md](../../docs/settings-in-apps.md)). It needs Arty's own key: a phone with a device key asks
   for it and forgets it, with everything not saved yet, when you leave the page, when Arty leaves the front, when the
   screen locks and after two minutes without a touch. That page and **Brain connection** stay out of screenshots.
+  **Download and remove models** lists each model's size and whether it fits, and what the engine offers. A download or a removal
+  asks first; a running download shows its progress every 2 seconds and can be cancelled. A model of unknown size, or one that
+  Arty or the engine says doesn't fit, has the reason in place of a button. It needs a brain that has `/v1/engine/models`.
 - **Lectures** - record a lesson (or pick a recording) and read the notes Arty writes from it.
 - **Notifications** (under More) - a switch for each kind of notification: email, server and homelab, background
   tasks, approvals, reminders and deadlines, calendar, lectures, Arty's own notices and other. A switched-off kind makes
@@ -148,8 +170,13 @@ internet, a fake server on another Wi-Fi could pass the challenge on to the real
   only read; screens about paying, ordering, sending money, passwords or codes are always refused
   ([docs/connecting-a-phone.md](../../docs/connecting-a-phone.md#letting-arty-work-other-apps-android)).
 - **Take a photo** - in the paperclip menu, or the **Take a photo** button Arty shows when you ask it to use the
-  camera. The phone's own camera app opens (Arty needs no camera permission); the photo comes back into the message
+  camera. The phone's own camera app opens. Android asks once whether Arty may use the camera, because the live camera
+  needs that permission and Android then wants it for this too; the photo comes back into the message
   box with your question filled in, and nothing is sent until you press send.
+- **Live camera** - off by default on the server ([docs/live-camera.md](../../docs/live-camera.md)). **Live** by the message box asks one question, then Arty watches
+  through the back or front camera, with a red sign, the time left and **Stop** above every tab. The microphone button, spoken answers, Allow cards and menus keep it on and
+  stay below the sign. It ends by itself after a while, and at once when you leave the app, lock the phone, get a call, lose the network, open another chat or
+  something outside Arty comes over the page. Pictures stay in memory.
 - **Share to Arty** - send text or files to Arty from any other app.
 - **Widget and quick tile** - talk to or call Arty without opening the app.
 
@@ -196,6 +223,10 @@ Release builds are signed with `~/.arty-release.jks` (password in `~/.arty-relea
 - `core/` - `ArtyClient`, a plain-Kotlin client for the brain API (no Android dependencies), with its tests.
 - `app/` - the Jetpack Compose UI. `ArtyViewModel` holds state and actions; chats are JSON files in the app's
   private storage (`ConversationStore`), and a reply still being written survives the app closing.
+- `LiveCamera` and `LivePicture` in `core/` - every rule of the live camera and its picture sums, tested without a phone. `LiveCamera` alone holds the camera, the
+  microphone and the sending, so they end together. `PhoneCamera`, `PhoneEar`, `PhoneSenses` and `LiveFront` in `app/` only pass Android's own calls on; there is no
+  camera library. The app's tests replace a few Android classes with small stand-ins (`app/src/test/kotlin/android`). `InPageWindows` draws the app's dialogs, sheets and menus inside the page while the camera is on, so
+  losing the window's focus always means something outside Arty; a new dialog has to go through it.
 - `Connection.kt` - where the app finds Arty: the Keystore-encrypted details saved by `SetupActivity` when there are
   any, otherwise the personal build's built-in ones.
 - Chat turns run as brain jobs that the app polls, because Cloudflare ends any request that waits more than 100

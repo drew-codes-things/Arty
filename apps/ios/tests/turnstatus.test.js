@@ -68,6 +68,12 @@ test("a key allowed only remote models gets a sensible picker and its first remo
   assert.equal(defaultModel([]), "auto");
 });
 
+test("a reply is named as the list of models names it, whichever entry comes first", () => {
+  assert.equal(replyModelLabel({ model: BIG }, NEW_BRAIN), "Qwen3.6 35B");
+  assert.equal(replyModelLabel({ model: SIDE }, NEW_BRAIN), "Side model");
+  assert.equal(replyModelLabel({ model: "qwen3:14b" }, NEW_BRAIN), "qwen3:14b");
+});
+
 test("an older brain with no labels, no Auto and no remote models still gets both tabs", () => {
   const { tabs, remote } = pickerTabs([{ id: "Arty", name: "Arty", model: "qwen3:14b", description: "" },
     { id: "arty/qwen3:14b", name: "Arty (qwen3:14b)", model: "qwen3:14b", description: "" }]);

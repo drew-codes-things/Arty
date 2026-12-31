@@ -8,6 +8,7 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -74,13 +75,17 @@ def pattern_drawing(pattern: str, accent: str, width: int, height: int, rng: ran
     return []
 
 
+def picture_command() -> str:
+    return "magick" if shutil.which("magick") or not shutil.which("convert") else "convert"
+
+
 def wallpaper(look: dict, seed: int) -> Path:
     width, height = screen_size()
     rng = random.Random(seed)
     WALLPAPERS.mkdir(parents=True, exist_ok=True)
     target = WALLPAPERS / f"arty-{seed}.png"
     start, end = look["background"]
-    command = ["magick", "-size", f"{width}x{height}", "-define", "gradient:angle=135", f"gradient:{start}-{end}"]
+    command = [picture_command(), "-size", f"{width}x{height}", "-define", "gradient:angle=135", f"gradient:{start}-{end}"]
     for primitives in pattern_drawing(look["pattern"], look["accent"], width, height, rng):
         command += ["-draw", primitives]
     motto = look.get("motto", "")

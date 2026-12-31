@@ -6,10 +6,10 @@ import kotlin.test.assertEquals
 class DeviceContextTest {
     @Test
     fun `battery note says the level and whether it is charging`() {
-        assertEquals("the phone is at 54% battery and charging", batteryNote(54, true))
-        assertEquals("the phone is at 9% battery, not charging", batteryNote(9, false))
-        assertEquals("", batteryNote(null, false))
-        assertEquals("", batteryNote(-1, false))
+        assertEquals("the phone is at 54% battery and charging", batteryNote(54, PhonePower.CHARGING))
+        assertEquals("the phone is at 9% battery, not charging", batteryNote(9, PhonePower.ON_BATTERY))
+        assertEquals("", batteryNote(null, PhonePower.ON_BATTERY))
+        assertEquals("", batteryNote(-1, PhonePower.ON_BATTERY))
     }
 
     @Test

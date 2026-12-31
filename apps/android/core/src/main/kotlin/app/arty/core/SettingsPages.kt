@@ -23,7 +23,7 @@ data class SettingsOverview(
     }
 }
 
-data class SettingsYes(val sentences: List<String>, val ownerKey: String) {
+data class SettingsYes(val sentences: List<String>, val ownerKey: String, val agree: String? = null) {
     override fun toString(): String = "SettingsYes(${sentences.size} sentences)"
 }
 
@@ -67,7 +67,8 @@ data class SettingsVersion(val id: Long, val time: Double, val who: String, val 
 sealed interface SettingsStep {
     data class Done(val group: SettingsGroup) : SettingsStep
     data class Problems(val problems: Map<String, String>) : SettingsStep
-    data class AskYes(val sentences: List<String>, val keyProblem: String? = null) : SettingsStep
+    data class Carried(val words: String?) : SettingsStep
+    data class AskYes(val sentences: List<String>, val keyProblem: String? = null, val agree: String? = null) : SettingsStep
     data class Elsewhere(val message: String) : SettingsStep
     data class Refused(val message: String) : SettingsStep
 }
@@ -82,6 +83,10 @@ object SettingsPages {
     const val DROPPED_WHILE_AWAY = "You left Arty for a moment, so a key you typed here and everything you hadn't saved are gone."
     const val DROPPED_UNTOUCHED = "Nothing was touched for two minutes, so a key you typed here and everything you hadn't saved are gone."
     const val WAS_BEING_SENT = "A change was just being sent. Earlier changes shows whether it was saved."
+    const val WAS_BEING_SENT_THERE = "A change was just being sent. Open its page again to see whether it went through."
+    const val NEEDS_YES_THERE = "The change on the page you left needs your yes, so it wasn't made. Open its page again to make it."
+    private const val ON_THE_PAGE_YOU_LEFT = "About the change on the page you left:"
+    private const val NOT_MADE_THERE = "It wasn't made. Open its page again to make it."
     const val UNKNOWN_KEY = "Arty's server doesn't know this key, so it wasn't sent."
     const val SAVED = "Saved. You can undo it under Earlier changes."
     const val UNDONE = "Undone."
@@ -97,6 +102,7 @@ object SettingsPages {
     private const val FORBIDDEN = 403
     private const val NEEDS_YES = "needs_yes"
     private const val NEEDS_KEY = "needs_key"
+    private const val NEEDS_APPROVAL = "needs_approval"
     private const val CHANGED_ELSEWHERE = "changed_elsewhere"
 
     fun needsOwnKey(error: ArtyException): Boolean = error.status == FORBIDDEN && error.fromBrain && !error.accessLapsed
@@ -104,8 +110,8 @@ object SettingsPages {
     fun keyProblem(error: ArtyException): String =
         if (error.status == ArtyClient.IDENTITY_NOT_PROVEN) UNKNOWN_KEY else error.message ?: Problem.GENERIC
 
-    fun attempt(yes: SettingsYes?, send: (SettingsYes?) -> SettingsGroup): SettingsStep = try {
-        SettingsStep.Done(send(yes))
+    fun attempt(yes: SettingsYes?, send: (SettingsYes?) -> SettingsStep): SettingsStep = try {
+        send(yes)
     } catch (error: ArtyException) {
         stepAfter(error, yes)
     }
@@ -116,10 +122,19 @@ object SettingsPages {
         return when {
             "problems" in answer -> SettingsStep.Problems(answer.map("problems").mapValues { PlainJson.text(it.value) })
             answer["type"] == NEEDS_YES -> SettingsStep.AskYes(sentencesIn(answer))
-            answer["type"] == NEEDS_KEY && yes != null -> SettingsStep.AskYes(yes.sentences, message)
+            answer.map("error")["type"] == NEEDS_APPROVAL -> SettingsStep.AskYes(listOf(message), agree = answer.map("error").text("agree"))
+            answer["type"] == NEEDS_KEY && yes != null -> SettingsStep.AskYes(yes.sentences, message, yes.agree)
             answer["type"] == CHANGED_ELSEWHERE -> SettingsStep.Elsewhere(message)
             else -> SettingsStep.Refused(message)
         }
+    }
+
+    fun afterLeaving(step: SettingsStep): String? = when (step) {
+        is SettingsStep.Done, is SettingsStep.Carried -> null
+        is SettingsStep.AskYes -> step.keyProblem?.let { "$ON_THE_PAGE_YOU_LEFT $it $NOT_MADE_THERE" } ?: NEEDS_YES_THERE
+        is SettingsStep.Problems -> "$ON_THE_PAGE_YOU_LEFT ${step.problems.values.joinToString(" ")}"
+        is SettingsStep.Elsewhere -> "$ON_THE_PAGE_YOU_LEFT ${step.message}"
+        is SettingsStep.Refused -> "$ON_THE_PAGE_YOU_LEFT ${step.message}"
     }
 
     fun questionsIn(error: ArtyException): List<String> = answerIn(error).let { if (it["type"] == NEEDS_YES) sentencesIn(it) else emptyList() }

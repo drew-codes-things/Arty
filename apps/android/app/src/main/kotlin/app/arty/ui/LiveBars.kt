@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -24,6 +25,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.arty.ArtyViewModel
+import app.arty.RatingReason
 import app.arty.core.HeldView
 import app.arty.core.Ratings
 import kotlinx.coroutines.delay
@@ -88,5 +90,22 @@ private fun RatingButton(symbol: String, description: String, chosen: Boolean, e
     ArtyIconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(36.dp).semantics { contentDescription = if (chosen) "$description, chosen" else description }) {
         Text(symbol, style = MaterialTheme.typography.bodyMedium, color = if (chosen) ArtyColors.Text else ArtyColors.TextFaint,
             modifier = Modifier.padding(0.dp))
+    }
+}
+
+@Composable
+fun ReasonForm(vm: ArtyViewModel, asked: RatingReason, isBusy: Boolean) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        OutlinedTextField(
+            value = vm.openReason.typed, onValueChange = vm.openReason::type,
+            label = { Text(Ratings.reasonQuestion(asked.rating)) },
+            shape = MaterialTheme.shapes.small,
+            colors = artyFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ArtyButton(onClick = { vm.sendReason(asked) }, enabled = !isBusy) { Text("Send") }
+            ArtyTextButton("Skip", onClick = vm.openReason::close, colour = ArtyColors.TextDim)
+        }
     }
 }

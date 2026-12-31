@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 import briefing
+import chat_only
 import check_in_run
 import connections
 import content_rules
@@ -127,8 +128,26 @@ def next_time(schedule: dict, now: datetime) -> float:
     return timing.following_moment(schedule["cron"], due, now.timestamp(), zone)
 
 
+def needs_a_model(schedule: dict) -> bool:
+    job = jobs.job_of(schedule)
+    is_done_by_code = schedule.get("message") or weekly_recap.is_recap(schedule) or job and job["kind"] in (*jobs.WATCHER_KINDS, jobs.INBOX_TIDY)
+    return not is_done_by_code
+
+
+def waits_for_a_model(schedule: dict) -> bool:
+    why = chat_only.why_jobs_wait() if needs_a_model(schedule) else None
+    if why:
+        chat_only.tell_a_job_waits(f"schedule {schedule['id']}", schedule["title"], why)
+    return bool(why)
+
+
+def unless_chat_only(start):
+    if chat_only.why_jobs_wait() is None:
+        start()
+
+
 def run_schedule(schedule: dict, now: datetime):
-    if is_waiting_to_tell_again(schedule, now):
+    if is_waiting_to_tell_again(schedule, now) or waits_for_a_model(schedule):
         return
     if check_in_run.is_one(schedule):
         start_background(run_check_in, "check-in", schedule, now)
@@ -274,17 +293,18 @@ def scheduler_tick(now: datetime):
     for schedule in due_schedules_now(now):
         guarded(f"schedule {schedule['id']}", lambda schedule=schedule: run_schedule(schedule, now))
     guarded("check-ins", lambda: check_in_run.sweep(now, start_background))
-    guarded("openers", lambda: start_opener(now))
+    guarded("openers", lambda: unless_chat_only(lambda: start_opener(now)))
     guarded("calendar or deadline reminders", send_calendar_and_deadline_reminders)
-    guarded("style refresh", start_style_refresh)
-    guarded("email watch", start_email_watch)
-    guarded("desktop look", start_desktop_look)
+    guarded("style refresh", lambda: unless_chat_only(start_style_refresh))
+    guarded("email watch", lambda: unless_chat_only(start_email_watch))
+    guarded("desktop look", lambda: unless_chat_only(start_desktop_look))
     guarded("expiry watch", start_expiry_check)
-    guarded("memory tidy", start_memory_tidy)
+    guarded("memory tidy", lambda: unless_chat_only(start_memory_tidy))
     guarded("quiet hours summary", quiet_hours.deliver_summary)
     guarded("watchers", start_owner_watchers)
     guarded("share links", share_links.sweep)
     guarded("expired files", sweep_expired_files)
+    guarded("old changes", store.forget_old_changes)
     guarded("group memory", group_memory.sweep)
     guarded("mood notes", mood_notes.sweep)
     guarded("tests", lambda: tick_tests(now))

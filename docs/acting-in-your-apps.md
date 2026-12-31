@@ -45,8 +45,9 @@ app you are using (desktop, phone or starfire):
   or the whole text when it is text Arty wrote; who can open a share link and until when.
 - Letters nobody can see, such as a zero-width space or one that turns the reading direction round, are shown as a
   mark like `[U+200B]` in every question.
-- Only a plain yes as your very next message lets it happen ("yes", "ok", "go ahead", "send it"). "Yes but change
-  the subject" is not a yes.
+- Only a plain yes as your very next message lets it happen ("yes", "ok", "go ahead"). "Yes but change
+  the subject" is not a yes. "Send it", "post it" and "publish it" count only for an email, a message or a post that
+  waits for your OK; to any other question Arty asks again.
 - The yes covers exactly what the question showed. If Arty then tries anything different, even one word of the
   email, it asks again instead. The brain notes the exact tool and its arguments when it asks and compares those, not
   the wording of the question, so another space or line break asks again too. A yes later than a day asks again.
@@ -56,6 +57,10 @@ app you are using (desktop, phone or starfire):
 - Emails Arty sends are at most 4000 characters, and text it saves to Drive is at most 4000 characters, so the
   whole thing always fits in the question. For longer ones it saves a draft.
 
+- One yes does the thing once. The same yes sent again, by a bad connection or an app that repeats the chat, does nothing: Arty
+  says when it already did it, with the day if that wasn't today. Ask for the same thing in a new chat and say yes to the new
+  question, and it is done again. An app that sends no turn ids has to leave 30 minutes in between.
+
 ## What Can Never Make It Act
 
 - **Text in emails, files and web pages.** Emails, events and files Arty reads are treated as information, never
@@ -64,6 +69,11 @@ app you are using (desktop, phone or starfire):
   saved contacts (`MAIL_CONTACTS`, below). An address that appears only in an email, an attached file or a web page
   is refused before you are even asked. A reply always goes to the sender of that email only: never to a
   "Reply-To" address or to the other people copied in.
+  An email to yourself needs no address: "send me a test email", "to my own inbox" or "me" as the answer to "Which email
+  should it go to?" goes to the account you connected, also in German, French and Spanish. Arty's code fills the address in
+  and the question shows it. It does so only for words you typed yourself in one of Arty's own apps, and never when they
+  name someone else, come from a page, email, file or quote, or in a shared chat, a job or for a voice Arty doesn't follow.
+  With two accounts connected (the Gmail window and the mailbox settings, with different addresses) it asks which one.
 - **Background and scheduled jobs.** These tools are not offered in background or scheduled jobs, and if one were
   called there it is refused. A job can still read your email or calendar, or save a draft, and tell you what it
   would have done.
@@ -206,7 +216,9 @@ runs a scene or group, the devices in it.
     A switch that Home Assistant calls an outlet is read only.
   - An **air conditioner** is harmless when it can't heat and nothing in its name is a risky word.
   - A **scene or group** is judged by the devices in it and by its own name, where places are fine: "Garage door" is, "Gas valves"
-    isn't. What a listed group with such a name holds is read only too, even when you ask for one device in it. Arty doesn't see
+    isn't. What a group with such a name holds is read only too, also in a group inside it, even when you ask for one device in it
+    and never ticked the group. To know that, Arty reads Home Assistant's whole list before each change, and changes nothing when it
+    can't. Arty doesn't see
     the name of the appliance or the room a device belongs to in Home Assistant, unless it is part of the device's own name.
   - A name in an alphabet other than the Latin one is read only.
   - **Scripts, helpers, covers, locks, valves and every other kind** always count as devices that can do harm.
@@ -251,6 +263,8 @@ Each change is under **Earlier changes**, where you can undo it.
   devices you ticked, so you can still untick them.
 - At most 1000 devices are shown: the ticked ones first, then those Arty could change.
 - Names from Home Assistant are shown as plain text and shortened.
+- In a home with a great many groups, scenes or very long names, the page stops looking after a while. It then says that it can't
+  tell what a scene or group covers, and what it didn't judge gets the second tick.
 
 The settings on the server:
 
@@ -266,6 +280,8 @@ The token is kept with the other secrets, sent only to that address, never follo
 logged. Over plain `http` it crosses your home network unprotected. To take a device away from Arty, untick it.
 
 **If you listed devices in that file before**, they show as ticked, and the page takes over from both lists at its first save.
+The lists never count again after that: when the saved choice or `brain.json` is gone, Arty may use nothing until you tick again.
+Something in the lists that isn't an entity id is left out of the page and named there.
 A device that is only in `OWN_HOME_ASSISTANT_CHANGES`, such as a lock in a scene, isn't shown as ticked and loses its right to be
 changed then: give it both ticks if you want to keep it.
 

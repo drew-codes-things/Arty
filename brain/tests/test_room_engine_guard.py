@@ -122,6 +122,16 @@ class GuardedCalls(unittest.TestCase):
         self.assertTrue(reply["done"])
         self.assertIs(self.engine.bodies[0]["stream"], True)
 
+    def test_a_guest_gives_way_after_three_looks_that_the_owner_called_through(self):
+        watch, looks = engine_guard.CardWatch(), []
+
+        def look(model):
+            looks.append(model)
+            watch.note_a_call_of_the_owner()
+        with self.assertRaises(engine_guard.Preempted), watch.looked_first(look, "m"):
+            self.fail("a guest's call went out though the owner kept calling")
+        self.assertEqual(looks, ["m"] * engine_guard.MOST_LOOKS_AT_THE_CARD)
+
     def test_the_room_deadline_bounds_the_engine_call_and_hangs_up(self):
         self.engine.scripts.append(dripping())
         started = time.monotonic()

@@ -47,7 +47,7 @@ RUNS_FOR_REAL = frozenset({
     "workspace__read_terminal", "workspace__list_files", "workspace__read_file", "workspace__look_at_desktop",
     "workspace__read_screen_text", "workspace__find_on_screen", "workspace__screen_size", "workspace__active_window",
     "workspace__list_windows", "workspace__get_clipboard", "workspace__browser_read", "workspace__browser_listed",
-    "workspace__gmail_unread", "workspace__gmail_search", "workspace__own_app_request",
+    "workspace__gmail_unread", "workspace__gmail_search", "workspace__gmail_account", "workspace__own_app_request",
     "calendar_events", "calendar_add", "calendar_change", "calendar_remove", "calendar_app_events", "email_inbox", "email_read",
     "tasks_today", "read_later_list", "keep_search", "home_devices",
     "note_save", "note_search", "note_delete", "list_add", "list_show", "list_done", "list_clear", "deadline_add", "deadlines_show",

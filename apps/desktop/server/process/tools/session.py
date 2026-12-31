@@ -80,6 +80,7 @@ _PLACE_LINE = re.compile(r"^\s*(Absolute upper-left X|Absolute upper-left Y|Widt
 _PLACE_NAMES = {"Absolute upper-left X": "x", "Absolute upper-left Y": "y", "Width": "width", "Height": "height"}
 LocatedWindow = namedtuple("LocatedWindow", "app title x y width height window_id")
 ScreenWindow = namedtuple("ScreenWindow", "window_id x y width height")
+Frame = namedtuple("Frame", "window_id inner outer")
 _SCREEN_WINDOW_LINE = re.compile(r"^[ \t]+(0x[0-9a-fA-F]+)[ \t].*[ \t](\d+)x(\d+)\+(-?\d+)\+(-?\d+)[ \t]+\+-?\d+\+-?\d+[ \t]*$", re.M)
 _ROOT_ID_LINE = re.compile(r"^[ \t]*Root window id:[ \t]*(0x[0-9a-fA-F]+)", re.M)
 _PARENT_ID_LINE = re.compile(r"^[ \t]*Parent window id:[ \t]*(0x[0-9a-fA-F]+)", re.M)
@@ -435,9 +436,14 @@ def _popup_at(x, y):
     return next((window.window_id for window in windows_top_to_bottom() if _holds(window, x, y) and not is_unmapped(window.window_id)), None)
 
 
-def window_under_the_pointer():
+def _told_pointer():
     told = {name: int(value) for name, value in _POINTER_LINE.findall(run(["xdotool", "getmouselocation", "--shell"]) or "")}
-    if len(told) != 3:
+    return told if len(told) == 3 else None
+
+
+def window_under_the_pointer():
+    told = _told_pointer()
+    if told is None:
         return None
     return hex(told["WINDOW"]) if told["WINDOW"] else _popup_at(told["X"], told["Y"])
 
@@ -455,7 +461,30 @@ def _is_popup_of(window_id, owner_id):
 
 def is_pointer_in(window_id):
     under, wanted = window_under_the_pointer(), _normal_window_id(window_id)
-    return under is not None and (under == wanted or _is_popup_of(under, wanted))
+    return under is not None and (under in (wanted, top_level_window(wanted)) or _is_popup_of(under, wanted))
+
+
+def _is_wider_or_higher(place, other):
+    return place[2] > other[2] or place[3] > other[3]
+
+
+def frame_around(window_id):
+    if kind() != "x11":
+        return None
+    frame = top_level_window(window_id)
+    inner, outer = window_place(window_id), window_place(frame) if frame else None
+    if None in (inner, outer) or not _is_wider_or_higher(outer, inner):
+        return None
+    return Frame(frame, inner, outer)
+
+
+def is_pointer_on_the_frame(window_id):
+    around = frame_around(window_id)
+    told = _told_pointer() if around else None
+    if told is None:
+        return None
+    is_inside = _holds(ScreenWindow(window_id, *around.inner), told["X"], told["Y"])
+    return not is_inside and window_under_the_pointer() in (_normal_window_id(window_id), around.window_id)
 
 
 def pointer_place():
@@ -466,13 +495,25 @@ def pointer_place():
             return win_desktop.cursor_position()
         if kind() == "macos":
             return mac_desktop.cursor_position()
+        if kind() == "x11":
+            told = _told_pointer()
+            return (told["X"], told["Y"]) if told else None
         return desktop.pointer_place() if kind() == "wayland" else None
     except RuntimeError:
         return None
 
 
+def x11_window_at(x, y):
+    top = _popup_at(x, y)
+    return next((window_id for window_id, _app, _title in open_windows_with_ids() if top_level_window(window_id) == top), None) if top else None
+
+
+def topmost_of(windows, x, y):
+    return next((window.window_id for window in windows if _holds(window, x, y)), None)
+
+
 def topmost_window_at(x, y):
-    return next((window.window_id for window in placed_windows()[1] if _holds(window, x, y)), None)
+    return topmost_of(placed_windows()[1], x, y)
 
 
 def is_unmapped(window_id):

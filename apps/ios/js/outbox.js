@@ -24,9 +24,19 @@ export function replyNeverCame(result) {
   return result?.failed === true && REPLY_NEVER_CAME.has(result.text);
 }
 
+export function withoutItsJob({ job, isLost, ...message }) {
+  return job ? { ...message, earlierJobs: [...(message.earlierJobs ?? []), job] } : message;
+}
+
+const TRIES_BEFORE_THEY_WERE_COUNTED = 1;
+
 export function markSending(message) {
-  const { retryAt, ...rest } = message;
-  return { ...rest, delivery: SENDING };
+  const { retryAt, mayBeDeleted, ...rest } = withoutItsJob(message);
+  return { ...rest, delivery: SENDING, job: null, tries: (message.tries ?? TRIES_BEFORE_THEY_WERE_COUNTED) + 1 };
+}
+
+export function markWaiting(message, now) {
+  return { ...message, delivery: WAITING, retryAt: now, risky: false, attempts: 0, tries: 0, job: null };
 }
 
 export function recoverAfterRestart(message) {
@@ -66,7 +76,7 @@ export function queueAfterFailure(message, now, taken = false) {
 }
 
 export function markUnsure(message) {
-  const { risky, ...rest } = message;
+  const { risky, ...rest } = withoutItsJob(message);
   return { ...rest, delivery: UNSURE, retryAt: null };
 }
 
@@ -81,6 +91,10 @@ export function dueForRetry(message, now, online) {
 
 const HELD_STATES = new Set([WAITING, UNSURE, SENDING]);
 
+export function isHeld({ delivery }) {
+  return delivery === WAITING || delivery === UNSURE;
+}
+
 export function outboxIndex(messages) {
   return messages.findLastIndex((message) => HELD_STATES.has(message.delivery));
 }
@@ -89,6 +103,19 @@ export function placeBeforeOpenMessage({ messages, pendingJobId }) {
   const held = outboxIndex(messages);
   if (held >= 0) return held;
   return pendingJobId ? messages.length - 1 : messages.length;
+}
+
+export function isBeingAnswered({ messages, pendingJobId }) {
+  return Boolean(pendingJobId) || messages.findLast(({ role }) => role === "user")?.delivery === SENDING;
+}
+
+export function isInLine({ after }, { messages }) {
+  const asked = messages.findLastIndex((message) => message.role === "user" && message.sent === after);
+  return asked >= 0 && messages.slice(asked).every((message) => !message.failed && !message.stopNote && message.delivery !== UNSURE);
+}
+
+export function isDue(waiting, chat) {
+  return chat !== null && !chat.pendingJobId && chat.messages.at(-1)?.role === "assistant" && isInLine(waiting, chat);
 }
 
 export function blocksSending(messages) {

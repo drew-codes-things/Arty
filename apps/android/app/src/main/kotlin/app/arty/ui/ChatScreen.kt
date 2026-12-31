@@ -11,7 +11,12 @@ import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import android.net.Uri
 import android.speech.RecognizerIntent
+import app.arty.phone.isCameraAllowed
 import app.arty.phone.newCameraPhotoUri
+import app.arty.core.ChatStats
+import app.arty.core.LiveCameraWords
+import app.arty.core.LiveTalk
+import app.arty.core.TalkWay
 import app.arty.core.PhoneAction
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -30,6 +35,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -39,7 +45,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
@@ -55,14 +60,10 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import app.arty.SetupActivity
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -77,9 +78,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -99,11 +100,7 @@ import app.arty.ArtyViewModel
 import app.arty.PendingFile
 import app.arty.R
 import app.arty.core.ArtyClient
-import app.arty.core.TurnReport
 import app.arty.core.TurnStatus
-import androidx.compose.foundation.Canvas
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -111,17 +108,17 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import app.arty.core.Attachment
+import app.arty.core.ChatOnlyLine
 import app.arty.core.MainModel
 import app.arty.core.MessageStamp
 import app.arty.core.ModelOption
 import app.arty.core.ReplyMode
 import app.arty.core.ConfidenceSetting
 import app.arty.core.ToolChips
-import app.arty.core.OpenSteps
 import app.arty.core.ReplySteps
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
+import app.arty.core.StepRow
+import app.arty.core.Timeline
+import app.arty.core.TurnAddress
 import app.arty.data.Conversation
 import app.arty.data.StoredMessage
 import kotlinx.coroutines.delay
@@ -143,7 +140,6 @@ fun ChatScreen(vm: ArtyViewModel) {
     val scope = rememberCoroutineScope()
     val links = rememberArtyLinks(vm)
     CompositionLocalProvider(LocalUriHandler provides links) { ChatLayout(vm, drawer, scope) }
-    StepsSheetHost(vm)
 }
 
 @Composable
@@ -180,7 +176,6 @@ private fun ChatLayout(vm: ArtyViewModel, drawer: androidx.compose.material3.Dra
             UndoBar(vm)
             WaitNote(vm)
             InputBar(vm)
-            StatusBar(vm)
         }
     }
 }
@@ -195,14 +190,16 @@ private fun ModelSheet(models: List<ModelOption>, current: String, onChoose: (St
     val missing = ModelOption(current, TurnStatus.modelLabel(models, current) + if (known || models.isEmpty()) "" else " (not available)", "")
     val inTab = picker.tabs[tab].models
     val shown = if (listed.any { it.id == current } || tab != 0) inTab else inTab + missing
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = ArtyColors.LineStrong) },
-    ) {
-        Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 28.dp)) {
+    ArtySheet(onDismissRequest = onDismiss) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 28.dp)) {
             Text("Model", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 8.dp))
             Text("Which model Arty thinks with", style = MaterialTheme.typography.bodySmall, color = ArtyColors.TextDim,
                 modifier = Modifier.padding(start = 8.dp, top = 2.dp, bottom = 12.dp))
+            val tierLine = TurnStatus.tierLine(models, current)
+            if (tierLine.isNotEmpty()) {
+                Text(tierLine, style = MaterialTheme.typography.bodySmall, color = ArtyColors.TextDim,
+                    modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 12.dp))
+            }
             if (models.isEmpty()) {
                 Text("Arty isn't reachable, so its models can't be listed right now.", style = MaterialTheme.typography.bodyMedium,
                     color = ArtyColors.TextFaint, modifier = Modifier.padding(8.dp))
@@ -244,6 +241,9 @@ private fun ModelRow(model: ModelOption, selected: Boolean, onClick: () -> Unit)
                     Text("Default", style = MaterialTheme.typography.labelSmall, color = ArtyColors.SignalText,
                         modifier = Modifier.clip(CircleShape).background(ArtyColors.SignalSoft).padding(horizontal = 7.dp, vertical = 1.dp))
                 }
+            }
+            if (model.tierLabel.isNotBlank()) {
+                Text(model.tierLabel, style = MaterialTheme.typography.bodySmall, color = ArtyColors.TextFaint, modifier = Modifier.padding(top = 2.dp))
             }
             if (model.description.isNotBlank()) {
                 Text(model.description, style = MaterialTheme.typography.bodySmall, color = ArtyColors.TextFaint, modifier = Modifier.padding(top = 2.dp))
@@ -297,8 +297,8 @@ private fun ChatTopBar(vm: ArtyViewModel, onMenu: () -> Unit) {
         }) { Icon(ArtyIcons.Call, "Call Arty", tint = if (vm.thinkingSince == null) ArtyColors.Signal else ArtyColors.TextFaint) }
         ArtyIconButton(onClick = vm::newChat) { Icon(Icons.Filled.Add, "New chat", tint = ArtyColors.TextDim) }
         Box {
-            ArtyIconButton(onClick = { moreMenu = true }) { Icon(ArtyIcons.Speaker, "Read aloud settings", tint = if (vm.autoSpeak) ArtyColors.SignalText else ArtyColors.TextDim) }
-            DropdownMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }, shape = MaterialTheme.shapes.medium) {
+            ArtyIconButton(onClick = { moreMenu = true }) { Icon(ArtyIcons.More, "Chat options", tint = if (vm.autoSpeak) ArtyColors.SignalText else ArtyColors.TextDim) }
+            ArtyMenu(expanded = moreMenu, onDismissRequest = { moreMenu = false }) {
                 DropdownMenuItem(
                     text = { Text("Read every reply aloud", style = MaterialTheme.typography.bodyMedium) },
                     trailingIcon = { Switch(checked = vm.autoSpeak, onCheckedChange = { vm.toggleAutoSpeak() }) },
@@ -376,34 +376,79 @@ private fun MessageList(vm: ArtyViewModel) {
     val arrivals = rememberArrivals()
     val chatId = vm.current.id
     val tail = ScrollTail.of(messages.lastOrNull()?.content, vm.thinkingSince != null)
-    val hasLiveSteps = vm.liveSteps?.steps?.isNotEmpty() == true
-    LaunchedEffect(itemCount, vm.current.id, vm.partialReply, tail, hasLiveSteps) {
+    val unfolded = rememberUnfolded(chatId)
+    val following = rememberFollowing(chatId, listState, unfolded)
+    val scope = rememberCoroutineScope()
+    var isQuestionSeen by remember(chatId) { mutableStateOf(false) }
+    val isAsking = vm.thinkingSince == null && ReplySteps.waitsForAnOk(messages.lastOrNull()?.timeline)
+    LaunchedEffect(itemCount, chatId) {
+        following.resume()
         if (itemCount > 0) listState.animateScrollToItem(itemCount - 1)
     }
-    if (vm.partialReply != null) arrivals.markSeen(messageKey(chatId, messages.size))
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(24.dp),
-    ) {
-        itemsIndexed(messages, key = { index, _ -> messageKey(chatId, index) }) { index, message ->
-            Box(Modifier.arrival(this, arrivals, messageKey(chatId, index))) {
-                if (message.role == "user") UserBubble(message, vm) else ArtyMessage(message, index, vm)
-            }
-        }
-        vm.thinkingSince?.let { since ->
-            item(key = THINKING_KEY) {
-                Box(Modifier.arrival(this, arrivals, "$chatId:$THINKING_KEY:$since")) {
-                    Thinking(vm.countedFrom ?: since, vm.partialReply, vm.thinkingPick, vm.models,
-                        onShowSteps = if (hasLiveSteps) ({ vm.openStepsSheet(OpenSteps.Running) }) else null)
+    LaunchedEffect(vm.partialReply, tail) {
+        if (itemCount > 0 && following.isOn) listState.animateScrollToItem(itemCount - 1)
+    }
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            items(itemCount, key = { messageKey(chatId, it) }) { index ->
+                Box(Modifier.riseIn(arrivals, messageKey(chatId, index))) {
+                    val message = messages.getOrNull(index)
+                    val onEndSeen = { isSeen: Boolean -> isQuestionSeen = isSeen }.takeIf { isAsking && index == messages.lastIndex }
+                    if (message?.role == "user") UserBubble(message, vm)
+                    else ArtyTurn(message, index, vm, unfolded, onEndSeen)
                 }
             }
+        }
+        QuestionAway(isAsking && !isQuestionSeen, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)) {
+            following.resume()
+            scope.launch { listState.goToTheEnd(itemCount) }
         }
     }
 }
 
-private const val THINKING_KEY = "thinking"
+@Composable
+private fun ArtyTurn(message: StoredMessage?, index: Int, vm: ArtyViewModel, unfolded: Unfolded, onEndSeen: ((Boolean) -> Unit)?) {
+    val asked = vm.current.messages.take(index).lastOrNull { it.role == "user" }?.turnId
+    val steps = if (message == null) vm.liveSteps else message.timeline
+    val owner = asked ?: messageKey(vm.current.id, index)
+    val model = TurnStatus.replyModelLabel(if (message == null) vm.thinkingPick else message.report, vm.models)
+    val stamp = message?.takeUnless { it.failed }?.let { MessageStamp.label(it.time, System.currentTimeMillis()) }
+    Column(Modifier.fillMaxWidth()) {
+        MessageHead(model, stamp)
+        val hasSteps = steps != null && ReplySteps.rows(steps, isRunning = message == null).isNotEmpty()
+        val turnSteps = if (hasSteps) ({ unfolded.turn(owner) }) else null
+        val isOpen = hasSteps && owner in unfolded
+        if (message == null) vm.thinkingSince?.let { WorkingStepsLine(workingLabel(steps, vm.partialReply != null), vm.countedFrom ?: it, isOpen, turnSteps) }
+        else if (steps != null) StepsLine(ReplySteps.summary(steps), isOpen, turnSteps)
+        if (steps != null && isOpen) ChatSteps(vm, steps, TurnAddress.of(vm.current.id, asked), owner, isRunning = message == null, unfolded)
+        if (message == null) vm.partialReply?.let { MarkdownText(it) } else ArtyMessage(message, index, vm, onEndSeen)
+    }
+}
+
+@Composable
+private fun ChatSteps(vm: ArtyViewModel, steps: Timeline, turn: TurnAddress?, owner: String, isRunning: Boolean, unfolded: Unfolded) {
+    val scope = rememberCoroutineScope()
+    val fetched = vm.openedSteps
+    val thatOpen = steps.steps.filter { it.opens }.map { it.id to it.state }
+    LaunchedEffect(turn, thatOpen) { if (turn != null && thatOpen.isNotEmpty()) fetched.loadSentences(turn) }
+    val rows = ReplySteps.rows(steps, isRunning, canOpen = turn != null, sentences = fetched.sentencesOf(turn))
+    val thought = ReplySteps.thoughtLine(steps).takeUnless { isRunning || it == ReplySteps.summary(steps) }
+    val loadAgain = { row: StepRow ->
+        val step = row.step
+        if (turn != null && step != null) scope.launch { fetched.load(turn, step) }
+        Unit
+    }
+    StepsList(rows, owner, unfolded, note = thought, onRetry = loadAgain) { row ->
+        val step = row.step
+        LaunchedEffect(turn, step) { if (turn != null && step != null) fetched.load(turn, step) }
+        if (turn == null || step == null) null else fetched.of(turn, step)
+    }
+}
 
 private fun messageKey(chatId: String, index: Int) = "$chatId:$index"
 
@@ -422,46 +467,58 @@ private fun UserBubble(message: StoredMessage, vm: ArtyViewModel) {
     }
 }
 
+private const val COPIED_SHOWN_MS = 2_000L
+
 @Composable
-private fun ArtyMessage(message: StoredMessage, index: Int, vm: ArtyViewModel) {
+private fun CopyReplyButton(onCopy: () -> Unit) {
+    var isCopied by remember { mutableStateOf(false) }
+    LaunchedEffect(isCopied) {
+        if (isCopied) {
+            delay(COPIED_SHOWN_MS)
+            isCopied = false
+        }
+    }
+    ArtyIconButton(onClick = { onCopy(); isCopied = true }, modifier = Modifier.size(36.dp)) {
+        Icon(if (isCopied) Icons.Filled.Check else ArtyIcons.Copy, if (isCopied) "Copied" else "Copy reply",
+            tint = ArtyColors.TextDim, modifier = Modifier.size(16.dp))
+    }
+}
+
+@Composable
+private fun ArtyMessage(message: StoredMessage, index: Int, vm: ArtyViewModel, onEndSeen: ((Boolean) -> Unit)?) {
     val context = LocalContext.current
     Column(Modifier.fillMaxWidth()) {
-        MessageHead(TurnStatus.replyModelLabel(message.report, vm.models), message.time.takeUnless { message.failed }?.let { MessageStamp.label(it, System.currentTimeMillis()) })
-        Column(Modifier.fillMaxWidth()) {
-            message.timeline?.let { StepsLine(ReplySteps.thoughtLine(it), onClick = { vm.openStepsSheet(OpenSteps.Reply(message.time)) }) }
-            if (message.failed) {
-                Text(message.content, style = MaterialTheme.typography.bodyMedium, color = ArtyColors.SignalText)
-                ArtyOutlinedButton(onClick = vm::retry, modifier = Modifier.padding(top = 6.dp)) {
-                    Icon(Icons.Filled.Refresh, null, tint = ArtyColors.SignalText, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Retry", color = ArtyColors.SignalText)
-                }
-                return@Column
+        if (message.failed) {
+            Text(message.content, style = MaterialTheme.typography.bodyMedium, color = ArtyColors.SignalText)
+            ArtyOutlinedButton(onClick = vm::retry, modifier = Modifier.padding(top = 6.dp)) {
+                Icon(Icons.Filled.Refresh, null, tint = ArtyColors.SignalText, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Retry", color = ArtyColors.SignalText)
             }
-            if (message.report?.thinkingNotUsed == true) {
-                Text(ReplyMode.THINKING_NOT_USED_NOTE, style = MaterialTheme.typography.labelMedium, color = ArtyColors.TextDim)
-            }
-            MarkdownText(message.content)
-            message.report?.pictureId?.let { PictureBlock(it) }
-            PhoneAction.fromJson(message.phoneAction)?.let { action ->
-                ArtyOutlinedButton(onClick = { vm.openPhoneAction(action) }, modifier = Modifier.padding(top = 6.dp)) {
-                    Text(action.buttonLabel, color = ArtyColors.SignalText)
-                }
-            }
-            ToolChips.usedLine(message.tools)?.let {
-                Spacer(Modifier.size(6.dp))
-                Text(it, style = MaterialTheme.typography.labelSmall, color = ArtyColors.TextFaint)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ArtyIconButton(onClick = { vm.speak(message.content) }, modifier = Modifier.size(36.dp)) {
-                    Icon(ArtyIcons.Speaker, "Read aloud", tint = ArtyColors.TextDim, modifier = Modifier.size(18.dp))
-                }
-                ArtyIconButton(onClick = { copy(context, message.content) }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Filled.Share, "Copy", tint = ArtyColors.TextDim, modifier = Modifier.size(16.dp))
-                }
-                if (vm.canRate(message)) RatingButtons(vm, index, message.rating)
+            return@Column
+        }
+        if (message.report?.thinkingNotUsed == true) {
+            Text(ReplyMode.THINKING_NOT_USED_NOTE, style = MaterialTheme.typography.labelMedium, color = ArtyColors.TextDim)
+        }
+        MarkdownText(message.content, if (onEndSeen == null) Modifier else Modifier.endWatched(onEndSeen))
+        message.report?.pictureId?.let { PictureBlock(it) }
+        PhoneAction.fromJson(message.phoneAction)?.let { action ->
+            ArtyOutlinedButton(onClick = { vm.openPhoneAction(action) }, modifier = Modifier.padding(top = 6.dp)) {
+                Text(action.buttonLabel, color = ArtyColors.SignalText)
             }
         }
+        ToolChips.usedLine(message.tools)?.let {
+            Spacer(Modifier.size(6.dp))
+            Text(it, style = MaterialTheme.typography.labelSmall, color = ArtyColors.TextFaint)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ArtyIconButton(onClick = { vm.speak(message.content) }, modifier = Modifier.size(36.dp)) {
+                Icon(ArtyIcons.Speaker, "Read aloud", tint = ArtyColors.TextDim, modifier = Modifier.size(18.dp))
+            }
+            CopyReplyButton(onCopy = { copy(context, ChatOnlyLine.leftOutOf(message.content)) })
+            if (vm.canRate(message)) RatingButtons(vm, index, message.rating)
+        }
+        vm.reasonAskedFor(index)?.let { ReasonForm(vm, it, isBusy = vm.ratingBusy(index)) }
     }
 }
 
@@ -492,121 +549,14 @@ private fun ArtyAvatar() {
 }
 
 @Composable
-private fun Thinking(since: Long, partial: String?, pick: TurnReport?, models: List<ModelOption>, onShowSteps: (() -> Unit)?) {
-    val elapsed = elapsedSeconds(since)
-    val dots = ".".repeat((elapsed % DOT_COUNT + 1).toInt())
-    if (partial != null) {
-        // The first sentences so far; the finished answer replaces this and starts the same way.
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ArtyAvatar()
-                Spacer(Modifier.width(10.dp))
-                Text("writing$dots", style = MaterialTheme.typography.labelLarge, color = ArtyColors.TextDim)
-            }
-            Column(Modifier.padding(start = 38.dp)) { ReplyModel(pick, models) }
-            onShowSteps?.let { StepsLine(ReplySteps.thinkingLine(elapsed), it) }
-            MarkdownText(partial)
-        }
-        return
+private fun workingLabel(steps: Timeline?, isWriting: Boolean): String {
+    var line by remember { mutableStateOf(ReplySteps.openingLine(steps, SystemClock.elapsedRealtime())) }
+    LaunchedEffect(steps) {
+        line = ReplySteps.nextLine(line, steps, SystemClock.elapsedRealtime())
+        delay(ReplySteps.staysFor(line, SystemClock.elapsedRealtime()))
+        line = ReplySteps.nextLine(line, steps, SystemClock.elapsedRealtime())
     }
-    if (onShowSteps != null) {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                ArtyAvatar()
-                Spacer(Modifier.width(10.dp))
-                ThinkingDots(lit = (elapsed % DOT_COUNT).toInt())
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) { ReplyModel(pick, models) }
-            }
-            StepsLine(ReplySteps.thinkingLine(elapsed), onShowSteps)
-        }
-        return
-    }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        ArtyAvatar()
-        Spacer(Modifier.width(10.dp))
-        Text("thinking$dots", style = MaterialTheme.typography.labelLarge, color = ArtyColors.TextDim, modifier = Modifier.width(96.dp))
-        Text("${elapsed}s", style = MaterialTheme.typography.labelSmall, color = ArtyColors.TextFaint)
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) { ReplyModel(pick, models) }
-    }
-}
-
-@Composable
-private fun elapsedSeconds(since: Long): Long {
-    var elapsed by remember(since) { mutableLongStateOf((SystemClock.elapsedRealtime() - since) / MS_PER_SECOND) }
-    val owner = LocalLifecycleOwner.current
-    LaunchedEffect(since, owner) {
-        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                elapsed = (SystemClock.elapsedRealtime() - since) / MS_PER_SECOND
-                delay(TICK_MS)
-            }
-        }
-    }
-    return elapsed
-}
-
-@Composable
-private fun ThinkingDots(lit: Int) {
-    Row(Modifier.clearAndSetSemantics { contentDescription = "Arty is thinking" }, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        repeat(DOT_COUNT) { dot ->
-            Box(Modifier.size(7.dp).clip(CircleShape).background(if (dot == lit) ArtyColors.TextDim else ArtyColors.LineStrong))
-        }
-    }
-}
-
-private const val DOT_COUNT = 3
-private const val TICK_MS = 500L
-private const val MS_PER_SECOND = 1000L
-
-@Composable
-private fun ReplyModel(report: TurnReport?, models: List<ModelOption>) {
-    val label = TurnStatus.replyModelLabel(report, models)
-    if (label.isEmpty()) return
-    Text(label, style = MaterialTheme.typography.labelSmall, color = ArtyColors.TextFaint, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(bottom = 4.dp))
-}
-
-private const val CONTEXT_WARN_PERCENT = 75
-private const val CONTEXT_FULL_PERCENT = 90
-private const val WHOLE_TURN_DEGREES = 360f
-private const val TOP_DEGREES = -90f
-private const val WHOLE_PERCENT = 100f
-
-@Composable
-private fun StatusBar(vm: ArtyViewModel) {
-    val stats = TurnStatus.chatStats(vm.current.messages.map { it.role to it.report })
-    if (stats.turns == 0) return
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            TurnStatus.statusLine(stats).forEach { line ->
-                Text(line, style = MaterialTheme.typography.labelSmall, color = ArtyColors.TextFaint, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        stats.contextUsed?.let { used -> ContextRing(used) }
-    }
-}
-
-@Composable
-private fun ContextRing(used: Int) {
-    val shade = when {
-        used >= CONTEXT_FULL_PERCENT -> ArtyColors.Signal
-        used >= CONTEXT_WARN_PERCENT -> ArtyColors.Caution
-        else -> ArtyColors.TextDim
-    }
-    Row(Modifier.semantics(mergeDescendants = true) { contentDescription = "Context window $used% full" }, verticalAlignment = Alignment.CenterVertically) {
-        Canvas(Modifier.size(16.dp)) {
-            val line = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
-            drawArc(ArtyColors.Line, 0f, WHOLE_TURN_DEGREES, useCenter = false, style = line)
-            drawArc(shade, TOP_DEGREES, WHOLE_TURN_DEGREES * used / WHOLE_PERCENT, useCenter = false, style = line)
-        }
-        Spacer(Modifier.width(6.dp))
-        Text("$used%", style = MaterialTheme.typography.labelSmall, color = shade)
-    }
+    return if (isWriting && line.id == null) "Writing" else line.label
 }
 
 private fun kindLabel(attachment: Attachment) = when (attachment.kind) {
@@ -679,23 +629,39 @@ private fun InputBar(vm: ArtyViewModel) {
             vm.notice = "There's no camera app on this phone. Attach a photo from the gallery instead."
         }
     }
+    var askingForPhoto by rememberSaveable { mutableStateOf(false) }
     var photosHandled by rememberSaveable { mutableStateOf(vm.photoRequests) }
     LaunchedEffect(vm.photoRequests) {
         if (vm.photoRequests == photosHandled) return@LaunchedEffect
         photosHandled = vm.photoRequests
-        openCamera()
+        if (isCameraAllowed(context)) openCamera() else askingForPhoto = true
+    }
+    if (askingForPhoto) {
+        PhotoPermission(
+            onAnswer = { isAllowed ->
+                askingForPhoto = false
+                if (isAllowed) {
+                    openCamera()
+                } else {
+                    vm.photoNotTaken()
+                    vm.notice = LiveCameraWords.NO_CAMERA
+                }
+            },
+            onDismiss = {
+                askingForPhoto = false
+                vm.photoNotTaken()
+            },
+        )
     }
     val listen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val heard = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
         if (!heard.isNullOrBlank()) vm.send(heard, spoken = true)
     }
     val thinking = vm.thinkingSince != null
-    // The widget's Talk button opens the app straight into listening.
-    // Starts at 0, not the current count: the widget's request can arrive before this screen exists.
-    var voiceHandled by rememberSaveable { mutableStateOf(0) }
-    LaunchedEffect(vm.voiceRequests) {
-        if (vm.voiceRequests == voiceHandled || thinking) return@LaunchedEffect
-        voiceHandled = vm.voiceRequests
+    DisposableEffect(vm.current.id) { onDispose { vm.live.dropWords() } }
+    LaunchedEffect(vm.draft.isBlank()) { if (vm.draft.isNotBlank()) vm.live.dropWords() }
+    fun listenNow() {
+        if (vm.live.pressMicrophone() != TalkWay.PhoneWindow) return
         try {
             listen.launch(
                 Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -704,8 +670,22 @@ private fun InputBar(vm: ArtyViewModel) {
                     .putExtra(RecognizerIntent.EXTRA_PROMPT, "Talk to Arty"),
             )
         } catch (error: ActivityNotFoundException) {
-            vm.notice = "No speech recogniser on this phone. Install or enable Google speech services."
+            vm.notice = LiveTalk.NO_RECOGNISER
         }
+    }
+    // The widget's Talk button opens the app straight into listening.
+    // Starts at 0, not the current count: the widget's request can arrive before this screen exists.
+    var voiceHandled by rememberSaveable { mutableStateOf(0) }
+    LaunchedEffect(vm.voiceRequests) {
+        if (vm.voiceRequests == voiceHandled || thinking) return@LaunchedEffect
+        voiceHandled = vm.voiceRequests
+        listenNow()
+    }
+    val isListening = vm.liveWords != null
+    val hint = when {
+        isListening -> vm.liveWords.orEmpty().ifEmpty { LiveTalk.LISTENING }
+        thinking -> "Arty is working on it…"
+        else -> "Message Arty"
     }
     var composerFocused by remember { mutableStateOf(false) }
     Column(
@@ -715,7 +695,8 @@ private fun InputBar(vm: ArtyViewModel) {
             .border(1.dp, if (composerFocused) ArtyColors.LineControl else ArtyColors.LineStrong, ComposerShape),
     ) {
         PendingFiles(vm.pendingFiles, vm::removePending)
-        ReplyModeSwitch(vm.replyMode, vm.thinkingAvailable, vm::chooseReplyMode)
+        val stats = TurnStatus.chatStats(vm.current.messages.map { it.role to it.report })
+        ReplyModeSwitch(vm.replyMode, vm.thinkingAvailable, vm::chooseReplyMode, stats, beside = { LiveButton(vm) })
         Row(
             Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.Bottom,
@@ -724,7 +705,7 @@ private fun InputBar(vm: ArtyViewModel) {
                 ArtyIconButton(enabled = !thinking, onClick = { attachMenu = true }) {
                     Icon(ArtyIcons.Attach, "Attach a photo, video, audio or file", tint = if (thinking) ArtyColors.TextFaint else ArtyColors.TextDim)
                 }
-                DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }, shape = MaterialTheme.shapes.medium) {
+                ArtyMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }) {
                     DropdownMenuItem(
                         text = { Text("Take a photo", style = MaterialTheme.typography.bodyMedium) },
                         onClick = { attachMenu = false; vm.requestPhoto() },
@@ -745,7 +726,7 @@ private fun InputBar(vm: ArtyViewModel) {
             OutlinedTextField(
                 value = vm.draft,
                 onValueChange = { vm.draft = it },
-                placeholder = { Text(if (thinking) "Arty is working on it…" else "Message Arty", color = ArtyColors.TextFaint) },
+                placeholder = { Text(hint, color = ArtyColors.TextFaint) },
                 maxLines = 6,
                 textStyle = MaterialTheme.typography.bodyLarge,
                 shape = ComposerShape,
@@ -753,17 +734,11 @@ private fun InputBar(vm: ArtyViewModel) {
                 modifier = Modifier.weight(1f).onFocusChanged { composerFocused = it.isFocused },
             )
             if (vm.draft.isBlank() && vm.pendingFiles.isEmpty()) {
-                ArtyIconButton(enabled = !thinking, onClick = {
-                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-GB")
-                        .putExtra(RecognizerIntent.EXTRA_PROMPT, "Talk to Arty")
-                    try {
-                        listen.launch(intent)
-                    } catch (error: ActivityNotFoundException) {
-                        vm.notice = "No speech recogniser on this phone. Install or enable Google speech services."
-                    }
-                }) { Icon(ArtyIcons.Mic, "Speak", tint = if (thinking) ArtyColors.TextFaint else ArtyColors.SignalText) }
+                ArtyIconButton(enabled = !thinking, onClick = ::listenNow,
+                    modifier = if (isListening) Modifier.background(ArtyColors.SignalSoft, CircleShape) else Modifier,
+                ) {
+                    Icon(ArtyIcons.Mic, if (isListening) LiveTalk.STOP_LISTENING else "Speak", tint = if (thinking) ArtyColors.TextFaint else ArtyColors.SignalText)
+                }
             } else {
                 ArtyIconButton(
                     enabled = vm.canSend,
@@ -783,16 +758,18 @@ private val ReplyModeShape = RoundedCornerShape(percent = 50)
 private val MinTouchTarget = 48.dp
 
 @Composable
-private fun ReplyModeSwitch(chosen: ReplyMode, thinkingAvailable: Boolean, onChoose: (ReplyMode) -> Unit) {
+private fun ReplyModeSwitch(chosen: ReplyMode, thinkingAvailable: Boolean, onChoose: (ReplyMode) -> Unit, stats: ChatStats, beside: @Composable () -> Unit) {
     val shown = ReplyMode.shown(chosen, thinkingAvailable)
-    Row(
-        Modifier.padding(start = 8.dp, end = 8.dp).selectableGroup(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        ReplyMode.entries.forEach { mode ->
-            ReplyModeOption(mode, mode == shown, enabled = thinkingAvailable || !mode.thinks) { onChoose(mode) }
+    ComposerTopRow(stats, options = {
+        Row(
+            Modifier.padding(start = 8.dp, end = 8.dp).selectableGroup(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ReplyMode.entries.forEach { mode ->
+                ReplyModeOption(mode, mode == shown, enabled = thinkingAvailable || !mode.thinks) { onChoose(mode) }
+            }
         }
-    }
+    }, beside = beside)
     if (!thinkingAvailable) {
         Text(
             ReplyMode.CANT_THINK_NOTE,

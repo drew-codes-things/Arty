@@ -264,6 +264,12 @@ def run_native(name, arguments, config, background, task):
 
 
 def native_tool_result(name, arguments, config, background, task):
+    if missing := tool_arguments.told_what_is_missing(name, arguments, NATIVE_TOOLS.get(name)):
+        return missing, None
+    return carried_out_by_the_brain(name, arguments, config, background, task)
+
+
+def carried_out_by_the_brain(name, arguments, config, background, task):
     """Run one of the brain's own tools. Returns (result text, waiting dict or None)."""
     if name == "recall_conversations":
         return recall(config, arguments.get("query", ""), arguments.get("limit", 5)), None

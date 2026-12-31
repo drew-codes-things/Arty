@@ -1,3 +1,4 @@
+import itertools
 import os
 import re
 import shlex
@@ -52,7 +53,7 @@ _LISTS_EVERY_NAME = "lists every name, keys and tokens included"
 _LITERAL_SUBSTITUTION = re.compile(r"\$\(|`|\(\(|\$\[|\$\{[#!]?[A-Za-z_][A-Za-z0-9_]*\[|\$\{[^}]*@")
 FOLDER_LIMIT = 16
 _DEFAULT_ASSIGNMENT = re.compile(r"\$\{[#!]?[A-Za-z_][A-Za-z0-9_]*:?=")
-_BRACE_EXPANSION = re.compile(r"(?<!\$)\{[^{}]*(?:,|\.\.)[^{}]*\}")
+_BRACE_GROUP = re.compile(r"(?<!\$)\{([^{}]*)\}")
 _HOME_VARIABLE = re.compile(r"\$\{HOME\}|\$HOME(?![A-Za-z0-9_])")
 _EXPANDED_NAME = re.compile(r"\$(?:\{([!#]?)([A-Za-z_][A-Za-z0-9_]*)?|([A-Za-z_][A-Za-z0-9_]*))")
 _INDIRECT_EXPANSION = "!"
@@ -61,6 +62,7 @@ _HARMLESS_VARIABLES = re.compile(
     r"|UID|EUID|RANDOM|SECONDS|_)$")
 _SYSTEM_FOLDERS = frozenset({"/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/usr/local/sbin", "/usr/games",
                              "/snap/bin"})
+_WINDOWS_PYTHON_LAUNCHER = "py"
 _PYTHON = re.compile(r"^(?:python\d*(?:\.\d+)?|pypy\d*)$")
 SHELLS = frozenset({"bash", "sh", "dash", "zsh", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "yash", "rbash"})
 _OTHER_INTERPRETERS = frozenset({
@@ -84,6 +86,19 @@ NEVER_RUNS_ITS_ARGUMENTS = PRINTS_OR_TESTS | frozenset({
 _RUNS_COMMAND_STRING = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
 _FOLDER_CHANGES = frozenset({"cd", "pushd"})
 _CD_OPTIONS = frozenset({"-L", "-P", "-e", "-@", "-n"})
+_WINDOWS_FOLDER_CHANGES = frozenset({"cd", "chdir", "sl", "set-location", "pushd", "push-location"})
+_WINDOWS_CD_OPTIONS = frozenset({"/d", "-path", "-literalpath", "-passthru"})
+_WINDOWS_HOME = re.compile(r"\$env:userprofile\b|\$\{env:userprofile\}|%userprofile%|\$home\b|\$\{home\}", re.IGNORECASE)
+_WINDOWS_LINE_ENDS = re.compile(r"[`^]\r?\n")
+_WINDOWS_ESCAPES = re.compile(r"`|(?<!\[)\^")
+_WINDOWS_DASHES = re.compile("[\u2013-\u2015]")
+_WINDOWS_RUNS_TEXT = {"cmd": re.compile(r"^/[ckr]$", re.IGNORECASE), "powershell": re.compile(r"^-c\w*$", re.IGNORECASE),
+                      "pwsh": re.compile(r"^-c\w*$", re.IGNORECASE)}
+_FOLDER_OPTION = re.compile(
+    r"^(?:-[A-Za-z]*C|--(?:chd(?:i(?:r)?)?|dir(?:e(?:c(?:t(?:o(?:r(?:y)?)?)?)?)?)?|cwd|git-dir|work-tree|prefix|working-directory))"
+    r"(?:=?(.+))?$|^(?:GIT_DIR|GIT_WORK_TREE)=(.+)$", re.DOTALL)
+_WRAPPER_FOLDER_OPTIONS = {"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir")}
+_GIT_FOLDER = ".git"
 NESTING_LIMIT = 8
 
 
@@ -114,7 +129,7 @@ class Word:
 
     @cached_property
     def braced(self):
-        return bool(_BRACE_EXPANSION.search(self.raw))
+        return any("," in inside or ".." in inside for inside in _BRACE_GROUP.findall(self.raw))
 
     @cached_property
     def names_another_home(self):
@@ -151,6 +166,7 @@ class Command:
     assignments: list = field(default_factory=list)
     is_data: bool = False
     writes: list = field(default_factory=list)
+    typed: str = ""
 
     @cached_property
     def name(self):
@@ -386,9 +402,18 @@ def _tokens(marked):
             yield False, token
 
 
+def _option_value(words, position, option):
+    text = words[position].text
+    if text == option:
+        return words[position + 1] if position + 1 < len(words) else None
+    attached = option + "=" if option.startswith("--") else option
+    return plain_word(text[len(attached):]) if text.startswith(attached) else None
+
+
 class _Reader:
-    def __init__(self, home, folders, reading, depth):
+    def __init__(self, home, folders, reading, depth, is_windows=False):
         self.home = home
+        self.is_windows = is_windows
         self.folders = list(folders)
         self.reading = reading
         self.depth = depth
@@ -416,7 +441,7 @@ class _Reader:
         self._walk(tokens)
 
     def nested(self, command, folders=None):
-        _Reader(self.home, folders or self.folders, self.reading, self.depth + 1).read(command)
+        _Reader(self.home, folders or self.folders, self.reading, self.depth + 1, self.is_windows).read(command)
 
     def _walk(self, tokens):
         words, redirects, writes, before, index = [], [], [], None, 0
@@ -472,11 +497,18 @@ class _Reader:
             self.reading.commands.append(Command(words, [], tuple(self.folders), redirects, is_data=True,
                                                  writes=writes))
             return
+        typed = words[0].text
+        if self.is_windows:
+            words = [plain_word(basename(words[0]).lower().removesuffix(".exe")), *words[1:]]
+        folders = self.folders
+        self.folders = self._folders_of_the_wrapper(words)
+        self._follow_folder_options(words)
         command = self._command(words, redirects)
-        command.writes = writes
+        command.writes, command.typed = writes, typed
         self.reading.commands.append(command)
         self.understand(command)
-        if command.name in _FOLDER_CHANGES or command.name == "popd":
+        self.folders = folders
+        if command.name in (_WINDOWS_FOLDER_CHANGES if self.is_windows else _FOLDER_CHANGES) or command.name == "popd":
             certain = not self.blocks and before in _CERTAIN_BEFORE and after in _CERTAIN_AFTER
             self._change_folder(command, certain)
 
@@ -587,10 +619,50 @@ class _Reader:
                     self.reading.unclear.append(reason)
                 return
 
+    def _folders_of_the_wrapper(self, words):
+        folders = self.folders
+        for name, options in _WRAPPER_FOLDER_OPTIONS.items():
+            if name not in map(basename, words):
+                continue
+            for position, option in itertools.product(range(len(words)), options):
+                target = _option_value(words, position, option)
+                if target and target.text and not target.text.isdigit():
+                    folders = self._placed(folders, target)
+        return folders
+
+    def _placed(self, folders, word):
+        target = expanded(word.text, self.home)
+        return [os.path.normpath(os.path.join(folder, target)) for folder in folders]
+
+    def _follow_folder_options(self, words):
+        reached = list(self.folders)
+        for position, word in enumerate(words):
+            if len(reached) > FOLDER_LIMIT:
+                break
+            option = _FOLDER_OPTION.match(word.text)
+            if not option:
+                continue
+            attached = option[1] or option[2]
+            target = plain_word(attached) if attached else words[position + 1] if position + 1 < len(words) else None
+            if target is None or target.text.isdigit():
+                continue
+            places = self._placed(reached, target)
+            above = [os.path.dirname(place) for place in places if os.path.basename(place) == _GIT_FOLDER]
+            reached = list(dict.fromkeys([*reached, *places, *above]))
+        known = set(self.reading.every_folder)
+        new = [place for place in reached if place not in known]
+        if len(known) + len(new) > FOLDER_LIMIT + 1:
+            self.reading.unclear.append("the line names too many folders to follow")
+            self.reading.folders_lost = True
+            return
+        self.reading.every_folder.extend(new)
+
     def _change_folder(self, command, certain):
         if self.reading.folders_lost:
             return
-        targets = [word for word in command.run[1:] if word.text not in _CD_OPTIONS and word.text != "--"]
+        options = _WINDOWS_CD_OPTIONS if self.is_windows else _CD_OPTIONS
+        targets = [word for word in command.run[1:]
+                   if (word.text.lower() if self.is_windows else word.text) not in options and word.text != "--"]
         if command.name == "popd" or (targets and _STACK_POSITION.match(targets[0].text)):
             self.folders = list(dict.fromkeys(self.folders + self.reading.every_folder))
             return
@@ -649,6 +721,14 @@ def _code_problem(run, reader):
     if name in _OTHER_INTERPRETERS and not (arguments and set(arguments) <= _VERSION_ONLY):
         return f"{name} runs code that isn't shown here"
     return None
+
+
+def runs_only_a_named_script(run):
+    first = run[1].text if len(run) > 1 else ""
+    if not first.startswith("-") and os.path.splitext(first)[1]:
+        return True
+    is_launcher = bool(run) and basename(run[0]) == _WINDOWS_PYTHON_LAUNCHER
+    return not run or _code_problem([plain_word("python"), *run[1:]] if is_launcher else run, None) is None
 
 
 def _shell_problem(arguments, reader):
@@ -835,8 +915,17 @@ _WRAPPERS = {
 }
 
 
+def _read_the_text_it_runs(run, reader):
+    starts = _WINDOWS_RUNS_TEXT[basename(run[0])]
+    position = next((index for index, word in enumerate(run) if index and starts.match(word.text)), None)
+    if position is not None:
+        reader.nested(" ".join(word.text for word in run[position + 1:]))
+
+
 def _without_wrappers(words, reader):
     run = words
+    if reader.is_windows and run and basename(run[0]) in _WINDOWS_RUNS_TEXT:
+        _read_the_text_it_runs(run, reader)
     while run and not run[0].quoted and basename(run[0]) in _WRAPPERS:
         name = basename(run[0])
         if name == "xargs":
@@ -868,8 +957,13 @@ def _find_actions(run, reader):
         index = end + 1
 
 
-def read(command, where, home):
+def with_plain_slashes(command):
+    command = _WINDOWS_DASHES.sub("-", _WINDOWS_ESCAPES.sub("", _WINDOWS_LINE_ENDS.sub("", command)))
+    return _WINDOWS_HOME.sub("$HOME", command.replace("\\", "/"))
+
+
+def read(command, where, home, is_windows=False):
     reading = Reading(every_folder=[where])
-    _Reader(home, [where], reading, 0).read(command)
+    _Reader(home, [where], reading, 0, is_windows).read(command)
     reading.unclear = list(dict.fromkeys(reason for reason in reading.unclear if reason))
     return reading

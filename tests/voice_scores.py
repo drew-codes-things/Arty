@@ -13,7 +13,7 @@ import wave
 from array import array
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Callable, Iterable, Protocol
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -22,6 +22,7 @@ import voice_rubric  # noqa: E402
 from everyday_scores import INTERRUPTED, NotAResultFile, load, new_path, save  # noqa: E402
 from speaking import SentenceBuffer, Voice, expressive_setting  # noqa: E402
 from spoken_words import in_words  # noqa: E402
+from supertonic_voice import NotInstalled, installed_voice  # noqa: E402
 from voice_rubric import PARTS  # noqa: E402
 
 DESCRIPTION = """Scores how a voice speaks a fixed set of sentences, by measuring the sound it makes. It plays nothing, opens no
@@ -45,15 +46,40 @@ SENTENCES = {
             "Bring a coat if you go out early, because the wind stays cold until the sun comes round to the back of the house. "
             "Nothing else is planned for today.",
 }
+MORE_SENTENCES = {
+    "large number": "The library has 12,600 books, and 418 of them are new.",
+    "percent": "About 65% of the seats are taken, so 35% are free.",
+    "page number": "Turn to page 207 and read the first 3 lines.",
+    "past date": "The bridge was opened on 3 May 1998.",
+    "two dates": "Your parcel should come between 4 June and 9 June.",
+    "year": "The old clock was made in 1874.",
+    "evening time": "The film starts at 7:45 pm and lasts 2 hours.",
+    "shop address": "The shop is at 7 Sample Lane, next to the bakery.",
+    "road address": "Turn left at 250 Example Road, then take the second door.",
+    "office address": "The office is on floor 3 of 16 Placeholder Square.",
+    "first names": "Siobhan and Rajesh are bringing the cake.",
+    "name and city": "Professor Nguyen is meeting Charlotte in Edinburgh.",
+    "message": "Tell Isabelle that Tomasz called about the piano.",
+    "open question": "What time do you want to get up tomorrow?",
+    "choice": "Did you mean the blue folder, or the green one?",
+    "timer": "Your timer is done, and the oven is still on.",
+}
 FOR_YOUR_EARS = ("Is it pleasant to listen to?", "Does it sound natural, like a person?", "Is the stress on the right words?",
                  "Does it fit what is said (bad news, a question)?", "Would you still like it after an hour?")
 DEFAULT_ENGINES = ("piper", "piper-steady")
 STAND_IN = "stand-in"
+SECOND_ENGINE = "supertonic"
+OWN_MEMORY = Path("/proc/self/statm")
+NOT_MEASURED = "not measured"
 DEFAULT_VOICE_MODEL = "/opt/ai-arty/models/en_GB-alan-medium.onnx"
 DEFAULT_COMMAND_MODEL = "small.en"
 COMMAND_BEAMS = 2
 NO_SPEECH_LIMIT = 0.6
 HEARING_SECONDS = 300.0
+HIGHEST_PEAK = int(0.9 * voice_rubric.FULL_SCALE)
+LARGEST_LOUDNESS_GAP_DB = 0.5
+QUIETEST_PAIR_DB = -40.0
+CHANGES_TITLE = "Look here only after listening, as it can give away which is which. Made louder (+) or quieter (-) so that A and B are equally loud:"
 WARM_UP = "Ready."
 WORSE_POINTS = 3.0
 MOST_NAMED = 3
@@ -62,13 +88,26 @@ CHANCE_NOTE = ("A difference is clear when it is larger than 19 of 20 that appea
                "sentence by sentence.")
 
 
+def sentences_for(wanted: Iterable[str]) -> dict[str, str]:
+    return SENTENCES | MORE_SENTENCES if SECOND_ENGINE in wanted else SENTENCES
+
+
 class Speaker(Protocol):
 
     def wav(self, text: str) -> bytes: ...
 
 
-class NotInstalled(Exception):
-    pass
+class TimedVoice:
+
+    def __init__(self, voice: Speaker):
+        self.voice = voice
+        self.seconds = 0.0
+
+    def wav(self, text: str) -> bytes:
+        began = time.perf_counter()
+        wav = self.voice.wav(text)
+        self.seconds += time.perf_counter() - began
+        return wav
 
 
 @dataclass(frozen=True)
@@ -134,6 +173,7 @@ def candidate_voice(path: str, factory: str) -> Speaker:
 
 def named_engine(wanted: str) -> tuple[str, Callable[[], Speaker]]:
     known = {"piper": lambda: service_voice(is_expressive=True), "piper-steady": lambda: service_voice(is_expressive=False),
+             SECOND_ENGINE: lambda: installed_voice(),
              STAND_IN: StandInVoice}
     if wanted in known:
         return wanted, known[wanted]
@@ -157,9 +197,29 @@ def ready_voice(start: Callable[[], Speaker]) -> Speaker:
     try:
         voice = start()
         voice.wav(WARM_UP)
+    except NotInstalled:
+        raise
     except Exception as error:
         raise NotInstalled(f"{type(error).__name__}: {error}") from error
     return voice
+
+
+def resident_mb() -> float | None:
+    try:
+        pages = int(OWN_MEMORY.read_text(encoding="utf-8").split()[1])
+    except OSError:
+        return None
+    return pages * os.sysconf("SC_PAGE_SIZE") / 1_000_000
+
+
+def memory_used(voice: Speaker, before: float | None) -> int | None:
+    try:
+        for chunk in spoken_chunks(in_words(max(SENTENCES.values(), key=len))):
+            voice.wav(chunk)
+    except Exception:
+        return None
+    after = resident_mb()
+    return None if before is None or after is None else round(after - before)
 
 
 def service_samples(path: Path):
@@ -223,39 +283,45 @@ def joined(sounds: list[voice_rubric.Sound]) -> voice_rubric.Sound:
     return voice_rubric.Sound(array("h", b"".join(sound.samples.tobytes() for sound in sounds)), sounds[0].rate)
 
 
+def write_sound(sound: voice_rubric.Sound, path: Path) -> None:
+    with wave.open(str(path), "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(sound.rate)
+        writer.writeframes(sound.samples.tobytes())
+
+
 def speak(voice: Speaker, said: str, path: Path, clock: Callable[[], float] = time.perf_counter) -> tuple[voice_rubric.Sound, float]:
     first, *rest = spoken_chunks(said)
     began = clock()
     opening = voice.wav(first)
     making_seconds = clock() - began
     sound = joined([voice_rubric.read_sound(wav) for wav in (opening, *map(voice.wav, rest))])
-    with wave.open(str(path), "wb") as writer:
-        writer.setnchannels(1)
-        writer.setsampwidth(2)
-        writer.setframerate(sound.rate)
-        writer.writeframes(sound.samples.tobytes())
+    write_sound(sound, path)
     return sound, making_seconds
 
 
 def score_sentence(voice: Speaker, ears: Ears | None, text: str, path: Path, clock: Callable[[], float] = time.perf_counter) -> dict:
-    said = in_words(text)
+    said, timed = in_words(text), TimedVoice(voice)
     try:
-        sound, making_seconds = speak(voice, said, path, clock)
+        sound, making_seconds = speak(timed, said, path, clock)
         sound.loud_level
     except Exception as error:
-        return {"text": text, "heard": None, "parts": voice_rubric.failed_parts(ears is not None), "error": f"{type(error).__name__}: {error}"}
+        return {"text": text, "heard": None, "parts": voice_rubric.failed_parts(ears is not None), "making_seconds": None, "sound_seconds": None,
+                "error": f"{type(error).__name__}: {error}"}
     heard, problem = None, ""
     if ears:
         try:
             heard = ears.hear(path)
         except Exception as error:
             problem = f"the recogniser failed, {type(error).__name__}: {error}"
-    return {"text": text, "heard": heard, "parts": voice_rubric.score_sound(sound, said, heard, making_seconds), "error": problem}
+    return {"text": text, "heard": heard, "parts": voice_rubric.score_sound(sound, said, heard, making_seconds),
+            "making_seconds": timed.seconds, "sound_seconds": len(sound.samples) / sound.rate, "error": problem}
 
 
-def score_voice(name: str, voice: Speaker, ears: Ears | None, folder: Path) -> dict:
+def score_voice(name: str, voice: Speaker, ears: Ears | None, folder: Path, wanted: dict[str, str]) -> dict:
     sentences = []
-    for number, (label, text) in enumerate(SENTENCES.items(), start=1):
+    for number, (label, text) in enumerate(wanted.items(), start=1):
         sentences.append({"sentence": label, **score_sentence(voice, ears, text, folder / f"{number:02d}.wav")})
     return {"voice": name, "sentences": sentences}
 
@@ -287,6 +353,36 @@ def table(results: list[dict]) -> str:
                   for name, sentences in charged.items() if (count := sum(sentence["lost"] for sentence in sentences))]
         lines.append(front_runner(charged))
     return "\n".join(lines)
+
+
+def measured_part(name: str) -> Callable[[dict], tuple[float | None, float]]:
+    return lambda sentence: (sentence["parts"][name]["value"], 1.0)
+
+
+MEASURES = (
+    ("time to the first sound", "{:.2f} s", measured_part("first sound")),
+    ("time per second of speech", "{:.3f} s", lambda sentence: (sentence["making_seconds"], sentence["sound_seconds"])),
+    ("words heard back right", "{:.1f} %", measured_part("words")),
+    ("loudness", "{:.1f} dB", measured_part("loudness")),
+    ("clipped sound", "{:.3f} %", measured_part("clipping")),
+)
+
+
+def measure_row(name: str, form: str, found: list[tuple[tuple[float | None, float], ...]]) -> list[str]:
+    shared = [row for row in found if all(amount is not None for amount, _ in row)]
+    if not shared:
+        return [name, *[NOT_MEASURED] * len(found[0])]
+    share = "" if len(shared) == len(found) else f" ({len(shared)} of {len(found)} sentences)"
+    return [name + share, *(form.format(sum(amount for amount, _ in side) / sum(weight for _, weight in side)) for side in zip(*shared))]
+
+
+def measures(results: list[dict]) -> str:
+    shown = [result for result in results if result["voice"] != STAND_IN] or results
+    rows = list(zip(*(result["sentences"] for result in shown)))
+    cells = [["measured", *(result["voice"] for result in shown)], ["---"] * (len(shown) + 1)]
+    cells += [measure_row(name, form, [tuple(map(read, row)) for row in rows]) for name, form, read in MEASURES]
+    cells.append(["memory", *(NOT_MEASURED if result["memory_mb"] is None else f"{result['memory_mb']} MB" for result in shown)])
+    return "\n".join(f"| {' | '.join(row)} |" for row in cells)
 
 
 def front_runner(shared: dict[str, tuple[dict, ...]]) -> str:
@@ -411,13 +507,17 @@ def last_run(folder: Path, names: set[str]) -> Path | None:
     return None
 
 
-def started_voices(wanted: list[str]) -> tuple[dict[str, Speaker], dict[str, str]]:
+def started_voices(wanted: list[str], memory: dict[str, int | None] | None = None) -> tuple[dict[str, Speaker], dict[str, str]]:
     voices, missing = {}, {}
     for name, start in named_engines(wanted).items():
+        before = resident_mb()
         try:
             voices[name] = ready_voice(start)
         except NotInstalled as error:
             missing[name] = str(error)
+            continue
+        if memory is not None:
+            memory[name] = memory_used(voices[name], before)
     return voices, missing
 
 
@@ -432,7 +532,9 @@ def command_run(options) -> int:
     if options.out and options.out.exists():
         raise ValueError(f"{options.out} exists already; name a new file")
     against = load_voices(options.against) if options.against else None
-    voices, missing = started_voices(options.engine or list(DEFAULT_ENGINES))
+    memory = {}
+    wanted = options.engine or list(DEFAULT_ENGINES)
+    voices, missing = started_voices(wanted, memory)
     if not voices:
         voices = {STAND_IN: StandInVoice()}
     try:
@@ -444,9 +546,9 @@ def command_run(options) -> int:
         for number, (name, voice) in enumerate(voices.items()):
             place = Path(folder) / str(number)
             place.mkdir()
-            results.append(score_voice(name, voice, None if name == STAND_IN else ears, place))
+            results.append({**score_voice(name, voice, None if name == STAND_IN else ears, place, sentences_for(wanted)), "memory_mb": memory.get(name)})
     report = {"kind": KIND, "model": ears.name if ears else "no recogniser", "not_run": missing, "results": results}
-    print(table(results))
+    print(f"{table(results)}\n\n{measures(results)}")
     print_errors(results)
     for name, reason in missing.items():
         print(f"NOT RUN: {name} ({reason})")
@@ -470,20 +572,54 @@ def command_compare(options) -> int:
     return 0
 
 
-def make_pairs(voices: dict[str, Speaker], folder: Path, shuffle: Callable[[list], None] = random.shuffle) -> None:
-    which, lines = {}, [*FOR_YOUR_EARS, ""]
-    for number, (label, text) in enumerate(SENTENCES.items(), start=1):
+def changed_by(sound: voice_rubric.Sound, decibels: float) -> voice_rubric.Sound:
+    factor = 10 ** (decibels / 20)
+    return voice_rubric.Sound(array("h", (round(factor * sample) for sample in sound.samples)), sound.rate)
+
+
+def room_above(sound: voice_rubric.Sound) -> float:
+    return 20 * math.log10(HIGHEST_PEAK / max(map(abs, sound.samples)))
+
+
+def equally_loud(sounds: list[voice_rubric.Sound]) -> tuple[list[voice_rubric.Sound], list[float]]:
+    rooms = [room_above(sound) for sound in sounds]
+    reached = [voice_rubric.loudness(changed_by(sound, room)) for sound, room in zip(sounds, rooms)]
+    if min(reached) < QUIETEST_PAIR_DB:
+        raise ValueError(f"without clipping they only reach {min(reached):.1f} dB, less than {QUIETEST_PAIR_DB:.0f} dB")
+    changes = [room + min(reached) - most for room, most in zip(rooms, reached)]
+    matched = [changed_by(sound, change) for sound, change in zip(sounds, changes)]
+    found = [voice_rubric.loudness(sound) for sound in matched]
+    gap = max(found) - min(found)
+    if gap > LARGEST_LOUDNESS_GAP_DB:
+        raise ValueError(f"still {gap:.1f} dB apart")
+    return matched, changes
+
+
+def make_pairs(voices: dict[str, Speaker], folder: Path, sentences: dict[str, str], shuffle: Callable[[list], None] = random.shuffle) -> None:
+    which, lines, changed = {}, [*FOR_YOUR_EARS, ""], []
+    for number, (label, text) in enumerate(sentences.items(), start=1):
         order = list(voices)
         shuffle(order)
+        paths, sounds = [], []
         for side, name in zip("AB", order):
-            file_name = f"{number:02d}-{label.replace(' ', '-')}-{side}.wav"
+            path = folder / f"{number:02d}-{label.replace(' ', '-')}-{side}.wav"
             try:
-                speak(voices[name], in_words(text), folder / file_name)
+                sound, _ = speak(voices[name], in_words(text), path)
+                sound.loud_level
             except Exception as error:
                 raise ValueError(f"{name} failed on {label!r}, so no pairs were made ({type(error).__name__}: {error})") from error
-            which[file_name] = name
+            which[path.name] = name
+            paths.append(path)
+            sounds.append(sound)
+        try:
+            matched, changes = equally_loud(sounds)
+        except ValueError as error:
+            raise ValueError(f"the two sounds of {label!r} can't be made equally loud, so no pairs were made ({error})") from error
+        for sound, path in zip(matched, paths):
+            write_sound(sound, path)
         lines.append(f"{number:02d} {text}")
-    (folder / "sentences.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        changed.append(f"{number:02d} " + ", ".join(f"{side} {change:+.1f} dB" for side, change in zip("AB", changes)))
+    (folder / "sentences.txt").write_text("\n".join([*lines, "", CHANGES_TITLE, *changed]) + "\n", encoding="utf-8")
     (folder / "which-is-which.json").write_text(json.dumps(which, indent=1) + "\n", encoding="utf-8")
 
 
@@ -495,20 +631,21 @@ def command_pairs(options) -> int:
         for name, reason in missing.items():
             print(f"NOT RUN: {name} ({reason})", file=sys.stderr)
         return 1
+    sentences = sentences_for(options.engines)
     with tempfile.TemporaryDirectory(prefix="arty-voice-") as unfinished:
-        make_pairs(voices, Path(unfinished))
+        make_pairs(voices, Path(unfinished), sentences)
         folder = options.to or Path(tempfile.mkdtemp(prefix="arty-voice-pairs-"))
         folder.mkdir(parents=True, exist_ok=True)
         for path in Path(unfinished).iterdir():
             shutil.move(path, folder)
-    print(f"{len(SENTENCES)} pairs are in {folder}. Nothing was played. Listen to A and B of each number, then open which-is-which.json.")
+    print(f"{len(sentences)} pairs are in {folder}. Nothing was played. Listen to A and B of each number, then open which-is-which.json.")
     return 0
 
 
 def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(description=DESCRIPTION)
     commands = top.add_subparsers(dest="command", required=True)
-    voices = f"piper, piper-steady, {STAND_IN}, NAME=MODEL.onnx or NAME=FILE.py:FUNCTION (that file is run as you, so use only code you trust)"
+    voices = f"piper, piper-steady, {SECOND_ENGINE}, {STAND_IN}, NAME=MODEL.onnx or NAME=FILE.py:FUNCTION (that file is run as you, so use only code you trust)"
     run = commands.add_parser("run", help="score one or more voices side by side")
     run.add_argument("--engine", action="append", help=f"a voice, may be given again: {voices} (default: {' and '.join(DEFAULT_ENGINES)})")
     run.add_argument("--out", type=Path, help="a new result file")

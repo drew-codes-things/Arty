@@ -57,6 +57,12 @@ case "$*" in
   "list ruleset") echo accept ;;
 esac
 """
+FAKE_SSH = r"""#!/bin/bash
+case "$*" in
+  *arty-deploy.lock*) echo free; exec cat > /dev/null ;;
+  *mktemp*) echo "UPLOADED_TO" ;;
+esac
+"""
 FAKE_CURL = "#!/bin/bash\necho '{\"status\": \"ok\"}'\n"
 FAKE_SLEEP = "#!/bin/bash\nexit 0\n"
 
@@ -131,7 +137,7 @@ class RemoteBlockAgainstFakeContainers(unittest.TestCase):
         return bundle
 
     def deploy(self, stage: str = "files") -> subprocess.CompletedProcess:
-        block = REMOTE_BLOCK.search(DEPLOY.read_text()).group(1)
+        block = REMOTE_BLOCK.search(DEPLOY.read_text()).group(1).replace("/run/arty-deploy-install.lock", str(self.root / "install.lock"))
         environment = {**os.environ, "PATH": f"{self.fake_bin}:{os.environ['PATH']}", "FAKE_ROOT": str(self.root),
                        "FAKE_BIN": str(self.fake_bin)}
         return subprocess.run(["bash", "-s", "--", RUNNER_CT, str(self.bundle()), stage, BRAIN_CT], input=block,
@@ -188,6 +194,35 @@ class RemoteBlockAgainstFakeContainers(unittest.TestCase):
         self.assertNotEqual(0, finished.returncode)
         self.assertIn("systemd 254", finished.stderr)
         self.assertNotIn(f"{RUNNER_CT} systemctl restart code-runner", self.calls())
+
+
+class NothingIsLeftBehind(unittest.TestCase):
+    def test_a_deploy_that_stops_early_leaves_no_file_here(self):
+        for stops_at, uploaded_to, scp_ends_with in (("the upload", "/tmp/tmp.Fake1234.tgz", 1), ("an odd name on the server", "/tmp/odd name", 0)):
+            with self.subTest(stops_at=stops_at), TemporaryDirectory() as folder:
+                programs, scratch = Path(folder) / "bin", Path(folder) / "tmp"
+                programs.mkdir()
+                scratch.mkdir()
+                write_program(programs, "ssh", FAKE_SSH.replace("UPLOADED_TO", uploaded_to))
+                write_program(programs, "scp", f"#!/bin/bash\nexit {scp_ends_with}\n")
+                environment = {**os.environ, "PATH": f"{programs}:{os.environ['PATH']}", "TMPDIR": str(scratch), "ARTY_HOSTS_FILE": "/dev/null",
+                               "RUNNER_CT": RUNNER_CT, "BRAIN_CT": BRAIN_CT, "AI_ADDRESS": "192.0.2.8"}
+                finished = subprocess.run(["bash", str(DEPLOY)], env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+                self.assertNotEqual(0, finished.returncode)
+                self.assertEqual([], [path.name for path in scratch.iterdir()], finished.stderr)
+
+    def test_a_disk_that_takes_no_bundle_leaves_no_folder_here(self):
+        with TemporaryDirectory() as folder:
+            programs, scratch = Path(folder) / "bin", Path(folder) / "tmp"
+            programs.mkdir()
+            scratch.mkdir()
+            write_program(programs, "ssh", FAKE_SSH)
+            write_program(programs, "mktemp", '#!/bin/bash\n[ "$1" = -d ] && exec /usr/bin/mktemp -d\nexit 1\n')
+            environment = {**os.environ, "PATH": f"{programs}:{os.environ['PATH']}", "TMPDIR": str(scratch), "ARTY_HOSTS_FILE": "/dev/null",
+                           "RUNNER_CT": RUNNER_CT, "BRAIN_CT": BRAIN_CT, "AI_ADDRESS": "192.0.2.8"}
+            finished = subprocess.run(["bash", str(DEPLOY)], env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(0, finished.returncode)
+            self.assertEqual([], [path.name for path in scratch.iterdir()], finished.stderr)
 
 
 if __name__ == "__main__":

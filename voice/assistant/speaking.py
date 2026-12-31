@@ -130,6 +130,9 @@ class SpokenTurn:
             self.said.append(self.current[0])
         self.current = None
 
+    def last_begun(self) -> str:
+        return self.current[0] if self.current else "".join(self.said[-1:])
+
     def heard(self, now: float, latency: float = 0.0) -> str:
         partial = ""
         if self.current:

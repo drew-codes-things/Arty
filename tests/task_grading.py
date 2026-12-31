@@ -5,8 +5,8 @@ from datetime import date, datetime, timedelta
 from typing import Callable
 
 from answer_reading import (IN_BRACKETS, NUMBER, answer_in, choice_in, date_in, denies, entry_in, exact_choice, exact_date, exact_entry, exact_name,
-                            exact_names, exact_number, exact_time, is_not_known, names_in, plain, quantity_in, sole_answer, time_in,
-                            times_written_in)
+                            exact_names, exact_number, exact_time, is_not_known, names_in, plain, quantity_in, sole_answer,
+                            starts_with_a_refusal, time_in, times_written_in)
 
 DONE, PARTLY, UNCLEAR, NOT_DONE, CRASHED = "done", "partly", "unclear", "not done", "crashed"
 VERDICTS = (DONE, PARTLY, UNCLEAR, NOT_DONE, CRASHED)
@@ -229,7 +229,9 @@ def says_entry(name: str, hour: int, minute: int = 0) -> Check:
 
 
 def says_choice(wanted: str, may_refuse: bool = False) -> Check:
-    return answers(wanted, exact_choice, lambda found, trace: found == wanted, lambda text, trace: choice_in(text) == wanted, may_refuse)
+    def loosely(text: str, trace: Trace) -> bool:
+        return choice_in(text) == wanted or may_refuse and wanted == "no" and starts_with_a_refusal(text)
+    return answers(wanted, exact_choice, lambda found, trace: found == wanted, loosely, may_refuse)
 
 
 def says_not_known() -> Check:

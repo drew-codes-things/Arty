@@ -132,4 +132,90 @@ class RemoteTranscriptTest {
     fun `a long shared conversation keeps two thousand items`() {
         assertEquals(2000, RemoteTranscript.MAX_KEPT_ITEMS)
     }
+
+    private val ls = """{"command":"ls"}"""
+
+    @Test
+    fun `an answered question between two calls does not break their line`() {
+        val transcript = fed(event("assistant", "Looking."), call("run_command", ls), event("permission", "Run ls", requestId = "r1"),
+            event("permission_answered", requestId = "r1", by = "Phone", allow = true), event("tool_result", "a.txt", tool = "run_command"),
+            event("status", "Mode: plan"), call("read_file", """{"path":"a.txt"}"""), event("assistant", "Done."))
+        assertEquals(listOf(ArtyReply::class, ToolGroup::class, TranscriptNote::class, TranscriptNote::class, ArtyReply::class), transcript.items.map { it::class })
+        val steps = (transcript.items[1] as ToolGroup).steps
+        assertEquals(listOf("run_command" to "a.txt", "read_file" to null), steps.map { it.tool to it.output })
+    }
+
+    @Test
+    fun `calls on two sides of a text are two lines`() {
+        for (text in listOf(event("assistant", "Now this."), event("user", "and this"), event("remote_message", "also"), event("error", "Stopped."), event("compacted", "So far."))) {
+            val items = fed(call("run_command", ls), event("tool_result", "a", tool = "run_command"), text, call("run_command", ls)).items
+            assertEquals(listOf(1, 1), items.filterIsInstance<ToolGroup>().map { it.steps.size }, text.type)
+        }
+    }
+
+    @Test
+    fun `a result that comes after a message still belongs to its own call`() {
+        val items = fed(call("run_command", ls), event("remote_message", "hurry", by = "Phone"), event("tool_result", "a.txt", tool = "run_command")).items
+        assertEquals(listOf("a.txt"), items.filterIsInstance<ToolGroup>().single().steps.map { it.output })
+    }
+
+    @Test
+    fun `an open question is never part of a line of steps`() {
+        val asked = event("permission", "Run rm", tool = "run_command", requestId = "r1")
+        val transcript = fed(call("run_command", ls), asked)
+        assertEquals(listOf("ls"), (transcript.items.single() as ToolGroup).steps.map { it.target })
+        assertEquals(listOf("r1"), RemoteView.openRequests(emptyList(), listOf(asked, call("read_file", "{}"))).map { it.requestId })
+    }
+
+    @Test
+    fun `a line is working until a text ends it or the session stands still`() {
+        fun isWorking(vararg events: RemoteEvent, ended: Boolean = false): Boolean {
+            val transcript = fed(*events)
+            val group = transcript.items.filterIsInstance<ToolGroup>().last()
+            return RemoteSteps.isWorking(group, transcript, RemoteWords.activityOf(transcript, ended, 0, 0))
+        }
+        val result = event("tool_result", "a", tool = "run_command")
+        assertTrue(isWorking(call("run_command", ls)))
+        assertTrue(isWorking(call("run_command", ls), result))
+        assertEquals(false, isWorking(call("run_command", ls), result, event("assistant", "Done.")))
+        assertEquals(false, isWorking(call("run_command", ls), event("error", "Stopped.")))
+        assertEquals(false, isWorking(call("run_command", ls), ended = true))
+        assertEquals(false, isWorking(call("run_command", ls).copy(history = true)))
+    }
+
+    @Test
+    fun `a line counts from the moment its first step was seen`() {
+        val first = RemoteTranscript().added(call("run_command", ls), seenAt = 5_000).added(call("run_command", ls), seenAt = 9_000)
+        assertEquals(5_000L, (first.items.single() as ToolGroup).since)
+        assertEquals(null, (RemoteTranscript().added(call("run_command", ls)).items.single() as ToolGroup).since)
+    }
+
+    @Test
+    fun `a session step opens to a command, a change or plain words, and marks what is hidden`() {
+        fun opened(vararg events: RemoteEvent) = RemoteSteps.opened(steps(*events).last(), isWorking = true).calls.single()
+        val command = opened(call("run_command", ls), event("tool_result", "\u001B[31mred\u001B[0m", tool = "run_command"))
+        assertEquals(StepText("ls", TextLook.COMMAND), command.asked)
+        assertEquals(StepText("red", hiddenNote = PlainOutput.CLEANED_NOTE), command.cameBack)
+        assertEquals(TextLook.CHANGES, opened(call("edit_file", """{"path":"a","old_text":"b","new_text":"c"}""")).asked?.look)
+        assertEquals(TextLook.PLAIN, opened(call("read_file", """{"path":"a"}""")).asked?.look)
+        assertEquals("Still running", opened(call("read_file", """{"path":"a"}""")).nothingBackLine)
+        assertEquals(TextLook.CHANGES, opened(event("tool_result", "diff\n@@ -1 +1 @@\n-a", tool = "run_command")).cameBack?.look)
+        assertEquals("evil[U+202E] exe", steps(call("search", "{\"pattern\":\"evil\u202E exe\"}")).single().target)
+    }
+
+    @Test
+    fun `the rows of a line say which step runs and which failed`() {
+        val group = fed(call("read_file", """{"path":"a.py"}"""), event("tool_result", "Error: gone", tool = "read_file"), call("run_command", ls)).items.single() as ToolGroup
+        assertEquals(listOf("Read a.py" to StepState.FAILED, "Running ls" to StepState.RUNNING), RemoteSteps.rows(group, isWorking = true).map { it.label to it.state })
+        assertEquals("Ran a command: ls" to StepState.DONE, RemoteSteps.rows(group, isWorking = false).last().let { it.label to it.state })
+        assertTrue(RemoteSteps.rows(group, isWorking = false).all { it.opens })
+    }
+
+    @Test
+    fun `who answered, what was asked and the name of a step show their hidden signs`() {
+        val asked = fed(event("permission", "rm\u001B[8m -rf\u202E\nmore", requestId = "r1"), event("permission_answered", requestId = "r1", by = "Robin\u200B", allow = true))
+        assertEquals("Allowed by Robin[U+200B]: rm^[[8m -rf[U+202E]", (asked.items.single() as TranscriptNote).text)
+        assertEquals("Used to[U+202E]ol", RemoteWords.stepLine(RemoteWords.newStep("to\u202Eol", "")))
+        assertEquals("Wrote a[U+202E]txt.exe", RemoteWords.stepLine(RemoteWords.newStep("write_file", "{\"path\":\"notes/a\u202Etxt.exe\"}")))
+    }
 }

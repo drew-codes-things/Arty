@@ -10,6 +10,7 @@ import time
 from typing import NamedTuple
 
 import connections
+import new_asking
 import owner_named
 import policy
 import secret_scrub
@@ -111,7 +112,12 @@ class Looks:
         self.shown.pop(key_of(name, arguments), None)
 
 
-_shown: collections.OrderedDict[str, dict] = collections.OrderedDict()
+class Shown(NamedTuple):
+    texts: dict
+    overtaken: tuple[new_asking.Use, ...] = ()
+
+
+_shown: collections.OrderedDict[str, Shown] = collections.OrderedDict()
 _shown_lock = threading.Lock()
 
 
@@ -120,17 +126,20 @@ def keep_for_the_yes(place: str, looks: Looks, calls: list[tuple[str, dict]]) ->
     keep(place, {key: looks.texts[key] for key in keys if key in looks.texts})
 
 
-def keep(place: str, texts: dict[str, str | None]) -> None:
+def keep(place: str, texts: dict[str, str | None], overtaken: new_asking.Use | None = None) -> None:
     with _shown_lock:
-        _shown[place] = texts
+        before = _shown.get(place, Shown({})).overtaken
+        _shown[place] = Shown(texts, (*before, overtaken) if overtaken else ())
         _shown.move_to_end(place)
         while len(_shown) > MOST_CARDS_KEPT:
             _shown.popitem(last=False)
 
 
-def looks_shown_at(place: str, overtaken_yes: str | None = None) -> Looks:
+def looks_shown_at(place: str, overtaken_yes: str | None = None, asking: new_asking.Asking | None = None) -> Looks:
     with _shown_lock:
-        return Looks(_shown.get(overtaken_yes) or _shown.get(place))
+        shown, before = _shown.get(place, Shown({})), _shown.get(overtaken_yes, Shown({}))
+    is_asked_anew = bool(before.overtaken) and new_asking.is_new_since(asking, list(before.overtaken))
+    return Looks((None if is_asked_anew else before.texts) or shown.texts)
 
 
 def lines_of(text: str) -> list[str]:

@@ -4,19 +4,20 @@ Each is a few small tools for the model (see TOOLS at the bottom) plus, for dead
 scheduler sends as a deadline approaches. Revision cards use a simple Leitner scheme: a card answered
 right moves up a box and comes back later; one answered wrong goes back to box 1 and comes back soon.
 """
-import contextlib
-import contextvars
 import re
 import threading
 import time
 from datetime import datetime
 
+import kept_changes
+import kept_origin
 import made_things
 import meeting_notes
 import store
 import tryout_places
 import turn_limits
 
+from kept_origin import saving_outside_text  # noqa: F401
 from sandbox_rules import ToolPolicy
 from tool_places import BRAIN_DATABASE
 
@@ -59,6 +60,9 @@ def init(starter_deck=None):
             connection.execute("ALTER TABLE notes ADD COLUMN meeting_id TEXT")
         if "from_outside" not in {row["name"] for row in connection.execute("PRAGMA table_info(notes)")}:
             connection.execute("ALTER TABLE notes ADD COLUMN from_outside INTEGER NOT NULL DEFAULT 0")
+        if "from_outside" not in {row["name"] for row in connection.execute("PRAGMA table_info(list_items)")}:
+            connection.execute(f"ALTER TABLE list_items ADD COLUMN {kept_origin.COLUMN}")
+            connection.execute("UPDATE list_items SET from_outside = 0 WHERE done = 1")
         connection.execute("CREATE INDEX IF NOT EXISTS notes_meeting ON notes(meeting_id)")
         cards = deck_cards(starter_deck)
         if cards and connection.execute("SELECT COUNT(*) FROM cards").fetchone()[0] == 0:
@@ -104,8 +108,8 @@ def list_add(list_name, items) -> str:
     if not items:
         return "Say what to add."
     with store.write_lock, store.connect() as connection:
-        connection.executemany("INSERT INTO list_items (list, item, created) VALUES (?, ?, ?)",
-                               [(name, item[:200], time.time()) for item in items])
+        connection.executemany("INSERT INTO list_items (list, item, created, from_outside) VALUES (?, ?, ?, ?)",
+                               [(name, item[:200], time.time(), int(kept_origin.is_from_outside(connection, item))) for item in items])
         made_things.note(connection, "list_items", len(items))
     return f"Added to the {name} list: {', '.join(items)}.\n" + list_show(name)
 
@@ -113,10 +117,13 @@ def list_add(list_name, items) -> str:
 def list_show(list_name=None) -> str:
     with store.connect() as connection:
         if not list_name:
-            rows = connection.execute("SELECT list, COUNT(*) AS open FROM list_items WHERE done = 0 GROUP BY list ORDER BY list").fetchall()
+            rows = connection.execute("SELECT list, COUNT(*) AS open, MAX(from_outside) AS from_outside FROM list_items WHERE done = 0 "
+                                      "GROUP BY list ORDER BY list").fetchall()
+            kept_origin.note_shown(any(row["from_outside"] for row in rows))
             return ("Lists: " + ", ".join(f"{r['list']} ({r['open']})" for r in rows) + ".") if rows else "There are no lists yet."
         name = _list_name(list_name)
-        rows = connection.execute("SELECT id, item FROM list_items WHERE list = ? AND done = 0 ORDER BY id", (name,)).fetchall()
+    rows = open_items(name)
+    kept_origin.note_shown(any(row["from_outside"] for row in rows))
     if not rows:
         return f"The {name} list is empty."
     return f"{name.capitalize()} list:\n" + "\n".join(f"{index}. {row['item']}" for index, row in enumerate(rows, 1))
@@ -125,8 +132,24 @@ def list_show(list_name=None) -> str:
 def list_done(list_name, items) -> str:
     """Ticks items off by their number in list_show, or by (part of) their text."""
     name = _list_name(list_name)
+    ticked = items_to_tick(open_items(name), items)
+    kept_origin.note_shown(any(row["from_outside"] for row in ticked))
+    if not ticked:
+        return f"Nothing on the {name} list matches that.\n" + list_show(name)
+    with store.write_lock, store.connect() as connection, kept_changes.noting(connection, "list_items", [r["id"] for r in ticked]):
+        connection.executemany("UPDATE list_items SET done = 1 WHERE id = ?", [(r["id"],) for r in ticked])
+    return f"Ticked off: {', '.join(r['item'] for r in ticked)}.\n" + list_show(name)
+
+
+def open_items(list_name=None) -> list:
     with store.connect() as connection:
-        rows = connection.execute("SELECT id, item FROM list_items WHERE list = ? AND done = 0 ORDER BY id", (name,)).fetchall()
+        if list_name is None:
+            return connection.execute("SELECT id, list, item, created, from_outside FROM list_items WHERE done = 0 ORDER BY id").fetchall()
+        return connection.execute("SELECT id, list, item, created, from_outside FROM list_items WHERE list = ? AND done = 0 ORDER BY id",
+                                  (_list_name(list_name),)).fetchall()
+
+
+def items_to_tick(rows: list, items) -> list:
     wanted = items if isinstance(items, list) else re.split(r",|\band\b", str(items or ""))
     ticked = []
     for want in (str(w).strip() for w in wanted if str(w).strip()):
@@ -134,17 +157,15 @@ def list_done(list_name, items) -> str:
             next((r for r in rows if want.lower() in r["item"].lower() and r not in ticked), None)
         if match:
             ticked.append(match)
-    if not ticked:
-        return f"Nothing on the {name} list matches that.\n" + list_show(name)
-    with store.write_lock, store.connect() as connection:
-        connection.executemany("UPDATE list_items SET done = 1 WHERE id = ?", [(r["id"],) for r in ticked])
-    return f"Ticked off: {', '.join(r['item'] for r in ticked)}.\n" + list_show(name)
+    return ticked
 
 
 def list_clear(list_name) -> str:
     name = _list_name(list_name)
     with store.write_lock, store.connect() as connection:
-        removed = connection.execute("DELETE FROM list_items WHERE list = ?", (name,)).rowcount
+        numbers = [row["id"] for row in connection.execute("SELECT id FROM list_items WHERE list = ?", (name,))]
+        with kept_changes.noting(connection, "list_items", numbers):
+            removed = connection.execute("DELETE FROM list_items WHERE list = ?", (name,)).rowcount
     return f"Cleared the {name} list ({removed} items)."
 
 
@@ -152,16 +173,6 @@ def list_clear(list_name) -> str:
 
 NOTE_CHARS = 4000
 NO_NOTES_MATCH = "No notes match that."
-_saves_outside_text: contextvars.ContextVar[bool] = contextvars.ContextVar("note_text_from_outside", default=False)
-
-
-@contextlib.contextmanager
-def saving_outside_text(is_from_outside: bool):
-    token = _saves_outside_text.set(is_from_outside)
-    try:
-        yield
-    finally:
-        _saves_outside_text.reset(token)
 
 
 def note_save(text, limit: int = NOTE_CHARS) -> str:
@@ -169,7 +180,7 @@ def note_save(text, limit: int = NOTE_CHARS) -> str:
     if not text:
         return "Say what to note."
     with store.write_lock, store.connect() as connection:
-        note_id = insert_note(connection, text[:limit], _saves_outside_text.get())
+        note_id = insert_note(connection, text[:limit], kept_origin.is_from_outside(connection, text[:limit]))
     return f"Noted (#{note_id})."
 
 
@@ -224,7 +235,7 @@ def note_number(note_id) -> int:
 
 
 def note_delete(note_id) -> str:
-    with store.write_lock, store.connect() as connection:
+    with store.write_lock, store.connect() as connection, kept_changes.noting(connection, "notes", [note_number(note_id)]):
         removed = connection.execute("DELETE FROM notes WHERE id = ?", (note_number(note_id),)).rowcount
     return "Deleted that note." if removed else f"There's no note #{note_id}."
 
@@ -268,7 +279,8 @@ def deadline_done(deadline_id) -> str:
         row = connection.execute("SELECT title FROM deadlines WHERE id = ?", (_number(deadline_id) or 0,)).fetchone()
         if row is None:
             return f"There's no deadline #{deadline_id}."
-        connection.execute("UPDATE deadlines SET done = 1 WHERE id = ?", (_number(deadline_id),))
+        with kept_changes.noting(connection, "deadlines", [_number(deadline_id)]):
+            connection.execute("UPDATE deadlines SET done = 1 WHERE id = ?", (_number(deadline_id),))
     return f"Marked done: {row['title']}. Nice one."
 
 

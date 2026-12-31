@@ -14,6 +14,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import math
 import mimetypes
 import os
 import re
@@ -27,6 +28,10 @@ import urllib.parse
 from pathlib import Path
 
 import file_reading
+import missing_parts
+import picture_command
+import program_errors
+import secret_scrub
 import tryout_places
 from xml_stream import FileReadError
 
@@ -59,6 +64,8 @@ VIDEO_HINT = ("\n(For a particular moment or a question about the picture call l
               "file id {file_id}.)")
 SONG_HINT = ("\n(If the user asks what song this is, call identify_song; to judge a sound such as an engine or a noise, call "
              "analyse_sound; file id {file_id}.)")
+NO_FRAMES = "No picture could be taken from it, so you have not seen it: say so and never describe it."
+NOT_READABLE_INSIDE = "You can't read inside this kind of file, but you can tell the user about it or convert it if it's media."
 PREVIEW_EDGE = 1024  # larger previews made the 3B vision model take minutes on the GTX 1650
 TRANSCRIBE_TIMEOUT_SECONDS = 30 * 60
 CONVERT_TIMEOUT_SECONDS = 20 * 60
@@ -74,6 +81,8 @@ UNKNOWN_MIME = "application/octet-stream"
 SNIFF_BYTES = 512
 SCRIPTED_IMAGE = re.compile(rb"\A(?:\xef\xbb\xbf)?\s*(?:<|push\s+graphic-context|viewbox\b|%!|%PDF|\{\\rtf)|\A\xc5\xd0\xd3\xc6",
                             re.IGNORECASE)
+TEXTS_OF_A_RECORD = ("id", "name", "mime", "kind", "token")
+NUMBERS_OF_A_RECORD = ("size", "created")
 FFMPEG_LOCAL_ONLY = ["-protocol_whitelist", "file"]
 
 log = logging.getLogger("brain.media")
@@ -127,14 +136,27 @@ def _own_folder(file_id: str) -> Path:
     return own
 
 
+def _is_a_record(meta) -> bool:
+    return (isinstance(meta, dict) and all(isinstance(meta.get(name), str) for name in TEXTS_OF_A_RECORD)
+            and all(isinstance(meta.get(name), (int, float)) and meta[name] < math.inf for name in NUMBERS_OF_A_RECORD))
+
+
+def _record_in(folder: Path) -> dict | None:
+    try:
+        meta = json.loads((folder / "meta.json").read_text())
+    except (OSError, ValueError, RecursionError):
+        return None
+    return meta if _is_a_record(meta) else None
+
+
 def get(file_id: str) -> dict | None:
     """The file's metadata plus its local `path`, or None when it doesn't exist (or has expired)."""
     try:
         folder = _folder(file_id)
-        meta = json.loads((folder / "meta.json").read_text())
-    except (MediaError, OSError, json.JSONDecodeError):
+    except (MediaError, OSError):
         return None
-    return {**meta, "path": str(folder / "data")}
+    meta = _record_in(folder)
+    return None if meta is None else {**meta, "path": str(folder / "data")}
 
 
 def _private_folder(folder: Path, exist_ok: bool = False) -> Path:
@@ -158,7 +180,9 @@ def _write_meta(folder: Path, meta: dict):
 def _update(file_id: str, **fields):
     with _lock:
         folder = _own_folder(file_id)
-        meta = json.loads((folder / "meta.json").read_text())
+        meta = _record_in(folder)
+        if meta is None:
+            raise MediaError("no such file")
         meta.update(fields)
         _write_meta(folder, meta)
 
@@ -275,10 +299,9 @@ def cleanup():
         return
     cutoff = time.time() - FILE_TTL_SECONDS
     for folder in files_folder().iterdir():
-        meta_file = folder / "meta.json"
         try:
-            created = json.loads(meta_file.read_text())["created"] if meta_file.exists() else folder.stat().st_mtime
-        except (OSError, ValueError, KeyError):
+            created = (_record_in(folder) or {"created": 0})["created"] if (folder / "meta.json").exists() else folder.stat().st_mtime
+        except OSError:
             created = 0
         if created < cutoff:
             shutil.rmtree(folder, ignore_errors=True)
@@ -302,6 +325,13 @@ def for_download(file_id: str, token: str) -> dict | None:
             if (found := opened_with(file_id, token)) is not None:
                 return found
     return None
+
+
+def opens_a_file(file_id: str, token: str) -> bool:
+    return for_download(file_id, token) is not None
+
+
+secret_scrub.know_own_links(DOWNLOAD_PREFIX, opens_a_file)
 
 
 def is_expired(meta: dict) -> bool:
@@ -332,12 +362,12 @@ def _run(command: list[str], timeout: int, what: str, given: bytes | None = None
         result = subprocess.run(command, capture_output=True, text=True, timeout=timeout) if given is None else \
             _as_text(subprocess.run(command, capture_output=True, input=given, timeout=timeout))
     except FileNotFoundError:
-        raise MediaError(f"{command[0]} isn't installed on the AI server (run provision.sh)") from None
+        raise MediaError(missing_parts.in_words(command[0])) from None
     except subprocess.TimeoutExpired:
         raise MediaError(f"{what} took too long and was stopped") from None
     if result.returncode != 0:
         log.warning("%s failed: %s", what, result.stderr[-1500:])
-        raise MediaError(f"{what} failed: {(result.stderr.strip().splitlines() or ['unknown error'])[-1][:300]}")
+        raise MediaError(f"{what} failed: {program_errors.last_line(result.stderr, command, 300)}")
     return result
 
 
@@ -364,7 +394,7 @@ def image_preview(path: str, edge: int = PREVIEW_EDGE) -> bytes:
     refuse_scripted_image(path)
     with tempfile.TemporaryDirectory() as scratch:
         target = Path(scratch) / "preview.jpg"
-        _run(["magick", f"{path}[0]", "-auto-orient", "-resize", f"{edge}x{edge}>", "-quality", "85", str(target)], 120, "Reading the image")
+        _run(picture_command.words(f"{path}[0]", "-auto-orient", "-resize", f"{edge}x{edge}>", "-quality", "85", str(target)), 120, "Reading the image")
         return target.read_bytes()
 
 
@@ -515,6 +545,8 @@ def media_analysis(meta: dict, look, asked: str) -> str:
             stamps = ", ".join(clock(moment) for moment, _ in frames)
             parts.append(f"What the video shows (frames taken at scene changes, at {stamps}):\n" + describe_frames(frames, look, asked))
             hints += VIDEO_HINT
+        else:
+            parts.append(NO_FRAMES)
     if info["audio"]:
         spoken = transcript_of(meta)
         parts.append(f"Transcript:\n{spoken}" if spoken else "No speech in the audio (music or other sound only).")
@@ -545,7 +577,7 @@ def _analyse(meta: dict, question: str, look) -> str:
         with open(meta["path"], "rb") as handle:
             analysis = "Contents:\n" + handle.read(TEXT_PREVIEW_BYTES).decode("utf-8", errors="replace")
     else:
-        analysis = "You can't read inside this kind of file, but you can tell the user about it or convert it if it's media."
+        analysis = NOT_READABLE_INSIDE
     analysis = analysis[:ANALYSIS_CHARS]
     _update(meta["id"], analysis=analysis)
     return analysis
@@ -563,7 +595,7 @@ def convert(file_id: str, target_format: str, width: int | None = None, height: 
         output = Path(scratch) / f"out.{target}"
         if meta["kind"] == "image" and target in IMAGE_FORMATS:
             refuse_scripted_image(meta["path"])
-            command = ["magick", f"{meta['path']}[0]" if target != "gif" else meta["path"], "-auto-orient"]
+            command = picture_command.words(f"{meta['path']}[0]" if target != "gif" else meta["path"], "-auto-orient")
             if width or height:
                 command += ["-resize", f"{width or ''}x{height or ''}"]
             if quality:

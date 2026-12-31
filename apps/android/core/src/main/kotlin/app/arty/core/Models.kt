@@ -80,6 +80,8 @@ data class ModelOption(
     val label: String = "",
     val private: Boolean = false,
     val canThink: Boolean? = null,
+    val tierWords: String = "",
+    val tierLabel: String = "",
 )
 
 /** A background task. When [status] is "waiting", [waitingKind] is "approval" or "user". */

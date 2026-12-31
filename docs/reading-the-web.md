@@ -21,6 +21,7 @@ JavaScript to show anything, and you are talking through Arty Desktop, Arty open
 - After reading something from outside, Arty only goes on to read, without asking, the exact addresses you typed or a
   page or search it read for this reply showed, or a short plain address (no `?` or `#` part) on a site whose whole
   name you typed, like `bbc.co.uk` (just "BBC" is not enough, and `you.github.io` only counts for that one site).
+  An address you typed counts with or without `https://`, `www.` and a slash or full stop at the end.
   Anything else asks first, because a made-up address can carry what was read to another site.
 - **"Yes" allows the address in the question.** Arty does not ask about that address again in that chat. It also opens
   links on that same site which the page showed, so a list you allowed doesn't ask again for each item. Until you ask for

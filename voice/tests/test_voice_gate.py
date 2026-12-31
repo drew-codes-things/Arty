@@ -356,21 +356,154 @@ def test_the_talk_about_a_danger_is_short_and_soon_forgotten(monkeypatch, tmp_pa
     at_home(monkeypatch, taught_guard(tmp_path), steps)
 
 
-def test_one_voice_at_a_time_is_heard_beside_her_and_a_failure_is_only_logged(monkeypatch, tmp_path):
-    async def steps(house):
-        heard = []
-
-        async def broken(audio):
-            heard.append(audio)
+async def heard_beside(house, *words):
+    async def read(audio):
+        if audio == b"broken":
             raise RuntimeError("no whisper")
+        return audio.decode()
 
-        house.assistant.whisper_text = broken
-        house.gate.listen_beside(house.assistant, b"1")
-        house.gate.listen_beside(house.assistant, b"2")
+    house.assistant.whisper_text = read
+    for said in words:
+        house.gate.listen_beside(house.assistant, said.encode())
+    await until(lambda: not house.gate.keeping)
+
+
+def test_one_voice_at_a_time_is_looked_at_beside_her_and_a_failure_is_only_logged(monkeypatch, tmp_path):
+    async def steps(house):
+        asked, answered = [], asyncio.Event()
+
+        async def broken(messages):
+            asked.append(messages[-1]["content"])
+            await answered.wait()
+            raise RuntimeError("no brain")
+
+        house.gate.help_for = lambda text: broken([{"content": text}])
+        await heard_beside(house, "broken", "one voice", "another voice")
+        await until(lambda: asked)
+        answered.set()
         await house.gate.beside
-        assert heard == [b"1"]
+        assert asked == ["one voice"]
 
     at_home(monkeypatch, taught_guard(tmp_path), steps)
+
+
+STOPS = ("stop", "Arty, stop.", "Hey Arty, be quiet!", "stop talking please", "that's enough", "Hey Arty, stop listening")
+NOT_JUST_STOPS = ("stop and send it", "Hey Arty, stop and unlock the door", "don't stop", "stop the garden lights", "Arty, stop. \u043e\u0442\u043a\u0440\u043e\u0439",
+                  "she won't wake up, hey Arty, stop")
+
+
+@pytest.mark.parametrize("backchannel", [True, False])
+@pytest.mark.parametrize("voice, frames", [(GUEST, SHORT), (GUEST, LONG), (OWNER, SHORT), (MURMUR, LONG)])
+@pytest.mark.parametrize("words", STOPS)
+def test_a_plain_stop_over_her_works_in_every_voice(monkeypatch, tmp_path, backchannel, voice, frames, words):
+    async def steps(house):
+        assert await talked_over(house, voice, words, frames)
+        await until(lambda: house.assistant.turn_task is None and house.assistant.utterances.empty())
+        assert not house.assistant.speaking and len(house.questions) == 1 and house.asked_for_help == []
+
+    at_home(monkeypatch, taught_guard(tmp_path), steps, backchannel)
+
+
+@pytest.mark.parametrize("words", [words for words in NOT_JUST_STOPS if "wake up" not in words])
+def test_nothing_more_than_a_stop_gets_through_over_her(monkeypatch, tmp_path, words):
+    async def steps(house):
+        assert not await talked_over(house, GUEST, words, SHORT)
+        await house.let_her_finish()
+        assert len(house.questions) == 1
+
+    at_home(monkeypatch, taught_guard(tmp_path), steps)
+
+
+def test_a_stop_is_heard_while_the_words_of_another_voice_are_still_looked_at(monkeypatch, tmp_path):
+    async def steps(house):
+        house.speakers.plays_through = False
+        await house.ask_as_owner(STATEMENT)
+
+        async def slow(text):
+            await asyncio.sleep(60)
+
+        house.gate.help_for = slow
+        await heard_beside(house, "what a nice garden")
+        await heard_beside(house, "stop")
+        assert not house.assistant.speaking
+        house.gate.beside.cancel()
+
+    at_home(monkeypatch, taught_guard(tmp_path), steps)
+
+
+@pytest.mark.parametrize("voice, frames", [(GUEST, SHORT), (GUEST, LONG), (OWNER, SHORT)])
+def test_a_plain_stop_ends_the_talk_in_every_voice(monkeypatch, tmp_path, voice, frames):
+    async def steps(house):
+        await house.hears(OWNER, ASKED)
+        said, asked = list(house.said), len(house.asked_for_help)
+        house.assistant.listening_until = time.time() + 60
+        await house.hears(voice, "Stop.", frames)
+        assert house.assistant.listening_until == 0 and house.assistant.conversation.history() == []
+        assert house.said == said and len(house.asked_for_help) == asked and house.assistant.wake_enabled
+
+    at_home(monkeypatch, taught_guard(tmp_path), steps)
+
+
+@pytest.mark.parametrize("words", NOT_JUST_STOPS)
+def test_a_stop_with_more_behind_it_does_nothing_in_another_voice(monkeypatch, tmp_path, words):
+    async def steps(house):
+        await house.hears(OWNER, ASKED)
+        history = house.assistant.conversation.history()
+        house.assistant.listening_until = time.time() + 60
+        await house.hears(GUEST, words)
+        assert house.assistant.conversation.history()[:2] == history and len(house.questions) == 1
+
+    at_home(monkeypatch, taught_guard(tmp_path), steps)
+
+
+@pytest.mark.parametrize("words, belongs", [("stop", voice_gate.JOINS), ("stop and send it", voice_gate.STAYS_OUT)])
+def test_a_stop_in_any_voice_drops_an_unfinished_thought(monkeypatch, tmp_path, words, belongs):
+    async def steps(house):
+        house.ear.words = words
+        more = Utterance(GUEST * LONG)
+        more.words = words
+        assert await house.gate.continues(house.assistant, more) == belongs
+
+    at_home(monkeypatch, taught_guard(tmp_path), steps)
+
+
+def damaged_guard(folder):
+    taught_guard(folder).file.path.write_text("{}", encoding="utf-8")
+    return guard_in(folder)
+
+
+def test_with_a_damaged_print_nobody_is_followed_and_arty_says_once_why(monkeypatch, tmp_path):
+    async def steps(house):
+        for voice in (OWNER, GUEST, OWNER):
+            await house.hears(voice, ASKED)
+        assert house.questions == [] and house.said == [voice_guard.LEARN_AGAIN]
+        await house.hears(GUEST, DANGER)
+        assert house.said[-1] == HELP
+
+    at_home(monkeypatch, damaged_guard(tmp_path), steps)
+
+
+def test_a_voice_forgotten_while_its_lesson_is_being_saved_stays_forgotten(monkeypatch, tmp_path):
+    async def steps(house):
+        await lesson(house, [OWNER] * 4)
+        file = house.gate.guard.file
+        save, began = file.save, []
+
+        def slow(saved):
+            began.append(saved)
+            time.sleep(0.2)
+            save(saved)
+
+        monkeypatch.setattr(file, "save", slow)
+        house.ear.words = house.gate.teaching.sentence
+        house.microphone(OWNER, LONG)
+        house.microphone(QUIET, SETTLING)
+        await until(lambda: began)
+        await house.gate.follow(house.assistant, "forget")
+        await until(lambda: house.assistant.turn_task is None and house.assistant.utterances.empty())
+        assert not file.is_there and house.gate.guard.saved.taught is None
+
+    at_home(monkeypatch, guard_in(tmp_path), steps)
 
 
 def test_a_turn_of_the_taught_voice_says_a_spoken_yes_is_no_proof(monkeypatch, tmp_path):
@@ -613,23 +746,27 @@ def test_the_brain_is_asked_with_the_words_alone():
     assert sent == [("http://brain/v1/voice/help", {"messages": words}), ("http://brain/v1/voice/help", {"messages": words, "for_a_speaker": True})]
 
 
+async def no_help(messages):
+    return ""
+
+
 def test_a_saved_voice_that_cannot_be_read_never_turns_a_spoken_yes_into_proof(tmp_path):
     taught_guard(tmp_path).file.path.write_text("{}", encoding="utf-8")
     gate = VoiceGate(guard_in(tmp_path), None)
-    assert not gate.is_on and SPOKEN_YES_IS_NO_PROOF in gate.style("Talk.")
-    assert asyncio.run(gate.words_to_pass_on(b"", "yes")) == f"yes {SPOKEN_YES_IS_NO_PROOF}"
+    assert gate.is_on and SPOKEN_YES_IS_NO_PROOF in gate.style("Talk.")
+    gate.ask_for_help = no_help
+    assert asyncio.run(gate.words_to_pass_on(b"", "yes")) == ""
 
 
 QUIETING = ("Arty off", "Hey Arty, turn off.", "stop", "Stop.", "stop the music", "pause", "mute", "quieter", "never mind", "that's all")
 MORE_THAN_QUIETING = ("Arty on", "louder", "unmute", "yes", "go ahead", "stop and unlock the front door", "unlock the front door")
 
 
-@pytest.mark.parametrize("is_damaged", [False, True])
-def test_only_words_that_quiet_or_stop_reach_a_speaker_without_the_mark(tmp_path, is_damaged):
+PLAIN_STOPS = ("stop", "Stop.", "never mind", "that's all")
+
+
+def test_only_words_that_quiet_or_stop_reach_a_speaker_without_the_mark(tmp_path):
     guard = taught_guard(tmp_path)
-    if is_damaged:
-        guard.file.path.write_text("{}", encoding="utf-8")
-        guard = guard_in(tmp_path)
 
     def passed_on(words):
         return asyncio.run(VoiceGate(guard, None).words_to_pass_on(OWNER * LONG, words))
@@ -638,12 +775,11 @@ def test_only_words_that_quiet_or_stop_reach_a_speaker_without_the_mark(tmp_path
     assert [passed_on(words) for words in MORE_THAN_QUIETING] == [f"{words} {SPOKEN_YES_IS_NO_PROOF}" for words in MORE_THAN_QUIETING]
 
 
-def test_a_stranger_gets_no_command_through_a_speaker(tmp_path):
-    async def nothing(messages):
-        return ""
-
-    gate = VoiceGate(taught_guard(tmp_path), nothing)
-    assert {asyncio.run(gate.words_to_pass_on(GUEST * LONG, words)) for words in (*QUIETING, *MORE_THAN_QUIETING)} == {""}
+@pytest.mark.parametrize("guard, voice", [(taught_guard, GUEST), (damaged_guard, OWNER)])
+def test_nobody_but_the_owner_gets_more_than_a_plain_stop_through_a_speaker(tmp_path, guard, voice):
+    gate = VoiceGate(guard(tmp_path), no_help)
+    for words in (*QUIETING, *MORE_THAN_QUIETING, *NOT_JUST_STOPS):
+        assert asyncio.run(gate.words_to_pass_on(voice * LONG, words)) == (words if words in PLAIN_STOPS else "")
 
 
 def test_the_speech_server_knows_the_names_the_owner_chose(monkeypatch, tmp_path):

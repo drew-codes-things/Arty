@@ -198,6 +198,17 @@ test("the models list carries can_think through, and null when the brain doesn't
   assert.deepEqual((await api.models()).map((model) => model.canThink), [false, true, null]);
 });
 
+test("a model that is too small for tools says so in the list, and can still be picked", async () => {
+  const label = "Chat only: too small for tools";
+  const { api } = apiAnswering(reply(200, { data: [{ id: "x", tier_label: label }, { id: "y", tier_label: "" }, { id: "z" }] }));
+  assert.deepEqual((await api.models()).map((model) => model.tierLabel), [label, "", ""]);
+  const { view } = await chatView(memoryStorage());
+  const lines = (model) => descendants(view.modelChoice(model)).map((element) => element.children.join("")).filter(Boolean);
+  assert.deepEqual(lines({ id: "x", name: "Tiny", tierLabel: label }), ["Tiny", label]);
+  assert.deepEqual(lines({ id: "y", name: "Big", tierLabel: "" }), ["Big"]);
+  assert.notEqual(view.modelChoice({ id: "x", name: "Tiny", tierLabel: label }).disabled, true);
+});
+
 test("picking a model that can't think greys out Thinking, keeps the stored choice, sends Instant, and re-enables on switching back", async () => {
   const storage = memoryStorage();
   savePreferences(storage, { replyMode: "thinking" });

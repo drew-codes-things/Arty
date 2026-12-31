@@ -24,6 +24,7 @@ import leak_guard
 import memory_tidy
 import mood_notes
 import notify
+import only_talks
 import opener_chat
 import passed_on
 import person_memory
@@ -34,6 +35,7 @@ import server_alerts
 import store
 import style
 import turn_limits
+import turns_taken
 import weekly_recap
 from api_support import ApiError, list_limit
 import archive
@@ -79,6 +81,7 @@ OFFER = ("{why}, so a reply would be slow{wait}. " + OFFER_QUESTION +
          " Say yes and I'll send you the answer when it's ready, or say now and I'll answer anyway.")
 QUEUED = "OK, I'll get back to you on that when the GPU is free. The answer will come to your phone and show up in your chats."
 QUEUED_BUSY = "{why}, so I'll get back to you on that when it's free. The answer will come to your phone and show up in your chats."
+ALREADY_ANSWERED = "I got back to you on that already. The answer is under Answer later and in your chats."
 FULL = "Answering later already has {most} questions waiting."
 ANSWERED_TITLE = "Arty got back to you"
 EXPIRED_TITLE = "Couldn't get back to you"
@@ -127,6 +130,10 @@ claim_lock = threading.Lock()
 
 
 class QueueFull(Exception):
+    pass
+
+
+class AnsweredAlready(Exception):
     pass
 
 
@@ -258,9 +265,11 @@ def with_stricter_rules(connection, row, asked: int | None, shared: bool):
 
 
 def add(config: dict, message: str, context: list[dict], client: str, asked: float | None = None,
-        confidence: int | None = None, shared: bool = False) -> tuple[dict, bool]:
+        confidence: int | None = None, shared: bool = False, only_once: bool = False) -> tuple[dict, bool]:
     own, values = made_things.seen_by("later", made_things.current())
     with store.write_lock, store.connect() as connection:
+        if only_once and is_answered_already(connection, message, asked):
+            raise AnsweredAlready(ALREADY_ANSWERED)
         same = connection.execute(f"SELECT * FROM later WHERE message = ? AND status IN (?, ?) AND {own} ORDER BY id LIMIT 1",
                                   (message, WAITING, ANSWERING, *values)).fetchone()
         if same is not None:
@@ -278,6 +287,13 @@ def add(config: dict, message: str, context: list[dict], client: str, asked: flo
         row = connection.execute("SELECT * FROM later WHERE id = ?", (cursor.lastrowid,)).fetchone()
     log.info("queued a message to answer when the GPU is free (%s)", row["id"])
     return public(row), True
+
+
+def is_answered_already(connection: sqlite3.Connection, message: str, asked: float | None) -> bool:
+    own, values = made_things.seen_by("later", made_things.current())
+    return asked is not None and connection.execute(
+        f"SELECT 1 FROM later WHERE message = ? AND {ASKED_COLUMN} = ? AND {CHAT_COLUMN} = ? AND status = ? AND {own} LIMIT 1",
+        (message, asked, archive.current_chat.get(), DONE, *values)).fetchone() is not None
 
 
 def is_answering_for_chat(chat_key: str) -> bool:
@@ -396,10 +412,12 @@ def offer_reply(config: dict, said: str, messages: list, client: str, client_sys
     why = busy.words[0].upper() + busy.words[1:]
     if not background_ask:
         return OFFER.format(why=why, wait=wait_words(config))
+    turns_taken.code_may_change()
     try:
         add(config, passed_on.kept_words(config, said), conversation_context(messages[:-1]), client,
             confidence=confidence_check.threshold(), shared=person_memory.is_shared_place(messages))
     except QueueFull:
+        turns_taken.code_changed()
         log.info("the answer-later queue filled up just now, so this message is answered straight away")
         return None
     return QUEUED_BUSY.format(why=why)
@@ -417,10 +435,16 @@ def after_offer(config: dict, messages: list, client: str, said: str, asked: flo
         return ANSWER_NOW, messages[:-2]
     if not YES.match(said):
         return None
+    question = user_words(message_text(messages[-3]), client)
+    turns_taken.code_may_change()
     try:
-        add(config, user_words(message_text(messages[-3]), client), conversation_context(messages[:-3]), client, asked,
-            confidence, person_memory.is_shared_place(messages))
+        add(config, question, conversation_context(messages[:-3]), client, asked,
+            confidence, person_memory.is_shared_place(messages), only_once=True)
+    except AnsweredAlready:
+        turns_taken.code_changed()
+        return QUEUED_REPLY, ALREADY_ANSWERED
     except QueueFull:
+        turns_taken.code_changed()
         log.info("the answer-later queue filled up after the offer, so the question is answered now")
         return ANSWER_NOW, messages[:-2]
     return QUEUED_REPLY, QUEUED
@@ -483,6 +507,7 @@ def answer_one(item: dict, run_turn) -> str:
 
 
 def delivered(item: dict, answer: str, tools_used: list) -> str:
+    answer = only_talks.without_the_line(answer)
     finish(item["id"], DONE, answer, tools_used)
     notify.send(ANSWERED_TITLE, f"{asked_words(item['message'])}\n\n{shortened(with_whole_characters(answer), NOTICE_CHARS)}",
                 category=notify.ARTY)

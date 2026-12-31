@@ -278,11 +278,13 @@ class HandPicked(PrivateCase):
         self.assertNotIn("Home answer.", json.dumps(fake.bodies()[1]))
 
     def test_an_ordinary_chat_has_no_line_about_things_left_out(self):
-        fake = self.provider(CHAT, Script("Otters hold hands."))
-        answer = self.turn(f"{EASY}\n\n<context>the phone is at 54% battery and charging</context>", client="android")[0]
-        self.assertEqual(answer, "Otters hold hands.")
-        self.assertNotIn("left out", self.sent(fake))
-        self.assertNotIn("battery", self.sent(fake))
+        for power in (" and charging", " and plugged in", ", not charging"):
+            with self.subTest(power=power):
+                fake = self.provider(CHAT, Script("Otters hold hands."))
+                answer = self.turn(f"{EASY}\n\n<context>the phone is at 54% battery{power}</context>", client="android")[0]
+                self.assertEqual(answer, "Otters hold hands.")
+                self.assertNotIn("left out", self.sent(fake))
+                self.assertNotIn("battery", self.sent(fake))
 
     def test_a_long_samey_chat_with_a_date_in_it_has_no_line_either(self):
         self.provider(CHAT, *[Script("Great question! Otters hold hands while they sleep.") for _ in range(5)])

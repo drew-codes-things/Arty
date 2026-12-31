@@ -10,7 +10,9 @@
 | [`arty-pc/`](../arty-pc/) | Scripts for Arty's own computer - its browser agent, terminal, document reader and desktop look |
 | [`apps/desktop/`](../apps/desktop/) | Arty Desktop - voice, a small window and hands on your Linux PC, with the AppImage in `release/` |
 | [`apps/android/`](../apps/android/) | Arty for Android - chat, Updates, tasks, schedules and memory, with the APKs in `release/` |
-| [`apps/ios/`](../apps/ios/) | Arty for iPhone - a Home Screen web app, served by the brain at `/ios/` |
+| [`apps/ios-native/`](../apps/ios-native/) | Arty for iPhone - the app itself, built on a Mac |
+| [`apps/ios/`](../apps/ios/) | The pages the iPhone app carries inside it. Arty Desktop's settings pages are made from some of them |
+| [`apps/start/`](../apps/start/) | The start page the brain serves at `/start`, and the page that replaces the earlier web app at `/ios/` |
 | `apps/authorise/` | The page that approves a new computer's sign-in, served by the brain at `/authorise` |
 | [`apps/artybox/`](../apps/artybox/) | Build script for [ArtyBox](https://github.com/drew-codes-things/ArtyBox), the animated-character web client the brain serves at `/artybox/` (its own repository) |
 | [`apps/beta/quest/`](../apps/beta/quest/) | **Beta.** Arty for Quest 3 and 3S, your own virtual reality AI - an orb and panels in passthrough, talking through the voice server |

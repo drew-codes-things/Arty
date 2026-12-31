@@ -1,6 +1,7 @@
 from pathlib import Path
 
 PLACES = {
+    "ARTY_ENGINE_MODELS": "arty-engine/models",
     "BRAIN_FILES": "brain/files", "BRAIN_CONFIG": "brain/live-settings/brain.json", "BRAIN_OWN_APPS_FILE": "brain/own-apps.json",
     "BRAIN_SHARES": "brain/shares", "APP_ACTIONS_STATE": "brain/state/app-actions.json", "BRAIN_DB": "brain/state/arty.db",
     "CALENDAR_REMINDED": "brain/state/calendar-reminded.json", "COACH_RULES_FILE": "brain/state/coach-rules.json",
@@ -12,6 +13,7 @@ PLACES = {
     "MEMORY_EVIDENCE_FILE": "brain/state/memory-evidence.json", "MEMORY_FACT_IDS_FILE": "brain/state/memory-fact-ids.json",
     "MEMORY_TIDY_STATE": "brain/state/memory-tidy.json",
     "MEMORY_VERSIONS_FILE": "brain/state/memory-versions.jsonl", "MODEL_LEVELS_STATE": "brain/state/model-levels.json",
+    "MODEL_DOWNLOAD_FILE": "brain/state/model-download.json",
     "MOOD_NOTES_FILE": "brain/state/mood-notes.json", "OUTBOUND_LOG": "brain/state/outbound.log",
     "OPENERS_FILE": "brain/state/openers.json", "PC_TAKEOVER_STATE": "brain/state/pc-takeover.json",
     "PERSON_MEMORY_FILE": "brain/state/person-memory.json", "PERSONA_IMPORT_FILE": "brain/state/persona-import.json",

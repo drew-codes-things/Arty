@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -36,6 +37,37 @@ class ReplyStepsTest {
         val read = timeline(JSONObject().put("id", 1).put("kind", "search"), step("  ", id = 2), JSONObject().put("label", 42), ms = -1)
         assertEquals(emptyList(), read.steps)
         assertEquals(0L, read.ms)
+    }
+
+    @Test
+    fun `a label nobody can see counts as no label`() {
+        for (label in listOf("\u200b\u200b", "\u202e\u2066", "\u200f", "\u3164", "\u115f\u1160", "\u2800 \u2800", "\u034f", "\ufe0f", "\udb40\udd00")) {
+            assertEquals(emptyList(), timeline(step(label)).steps, label.map { it.code }.toString())
+        }
+        assertEquals("\u2764\ufe0f", timeline(step("\u2764\ufe0f")).steps.single().label)
+    }
+
+    @Test
+    fun `steps out of order are shown in the order of their ids, those without one last`() {
+        val noId = JSONObject().put("kind", "other").put("label", "No id").put("state", "done")
+        val read = timeline(noId, step("Third", 3), step("First", 1), step("Second", 2))
+        assertEquals(listOf("First", "Second", "Third", "No id"), read.steps.map { it.label })
+    }
+
+    @Test
+    fun `a step that goes on under a new id with the same words is the one the line follows`() {
+        val first = ReplySteps.nextLine(ReplySteps.plainLine(0), timeline(going("Searching the web", 1)), 1_000)
+        val done = step("Searching the web", 1, "search")
+        val renewed = ReplySteps.nextLine(first, timeline(done, going("Searching the web", 2)), 1_100)
+        val emptied = JSONObject().put("id", 2).put("kind", "search").put("state", "done")
+        assertEquals("Reading a page", ReplySteps.nextLine(renewed, timeline(done, emptied, going("Reading a page", 3)), 1_200).label)
+    }
+
+    @Test
+    fun `a line that is shown anew says the step going on at once`() {
+        assertEquals("Reading a page", ReplySteps.openingLine(timeline(going("Reading a page", 1)), 5_000).label)
+        assertEquals("Thinking", ReplySteps.openingLine(timeline(step("Searched the web")), 5_000).label)
+        assertEquals("Thinking", ReplySteps.openingLine(null, 5_000).label)
     }
 
     @Test
@@ -80,7 +112,49 @@ class ReplyStepsTest {
         assertEquals("12s", ReplySteps.durationLabel(12_300))
         assertEquals("1m 15s", ReplySteps.durationLabel(75_000))
         assertEquals("Thought for 12s", ReplySteps.thoughtLine(Timeline(emptyList(), 12_000)))
-        assertEquals("Thinking... 9s", ReplySteps.thinkingLine(9))
+    }
+
+    @Test
+    fun `a reply waits for an OK when one of its steps does`() {
+        assertTrue(ReplySteps.waitsForAnOk(timeline(step("Searched the web"), step("Waiting for your OK", id = 2, state = "waiting"))))
+        assertTrue(ReplySteps.waitsForAnOk(timeline(step("Waiting for your OK", state = "waiting"), step("Checked", id = 2))))
+        assertFalse(ReplySteps.waitsForAnOk(timeline(step("Searched the web"), step("Reading a page", id = 2, state = "running"))))
+        assertFalse(ReplySteps.waitsForAnOk(null))
+    }
+
+    private fun going(label: String, id: Int, state: String = "running") = step(label, id, "search", state)
+
+    private fun labelOf(vararg steps: JSONObject) = ReplySteps.nextLine(ReplySteps.plainLine(0), timeline(*steps), 10_000).label
+
+    @Test
+    fun `the line says the newest step that is going on, and Thinking when none is`() {
+        assertEquals("Thinking", ReplySteps.nextLine(ReplySteps.plainLine(0), null, 10_000).label)
+        assertEquals("Thinking", labelOf(step("Searched the web")))
+        assertEquals("Reading a page", labelOf(going("Searching the web", 1), going("Reading a page", 2), step("Checked", id = 3)))
+        assertEquals("Searching the web", labelOf(going("Searching the web", 1).put("detail", "tallest lighthouse")))
+        assertEquals("Waiting for your OK", labelOf(going("Reading a page", 1), going("Waiting for your OK", 2, "waiting")))
+        assertEquals("Thinking", labelOf(going("Waiting for your OK", 1, "waiting"), step("Wrote the answer", id = 2)))
+    }
+
+    @Test
+    fun `a label stays for 0,7 seconds before the newest one takes its place`() {
+        val first = ReplySteps.nextLine(ReplySteps.plainLine(0), timeline(going("Searching the web", 1)), 1_000)
+        val news = timeline(step("Searched the web", id = 1, kind = "search"), going("Reading a page", 2))
+        assertEquals(first, ReplySteps.nextLine(first, news, 1_699))
+        assertEquals(1L, ReplySteps.staysFor(first, 1_699))
+        assertEquals("Reading a page", ReplySteps.nextLine(first, news, 1_700).label)
+        val thinking = ReplySteps.nextLine(ReplySteps.plainLine(1_000), timeline(step("Thinking", 1, "thinking", "running")), 1_050)
+        val after = timeline(step("Thinking", 1, "thinking", "running"), going("Reading a page", 2))
+        assertEquals("Thinking", ReplySteps.nextLine(thinking, after, 1_100).label)
+    }
+
+    @Test
+    fun `a step that lost its words is the plain word for its kind, at once`() {
+        fun emptied(kind: String) = JSONObject().put("id", 1).put("kind", kind).put("state", "running").put("ms", JSONObject.NULL)
+        assertEquals(listOf("Search", "Step"), listOf("search", "teleport").map { timeline(emptied(it)).steps.single().label })
+        val first = ReplySteps.nextLine(ReplySteps.plainLine(0), timeline(going("Searching the web", 1)), 1_000)
+        assertEquals("Search", ReplySteps.nextLine(first, timeline(emptied("search")), 1_001).label)
+        assertEquals("Reading a page", ReplySteps.nextLine(first, timeline(emptied("search").put("state", "done"), going("Reading a page", 2)), 1_001).label)
     }
 
     @Test
@@ -98,19 +172,67 @@ class ReplyStepsTest {
         )
         val rows = ReplySteps.rows(read, isRunning = false)
         assertEquals(listOf("No results · 2s", "", "1 result"), rows.map { it.note })
-        assertEquals(listOf(true, false, true), rows.map { it.isSearch })
         assertEquals(listOf("step-1", "step-2", "step-3"), rows.map { it.key })
     }
 
     @Test
-    fun `a running list ends with Thinking and does not say it twice`() {
+    fun `a running list leaves out the thinking the line above it says`() {
         val thinking = step("Thinking", id = 2, kind = "thinking", state = "running")
-        val rows = ReplySteps.rows(timeline(step("Searched the web"), thinking), isRunning = true)
-        assertEquals(listOf("Searched the web", "Thinking"), rows.map { it.label })
-        assertEquals(StepState.LIVE, rows.last().state)
+        assertEquals(listOf("Searched the web"), ReplySteps.rows(timeline(step("Searched the web"), thinking), isRunning = true).map { it.label })
         val searching = ReplySteps.rows(timeline(step("Searching the web", state = "running")), isRunning = true)
-        assertEquals(listOf("Searching the web", "Thinking"), searching.map { it.label })
+        assertEquals(listOf(StepState.RUNNING), searching.map { it.state })
         assertTrue(ReplySteps.rows(timeline(thinking), isRunning = false).single().state == StepState.RUNNING)
+    }
+
+    private fun opening(label: String, id: Int, kind: String = "code") = step(label, id, kind).put("opens", true)
+
+    @Test
+    fun `a step opens only when the brain says so and the turn can be asked for`() {
+        val read = timeline(opening("Ran a command", 1), step("Read a file", 2, "file"), JSONObject().put("label", "No id").put("opens", true))
+        assertEquals(listOf(true, false, false), ReplySteps.rows(read, isRunning = false, canOpen = true).map { it.opens })
+        assertEquals(listOf(false, false, false), ReplySteps.rows(read, isRunning = false).map { it.opens })
+    }
+
+    @Test
+    fun `a search opens to its pages with an older brain too`() {
+        val search = step("Searched the web", 1, "search").put("pages", JSONArray(listOf(page("All", "https://sea.example"))))
+        val row = ReplySteps.rows(timeline(search), isRunning = false).single()
+        assertEquals(listOf(true, false), listOf(row.opens, row.hasDetails))
+    }
+
+    @Test
+    fun `a fuller sentence takes the place of the label and its detail`() {
+        val read = timeline(opening("Looked through your files", 1, "file").put("detail", "Downloads"), opening("Ran 2 commands", 2).put("detail", "ls"))
+        val rows = ReplySteps.rows(read, false, canOpen = true, sentences = mapOf(1L to "Looked at the files in Downloads", 2L to "Ran 2 commands"))
+        assertEquals(listOf("Looked at the files in Downloads" to "", "Ran 2 commands" to "ls"), rows.map { it.label to it.detail })
+    }
+
+    @Test
+    fun `a step that lost its words keeps none of its sentence`() {
+        val emptied = JSONObject().put("id", 1).put("kind", "file").put("state", "done")
+        assertEquals("File", ReplySteps.rows(timeline(emptied), false, canOpen = true, sentences = mapOf(1L to "Read secret.txt")).single().label)
+    }
+
+    @Test
+    fun `a finished reply is summed up in one line`() {
+        val read = timeline(step("Thought it through", 1, "thinking"), opening("Read a file", 2, "file"), opening("Ran a command", 3),
+            opening("Read a file", 4, "file"), step("Checked the answer", 5, "check"), step("Loaded the model", 6), step("Wrote the answer", 7, "writing"))
+        assertEquals("Read 2 files, ran a command", ReplySteps.summary(read))
+        assertEquals("Read 5 pages, searched the web", ReplySteps.summary(timeline(step("Read 4 pages", 1, "read"),
+            step("Searched the web", 2, "search"), step("Read a page", 3, "read"), step("Searched the web", 4, "search"))))
+        assertEquals("Checked the weather", ReplySteps.summary(timeline(opening("Checked the weather", 1, "other"))))
+    }
+
+    @Test
+    fun `a reply that only thought says for how long`() {
+        assertEquals("Thought for 12s", ReplySteps.summary(timeline(step("Thought it through", 1, "thinking"), ms = 12_000)))
+    }
+
+    @Test
+    fun `a kept step still says that it opens`() {
+        val read = timeline(opening("Ran a command", 1), step("Read a file", 2, "file"))
+        assertEquals(read, ReplySteps.read(ReplySteps.toJson(read)))
+        assertEquals(listOf(true, false), read.steps.map { it.opens })
     }
 
     @Test
@@ -127,15 +249,6 @@ class ReplyStepsTest {
         assertTrue(kept.steps.first().pages.isEmpty())
         assertNull(ReplySteps.stored(Timeline(emptyList(), 5)))
         assertNull(ReplySteps.stored(null))
-    }
-
-    @Test
-    fun `an open running sheet follows the finished reply or closes when it has no steps`() {
-        val steps = timeline(step())
-        assertEquals(OpenSteps.Reply(7), ReplySteps.settle(OpenSteps.Running, 7, steps))
-        assertNull(ReplySteps.settle(OpenSteps.Running, 7, null))
-        assertEquals(OpenSteps.Reply(3), ReplySteps.settle(OpenSteps.Reply(3), 7, steps))
-        assertNull(ReplySteps.settle(null, 7, steps))
     }
 
     @Test
@@ -187,6 +300,6 @@ class ReplyStepsTest {
     @Test
     fun `a last thinking step that is finished stays in a running list`() {
         val rows = ReplySteps.rows(timeline(step("Thought it through", kind = "thinking")), isRunning = true)
-        assertEquals(listOf("Thought it through", "Thinking"), rows.map { it.label })
+        assertEquals(listOf("Thought it through"), rows.map { it.label })
     }
 }

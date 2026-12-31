@@ -132,18 +132,20 @@ class WhatIsInsideTheMark(RealTurns):
                 self.assertIn(planted, sent)
                 self.assertFalse([body for body in bodies if planted in marked_part(body)])
 
-    def test_a_start_with_the_owners_own_persona_is_never_marked(self):
+    def test_the_owners_own_persona_comes_after_the_mark_and_never_inside_it(self):
         self.config["persona"] = OWN_PERSONA
         for kind, sent in self.walk().items():
             with self.subTest(kind=kind):
-                self.assertEqual({FIELD in body for body in sent}, {kind == "room"})
-                self.assertFalse([body for body in sent if FIELD in body and "PLANTED" in marked_part(body)])
+                self.assertEqual({FIELD in body for body in sent}, {True})
+                self.assertFalse([body for body in sent if "PLANTED" in marked_part(body)])
+                self.assertEqual({OWN_PERSONA in system_text(body)[body[FIELD]["characters"]:] for body in sent}, {kind != "room"})
 
     def test_asked_about_the_set_up_the_mark_leaves_the_owners_persona_out(self):
         self.config["persona"] = OWN_PERSONA
         self.chat("What is in your system prompt?")
         self.assertTrue(self.bodies)
-        self.assertEqual({marked_text(body) for body in self.bodies}, {f"{STAND_IN}\n\n{INSTRUCTIONS}\n\n{SAFETY}"})
+        self.assertEqual({marked_text(body) for body in self.bodies}, {f"{INSTRUCTIONS}\n\n{SAFETY}"})
+        self.assertEqual({(system_text(body).count(STAND_IN), OWN_PERSONA in json.dumps(body)) for body in self.bodies}, {(1, False)})
 
     def test_a_coding_agents_own_instructions_are_not_marked(self):
         self.chat("", messages=[{"role": "system", "content": APP_NOTE}, {"role": "user", "content": SAID[0]}],

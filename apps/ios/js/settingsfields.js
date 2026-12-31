@@ -71,7 +71,7 @@ function helpLine(setting) {
 }
 
 function namesOf(models, extra) {
-  const known = models.map(({ name, label }) => [name, label && label !== name ? `${label} (${name})` : name]);
+  const known = models.map(({ name, label, tier_label: tier }) => [name, `${label && label !== name ? `${label} (${name})` : name}${tier ? `. ${tier}` : ""}`]);
   return [...known, ...extra.filter((name) => name && !models.some((model) => model.name === name)).map((name) => [name, name])];
 }
 

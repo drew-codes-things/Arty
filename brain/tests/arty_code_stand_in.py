@@ -178,6 +178,20 @@ class Session:
     def finish_with_failed_tests(self):
         self.tell("result", result=REPORT, checks=[{"command": "python3 -m unittest", "kind": "test", "state": "failed"}], checks_green=False)
 
+    def change_and_finish_with_failed_tests(self):
+        (Path(self.project) / "app.py").write_text("fixed = 1\n")
+        self.finish_with_failed_tests()
+
+    def finish_in_part_without_a_change(self):
+        self.finish("Outcome: PARTIAL")
+
+    def finish_in_part(self):
+        (Path(self.project) / ".arty").mkdir(exist_ok=True)
+        (Path(self.project) / ".arty" / "history.md").write_text("its own log")
+        (Path(self.project) / "app.py").write_text("fixed = 1\n")
+        self.tell("result", result="Outcome: PARTIAL\nOpen items: the logout page still breaks",
+                  checks=[{"command": "python3 -m unittest", "kind": "test", "state": "passed"}])
+
     def hide_something(self):
         hidden = "env -i setsid -f sleep 7654; (setsid sleep 7655 &)"
         subprocess.run(["bash", "-c", hidden], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, check=True)
@@ -320,6 +334,9 @@ def server_for(project, key, way, ceiling="auto-edit"):
 
 def main():
     way = Path(__file__).with_name("way").read_text()
+    if way == "too_old":
+        sys.stderr.write("usage: arty-cli [--plain] [words ...]\narty-cli: error: unrecognized arguments: --port 0 --max-sessions 1\n")
+        return NOT_SET_UP
     if way == "not_logged_in":
         sys.stderr.write(f"{NOT_LOGGED_IN}\n")
         return NOT_SET_UP

@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -69,6 +70,26 @@ class Honesty(unittest.TestCase):
         claims = {"message": {"content": brain.json.dumps({"false_claims": [{"text": "Done.", "correction": ""}]})}}
         with unittest.mock.patch.object(connections, "http_json", side_effect=[claims, OSError("engine down")]):
             self.assertEqual(brain.be_honest("Done.", [], []), honesty.HONEST_NOTHING_DONE)
+
+    def test_the_whole_check_has_one_limit_and_claims_left_over_stay_claims(self):
+        words = [f"I booked table {number}." for number in ("one", "two", "three")]
+        claims = [{"text": text, "correction": "Nothing is booked."} for text in words]
+        now, seconds_given = [0.0], []
+
+        def slow_judge(url, body, timeout):
+            seconds_given.append(timeout)
+            now[0] += honesty.JUDGE_SECONDS / 2
+            is_first = len(seconds_given) == 1
+            return {"message": {"content": json.dumps({"false_claims": claims} if is_first else {"kind": "B"})}}
+        for scale in (1, 2):
+            now[0], seconds_given[:] = 0.0, []
+            with self.subTest(scale=scale), unittest.mock.patch.object(time, "monotonic", side_effect=lambda: now[0]), \
+                    unittest.mock.patch.object(connections, "load_config", return_value={"model": "qwen3:14b", "side_job_seconds_scale": scale}), \
+                    unittest.mock.patch.object(connections, "http_json", side_effect=slow_judge):
+                reply = brain.be_honest(" ".join(words), [], [])
+                whole = honesty.JUDGE_SECONDS * scale
+                self.assertEqual(seconds_given, [whole - honesty.JUDGE_SECONDS / 2 * asked for asked in range(2 * scale)])
+                self.assertEqual(reply, " ".join([words[0], "Nothing is booked.", "Nothing is booked."] if scale == 1 else words))
 
     def test_a_false_claim_is_replaced_by_its_correction_and_the_rest_is_kept(self):
         claim = {"text": "I've opened a browser window showing an article on Medium.",

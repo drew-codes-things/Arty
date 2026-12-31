@@ -56,9 +56,7 @@ if ! echo "$capabilities" | grep -qx tools; then
   echo "Note: $model can't use tools; Arty will chat with its persona and memory only."
 fi
 
-updated=$(read_brain_settings | jq --arg model "$model" '.model = $model')
-[ -n "$updated" ] || { echo "Not switching: $CONFIG can't be read." >&2; exit 1; }
-printf '%s\n' "$updated" | save_brain_settings
+set_brain_setting model "$(jq -cn --arg model "$model" '$model')" || { echo "Not switching: $CONFIG can't be changed." >&2; exit 1; }
 echo "Arty now uses $model (from your next message). Previous model: $current"
 if echo "$capabilities" | grep -qx vision; then
   echo "$model can also see images."

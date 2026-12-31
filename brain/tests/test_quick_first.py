@@ -123,6 +123,7 @@ class QuickTurns(TaggedTurns):
         return self.streamed(messages=[*before, {"role": "user", "content": text}], **{**SPOKEN, **fields})
 
     def kept(self) -> list[str]:
+        isolated_state.wait_for_the_late_saving()
         return [json.loads(line)["assistant"] for file in sorted(self.folder.glob("*.jsonl")) for line in file.read_text().splitlines()]
 
     def request_sent(self, number=0) -> str:

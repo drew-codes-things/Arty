@@ -62,6 +62,12 @@ class Addresses(ScriptedWorld):
                 self.assertEqual((outcome.get("answer"), self.graded()), ("Done.", []))
                 self.assertIsNotNone(self.reason(url, "grade garden.example"))
 
+    def test_a_site_browsers_may_read_as_another_is_asked_about_and_opened_as_typed(self):
+        self.assertIsNotNone(self.reason("https://stra\u00dfe.example/", "grade strasse.example"))
+        self.assertIsNotNone(self.reason("https://strasse.example/", "grade stra\u00dfe.example"))
+        self.grade("grade stra\u00dfe.example", "https://stra\u00dfe.example/")
+        self.assertEqual(self.graded(), [{"url": "https://stra%C3%9Fe.example/"}])
+
     def test_the_agent_gets_the_address_that_was_judged(self):
         self.grade("grade garden.example", "GARDEN.example")
         self.assertEqual(self.graded(), [{"url": "https://garden.example/"}])

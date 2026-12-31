@@ -77,11 +77,6 @@ def choice_of(place: str, person: str) -> str:
         return _choice(connection, place, person)
 
 
-def is_remembered(place: str, person: str) -> bool:
-    with _connection() as connection:
-        return _is_on(connection, place) and _choice(connection, place, person) == REMEMBERED
-
-
 def choose(place: str, person: str, remembering: str) -> bool:
     with store.write_lock, _connection() as connection:
         if remembering != REMEMBERED:

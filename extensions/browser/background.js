@@ -501,17 +501,24 @@ async function run(command) {
 function readPage(privateHints, firstNumber = 1) {
   const MIN_TEXT_PX = 4;
   const LABEL_CHARS = 400;
+  const real = (el, name) => {
+    for (let kind = Object.getPrototypeOf(el); kind; kind = Object.getPrototypeOf(kind)) {
+      const found = Object.getOwnPropertyDescriptor(kind, name);
+      if (found) return found.get ? found.get.call(el) : typeof found.value === 'function' ? found.value.bind(el) : found.value;
+    }
+    return typeof el[name] === 'function' ? el[name].bind(el) : el[name];
+  };
   const hiddenBox = (el) => {
-    if (el.closest?.('[aria-hidden="true"]')) return true;
-    if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return true;
-    const box = el.getBoundingClientRect();
+    if (real(el, 'closest')?.('[aria-hidden="true"]')) return true;
+    if (real(el, 'checkVisibility') && !real(el, 'checkVisibility')({ opacityProperty: true, visibilityProperty: true })) return true;
+    const box = real(el, 'getBoundingClientRect')();
     const style = getComputedStyle(el);
     if (!(box.width > 1 && box.height > 1)) return true;
     if (box.right + (globalThis.scrollX || 0) <= 0 || box.bottom + (globalThis.scrollY || 0) <= 0) return true;
     return style.visibility === 'hidden' || style.display === 'none';
   };
   const visible = (el) => !hiddenBox(el);
-  const rendered = (el) => !el.checkVisibility || el.checkVisibility({ visibilityProperty: true });
+  const rendered = (el) => !real(el, 'checkVisibility') || real(el, 'checkVisibility')({ visibilityProperty: true });
   const textHidden = (el) => rendered(el) && (hiddenBox(el) || parseFloat(getComputedStyle(el).fontSize) < MIN_TEXT_PX);
   const clean = (text) => String(text || '').trim().replace(/\s+/g, ' ').slice(0, LABEL_CHARS);
   const labelText = (el) => [...(el.labels || [])].map((label) => label.innerText).join(' ');
@@ -537,7 +544,7 @@ function readPage(privateHints, firstNumber = 1) {
     const type = (el.getAttribute('type') || '').toLowerCase();
     const submits = el.getAttribute('formaction') !== null || (tag === 'button' && !!el.form && (type || 'submit') === 'submit')
       || (tag === 'input' && (type === 'submit' || type === 'image'));
-    const target = addressOf(submits ? el.getAttribute('formaction') || el.form?.getAttribute('action') : tag === 'a' ? el.getAttribute('href') : '');
+    const target = addressOf(submits ? el.getAttribute('formaction') || (el.form && real(el.form, 'getAttribute')('action')) : tag === 'a' ? el.getAttribute('href') : '');
     if (tag === 'a' && (el.getAttribute('download') !== null || DOWNLOAD_FILE.test(target?.pathname || ''))) return { acts: 'downloads a file' };
     if (target && ACCOUNT_OR_PAYMENT.test(`${target.pathname}${target.search}`)) return { acts: 'payment or account' };
     if (submits) return { acts: 'submits a form' };
@@ -560,15 +567,15 @@ function readPage(privateHints, firstNumber = 1) {
   const HEADING_TAG = /^h[1-3]$/;
   const SKIPPED_TEXT_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE']);
   const destinationOf = (href) => (LINK_DESTINATIONS.find(([pattern]) => pattern.test(href)) || [null, ''])[1];
-  const looksLikeAd = (el) => AD_MARKER.test(el.tagName) || AD_MARKER.test(el.id || '')
-    || AD_MARKER.test(typeof el.className === 'string' ? el.className : '') || AD_LABEL.test(el.getAttribute('aria-label') || '');
+  const looksLikeAd = (el) => AD_MARKER.test(real(el, 'tagName')) || AD_MARKER.test(real(el, 'id') || '')
+    || AD_MARKER.test(typeof real(el, 'className') === 'string' ? real(el, 'className') : '') || AD_LABEL.test(real(el, 'getAttribute')('aria-label') || '');
   const surroundings = (el) => {
     const found = { dialog: false, ad: false, menu: false, heading: false };
     let pageEdge = false;
-    for (let around = el; around && around.tagName; around = around.parentElement) {
-      const tag = around.tagName.toLowerCase();
-      const role = around.getAttribute('role') || '';
-      if (tag === 'dialog' || DIALOG_ROLES.includes(role) || around.getAttribute('aria-modal') === 'true') found.dialog = true;
+    for (let around = el; around && real(around, 'tagName'); around = real(around, 'parentElement')) {
+      const tag = real(around, 'tagName').toLowerCase();
+      const role = real(around, 'getAttribute')('role') || '';
+      if (tag === 'dialog' || DIALOG_ROLES.includes(role) || real(around, 'getAttribute')('aria-modal') === 'true') found.dialog = true;
       if (looksLikeAd(around)) found.ad = true;
       if (MENU_TAGS.includes(tag) || MENU_ROLES.includes(role)) found.menu = true;
       if (HEADING_TAG.test(tag) || role === 'heading') found.heading = true;
@@ -598,12 +605,12 @@ function readPage(privateHints, firstNumber = 1) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement;
-      if (!parent || SKIPPED_TEXT_TAGS.has(parent.tagName) || !String(node.textContent || '').trim()) continue;
+      if (!parent || SKIPPED_TEXT_TAGS.has(real(parent, 'tagName')) || !String(node.textContent || '').trim()) continue;
       if (!checked.has(parent)) checked.set(parent, textHidden(parent));
       if (checked.get(parent) && !hidden.includes(parent)) hidden.push(parent);
     }
-    const outermost = hidden.filter((el) => !hidden.some((other) => other !== el && other.contains(el)));
-    return outermost.map((el) => String(el.innerText || '').trim()).filter(Boolean);
+    const outermost = hidden.filter((el) => !hidden.some((other) => other !== el && real(other, 'contains')(el)));
+    return outermost.map((el) => String(real(el, 'innerText') || '').trim()).filter(Boolean);
   };
   const withoutHiddenWords = (text, root) => hiddenWords(root).reduce((kept, words) => {
     const at = kept.indexOf(words);
@@ -611,7 +618,7 @@ function readPage(privateHints, firstNumber = 1) {
   }, text);
   document.querySelectorAll('[data-arty-n]').forEach((el) => el.removeAttribute('data-arty-n'));
   const items = [];
-  const selector = 'a[href], button, input, textarea, select, [role=button], [role=link], [contenteditable=true]';
+  const selector = 'a[href], button, input, textarea, select, [role=button]:not(form), [role=link]:not(form), [contenteditable=true]:not(form)';
   for (const el of document.querySelectorAll(selector)) {
     if (items.length >= MAX_ITEMS || !visible(el)) continue;
     const tag = el.tagName.toLowerCase();
@@ -706,16 +713,23 @@ function scrollPage(direction, textLimit) {
   let length = 0;
   let lastBlock = null;
   const MIN_TEXT_PX = 4;
-  const unseen = (el) => !!el.closest?.('[aria-hidden="true"]')
-    || (el.checkVisibility ? !el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) : false)
+  const real = (el, name) => {
+    for (let kind = Object.getPrototypeOf(el); kind; kind = Object.getPrototypeOf(kind)) {
+      const found = Object.getOwnPropertyDescriptor(kind, name);
+      if (found) return found.get ? found.get.call(el) : typeof found.value === 'function' ? found.value.bind(el) : found.value;
+    }
+    return typeof el[name] === 'function' ? el[name].bind(el) : el[name];
+  };
+  const unseen = (el) => !!real(el, 'closest')?.('[aria-hidden="true"]')
+    || (real(el, 'checkVisibility') ? !real(el, 'checkVisibility')({ opacityProperty: true, visibilityProperty: true }) : false)
     || parseFloat(getComputedStyle(el).fontSize) < MIN_TEXT_PX;
   const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node && length < textLimit; node = walker.nextNode()) {
     const text = node.textContent.trim().replace(/\s+/g, ' ');
-    const box = text ? node.parentElement?.getBoundingClientRect() : null;
+    const box = text && node.parentElement ? real(node.parentElement, 'getBoundingClientRect')() : null;
     if (!box || box.width === 0 || box.bottom < 0 || box.top > window.innerHeight || box.right <= 0) continue;
     if (unseen(node.parentElement)) continue;
-    const block = node.parentElement.closest(blockTags);
+    const block = real(node.parentElement, 'closest')(blockTags);
     if (lines.length && block === lastBlock) lines[lines.length - 1] += ` ${text}`;
     else lines.push(text);
     lastBlock = block;
@@ -732,10 +746,17 @@ function scrollPage(direction, textLimit) {
 function clickItem(n, text, expected = null, expectedActs = null) {
   const LABEL_CHARS = 400;
   const STALE = `item ${n} is not on the page any more (the page changed since it was read); read it again`;
+  const real = (el, name) => {
+    for (let kind = Object.getPrototypeOf(el); kind; kind = Object.getPrototypeOf(kind)) {
+      const found = Object.getOwnPropertyDescriptor(kind, name);
+      if (found) return found.get ? found.get.call(el) : typeof found.value === 'function' ? found.value.bind(el) : found.value;
+    }
+    return typeof el[name] === 'function' ? el[name].bind(el) : el[name];
+  };
   const hiddenBox = (el) => {
-    if (el.closest?.('[aria-hidden="true"]')) return true;
-    if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return true;
-    const box = el.getBoundingClientRect();
+    if (real(el, 'closest')?.('[aria-hidden="true"]')) return true;
+    if (real(el, 'checkVisibility') && !real(el, 'checkVisibility')({ opacityProperty: true, visibilityProperty: true })) return true;
+    const box = real(el, 'getBoundingClientRect')();
     const style = getComputedStyle(el);
     if (!(box.width > 1 && box.height > 1)) return true;
     if (box.right + (globalThis.scrollX || 0) <= 0 || box.bottom + (globalThis.scrollY || 0) <= 0) return true;
@@ -768,7 +789,7 @@ function clickItem(n, text, expected = null, expectedActs = null) {
     const type = (el.getAttribute('type') || '').toLowerCase();
     const submits = el.getAttribute('formaction') !== null || (tag === 'button' && !!el.form && (type || 'submit') === 'submit')
       || (tag === 'input' && (type === 'submit' || type === 'image'));
-    const target = addressOf(submits ? el.getAttribute('formaction') || el.form?.getAttribute('action') : tag === 'a' ? el.getAttribute('href') : '');
+    const target = addressOf(submits ? el.getAttribute('formaction') || (el.form && real(el.form, 'getAttribute')('action')) : tag === 'a' ? el.getAttribute('href') : '');
     if (tag === 'a' && (el.getAttribute('download') !== null || DOWNLOAD_FILE.test(target?.pathname || ''))) return 'downloads a file';
     if (target && ACCOUNT_OR_PAYMENT.test(`${target.pathname}${target.search}`)) return 'payment or account';
     if (submits) return 'submits a form';
@@ -785,7 +806,7 @@ function clickItem(n, text, expected = null, expectedActs = null) {
   } else {
     const wanted = same(text);
     if (!wanted) return { error: 'say what to click: its number from chrome_read, or its whole label' };
-    const selector = 'a[href], button, input, textarea, select, [role=button], [role=link], [contenteditable=true]';
+    const selector = 'a[href], button, input, textarea, select, [role=button]:not(form), [role=link]:not(form), [contenteditable=true]:not(form)';
     const candidates = [...document.querySelectorAll(selector)].filter((candidate) => !isField(candidate) && !hiddenBox(candidate));
     el = candidates.find((candidate) => namesOf(candidate).includes(wanted));
     if (!el) return { error: 'nothing on the page has exactly that label; read the page and click by number' };
@@ -799,6 +820,13 @@ function clickItem(n, text, expected = null, expectedActs = null) {
 }
 
 function typeInto(n, label, text, submit, expected, privateHints) {
+  const real = (el, name) => {
+    for (let kind = Object.getPrototypeOf(el); kind; kind = Object.getPrototypeOf(kind)) {
+      const found = Object.getOwnPropertyDescriptor(kind, name);
+      if (found) return found.get ? found.get.call(el) : typeof found.value === 'function' ? found.value.bind(el) : found.value;
+    }
+    return typeof el[name] === 'function' ? el[name].bind(el) : el[name];
+  };
   const hiddenBox = (el) => {
     if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return true;
     const box = el.getBoundingClientRect();
@@ -824,7 +852,7 @@ function typeInto(n, label, text, submit, expected, privateHints) {
     }
   } else if (label) {
     const wanted = same(label);
-    const fields = [...document.querySelectorAll('input, textarea, select, [contenteditable=true]')]
+    const fields = [...document.querySelectorAll('input, textarea, select, [contenteditable=true]:not(form)')]
       .filter((field) => (field.getAttribute('type') || '').toLowerCase() !== 'hidden' && !hiddenBox(field));
     el = fields.find((field) => same(fieldName(field)) === wanted) || fields.find((field) => same(fieldName(field)).includes(wanted)) || null;
     if (!el) return { error: 'no field has that label (read the page and give its number)' };
@@ -846,7 +874,7 @@ function typeInto(n, label, text, submit, expected, privateHints) {
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }
   if (submit) {
-    if (el.form) el.form.requestSubmit();
+    if (el.form) real(el.form, 'requestSubmit')();
     else for (const type of ['keydown', 'keypress', 'keyup']) el.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
   }
   return { field: fieldName(el).slice(0, 60) || 'the field' };

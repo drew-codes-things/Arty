@@ -114,8 +114,8 @@ def thinking_in_event(data: str) -> str:
     return thinking_in(pieces[0]) if pieces else ""
 
 
-def streamed_answer(events, model: str):
-    reader = online_wire.ChatReader()
+def streamed_answer(events, model: str, tools=()):
+    reader = online_wire.ChatReader(tools)
     for data in events:
         text = reader.read_event(data)
         thinking = "" if data == online_wire.STREAM_END else thinking_in_event(data)

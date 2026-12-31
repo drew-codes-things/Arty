@@ -4,6 +4,7 @@ One small database on the shared AI disk (/srv/ai), so it is in the nightly
 Google Drive sync. A fresh connection per call keeps it safe across the HTTP,
 worker and scheduler threads; WAL mode lets them read while one writes.
 """
+import itertools
 import json
 import logging
 import os
@@ -14,6 +15,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
+import kept_changes
+import kept_origin
 import made_things
 import notify
 import secret_scrub
@@ -141,6 +144,25 @@ CREATE TABLE IF NOT EXISTS reminder_replies (
   told TEXT NOT NULL,
   PRIMARY KEY (conversation, reply)
 );
+CREATE TABLE IF NOT EXISTS asked_turns (
+  conversation TEXT PRIMARY KEY,
+  question TEXT NOT NULL,
+  turn TEXT NOT NULL,
+  asked REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS turns_taken (
+  id TEXT PRIMARY KEY,
+  owner TEXT NOT NULL,
+  chat TEXT NOT NULL,
+  asked TEXT NOT NULL,
+  state TEXT NOT NULL,
+  began REAL NOT NULL,
+  ended REAL,
+  answer_in TEXT NOT NULL DEFAULT '',
+  changes TEXT NOT NULL DEFAULT '[]',
+  talk TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS turns_taken_began ON turns_taken(began);
 """
 
 
@@ -213,6 +235,13 @@ def set_aside(path: str) -> str:
     return kept
 
 
+QUEUED, QUEUED_FOR_ARTY_CODE = "queued", "queued for ArtyCode"
+KEEP_CODING_JOBS_OUT_OF_THE_LINE = "".join(
+    f"CREATE TRIGGER IF NOT EXISTS coding_job_queued_{name} AFTER {event} ON tasks WHEN NEW.source = 'ArtyCode' AND NEW.status = '{QUEUED}' "
+    f"BEGIN UPDATE tasks SET status = '{QUEUED_FOR_ARTY_CODE}' WHERE id = NEW.id; END;\n"
+    for name, event in (("new", "INSERT"), ("again", "UPDATE OF status")))
+
+
 def init():
     if not tryout_places.database() and is_damaged(DB_FILE):
         damaged_copies.append(set_aside(DB_FILE))
@@ -220,6 +249,8 @@ def init():
         connection.executescript(SCHEMA)
         connection.executescript(ALLOW_CARDS_SCHEMA)
         connection.executescript(made_things.SCHEMA)
+        connection.executescript(kept_changes.SCHEMA)
+        connection.executescript(KEEP_CODING_JOBS_OUT_OF_THE_LINE)
         connection.execute("BEGIN IMMEDIATE")
         # Added later: plain reminders store the exact text to send, and need no model when they fire.
         columns = {row["name"] for row in connection.execute("PRAGMA table_info(schedules)")}
@@ -247,14 +278,25 @@ def init():
             connection.execute("ALTER TABLE announcements ADD COLUMN check_in INTEGER")
         if "card" not in announcement_columns:
             connection.execute("ALTER TABLE announcements ADD COLUMN card TEXT NOT NULL DEFAULT ''")
+        if "from_outside" not in {row["name"] for row in connection.execute("PRAGMA table_info(events)")}:
+            connection.execute(f"ALTER TABLE events ADD COLUMN {kept_origin.COLUMN}")
+        if "turn" not in {row["name"] for row in connection.execute("PRAGMA table_info(made_by)")}:
+            connection.execute("ALTER TABLE made_by ADD COLUMN turn TEXT NOT NULL DEFAULT ''")
+        if "talk" not in {row["name"] for row in connection.execute("PRAGMA table_info(turns_taken)")}:
+            connection.execute("ALTER TABLE turns_taken ADD COLUMN talk TEXT NOT NULL DEFAULT ''")
         connection.execute("UPDATE tasks SET status = 'queued', updated = ? WHERE status = 'running' AND source IN (?, ?)",
                            (time.time(), *VOICE_NOTE_SOURCES))
+        connection.execute("UPDATE tasks SET status = status WHERE status = ? AND source = ?", (QUEUED, ARTY_CODE))
+
+
+def shown_status(status: str) -> str:
+    return QUEUED if status == QUEUED_FOR_ARTY_CODE else status
 
 
 def _task(row) -> dict | None:
     if row is None:
         return None
-    task = dict(row)
+    task = {**dict(row), "status": shown_status(row["status"])}
     for key in ("history", "waiting", "tools_used"):
         task[key] = json.loads(task[key]) if task[key] else None
     task["history"] = history_to_keep(task["history"])
@@ -294,10 +336,11 @@ def get_task(task_id: int, connection: sqlite3.Connection | None = None) -> dict
 
 
 def list_tasks(status: str = "", limit: int = 30, chat: str = "") -> list[dict]:
-    wanted = {column: value for column, value in (("status", status), ("chat", chat)) if value}
-    where = f"WHERE {' AND '.join(f'{column} = ?' for column in wanted)} " if wanted else ""
+    in_line = (QUEUED, QUEUED_FOR_ARTY_CODE) if status == QUEUED else (status, status)
+    wanted = {condition: values for condition, values in (("status IN (?, ?)", in_line), ("chat = ?", (chat,))) if any(values)}
+    where = f"WHERE {' AND '.join(wanted)} " if wanted else ""
     with connect() as connection:
-        rows = connection.execute(f"SELECT * FROM tasks {where}ORDER BY id DESC LIMIT ?", (*wanted.values(), limit)).fetchall()
+        rows = connection.execute(f"SELECT * FROM tasks {where}ORDER BY id DESC LIMIT ?", (*itertools.chain(*wanted.values()), limit)).fetchall()
     return [_task(row) for row in rows]
 
 
@@ -354,22 +397,23 @@ STEP_BACK_SECONDS = 3600
 TASK_CLASS = (f"CASE WHEN json_extract(waiting, '$.decision') IS NOT NULL THEN {ASKED} WHEN source = '{SCHEDULED_SOURCE}' THEN {SCHEDULED} "
               f"WHEN source = '{SELF_HEAL_SOURCE}' THEN {UPKEEP} ELSE {ASKED} END")
 TASK_TURN = f"created + {STEP_BACK_SECONDS} * ({TASK_CLASS})"
-NEXT_QUEUED = f"SELECT id FROM tasks WHERE status = 'queued' AND source {{}} (?, ?) AND source NOT IN (?, ?) ORDER BY front IS NULL, front DESC, {TASK_TURN}, id LIMIT 1"
+NEXT_QUEUED = f"SELECT id FROM tasks WHERE status = 'queued' AND source {{}} (?, ?) AND source NOT IN (?, ?) {{}}ORDER BY front IS NULL, front DESC, {TASK_TURN}, id LIMIT 1"
 VOICE_NOTES_IN_HAND = "FROM tasks WHERE status IN ('queued', 'running') AND source IN (?, ?)"
 
 
-def claim_next_task() -> dict | None:
+def claim_next_task(only_from: tuple[str, ...] = ()) -> dict | None:
+    only = f"AND source IN ({', '.join('?' * len(only_from))}) " if only_from else ""
     with write_lock, connect() as connection:
-        return _claimed(connection, NEXT_QUEUED.format("NOT IN"))
+        return _claimed(connection, NEXT_QUEUED.format("NOT IN", only), only_from)
 
 
 def claim_next_voice_note() -> dict | None:
     with write_lock, connect() as connection:
-        return _claimed(connection, NEXT_QUEUED.format("IN"))
+        return _claimed(connection, NEXT_QUEUED.format("IN", ""))
 
 
-def _claimed(connection: sqlite3.Connection, next_queued: str) -> dict | None:
-    row = connection.execute(next_queued, (*VOICE_NOTE_SOURCES, *DONE_ELSEWHERE)).fetchone()
+def _claimed(connection: sqlite3.Connection, next_queued: str, only_from: tuple[str, ...] = ()) -> dict | None:
+    row = connection.execute(next_queued, (*VOICE_NOTE_SOURCES, *DONE_ELSEWHERE, *only_from)).fetchone()
     if row is None:
         return None
     connection.execute("UPDATE tasks SET status = 'running', updated = ? WHERE id = ?", (time.time(), row["id"]))
@@ -393,8 +437,8 @@ ASKED_WHILE_AT_WORK = "json_extract(waiting, '$.starts') IS NULL"
 
 def claim_arty_code_task() -> dict | None:
     with write_lock, connect() as connection:
-        row = connection.execute(f"SELECT id FROM tasks WHERE status = 'queued' AND source = ? AND {ANSWERED} ORDER BY id LIMIT 1",
-                                 (ARTY_CODE,)).fetchone()
+        row = connection.execute(f"SELECT id FROM tasks WHERE status = ? AND source = ? AND {ANSWERED} ORDER BY id LIMIT 1",
+                                 (QUEUED_FOR_ARTY_CODE, ARTY_CODE)).fetchone()
         if row is None:
             return None
         connection.execute("UPDATE tasks SET status = 'running', updated = ? WHERE id = ?", (time.time(), row["id"]))
@@ -405,7 +449,7 @@ def take_back_arty_code_task(task_id: int) -> None:
     now = time.time()
     with write_lock, _cards_connection() as connection:
         cursor = connection.execute("UPDATE tasks SET status = 'running', waiting = NULL, updated = ? "
-                                    "WHERE id = ? AND source = ? AND status IN ('waiting', 'queued')", (now, task_id, ARTY_CODE))
+                                    "WHERE id = ? AND source = ? AND status IN ('waiting', ?)", (now, task_id, ARTY_CODE, QUEUED_FOR_ARTY_CODE))
         if cursor.rowcount == 1:
             _withdraw_where(connection, "task_id = ?", (task_id,), now)
 
@@ -413,8 +457,9 @@ def take_back_arty_code_task(task_id: int) -> None:
 def unfinished_arty_code_tasks() -> list[dict]:
     with connect() as connection:
         return [_task(row) for row in connection.execute(
-            f"SELECT * FROM tasks WHERE source = ? AND (status = 'running' OR status = 'queued' AND NOT {ANSWERED} "
-            f"OR status IN ('queued', 'waiting') AND {ASKED_WHILE_AT_WORK} OR {HAS_A_SESSION}) ORDER BY id", (ARTY_CODE,))]
+            f"SELECT * FROM tasks WHERE source = ? AND (status = 'running' OR status = ? AND NOT {ANSWERED} "
+            f"OR status IN (?, 'waiting') AND {ASKED_WHILE_AT_WORK} OR {HAS_A_SESSION}) ORDER BY id",
+            (ARTY_CODE, QUEUED_FOR_ARTY_CODE, QUEUED_FOR_ARTY_CODE))]
 
 
 def note_arty_code_session(task_id: int, session: dict | None) -> None:
@@ -441,8 +486,8 @@ def newest_voice_notes(limit: int) -> list[dict]:
 
 def move_task_to_front(task_id: int) -> bool:
     with write_lock, connect() as connection:
-        return connection.execute("UPDATE tasks SET front = ? WHERE id = ? AND status = 'queued' AND source NOT IN (?, ?)",
-                                  (time.time(), task_id, *VOICE_NOTE_SOURCES)).rowcount == 1
+        return connection.execute("UPDATE tasks SET front = ? WHERE id = ? AND status IN (?, ?) AND source NOT IN (?, ?)",
+                                  (time.time(), task_id, QUEUED, QUEUED_FOR_ARTY_CODE, *VOICE_NOTE_SOURCES)).rowcount == 1
 
 
 JOB_TIMES_KEPT = 20
@@ -578,11 +623,16 @@ def add_event(title: str, starts: float, ends: float, all_day: bool, repeat: str
     """An event in Arty's own calendar. `repeat` is a cron rule for repeating events."""
     with write_lock, connect() as connection:
         cursor = connection.execute(
-            "INSERT INTO events (title, starts, ends, all_day, repeat, location, notes, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (title[:200], starts, ends, int(all_day), repeat, location[:200], notes[:1000], time.time()),
+            "INSERT INTO events (title, starts, ends, all_day, repeat, location, notes, created, from_outside) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (title[:200], starts, ends, int(all_day), repeat, location[:200], notes[:1000], time.time(), int(kept_origin.is_from_outside(connection, title, location, notes))),
         )
         made_things.note(connection, "events")
         return dict(connection.execute("SELECT * FROM events WHERE id = ?", (cursor.lastrowid,)).fetchone())
+
+
+def is_from_outside(*texts: str) -> bool:
+    with connect() as connection:
+        return kept_origin.is_from_outside(connection, *texts)
 
 
 def list_events() -> list[dict]:
@@ -598,8 +648,13 @@ def get_event(event_id: int) -> dict | None:
 
 def update_event(event_id: int, **fields) -> bool:
     columns = ", ".join(f"{key} = ?" for key in fields)
-    with write_lock, connect() as connection:
+    with write_lock, connect() as connection, kept_changes.noting(connection, "events", [event_id]):
         return connection.execute(f"UPDATE events SET {columns} WHERE id = ?", (*fields.values(), event_id)).rowcount > 0
+
+
+def take_out_event(event_id: int) -> None:
+    with write_lock, connect() as connection, kept_changes.noting(connection, "events", [event_id]):
+        connection.execute("DELETE FROM events WHERE id = ?", (event_id,))
 
 
 def delete_event(event_id: int) -> bool:
@@ -668,8 +723,20 @@ def keep_reminder_reply(conversation: str, reply: str, told: dict | None, most_k
                                "(SELECT rowid FROM reminder_replies ORDER BY rowid DESC LIMIT ?)", (most_kept,))
 
 
+def keep_asked_turns(connection: sqlite3.Connection, notes: list[tuple[str, str, str, float]], most_kept: int) -> None:
+    connection.executemany("INSERT OR REPLACE INTO asked_turns (conversation, question, turn, asked) VALUES (?, ?, ?, ?)", notes)
+    connection.execute("DELETE FROM asked_turns WHERE rowid NOT IN (SELECT rowid FROM asked_turns ORDER BY rowid DESC LIMIT ?)", (most_kept,))
+
+
+def newest_asked_turn(besides_chat: str) -> str:
+    with connect() as connection:
+        row = connection.execute("SELECT turn FROM asked_turns WHERE conversation != ? ORDER BY rowid DESC LIMIT 1", (besides_chat,)).fetchone()
+    return row["turn"] if row else ""
+
+
 def forget_reminder_replies(conversation: str) -> int:
     with write_lock, connect() as connection:
+        connection.execute("DELETE FROM asked_turns WHERE conversation = ?", (conversation,))
         return connection.execute("DELETE FROM reminder_replies WHERE conversation = ?", (conversation,)).rowcount
 
 
@@ -716,6 +783,17 @@ def update_schedule(schedule_id: int, **fields) -> bool:
     columns = ", ".join(f"{key} = ?" for key in fields)
     with write_lock, connect() as connection:
         return connection.execute(f"UPDATE schedules SET {columns} WHERE id = ?", (*fields.values(), schedule_id)).rowcount > 0
+
+
+def change_reminder(schedule_id: int, **fields) -> None:
+    columns = ", ".join(f"{key} = ?" for key in fields)
+    with write_lock, connect() as connection, kept_changes.noting(connection, "schedules", [schedule_id]):
+        connection.execute(f"UPDATE schedules SET {columns} WHERE id = ?", (*fields.values(), schedule_id))
+
+
+def forget_old_changes() -> None:
+    with write_lock, connect() as connection:
+        kept_changes.forget_old(connection, time.time())
 
 
 DEVICE_TOUCH_SECONDS = 60
@@ -975,6 +1053,7 @@ def cancel_task(task_id: int, history: dict | None) -> bool:
 
 def end_task(task_id: int, status: str, result: str, while_in: tuple) -> bool:
     now = time.time()
+    while_in = (*while_in, QUEUED_FOR_ARTY_CODE) if QUEUED in while_in else while_in
     with write_lock, _cards_connection() as connection:
         cursor = connection.execute(
             f"UPDATE tasks SET status = ?, waiting = NULL, result = ?, updated = ? WHERE id = ? AND status IN ({', '.join('?' * len(while_in))})",

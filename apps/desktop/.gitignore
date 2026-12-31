@@ -14,10 +14,13 @@ __pycache__/
 .venv/
 models/kokoro/
 models/turn/
+models/voice-id/
 .arty_token
 own-browser/
 native-host/
+.arty_link
 .arty_link_offer
+.arty_browser_pairing
 .venv.previous/
 .venv.previous.building/
 .venv.failed/
@@ -25,3 +28,5 @@ native-host/
 .venv.update-state.tmp
 .arty-requirements-failed
 wake_words.json
+voice_print.json
+.voice_print.json.new

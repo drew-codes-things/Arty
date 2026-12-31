@@ -63,8 +63,8 @@ def read_call(name: str) -> dict:
 class TheRealLoop(ScriptedEngine):
     def setUp(self):
         super().setUp()
-        turn_records.records.clear()
-        self.addCleanup(turn_records.records.clear)
+        isolated_state.forget_turns()
+        self.addCleanup(isolated_state.forget_turns)
         self.ran, self.says, self.waits_at = [], "Saved", 1
         self.first_ran = threading.Event()
         self.go_on = threading.Event()
@@ -117,7 +117,7 @@ class StopEndsTheMainLoop(TheRealLoop):
                                      (CLICK, agent_loop.NotRun("Not opened: that page is not for this chat."), agent_loop.USER_STOPPED_ANSWER),
                                      (ACTION, "Saved", agent_loop.USER_STOPPED_ANSWER)):
             with self.subTest(name=name, result=result[:40]):
-                self.ran.clear(), self.first_ran.clear(), self.go_on.clear(), turn_records.records.clear()
+                self.ran.clear(), self.first_ran.clear(), self.go_on.clear(), isolated_state.forget_turns()
                 self.says = result
                 _, told = self.stop_during_the_first_action([{"reply": "", "calls": [read_call(name)]}, {"reply": "Done."}])
                 self.assertEqual(self.ran, [name])
@@ -132,7 +132,7 @@ class StopEndsTheMainLoop(TheRealLoop):
                            "tool unavailable: Remote end closed connection without response",
                            "The browser isn't running on the desktop (it starts with the desktop session).", "error: 1"):
                 with self.subTest(name=name, result=result):
-                    self.ran.clear(), self.first_ran.clear(), self.go_on.clear(), turn_records.records.clear()
+                    self.ran.clear(), self.first_ran.clear(), self.go_on.clear(), isolated_state.forget_turns()
                     self.says = result
                     _, told = self.stop_during_the_first_action([{"reply": "", "calls": [read_call(name)]}, {"reply": "Done."}])
                     self.assertTrue(streamed_content(told["reply"][1]).endswith(agent_loop.CLICK_NOT_KNOWN_ANSWER), told)
@@ -146,7 +146,7 @@ class StopEndsTheMainLoop(TheRealLoop):
                                        ((CLICK_ON_SCREEN, done), (CLICK_ON_SCREEN, "error: no display"), agent_loop.CLICK_NOT_KNOWN_ANSWER),
                                        ((CLICK_ON_SCREEN, ""), (CLICK_ON_SCREEN, done), agent_loop.CLICK_NOT_KNOWN_ANSWER)):
             with self.subTest(earlier=earlier, later=later):
-                self.ran.clear(), self.first_ran.clear(), self.go_on.clear(), turn_records.records.clear()
+                self.ran.clear(), self.first_ran.clear(), self.go_on.clear(), isolated_state.forget_turns()
                 self.says, self.waits_at = [earlier[1], later[1]], 2
                 rounds = [{"reply": "", "calls": [{"function": {"name": name, "arguments": {"x": number}}}]}
                           for number, (name, _) in enumerate((earlier, later))]

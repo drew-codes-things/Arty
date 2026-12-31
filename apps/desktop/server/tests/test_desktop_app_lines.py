@@ -15,11 +15,12 @@ from process.parts_uses import Uses
 from process.tools import computer, registry
 
 FILE = Path(__file__).resolve().parent / "desktop_app_lines.json"
-SAME_IN_BOTH_REPOSITORIES = {2: "5459d4387294ae4816c5c62736e419d1199a09997d70e3845bbc8640ac8928aa"}
+SAME_IN_BOTH_REPOSITORIES = {2: "3389c3ad67132aa6ccd3bb4e7abf63c869c434b67b33241e2959c3b4fc34a0d3"}
 LINES = json.loads(FILE.read_text(encoding="utf-8"))
 TO_THE_PROGRAM, TO_THE_APP, MODELS = LINES["to the program"], LINES["to the app"], LINES["models"]
 HELD_BACK = ("ask with a title of 81", "ask with words of 1001", "ask with empty words", "ask that turns the text around",
              "ask with an invisible character", "ask with a blank looking character", "ask with a tab", "ask with a carriage return")
+ALSO_REFUSED_BY_THE_APP = ("\u303f", "\ufffc", "\U00013441", "\U00013442", "\U0001da7f", "\U0001da80", "\u0915\u093e\u093e\u093e\u093e")
 
 
 def named(entries):
@@ -114,6 +115,14 @@ def test_what_is_told_is_the_agreed_line(kind):
 def test_a_question_the_app_would_refuse_is_never_asked(name):
     line = next(entry["line"] for entry in TO_THE_APP["wrong"] if entry["name"] == name)
     assert not (can_be_shown(line["title"], MOST_TITLE) and can_be_shown(line["words"], MOST_WORDS))
+
+
+@pytest.mark.parametrize("refused", ALSO_REFUSED_BY_THE_APP, ids=ascii)
+def test_a_right_question_with_what_the_app_refuses_is_never_asked(refused):
+    line = right("ask after nothing")
+    assert can_be_shown(line["title"], MOST_TITLE) and can_be_shown(line["words"], MOST_WORDS)
+    assert not can_be_shown(line["title"] + refused, MOST_TITLE)
+    assert not can_be_shown(line["words"] + refused, MOST_WORDS)
 
 
 def test_what_was_read_is_named_with_the_agreed_words():

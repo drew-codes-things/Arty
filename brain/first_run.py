@@ -14,6 +14,7 @@ import home_engine
 import machine_look
 import online_models
 import secret_scrub
+import settings_file
 import setup_pages
 import setup_parts
 import setup_settings
@@ -22,8 +23,8 @@ import web_host
 
 HOST_SETTING, PORT_SETTING, PUBLIC_PORT_SETTING = "ARTY_SETUP_HOST", "BRAIN_PORT", "ARTY_PUBLIC_PORT"
 USUAL_HOST, USUAL_PORT = "127.0.0.1", "8081"
-CONTAINER_SETTING = "ARTY_IN_A_CONTAINER"
-WITHOUT_PARTS = ("darwin", "win32")
+CONTAINER_SETTING = setup_state.CONTAINER_SETTING
+WITHOUT_PARTS, MACOS = setup_parts.WITHOUT_PARTS, "darwin"
 COOKIE = "arty_setup"
 SESSION_BYTES = 32
 MOST_BODY_BYTES = 64 * 1024
@@ -32,8 +33,10 @@ FEWEST_CONTEXT, MOST_CONTEXT = 4096, 1_048_576
 REQUEST_IDLE_SECONDS = 60
 ONLINE_PROVIDER, ONLINE_NAME = "online", "Online"
 HOME, ONLINE = "home", "online"
+IN_APPS_SWITCH = "settings_in_apps"
+ALLOW, KEEP_OFF = "yes", "no"
 MONEY_FIELDS = ("monthly_cap", "input_price", "output_price")
-TYPED_AGAIN = ("name", "time_zone", "crisis_help", "kind", "address", "model", "context_tokens", *MONEY_FIELDS)
+TYPED_AGAIN = ("name", "time_zone", "crisis_help", "kind", "address", "model", "context_tokens", IN_APPS_SWITCH, *MONEY_FIELDS)
 KEY_REFUSALS = (401, 403)
 WRONG_CODE = "That code isn't right, was already used or has run out."
 SECURITY_HEADERS = {
@@ -57,7 +60,8 @@ def first_draft() -> dict:
     settings = setup_settings.current()
     draft = {"name": settings.get("user_name") or "", "time_zone": settings.get("time_zone") or "", "crisis_help": settings.get("crisis_help") or "",
              "kind": HOME, "address": "", "key": "", "model": settings.get("model") or "", "context_tokens": "", "vision": False,
-             **dict.fromkeys(MONEY_FIELDS, ""), "parts": list(setup_state.finished().get("parts") or [])}
+             **dict.fromkeys(MONEY_FIELDS, ""), "parts": list(setup_state.finished().get("parts") or []),
+             IN_APPS_SWITCH: ALLOW if settings.get(IN_APPS_SWITCH) is True else KEEP_OFF}
     if choice := online_models.find(draft["model"]):
         return {**draft, "kind": ONLINE, "address": choice.address, "key": choice.key, "model": choice.model}
     try:
@@ -195,8 +199,9 @@ class Setup:
     def listed_parts(self) -> list[dict]:
         if sys.platform in WITHOUT_PARTS:
             return []
-        sizes, family = self.machine.get("part_sizes") or {}, self.machine.get("family") or setup_parts.DEBIAN
-        return [{"name": part.name, "title": part.title, "gives": part.gives, "needs": part.packages[family], "size": sizes.get(part.name),
+        is_a_mac = sys.platform == MACOS
+        sizes, family = self.machine.get("part_sizes") or {}, setup_parts.HOMEBREW if is_a_mac else self.machine.get("family") or setup_parts.DEBIAN
+        return [{"name": part.name, "title": part.title, "gives": part.gives, "needs": (*part.packages[family], *(["Homebrew"] if is_a_mac else [])), "size": sizes.get(part.name),
                  "is_here": not setup_parts.missing_programs(part), "is_wanted": part.name in self.draft["parts"]} for part in setup_parts.PARTS]
 
     def take(self, step: str, sent: dict, parts: list[str]) -> str:
@@ -260,15 +265,21 @@ class Setup:
         home_engine.save(home_engine.Engine(self.engine.address, self.engine.style, self.engine.key, {self.draft["model"]: noted}))
         return self.draft["model"]
 
-    def finish(self) -> str:
+    def switch_for_the_apps(self, answer: str | None) -> dict:
+        is_on = setup_settings.current().get(IN_APPS_SWITCH) is True
+        is_changed = answer in (ALLOW, KEEP_OFF) and (answer == ALLOW) is not is_on
+        return {IN_APPS_SWITCH: not is_on} if is_changed else {}
+
+    def finish(self, sent: dict) -> str:
         if self.trial is None or not self.has_parts:
             raise NotReady
         is_online, zone = self.draft["kind"] == ONLINE, self.draft["time_zone"]
         card = machine_look.card_mb(self.machine) if self.is_engine_here() else 0
         name = self.save_online() if is_online else self.save_home()
-        model = setup_settings.answers_for_a_model(name, setup_settings.current(), self.trial["context_tokens"], is_online or self.trial["tools"], card)
-        setup_settings.change({"user_name": self.draft["name"], "time_zone": zone, "time_zone_label": f"{zone} time",
-                               "crisis_help": self.draft["crisis_help"], **model})
+        with setup_settings.held():
+            model = setup_settings.answers_for_a_model(name, setup_settings.current(), self.trial["context_tokens"], is_online or self.trial["tools"], card)
+            setup_settings.change({"user_name": self.draft["name"], "time_zone": zone, "time_zone_label": f"{zone} time",
+                                   "crisis_help": self.draft["crisis_help"], **model, **self.switch_for_the_apps(sent.get(IN_APPS_SWITCH))})
         setup_state.finish(self.draft["parts"])
         self.session = ""
         missing = [part.name for part in setup_parts.PARTS if part.name in self.draft["parts"] and setup_parts.missing_programs(part)]
@@ -359,11 +370,13 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if step != "finish":
                     return self.go_to(f"/{setup.take(step, sent, parts)}")
-                page = setup.finish()
+                page = setup.finish(sent)
             except NotReady:
                 return self.go_to("/you")
             except (Problem, *FAILURES) as error:
                 shown = secret_scrub.scrubbed(in_owner_words(error))
+            except settings_file.BusySettingsFile as error:
+                shown = str(error)
             except OSError as error:
                 log.exception("the setup pages could not save")
                 shown = f"The answers could not be saved ({type(error).__name__})."

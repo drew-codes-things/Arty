@@ -20,6 +20,7 @@ from test_review_brain import Server  # noqa: E402
 from test_round_timings import TimedEngine, answer, offline_turns  # noqa: E402
 
 import agent_loop  # noqa: E402
+import archive  # noqa: E402
 import brain  # noqa: E402
 import connections  # noqa: E402
 import engine_guard  # noqa: E402
@@ -27,6 +28,7 @@ import gpu_wait  # noqa: E402
 import later_queue  # noqa: E402
 import models  # noqa: E402
 import notify  # noqa: E402
+import only_talks  # noqa: E402
 import passed_on  # noqa: E402
 import person_memory  # noqa: E402
 import reply_wait  # noqa: E402
@@ -101,6 +103,53 @@ class InAChat(ChatCase):
         reply, tools, engine = self.turn(conversation + [{"role": "user", "content": "yes please"}])
         self.assertEqual((reply, tools, engine.bodies), (later_queue.QUEUED, [later_queue.QUEUED_TOOL], []))
         self.assertEqual([item["message"] for item in self.items(later_queue.WAITING)], [QUESTION])
+
+    def test_a_yes_that_comes_again_after_the_answer_does_not_ask_the_question_again(self):
+        def yes_to(asked):
+            return [{"role": "user", "content": QUESTION, "time": asked}, *self.offered()[0][1:], {"role": "user", "content": "yes please", "time": asked + 60}]
+
+        asked = 1796310000.5
+        self.turn(yes_to(asked))
+        self.finish_the_answer()
+        reply, tools, engine = self.turn(yes_to(asked))
+        self.assertEqual((reply, tools, engine.bodies), (later_queue.ALREADY_ANSWERED, [later_queue.QUEUED_TOOL], []))
+        self.assertEqual([item["status"] for item in self.items()], [later_queue.DONE])
+        self.assertEqual(self.turn(yes_to(asked + 3600))[0], later_queue.QUEUED)
+
+    def finish_the_answer(self):
+        self.busy.busy, busy = None, self.busy.busy
+        self.assertEqual(later_queue.step({}, lambda *_, **__: ("Alliances.", [], {}, None), lambda: False), later_queue.DONE)
+        self.busy.busy = busy
+
+    def test_an_answer_that_ends_while_the_yes_comes_again_is_not_asked_a_second_time(self):
+        asked = 1796310000.5
+        again = [{"role": "user", "content": QUESTION, "time": asked}, *self.offered()[0][1:], {"role": "user", "content": "yes please"}]
+        self.turn(again)
+
+        def context_while_the_answer_ends(messages):
+            self.finish_the_answer()
+            return []
+
+        with unittest.mock.patch.object(later_queue, "conversation_context", side_effect=context_while_the_answer_ends):
+            self.assertEqual(self.turn(again)[0], later_queue.ALREADY_ANSWERED)
+        self.assertEqual([item["status"] for item in self.items()], [later_queue.DONE])
+
+    def test_only_the_same_words_in_the_same_chat_count_as_answered(self):
+        asked = 1796310000.5
+
+        def ask(message, chat):
+            token = archive.current_chat.set(chat)
+            try:
+                return later_queue.add({}, message, [], "android", asked, only_once=True)[1]
+            finally:
+                archive.current_chat.reset(token)
+
+        self.assertTrue(ask(QUESTION, "one"))
+        self.finish_the_answer()
+        with self.assertRaises(later_queue.AnsweredAlready):
+            ask(QUESTION, "one")
+        self.assertTrue(ask(ACTIONS[0], "one"))
+        self.assertTrue(ask(QUESTION, "two"))
 
     def test_a_queued_question_keeps_the_chat_s_confidence_setting(self):
         conversation, *_ = self.offered()
@@ -442,6 +491,15 @@ class TheWorker(WithAQueue):
         self.assertEqual(self.told[0][0], later_queue.ANSWERED_TITLE)
         self.assertIn(f"You asked: {QUESTION}", self.told[0][1])
         self.assertEqual(len(self.items(later_queue.WAITING)), 1)
+
+    def test_a_push_and_the_kept_answer_hold_no_line_of_a_chat_only_model(self):
+        self.busy.busy = None
+        for line in (only_talks.LINE, only_talks.LINE_BESIDE_A_DEED):
+            with self.subTest(line=line):
+                later_queue.add({}, QUESTION, [], "android")
+                later_queue.step({}, unittest.mock.Mock(return_value=(f"Email sent.\n\n{line}", [], {}, None)), lambda: False)
+                self.assertTrue(self.told[-1][1].endswith("\n\nEmail sent."), self.told[-1][1])
+                self.assertEqual({item["answer"] for item in self.items(later_queue.DONE)}, {"Email sent."})
 
     def test_the_notice_about_a_passed_on_question_is_worded_plainly(self):
         self.busy.busy = None

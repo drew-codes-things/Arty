@@ -12,6 +12,7 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -27,9 +28,12 @@ class ArtyClient(
     private val uploadTimeoutMs: Int = 300_000,
     private val quickTimeoutMs: Int = QUICK_TIMEOUT_MS,
     private val clockMs: () -> Long = { System.nanoTime() / NANOS_PER_MILLI },
-) : PcCalls {
+    private val networkNow: () -> Any? = { null },
+) : PcCalls, LiveCameraBrain {
+    private class BrainProof(val atMs: Long, val network: Any?)
+
     @Volatile
-    private var identityProvenAtMs: Long? = null
+    private var brainProof: BrainProof? = null
 
     fun models(): List<ModelOption> {
         val reply = request("GET", "/v1/models?remote=1")
@@ -39,13 +43,15 @@ class ArtyClient(
                 it.getString("id"), it.optString("name", it.getString("id")), it.optString("model"), it.optString("description"),
                 it.optBoolean("available", true), it.optString("label"), it.optBoolean("private"),
                 if (it.has("can_think") && !it.isNull("can_think")) it.optBoolean("can_think") else null,
+                it.optStringOrNull("tier_words").orEmpty(), it.optStringOrNull("tier_label").orEmpty(),
             )
         }
     }
 
     /** Starts a chat turn and returns its job id; poll it with [chatJob]. */
     fun startChat(messages: List<ChatMessage>, model: String, chatId: String? = null, replyMode: ReplyMode? = null,
-                  confidence: Int? = null, turnId: String? = null, workApps: List<String>? = null, isSpoken: Boolean = false): String {
+                  confidence: Int? = null, turnId: String? = null, workApps: List<String>? = null, liveCamera: String? = null,
+                  heardIn: LiveSending? = null, isSpoken: Boolean = false): String {
         val history = JSONArray()
         messages.forEach { history.put(it.toJson()) }
         // "client": the brain then knows this app can open calls and texts for the user.
@@ -57,19 +63,21 @@ class ArtyClient(
         turnId?.let { body.put(TURN_ID_FIELD, it) }
         workApps?.let { body.put(WORK_APPS_FIELD, JSONArray(it)) }
         if (isSpoken) SPOKEN_FIELDS.forEach { body.put(it, true) }
-        return request("POST", "/v1/chat/jobs", body).getString("id")
+        liveCamera?.let { body.put(LIVE_CAMERA_FIELD, it) }
+        val beforeSending = heardIn?.let { sending -> { _: HttpURLConnection -> sending.requireOn() } }
+        return exchangeJson("POST", "/v1/chat/jobs", readTimeoutMs, body, beforeSending = beforeSending).getString("id")
     }
 
     /** Uploads one file for use in chat (POST /v1/files). [size] must be exact; the brain refuses over [MAX_UPLOAD_BYTES]. */
     fun upload(name: String, mime: String, size: Long, content: InputStream): Attachment {
         if (size > MAX_UPLOAD_BYTES) throw ArtyException(413, "That file is too big: Arty takes up to ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB.")
-        val reply = exchange("POST", "/v1/files", uploadTimeoutMs) { connection ->
+        val prepare = { connection: HttpURLConnection ->
             connection.doOutput = true
             connection.setFixedLengthStreamingMode(size)
             connection.setRequestProperty("Content-Type", mime.ifBlank { "application/octet-stream" })
-            connection.setRequestProperty("X-Filename", encode(name))
-            connection.outputStream.use { content.copyTo(it) }
+            connection.setRequestProperty("X-Filename", encodedFileName(name))
         }
+        val reply = exchange("POST", "/v1/files", uploadTimeoutMs, prepare = prepare) { connection -> connection.outputStream.use { content.copyTo(it) } }
         val json = JSONObject(reply.decodeToString())
         return Attachment(json.getString("id"), json.optString("name", name), json.optString("mime", mime), json.optString("kind", "other"), json.optLong("size", size))
     }
@@ -83,6 +91,38 @@ class ArtyClient(
             ?: throw ArtyException(-1, "That isn't a file from Arty.")
         exchange("GET", withEncodedName(path), uploadTimeoutMs, into = target) { }
     }
+
+    override fun liveCamera(): LiveCameraOffer {
+        brainProof = null
+        return exchangeJson("GET", LIVE_CAMERA_PATH, LIVE_CAMERA_TIMEOUT_MS).let {
+            LiveCameraOffer(it.optBoolean("enabled"), it.optInt("minutes"), it.optBoolean("can_look"), it.optBoolean("goes_online"))
+        }
+    }
+
+    override fun startLiveCamera(chat: String, sending: LiveSending): LiveCameraStart {
+        brainProof = null
+        val begun = liveCameraStep("", JSONObject().put("agreed", true), chat) { sending.requireOn() }
+        val session = begun.optStringOrNull("session").orEmpty()
+        if (session.isEmpty()) throw ArtyException(-1, NOT_UNDERSTOOD)
+        return LiveCameraStart(session, begun.secondsLeft())
+    }
+
+    override fun showLiveCamera(session: String, chat: String, jpeg: ByteArray, sending: LiveSending): LiveCameraAnswer =
+        liveCameraStep("/frame", JSONObject().put("session", session).put("picture", Base64.getEncoder().encodeToString(jpeg)), chat) { sending.begin(it::disconnect) }.toLiveCameraAnswer()
+
+    override fun keepLiveCamera(session: String, chat: String, sending: LiveSending): LiveCameraAnswer =
+        liveCameraStep("/alive", JSONObject().put("session", session), chat) { sending.begin(it::disconnect) }.toLiveCameraAnswer()
+
+    override fun stopLiveCamera(session: String, chat: String) {
+        liveCameraStep("/stop", JSONObject().put("session", session), chat)
+    }
+
+    private fun liveCameraStep(step: String, body: JSONObject, chat: String, beforeSending: (HttpURLConnection) -> Unit = {}): JSONObject =
+        exchangeJson("POST", LIVE_CAMERA_PATH + step, LIVE_CAMERA_TIMEOUT_MS, body.put("chat_id", chat).put("via", TaskNotifications.ANSWERED_VIA), beforeSending = beforeSending)
+
+    private fun JSONObject.toLiveCameraAnswer() = LiveCameraAnswer(secondsLeft(), optStringOrNull("said"), optBoolean("taken"))
+
+    private fun JSONObject.secondsLeft(): Int = (opt("seconds_left") as? Number)?.toInt() ?: throw ArtyException(-1, NOT_UNDERSTOOD)
 
     fun pictureStatus(): String = request("GET", "/v1/pictures/status").optString("reason").ifBlank { DrawnPicture.STATUS_UNKNOWN }
 
@@ -120,6 +160,18 @@ class ArtyClient(
             busyLine = job.optJSONObject("busy_line")?.let { BusyLine(it.optLong("id"), it.optString("text")) }?.takeIf { it.text.isNotBlank() },
         )
     }
+
+    fun stepSentences(turn: TurnAddress): Map<Long, String> = StepDetails.readSentences(stepsOf(turn, ""))
+
+    fun stepDetails(turn: TurnAddress, stepId: Long): StepOpened = try {
+        StepDetails.read(stepsOf(turn, "/$stepId"))
+    } catch (error: ArtyException) {
+        if (error.status != HTTP_NOT_FOUND) throw error
+        StepOpened.NotKept
+    }
+
+    private fun stepsOf(turn: TurnAddress, which: String): JSONObject =
+        exchangeJson("GET", "/v1/chat/turns/${encode(turn.turnId)}/steps$which", readTimeoutMs, headers = mapOf(CHAT_HEADER to turn.chatId))
 
     /**
      * What Arty has announced since [after]. With [waitSeconds] (at most 55, under Cloudflare's limit)
@@ -399,7 +451,7 @@ class ArtyClient(
 
     fun withKey(apiKey: String): ArtyClient {
         if (apiKey.isEmpty() || apiKey.any { it !in KEY_CHARACTERS }) throw ArtyException(-1, "A key has only plain letters, digits and signs.", neverSent = true)
-        return ArtyClient(config.copy(apiKey = apiKey), connectTimeoutMs, readTimeoutMs, uploadTimeoutMs, quickTimeoutMs, clockMs)
+        return ArtyClient(config.copy(apiKey = apiKey), connectTimeoutMs, readTimeoutMs, uploadTimeoutMs, quickTimeoutMs, clockMs, networkNow)
     }
 
     fun settingsOverview(): SettingsOverview = SettingsOverview.fromJson(request("GET", SETTINGS_PATH))
@@ -428,7 +480,50 @@ class ArtyClient(
     }
 
     private fun JSONObject.withYes(yes: SettingsYes?): JSONObject =
-        if (yes == null) this else put("agreed", PlainJson.write(yes.sentences)).put("owner_key", yes.ownerKey)
+        if (yes == null) this else put("agreed", PlainJson.write(yes.agree ?: yes.sentences)).put("owner_key", yes.ownerKey)
+
+    fun onlineModels(): List<OnlineModel> = OnlineTrust.modelsIn(request("GET", ONLINE_MODELS_PATH))
+
+    fun trustOnlineModel(model: OnlineModel, isTrusted: Boolean, yes: SettingsYes?) {
+        val change = JSONObject().put("model", model.model).put("trusted", isTrusted)
+        request("PUT", "$ONLINE_MODELS_PATH/${encode(model.provider)}/trust", change.withYes(yes))
+    }
+
+    fun extraRuntimes(model: String): ExtraRuntimes =
+        ExtraRuntimes.fromJson(request("GET", if (model.isEmpty()) EXTRA_RUNTIMES_PATH else "$EXTRA_RUNTIMES_PATH?model=${encode(model)}"))
+
+    fun checkExtraRuntimes(model: String): ExtraRuntimes {
+        val asked = JSONObject().put("action", "check")
+        if (model.isNotEmpty()) asked.put("model", model)
+        return ExtraRuntimes.fromJson(request("POST", EXTRA_RUNTIMES_PATH, asked))
+    }
+
+    fun installExtraRuntime(id: String, agree: String?) {
+        request("POST", EXTRA_RUNTIMES_PATH, JSONObject().put("action", "install").put("id", id).putOpt("agreed", agree))
+    }
+
+    fun useExtraRuntime(id: String, model: String) {
+        request("POST", EXTRA_RUNTIMES_PATH, JSONObject().put("action", "use").put("id", id).put("model", model))
+    }
+
+    fun useNormalRuntime(model: String) {
+        request("POST", EXTRA_RUNTIMES_PATH, JSONObject().put("action", "normal").put("model", model))
+    }
+
+    fun engineModels(): EngineModels = try {
+        EngineModels.fromJson(request("GET", ENGINE_MODELS_PATH))
+    } catch (error: ArtyException) {
+        throw if (error.status == HTTP_NOT_FOUND) ArtyException(HTTP_NOT_FOUND, EngineModels.TOO_OLD) else error
+    }
+
+    fun modelDownload(): ModelDownload? = ModelDownload.runningIn(PlainJson.readObject(request("GET", "$ENGINE_MODELS_PATH/download")))
+
+    fun changeEngineModel(action: String, model: String, agree: String?, card: String? = null): String {
+        val change = JSONObject().put("action", action).put("model", model).putOpt("agreed", agree)
+        if (card != null) change.put("card", card).put("via", TaskNotifications.ANSWERED_VIA)
+        val answer = exchangeJson("POST", ENGINE_MODELS_PATH, readTimeoutMs, change, beforeSending = { })
+        return answer.optStringOrNull("warning").orEmpty()
+    }
 
     fun wait(): WaitInfo {
         return exchangeJson("GET", "/v1/wait", quickTimeoutMs).toWaitInfo()
@@ -438,18 +533,40 @@ class ArtyClient(
         delayed = optBoolean("delayed"),
         reason = optStringOrNull("reason").orEmpty(),
         estimateSeconds = if (has("estimate_seconds") && !isNull("estimate_seconds")) optInt("estimate_seconds") else null,
+        words = optStringOrNull("words")?.ifBlank { null },
+        isBusy = optBoolean("busy", true),
     )
 
-    fun later(): List<LaterItem> =
-        request("GET", "/v1/later").optJSONArray("items")?.objects().orEmpty().map {
+    fun later(): LaterPage {
+        val json = request("GET", "/v1/later")
+        val items = json.optJSONArray("items")?.objects().orEmpty().map {
             LaterItem(
                 id = it.opt("id")?.toString().orEmpty(),
                 message = it.optString("message"),
                 status = it.optString("status"),
                 answer = it.optStringOrNull("answer"),
                 created = it.optDouble("created", 0.0),
+                stateWords = it.optStringOrNull("state_words")?.ifBlank { null },
+                place = (it.opt("place") as? Number)?.toInt(),
             )
         }
+        val jobs = json.optJSONArray("jobs")?.objectsOnly().orEmpty().map {
+            LaterJob(
+                id = it.optLong("id"),
+                title = it.optString("title"),
+                status = it.optString("status"),
+                stateWords = it.optStringOrNull("state_words")?.ifBlank { null },
+                answer = it.optStringOrNull("answer")?.ifBlank { null },
+                created = it.optDouble("created", 0.0),
+            )
+        }
+        return LaterPage(items, jobs)
+    }
+
+    fun answerNext(id: String) {
+        if (!HELD_ID.matches(id)) throw ArtyException(-1, "That isn't something Arty has queued.")
+        request("POST", "/v1/later/${encode(id)}/front", JSONObject())
+    }
 
     fun cancelLater(id: String): Boolean {
         if (!HELD_ID.matches(id)) throw ArtyException(-1, "That isn't something Arty has queued.")
@@ -497,15 +614,31 @@ class ArtyClient(
         return LearnedPage(facts, next.takeUnless { untimedReached })
     }
 
+    fun memoryOrigins(): MemoryOrigins {
+        val cameFrom = mutableMapOf<Pair<String, String>, String?>()
+        var offset: Int? = 0
+        while (offset != null) {
+            val json = request("GET", "/v1/memory/facts?offset=$offset&limit=${MemoryOrigins.PAGE_SIZE}")
+            for (item in json.optJSONArray("facts")?.objectsOnly().orEmpty()) {
+                val fact = item.optStringOrNull("fact") ?: continue
+                if (item.has("came_from")) cameFrom[item.optString("entity") to fact] = item.optStringOrNull("came_from")?.ifBlank { null }
+            }
+            val reached = offset
+            offset = (json.opt("next_offset") as? Number)?.toInt()?.takeIf { it > reached }
+        }
+        return MemoryOrigins(cameFrom)
+    }
+
     fun forgetRecent(minutes: Int): ForgetResult {
         if (minutes !in ForgetWindow.MIN_MINUTES..ForgetWindow.MAX_MINUTES) throw ArtyException(-1, ForgetWindow.RANGE_HINT)
         val json = request("POST", "/v1/memory/forget-recent", JSONObject().put("minutes", minutes))
         return ForgetResult(json.optInt("removed"), json.optJSONArray("entities_removed")?.strings().orEmpty(), MemoryWarning.from(json))
     }
 
-    fun rate(reply: String, rating: String, message: String?): RatingOutcome {
+    fun rate(reply: String, rating: String, message: String?, note: String? = null): RatingOutcome {
         val body = JSONObject().put("reply", reply).put("rating", rating).put("client", RATING_CLIENT)
         message?.takeIf { it.isNotBlank() }?.let { body.put("message", it) }
+        note?.let { body.put("note", it) }
         return try {
             val json = request("POST", "/v1/ratings", body)
             RatingOutcome.Saved(if (json.has("id") && !json.isNull("id")) json.optLong("id") else null)
@@ -580,36 +713,40 @@ class ArtyClient(
 
     private fun request(method: String, path: String, body: JSONObject? = null): JSONObject = exchangeJson(method, path, readTimeoutMs, body)
 
-    private fun exchangeJson(method: String, path: String, timeoutMs: Int, body: JSONObject? = null, headers: Map<String, String> = emptyMap()): JSONObject {
+    private fun exchangeJson(method: String, path: String, timeoutMs: Int, body: JSONObject? = null, headers: Map<String, String> = emptyMap(),
+                             beforeSending: ((HttpURLConnection) -> Unit)? = null): JSONObject {
+        val bytes = body?.toString()?.toByteArray()
         val prepare = { connection: HttpURLConnection ->
             headers.forEach(connection::setRequestProperty)
-            if (body != null) {
+            if (bytes != null) {
+                if (beforeSending != null) connection.setFixedLengthStreamingMode(bytes.size)
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json")
             }
         }
         val text = exchange(method, path, timeoutMs, prepare = prepare) { connection ->
-            if (body != null) connection.outputStream.use { it.write(body.toString().toByteArray()) }
+            beforeSending?.invoke(connection)
+            if (bytes != null) connection.outputStream.use { it.write(bytes) }
         }.decodeToString()
         return try {
             if (text.isBlank()) JSONObject() else JSONObject(text)
         } catch (error: JSONException) {
-            throw ArtyException(-1, "Arty sent a reply this app doesn't understand.")
+            throw ArtyException(UNREADABLE_REPLY, NOT_UNDERSTOOD)
         }
     }
 
     private fun exchange(
-        method: String, path: String, timeoutMs: Int, into: OutputStream? = null, prepare: ((HttpURLConnection) -> Unit)? = null,
+        method: String, path: String, timeoutMs: Int, into: OutputStream? = null, prepare: (HttpURLConnection) -> Unit = { },
         onAnswer: (HttpURLConnection) -> Unit = { }, send: (HttpURLConnection) -> Unit,
     ): ByteArray {
-        if (isPlainHttp() && !isIdentityStillProven()) {
-            requireProvenIdentity()
-            identityProvenAtMs = clockMs()
-        }
+        val proof = if (isPlainHttp()) proofInUse() ?: newProof() else null
         return try {
-            exchangeWith(method, path, timeoutMs, into, withKey = true, prepare, onAnswer, send)
+            exchangeWith(method, path, timeoutMs, into, withKey = true, prepare, onAnswer) { connection ->
+                if (proof != null) KnownNetworks.refuseUnlessSame(proof.network, networkNow())
+                send(connection)
+            }
         } catch (error: ArtyException) {
-            if (error.status in AUTH_FAILURES) identityProvenAtMs = null
+            if (error.status in AUTH_FAILURES) brainProof = null
             throw error
         }
     }
@@ -618,9 +755,13 @@ class ArtyClient(
         if (isPlainHttp()) requireProvenIdentity()
     }
 
-    private fun isIdentityStillProven(): Boolean {
-        val provenAt = identityProvenAtMs ?: return false
-        return clockMs() - provenAt < IDENTITY_PROOF_LIFETIME_MS
+    private fun proofInUse(): BrainProof? =
+        brainProof?.takeIf { clockMs() - it.atMs < IDENTITY_PROOF_LIFETIME_MS && it.network == networkNow() }
+
+    private fun newProof(): BrainProof {
+        val network = networkNow()
+        requireProvenIdentity()
+        return BrainProof(clockMs(), network).also { brainProof = it }
     }
 
     private fun isPlainHttp(): Boolean = config.baseUrl.trim().startsWith("http://", ignoreCase = true)
@@ -628,7 +769,7 @@ class ArtyClient(
     private fun requireProvenIdentity() {
         val nonce = newNonce()
         val reply = try {
-            exchangeWith("GET", "$IDENTITY_PATH?nonce=$nonce", readTimeoutMs, into = null, withKey = false, prepare = { }) { }.decodeToString()
+            exchangeWith("GET", "$IDENTITY_PATH?nonce=$nonce", readTimeoutMs, into = null, withKey = false) { }.decodeToString()
         } catch (error: ArtyException) {
             if (error.status == 0) throw error
             throw ArtyException(IDENTITY_NOT_PROVEN, "The server at ${config.baseUrl} can't prove it's your Arty, so the key wasn't sent. Update Arty's brain, or use its https address.")
@@ -643,6 +784,12 @@ class ArtyClient(
         }
     }
 
+    private fun refuseUnlessHeadersWait(connection: HttpURLConnection) {
+        val address = connection.url.toURI().toASCIIString().length
+        val headers = connection.requestProperties.entries.sumOf { (name, values) -> values.sumOf { name.length + it.length + HEADER_MARKS } }
+        if (address + config.apiKey.length + headers > LONGEST_WAITING_HEADERS) throw ArtyException(0, KnownNetworks.TOO_LONG, neverSent = true)
+    }
+
     private fun connectBeforeSending(connection: HttpURLConnection) {
         try {
             connection.connect()
@@ -652,7 +799,7 @@ class ArtyClient(
     }
 
     private fun exchangeWith(
-        method: String, path: String, timeoutMs: Int, into: OutputStream?, withKey: Boolean, prepare: ((HttpURLConnection) -> Unit)? = null,
+        method: String, path: String, timeoutMs: Int, into: OutputStream?, withKey: Boolean, prepare: (HttpURLConnection) -> Unit = { },
         onAnswer: (HttpURLConnection) -> Unit = { }, send: (HttpURLConnection) -> Unit,
     ): ByteArray {
         val connection = try {
@@ -667,16 +814,16 @@ class ArtyClient(
             connection.connectTimeout = minOf(connectTimeoutMs, timeoutMs)
             connection.readTimeout = timeoutMs
             connection.instanceFollowRedirects = false
+            if (isPlainHttp()) KnownNetworks.useOnlyOnce(connection)
             if (withKey) connection.setRequestProperty("Authorization", "Bearer ${config.apiKey}")
             connection.setRequestProperty("Accept", if (into == null) "application/json" else "*/*")
             if (withKey && config.accessClientId.isNotEmpty()) {
                 connection.setRequestProperty("CF-Access-Client-Id", config.accessClientId)
                 connection.setRequestProperty("CF-Access-Client-Secret", config.accessClientSecret)
             }
-            if (prepare != null) {
-                prepare(connection)
-                connectBeforeSending(connection)
-            }
+            prepare(connection)
+            if (withKey && isPlainHttp()) refuseUnlessHeadersWait(connection)
+            connectBeforeSending(connection)
             send(connection)
             val status = connection.responseCode
             if (status in REDIRECTS) throw redirectFailure(status, connection.getHeaderField("Location"))
@@ -745,7 +892,27 @@ class ArtyClient(
 
     private fun encode(value: String) = URLEncoder.encode(value, "UTF-8")
 
+    private fun encodedFileName(name: String): String {
+        val whole = encode(name)
+        if (whole.length <= LONGEST_FILE_NAME) return whole
+        val ending = encode(name.substring(name.lastIndexOf('.').coerceAtLeast(0))).takeIf { it.length <= LONGEST_ENDING }.orEmpty()
+        val start = StringBuilder()
+        var at = 0
+        while (at < name.length) {
+            val next = name.offsetByCodePoints(at, 1)
+            val letter = encode(name.substring(at, next))
+            if (start.length + letter.length + ending.length > LONGEST_FILE_NAME) break
+            start.append(letter)
+            at = next
+        }
+        return start.append(ending).toString()
+    }
+
     companion object {
+        private const val HEADER_MARKS = 4
+        private const val LONGEST_WAITING_HEADERS = 7 * 1024
+        private const val LONGEST_FILE_NAME = 1024
+        private const val LONGEST_ENDING = 64
         private const val UNNAMED_DOWNLOAD = "arty-file"
         private const val THINKING_FIELD = "arty_thinking"
         private const val CONFIDENCE_FIELD = "arty_confidence"
@@ -755,7 +922,12 @@ class ArtyClient(
         internal const val NOT_TYPED_FIELD = "not_typed"
         private val SPOKEN_FIELDS = listOf("arty_spoken", "arty_quick_first", "arty_busy_voice")
         private const val STEPS_FIELD = "arty_steps"
+        private const val LIVE_CAMERA_FIELD = "live_camera"
+        private const val LIVE_CAMERA_PATH = "/v1/live-camera"
+        private const val LIVE_CAMERA_TIMEOUT_MS = 10_000
+        private const val NOT_UNDERSTOOD = "Arty sent a reply this app doesn't understand."
         private const val TIMELINE_KEY = "timeline"
+        private const val CHAT_HEADER = "X-Arty-Chat-Id"
 
         fun downloadName(link: String): String =
             plainName(link.substringBefore('?').substringBefore('#').substringAfterLast('/')).ifBlank { UNNAMED_DOWNLOAD }
@@ -767,6 +939,7 @@ class ArtyClient(
         }
 
         const val MAX_UPLOAD_BYTES = 95L * 1024 * 1024 // the brain's limit, set by Cloudflare's 100 MB cap
+        const val UNREADABLE_REPLY = -1
         const val IDENTITY_NOT_PROVEN = -2
         private const val CLOUDFLARE_REFUSED = 403
         private const val QUICK_TIMEOUT_MS = 3_000
@@ -774,6 +947,9 @@ class ArtyClient(
         private const val ACCESS_PATH = "/cdn-cgi/access/"
         private const val OWN_PC_PATH = "/v1/own-pc"
         private const val SETTINGS_PATH = "/v1/settings"
+        private const val ONLINE_MODELS_PATH = "/v1/online-models"
+        private const val EXTRA_RUNTIMES_PATH = "/v1/engine/extra-runtimes"
+        private const val ENGINE_MODELS_PATH = "/v1/engine/models"
         private val KEY_CHARACTERS = '!'..'~'
         private const val PC_SESSION_HEADER = "X-Arty-Pc-Session"
         private const val PC_MARK_HEADER = "X-Arty-Pc-Picture"

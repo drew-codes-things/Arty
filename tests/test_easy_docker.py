@@ -89,9 +89,14 @@ class TheImage(unittest.TestCase):
         page = {f"apps/authorise/{name}" for name in ("index.html", "authorise.js", "authorise.css")}
         self.assertLessEqual(page, installer_files())
 
+    def test_the_start_page_is_there_and_the_phone_app_is_not(self):
+        page = {f"apps/start/{name}" for name in ("index.html", "start.js", "start.css", "qrcode-generator.js", "moved.html", "moved.js", "oldchats.js", "sw.js")}
+        self.assertLessEqual(page, installer_files())
+        self.assertEqual([path for path in installer_files() if path.startswith("apps/ios/")], [])
+
     def test_private_files_are_not_sent_to_the_build(self):
         for path in ("brain/persona.md", "brain/personal-notes.json", "brain/local_addon/x.py", ".git/config", "hosts.env", "brain/.env",
-                     "apps/ios/.env", "brain/tests/test_brain.py", "brain/state/arty.db", "install/.env"):
+                     "apps/start/.env", "apps/ios/index.html", "brain/tests/test_brain.py", "brain/state/arty.db", "install/.env"):
             with self.subTest(path):
                 self.assertFalse(is_sent(path))
 

@@ -15,6 +15,7 @@ tearDownModule = isolated_state.clear
 for key in ("BRAIN_API_KEY", "MCPO_API_KEY"):
     os.environ.setdefault(key, "test")
 
+import scripted_world  # noqa: E402
 from scripted_world import ScriptedWorld, policy  # noqa: E402
 
 import agent_loop  # noqa: E402
@@ -60,6 +61,7 @@ class JobWorld(ScriptedWorld):
         self.config["background"] = {"snapshot_before_desktop_work": True}
         for name in (SNAPSHOT, WRITE[0], UPLOADS_A_KEY[0], JAZZ[0], MAKES_A_PASSWORD[0], DELETES_THE_OWNERS_WORDS[0]):
             self.hub.routes[name] = "x"
+        self.hub.lists()
         self.told = []
         self.patch(background_tasks.notify, "send", lambda title, message, *rest, **kinds: self.told.append((title, message)))
         self.patch(background_tasks, "archive_turn", lambda *turn: None)
@@ -89,6 +91,8 @@ class JobWorld(ScriptedWorld):
         task_id = self.task(source)
         waiting = {"kind": "approval", "message": policy.unproven_reason(*call, {}), "call": {"name": call[0], "arguments": call[1]}}
         history = {"messages": [{"role": "user", "content": "tidy up"}], "context": {}}
+        if call[0] in policy.PAGE_ACTIONS:
+            policy.remember_listing(history["context"], self.hub.results[scripted_world.LISTED])
         allow_cards.hold_task_on_card(task_id, waiting, status="waiting", history=history)
         self.assertEqual(background_tasks.decide_task(task_id, "approve")[0], 200)
         return self.result_of(self.process(task_id, "Finished."), call)

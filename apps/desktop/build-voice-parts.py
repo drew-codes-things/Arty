@@ -21,6 +21,7 @@ MODEL_ADDRESSES = {
 WEB_SERVER_PACKAGES = ("fastapi", "starlette", "uvicorn")
 LEFT_OUT = re.compile(r"(?:^|/)(?:__pycache__|\.cache|tests/__pycache__)(?:/|$)|\.pyc$|^server/(?:arty_server\.py|tests)(?:/|$)"
                       r"|^python/bin/(?!python3$)|/site-packages/(?:" + "|".join(WEB_SERVER_PACKAGES) + r")(?:-[^/]*\.dist-info)?(?:/|$)")
+PYTHONS_LIBRARY = re.compile(r"^python/lib/libpython3\.\d+t?\.so$")
 NOT_ON_WINDOWS = re.compile(r'[<>:"\\|?*\x00-\x1f]|[. ]$|^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)', re.I)
 FILE_MODE, PROGRAM_MODE = 0o644, 0o755
 CHUNK_BYTES = 1024 * 1024
@@ -48,11 +49,15 @@ def _target_inside(path, stage):
     return target
 
 
+def _is_second_name_of_pythons_library(inner, path):
+    return PYTHONS_LIBRARY.search(inner) is not None and path.is_symlink()
+
+
 def found_in(folder, stage, name="", above=()):
     found = {}
     for path in folder.iterdir():
         inner = f"{name}{path.name}"
-        if LEFT_OUT.search(inner):
+        if LEFT_OUT.search(inner) or _is_second_name_of_pythons_library(inner, path):
             continue
         check_name(inner)
         target = _target_inside(path, stage)

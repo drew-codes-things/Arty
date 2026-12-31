@@ -1,4 +1,5 @@
 import { h, withBusy } from "./dom.js";
+import { hiddenNote, marked } from "./hiddentext.js";
 
 const FOR_GOOD = "It goes from every chat and from the history, and can't be brought back.";
 
@@ -13,7 +14,7 @@ export function forgetNameQuestion(name, count) {
 
 export function forgetButton(label, name, question, forget, { yes: yesWords = "Forget it", no: noWords = "Keep it" } = {}) {
   const slot = h("div", { class: "forget-ask" });
-  const open = h("button", { type: "button", class: "link-button", "aria-label": name, onclick: () => ask() }, label);
+  const open = h("button", { type: "button", class: "link-button", "aria-label": marked(name), onclick: () => ask() }, label);
   const close = () => {
     slot.replaceChildren();
     open.hidden = false;
@@ -22,8 +23,8 @@ export function forgetButton(label, name, question, forget, { yes: yesWords = "F
   const ask = () => {
     const yes = h("button", { type: "button", class: "button small confirm", onclick: () => withBusy(yes, forget) }, yesWords);
     const no = h("button", { type: "button", class: "button small", onclick: close }, noWords);
-    slot.replaceChildren(h("div", { class: "forget-confirm", role: "group", "aria-label": question },
-      h("p", { class: "notice" }, question), h("div", { class: "row" }, yes, no)));
+    slot.replaceChildren(h("div", { class: "forget-confirm", role: "group", "aria-label": marked(question) },
+      h("p", { class: "notice" }, marked(question)), hiddenNote(question), h("div", { class: "row" }, yes, no)));
     open.hidden = true;
     no.focus();
   };

@@ -82,12 +82,19 @@ KEEP_THE_ITEMS_JS = """((page) => {
   return page;
 })"""
 PRESSES_ON_PAGE_JS = "((askingWords) => {" + click_rules.NAMES_JS + """
-  const items = Array.from(globalThis.artyItems || []).filter(([, el]) => el.isConnected).map(([n, el]) => ({n, name: shownName(el), kind: pressKind(el)}));
+  const items = Array.from(globalThis.artyItems || []).filter(([, el]) => el.isConnected).map(([n, el]) => ({n, name: shownName(el), kind: pressKind(el), look: lookOver(el)}));
   return {url: location.href, items};
 })"""
-PRESS_CHANGED_JS = "((askingWords, n, name, kind, address) => {" + click_rules.NAMES_JS + """
+DETAIL_HERE_JS = """
+  const detailHere = (el) => { const look = el && lookOver(el, true); return look ? {...look.detail, page: location.href} : null; };"""
+DETAIL_JS = "((askingWords, n) => {" + click_rules.NAMES_JS + DETAIL_HERE_JS + """
+  const kept = (globalThis.artyItems || new Map()).get(n);
+  return detailHere(kept && kept.isConnected ? kept : null);
+})"""
+PRESS_CHANGED_JS = "((askingWords, n, name, kind, address, looked) => {" + click_rules.NAMES_JS + DETAIL_HERE_JS + """
   const kept = (globalThis.artyItems || new Map()).get(n), el = kept && kept.isConnected ? kept : null;
-  if (location.href !== address || el && (shownName(el) !== name || pressKind(el) !== kind)) return true;
+  const isAsLookedAt = () => { const now = lookOver(el); return !!now && now.looked === looked; };
+  if (location.href !== address || el && (shownName(el) !== name || pressKind(el) !== kind || looked && !isAsLookedAt())) return {detail: detailHere(el)};
   document.querySelectorAll(`[data-arty-n="${n}"]`).forEach(other => { if (other !== el) other.removeAttribute('data-arty-n'); });
   if (el) el.setAttribute('data-arty-n', n);
   return false;
@@ -249,7 +256,8 @@ TWO_PART_SUFFIXES = {"co.uk", "org.uk", "me.uk", "ltd.uk", "plc.uk", "net.uk", "
                      "readthedocs.io", "gitbook.io", "notion.site", "myshopify.com", "square.site", "carrd.co"}
 THREE_PART_SUFFIXES = {"s3.amazonaws.com", "blob.core.windows.net"}
 LINK_IN_TEXT = re.compile(r"https?://[^\s<>\"'`\])]+")
-NAMED_HOST = re.compile(r"[a-z0-9][a-z0-9.-]*")
+PIECE_WITH_A_HOST = re.compile(r"(?:[^\W_]|[.%\u00ad\u0300-\u036f\u200b-\u200d\u2060\ufeff-])+")
+PLAIN_HOST = re.compile(r"[a-z0-9.-]+")
 FILE_NAME_ENDINGS = frozenset({
     "md", "txt", "py", "js", "mjs", "ts", "tsx", "jsx", "json", "yaml", "yml", "toml", "ini", "cfg", "conf", "csv", "tsv",
     "log", "html", "htm", "css", "xml", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "png", "jpg", "jpeg",
@@ -392,15 +400,19 @@ def write_profile_preferences(profile):
     os.replace(written, path)
 
 
-def frame_ids(tree):
+def told_of_frames(tree, part):
     found, waiting = [], [tree]
     while waiting:
         node = waiting.pop()
-        frame = (node.get("frame") or {}).get("id")
-        if frame:
-            found.append(frame)
+        told = (node.get("frame") or {}).get(part)
+        if told:
+            found.append(told)
         waiting.extend(node.get("childFrames") or [])
     return found
+
+
+def frame_ids(tree):
+    return told_of_frames(tree, "id")
 
 
 def launch_arguments(binary, profile, platform=None):
@@ -531,6 +543,7 @@ class OwnBrowser:
         self.asking_words = []
         self.address = ""
         self.agreed_steps = {}
+        self.late_yeses, self.gave_up = 0, ""
         self._last_visit = {}
         self._home_frames = {}
         self._home_answers = set()
@@ -924,16 +937,26 @@ class OwnBrowser:
         for item in self.numbered.values():
             item.pop("name", None)
             item.pop("press", None)
+            item.pop("look", None)
+            item.pop("sent", None)
 
     def _note_what_each_item_does(self):
         self._forget_what_each_item_does()
         self._evaluate(click_rules.MARK_SCRIPTS_JS)
         seen = self._evaluate_out_of_reach(f"{PRESSES_ON_PAGE_JS}({json.dumps(self.asking_words)})") or {}
         self.address = seen.get("url") or ""
+        frames = self._frame_addresses() if click_rules.CANNOT_BE_READ in json.dumps(seen) else []
         for found in seen.get("items") or []:
             item = self.numbered.get(found["n"])
             if item is not None and "press" not in item:
-                item.update(name=found["name"], press=found["kind"])
+                look = found.get("look") or {}
+                item.update(name=found["name"], press=found["kind"], look=look, sent=look.get("sent") or {}, frames=frames)
+
+    def _frame_addresses(self):
+        tree = self._connection.call("Page.getFrameTree", session=self._session).get("frameTree") or {}
+        targets = self._connection.call("Target.getTargets").get("targetInfos") or [] if self._frame_targets else []
+        own = set(self._frame_targets.values())
+        return sorted([*told_of_frames(tree, "url"), *(target.get("url") or "" for target in targets if target.get("targetId") in own)])
 
     def look_again(self):
         with self._lock:
@@ -951,10 +974,52 @@ class OwnBrowser:
     def _unless_it_changed(self, agreed, name, *args):
         if not agreed or "press" not in agreed:
             raise OwnBrowserError(CHANGED_PRESS)
+        if agreed.get("is_given_up"):
+            raise OwnBrowserError(self.gave_up)
+        look = agreed.get("look") or {}
+        if not look and (click_rules.submits(args[2], args[3]) if name == "typeInto" else self.may_do_harm(agreed)):
+            raise OwnBrowserError(click_rules.NOT_DONE_UNSEEN)
+        if click_rules.CANNOT_BE_READ in look.get("looked", "") and self._frame_addresses() != agreed.get("frames"):
+            raise OwnBrowserError(self._after_a_late_yes(agreed, self.detail_of(agreed)))
         action = call_expression(self._functions[name], args, self._hints)
-        looked = ", ".join(json.dumps(value) for value in (self.asking_words, agreed["n"], agreed["name"], agreed["press"], agreed["address"]))
+        looked = ", ".join(json.dumps(value) for value in (self.asking_words, agreed["n"], agreed["name"], agreed["press"], agreed["address"], look.get("looked")))
         self._evaluate(click_rules.MARK_SCRIPTS_JS)
-        return self._evaluate_out_of_reach(f"{PRESS_CHANGED_JS}({looked}) ? {{error: {json.dumps(CHANGED_PRESS)}}} : {action}", gesture=True)
+        done = self._evaluate_out_of_reach(f"((artyChanged) => artyChanged ? {{artyChanged}} : {action})({PRESS_CHANGED_JS}({looked}))", gesture=True) or {}
+        if "artyChanged" in done:
+            raise OwnBrowserError(self._after_a_late_yes(agreed, done["artyChanged"].get("detail")))
+        self.late_yeses = 0 if "detail" in agreed else self.late_yeses
+        return done
+
+    def detail_of(self, item):
+        try:
+            return self._evaluate_out_of_reach(f"{DETAIL_JS}({json.dumps(self.asking_words)}, {json.dumps(item['n'])})")
+        except (OwnBrowserError, cdp.CdpError) as error:
+            print(f"[own browser] what goes along with a press could not be noted: {error}", flush=True)
+            return None
+
+    def _after_a_late_yes(self, agreed, now):
+        if "detail" not in agreed:
+            return CHANGED_PRESS
+        self.late_yeses += 1
+        if self.late_yeses >= click_rules.FAILED_YESES:
+            self.gave_up = click_rules.PAGE_KEEPS_CHANGING.format(what=click_rules.what_changed(agreed["detail"], now)).rstrip(".")
+        return self.gave_up or CHANGED_PRESS
+
+    def note_the_question(self, agreed):
+        if "press" not in agreed:
+            return True
+        if self.gave_up:
+            agreed["is_given_up"] = True
+            return False
+        with self._lock:
+            agreed["detail"] = self.detail_of(agreed)
+        return True
+
+    def start_from_the_beginning(self):
+        self.late_yeses, self.gave_up = 0, ""
+
+    def may_do_harm(self, item):
+        return bool(item.get("acts")) or click_rules.may_do_harm(item.get("name"), item.get("press") or "", self.asking_words)
 
     def click(self, item, text, expected, acts, agreed=None):
         with self._lock:
@@ -1081,6 +1146,7 @@ _this_reply = {"pages": 0, "links": set()}
 
 
 def new_reply():
+    _browser.start_from_the_beginning()
     _this_reply["pages"] = 0
     _this_reply["links"] = set()
 
@@ -1122,7 +1188,7 @@ def _without_www(host):
 def _named_hosts(request_text):
     said = str(request_text or "")[:MOST_REQUEST_CHARS_SCANNED].lower()
     hosts = set()
-    for token in NAMED_HOST.findall(said):
+    for token in filter(PLAIN_HOST.fullmatch, PIECE_WITH_A_HOST.findall(said)):
         typed = _without_www(token.strip(".-"))
         if "." in typed and (token.startswith("www.") or not _is_file_name(typed)):
             hosts |= {typed, _registrable_name(f"https://{typed}")}
@@ -1379,10 +1445,13 @@ def needs_ok(name, args):
     if name not in ("arty_browser_click", "arty_browser_type"):
         return None
     _browser.look_again()
-    if name == "arty_browser_type":
-        return _type_question(args)
-    question = _click_question(args)
-    return question + _on_site() if question else None
+    is_typing = name == "arty_browser_type"
+    question = _type_question(args) if is_typing else _click_question(args)
+    key = _step_key(name, args.get("item"), args.get("label") if is_typing else args.get("text"), *((args.get("text"), args.get("submit")) if is_typing else ()))
+    agreed = _browser.agreed_steps.get(key)
+    if question and agreed and not _browser.note_the_question(agreed):
+        return None
+    return question + _on_site() if question and not is_typing else question
 
 
 def _is_unknown(item):
@@ -1398,12 +1467,13 @@ def _type_question(args):
     press = (known or {}).get("press") or ""
     does = click_rules.what_enter_does(press) if submits else ""
     is_a_search = not is_unknown and click_rules.SEARCHES in click_rules.marks_of(press) and not does
-    if not is_somewhere_unknown and (not submits or is_a_search):
+    if not is_somewhere_unknown and (not submits or is_a_search or _is_unseen(known or {})):
         return None
     field = (known or {}).get("label") or label or (f"item {str(item)[:20]}" if item is not None else "the field")
     sending = " and submit it" if submit else ", with a line break that can send it," if submits else ""
-    told = f" There, {does}." if does else f" {NOT_ON_THE_PAGE}" if is_unknown else ""
-    return f"Let Arty type this into “{field}”{sending} {WHERE}?{told}{_on_site()}\n{text or ''}"
+    told = (f" There, {does}." if does else f" {NOT_ON_THE_PAGE}" if is_unknown else "") + (_told_what_goes_along(known) if submits else "")
+    first = _told_first(known) if submits else ""
+    return f"{first}Let Arty type this into {_told(field)}{sending} {WHERE}?{told}{_on_site()}\n{text or ''}"
 
 
 def _click_question(args):
@@ -1414,6 +1484,8 @@ def _click_question(args):
         return f"Let Arty click {shown} {WHERE}? {NOT_ON_THE_PAGE}"
     if args.get("item") is None and len(known) > 1 and not all(click_rules.is_plain_link(item.get("press") or "") for item in known):
         return f"Let Arty click “{str(args.get('text'))[:80]}” {WHERE}? {len(known)} things have that name, so it can't tell which one is meant."
+    if _is_unseen(known[0]) and _browser.may_do_harm(known[0]):
+        return None
     question = _press_question(known[0])
     twins = _labelled(known[0].get("label"))
     if question is None or len(twins) < 2:
@@ -1421,18 +1493,38 @@ def _click_question(args):
     return f"{question} It is item {known[0]['n']}, one of {len(twins)} with that name."
 
 
+def _told(name):
+    return click_rules.quoted(name, MOST_SHOWN, "“”")
+
+
+def _is_unseen(item):
+    return "press" in item and not item.get("look")
+
+
+def _told_first(item):
+    sent, is_unseen = (item or {}).get("sent") or {}, _is_unseen(item or {})
+    page = click_rules.shown_place(_browser.address) or "a page without an address"
+    first = click_rules.what_counts_first(page, sent, is_unseen)
+    return f"{first[0].upper()}{first[1:]}: " if sent or is_unseen else ""
+
+
+def _told_what_goes_along(item):
+    sent = click_rules.what_else_goes((item or {}).get("sent") or {})
+    return f" With it: {sent}." if sent else ""
+
+
 def _press_question(item):
     press, acts = item.get("press") or "", item.get("acts") or ""
     label, name = str(item.get("label") or "").strip(), str(item.get("name") or "").strip()
     is_a_search = click_rules.SEARCHES in click_rules.marks_of(press) and acts == browser.SUBMITS_A_FORM
     why = "" if is_a_search else browser.ASKED_KINDS.get(acts, "")
-    if not why and not click_rules.click_asks(name, press, _browser.asking_words):
+    if not why and not _is_unseen(item) and not click_rules.click_asks(name, press, _browser.asking_words):
         return None
     shown = name or ("" if label == UNLABELLED else label)
     if not shown:
-        return f"Let Arty click item {item['n']} {WHERE}? It has no label to say what it does."
+        return f"{_told_first(item)}Let Arty click item {item['n']} {WHERE}? It has no label to say what it does.{_told_what_goes_along(item)}"
     why = why or ("Arty can't tell what it does." if click_rules.is_unclear(press) else "That could act in your name.")
-    return f"Let Arty click “{shown if len(shown) <= MOST_SHOWN else shown[:MOST_SHOWN - 1] + '…'}” {WHERE}? {why}"
+    return f"{_told_first(item)}Let Arty click {_told(shown)} {WHERE}? {why}{_told_what_goes_along(item)}"
 
 
 SPECS = [

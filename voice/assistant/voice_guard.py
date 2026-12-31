@@ -1,14 +1,13 @@
 import json
 import logging
 import os
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Sequence
 
 from speaker_match import NOT_SURE, Heard, TeachingProblem, VoicePrint, decide, is_clear_enough, knows_its_own, print_from, sentences_agree, unit
-from voice_id import CANNOT_TELL, VoiceModel
+from voice_model import CANNOT_TELL, VoiceModel
 
 DEFAULT_PRINT_FILE = "/var/lib/arty-voice/voice-print.json"
 FILE_MODE = 0o600
@@ -16,7 +15,9 @@ LATEST_WHEN = 253_402_300_799
 NOT_AVAILABLE = "There is no sound model here that can listen for a voice."
 NOT_TAUGHT = "Teach Arty your voice first."
 OTHER_MODEL = "The sound model has changed since you taught your voice. Teach it again."
-UNREADABLE = "The saved voice can't be read, so Arty has no taught voice and the voice check is off. Teach it again."
+UNREADABLE = ("The saved voice can't be read, so the voice check stays on and Arty follows nobody by voice. "
+              "Teach it again, or forget it to go without the check.")
+LEARN_AGAIN = "I can't read the voice I was taught, so I follow nobody by voice now. Please teach me your voice again."
 TOO_NOISY = "There was too much noise behind your voice, so nothing changed. Teach it again when it's quieter."
 NOT_ALIKE = "The sentences didn't sound enough like each other, so nothing changed. Teach it again in your normal voice."
 KEPT_THE_OLD = "The new sentences weren't clear enough, so Arty kept the voice it knew."
@@ -36,6 +37,7 @@ class PrintFile:
 
     def __init__(self, path: Path):
         self.path = path
+        self.staged = path.with_name(f".{path.name}.new")
 
     def load(self) -> Saved:
         try:
@@ -55,18 +57,23 @@ class PrintFile:
 
     def save(self, saved: Saved) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        handle, staged = tempfile.mkstemp(dir=self.path.parent, prefix=".voice-print.")
+        self.clear_leftover()
+        handle = os.open(self.staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
         try:
             with os.fdopen(handle, "w", encoding="utf-8") as staged_file:
                 json.dump({"on": saved.is_on, "model": saved.taught.model, "vector": saved.taught.vector,
                            "knows_its_own": saved.knows_its_own, "when": saved.when}, staged_file)
-            os.chmod(staged, FILE_MODE)
-            os.replace(staged, self.path)
+            os.chmod(self.staged, FILE_MODE)
+            os.replace(self.staged, self.path)
         except BaseException:
-            Path(staged).unlink(missing_ok=True)
+            self.clear_leftover()
             raise
 
+    def clear_leftover(self) -> None:
+        self.staged.unlink(missing_ok=True)
+
     def forget(self) -> None:
+        self.clear_leftover()
         self.path.unlink(missing_ok=True)
 
 
@@ -76,17 +83,27 @@ class VoiceGuard:
         self.model = model
         self.file = file
         self.clock = clock
-        self.is_unreadable = False
+        self.is_unreadable = self.has_said_so = False
         self.saved = Saved()
+        try:
+            file.clear_leftover()
+        except OSError as error:
+            log.error("couldn't remove what a crash left of the taught voice: %s", type(error).__name__)
         try:
             self.saved = file.load()
         except Exception as error:
-            log.error("couldn't read the taught voice, so the voice check is off: %s", type(error).__name__)
+            log.error("couldn't read the taught voice, so nobody is followed by voice: %s", type(error).__name__)
             self.is_unreadable = True
 
     @property
     def is_on(self) -> bool:
-        return self.saved.is_on
+        return self.saved.is_on or self.is_unreadable
+
+    def words_when_not_sure(self, usual: str) -> str:
+        if not self.is_unreadable:
+            return usual
+        has_said_so, self.has_said_so = self.has_said_so, True
+        return "" if has_said_so else LEARN_AGAIN
 
     def verdict(self, audio: bytes) -> str:
         if self.why_not_taught():
@@ -112,8 +129,9 @@ class VoiceGuard:
         return "" if self.saved.knows_its_own else CANNOT_TELL
 
     def switch(self, is_on: bool) -> str:
-        if is_on and (problem := self.why_not_on()):
-            return problem
+        if self.is_unreadable or is_on:
+            if problem := self.why_not_on():
+                return problem
         if self.saved.taught is not None:
             self._keep(Saved(is_on, self.saved.taught, self.saved.knows_its_own, self.saved.when))
         return ""
@@ -130,10 +148,10 @@ class VoiceGuard:
             return KEPT_THE_OLD if self.saved.taught else CANNOT_TELL
         is_known = knows_its_own(samples, self.model.levels, self.model.name)
         if self.is_on and not is_known:
-            return KEPT_THE_OLD
+            return KEPT_THE_OLD if self.saved.taught else CANNOT_TELL
         if is_known and not sentences_agree(samples, self.model.levels):
             return NOT_ALIKE
-        self._keep(Saved(self.saved.is_on, taught, is_known, int(self.clock())))
+        self._keep(Saved(self.is_on, taught, is_known, int(self.clock())))
         return "" if is_known else CANNOT_TELL
 
     def forget(self) -> None:

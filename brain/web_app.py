@@ -1,9 +1,6 @@
-import os
 from pathlib import Path
 
-PREFIX = "ios"
 INDEX = "index.html"
-ROOT = Path(os.environ.get("ARTY_IOS_DIR", Path(__file__).resolve().parents[1] / "apps" / "ios"))
 NOT_SERVED = {"tests"}
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -27,8 +24,8 @@ SECURITY_HEADERS = {
 }
 
 
-def find(segments: list[str], root: Path | None = None) -> Path | None:
-    folder = (root or ROOT).resolve()
+def find(segments: list[str], root: Path) -> Path | None:
+    folder = root.resolve()
     relative = segments[1:] or [INDEX]
     if relative[0] in NOT_SERVED or any(part.startswith(".") for part in relative):
         return None

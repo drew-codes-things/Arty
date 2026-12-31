@@ -74,7 +74,7 @@ CHAT_PATHS = ("/v1/chat/completions", "/chat/completions")
 JOBS_PATH = "/v1/chat/jobs"
 VISION = {"X-Arty-Direct-Vision": "1"}
 START_UP = "start-up"
-WHO_CALLS = {"run_turn": {"_answer_traced_job", "answer_chat", START_UP}, "answered_turn": {"run_turn"}, "turn_answer": {"answered_turn"},
+WHO_CALLS = {"run_turn": {"_answer_traced_job", "answer_chat", START_UP}, "answered_turn": {"run_turn", "turn"}, "turn_answer": {"answered_turn"},
              "solo_turn": {"turn_answer"}, "arty_turn": {"turn_answer"}, "reply_to_turn": {"arty_turn"}, "agent_turn": {"reply_to_turn"},
              "limited_chat": {"dispatch_post"}, "chat_in_a_slot": {"limited_chat"}, "answer_chat": {"answer_in_the_slot"}, "vision": {"answer_chat"},
              "chat_jobs": {"dispatch_get", "dispatch_post"}, "limits_once_heard": {"dispatch_post", "limited_chat"},

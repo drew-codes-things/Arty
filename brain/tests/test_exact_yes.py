@@ -330,8 +330,10 @@ class AYesToSomethingElseBehindTheSameWords(ExactYes):
             with self.subTest(renamed=renamed):
                 self.start_again()
                 self.hub.results[opened[0]] = 'Page: Gardens | https://news.example.org/gardens\n[4] button "Next page"'
+                self.hub.lists(**{"4": ("Next page", "button:button")})
                 card = self.card_in(self.loop(ASKED, opened, click))
                 self.hub.results[opened[0]] = self.hub.results[opened[0]].replace("Next page", renamed)
+                self.hub.lists(**{"4": (renamed, "button:button")})
                 chat = [user(ASKED), arty(card), user("yes")]
                 turn_sources.keep_reply(card, [], chat[:1])
                 self.loop(chat, opened, click, "Done.", chat_approved=policy.approved_reason(chat, text_of))
@@ -412,6 +414,41 @@ class OneYesIsEnough(ExactYes):
         self.loop(about_another, self.NOTE, ("list_add", {"items": "milk"}), "Done.")
         self.assertEqual(self.native, [])
         self.loop(self.TO_NOTE, self.NOTE, "Noted.")
+        self.assertEqual(self.native, [self.NOTE])
+
+    def answer_other_questions(self, count):
+        chat = [user(self.TO_NOTE)]
+        for number in range(count):
+            card = f"reading list {number}"
+            asked_calls.note(card, [("list_show", {"list": number})], chat, {})
+            chat = [*chat, arty(policy.approval_question(card)), user("yes")]
+        self.loop(chat, self.NOTE, "Done.", chat_approved=card)
+
+    def test_a_private_request_in_a_new_chat_is_not_used_up_by_an_older_one(self):
+        self.in_private()
+        self.is_proven = True
+        self.loop(self.TO_NOTE, self.NOTE, "Noted.")
+        self.start_again()
+        self.answer_other_questions(1)
+        self.assertEqual(self.native, [])
+        later = time.time() + 3600
+        with unittest.mock.patch.object(time, "time", lambda: later):
+            self.answer_other_questions(1)
+            self.assertEqual(self.native, [self.NOTE])
+            self.answer_other_questions(1)
+            self.assertEqual(self.native, [self.NOTE])
+
+    def test_a_second_question_later_does_not_run_a_private_request_again(self):
+        self.in_private()
+        self.is_proven = True
+        self.answer_other_questions(1)
+        self.assertEqual(self.native, [self.NOTE])
+        chat = [user(self.TO_NOTE), arty(policy.approval_question("reading list 0")), user("yes")]
+        later = time.time() + 3600
+        with unittest.mock.patch.object(time, "time", lambda: later):
+            asked_calls.note("reading list 1", [("list_show", {"list": 1})], chat, {})
+            chat = [*chat, arty(policy.approval_question("reading list 1")), user("yes")]
+            self.loop(chat, self.NOTE, "Done.", chat_approved="reading list 1")
         self.assertEqual(self.native, [self.NOTE])
 
     def test_a_private_request_whose_tool_failed_is_not_used_up(self):

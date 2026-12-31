@@ -19,6 +19,7 @@ from pathlib import Path
 import connections
 import media
 import pc_takeover
+import picture_command
 import web_host
 
 sys.path.insert(0, os.environ.get("ARTY_MCP_DIR", str(Path(__file__).resolve().parent.parent / "mcp")))
@@ -323,8 +324,8 @@ def phone_sized(data: bytes, mime: str, name: str) -> tuple[bytes, str, str]:
         except media.MediaError as error:
             raise ShareError(str(error)) from None
         try:
-            media._run(["magick", f"{source}[0]", "-auto-orient", "-resize", f"{PICTURE_EDGE}x{PICTURE_EDGE}>",
-                        "-quality", "85", str(target)], 120, "Shrinking the picture")
+            media._run(picture_command.words(f"{source}[0]", "-auto-orient", "-resize", f"{PICTURE_EDGE}x{PICTURE_EDGE}>",
+                                             "-quality", "85", str(target)), 120, "Shrinking the picture")
         except media.MediaError:
             return data, mime, name
         return target.read_bytes(), "image/jpeg", f"{name.rsplit('.', 1)[0]}.jpg"

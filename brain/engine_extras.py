@@ -82,14 +82,15 @@ class HangUp:
             raise TimeoutError
 
 
-def exchange(place: Place, method: str, seconds: float, body: dict | None = None, query: str = "") -> tuple[int, bytes]:
+def exchange(place: Place, method: str, seconds: float, body: dict | None = None, query: str = "",
+             path: str = ENGINE_PATH) -> tuple[int, bytes]:
     parts = urlsplit(place.address)
     make = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
     connection = make(parts.hostname, parts.port, timeout=seconds)
     line = HangUp(connection, seconds)
     try:
         line.connect()
-        connection.request(method, f"{parts.path.rstrip('/')}{ENGINE_PATH}{query}", json.dumps(body).encode() if body is not None else None,
+        connection.request(method, f"{parts.path.rstrip('/')}{path}{query}", json.dumps(body).encode() if body is not None else None,
                            {**place.headers, "Content-Type": "application/json"})
         response = connection.getresponse()
         data = response.read(MOST_ANSWER_BYTES + 1)

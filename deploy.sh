@@ -2,6 +2,9 @@
 # The live main model and the ai-toolless setting in brain.json are kept, so changes made on the server survive a deploy.
 set -euo pipefail
 cd "$(dirname "$0")"
+if [ -f brain/local_addon/deploy.sh ]; then
+  echo "when both changed, deploy the add-on first (brain/local_addon/deploy.sh), then the brain (deploy.sh) straight after it: a new brain with an old add-on fails every chat, while an old brain with a new add-on only makes the add-on's own models wait"
+fi
 HOSTS_FILE=${ARTY_HOSTS_FILE:-./hosts.env}
 if [ -f "$HOSTS_FILE" ]; then
   . "$HOSTS_FILE"
@@ -82,6 +85,9 @@ fi
 ARTY_DISCORD_ID=${ARTY_DISCORD_ID:-}
 ARTY_TELEGRAM_ID=${ARTY_TELEGRAM_ID:-}
 ARTY_WHATSAPP_ID=${ARTY_WHATSAPP_ID:-}
+case "$ARTY_DISCORD_ID$ARTY_TELEGRAM_ID$ARTY_WHATSAPP_ID" in
+  *[!A-Za-z0-9_-]*) echo "ARTY_DISCORD_ID, ARTY_TELEGRAM_ID and ARTY_WHATSAPP_ID may only hold letters, digits and _ -, without a space: nothing was deployed" >&2; exit 1 ;;
+esac
 if [ -n "$ARTY_DISCORD_ID$ARTY_TELEGRAM_ID$ARTY_WHATSAPP_ID" ]; then
   [ -n "$PUFFER_DIR" ] || { echo "set PUFFER_DIR (PufferPanel's servers folder on the Proxmox host) to deploy the chat bots, see hosts.env.example" >&2; exit 1; }
   case "$PUFFER_DIR" in
@@ -134,6 +140,8 @@ if [ -n "$own_app_hosts" ]; then
     exit 1
   fi
 fi
+. bin/deploy-lock
+take_the_deploy_lock
 bundle=$(mktemp --suffix=.tgz)
 own_apps_folder=$(mktemp -d)
 trap 'rm -f "$bundle"; rm -rf "$own_apps_folder"' EXIT
@@ -160,15 +168,16 @@ if [ "${#artybox_characters[@]}" -gt 0 ]; then
   artybox_parts+=(artybox-characters)
 fi
 tar czf "$bundle" --exclude=services/arty-desktop-egress.service --exclude='mcp/test_*.py' brain/*.py brain/persona.md brain/system-prompt.md brain/safety-prompt.md brain/brain.json brain/crisis-examples.txt \
-  mcp/*.py mcp/tool-hub.json hub/tool_hub.py hub/web_host.py hub/secret_scrub.py hub/sight_risk.py hub/public_proxy.py hub/key_proxy.py hub/tool_account.py "$PINNED_DESKTOP_KEY" bin/ai-pull bin/ai-models bin/ai-use bin/ai-toolless bin/ai-engine-lib bin/arty-backup bin/arty-remote-access bin/arty-key-proxy bin/arty-own-account bin/arty-settings-file services/own-account/*.conf services/*.service \
+  mcp/*.py mcp/tool-hub.json hub/tool_hub.py hub/web_host.py hub/secret_scrub.py hub/sight_risk.py hub/public_proxy.py hub/key_proxy.py hub/tool_account.py "$PINNED_DESKTOP_KEY" bin/ai-pull bin/ai-models bin/ai-use bin/ai-toolless bin/ai-app-settings bin/ai-engine-lib bin/arty-backup bin/arty-remote-access bin/arty-key-proxy bin/arty-own-account bin/arty-settings-file services/own-account/*.conf services/*.service \
   services/*.timer services/*.socket doclib/*.py doclib/retrieval_set.json \
-  apps/ios/index.html apps/ios/app.css apps/ios/sw.js apps/ios/manifest.webmanifest apps/ios/js/*.js apps/ios/js/vendor/*.js \
-  apps/ios/fonts/*.ttf apps/ios/icons/*.png apps/authorise/index.html apps/authorise/authorise.js apps/authorise/authorise.css -C "$own_apps_folder" own-apps.json home-owned-extra.txt own-account-add-on.conf "${artybox_parts[@]}"
+  apps/start/*.html apps/start/*.js apps/start/*.css apps/start/*.txt apps/authorise/index.html apps/authorise/authorise.js apps/authorise/authorise.css -C "$own_apps_folder" own-apps.json home-owned-extra.txt own-account-add-on.conf "${artybox_parts[@]}"
 remote_bundle=$(ssh "$PROXMOX" mktemp --suffix=.tgz)
 [[ $remote_bundle =~ ^/tmp/tmp\.[A-Za-z0-9]+\.tgz$ ]] || { echo "unexpected temporary path on $PROXMOX: $remote_bundle" >&2; exit 1; }
 scp -q "$bundle" "$PROXMOX:$remote_bundle"
 ssh "$PROXMOX" bash -s -- "$CT" "$remote_bundle" <<'REMOTE'
 set -euo pipefail
+exec 8>>/run/arty-deploy-install.lock
+flock -n 8 || { rm -f "$2"; echo "another deploy is installing right now, so nothing was installed. Wait until it has ended and deploy again" >&2; exit 1; }
 pct push "$1" "$2" /root/ai-deploy.tgz
 rm -f "$2"
 pct exec "$1" -- bash -c 'set -e
@@ -193,11 +202,13 @@ if [ -e "$settings_folder/brain.json" ] || [ -L "$settings_folder/brain.json" ];
 if [ "$live_settings" = "$settings_folder/brain.json" ] && [ -L "$live_settings" ]; then echo "deploy stopped before installing anything: $live_settings is a link, not the settings file" >&2; exit 1; fi
 settings_file() { python3 -I deploy/bin/arty-settings-file "$@"; }
 command -v jq >/dev/null || { echo "deploy stopped before installing anything: jq is needed to merge $live_settings (apt install -y jq)" >&2; exit 1; }
+exec 9<"${live_settings%/*}"
+flock -w 20 9 || { echo "deploy stopped before installing anything: another program is changing $live_settings. Deploy again in a moment" >&2; exit 1; }
 if [ -e "$live_settings" ]; then
   live_copy=deploy/live-brain.json
   settings_file read "$live_settings" > "$live_copy"
   jq -e "type == \"object\"" "$live_copy" >/dev/null || { echo "deploy stopped before installing anything: $live_settings is not a JSON object, so it can not be merged. Fix it (or move it away to install the repo file) and deploy again" >&2; exit 1; }
-  settings_file save --mode "$(stat -c %a "$live_settings")" "$live_settings.before-deploy" < "$live_copy"
+  settings_file save --lock-held --mode "$(stat -c %a "$live_settings")" "$live_settings.before-deploy" < "$live_copy"
   merged_with() { jq --slurpfile live "$1" "\$live[0] as \$kept | reduce ([path($home_owned)][] | select(. as \$at | (try (\$kept | getpath(\$at)) catch null) != null)) as \$at (\$kept * .; setpath(\$at; [getpath(\$at), (\$kept | getpath(\$at))] | if map(type) == [\"object\", \"object\"] then .[0] * .[1] else .[1] end)) | (\$kept.exact_name_words) as \$live_words | if (\$live_words | type) == \"array\" and (.exact_name_words | type) == \"array\" then .exact_name_words = \$live_words + (.exact_name_words - \$live_words) else . end" deploy/brain/brain.json; }
   merged_with "$live_copy" > deploy/brain/brain.json.merged
   if [ -e "$settings_for_root" ]; then merged_with "$settings_for_root" > deploy/settings-for-root.json; fi
@@ -206,11 +217,12 @@ if [ -e "$live_settings" ]; then
   mv deploy/brain/brain.json.merged deploy/brain/brain.json
 fi
 if [ "$live_settings" = "$settings_folder/brain.json" ]; then
-  settings_file save --mode 600 "$live_settings" < deploy/brain/brain.json
-  if [ -e "$settings_for_root" ]; then settings_file save --mode 600 "$settings_for_root" < deploy/settings-for-root.json; fi
+  settings_file save --lock-held --mode 600 "$live_settings" < deploy/brain/brain.json
+  if [ -e "$settings_for_root" ]; then settings_file save --lock-held --mode 600 "$settings_for_root" < deploy/settings-for-root.json; fi
   rm deploy/brain/brain.json
 fi
 install -m 644 deploy/brain/* /srv/ai/brain/
+exec 9<&-
 install -m 644 deploy/own-apps.json /srv/ai/brain/own-apps.json
 mkdir -p /srv/ai/brain/state
 install -d -m 700 /srv/ai/backups
@@ -234,7 +246,8 @@ fi
 install -d /srv/ai/doclib /srv/ai/docs-library
 install -m 644 deploy/doclib/*.py deploy/doclib/retrieval_set.json /srv/ai/doclib/
 mkdir -p /srv/ai/apps
-for page in ios authorise; do
+for page in start authorise; do
+  [ -d "/srv/ai/apps/$page" ] || [ ! -d "/srv/ai/apps/$page.old" ] || mv "/srv/ai/apps/$page.old" "/srv/ai/apps/$page"
   rm -rf "/srv/ai/apps/$page.new"
   cp -r "deploy/apps/$page" "/srv/ai/apps/$page.new"
   chmod -R u=rwX,go=rX "/srv/ai/apps/$page.new"
@@ -289,8 +302,17 @@ systemctl try-restart arty-key-proxy
 systemctl restart tool-hub brain docs-library
 sleep 10
 systemctl is-active tool-hub brain docs-library
-rm -rf /srv/ai/apps/ios.old /srv/ai/apps/authorise.old /srv/ai/apps/artybox/site.old
-[ ! -d /srv/ai/apps/beta/ios ] || echo "the old copy at /srv/ai/apps/beta/ios was left in place: delete it once the new one is checked"'
+brain_port=$(sed -n "s/^BRAIN_PORT=//p" /srv/ai/secrets/brain.env | tail -n 1)
+new_brain_answers() { python3 -I -c "import sys, urllib.request; sys.exit(b\"<title>Arty is running</title>\" not in urllib.request.urlopen(sys.argv[1], timeout=5).read())" "http://127.0.0.1:${brain_port:-8081}/start" 2>/dev/null; }
+whole_start() { for unit in tool-hub brain docs-library; do systemctl is-active --quiet "$unit" || return 1; done; new_brain_answers; }
+for try in $(seq 30); do if whole_start; then break; fi; sleep 2; done
+if whole_start; then
+  rm -rf /srv/ai/apps/ios /srv/ai/apps/ios.new /srv/ai/apps/ios.old /srv/ai/apps/start.old /srv/ai/apps/authorise.old /srv/ai/apps/artybox/site.old
+else
+  echo "the old web page was left in place in /srv/ai/apps/ios: not every part runs, or the new brain does not answer. Look at systemctl status tool-hub brain docs-library, then deploy again" >&2
+  exit 1
+fi
+[ ! -d /srv/ai/apps/beta/ios ] || echo "the old copy at /srv/ai/apps/beta/ios was left in place: delete it once the start page is checked"'
 REMOTE
 ssh "$DESKTOP" '[ -d ~/.local/browser-agent ] || { mkdir -p ~/.local && mkdir -m 700 ~/.local/browser-agent; }'
 scp -q arty-pc/page_sight.py "$DESKTOP:.local/browser-agent/page_sight.py"
@@ -355,6 +377,26 @@ ssh "$DESKTOP" 'chmod +x ~/.local/browser-agent/run.sh ~/.local/bin/arty-style; 
 ssh "$DESKTOP" "sudo install -o root -g root -m 755 '$doc2text_upload' /usr/local/bin/doc2text && rm -f '$doc2text_upload' && { [ \"\$(sha256sum < /usr/local/bin/doc2text | cut -d' ' -f1)\" = '$doc2text_sum' ] || { sudo rm -f /usr/local/bin/doc2text; echo 'doc2text changed on the desktop between upload and install, so it was removed' >&2; exit 1; }; }"
 ssh "$DESKTOP" 'sh ~/.local/browser-agent/setup-browser' \
   || echo "WARNING: Arty's browser is not set up on the desktop: sort out what it says above and deploy again; the rest goes on" >&2
+keep_an_own_file() {
+  ssh "$PROXMOX" bash -s -- "$@" <<'KEEP'
+set -euo pipefail
+live_file=$1 new_sum=$2 put_there=$3
+if [ -L "$put_there" ]; then
+  rm "$put_there"
+  echo "$put_there was a link, so the link was removed and a new list begins"
+fi
+if [ -e "$live_file" ] || [ -L "$live_file" ]; then
+  live_sum=$(sha256sum "$live_file" 2>/dev/null | cut -d' ' -f1) || live_sum=unreadable
+  if ! grep -qsxF "$live_sum" "$put_there"; then
+    number=1
+    while [ -e "$live_file.own-$number" ] || [ -L "$live_file.own-$number" ]; do number=$((number + 1)); done
+    mv -T "$live_file" "$live_file.own-$number"
+    echo "$live_file was not put there by a deploy, so it is kept as $live_file.own-$number and Arty's takes its place"
+  fi
+fi
+grep -qsxF "$new_sum" "$put_there" || echo "$new_sum" >> "$put_there"
+KEEP
+}
 for bot in "discord/arty_discord.py:$ARTY_DISCORD_ID" "telegram/arty_telegram.py:$ARTY_TELEGRAM_ID" "whatsapp/arty_whatsapp.py:$ARTY_WHATSAPP_ID"; do
   source_file=chat-bots/${bot%%:*}
   server_id=${bot##*:}
@@ -363,16 +405,26 @@ for bot in "discord/arty_discord.py:$ARTY_DISCORD_ID" "telegram/arty_telegram.py
     continue
   fi
   bot_files=(chat-bots/shared/arty_bot.py)
-  for part in "$(dirname "$source_file")"/whatsapp_*.py; do
-    [ ! -f "$part" ] || bot_files+=("$part")
+  bot_folder=$(dirname "$source_file")
+  for part in "$bot_folder"/whatsapp_*.py "$bot_folder"/linked_route.py "$bot_folder"/linked_helper/{*.go,go.mod,go.sum}; do
+    [ ! -f "$part" ] || [[ $part == *_test.go ]] || bot_files+=("$part")
   done
   bot_files+=("$source_file")
+  restart_mark="$PUFFER_DIR/.arty-restart-$server_id"
+  is_restart_due=$(ssh "$PROXMOX" "[ ! -e '$restart_mark' ] || echo yes")
   changed_files=0
   for bot_file in "${bot_files[@]}"; do
-    live_file="$PUFFER_DIR/$server_id/$(basename "$bot_file")"
+    live_folder="$PUFFER_DIR/$server_id"
+    [[ $bot_file != */linked_helper/* ]] || live_folder+=/linked_helper
+    live_file="$live_folder/$(basename "$bot_file")"
     local_sum=$(sha256sum "$bot_file" | cut -d' ' -f1)
     live_sum=$(ssh "$PROXMOX" "sha256sum '$live_file' 2>/dev/null | cut -d' ' -f1")
-    [ "$local_sum" != "$live_sum" ] || continue
+    [ "$local_sum" != "$live_sum" ] || [ "$is_restart_due" = yes ] || continue
+    [ "$changed_files" != 0 ] || ssh "$PROXMOX" "touch '$restart_mark'"
+    [[ $bot_file != */linked_helper/* ]] || ssh "$PROXMOX" "install -d -o $PUFFER_UID -g $PUFFER_UID '$live_folder'"
+    case "$bot_file" in
+      */linked_*|*/whatsapp_helper.py|*/whatsapp_linking.py) keep_an_own_file "$live_file" "$local_sum" "$PUFFER_DIR/$server_id/.arty-files.sha256" ;;
+    esac
     scp -q "$bot_file" "$PROXMOX:$live_file"
     ssh "$PROXMOX" "chown $PUFFER_UID:$PUFFER_UID '$live_file'"
     changed_files=$((changed_files + 1))
@@ -381,13 +433,12 @@ for bot in "discord/arty_discord.py:$ARTY_DISCORD_ID" "telegram/arty_telegram.py
     echo "$(basename "$source_file") unchanged, left running"
     continue
   fi
-  if ssh "$PROXMOX" "pct exec $PUFFER_CT -- docker ps -q -f name=^$server_id\$" | grep -q .; then
-    ssh "$PROXMOX" "pct exec $PUFFER_CT -- docker restart -t 10 $server_id >/dev/null"
+  running_bot=$(ssh "$PROXMOX" "pct exec $PUFFER_CT -- docker ps -q -f name=^$server_id\$ || true")
+  if [ -n "$running_bot" ]; then
+    ssh "$PROXMOX" "pct exec $PUFFER_CT -- docker restart -t 10 $server_id >/dev/null && rm -f '$restart_mark'"
   else
     echo "$(basename "$source_file") updated, but its bot isn't running: start it in PufferPanel"
   fi
 done
+stop_without_the_deploy_lock "the last line"
 echo deployed
-if [ -f brain/local_addon/deploy.sh ]; then
-  echo "now deploy the add-on straight after the brain, so the two match: brain/local_addon/deploy.sh"
-fi

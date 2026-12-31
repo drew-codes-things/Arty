@@ -198,3 +198,13 @@ test('the not-used note shows only when Thinking was asked and the reply says it
   assert.equal(thinkingNotUsed({}, true), false);
   assert.equal(thinkingNotUsed(null, true), false);
 });
+
+test('the model list says which model is too small for tools, and leaves the others as they are', async () => {
+  const label = 'Chat only: too small for tools';
+  const models = [{ id: 'Arty', name: 'Arty', model: 'big' }, { id: 'arty/tiny', name: 'Tiny', model: 'tiny:1b', tier_label: label }];
+  const world = createWorld({ routes: { ...ROUTES, 'GET /models': async () => ok({ models, current: 'Arty' }) } });
+  await settleAll();
+  world.context.listed = models;
+  const words = [...world.run('listed.map((model) => modelOption(model, "Arty").textContent)')];
+  assert.deepEqual(words, ['ArtyDefaultbig', `Tiny${label}tiny:1b`]);
+});

@@ -58,9 +58,11 @@ class HeadsetOutput:
         if not self.ws.closed:
             await self.ws.send_json(message)
 
-    async def play(self, wav: bytes) -> None:
-        if not self.ws.closed:
-            await self.ws.send_bytes(wav)
+    async def play(self, wav: bytes) -> bool:
+        if self.ws.closed:
+            return False
+        await self.ws.send_bytes(wav)
+        return True
 
     async def state(self, name: str, text: str = "", seconds: float = 0) -> None:
         await self.send({"type": "state", "state": name, "text": text, "seconds": round(seconds, 1)})
@@ -344,6 +346,7 @@ async def headset_socket(request: web.Request) -> web.WebSocketResponse:
     finally:
         request.app["open_sockets"][who].discard(ws)
         worker.cancel()
+        session.assistant.close()
         panels.cancel()
         log.info("headset disconnected")
     return ws

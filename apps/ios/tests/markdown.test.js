@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderMarkdown, speakableText } from "../js/markdown.js";
+import { splitPhoneAction } from "../js/phone.js";
 import { artyFilePath, fileNameFromPath, mediaKind } from "../js/links.js";
 
 test("html in a reply is shown as text, never run", () => {
@@ -72,4 +73,99 @@ test("a bare link inside quotes stops before the closing quote", () => {
   assert.equal(renderMarkdown("'https://example.com/b'"),
     "<p>&#39;<a href=\"https://example.com/b\" target=\"_blank\" rel=\"noopener noreferrer\">https://example.com/b</a>&#39;</p>");
   assert.match(renderMarkdown("https://example.com/?a=1&b=2"), /href="https:\/\/example.com\/\?a=1&amp;b=2"/);
+});
+
+const TABLE = "Prices:\n| Item | Price |\n|:--|--:|\n| **Tea** | 2 |\n| `a|b` <img src=x onerror=alert(1)> | [x](javascript:alert(1)) |\n\nDone.";
+
+test("a table becomes a real one in its own box that the keyboard can reach", () => {
+  const html = renderMarkdown(TABLE);
+  assert.match(html, /^<p>Prices:<\/p><div class="table-frame" tabindex="0" role="group" aria-label="Table"><table><thead><tr>/);
+  assert.match(html, /<th>Item<\/th><th class="right">Price<\/th><\/tr><\/thead><tbody><tr><td><strong>Tea<\/strong><\/td><td class="right">2<\/td><\/tr>/);
+  assert.match(html, /<\/tbody><\/table><\/div><p>Done\.<\/p>$/);
+});
+
+test("what stands in a table stays text", () => {
+  const html = renderMarkdown(TABLE);
+  assert.match(html, /<td><code>a\|b<\/code> &lt;img src=x onerror=alert\(1\)&gt;<\/td><td class="right">\[x\]\(javascript:alert\(1\)\)<\/td>/);
+  const attack = renderMarkdown('| <script>alert(1)</script> | "><b onclick=x> |\n|---|---|\n| </td></table><iframe src=x> | x |');
+  assert.deepEqual([...attack.matchAll(/<\/?(\w+)/g)].map(([, tag]) => tag).filter((tag) => !["div", "table", "thead", "tbody", "tr", "th", "td"].includes(tag)), []);
+});
+
+test("bars without a table under them stay as they are", () => {
+  assert.equal(renderMarkdown("yes | no"), "<p>yes | no</p>");
+  assert.equal(renderMarkdown("| a | b |\n|---|"), "<p>| a | b |<br>|---|</p>");
+});
+
+test("a table that is still being written shows no bars", () => {
+  assert.equal(renderMarkdown("Prices:\n| Item | Pr", { isGrowing: true }), "<p>Prices:</p>");
+  assert.equal(renderMarkdown("| Item | Price |\n|--", { isGrowing: true }), "");
+  assert.equal(renderMarkdown("yes | no", { isGrowing: true }), "<p>yes | no</p>");
+});
+
+const PAST_THE_LIMITS = [["columns", `|${"a|".repeat(41)}\n|${"-|".repeat(41)}`], ["rows", `|a|\n|-|\n${"|b|\n".repeat(501)}`],
+  ["cells", `|${"a|".repeat(40)}\n|${"-|".repeat(40)}\n${`|${"b|".repeat(40)}\n`.repeat(63)}`]];
+
+test("the phone and the desktop window read the same table from the same words", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const { readFileSync } = await import("node:fs");
+  const desktop = {};
+  runInNewContext(`${readFileSync(new URL("../../desktop/app/renderer/markdown.js", import.meta.url), "utf8")}
+    read = (text) => { const lines = text.split("\\n"); if (!startsTable(lines, 0)) return null;
+      const { block } = readTable(lines, 0); if (block.type !== "table") return null; return JSON.stringify([block.sides, block.head, ...block.rows.map((row) => row.cells)]); };`, desktop);
+  const cellsOf = (html) => [...html.matchAll(/<tr>(.*?)<\/tr>/g)].map(([, row]) => [...row.matchAll(/<t[hd](?: class="(\w+)")?>(.*?)<\/t[hd]>/g)]);
+  const phone = (text) => {
+    const [head, ...rows] = cellsOf(renderMarkdown(text));
+    return head ? JSON.stringify([head.map(([, side]) => side ?? ""), ...[head, ...rows].map((row) => row.map(([, , words]) => words))]) : null;
+  };
+  for (const text of ["| a | b |\n|---|---|\n| 1 | 2 |", "a | b\n:-: | --:\n1 | 2 | 3\n4", "|a|\n|-|\n|x\\|y|\n| |", "| a | b |\n|---|\n| 1 |", "| a |\n| b |", "|a|b|\n|--|--|",
+    ...PAST_THE_LIMITS.map(([, written]) => written)]) {
+    assert.equal(phone(text), desktop.read(text), text);
+  }
+});
+
+test("a row with more cells than headings keeps every word, as text", () => {
+  const written = "| Command | Use |\n|---|---|\n| cat | show |\n| ls | grep foo | lists |\nAfter";
+  assert.equal(renderMarkdown(written), "<p>| Command | Use |<br>|---|---|<br>| cat | show |<br>| ls | grep foo | lists |</p><p>After</p>");
+  assert.match(renderMarkdown("| Command | Use |\n|---|---|\n| cat |"), /<table>.*<td>cat<\/td><\/tr>/);
+});
+
+test("a table with too many columns, rows or cells stays text", () => {
+  for (const [name, written] of PAST_THE_LIMITS) {
+    const html = renderMarkdown(written);
+    assert.doesNotMatch(html, /<table/, name);
+    assert.equal(html.replace(/<br>/g, "\n").replace(/<\/?p>/g, ""), written.trimEnd(), name);
+  }
+  assert.match(renderMarkdown(`|${"a|".repeat(40)}\n|${"-|".repeat(40)}\n${`|${"b|".repeat(40)}\n`.repeat(20)}`), /<table/);
+});
+
+test("an answer of very many small pieces ends as plain text, with every word in its place", () => {
+  const pieces = { tables: "|a|\n|-|\n|word|\n\n", items: "- word\n", headings: "# word\n", paragraphs: "word\n\n", codes: "`word` ", lines: "word\n", mixed: "- word\n1. word\n" };
+  for (const [name, piece] of Object.entries(pieces)) {
+    const written = piece.repeat(20_000);
+    const html = renderMarkdown(`Begin **here**\n\n${written}`);
+    const [marked, ...plain] = html.split('<p class="plain">');
+    assert.ok(marked.match(/<\w/g).length <= 4000, name);
+    assert.ok(plain.length > 0 && plain.every((piece) => /^[^<]*<\/p>$/.test(piece) && piece.split("\n").length <= 200), name);
+    assert.match(html, /^<p>Begin <strong>here<\/strong><\/p>/, name);
+    assert.equal(html.match(/word/g).length, written.match(/word/g).length, name);
+  }
+  assert.doesNotMatch(renderMarkdown("- a line with **bold** words\n".repeat(1000)), /plain/);
+});
+
+const LARGE = 200_000;
+const SHORT_MS = 500;
+const filled = (piece, end = "") => piece.repeat(Math.ceil(LARGE / piece.length)).slice(0, LARGE) + end;
+
+test("no answer of 200 KB holds the page for half a second", () => {
+  const answers = { columns: `|${"a|".repeat(50_000)}\n|${"-|".repeat(50_000)}`, rules: filled("|-|\n", "|a|b|"), pictures: filled("!["), links: filled("[a]("),
+    brackets: filled("["), dots: `https://x.example/${filled(".", "x")}`, heading: `# ${filled(" ", "a\rb")}`, stars: filled("*a "), lines: filled("_a **b"), ticks: filled("`a"),
+    bars: filled("|"), pairs: filled("a|b\n-|-\n"), addresses: filled("https://a "), newlines: filled("\n"), quotes: filled("\n>"), marks: filled("\n- "), actions: filled("<phone-action>") };
+  for (const [name, answer] of Object.entries(answers)) {
+    for (const read of [renderMarkdown, speakableText, splitPhoneAction]) {
+      const began = performance.now();
+      read(answer);
+      const tookMs = performance.now() - began;
+      assert.ok(tookMs < SHORT_MS, `${name}, ${read.name}: ${Math.round(tookMs)} ms`);
+    }
+  }
 });

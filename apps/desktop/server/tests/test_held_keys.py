@@ -19,7 +19,7 @@ def virtual_screen(monkeypatch):
         pytest.skip("needs a virtual screen: Xvfb, or its name in ARTY_TEST_DISPLAY")
     server = None
     if not given:
-        server = subprocess.Popen(["Xvfb", "-displayfd", "1", "-nolisten", "tcp"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        server = subprocess.Popen(["Xvfb", "-displayfd", "1", "-nolisten", "tcp", "-noreset"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         given = f":{server.stdout.readline().decode().strip()}"
     monkeypatch.setenv("DISPLAY", given)
     monkeypatch.setenv("XDG_SESSION_TYPE", "x11")

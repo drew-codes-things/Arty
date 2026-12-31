@@ -32,7 +32,7 @@ ADD_ON_WRITERS_FILE = BRAIN / "local_addon" / "tests" / "settings-writers.txt"
 ADD_ON_SETTINGS_WRITERS = frozenset(ADD_ON_WRITERS_FILE.read_text(encoding="utf-8").split()) if ADD_ON_WRITERS_FILE.is_file() else frozenset()
 
 SCRUBS = {
-    "archive.archive_turn", "homelab_plan_store.end", "later_queue.finish", "lectures._update", "meetings._update", "pc_jobs.show_steps",
+    "archive.keep_turn", "archive.save_again", "homelab_plan_store.end", "later_queue.finish", "lectures._update", "meetings._update", "pc_jobs.show_steps",
     "ratings.saved", "skill_store.note_offer", "store._update_task_row", "store.add_announcement", "store.add_check_in_announcement",
     "store.add_digest_issue", "store.close_announcements", "store.end_task", "store.finish_running_task", "store.note_task_progress",
     "store.reword_check_in"}
@@ -43,13 +43,13 @@ LEFT_ALONE = {
         "brain.Handler.answer_chat", "brain.Handler.answer_pictures", "brain.Handler.own_pc_answer",
         "brain.Handler.replay_turn", "brain.Handler.send_answer", "brain.Handler.send_app_file", "brain.Handler.send_artybox_listing",
         "brain.Handler.send_file", "brain.Handler.send_html", "brain.Handler.send_json", "brain.Handler.send_served", "brain.Handler.send_speech",
-        "brain.Handler.stream_after_headers", "brain.chunk_sender.send_chunk", "brain.finish_stopped_stream",
+        "brain.Handler.stream_after_headers", "brain.RoomStream.finish", "brain.chunk_sender.send_chunk", "brain.finish_stopped_stream",
         "brain.finish_stream", "engine_bridge.Handler.passed_on", "engine_bridge.Handler.send_json", "engine_bridge.Handler.send_line",
         "first_run.Handler.send", "keepalive.Stream.__enter__", "keepalive.Stream._keep_sending", "keepalive.Stream.write"},
     "the owner's own entry, kept as they wrote it so it stays right": {
-        "coach_store.changing", "coach_store.write", "lectures._save_cards_and_note", "lectures.add", "meetings._keep_note", "meetings._keep_piece",
+        "coach_store.changing", "coach_store.write", "kept_changes.noting", "kept_changes.put_back", "lectures._save_cards_and_note", "lectures.add", "meetings._keep_note", "meetings._keep_piece",
         "meetings.start", "personal.deadline_add", "personal.init", "personal.insert_card", "personal.insert_note", "personal.list_add",
-        "room_notes.write_scopes", "skill_store.add", "skill_store.change", "store.add_event", "store.create_schedule", "store.create_task",
+        "room_notes.write_scopes", "skill_store.add", "skill_store.change", "store.add_event", "store.change_reminder", "store.create_schedule", "store.create_task",
         "store.update_event", "store.update_schedule", "voice_notes.queued"},
     "work still waiting, which needs the exact words to be carried out": {
         "app_actions._write_file", "held_actions.Holding.write_waiting", "homelab_plan_store.add", "later_queue.add", "pc_jobs.ask_once",
@@ -68,8 +68,9 @@ LEFT_ALONE = {
         "media._write_meta", "media.save_bytes", "media.save_stream", "picture_store.write_owner_only", "plugin_store.install", "sharing.phone_sized",
         "voice_notes.Take.add", "voice_notes.Take.silence", "voice_notes.Take.write"},
     "the settings file, which is where the keys belong": {
-        *ADD_ON_SETTINGS_WRITERS, "online_models.write_saved", "private_files.write_json", "private_files.write_text",
-        "settings_book.carried_out", "settings_book.note_outside_changes", "settings_file.change", "settings_file.write", "settings_versions.write", "setup_settings.bring_up_to_date", "setup_state.keys"},
+        *ADD_ON_SETTINGS_WRITERS, "engine_cards.recorded", "online_models.write_saved", "private_files.write_json", "private_files.write_text",
+        "settings_book.carried_out", "settings_book.note_outside_changes", "settings_book.saved_with_its_mark",
+        "settings_file.change", "settings_file.write", "settings_versions.write", "setup_settings.brought_up_to_date", "setup_state.keys"},
     "names, times, marks, numbers and states without a word of a chat": {
         "calendar_feed.write_reminded", "crisis_meaning.keep_vectors", "desktop_look._save", "email_watch._save", "expiry.write_warned",
         "follow_ups._save", "given_trust.keep_only", "group_memory.choose", "group_memory.facts_for", "group_memory.switch", "guest_pairing._decide", "guest_pairing._put",
@@ -86,7 +87,7 @@ LEFT_ALONE = {
         "plugin_store.switch", "quiet_hours.write_state", "recall_left_out.created_key", "recall_left_out.write_state", "revision_plan._save",
         "server_alerts._save", "setup_state.finish", "setup_state.new_code", "skill_store.close_offer", "skill_store.set_offers", "store._claimed",
         "store._close_card", "store._end_task_waiting_on", "store._withdraw_where", "store.active_device", "store.add_device", "store.cancel_task",
-        "store.claim_arty_code_task", "store.expire_allow_cards", "store.init", "store.keep_asked_calls", "store.keep_reminder_reply",
+        "store.claim_arty_code_task", "store.expire_allow_cards", "store.init", "store.keep_asked_calls", "store.keep_asked_turns", "store.keep_reminder_reply",
         "store.move_task_to_front", "store.note_arty_code_session", "store.note_job_time", "store.remove_arty_code_tasks", "store.revoke_device",
         "store.set_device_remote_control", "store.swap_jobs", "store.take_back_arty_code_task", "train_add_on.reserved_card", "tryouts.write_record",
         "turn_sources.keep", "unread_time._keep", "wake_words.replace"},

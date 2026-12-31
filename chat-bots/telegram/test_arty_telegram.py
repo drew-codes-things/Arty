@@ -20,9 +20,11 @@ def bot(tmp_path, monkeypatch):
     module = importlib.import_module("arty_telegram")
     monkeypatch.setattr(module, "OWNER_FILE", tmp_path / "owner.txt")
     module.UNANSWERED_FILE = tmp_path / "unanswered.json"
+    module.OWED_FILE = tmp_path / "answers-to-send.json"
     monkeypatch.setattr(module, "PAIR_CODE", "right-code-123456")
     replies = []
-    monkeypatch.setattr(module, "reply", lambda chat_id, text, reply_to=None: replies.append(text))
+    for name in ("reply", "reply_aside", "deliver"):
+        monkeypatch.setattr(module, name, lambda chat_id, text, reply_to=None: replies.append(text) or 0)
     module.pair_failures.clear()
     module.replies = replies
     return module
@@ -183,19 +185,17 @@ def test_each_message_goes_to_the_brain_with_the_time_it_was_sent(bot, monkeypat
     assert [message.get("time") for message in asked[1][1:]] == [1_796_000_000, 1_796_000_100, 1_796_259_200]
 
 
-def test_a_group_chat_tells_the_brain_it_is_shared_and_a_private_chat_does_not(bot, monkeypatch):
+def test_a_question_in_a_group_never_takes_the_way_of_a_private_chat(bot, monkeypatch):
     bot.handle(pairing("right-code-123456"), ME)
-    asked = []
+    asked, in_groups = [], []
     monkeypatch.setattr(bot, "keep_typing", lambda chat_id, done: None)
     monkeypatch.setattr(bot, "ask_brain", lambda messages, chat: asked.append(messages) or "Hi.")
-    monkeypatch.setattr(bot, "brain_call", lambda *args, **more: (200, {"groups": []}))
+    monkeypatch.setattr(bot, "brain_call", lambda method, path, body, *more: in_groups.append(body["group"]) or (200, {"reply": "Hi."}))
     bot.handle(said("hello", 1_796_000_000, 2), ME)
     bot.handle({**said("@arty_bot hello", 1_796_000_000, 3), "chat": {"id": -5, "type": "group"}}, ME)
     bot.handle({**said("@arty_bot hello", 1_796_000_000, 4), "chat": {"id": -6, "type": "supergroup"}}, ME)
-    notes = [messages[0]["content"] for messages in asked]
-    assert notes[0] == bot.TELEGRAM_NOTE
-    assert all(note.endswith(bot.SHARED_PLACE_NOTE) for note in notes[1:])
-    assert len(notes) == 3
+    assert [messages[0]["content"] for messages in asked] == [bot.TELEGRAM_NOTE]
+    assert in_groups == ["telegram:-5", "telegram:-6"]
 
 
 @pytest.mark.parametrize("marker", [{"forward_origin": {"type": "user", "sender_user": {"id": 7}, "date": 1}},
@@ -244,11 +244,14 @@ def asked(bot, monkeypatch):
 
 @pytest.mark.parametrize("text, chat", [("/arty\nyes", "private"), ("/arty yes", "supergroup"), ("@arty_bot\nyes", "supergroup")])
 @pytest.mark.parametrize("kind", ["blockquote", "expandable_blockquote", "pre", "made_up_later"])
-def test_a_quoted_yes_after_a_command_or_mention_is_marked_and_not_vouched_for(bot, asked, text, chat, kind):
-    where = {"id": -5 if chat == "supergroup" else 42, "type": chat}
+def test_a_quoted_yes_after_a_command_or_mention_is_marked_and_not_vouched_for(bot, asked, monkeypatch, text, chat, kind):
+    in_groups, where = [], {"id": -5 if chat == "supergroup" else 42, "type": chat}
+    monkeypatch.setattr(bot, "brain_call", lambda method, path, body, *more: in_groups.append(body) or (200, {"reply": "Hi."}))
     bot.handle({**said(text, 1_796_000_000, 2), "chat": where, **quote_at(len(text) - 3, 3, kind)}, ME)
-    [[note, *_, sent]] = asked
+    sent = asked[0][-1] if chat == "private" else in_groups[0]["messages"][-1]
+    assert (len(asked), len(in_groups)) == ((1, 0) if chat == "private" else (0, 1))
     assert sent["content"].endswith("> yes") and "own_words" not in sent
+    assert [body["own_words"] for body in in_groups] == [False] * len(in_groups)
 
 
 @pytest.mark.parametrize("more, is_vouched_for", [
@@ -338,17 +341,17 @@ def test_a_quoted_code_pairs_nobody(bot):
 @pytest.mark.parametrize("quote", ["blockquote", "expandable_blockquote"])
 def test_words_the_owner_quotes_in_a_group_without_group_memory_are_someone_elses(bot, monkeypatch, quote):
     bot.handle(pairing("right-code-123456"), ME)
-    asked = []
+    asked, own_words = [], []
     monkeypatch.setattr(bot, "keep_typing", lambda chat_id, done: None)
     monkeypatch.setattr(bot, "ask_brain", lambda messages, chat: asked.append(messages) or "Hi.")
-    monkeypatch.setattr(bot, "brain_call", lambda *args, **more: (200, {"groups": []}))
+    monkeypatch.setattr(bot, "brain_call", lambda method, path, body, *more: own_words.append(body["own_words"]) or (200, {"reply": "Hi."}))
     group = {"id": -5, "type": "supergroup"}
     bot.handle({**said("/arty I want to die", 1_796_000_000, 2), "chat": group, "entities": [{"type": quote}]}, ME)
     bot.handle({**said("/arty hello", 1_796_000_000, 3), "chat": group, "entities": [{"type": "bot_command"}]}, ME)
     bot.handle({**said("/arty a", 1_796_000_000, 4), "chat": group, "caption_entities": [{"type": quote}]}, ME)
     bot.handle({**said("remember this", 1_796_000_000, 5), "entities": [{"type": quote}]}, ME)
-    assert [bot.OTHER_PERSON_NOTE in messages[0]["content"] for messages in asked] == [True, False, True, False]
-    assert [bool(sent.get(bot.arty_bot.PASSED_ON_FIELD)) for sent in asked[1]] == [False, True, False, False]
+    assert own_words == [False, True, False]
+    assert [bot.OTHER_PERSON_NOTE in messages[0]["content"] for messages in asked] == [False]
 
 
 @pytest.mark.parametrize("saved", ["", "  \n", "12x", "-5", "\x00\x00"])
@@ -520,7 +523,7 @@ class GroupBrain:
             (self.on.add if body["on"] else self.on.discard)(body["group"])
             return 200, {"on": body["on"], "changed": changed}
         assert (method, path) == ("POST", "/v1/groups/chat")
-        if body["group"] not in self.on:
+        if body["group"] not in self.on and not body["from_owner"]:
             return 409, {}
         self.asked.append(body)
         return 200, {"reply": f"Reply {len(self.asked)}", "keep_history": self.keep_history}
@@ -539,11 +542,13 @@ def group_bot(bot, monkeypatch, tmp_path):
     bot.OWNER_FILE.write_text(str(OWNER))
     bot.brain = GroupBrain("telegram:-1001")
     bot.members = {(GROUP, OWNER): {"status": "member"}, (GROUP, SAM): {"status": "member"}, (GROUP, ME["id"]): {"status": "member"}}
-    bot.owner_chats, bot.lookups, bot.clock = [], [], [1000.0]
+    bot.owner_chats, bot.lookups, bot.clock, bot.sent = [], [], [1000.0], []
 
     def telegram(method, **params):
         if method == "getChat":
             return {"title": "Climbers"}
+        if method == "sendMessage":
+            bot.sent.append((params["chat_id"], params["text"]))
         if method != "getChatMember":
             return {}
         bot.lookups.append((params["chat_id"], params["user_id"]))
@@ -610,21 +615,23 @@ def test_with_group_memory_off_strangers_cause_no_reply_and_no_call_at_all(group
     assert (group_bot.replies, group_bot.brain.calls) == ([], [])
 
 
-def test_with_group_memory_off_the_owner_is_answered_as_before_without_asking_about_groups(group_bot):
+def test_with_group_memory_off_the_owner_is_answered_as_one_whom_others_hear(group_bot):
     switch_off_everywhere(group_bot)
+    group_bot.handle(in_group("hello", OWNER), ME)
+    assert (group_bot.replies, group_bot.owner_chats) == (["Reply 1"], [])
+    assert [(asked["group"], asked["from_owner"]) for asked in group_bot.brain.asked] == [("telegram:-1001", True)]
     group_bot.brain.failing = True
     group_bot.handle(in_group("hello", OWNER), ME)
-    assert (group_bot.replies, group_bot.brain.calls) == (["As before."], [])
-    assert group_bot.owner_chats[0][0]["content"].endswith(group_bot.SHARED_PLACE_NOTE)
+    assert (group_bot.replies[1:], group_bot.owner_chats) == ([group_bot.GROUP_ANSWER_FAILED], [])
 
 
-def test_a_group_the_brain_switched_off_goes_quiet_for_strangers_and_back_to_the_owner(group_bot):
+def test_a_group_the_brain_switched_off_goes_quiet_for_strangers_and_the_owner_gets_nothing_private(group_bot):
     group_bot.brain.on.clear()
     group_bot.handle(in_group("hello"), ME)
-    assert (group_bot.replies, group_bot.groups_with_memory) == ([], set())
+    assert (group_bot.replies, group_bot.groups_with_memory, group_bot.sent) == ([], set(), [])
     group_bot.groups_with_memory.add("telegram:-1001")
     group_bot.handle(in_group("hello", OWNER), ME)
-    assert group_bot.replies == ["As before."]
+    assert (group_bot.replies, group_bot.owner_chats, group_bot.sent) == (["Reply 1"], [], [])
 
 
 def test_a_brain_that_fails_during_an_answer_is_told_plainly(group_bot):
@@ -842,7 +849,7 @@ def test_a_damaged_or_future_clock_starts_again_instead_of_deleting(group_bot, s
 
 
 @pytest.mark.parametrize("how, change", [
-    ("message", {**in_group("x"), "left_chat_member": {"id": OWNER}}),
+    ("message", {**in_group("x"), "left_chat_member": {"id": OWNER}}), ("message", {**in_group(""), "migrate_to_chat_id": -1009}),
     ("chat_member", {"chat": {"id": GROUP, "type": "supergroup"}, "new_chat_member": {"user": {"id": OWNER}, "status": "left"}}),
     ("my_chat_member", {"chat": {"id": GROUP, "type": "supergroup"}, "new_chat_member": {"user": {"id": ME["id"]}, "status": "kicked"}})])
 def test_every_kind_of_leaving_reaches_the_bot_before_the_queue(group_bot, monkeypatch, how, change):

@@ -384,7 +384,7 @@ def set_toasts(enabled):
         winreg.SetValueEx(key, TOAST_POLICY_VALUE, 0, winreg.REG_DWORD, 1 if enabled else 0)
 
 
-def system_do_not_disturb(on=True):
+def system_do_not_disturb(on):
     try:
         set_toasts(not on)
     except OSError as error:

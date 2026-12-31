@@ -15,6 +15,7 @@ KEPT_VERSIONS = 50
 APP, UNDO, OUTSIDE = "app", "undo", "outside"
 OUTSIDE_LABEL = "outside the apps"
 UNREADABLE = "Arty's list of earlier settings can't be read, so nothing was changed"
+SAVED_IN_THE_APPS = "saved_in_the_apps"
 EMPTY = {"versions": [], "last": {}}
 
 
@@ -40,8 +41,20 @@ def book() -> dict:
 
 def is_book(saved) -> bool:
     return (isinstance(saved, dict) and isinstance(saved.get("versions"), list) and isinstance(saved.get("last"), dict)
+            and isinstance(saved.get(SAVED_IN_THE_APPS, []), list)
             and all(isinstance(version, dict) and isinstance(version.get("id"), int) and isinstance(version.get("changes"), list)
                     for version in saved["versions"]))
+
+
+def was_saved_in_the_apps(setting: str) -> bool:
+    saved = book()
+    return setting in saved.get(SAVED_IN_THE_APPS, []) or any(
+        version.get("source") != OUTSIDE and any(isinstance(change, dict) and change.get("setting") == setting for change in version["changes"])
+        for version in saved["versions"])
+
+
+def marked_as_saved(saved: dict, settings) -> dict:
+    return {**saved, SAVED_IN_THE_APPS: sorted({*saved.get(SAVED_IN_THE_APPS, []), *settings})}
 
 
 def write(saved: dict) -> None:
@@ -56,7 +69,10 @@ def noted(saved: dict, group: str, values: dict, changes: list[dict], who: str, 
     version = {"id": latest + 1, "time": time.time(), "who": who, "source": source, "group": group, "changes": changes}
     if undone is not None:
         version["undone"] = undone
-    return {"versions": [*saved["versions"], version][-KEPT_VERSIONS:], "last": last}
+    kept = {**saved, "versions": [*saved["versions"], version][-KEPT_VERSIONS:], "last": last}
+    if source == OUTSIDE:
+        return kept
+    return marked_as_saved(kept, (change["setting"] for change in changes))
 
 
 def one(saved: dict, version_id: int) -> dict | None:

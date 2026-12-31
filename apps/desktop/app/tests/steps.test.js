@@ -15,8 +15,122 @@ function loadSteps() {
   return context;
 }
 
+const workingWords = (steps, list, ms) => `${steps.nextWorkingLine(null, list, ms).label}...${steps.workingSeconds(ms)}`;
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const step = (id, more = {}) => ({ id, kind: 'search', label: 'Searched the web', state: 'done', ms: 2100, ...more });
+
+const going = (id, label, more = {}) => step(id, { state: 'running', label, ms: null, ...more });
+
+test('the line says the newest step that is going on, and Thinking when none is', () => {
+  const steps = loadSteps();
+  const labelOf = (...list) => steps.nextWorkingLine(null, steps.readTimeline({ steps: list }).steps, 0).label;
+  assert.equal(labelOf(), 'Thinking');
+  assert.equal(labelOf(step(1)), 'Thinking');
+  assert.equal(labelOf(going(1, 'Searching the web'), going(2, 'Working out what to do next', { kind: 'thinking' }), step(3)), 'Working out what to do next');
+  assert.equal(labelOf(going(1, 'Reading a page'), going(2, 'Waiting for your OK', { state: 'waiting' })), 'Waiting for your OK');
+  assert.equal(labelOf(going(1, 'Waiting for your OK', { state: 'waiting' }), step(2)), 'Thinking');
+});
+
+test('a label stays for 0.7 seconds unless its words are taken back', () => {
+  const steps = loadSteps();
+  const list = steps.createStepList();
+  const { ms, label, ...emptied } = going(1, 'Searching the web');
+  const lineAfter = (line, now, ...news) => {
+    news.forEach((one) => list.take(one));
+    return steps.nextWorkingLine(line, list.all(), now);
+  };
+  const first = lineAfter(null, 1000, going(1, 'Searching the web'));
+  const held = lineAfter(first, 1699, step(1), going(2, 'Reading a page'));
+  assert.equal(held.label, 'Searching the web');
+  assert.equal(lineAfter(held, 1700).label, 'Reading a page');
+  assert.equal(lineAfter(held, 1200, emptied).label, 'Reading a page');
+  assert.equal(lineAfter(null, 1200, step(2)).label, 'Search');
+});
+
+function viewOnAClock() {
+  const context = loadSteps();
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'stepsview.js'), 'utf8'), context);
+  const clock = { time: 0, timers: [] };
+  const view = context.createStepsView({
+    doc: createWorld({ routes: {} }).document,
+    now: () => clock.time,
+    setTimer: (callback, ms) => clock.timers.push({ callback, at: clock.time + ms }),
+    clearTimer: (timer) => { clock.timers[timer - 1].cleared = true; },
+    openPage: () => {},
+    clean: (text) => text,
+  });
+  const waiting = () => clock.timers.filter((timer) => !timer.cleared && !timer.ran);
+  const runUntil = (end) => {
+    for (;;) {
+      const [next] = waiting().filter(({ at }) => at <= end).sort((one, other) => one.at - other.at);
+      if (!next) break;
+      next.ran = true;
+      clock.time = next.at;
+      next.callback();
+    }
+    clock.time = end;
+  };
+  return { view, runUntil, waiting };
+}
+
+test('the window holds a label 0.7 seconds and not a whole tick more', () => {
+  for (const changedAt of [10, 100, 499, 600]) {
+    const { view, runUntil } = viewOnAClock();
+    const line = view.start(0, going(1, 'Searching the web'));
+    const shown = () => line.element.querySelector('.steps-line-label').textContent;
+    runUntil(700 + changedAt);
+    view.take(line, going(2, 'Reading a page'));
+    view.take(line, step(1));
+    assert.equal(shown(), 'Reading a page...');
+    view.take(line, going(3, 'Checking the answer'));
+    view.take(line, step(2));
+    runUntil(700 + changedAt + 699);
+    assert.equal(shown(), 'Reading a page...', String(changedAt));
+    runUntil(700 + changedAt + 700);
+    assert.equal(shown(), 'Checking the answer...', String(changedAt));
+  }
+});
+
+test('the tick of the line stops when the reply ends', () => {
+  const { view, waiting } = viewOnAClock();
+  const line = view.start(0, going(1, 'Searching the web'));
+  assert.equal(waiting().length, 1);
+  view.finish(line, null);
+  assert.equal(waiting().length, 0);
+});
+
+test('a step that goes on under a new id with the same words is the one the line follows', () => {
+  const steps = loadSteps();
+  const list = steps.createStepList();
+  const lineAfter = (line, now, ...news) => {
+    news.forEach((one) => list.take(one));
+    return steps.nextWorkingLine(line, list.all(), now);
+  };
+  const first = lineAfter(null, 1000, going(1, 'Searching the web'));
+  const renewed = lineAfter(first, 1100, step(1, { label: 'Searching the web' }), going(2, 'Searching the web'));
+  const emptied = { id: 2, kind: 'search', state: 'done' };
+  assert.equal(lineAfter(renewed, 1200, emptied, going(3, 'Reading a page')).label, 'Reading a page');
+});
+
+test('a step that lost its words shows only the plain word for its kind', async () => {
+  const { world, body, line } = await chat();
+  const first = going(1, 'Searching the web', { detail: 'tallest lighthouse' });
+  world.run(`var shownLine = stepsView.start(performance.now(), ${JSON.stringify(first)}); log.append(shownLine.element);`);
+  assert.equal(line().getAttribute('aria-label'), 'Searching the web. Show the steps');
+  assert.equal(line().querySelector('.steps-line-seconds').textContent, ' 0s');
+  await line().click();
+  world.run("stepsView.take(shownLine, { id: 1, kind: 'search', state: 'running', start_ms: 0, ms: null })");
+  assert.equal(line().textContent, 'Search... 0s');
+  assert.doesNotMatch(body.querySelector('.steps-list').textContent, /lighthouse|Searching/);
+  world.run("stepsView.close(); stepsView.finish(shownLine, { steps: [], ms: 12000 })");
+  assert.equal(line().textContent, 'Thought for 12s');
+});
+
+test('a long label is cut while the seconds and the arrow stay', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'style.css'), 'utf8');
+  assert.match(css, /\.steps-line-label \{[^}]*min-width: 0;[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/);
+  assert.match(css, /\.steps-line-seconds \{[^}]*flex: none;/);
+});
 
 test('text from the brain loses control and right-to-left characters', () => {
   const steps = loadSteps();
@@ -61,8 +175,8 @@ test('rows say what was found, how long it took and what failed, and the line co
   assert.deepEqual(plain(steps.stepRows(read.steps, false).map((row) => row.note)), ['2 results · 2s', 'Failed · No results', '']);
   assert.deepEqual(plain(steps.stepRows(read.steps, true).map((row) => row.key)), ['step 1', 'step 2', 'live']);
   assert.deepEqual(plain(steps.stepRows(steps.readTimeline({ steps: [step(1, { state: 'waiting', label: 'Waiting for your OK', ms: 0 })] }).steps, false).map((row) => row.note)), ['']);
-  assert.equal(steps.workingLabel(read.steps, 9400), 'Thinking... 9s');
-  assert.equal(steps.workingLabel([{ kind: 'search', state: 'running', label: 'Searching the web' }], 9400), 'Searching the web');
+  assert.equal(workingWords(steps, read.steps, 9400), 'Thinking... 9s');
+  assert.equal(workingWords(steps, [{ kind: 'search', state: 'running', label: 'Searching the web' }], 9400), 'Searching the web... 9s');
   assert.equal(steps.thoughtLabel(12300), 'Thought for 12s');
   assert.equal(steps.thoughtLabel(65000), 'Thought for 1m 5s');
 });
@@ -193,7 +307,7 @@ test('a step that runs again shows as running again and keeps the count the brai
   const list = steps.createStepList();
   ranAgain.slice(1).forEach((event) => assert.equal(list.take(event.step), true));
   assert.deepEqual(plain(list.all().map((one) => [one.state, one.label, one.count])), [['running', 'Reading a page', 2]]);
-  assert.equal(steps.workingLabel(list.all(), 9000), 'Reading a page');
+  assert.equal(workingWords(steps, list.all(), 9000), 'Reading a page... 9s');
 });
 
 test('a connection lost while a step runs again leaves it interrupted', async () => {
@@ -235,7 +349,7 @@ test('a title nobody can see falls back to the usual words', () => {
     assert.equal(steps.readTimeline({ steps: [step(1, { label: unseen })] }).steps.length, 0, escape(unseen));
     const list = steps.createStepList();
     list.take(step(1, { label: unseen, state: 'running' }));
-    assert.equal(steps.workingLabel(list.all(), 3000), 'Thinking... 3s');
+    assert.equal(workingWords(steps, list.all(), 3000), 'Thinking... 3s');
   }
   const emoji = '\u{1F468}\u200d\u{1F469} \u2764\ufe0f';
   assert.equal(steps.readTimeline({ steps: [step(1, { label: emoji })] }).steps[0].label, emoji);
@@ -250,7 +364,7 @@ test('addresses in the steps are hidden while presenting', async () => {
     assert.doesNotMatch(sheet().querySelector(`.steps-${part}`).textContent, /\d+\.\d+/, part);
   }
   const running = JSON.stringify({ ...addressed, state: 'running' });
-  assert.equal(world.run(`stepsView.start(1000, ${running}).element.textContent`), 'Read the server');
+  assert.equal(world.run(`stepsView.start(1000, ${running}).element.textContent`), 'Read the server... 0s');
 });
 
 test('a question from a linked app closes the Summary', async () => {

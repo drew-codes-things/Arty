@@ -1,4 +1,5 @@
 import { h } from "./dom.js";
+import { hiddenNote, marked } from "./hiddentext.js";
 import { qrImage } from "./qr.js";
 
 const CODE_SHAPE = /^[A-Z2-9]{4}-?[A-Z2-9]{4}$/;
@@ -62,8 +63,8 @@ export async function renderApproveElsewhere(container, { code, link, onPasteKey
 }
 
 export function deviceSummary(pending) {
-  const name = String(pending?.name || "A device");
-  const address = pending?.address ? `, asking from ${pending.address},` : "";
+  const name = marked(pending?.name || "A device");
+  const address = pending?.address ? `, asking from ${marked(pending.address)},` : "";
   return `A device calling itself \u201c${name}\u201d${address} wants its own key for Arty.`;
 }
 
@@ -107,7 +108,7 @@ export function renderAuthorise(container, api, code, onClose, { isTyped = false
       : "Only approve this if you started it yourself. Type the code your terminal shows: Approve only works when it matches."),
     buttons));
   api.pendingDevice(code).then((pending) => {
-    status.textContent = deviceSummary(pending);
+    status.replaceChildren(...[deviceSummary(pending), hiddenNote(pending?.name, pending?.address)].filter(Boolean));
     const approve = h("button", { type: "button", class: "button primary", disabled: !isTyped, onclick: () => answer(true) }, "Approve");
     const typed = h("input", {
       type: "text", class: "input", autocomplete: "off", autocapitalize: "characters", spellcheck: "false",

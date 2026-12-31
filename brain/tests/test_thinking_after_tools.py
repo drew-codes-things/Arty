@@ -19,6 +19,7 @@ from test_thinking_choice import ChatOnlyEngine, OutsideHub, asked, thinking_ask
 
 import brain  # noqa: E402
 import agent_loop  # noqa: E402
+import auto_ask  # noqa: E402
 import connections  # noqa: E402
 import held_actions  # noqa: E402
 import native_calls  # noqa: E402
@@ -69,7 +70,7 @@ def hub_turn(case, tool, arguments, thinking, request="tell me what's in it"):
     hub = OutsideHub([tool])
     with unittest.mock.patch.object(connections, "hub", hub), \
             unittest.mock.patch.object(connections, "http_json", side_effect=engine), \
-            unittest.mock.patch.object(owner_named, "is_ordered", return_value=True), \
+            unittest.mock.patch.object(auto_ask, "is_a_plain_order", return_value=True), \
             unittest.mock.patch.object(owner_named, "names_the_tool_and_its_inputs", return_value=True), \
             unittest.mock.patch.object(brain.policy, "select_tools", side_effect=lambda tools, *a, **k: tools):
         brain.run_turn(asked(request), "Arty", thinking=thinking)
@@ -80,7 +81,7 @@ def hub_turn(case, tool, arguments, thinking, request="tell me what's in it"):
 def native_turn(case, tool, arguments, result, thinking=True):
     engine = ChatOnlyEngine(calls((tool, arguments)), said("Done."))
     with unittest.mock.patch.object(connections, "http_json", side_effect=engine), \
-            unittest.mock.patch.object(owner_named, "is_ordered", return_value=True), \
+            unittest.mock.patch.object(auto_ask, "is_a_plain_order", return_value=True), \
             unittest.mock.patch.object(agent_loop, "offered_names", return_value={tool}), \
             unittest.mock.patch.object(agent_loop, "run_native_safely", return_value=(result, None)) as ran:
         brain.run_turn(asked("what's on?"), "Arty", thinking=thinking)

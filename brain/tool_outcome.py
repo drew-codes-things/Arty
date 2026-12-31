@@ -62,6 +62,31 @@ PASSES_WORDS_ON = frozenset({
     "workspace__screen_size", "workspace__run_command", "research__git", "security_reference"})
 TELLS_ITS_EXIT_CODE = frozenset({"workspace__run_command", "research__git"})
 NUMBERS_THE_LINES = "workspace__read_file"
+MOST_READ_FOR_A_CHANGE = 500
+CHANGED, NOTHING_CHANGED, UNSURE = "changed", "nothing changed", "unsure"
+SAYS_IT_CHANGED = re.compile(
+    r"\A(?!set up\b)(?:(?!\b(?:no|not|nothing|none|never|already|still|which|say|tell|give|only|matches|to be|your reminder|\w+n['\u2019]t)\b)[^\n?])*?"
+    r"\b(?:added|applied|asked|cancelled|changed|cleared|clicked|converted|copied|created|deleted|done|downloaded|edited|forgotten|from now on|got it|kept|learned|left it|made|marked|moved|noted|"
+    r"opened|paused|played|pressed|put|ran|ready|recorded|recording|removed|renamed|restored|resumed|saved|scheduled|sent|set|share link|shared|started|stopped|switched|taken|ticked off|"
+    r"turned (?:on|off)|typed|undone|updated|uploaded|wrote|i'll (?:get back|remember|send))\b(?! 0\b)", re.I)
+SAYS_NOTHING_CHANGED = re.compile(
+    r"\W*(?:couldn't do that\. )?(?:not (?:added|done|sent|started|switching)|nothing|no (?:active|such)|there(?:'s| is| are) (?:no|nothing)|i have no|i haven't done|"
+    r"(?:i )?couldn't (?:add it:|change it:|convert it:|schedule it:|find)|which|say|give|refused:|blocked:|unknown tool|test mode: not sent)(?!\w)"
+    r"|[^\n]*(?:\bnothing (?:was|has) (?:been )?(?:added|cancelled|changed|done|saved|sent)\b|\bis still set \()", re.I)
+
+A_PAGE_CAME_BACK = r"\[the page below comes from a website\.[^\n]*\]\n"
+SAYS_IT_WORKED = {name: re.compile(pattern, re.I) for name, pattern in {
+    "server_alerts": r"server alerts are (?:on|off): ", "weekly_recap": r"the weekly recap is off\. ", "self_start": r"ok, back to the daytime only\. ",
+    "model_check_up": r"i'm checking what [^\n]{1,300} can do now\. ", "openers": r"okay\. now and then i'll have a question for you, ",
+    "mood_notes": r"okay\. when you tell me plainly how you are, i'll note ", "skills": r"ok, i(?:'ll| won't) offer to save ",
+    "switch_model": r"\S+ isn't downloaded yet\. i've started downloading it ",
+    **dict.fromkeys(("workspace__browser_click", "workspace__browser_type", "workspace__browser_press"), A_PAGE_CAME_BACK)}.items()}
+NEVER_STARTED = re.compile(
+    r"(?:unknown tool |refused: |blocked: |test mode: not sent|not (?:run|done|sent|added|started)[:.,]|that tool isn't available|tool error 40[1345]: "
+    r"|tool unavailable: [^\n]*(?:connection refused|name or service not known|name resolution|no route to host|network is unreachable))", re.I)
+NOT_FOUND_BY_THE_SHELL = re.compile(r"exit code 12[67]\n(?:bash: )?(?:line \d+: )?(?P<program>[^\s:]+): (?:command not found|permission denied|no such file or directory)\s*\Z", re.I)
+MAY_BE_MORE_THAN_ONE_STEP = re.compile(r"[;&|<>$`()\n]")
+MAY_HAVE_DONE_NOTHING = re.compile(r"[^\n]*\bso (?:it is not known whether|nothing changed)\b", re.I)
 
 
 def holds_an_error(result: str) -> bool:
@@ -86,3 +111,38 @@ def did_not_work(tool: str, result) -> bool:
     if tool in PASSES_WORDS_ON:
         return PASSED_ON_FAILURE.match(told) is not None
     return bool(holds_an_error(result) or TOOL_FAILED.search(told) or OWN_FAILURE.match(told) or OWN_FAILURE.match(result.strip()))
+
+
+def never_started(tool: str, arguments: dict, result: str) -> bool:
+    command = str(arguments.get("command") or "")
+    not_found = NOT_FOUND_BY_THE_SHELL.match(result) if tool in TELLS_ITS_EXIT_CODE else None
+    if not_found:
+        return not MAY_BE_MORE_THAN_ONE_STEP.search(command) and command.split()[:1] == [not_found["program"]]
+    return did_not_work(tool, result) and NEVER_STARTED.match(result) is not None
+
+
+def written_as_json(result: str):
+    try:
+        return json.loads(result) if result.lstrip()[:1] in ("{", "[") else None
+    except (ValueError, RecursionError):
+        return None
+
+
+def tells_of_a_change(tool: str, result: str) -> bool:
+    found = written_as_json(result)
+    if found:
+        parts = found if isinstance(found, list) else [found]
+        return any(isinstance(part, dict) and False not in part.values() and part.get("addedObservations") != [] for part in parts)
+    told = LED_IN.sub("", result[:MOST_READ_FOR_A_CHANGE], count=1)
+    return tool in TELLS_ITS_EXIT_CODE and EXIT_CODE.search(result) is not None or SAYS_IT_CHANGED.search(told) is not None
+
+
+def what_it_changed(tool: str, result: str) -> str:
+    told = result[:MOST_READ_FOR_A_CHANGE]
+    if tool in SAYS_IT_WORKED and SAYS_IT_WORKED[tool].match(told):
+        return CHANGED
+    if MAY_HAVE_DONE_NOTHING.match(told):
+        return UNSURE
+    if written_as_json(result) == [] or SAYS_NOTHING_CHANGED.match(told) and not SAYS_IT_CHANGED.search(told):
+        return NOTHING_CHANGED
+    return CHANGED if tells_of_a_change(tool, result) and not did_not_work(tool, result) else UNSURE

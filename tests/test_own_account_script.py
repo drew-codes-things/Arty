@@ -636,6 +636,22 @@ def test_two_runs_at_once_are_refused(server, convert):
     assert not server.is_converted()
 
 
+@pytest.mark.parametrize("way", ["--apply", "--undo"])
+def test_the_settings_are_not_moved_while_another_program_changes_them(server, convert, way):
+    if way == "--undo":
+        convert("--apply")
+    handle = os.open(server.root / "srv/ai/brain", os.O_RDONLY)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        with pytest.raises(convert.module.Failed, match="another program is changing the settings file"), convert.module.nobody_changes_the_settings():
+            pass
+        status, shown = convert(way)
+    finally:
+        os.close(handle)
+    assert status == 1
+    assert "another program is changing the settings file" in shown
+
+
 def test_it_must_be_root(server, convert, monkeypatch):
     monkeypatch.setattr(convert.module.os, "geteuid", lambda: 1000)
     status, shown = convert("--apply")
@@ -1309,6 +1325,34 @@ def test_undo_never_uses_the_settings_the_account_could_change(server, convert, 
     aside = set_aside(server, KEPT_APART[0]) / "brain.json"
     assert aside.read_text() == written
     assert str(aside.relative_to(server.root)) in shown
+
+
+@pytest.mark.parametrize(("roots", "accounts", "expected"), [
+    (True, True, True), (True, False, False), (True, None, False), (False, True, False), (None, True, None), (True, "not json", False)])
+def test_undo_allows_the_apps_only_when_both_files_do(server, convert, roots, accounts, expected):
+    def with_the_switch(value):
+        return {"model": "main", "jobs": {}, **({} if value is None else {"settings_in_apps": value})}
+
+    server.write("srv/ai/brain/brain.json", json.dumps(with_the_switch(roots)))
+    convert("--apply")
+    (server.root / KEPT_APART[0] / "brain.json").write_text("{" if accounts == "not json" else json.dumps(with_the_switch(accounts)))
+    status, shown = convert("--undo")
+    assert status == 0, shown
+    assert json.loads((server.root / "srv/ai/brain/brain.json").read_text()) == with_the_switch(expected)
+    assert owner_and_mode(server, convert.owners, "srv/ai/brain/brain.json") == (ROOT_IDS, 0o644)
+    assert ("changing settings from the apps stays off" in shown) is (roots is True and expected is False)
+
+
+def test_undo_also_looks_at_settings_that_root_put_back_by_hand(server, convert):
+    convert("--apply")
+    change_settings(server, settings_in_apps=False)
+    link = server.root / "srv/ai/brain/brain.json"
+    link.unlink()
+    link.write_text(json.dumps({"model": "by hand", "jobs": {}, "settings_in_apps": True}))
+    link.chmod(0o644)
+    status, shown = convert("--undo")
+    assert status == 0, shown
+    assert json.loads(link.read_text()) == {"model": "by hand", "jobs": {}, "settings_in_apps": False}
 
 
 def test_settings_larger_than_any_owner_writes_are_not_read_at_all(server, convert):

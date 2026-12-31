@@ -164,8 +164,8 @@ def add_task(title: str, instructions: str, source: str, **details) -> dict:
         raise NotQueued(FULL) from None
 
 
-def is_quiet() -> bool:
-    return worker.running is None and not line()
+def is_quiet(held: tuple[str, ...] = ()) -> bool:
+    return worker.running is None and all(entry.job in held for entry in line())
 
 
 @dataclass

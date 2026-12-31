@@ -229,6 +229,12 @@ class WhoGivesTheWideYes(WebYesWorld):
         self.assertIn(QUESTION, answer)
         self.assertNotIn(web_yes.WIDE_OFFER, answer)
 
+    def test_look_alike_letters_give_no_wide_yes(self):
+        for said in ("any web\u017fite", "ye\u017f, any website", "o\u212a any website", "any webs\u0131te"):
+            with self.subTest(said=said):
+                self.assertFalse(web_yes.says_yes_to_reading(said))
+        self.assertTrue(web_yes.says_yes_to_reading("yes, any website"))
+
     def test_a_plain_yes_to_the_offer_stays_a_yes_to_that_site_only(self):
         _, chat = self.say([], ASKED, SEARCH, read(FIRST), "Read.")
         answer, _ = self.say(chat, "yes", SEARCH, read(FIRST), read(SECOND), "Read.")
@@ -420,6 +426,7 @@ class APageUsesTheWideYes(WebYesWorld):
                 self.assertNotIn(call, self.hub.calls)
 
     def test_sending_and_forms_still_ask_after_a_wide_yes(self):
+        self.hub.lists(**{"4": ("Submit", "button:submit")})
         for call in (("outpost__send_message", {"to": "a@b.example", "body": "hi"}), ("workspace__browser_type", {"text": "x y", "submit": True}),
                      ("workspace__browser_click", {"target": "Submit"})):
             with self.subTest(tool=call[0]):
@@ -520,6 +527,15 @@ class TheWords(unittest.TestCase):
         for note in (web_yes.REMEMBERED_NOTE, web_yes.TAKEN_BACK_NOTE):
             self.assertFalse(policy.pretends_to_ask(note))
             self.assertLess(len(json.dumps(note)), 200)
+
+
+class ASiteReadInTwoWays(unittest.TestCase):
+    def test_a_yes_to_one_covers_the_other_neither_way(self):
+        for agreed, other in (("strasse.example", "stra\u00dfe.example"), ("stra\u00dfe.example", "strasse.example")):
+            with self.subTest(agreed=agreed):
+                given = web_yes.WebYes(sites=frozenset({web_yes.site_of(f"https://{agreed}/")}))
+                self.assertTrue(given.covers_the_site(f"https://{agreed}/a"))
+                self.assertFalse(given.covers_the_site(f"https://{other}/a"))
 
 
 if __name__ == "__main__":

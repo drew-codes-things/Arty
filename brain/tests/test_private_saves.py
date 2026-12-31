@@ -426,6 +426,14 @@ class WhatIsLogged(PrivateTurns):
         self.assertIs(logging.getLogRecordFactory(), private_log.make_record)
 
 
+class SendIt(unittest.TestCase):
+    def test_the_request_behind_it_is_still_known(self):
+        request = "add milk to my shopping list"
+        chat = [{"role": "user", "content": request}, {"role": "assistant", "content": policy.approval_question("adding milk")}, {"role": "user", "content": "send it"}]
+        self.assertEqual(private_saves.since_the_request([request, "send it"], chat), [request, "send it"])
+        self.assertEqual(private_saves.request_behind_every_yes([request, "send it", "post it"]), request)
+
+
 class EveryToolHasASide(unittest.TestCase):
     def registered(self, server):
         def registers(node):

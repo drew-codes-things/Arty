@@ -70,7 +70,7 @@ PRESSED_AT_JS = NAMES_JS + """
   let el = at.closest(controls);
   if (!el) {
     el = at;
-    while (el.parentElement && el.parentElement !== document.body && getComputedStyle(el.parentElement).cursor === 'pointer') el = el.parentElement;
+    for (let outer = parentOf(el); outer && outer !== document.body && getComputedStyle(outer).cursor === 'pointer'; outer = parentOf(outer)) el = outer;
   }
   return el;
   };
@@ -82,13 +82,13 @@ MARK_THE_PRESS_JS = """(el) => {
   document.querySelectorAll('[data-agent-press]').forEach(old => old.removeAttribute('data-agent-press'));
   el.setAttribute('data-agent-press', '');
 }"""
-WHAT_IS_PRESSED_JS = "(askingWords) => {" + PRESSED_AT_JS + """
+WHAT_IS_PRESSED_JS = "(askingWords, isTied) => {" + PRESSED_AT_JS + """
   const marked = (root) => [...root.querySelectorAll('[data-agent-press]'), ...Array.from(root.querySelectorAll('*')).filter(el => el.shadowRoot).flatMap(el => marked(el.shadowRoot))];
   const found = marked(document), items = globalThis.artyItems;
   found.forEach(el => el.removeAttribute('data-agent-press'));
   if (found.length !== 1) return null;
   const el = pressedAt(found[0]), number = (Array.from(items || []).find(([, item]) => item === el) || [''])[0];
-  return {...toldOf(el), kind: pressKind(el), number, isField: isTypedIn(found[0]), hasList: !!items};
+  return {...toldOf(el), kind: pressKind(el), number, isField: isTypedIn(found[0]), hasList: !!items, ...(isTied ? {look: lookOver(el, true)} : {})};
 }"""
 FIND_AGAIN_JS = """(number) => {
   const el = (globalThis.artyItems || new Map()).get(number);
@@ -113,6 +113,9 @@ ANOTHER_NAME = ('nothing was {done}: "{target}" is only a part of "{name}", and 
                 "click it by {how}")
 ANOTHER_ITEM = 'nothing was {done}: item {target} is not listed as "{name}", which is what would be clicked. First read the page again'
 PAGE_HAS_CHANGED = "nothing was {done}: the page or that item is not what it was when it was last read. First read the page again"
+NOT_WHAT_WAS_AGREED = "nothing was {done}: that is no longer what the owner said yes to, so read the page again and ask once more"
+ASKED_BY_AN_OLDER_ARTY = ("nothing was {done}: Arty is older than this browser helper and doesn't say what the owner read before saying yes. "
+                          "Tell the owner to update Arty; until then they can do it by hand in the browser")
 NOT_A_FIELD = 'nothing was typed: "{name}" is not a field to type into. Read the page again and take the number of a field'
 ENTER_ENDS = ('nothing was {done}: Enter here would press "{name}". Only if that is what was asked for, click that button by its full name '
               "or number; fill in the field without submit first")
@@ -124,7 +127,7 @@ LIST_ELEMENTS_JS = """
 (given) => {
   const [limit, askingWords] = [].concat(given);
 """ + NAMES_JS + """
-  const selector = 'a[href], button, input:not([type=hidden]), textarea, select, [role=button], [role=link], [role=textbox], [role=menuitem], [role=tab], [contenteditable=true]';
+  const selector = 'a[href], button, input:not([type=hidden]), textarea, select, :is([role=button], [role=link], [role=textbox], [role=menuitem], [role=tab], [contenteditable=true]):not(form)';
   const visible = (el) => { const r = el.getBoundingClientRect(); const s = getComputedStyle(el); return r.width > 2 && r.height > 2 && s.visibility !== 'hidden' && s.display !== 'none' && r.bottom > 0 && r.top < innerHeight * 3; };
   document.querySelectorAll('[data-agent-id]').forEach(el => el.removeAttribute('data-agent-id'));
   const items = [];
@@ -142,16 +145,26 @@ LIST_ELEMENTS_JS = """
   return items;
 }
 """
-NAMES_NOW_JS = "(askingWords) => {" + NAMES_JS + """
-  return globalThis.artyItems ? Array.from(globalThis.artyItems).filter(([, el]) => el.isConnected).map(([number, el]) => [number, shownName(el), pressKind(el)]) : null;
+NAMES_NOW_JS = "(askingWords, meant) => {" + NAMES_JS + """
+  return globalThis.artyItems ? Array.from(globalThis.artyItems).filter(([, el]) => el.isConnected).map(([number, el]) => [number, shownName(el), pressKind(el), lookOver(el, number === meant)]) : null;
 }"""
 FOCUS_JS = "(askingWords) => {" + NAMES_JS + """
-  let at = document.activeElement;
-  while (at && at.shadowRoot && at.shadowRoot.activeElement) at = at.shadowRoot.activeElement;
-  if (!at || at === document.body || at === document.documentElement) return null;
+  const deepest = innermost(document.activeElement), at = deepest && isTheWholePage(deepest) ? frameAround(deepest) : deepest;
+  if (!at) return null;
   return {name: shownName(at), enter: enterHere(at, false, false)};
 }"""
+FOCUS_LOOKED_AT_JS = "(askingWords) => {" + NAMES_JS + """
+  const at = innermost(document.activeElement || document.body);
+  return at ? lookOver(at, true) : null;
+}"""
+WHERE_KEYS_GO_JS = "(askingWords) => {" + NAMES_JS + """
+  const at = innermost(document.activeElement);
+  return !at ? '' : isTypedIn(at) ? 'field' : isAFrame(at) || documentOf(at) !== document ? 'another page' : '';
+}"""
+KEY_EVENTS = frozenset({"keydown", "keypress", "keyup"})
+TEXT_FIELDS = frozenset({"INPUT", "TEXTAREA"})
 LISTED = "listed"
+FOCUS, AIMED = "focus", "aimed"
 
 
 CHALLENGE_FRAMES = page_sight.CHECK_ADDRESSES
@@ -707,6 +720,7 @@ class Browser:
         self.told = {}
         self.listed_on = None
         self.told_focus = None
+        self.is_told_what_is_meant = True
         self.own_look = None
         self.asking_words = []
 
@@ -855,10 +869,28 @@ class Browser:
         self.refuse_another_name(page, found, target, "clicked", approved_press)
         found.click()
 
-    def what_is_pressed(self, page, found):
+    def what_is_pressed(self, page, found, is_tied=False):
         page.evaluate(MARK_SCRIPTS_JS)
         found.evaluate(MARK_THE_PRESS_JS)
-        return self.apart(page).evaluate(WHAT_IS_PRESSED_JS, self.asking_words)
+        there = self.apart(page).evaluate(WHAT_IS_PRESSED_JS, self.asking_words, is_tied)
+        return {**there, "look": self.with_the_frames(page, there["look"])} if there and is_tied else there
+
+    @staticmethod
+    def with_the_frames(page, look):
+        return look and {**look, "looked": click_rules.with_the_frames(look["looked"], [frame.url for frame in page.frames])}
+
+    def look_at_the_focus(self, page):
+        return self.with_the_frames(page, self.apart(page).evaluate(FOCUS_LOOKED_AT_JS, self.asking_words))
+
+    @staticmethod
+    def refuse_what_was_not_agreed(look, mark, done):
+        if mark and (not look or click_rules.mark_of(look["looked"]) != mark):
+            raise ValueError(NOT_WHAT_WAS_AGREED.format(done=done))
+
+    def refuse_an_older_arty(self, approved_press, done, acts=False):
+        press, mark = click_rules.press_and_mark(approved_press)
+        if not mark and not self.is_told_what_is_meant and (press or acts):
+            raise ValueError(ASKED_BY_AN_OLDER_ARTY.format(done=done))
 
     def is_what_was_listed(self, page, there):
         if there is None:
@@ -871,7 +903,9 @@ class Browser:
     def refuse_another_name(self, page, found, target, done, approved_press=""):
         read = page_target.read(target)
         target = read.text
-        there = self.what_is_pressed(page, found)
+        press, mark = click_rules.press_and_mark(approved_press)
+        there = self.what_is_pressed(page, found, bool(mark))
+        self.refuse_what_was_not_agreed((there or {}).get("look"), mark, done)
         is_judged = there is not None and (there["acts"] or self.listed_on is not None)
         if read.is_item and is_judged and self.listed.get(target) != there["shown"]:
             raise ValueError(ANOTHER_ITEM.format(done=done, target=target, name=there["shown"]))
@@ -881,8 +915,10 @@ class Browser:
             raise ValueError(NOT_A_FIELD.format(name=there["shown"]))
         is_unlisted = self.listed_on is not None and not there["number"] and bool(self.told or there["acts"])
         is_inside_another = there["acts"] and read.is_item and self.listed_on is not None and there["number"] != target
-        if is_unlisted and not read.is_item and approved_press != click_rules.ENTER_UNCLEAR or is_inside_another:
+        is_agreed = press == click_rules.ENTER_UNCLEAR and bool(mark)
+        if is_unlisted and not read.is_item and not is_agreed or is_inside_another:
             raise ValueError(ANOTHER_ITEM.format(done=done, target=target, name=there["shown"]))
+        self.refuse_an_older_arty(approved_press, done, acts=done == "uploaded" or there["acts"])
         if read.is_item or not there["acts"]:
             return
         if click_rules.same_name(target) != click_rules.same_name(there["name"]):
@@ -890,6 +926,8 @@ class Browser:
             raise ValueError(ANOTHER_NAME.format(done=done, target=target[:SHOWN_NAME_CHARS], name=there["shown"], how=how))
 
     def refuse_an_enter_in_a_field(self, field, approved_press):
+        self.refuse_an_older_arty(approved_press, "typed")
+        approved_press = click_rules.press_and_mark(approved_press)[0]
         name = field.evaluate(ENTER_IN_FIELD_JS, self.asking_words)
         if name and approved_press != urllib.parse.quote(name, safe=click_rules.LEFT_AS_THEY_ARE):
             raise ValueError(ENTER_ENDS.format(done="typed", name=name))
@@ -907,11 +945,16 @@ class Browser:
             page.keyboard.type(line, delay=25)
 
     def refuse_an_enter_that_ends(self, page, keys, approved_press):
+        self.refuse_an_older_arty(approved_press, "pressed", acts=not self.is_told_what_is_meant and self.hears_keys(page))
+        approved_press, mark = click_rules.press_and_mark(approved_press)
+        if mark:
+            page.evaluate(MARK_SCRIPTS_JS)
+            self.refuse_what_was_not_agreed(self.look_at_the_focus(page), mark, "pressed")
+        if self.told_focus is not None and self.told_focus != [self.apart(page).evaluate(FOCUS_JS, self.asking_words)]:
+            raise ValueError(PAGE_HAS_CHANGED.format(done="pressed"))
         is_space = last_key(keys) in SPACE_KEYS
         if not is_space and last_key(keys) not in ENTER_KEYS:
             return
-        if self.told_focus is not None and self.told_focus != [self.apart(page).evaluate(FOCUS_JS, self.asking_words)]:
-            raise ValueError(PAGE_HAS_CHANGED.format(done="pressed"))
         is_forced = bool(FORCING_KEYS.search(keys))
         for frame in page.frames:
             if name := frame.evaluate(ENTER_ON_PAGE_JS, [is_forced, is_space, self.asking_words]):
@@ -963,18 +1006,54 @@ class Browser:
             return f'[{number}] {kind} "{name}"'
         return f"[{number}] {kind} ({'does not say what it does' if click_rules.is_unclear(kind) or not name else 'asks first'}) {name}".rstrip()
 
-    def names_now(self, page):
-        names, kinds = {}, {}
+    def hears_keys(self, page):
+        goes_to = self.apart(page).evaluate(WHERE_KEYS_GO_JS, self.asking_words)
+        if goes_to:
+            return goes_to != "field"
+        session, listening = self.own_look[1], []
+        for name in ("window", "document"):
+            thing = session.send("Runtime.evaluate", {"expression": name})["result"]["objectId"]
+            listening += session.send("DOMDebugger.getEventListeners", {"objectId": thing, "depth": -1, "pierce": True})["listeners"]
+        nodes = {listener.get("backendNodeId") for listener in listening if listener["type"] in KEY_EVENTS}
+        return any(node is None or session.send("DOM.describeNode", {"backendNodeId": node})["node"]["nodeName"] not in TEXT_FIELDS for node in nodes)
+
+    def look_at_words(self, page, target):
+        if page_target.read(target).is_item or self.by_its_number(target) != page_target.read(target).text:
+            return {}
+        try:
+            if not self.search(page, page_target.read(target).text).count():
+                return {}
+            there = self.what_is_pressed(page, self.locate(page, target), is_tied=True)
+        except PlaywrightError as error:
+            print(f"could not look at what those words stand for: {first_line(error)}", flush=True)
+            there = None
+        finally:
+            self.pending_selector, self.used_saved_selector = None, False
+        return {AIMED: there and there["look"]}
+
+    def names_now(self, page, target="", keys=""):
+        names, kinds, seen = {}, {}, {}
         page.evaluate(MARK_SCRIPTS_JS)
-        now = self.apart(page).evaluate(NAMES_NOW_JS, self.asking_words)
-        for number, name, kind in now or []:
+        now = self.apart(page).evaluate(NAMES_NOW_JS, self.asking_words, self.by_its_number(target) if target else "")
+        for number, name, kind, *look in now or []:
             if number in self.listed:
                 names.setdefault(number, name)
                 kinds.setdefault(number, kind)
+                seen.update({number: self.with_the_frames(page, look[0])} if look else {})
         focus = self.apart(page).evaluate(FOCUS_JS, self.asking_words)
         self.told, self.told_focus = {number: (names[number], kinds[number]) for number in names}, [focus]
         self.listed_on = "" if now is None else page.url
-        return {"url": page.url, "names": names, "kinds": kinds, **({"moved": True} if now is None else {}), **({"focus": focus} if focus else {})}
+        self.is_told_what_is_meant = bool(target or keys)
+        if keys:
+            seen[FOCUS] = self.look_at_the_focus(page)
+        if target:
+            seen.update(self.look_at_words(page, target))
+        looks = {what: [click_rules.mark_of(look["looked"]), click_rules.shortened(look["around"])] for what, look in seen.items() if look}
+        sends = {what: look["sent"] for what, look in seen.items() if look and look["sent"]}
+        details = {what: look["detail"] for what, look in seen.items() if look and look.get("detail")}
+        unseen = [what for what, look in seen.items() if not look]
+        return {"url": page.url, "names": names, "kinds": kinds, "ties": click_rules.TIES, **({"unseen": unseen} if unseen else {}), **({"sends": sends} if sends else {}), **({"details": details} if details else {}), **({"moved": True} if now is None else {}), **({"focus": focus} if focus else {}),
+                **({"looks": looks} if looks else {}), **({"hears_keys": self.hears_keys(page)} if keys else {})}
 
     def handle(self, action, args):
         self.pending_selector = None
@@ -1031,7 +1110,7 @@ class Browser:
         if action == "read":
             return self.snapshot(page)
         if action == LISTED:
-            return self.names_now(page)
+            return self.names_now(page, args.get("target") or "", args.get("keys") or "")
         if action == "click":
             target = self.by_its_number(args["target"])
             self.click(page, self.locate(page, target), target, args.get("approved_press", ""))
@@ -1064,7 +1143,7 @@ class Browser:
             page.wait_for_timeout(600)
             return self.snapshot(page)
         if action == "download":
-            return self.download(page, page_target.read(args["target"]).text)
+            return self.download(page, page_target.read(args["target"]).text, args.get("approved_press", ""))
         if action == "upload":
             path = os.path.expanduser(args["path"])
             if not os.path.isfile(path):
@@ -1218,7 +1297,7 @@ class Browser:
             page.wait_for_timeout(random.randint(2500, 4500))
         return {"title": page.title(), "url": page.url, "posts": posts[:wanted]}
 
-    def download(self, page, target):
+    def download(self, page, target, approved_press=""):
         """Saves a file into ~/Downloads: a URL, or a link on the page (by number or text). It's fetched with the
         browser's own cookies, so files behind a sign-in work; a plain Chrome would open a PDF link in its viewer
         rather than download it. Only a button that isn't a link waits for the browser's own download."""
@@ -1226,9 +1305,11 @@ class Browser:
         url = target if target.startswith(("http://", "https://")) else None
         if url is None:
             element = self.locate(page, target, "downloaded")
+            if mark := click_rules.press_and_mark(approved_press)[1]:
+                self.refuse_what_was_not_agreed((self.what_is_pressed(page, element, is_tied=True) or {}).get("look"), mark, "downloaded")
             href = element.get_attribute("href")
             if not href:
-                self.refuse_another_name(page, element, target, "downloaded")
+                self.refuse_another_name(page, element, target, "downloaded", approved_press)
                 with page.expect_download(timeout=DOWNLOAD_WAIT_MS) as pending:
                     element.click()
                 return self.save(page, pending.value.suggested_filename, pending.value.save_as)

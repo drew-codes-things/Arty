@@ -221,7 +221,7 @@ class WhereItNeverApplies(VoiceTurns):
 
     def test_a_reply_beside_a_mail_a_tool_read_keeps_every_word(self):
         mail = "Hi Morgan, I am writing to enquire whether you could possibly attend the committee meeting that has been arranged for Thursday afternoon."
-        read = ({"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "email_read", "arguments": {"id": "1"}}}]}, {})
+        read = ({"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "email_read", "arguments": {"message": 1}}}]}, {})
         replied = f"Sam's mail:\n\n> {mail}\n\nYou could write:\n\n{DRAFT}"
         with unittest.mock.patch.dict(app_actions.QUIET_RUNNERS, {"email_read": lambda *_: mail}):
             reply = self.turn([{"role": "user", "content": ASK_FOR_A_REPLY}], read, answer(replied))
@@ -245,7 +245,7 @@ class WhereItNeverApplies(VoiceTurns):
 
     def test_the_text_of_a_tool_that_holds_a_mail_a_tool_read_keeps_every_word(self):
         mail = "Sam asked whether the committee could possibly meet again on the Friday afternoon after the garden open day."
-        read = ({"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "email_read", "arguments": {"id": "1"}}}]}, {})
+        read = ({"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "email_read", "arguments": {"message": 1}}}]}, {})
         self.writer.answer = f"{LIKE_ROBIN}\n\n[kept-1]"
         for body in (f"{DRAFT}\n\n{mail}", f"{DRAFT}\n\nSam wrote:\n\n> {mail}"):
             with self.subTest(body[-20:]), unittest.mock.patch.dict(app_actions.QUIET_RUNNERS, {"email_read": lambda *_: mail}):
@@ -403,7 +403,7 @@ class WhereItNeverApplies(VoiceTurns):
 
     def test_a_sentence_from_a_mail_a_tool_read_in_this_turn_keeps_every_word_of_the_reply(self):
         self.writer.answer = nearer_sentences
-        read = ({"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "email_read", "arguments": {"id": "1"}}}]}, {})
+        read = ({"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "email_read", "arguments": {"message": 1}}}]}, {})
         body = DRAFT.replace("in advance.", "in advance. The hall keys are here.")
         with unittest.mock.patch.dict(app_actions.QUIET_RUNNERS, {"email_read": lambda *_: "The hall keys are with the caretaker."}):
             self.assertIn(body, self.turn([{"role": "user", "content": ASK_FOR_A_REPLY}], read, answer(body)))

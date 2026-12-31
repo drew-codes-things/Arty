@@ -179,6 +179,8 @@ def plain_stream_chat(body, on_text, timeout=600, on_thinking=None):
         if handler is not None:
             handler.forget()
     turn_trace.end_if_stopped(trace)
+    if calls and not last.get("done"):
+        raise RuntimeError(engine_guard.STREAM_CUT)
     turn_trace.engine_answered(last)
     return {**last, "message": {"role": "assistant", "content": "".join(content), "tool_calls": calls}}
 
@@ -371,7 +373,7 @@ def sealed_approval(name: str, arguments: dict) -> dict:
     return {sight_risk.APPROVAL: arguments[sight_risk.APPROVAL]} if is_sent_along else {}
 
 
-class ToolHub:
+class ToolList:
     def __init__(self):
         self.tools = []
         self.routes = {}
@@ -409,10 +411,19 @@ class ToolHub:
     def is_silent_about(self, name: str) -> bool:
         return name.startswith(tuple(map(tool_start, self.silent_servers)))
 
+
+class ToolHub(ToolList):
+    def __init__(self, tool_list: ToolList | None = None):
+        super().__init__()
+        self.__dict__ = vars(tool_list or self)
+
     def call(self, name, arguments, limit=TOOL_RESULT_CHARS, home_address="", approved_press=""):
         arguments = arguments or {}
         definition = next((tool for tool in self.tools if tool["function"]["name"] == name), None)
-        arguments = {**tool_arguments.in_the_schema(arguments, definition), **sealed_approval(name, arguments)}
+        given = tool_arguments.in_the_schema(arguments, definition)
+        if missing := tool_arguments.told_what_is_missing(name, given, definition):
+            return missing
+        arguments = {**given, **sealed_approval(name, arguments)}
         beside = {header: value for header, value in ((HOME_ADDRESS_HEADER, home_address), (APPROVED_PRESS_HEADER, approved_press),
                                                           (LAST_SEEN_HEADER, _last_seen.get())) if value}
         with MEMORY_WRITES_LOCK if name in MEMORY_STORE_WRITES else contextlib.nullcontext():
@@ -465,6 +476,7 @@ class ToolHub:
             return reply_steps.failed(f"{TOOL_UNAVAILABLE}{secret_scrub.error_text(error)}")
         text = held_actions.scrubbed_result(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False))
         tell_call_listeners(name, arguments, text)
+        reply_steps.came_back_whole(text)
         return text[:limit]
 
 
@@ -498,7 +510,8 @@ def tell_call_listeners(name, arguments, text: str):
             log.exception("a tool call listener failed after %s", name)
 
 
-hub = ToolHub()
+tool_list = ToolList()
+hub = ToolHub(tool_list)
 
 
 PLAIN_COMPLETION_TOKENS = 1500

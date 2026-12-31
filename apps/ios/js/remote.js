@@ -1,3 +1,5 @@
+import { marked } from "./hiddentext.js";
+
 const SESSION_ID = /^[0-9a-f]{16}$/;
 const UNNAMED_COMPUTER = "A computer";
 const DEFAULT_MODE = "default";
@@ -12,6 +14,7 @@ export const FINISHED_AFTER_MS = 4000;
 const MAX_REMEMBERED_QUESTIONS = 100;
 const NEAR_BOTTOM_PX = 48;
 const MAX_TARGET_CHARS = 80;
+const OUTER_LINE_ENDS = /^\n+|\n+$/g;
 const FAILED_RESULT = /^(Error|Not done)/;
 const STEP_TARGETS = ["path", "pattern", "command", "url", "query", "task", "job", "name"];
 const MCP_TOOL = /^mcp__(.+?)__(.+)$/;
@@ -25,20 +28,20 @@ const NUMBERED = /^\s*\d+[.)]\s+(.*)$/;
 const INLINE = /`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\(([^)\s]+)\)|(https?:[/][/][^\s<>"'`]+)|(^|[^\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?![\w*])/g;
 
 export function sessionTitle(session) {
-  return String(session?.title || computerName(session));
+  return marked(session?.title || computerName(session));
 }
 
 export function sessionDetails(session) {
   const parts = [];
-  if (session?.title && session?.name) parts.push(String(session.name));
-  if (session?.folder && !sessionTitle(session).startsWith(String(session.folder))) parts.push(String(session.folder));
-  if (session?.model) parts.push(String(session.model));
-  parts.push(`${session?.mode || DEFAULT_MODE} mode`);
+  if (session?.title && session?.name) parts.push(marked(session.name));
+  if (session?.folder && !sessionTitle(session).startsWith(marked(session.folder))) parts.push(marked(session.folder));
+  if (session?.model) parts.push(marked(session.model));
+  parts.push(`${marked(session?.mode || DEFAULT_MODE)} mode`);
   return parts.join(" · ");
 }
 
 export function computerName(session) {
-  return String(session?.name || UNNAMED_COMPUTER);
+  return marked(session?.name || UNNAMED_COMPUTER);
 }
 
 export function sessionLine(session) {
@@ -81,7 +84,7 @@ const ACTIONS = {
 
 function unknownAction(tool) {
   const mcp = tool.match(MCP_TOOL);
-  const label = mcp ? `${mcp[2]} from ${mcp[1]}` : tool || "a tool";
+  const label = marked(mcp ? `${mcp[2]} from ${mcp[1]}` : tool || "a tool");
   return { one: () => `Used ${label}`, many: (count) => `Used ${label} ${count} times`, doing: () => `Using ${label}` };
 }
 
@@ -90,12 +93,12 @@ function actionOf(tool) {
 }
 
 function oneLine(text) {
-  const flat = String(text).replace(/\s+/g, " ").trim();
+  const flat = marked(text).replace(/\s+/g, " ").trim();
   return flat.length > MAX_TARGET_CHARS ? `${flat.slice(0, MAX_TARGET_CHARS - 3)}...` : flat;
 }
 
 function fileName(path) {
-  return String(path ?? "").split(/[\\/]/).filter(Boolean).at(-1) ?? "";
+  return marked(String(path ?? "").split(/[\\/]/).filter(Boolean).at(-1));
 }
 
 function parsedInput(text) {
@@ -157,6 +160,10 @@ function shownValue(value) {
 }
 
 export function readableInput(step) {
+  return marked(writtenOut(step));
+}
+
+function writtenOut(step) {
   const { args } = step;
   if (!args) return step.input;
   if (typeof args.command === "string" && step.tool === "run_command") return `$ ${args.command}`;
@@ -227,12 +234,12 @@ function addResult(transcript, tool, text) {
 
 function rememberQuestion(transcript, requestId, text) {
   transcript.questions.delete(requestId);
-  transcript.questions.set(requestId, String(text).split("\n")[0]);
+  transcript.questions.set(requestId, marked(text).split("\n")[0]);
   while (transcript.questions.size > MAX_REMEMBERED_QUESTIONS) transcript.questions.delete(transcript.questions.keys().next().value);
 }
 
 export function answeredLine(event, question) {
-  const by = String(event?.by || THE_COMPUTER);
+  const by = marked(event?.by || THE_COMPUTER);
   const who = by === THE_COMPUTER ? "on the computer" : `by ${by}`;
   return `${event?.allow ? "Allowed" : "Denied"} ${who}${question ? `: ${question}` : ""}`;
 }
@@ -380,14 +387,15 @@ export function markdownBlocks(markdown) {
 }
 
 export function permissionText(request) {
-  const tool = request?.tool ? String(request.tool) : "";
-  if (!tool) return request?.text ? String(request.text) : "Arty wants to use a tool";
-  return `Arty wants to use ${tool}${request?.text ? `: ${request.text}` : ""}`;
+  const tool = marked(request?.tool);
+  const text = marked(request?.text);
+  if (!tool) return text || "Arty wants to use a tool";
+  return `Arty wants to use ${tool}${text ? `: ${text}` : ""}`;
 }
 
 export function permissionPrompt(request) {
-  const [question, ...rest] = String(request?.text ?? "").split("\n");
-  return { heading: permissionText({ tool: request?.tool, text: question }), preview: rest.join("\n").trim() };
+  const [question, ...rest] = marked(request?.text).split("\n");
+  return { heading: permissionText({ tool: request?.tool, text: question }), preview: rest.join("\n").replace(OUTER_LINE_ENDS, "") };
 }
 
 export function openRequests(waiting, events) {

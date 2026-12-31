@@ -15,7 +15,8 @@ It isn't for:
 - someone who wants to install one app and start talking: the brain has to be installed first, and it needs a model
 - a family or a team: it is built for [one owner](limitations.md)
 - anyone who needs answers they can use unchecked: [it can be wrong and sound certain](limitations.md)
-- a computer that can only run a model under about 7B, which is [easier to trick](limitations.md) into a wrong action
+- a computer that can only run a small model, which is [easier to trick](limitations.md) into a wrong action; what any
+  model may do on its own follows from its [check-up](limitations.md), not its size
 
 ## What is different from a paid cloud assistant
 
@@ -74,8 +75,8 @@ In order of how much it hurts a new user, which is a judgement.
    only tested against made-up systems, and what it leaves out still takes the steps in [setup](setup.md), which expect Proxmox.
 2. **Proof on other hardware.** The AMD path has [never run on a real card](setup.md#4-provision).
 3. **Apps that install without a warning.** The Windows installer is not code-signed and the Mac app is not notarised
-   ([desktop](../apps/desktop/README.md)). The iPhone has a Home Screen web app; the native one
-   [has not been compiled yet](../apps/ios-native/README.md).
+   ([desktop](../apps/desktop/README.md)). The iPhone app
+   [has not been compiled yet](../apps/ios-native/README.md), so for now an iPhone uses starfire in its browser.
 4. **Safe settings from the start.** The easy way gives the brain an account of its own. In the full setup it runs as root in
    its container until you [move it to its own account](setup.md#its-own-account), and nightly backups wait until you
    [make a key](setup.md#backups).
@@ -99,5 +100,5 @@ A proposal drawn from the list above, without a date. The next version is done w
 ## Licence
 
 Arty is free to use, change and share, also commercially, under the [Apache License 2.0](../LICENSE), as long as you
-keep its licence and notices and say what you changed; its model engine is a separate project with
-[a stricter licence](how-it-works.md) that allows only noncommercial use and no sharing or changed versions.
+keep its licence and notices and say what you changed. Its model engine is a separate project. Since its release 1.0.0 it is under the
+Apache License 2.0 as well ([how it works](how-it-works.md)).

@@ -413,7 +413,7 @@ class NeverDirectlyCallable(BrowserTestCase):
 
     def test_changing_ones_need_approval_and_count_after_outside_content(self):
         rules = json.loads((Path(brain.__file__).parent / "brain.json").read_text())["approval"]
-        for name in browser_apps.TOOLS - {browser_apps.MESSAGE_TOOL}:
+        for name in browser_apps.TOOLS - {browser_apps.MESSAGE_TOOL, browser_apps.ACCOUNT_TOOL}:
             self.assertTrue(policy.approval_reason(name, {}, {}, rules), name)
             self.assertTrue(policy.matches(name, policy.AFTER_UNTRUSTED), name)
 

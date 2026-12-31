@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import re
 import shlex
@@ -6,6 +7,8 @@ import signal
 import subprocess
 import sys
 import threading
+import time
+import types
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -23,6 +26,7 @@ import arty_code_stand_in  # noqa: E402
 import test_arty_code  # noqa: E402
 
 import arty_code  # noqa: E402
+import arty_code_checks  # noqa: E402
 import arty_code_jobs  # noqa: E402
 import arty_code_server  # noqa: E402
 import arty_code_worker  # noqa: E402
@@ -35,6 +39,8 @@ TEST = ("run_command", {"command": "python3 -m unittest test_app"})
 TEST_FILE = "import unittest\n\nimport app\n\n\nclass Login(unittest.TestCase):\n    def test_it(self):\n        self.assertTrue(app.fixed)\n"
 LIMITS = arty_code_worker.Limits(quiet_seconds=60, total_seconds=60, answer_seconds=60)
 LISTENS = re.compile(r"on (http://127\.0\.0\.1:\d+/v1) ")
+OUTSIDE = ("write_file", {"path": "../neighbour.txt", "content": "x"})
+FAKE_MINUTE_SECONDS = 1
 ASIDE = {"note", "status", "error"}
 
 
@@ -164,6 +170,83 @@ class WithTheRealProgram(test_arty_code.Passing):
                 self.nothing_is_left_running()
                 store.remove_arty_code_tasks(self.job()["chat"])
 
+    def command_lines(self):
+        return b"".join(self.command_line(entry) for entry in Path("/proc").glob("[0-9]*"))
+
+    def command_line(self, entry):
+        try:
+            return (entry / "cmdline").read_bytes()
+        except OSError:
+            return b""
+
+    def files_beside(self, folder):
+        return {path for path in self.projects.rglob("*") if folder not in (path, *path.parents)}
+
+    def test_a_folder_with_spaces_and_other_letters_from_the_chat_to_the_end(self):
+        self.shop = self.shop.rename(self.projects / "B\u00fcro Gr\u00fcn 2")
+        self.config[arty_code.SETTING]["folders"] = [str(self.shop)]
+        self.with_model(READ, EDIT, OUTSIDE, TEST)
+        beside, logged = self.files_beside(self.shop), []
+        noting = logging.Handler()
+        noting.emit = lambda record: logged.append(record.getMessage())
+        logging.getLogger().addHandler(noting)
+        self.addCleanup(logging.getLogger().removeHandler, noting)
+        self.say(f"Fix the login bug in {self.shop.name}")
+        self.answer("approve")
+        doing = threading.Thread(target=arty_code_jobs.step)
+        doing.start()
+        self.until_asked()
+        outside = self.job()["waiting"]
+        self.assertIn("neighbour.txt", outside["message"])
+        command_lines = self.command_lines()
+        self.answer("deny")
+        self.until(lambda: self.job()["status"] == "waiting" and self.job()["waiting"]["card"] != outside["card"])
+        self.answer("approve")
+        done = self.finished(doing)
+        for part in (arty_code_jobs.FINISHED, "`python3 -m unittest test_app` passed", str(self.shop), "1 file changed", arty_code_checks.LOG_WRITTEN):
+            self.assertIn(part, done["result"])
+        self.assertEqual(self.files_beside(self.shop), beside)
+        for key in ((self.home / arty_code_server.KEY_FILE).read_text().strip(), arty_code_model.KEY):
+            self.assertNotIn(key.encode(), command_lines)
+            self.assertNotIn(key, "\n".join([*logged, json.dumps(self.job(), default=str)]))
+        self.nothing_is_left_running()
+
+    def test_a_brain_that_is_killed_half_way(self):
+        self.with_model(READ, EDIT, pause=3)
+        given = [json.dumps(COMMAND), str(self.home), str(self.shop)]
+        brain_process = subprocess.Popen([sys.executable, "-c", test_arty_code.KILLED_BRAIN, *given], cwd=arty_code_server.KEEPER.parent,
+                                         stdout=subprocess.PIPE)
+        self.addCleanup(brain_process.stdout.close)
+        self.assertEqual(brain_process.stdout.readline(), b"at work\n")
+        brain_process.kill()
+        brain_process.wait()
+        self.until(lambda: not self.at_work_in_the_shop())
+        self.assertEqual((self.shop / "app.py").read_text(), "fixed = False\n")
+
+    def test_a_restart_of_the_brain_ends_the_session_on_a_server_of_its_own(self):
+        self.with_model(READ, EDIT, TEST)
+        api = self.serving(self.shop, "--permission-mode", "auto-edit")
+        doing = self.begun()
+        self.until_asked()
+        arty_code_jobs.init()
+        ended = self.finished(doing)
+        self.assertEqual(ended["status"], "failed")
+        self.assertNotIn(arty_code_jobs.FINISHED, ended["result"])
+        self.assertEqual([session["state"] for session in api.asked("GET", arty_code.SESSIONS)["sessions"]], [arty_code_server.ENDED])
+
+    def test_twenty_minutes_with_one_quiet_command(self):
+        began = time.monotonic()
+        clock = types.SimpleNamespace(monotonic=lambda: began + (time.monotonic() - began) * 60 / FAKE_MINUTE_SECONDS)
+        self.with_model(("run_command", {"command": f"sleep {20 * FAKE_MINUTE_SECONDS}", "timeout_seconds": 60}), EDIT)
+        self.enterContext(unittest.mock.patch.object(arty_code_jobs, "LIMITS", arty_code_worker.Limits()))
+        doing = self.begun()
+        self.until_asked()
+        with unittest.mock.patch.object(arty_code_worker, "time", clock):
+            self.answer("approve")
+            done = self.finished(doing)
+        self.assertGreater(time.monotonic() - began, 20 * FAKE_MINUTE_SECONDS)
+        self.assertEqual(done["status"], "done")
+
     def test_huge_output(self):
         (self.shop / "big.txt").write_text("x y z\n" * 400_000)
         self.with_model(("read_file", {"path": "big.txt"}), ("run_command", {"command": "yes abcdefgh | head -c 30000000"}), said=("z" * 900,) * 1000)
@@ -234,7 +317,7 @@ class WithTheRealProgram(test_arty_code.Passing):
         found += [sorted(listed[0]), asked("GET", path), asked("GET", f"{sessions}/nope"), asked("GET", "/nothing"),
                   asked("POST", f"{path}/approvals", {"allow": 1}), asked("POST", f"{path}/approvals", {"request_id": "x", "allow": True}),
                   asked("POST", f"{path}/prompt", {"text": "Read app.py"}), asked("DELETE", path)]
-        self.until(lambda: api.asked("GET", path)["state"] == arty_code_server.ENDED)
+        self.until(lambda: time.sleep(arty_code_server.LOOK_SECONDS) or api.asked("GET", path)["state"] == arty_code_server.ENDED)
         found.append(asked("POST", f"{path}/prompt", {"text": "More"}))
         stranger = arty_code_server.Api(api.address, "w" * 40)
         try:

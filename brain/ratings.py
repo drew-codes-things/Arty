@@ -5,6 +5,7 @@ import time
 
 import held_actions
 import made_things
+import only_talks
 import secret_scrub
 import store
 from api_support import ApiError, list_limit
@@ -79,7 +80,7 @@ def saved_words(text: str) -> str:
 
 
 def rated_turn(config: dict, reply: str, message: str) -> dict | None:
-    wanted_reply, wanted_message = saved_words(held_actions.without_undo_note(reply)), saved_words(message)
+    wanted_reply, wanted_message = saved_words(held_actions.without_undo_note(only_talks.without_the_line(reply))), saved_words(message)
     first = None
     for _, record in zip(range(ARCHIVE_SEARCHED), archive_records(config)):
         if saved_words(record["assistant"]) != wanted_reply:

@@ -13,7 +13,6 @@ ENVIRONMENT = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LC_ALL": "C", "GIT_TERMI
 ONE_FILE_ONLY = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
 WRONG_USE = 129
 NOT_FOUND = 127
-NO_REPOSITORY = b"fatal: not a git repository"
 QUESTIONS = {"config": "what the settings are", "rev-parse": "where its folders and hooks lie", "worktree": "which worktrees there are"}
 TOO_SLOW = "git took too long to answer"
 TOO_LONG = "git's answer is too long"
@@ -29,7 +28,7 @@ class GitFailed(Exception):
     pass
 
 
-class NoRepository(GitFailed):
+class Refused(GitFailed):
     pass
 
 
@@ -76,6 +75,6 @@ def ask(*words: str, git: str = os.devnull, place: str = os.sep, is_one_file_onl
     if status == NOT_FOUND:
         raise GitFailed(MISSING)
     if status or errors:
-        failure = NoRepository if errors.startswith(NO_REPOSITORY) else GitFailed
+        failure = Refused if status else GitFailed
         raise failure(UNANSWERED.format(question=QUESTIONS.get(words[0], words[0])))
     return answer

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -34,6 +33,7 @@ import app.arty.ArtyViewModel
 import app.arty.core.CheckIn
 import app.arty.core.CheckInWaiting
 import app.arty.core.CheckIns
+import app.arty.core.HiddenText
 
 @Composable
 fun CheckInsScreen(vm: ArtyViewModel) {
@@ -55,7 +55,7 @@ fun CheckInsScreen(vm: ArtyViewModel) {
         }
     }
     deleting?.let { checkIn ->
-        AlertDialog(
+        ArtyDialog(
             onDismissRequest = { deleting = null },
             title = { Text("Delete this check-in?") },
             text = { Text("${checkIn.whenText}\n${CheckIns.aboutLine(checkIn)}") },
@@ -101,7 +101,8 @@ private fun CheckInCard(checkIn: CheckIn, vm: ArtyViewModel, onDelete: () -> Uni
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WaitingButtons(waiting: CheckInWaiting, vm: ArtyViewModel) {
-    Text(waiting.title, style = MaterialTheme.typography.titleSmall, color = ArtyColors.Caution, modifier = Modifier.padding(top = 8.dp))
+    Text(HiddenText.marked(waiting.title), style = MaterialTheme.typography.titleSmall, color = ArtyColors.Caution, modifier = Modifier.padding(top = 8.dp))
+    HiddenNote(waiting.title)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         ArtyButton(onClick = { vm.startCheckIn(waiting.id, waiting.due, byCall = false) }) { Text("Start") }
         ArtyQuietButton(onClick = { vm.stepCheckIn(waiting.id, CheckIns.SKIP, waiting.due) }) { Text("Skip") }

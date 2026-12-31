@@ -13,6 +13,7 @@ import models
 import own_web_apps
 import plain_requests
 import settings_file
+import settings_versions
 from own_web_apps import HOME_ASSISTANT, AnsweredWithAnError, NotReached, TooSlow, WebAppError
 
 log = logging.getLogger("brain")
@@ -42,6 +43,8 @@ MOST_ID_CHARS = 255
 MOST_NAMED = 3
 MOST_DEVICES = 60
 MOST_MEMBERS = 60
+MOST_LETTERS_JUDGED = 300_000
+MOST_MEMBERS_LOOKED_AT = 10_000
 MOST_NAME_CHARS = 60
 MOST_FULL_NAME_CHARS = 500
 MOST_STATE_CHARS = 40
@@ -82,12 +85,20 @@ NO_ROOMS = "The rooms couldn't be read just now, so they aren't shown."
 LEFT_OUT = "Some entries of Home Assistant aren't shown ({count}), because what it says about them makes no sense."
 TOO_MANY_TO_SHOW = "Home Assistant has {count} devices. This page shows {shown} of them: the ticked ones, then those Arty could change."
 ONLY_SAVED = "This one is ticked. Its name and what Arty may do with it show once Home Assistant answers."
+CHOICE_LOST = ("The devices ticked here are no longer in Arty's settings file, so nothing is ticked and Arty may use none. Tick them again and "
+               "save.")
+NOTHING_SHOWN = "Nothing is shown as ticked: {error}."
+BAD_IDS = ("Left out, because the list on Arty's server gives them and they aren't ids of devices: {listed}. Change a tick here and save, or "
+           "mend the list with bin/set-own-apps. Until then Arty may refuse what is on that list.")
+NO_ID = "an entry without an id"
+GROUPS_NOT_READ = "Not done: I can't tell which groups {device} is in, as Home Assistant's list can't be read: {error}."
 GONE = "Home Assistant doesn't know this one now, or what it says about it makes no sense. Untick it if it is gone."
 CAN_READ = "Arty can read it."
 CAN_CHANGE = "Arty can read it and, after your yes, {does}."
 NEEDS_A_RANGE = "It can't set degrees without a range, which is set on Arty's server with bin/set-own-apps."
 COVERS = "It also covers {listed}, which needs its own second tick."
 COVERS_UNKNOWN = "It covers something that can't be read, so Arty can't change it."
+COVERS_TOO_MUCH = "The groups and scenes of this home hold too much for this page to look through, so it can't say what this one covers."
 SECOND_TICK = "Arty may also {does}, which can do harm if it goes wrong, so it asks you every time."
 CHANGE_IT = "change it"
 DEVICE_ID = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
@@ -127,6 +138,8 @@ LIGHT, CLIMATE, SCENE, SWITCH, FAN, MEDIA = "light", "climate", "scene", "switch
 EVERYDAY_KINDS = frozenset({LIGHT, CLIMATE, SWITCH, FAN, MEDIA})
 GROUP = "group"
 COLLECTIONS = frozenset({SCENE, GROUP})
+MEMBER_LISTS = ("entity_id", "group_members")
+NEEDED_OF_A_LISTED_ONE = ("friendly_name", "device_class", "hvac_modes", *MEMBER_LISTS)
 SAYS_WHAT_IT_IS = {
     LIGHT: re.compile(r"\b(?:lights?|lighting|backlight|lamps?|lanterns?|leds?|candles?|bulbs?|licht(?:er)?|lampen|leuchten?"
                       r"|lumieres?|luz|luces|luzes|luc[ei]|lampes?|lampar(?:a|as)|lampad[ae]|verlichting)\b"),
@@ -140,6 +153,7 @@ PLAIN_CLASSES = (None, "", SWITCH)
 MEDIA_CLASSES = (None, "", "tv", "speaker", "receiver", "projector")
 NEVER_HEATS = ("off", "cool", "dry", "fan_only")
 ONLY_READ_KINDS = frozenset({"sensor", "binary_sensor", "weather", "person", "device_tracker", "sun", "zone", "calendar", "event"})
+HOLD_NO_DEVICES = ONLY_READ_KINDS | {SCENE}
 UNSURE_STATES = frozenset({"", "unknown", "unavailable"})
 TURN_ON, TURN_OFF, BRIGHTNESS, TEMPERATURE, RUN = "on", "off", "brightness", "temperature", "run"
 PLAY, PAUSE, VOLUME = "play", "pause", "volume"
@@ -281,9 +295,9 @@ def _listed_devices(setting: str) -> list[str]:
 
 
 def _choice_in(config: dict) -> dict[str, str] | None:
-    chosen = config.get(APP_SETTING)
-    if chosen is None:
-        return None
+    if APP_SETTING not in config:
+        return {} if settings_versions.was_saved_in_the_apps(APP_SETTING) else None
+    chosen = config[APP_SETTING]
     if not isinstance(chosen, dict) or len(chosen) > MOST_DEVICES or \
             any(not is_device_id(device) or tick not in TICKS for device, tick in chosen.items()):
         raise WebAppError(f"{APP_SETTING} in brain.json isn't a choice Arty can read. The user can make it again in the app, under {PAGE}")
@@ -293,9 +307,7 @@ def _choice_in(config: dict) -> dict[str, str] | None:
 def _choice_in_the_app() -> dict[str, str] | None:
     try:
         return _choice_in(settings_file.read(models.CONFIG_FILE))
-    except settings_file.MissingSettingsFile:
-        return None
-    except settings_file.UnreadableSettingsFile as error:
+    except (settings_file.UnreadableSettingsFile, settings_versions.UnreadableVersions) as error:
         raise WebAppError(str(error)) from None
 
 
@@ -304,11 +316,24 @@ def shown_choice(config: dict) -> dict[str, str]:
         chosen = _choice_in(config)
         if chosen is not None:
             return chosen
-        turned_on = _listed_devices(CHANGES_SETTING)
-        return {device: MAY_CHANGE if device in turned_on else MAY_USE for device in _listed_devices(DEVICES_SETTING)}
+        turned_on = _listed(CHANGES_SETTING)
+        return {device: MAY_CHANGE if device in turned_on else MAY_USE for device in _listed(DEVICES_SETTING) if is_device_id(device)}
     except (WebAppError, OSError, UnicodeDecodeError) as error:
         log.warning("home: the picked devices can't be read, so none are shown as ticked: %s", error)
         return {}
+
+
+def _why_ticks_are_missing() -> str:
+    try:
+        config = settings_file.read(models.CONFIG_FILE)
+        if _choice_in(config) is not None:
+            return "" if APP_SETTING in config else CHOICE_LOST
+        bad = dict.fromkeys(item for setting in (DEVICES_SETTING, CHANGES_SETTING) for item in _listed(setting) if not is_device_id(item))
+    except (WebAppError, settings_versions.UnreadableVersions) as error:
+        return NOTHING_SHOWN.format(error=error)
+    except (OSError, UnicodeDecodeError):
+        return ""
+    return BAD_IDS.format(listed=_first_few([_shown(item, MOST_NAME_CHARS) or "?" for item in bad])) if bad else ""
 
 
 def picked_devices() -> list[str]:
@@ -341,6 +366,11 @@ def _shown(value, limit: int) -> str:
     return " ".join(NOT_IN_A_NAME.sub(" ", text).split())[:limit].strip()
 
 
+def _first_few(items: list[str]) -> str:
+    more = [f"{len(items) - MOST_NAMED} more"] if len(items) > MOST_NAMED else []
+    return " and ".join([*items[:MOST_NAMED], *more])
+
+
 def _attributes(state: dict) -> dict:
     return state["attributes"]
 
@@ -367,12 +397,14 @@ def _volume_percent(state: dict) -> int | None:
     return None if level is None else round(level * 100)
 
 
+def _has_an_odd_name(details: dict) -> bool:
+    name = details.get("friendly_name")
+    return name is not None and not (isinstance(name, str) and len(name) <= MOST_FULL_NAME_CHARS)
+
+
 def _is_odd(state: dict) -> bool:
     details = state.get("attributes")
-    if not isinstance(state.get("state"), str) or not isinstance(details, dict):
-        return True
-    name = details.get("friendly_name")
-    if name is not None and not (isinstance(name, str) and len(name) <= MOST_FULL_NAME_CHARS):
+    if not isinstance(state.get("state"), str) or not isinstance(details, dict) or _has_an_odd_name(details):
         return True
     return any(details.get(key) is not None and not _is_between(details[key], *limits) for key, limits in NUMBERS_IN_RANGE.items())
 
@@ -454,9 +486,28 @@ def home_devices(arguments: dict) -> str:
     return f"{HOME_TEXT_IS_DATA}\n" + "\n".join(lines)
 
 
+def _member_lists(device: str) -> tuple[str, ...]:
+    return MEMBER_LISTS if kind_of(device) == MEDIA else MEMBER_LISTS[:1]
+
+
+def _says_what_it_holds(device: str, state: dict) -> bool:
+    return any(_attributes(state).get(holds) is not None for holds in _member_lists(device))
+
+
+def _may_hold_devices(device: str, state: dict) -> bool:
+    return kind_of(device) not in HOLD_NO_DEVICES and _says_what_it_holds(device, state)
+
+
+def _members_to_reach(device: str, state: dict) -> list[str]:
+    listed = (_attributes(state).get(holds) for holds in _member_lists(device))
+    if any(isinstance(members, list) and len(members) > MOST_MEMBERS + 1 for members in listed):
+        raise WebAppError(f"Not done: {device} covers more than {MOST_MEMBERS} devices.")
+    return _members(device, state)
+
+
 def _members(device: str, state: dict) -> list[str]:
     listed = []
-    for holds in ("entity_id", "group_members") if kind_of(device) == MEDIA else ("entity_id",):
+    for holds in _member_lists(device):
         members = _attributes(state).get(holds)
         if members is None:
             continue
@@ -467,7 +518,7 @@ def _members(device: str, state: dict) -> list[str]:
 
 
 def _everything_reached(read: Callable[[str], dict], device: str, state: dict) -> dict[str, dict]:
-    reached, waiting = {device: state}, _members(device, state)
+    reached, waiting = {device: state}, _members_to_reach(device, state)
     while waiting:
         member = waiting.pop()
         if member in reached:
@@ -478,7 +529,7 @@ def _everything_reached(read: Callable[[str], dict], device: str, state: dict) -
             reached[member] = read(member)
         except WebAppError as error:
             raise WebAppError(f"Not done: {device} covers {member}, which can't be read, so I can't tell what would change: {error}.") from None
-        waiting.extend(_members(member, reached[member]))
+        waiting.extend(_members_to_reach(member, reached[member]))
     return reached
 
 
@@ -554,14 +605,78 @@ def is_risky(device: str, state: dict) -> bool:
     return kind == SWITCH and HARMLESS_ON_A_SWITCH.search(_described(device, state)) is None
 
 
-def _held_by_a_risky_group(settings, reached: dict[str, dict]) -> set[str]:
-    others = [device for device in picked_devices() if kind_of(device) == GROUP and device not in reached]
-    return _held_in({**reached, **{device: state for device, state in _found_devices(settings, others) if isinstance(state, dict)}})
+@dataclass(frozen=True)
+class WholeList:
+    states: dict[str, dict]
+    odd_holders: dict[str, dict]
+    unclear: tuple[str, ...]
+    left_out: int
 
 
-def _held_in(states: dict[str, dict]) -> set[str]:
-    return {member for group, state in states.items() if kind_of(group) == GROUP and _has_a_risky_name(group, state)
-            for member in _members(group, state)}
+def _with_text_as_a_list(state: dict) -> dict:
+    details = _attributes(state)
+    read = {holds: list(filter(None, DEVICE_SPLIT.split(details[holds]))) or details[holds]
+            for holds in MEMBER_LISTS if isinstance(details.get(holds), str)}
+    return {**state, "attributes": {**details, **read}}
+
+
+class WholeHome:
+    def __init__(self, states: dict[str, dict], odd_holders: dict[str, dict]):
+        self.states = states
+        self._known = {**odd_holders, **states}
+        self._letters_left, self._members_left = MOST_LETTERS_JUDGED, MOST_MEMBERS_LOOKED_AT
+        self._judged = {}
+        self.held, self.unreadable = self._held_by_risky_groups()
+
+    @property
+    def is_looked_through(self) -> bool:
+        return self._members_left <= 0
+
+    def look_at(self, member: str) -> dict:
+        self._members_left -= 1
+        if member not in self.states:
+            raise WebAppError(NOT_KNOWN)
+        return self.states[member]
+
+    def is_dangerous(self, device: str) -> bool:
+        if device not in self._judged:
+            self._judged[device] = device in self.held or self._is_judged(is_risky, device)
+        return self._judged[device]
+
+    def _is_judged(self, risk: Callable[[str, dict], bool], device: str) -> bool:
+        state = self._known[device]
+        if _has_an_odd_name(_attributes(state)):
+            return True
+        self._letters_left -= len(device) + len(_attributes(state).get("friendly_name") or "")
+        return self._letters_left < 0 or risk(device, state)
+
+    def _is_a_group(self, device: str) -> bool:
+        return device in self._known and _may_hold_devices(device, self._known[device])
+
+    def _held_by_risky_groups(self) -> tuple[set[str], list[str]]:
+        held, unreadable = set(), []
+        waiting = [device for device in self._known if self._is_a_group(device) and self._is_judged(_has_a_risky_name, device)]
+        while waiting:
+            group = waiting.pop()
+            try:
+                new = set(_members(group, _with_text_as_a_list(self._known[group]))) - held
+            except WebAppError:
+                unreadable.append(group)
+                continue
+            held |= new
+            waiting.extend(filter(self._is_a_group, new))
+        return held, sorted(set(unreadable))
+
+
+def _held_by_a_risky_group(settings, device: str, reached: dict[str, dict]) -> set[str]:
+    try:
+        listed = every_holder(settings)
+    except WebAppError as error:
+        raise WebAppError(GROUPS_NOT_READ.format(device=device, error=error)) from None
+    home = WholeHome({**listed.states, **reached}, listed.odd_holders)
+    if unreadable := [*home.unreadable, *listed.unclear]:
+        raise WebAppError(f"Not done: {_first_few([_shown(one, MOST_ID_CHARS) for one in unreadable])} covers something that can't be read, so I can't tell what would change.")
+    return home.held
 
 
 def _percent(value, what: str, lowest: int) -> int:
@@ -711,7 +826,7 @@ def prepare_home_control(arguments: dict) -> Change:
     action = str(arguments.get("action") or "").strip().lower()
     step = _step(device, state, action, arguments.get("value"))
     reached = _everything_reached(lambda member: _read(settings, member), device, state)
-    held = _held_by_a_risky_group(settings, reached)
+    held = _held_by_a_risky_group(settings, device, reached)
     risky = [one for one, found in reached.items() if one in held or is_risky(one, found)]
     has_a_range = action == TEMPERATURE and device in picked_ranges()
     _refuse_what_is_only_read([one for one in risky if one != device or not has_a_range])
@@ -776,18 +891,51 @@ def is_offered_in(telling: tuple, question: str) -> bool:
     return any(_offers(text, action, value) for text in _with_the_device_marked(question, device, name))
 
 
-def _every_state(settings) -> tuple[dict[str, dict], int]:
-    found = own_web_apps.call(settings, "GET", ALL_STATES_PATH, seconds=LIST_SECONDS)
-    if not isinstance(found, list):
-        raise WebAppError(NOT_A_LIST)
-    states = {one["entity_id"]: one for one in found if isinstance(one, dict) and is_device_id(one.get("entity_id")) and not _is_odd(one)}
-    return states, len(found) - len(states)
+def _needed(one) -> tuple[str, dict | None, bool]:
+    one = one if isinstance(one, dict) else {}
+    device, details = one.get("entity_id"), one.get("attributes")
+    needed = {name: details[name] for name in NEEDED_OF_A_LISTED_ONE if details.get(name) is not None} if isinstance(details, dict) else None
+    return device if isinstance(device, str) else NO_ID, needed, not is_device_id(device) or _is_odd(one)
+
+
+def _is_unclear(device: str, details: dict | None) -> bool:
+    if details is None:
+        return kind_of(device) not in HOLD_NO_DEVICES
+    return device == NO_ID and _may_hold_devices(device, {"attributes": details})
+
+
+def _needed_of_a_holder(one) -> tuple[str, dict | None, bool] | None:
+    device, details, is_odd = _needed(one)
+    is_needed = _is_unclear(device, details) or details is not None and _may_hold_devices(device, {"attributes": details})
+    return (device, details, is_odd) if is_needed else None
+
+
+def _whole_list(settings, keep: Callable) -> WholeList:
+    try:
+        found = own_web_apps.each_of_a_list(settings, ALL_STATES_PATH, keep, seconds=LIST_SECONDS)
+    except own_web_apps.NotAList:
+        raise WebAppError(NOT_A_LIST) from None
+    entries = list(filter(None, found))
+    states = {device: {"attributes": details} for device, details, is_odd in entries if not is_odd}
+    odd = [(device, details) for device, details, is_odd in entries if is_odd]
+    unclear = tuple(device for device, details in odd if _is_unclear(device, details))
+    odd_holders = {device: {"attributes": details} for device, details in odd if details is not None and not _is_unclear(device, details)}
+    return WholeList(states, odd_holders, unclear, len(entries) - len(states))
+
+
+def every_state(settings) -> WholeList:
+    return _whole_list(settings, _needed)
+
+
+def every_holder(settings) -> WholeList:
+    return _whole_list(settings, _needed_of_a_holder)
 
 
 def _rooms(settings) -> tuple[dict[str, str], str]:
     try:
         found = own_web_apps.call(settings, "POST", TEMPLATE_PATH, {"template": ROOMS_TEMPLATE}, seconds=ROOMS_SECONDS)
-        return {device: _shown(room, MOST_NAME_CHARS) for room, devices in found for device in _as_list(devices) if isinstance(device, str)}, ""
+        return {device: name for room, devices in found for name in [_shown(room, MOST_NAME_CHARS)]
+                for device in _as_list(devices) if isinstance(device, str)}, ""
     except AnsweredWithAnError as answered:
         return {}, ROOMS_NEED_AN_ADMINISTRATOR if answered.status in REFUSED_STATUSES else NO_ROOMS
     except (WebAppError, TypeError, ValueError):
@@ -822,28 +970,26 @@ def _does(actions) -> str:
     return f"{', '.join(first)} and {last}" if first else last
 
 
-def _what_it_covers(device: str, states: dict[str, dict], held: set[str]) -> str:
-    def known(member: str) -> dict:
-        if member not in states:
-            raise WebAppError(NOT_KNOWN)
-        return states[member]
+def _what_it_covers(device: str, home: WholeHome) -> str:
+    state = home.states[device]
+    if home.is_looked_through and _says_what_it_holds(device, state):
+        return COVERS_TOO_MUCH
     try:
-        reached = _everything_reached(known, device, states[device])
-        risky = sorted(member for member, state in reached.items() if member != device and (member in held or is_risky(member, state)))
+        reached = _everything_reached(home.look_at, device, state)
+        risky = sorted(member for member in reached if member != device and home.is_dangerous(member))
     except WebAppError:
         return COVERS_UNKNOWN
-    more = [f"{len(risky) - MOST_NAMED} more"] if len(risky) > MOST_NAMED else []
-    return COVERS.format(listed=" and ".join([*risky[:MOST_NAMED], *more])) if risky else ""
+    return COVERS.format(listed=_first_few(risky)) if risky else ""
 
 
-def _what_arty_may_do(device: str, states: dict[str, dict], held: set[str], ranges: dict) -> tuple[str, str]:
+def _what_arty_may_do(device: str, home: WholeHome, ranges: dict) -> tuple[str, str]:
     actions = actions_for(device)
     if not actions:
         return CAN_READ, ""
-    covers = _what_it_covers(device, states, held)
-    if covers == COVERS_UNKNOWN:
+    covers = _what_it_covers(device, home)
+    if covers in (COVERS_UNKNOWN, COVERS_TOO_MUCH):
         return f"{CAN_READ} {covers}", ""
-    if device not in held and not is_risky(device, states[device]):
+    if not home.is_dangerous(device):
         return " ".join(filter(None, (CAN_CHANGE.format(does=_does(actions)), covers))), ""
     may = CAN_READ
     if device in ranges:
@@ -867,20 +1013,12 @@ def _ranges_or_none() -> dict:
         return {}
 
 
-def _held_by_what_is_ticked(chosen: dict[str, str], states: dict[str, dict]) -> set[str]:
-    held = set()
-    for device in chosen.keys() & states.keys():
-        try:
-            held |= _held_in({device: states[device]})
-        except WebAppError as error:
-            log.warning("home: a ticked group can't be read: %s", error)
-    return held
-
-
-def _rows(chosen: dict[str, str], states: dict[str, dict], shown: list[str], rooms: dict[str, str]) -> list[dict]:
-    held, ranges = _held_by_what_is_ticked(chosen, states), _ranges_or_none()
+def _rows(chosen: dict[str, str], listed: WholeList, shown: list[str], rooms: dict[str, str]) -> list[dict]:
+    states, home, ranges = listed.states, WholeHome(listed.states, listed.odd_holders), _ranges_or_none()
+    if home.unreadable:
+        log.warning("home: groups that can do harm can't be read: %s", _first_few([_shown(one, MOST_ID_CHARS) for one in home.unreadable]))
     rows = [_row(device, chosen.get(device), _name(device, states[device]), rooms.get(device, ""), _kind_words(device, states[device]),
-                 *_what_arty_may_do(device, states, held, ranges)) for device in shown]
+                 *_what_arty_may_do(device, home, ranges)) for device in shown]
     rows += [_unread_row(device, chosen[device], GONE) for device in chosen if device not in states]
     return sorted(rows, key=lambda row: (not row["room"], row["room"].casefold(), row["name"].casefold(), row["id"]))
 
@@ -890,7 +1028,8 @@ def _unread_row(device: str, tick: str, why: str) -> dict:
 
 
 def _no_list(chosen: dict[str, str], why: str) -> dict:
-    return {"home_answers": False, "why_no_list": why, "notes": [], "devices": [_unread_row(device, chosen[device], ONLY_SAVED) for device in chosen]}
+    return {"home_answers": False, "why_no_list": why, "notes": list(filter(None, [_why_ticks_are_missing()])),
+            "devices": [_unread_row(device, chosen[device], ONLY_SAVED) for device in chosen]}
 
 
 def page_of(chosen: dict[str, str]) -> dict:
@@ -898,17 +1037,18 @@ def page_of(chosen: dict[str, str]) -> dict:
         settings = own_web_apps.load_settings(HOME_ASSISTANT)
         if settings is None:
             return _no_list(chosen, NOT_SET_UP_YET)
-        states, odd = _every_state(settings)
+        listed = every_state(settings)
     except WebAppError as error:
         return _no_list(chosen, _why_no_list(error))
     except (OSError, UnicodeDecodeError) as error:
         log.warning("home: the address and key of Home Assistant can't be read: %s", type(error).__name__)
         return _no_list(chosen, NO_LIST.format(error=UNREADABLE_KEY_FILE))
     rooms, no_rooms = _rooms(settings)
+    states, odd = listed.states, listed.left_out
     shown = sorted(states, key=lambda device: (device not in chosen, not actions_for(device), device))[:MOST_SHOWN]
-    notes = [no_rooms, LEFT_OUT.format(count=odd) if odd else "",
+    notes = [_why_ticks_are_missing(), no_rooms, LEFT_OUT.format(count=odd) if odd else "",
              TOO_MANY_TO_SHOW.format(count=len(states), shown=len(shown)) if len(states) > len(shown) else ""]
-    return {"home_answers": True, "why_no_list": "", "notes": [note for note in notes if note], "devices": _rows(chosen, states, shown, rooms)}
+    return {"home_answers": True, "why_no_list": "", "notes": [note for note in notes if note], "devices": _rows(chosen, listed, shown, rooms)}
 
 
 RUNNERS = {"home_devices": home_devices}

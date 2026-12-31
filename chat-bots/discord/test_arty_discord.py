@@ -2,6 +2,7 @@ import importlib
 import json
 import os
 import sys
+import threading
 import types
 import unittest.mock
 
@@ -78,15 +79,13 @@ def test_each_message_goes_to_the_brain_with_the_time_it_was_sent(bot, monkeypat
     assert [message.get("time") for message in asked[1][1:]] == [1_796_000_000, 1_796_000_000, 1_796_259_200]
 
 
-def test_a_shared_channel_and_a_passed_on_message_are_named_to_the_brain(bot, monkeypatch):
+def test_a_passed_on_message_is_named_to_the_brain(bot, monkeypatch):
     asked = []
     monkeypatch.setattr(bot, "ask_brain", lambda messages, chat: asked.append(messages[0]["content"]) or "Hi.")
     bot.asyncio.run(bot.answer("dm", "hello"))
-    bot.asyncio.run(bot.answer("channel", "hello", shared=True))
     bot.asyncio.run(bot.answer("menu", "explain this", passes_on=True))
     assert asked[0] == bot.DISCORD_NOTE
-    assert bot.SHARED_PLACE_NOTE in asked[1] and bot.OTHER_PERSON_NOTE not in asked[1]
-    assert bot.OTHER_PERSON_NOTE in asked[2] and bot.SHARED_PLACE_NOTE not in asked[2]
+    assert bot.OTHER_PERSON_NOTE in asked[1]
 
 
 def test_a_passed_on_message_stays_marked_in_the_chat_history(bot, monkeypatch):
@@ -311,7 +310,7 @@ class GroupBrain:
             (self.on.add if body["on"] else self.on.discard)(body["group"])
             return 200, {"on": body["on"], "changed": changed}
         assert (method, path) == ("POST", "/v1/groups/chat")
-        if body["group"] not in self.on:
+        if body["group"] not in self.on and not body["from_owner"]:
             return 409, {}
         self.asked.append(body)
         self.while_asked()
@@ -326,8 +325,18 @@ class Typing:
         return False
 
 
+SENT = types.SimpleNamespace(id=0)
+
+
 class DirectChannel:
-    pass
+    id, typing = 5000, Typing
+
+    def __init__(self):
+        self.send = unittest.mock.AsyncMock(return_value=SENT)
+
+
+def alone_with_the_bot():
+    return {"channel": DirectChannel(), "guild": None}
 
 
 class Refused(Exception):
@@ -368,13 +377,16 @@ def group_bot(monkeypatch, tmp_path):
     client.get_guild = lambda guild_id: module.server if guild_id == 900 else None
     module.brain, module.clock = GroupBrain(CHANNEL_GROUP), [1000.0]
     module.groups_with_memory.add(CHANNEL_GROUP)
-    module.owner_chats = []
+    module.owner_chats, module.private = [], types.SimpleNamespace(send=unittest.mock.AsyncMock())
+    module.private.get_partial_message = lambda number: types.SimpleNamespace(channel=module.private)
+    client.fetch_user = unittest.mock.AsyncMock(return_value=types.SimpleNamespace(create_dm=unittest.mock.AsyncMock(return_value=module.private)))
     monkeypatch.setattr(module, "brain_call", module.brain)
     monkeypatch.setattr(module, "ask_brain", lambda messages, channel_key: module.owner_chats.append(messages) or "As before.")
     monkeypatch.setattr(module, "CARD_RETRY_SECONDS", 0)
     monkeypatch.setattr(module, "time", types.SimpleNamespace(monotonic=lambda: module.clock[0], time=lambda: module.clock[0]))
     monkeypatch.setattr(module, "GROUP_CHECKS_FILE", tmp_path / "group-checks.json")
     monkeypatch.setattr(module, "UNANSWERED_FILE", tmp_path / "unanswered.json")
+    monkeypatch.setattr(module, "OWED_FILE", tmp_path / "answers-to-send.json")
     yield module
     sys.modules.pop("arty_discord", None)
 
@@ -382,8 +394,9 @@ def group_bot(monkeypatch, tmp_path):
 def run(group_bot, step):
     async def until_closed():
         result = await step
-        while group_bot.closing:
-            await group_bot.asyncio.gather(*group_bot.closing)
+        while group_bot.closing or group_bot.going_on:
+            await group_bot.asyncio.gather(*group_bot.closing, *group_bot.going_on)
+            await group_bot.asyncio.sleep(0)
         return result
 
     return group_bot.asyncio.run(until_closed())
@@ -402,7 +415,7 @@ def written(group_bot, text, author=SAM, **more):
     channel = types.SimpleNamespace(id=901, typing=Typing, send=unittest.mock.AsyncMock())
     fields = {"author": person(author), "webhook_id": None, "channel": channel, "guild": group_bot.server,
               "mentions": [group_bot.client.user], "content": f"<@1> {text}", "message_snapshots": [], "reference": None, "id": 77,
-              "reply": unittest.mock.AsyncMock(), "type": "MessageType.default", "attachments": []}
+              "reply": unittest.mock.AsyncMock(return_value=SENT), "type": "MessageType.default", "attachments": []}
     return types.SimpleNamespace(**{**fields, **more})
 
 
@@ -412,9 +425,15 @@ def say(group_bot, text, author=SAM, **more):
     return [call.args[0] for call in message.reply.await_args_list]
 
 
+def command_of(group_bot, user, in_private=False, **fields):
+    return types.SimpleNamespace(**{
+        "id": 78, "user": person(user), "guild": None if in_private else group_bot.server, "channel_id": 901, "followup": types.SimpleNamespace(send=unittest.mock.AsyncMock(return_value=SENT)),
+        "response": unittest.mock.AsyncMock(), "delete_original_response": unittest.mock.AsyncMock(),
+        "context": types.SimpleNamespace(guild=not in_private, dm_channel=in_private, private_channel=False), **fields})
+
+
 def use_command(group_bot, command, user, *args, in_private=False, **options):
-    interaction = types.SimpleNamespace(user=person(user), guild=None if in_private else group_bot.server, channel_id=901,
-                                        followup=unittest.mock.AsyncMock(), response=unittest.mock.AsyncMock())
+    interaction = command_of(group_bot, user, in_private)
     run(group_bot, command(interaction, *args, **options))
     return interaction
 
@@ -446,8 +465,7 @@ def test_the_bot_vouches_only_for_what_it_knows_was_typed(group_bot, monkeypatch
     monkeypatch.setattr(group_bot.arty_bot, "upload_to_brain", lambda *upload: "brain-a")
     say(group_bot, "yes", **more)
     assert [asked["own_words"] for asked in group_bot.brain.asked] == [is_vouched_for]
-    switch_off_everywhere(group_bot)
-    say(group_bot, "yes", OWNER, **more)
+    say(group_bot, "yes", OWNER, **alone_with_the_bot(), **more)
     assert [messages[-1].get("own_words", False) for messages in group_bot.owner_chats] == [is_vouched_for]
 
 
@@ -456,23 +474,23 @@ def replying_to(text, author):
 
 
 def test_the_brain_is_told_when_an_answer_is_not_to_artys_last_message(group_bot):
-    switch_off_everywhere(group_bot)
     arty_id = group_bot.client.user.id
-    say(group_bot, "hello", OWNER)
+    say(group_bot, "hello", OWNER, **alone_with_the_bot())
     [key] = group_bot.histories
     question = "Shall I delete the gym note?"
     for reference, answers_another in ((None, False), (replying_to(question, arty_id), False), (replying_to("Shall I delete ~/old?", arty_id), True),
                                        (replying_to(question, SAM), True), (types.SimpleNamespace(type="MessageReferenceType.default", resolved=None), True)):
         group_bot.histories[key] = [{"role": "user", "content": "notes?"}, {"role": "assistant", "content": question}]
-        say(group_bot, "yes", OWNER, reference=reference)
+        say(group_bot, "yes", OWNER, **alone_with_the_bot(), reference=reference)
         assert group_bot.owner_chats[-1][-1].get("answers_another", False) is answers_another
 
 
 def test_the_command_is_vouched_for_and_another_message_is_not(group_bot):
-    switch_off_everywhere(group_bot)
-    use_command(group_bot, group_bot.arty, OWNER, "yes")
-    use_command(group_bot, group_bot.ask_about_message, OWNER, written(group_bot, "yes"))
+    for in_private in (True, False):
+        use_command(group_bot, group_bot.arty, OWNER, "yes", in_private=in_private)
+        use_command(group_bot, group_bot.ask_about_message, OWNER, written(group_bot, "yes"), in_private=in_private)
     assert ["own_words" in messages[-1] for messages in group_bot.owner_chats] == [True, False]
+    assert [asked["own_words"] for asked in group_bot.brain.asked] == [True, False]
 
 
 def test_the_owner_in_a_group_with_group_memory_is_one_more_person(group_bot):
@@ -482,10 +500,10 @@ def test_the_owner_in_a_group_with_group_memory_is_one_more_person(group_bot):
     assert group_bot.owner_chats == []
 
 
-def test_the_owners_private_reply_stays_as_before(group_bot):
-    use_command(group_bot, group_bot.arty, OWNER, "hello", private=True)
-    assert group_bot.brain.asked == []
-    assert len(group_bot.owner_chats) == 1
+def test_the_owners_private_reply_in_a_server_is_heard_by_others_too(group_bot):
+    interaction = use_command(group_bot, group_bot.arty, OWNER, "hello", private=True)
+    assert told(interaction) == [("Reply 1", True)]
+    assert [asked["private"] for asked in group_bot.brain.asked] == [True] and group_bot.owner_chats == []
 
 
 def test_what_someone_says_privately_is_marked_and_left_out_of_the_conversation(group_bot):
@@ -506,14 +524,15 @@ def test_with_group_memory_off_strangers_cause_no_call_and_no_reply(group_bot):
     group_bot.server.fetch_member.assert_not_awaited()
 
 
-def test_with_group_memory_off_the_owner_is_answered_as_before_even_with_the_group_routes_down(group_bot):
+def test_with_group_memory_off_the_owner_is_answered_as_one_whom_others_hear(group_bot):
     switch_off_everywhere(group_bot)
-    group_bot.brain.failures = 99
-    assert say(group_bot, "hello", OWNER) == ["As before."]
+    assert say(group_bot, "hello", OWNER) == ["Reply 1"]
     interaction = use_command(group_bot, group_bot.arty, OWNER, "hello")
     interaction.response.defer.assert_awaited_once_with(ephemeral=False, thinking=True)
-    assert group_bot.owner_chats[0][0]["content"].endswith(group_bot.SHARED_PLACE_NOTE)
-    assert group_bot.brain.calls == []
+    assert told(interaction) == [("Reply 2", False)]
+    group_bot.brain.failures = 99
+    assert say(group_bot, "hello", OWNER) == [group_bot.GROUP_ANSWER_FAILED]
+    assert [asked["from_owner"] for asked in group_bot.brain.asked] == [True, True] and group_bot.owner_chats == []
 
 
 def test_a_group_the_brain_switched_off_goes_quiet_for_strangers(group_bot):
@@ -523,13 +542,61 @@ def test_a_group_the_brain_switched_off_goes_quiet_for_strangers(group_bot):
     assert (group_bot.groups_with_memory, group_bot.group_histories) == (set(), {})
 
 
-def test_a_group_the_brain_switched_off_goes_back_to_the_owner(group_bot):
+def told_in_private(group_bot):
+    return [call.args[0] for call in group_bot.private.send.await_args_list]
+
+
+def test_in_a_group_the_brain_switched_off_the_owner_gets_nothing_private_and_strangers_a_refusal(group_bot):
     group_bot.brain.on.clear()
-    assert say(group_bot, "hello", OWNER) == ["As before."]
-    group_bot.groups_with_memory.add(CHANNEL_GROUP)
-    assert told(use_command(group_bot, group_bot.arty, OWNER, "hello"))[0][0] == "As before."
-    group_bot.groups_with_memory.add(CHANNEL_GROUP)
-    assert told(use_command(group_bot, group_bot.arty, SAM, "hello"))[0][0] == group_bot.NOT_YOURS
+    assert say(group_bot, "hello", OWNER) == ["Reply 1"] and group_bot.owner_chats == []
+    assert told(use_command(group_bot, group_bot.arty, SAM, "hello")) == [(group_bot.NOT_YOURS, False)]
+    assert (told_in_private(group_bot), group_bot.groups_with_memory) == ([], set())
+
+
+@pytest.mark.parametrize("closes_at", [0, 1, 2])
+@pytest.mark.parametrize("opens_again", [False, True])
+@pytest.mark.parametrize("user", [OWNER, SAM])
+def test_a_command_whose_group_closes_gets_no_further_part(group_bot, monkeypatch, user, opens_again, closes_at):
+    monkeypatch.setattr(group_bot, "chunks", lambda text: ["one", "two"])
+    in_a_thread = group_bot.asyncio.to_thread
+
+    async def close():
+        await group_bot.set_group(CHANNEL_GROUP, False)
+        if opens_again:
+            await group_bot.set_group(CHANNEL_GROUP, True)
+
+    async def to_thread(function, *given):
+        if function is group_bot.ask_in_group and closes_at == 0:
+            await close()
+        return await in_a_thread(function, *given)
+
+    async def send(part, **more):
+        if part == {1: "one", 2: "two"}.get(closes_at):
+            await group_bot.asyncio.wait([group_bot.asyncio.create_task(close())])
+
+    monkeypatch.setattr(group_bot, "asyncio", types.SimpleNamespace(**{**vars(group_bot.asyncio), "to_thread": to_thread}))
+    monkeypatch.setattr(group_bot, "in_a_thread_for", lambda user, function, *given: to_thread(function, *given))
+    monkeypatch.setattr(group_bot, "owner_is_here", unittest.mock.AsyncMock(return_value=True))
+    interaction = command_of(group_bot, user)
+    interaction.followup.send.side_effect = send
+    run(group_bot, group_bot.arty(interaction, "hello"))
+    parts = ["one", "two"][:closes_at] or ([] if user == OWNER else [group_bot.NOT_YOURS])
+    assert [part for part, _ in told(interaction)] == parts
+    assert told_in_private(group_bot) == [group_bot.NOT_ANSWERED_THERE] * (user == OWNER)
+    assert interaction.delete_original_response.await_count == (user == OWNER and closes_at < 2)
+
+
+def test_a_command_that_can_not_be_taken_back_is_still_told_in_private(group_bot, monkeypatch):
+    interaction = command_of(group_bot, OWNER)
+
+    async def close(**options):
+        await group_bot.set_group(CHANNEL_GROUP, False)
+
+    interaction.response.defer.side_effect = close
+    interaction.delete_original_response.side_effect = Refused()
+    run(group_bot, group_bot.arty(interaction, "hello"))
+    assert (told(interaction), group_bot.brain.asked) == ([], [])
+    assert told_in_private(group_bot) == [group_bot.NOT_ANSWERED_THERE]
 
 
 def test_a_server_the_bot_is_not_in_never_has_group_memory(group_bot):
@@ -555,8 +622,7 @@ def test_forwarded_words_are_not_their_own(group_bot):
 
 
 def test_a_forwarded_yes_reaches_the_brain_as_someone_elses_word(group_bot):
-    switch_off_everywhere(group_bot)
-    say(group_bot, "yes", OWNER, message_snapshots=["snapshot"])
+    say(group_bot, "yes", OWNER, **alone_with_the_bot(), message_snapshots=["snapshot"])
     [asked] = group_bot.owner_chats
     assert group_bot.OTHER_PERSON_NOTE in asked[0]["content"] and asked[-1]["content"] == "yes"
 
@@ -794,3 +860,92 @@ def test_the_members_intent_is_asked_for_only_when_set(group_bot, monkeypatch):
     monkeypatch.setenv("DISCORD_MEMBERS_INTENT", "on")
     sys.modules.pop("arty_discord")
     assert importlib.import_module("arty_discord").intents.members is True
+
+
+def test_files_in_a_group_with_group_memory_are_never_fetched_or_answered(group_bot):
+    file = unittest.mock.Mock(size=70, filename="cat.png", content_type="image/png", read=unittest.mock.AsyncMock())
+    for author in (OWNER, SAM):
+        assert say(group_bot, "", author, attachments=[file]) == []
+    assert say(group_bot, "look", OWNER, attachments=[file]) == ["Reply 1"]
+    group_bot.brain.on.clear()
+    assert say(group_bot, "look", OWNER, attachments=[file]) == ["Reply 2"]
+    file.read.assert_not_awaited()
+    assert group_bot.brain.asked[0]["messages"][-1]["content"] == "look" and group_bot.owner_chats == []
+
+
+@pytest.mark.parametrize("kind, is_named", [("image/png", True), ("video/mp4", True), ("text/plain", False), (None, False)])
+def test_the_brain_hears_that_a_picture_came_with_the_words(group_bot, kind, is_named):
+    file = unittest.mock.Mock(size=70, filename="cat", content_type=kind, read=unittest.mock.AsyncMock())
+    assert say(group_bot, "look", OWNER, attachments=[file]) == ["Reply 1"]
+    assert ("came_with_a_picture" in group_bot.brain.asked[0]["messages"][-1]) == is_named
+    assert [kept for history in group_bot.group_histories.values() for kept in history if "came_with_a_picture" in kept] == []
+
+
+def test_a_stranger_in_a_group_is_never_in_the_list_of_unanswered_messages(group_bot):
+    listed = []
+    group_bot.brain.while_asked = lambda: listed.append(list(group_bot.unanswered))
+    say(group_bot, "hello")
+    assert (listed, group_bot.UNANSWERED_FILE.exists()) == ([[]], False)
+    say(group_bot, "hello", OWNER)
+    assert listed == [[], [[901, 77, CHANNEL_GROUP, True]]]
+
+
+@pytest.mark.parametrize("author, line", [(OWNER, "Stopped."), (SAM, "Reply 1")])
+def test_only_the_owners_stop_ends_an_answer_that_goes_out_in_a_group(group_bot, author, line):
+    group_bot.going_out[CHANNEL_GROUP].append(unittest.mock.Mock())
+    assert say(group_bot, "stop", author) == [line]
+    assert group_bot.going_out[CHANNEL_GROUP][0].cancel.called == (author == OWNER)
+
+
+def test_an_answer_to_a_command_can_be_stopped_while_it_goes_out(group_bot, monkeypatch):
+    seen = []
+    monkeypatch.setattr(group_bot, "until_sent", unittest.mock.AsyncMock(side_effect=lambda *sent, **more: seen.append(len(group_bot.going_out[CHANNEL_GROUP]))))
+    use_command(group_bot, group_bot.arty, OWNER, "hello", private=True)
+    assert seen == [1] and not group_bot.going_out[CHANNEL_GROUP]
+
+
+def test_a_yes_in_a_command_counts_only_for_an_answer_shown_before_it(group_bot):
+    def ask(prompt, number, shown_as):
+        interaction = command_of(group_bot, OWNER, in_private=True, id=number)
+        interaction.followup.send.return_value = types.SimpleNamespace(id=shown_as)
+        run(group_bot, group_bot.arty(interaction, prompt))
+        return [line for line, _ in told(interaction)]
+
+    ask("notes?", 10, 21)
+    assert ask("yes", 20, 22) == [group_bot.YES_TOO_EARLY] and len(group_bot.owner_chats) == 1
+    assert ask("yes", 23, 24) == [group_bot.ANSWER_BELOW, "As before."] and "answers_another" not in group_bot.owner_chats[-1][-1]
+
+
+@pytest.mark.parametrize("prompt, parts", [("notes?", 1), ("a lot", 3)])
+def test_the_answer_to_a_command_never_fills_the_older_thinking_message(group_bot, monkeypatch, prompt, parts):
+    monkeypatch.setattr(group_bot, "chunks", lambda text: [text] * (parts if text == "As before." else 1))
+    numbers = iter([21, 30, 31, 32])
+    interaction = command_of(group_bot, OWNER, in_private=True, id=20)
+    interaction.followup.send.side_effect = lambda words, **more: types.SimpleNamespace(id=next(numbers))
+    run(group_bot, group_bot.arty(interaction, prompt, private=True))
+    for number, line in ((25, group_bot.YES_TOO_EARLY), (40, "As before.")):
+        yes = command_of(group_bot, OWNER, in_private=True, id=number)
+        run(group_bot, group_bot.arty(yes, "yes"))
+        assert told(yes)[-1] == (line, False)
+    assert len(group_bot.owner_chats) == 2 and "answers_another" not in group_bot.owner_chats[-1][-1]
+    assert told(interaction) == [(group_bot.ANSWER_BELOW, True)] * (parts == 1) + [("As before.", True)] * parts
+
+
+def test_a_command_past_the_limit_is_answered_at_once_and_only_for_its_sender(group_bot):
+    may_answer = threading.Event()
+    group_bot.brain.while_asked = lambda: may_answer.wait(10)
+    commands = [command_of(group_bot, SAM, id=number) for number in range(5)]
+
+    async def chat():
+        tasks = [group_bot.asyncio.create_task(group_bot.arty(each, "hello")) for each in commands]
+        for _ in range(20):
+            await group_bot.asyncio.sleep(0)
+        shown = [each.response.defer.await_count for each in commands]
+        may_answer.set()
+        await group_bot.asyncio.gather(*tasks)
+        return shown
+
+    assert run(group_bot, chat()) == [1, 1, 1, 0, 0]
+    for each in commands[3:]:
+        each.response.send_message.assert_awaited_once_with(group_bot.TOO_MANY_WAITING, ephemeral=True)
+    assert len(group_bot.brain.asked) == 3 and group_bot.asked_by_others == []

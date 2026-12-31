@@ -7,7 +7,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "assistant"))
 
-from wake import DEFAULT_RULES, DEFAULT_WAKE_WORDS, find_switch, find_wake, rules_for, wake_rules
+from wake import DEFAULT_RULES, DEFAULT_WAKE_WORDS, find_switch, find_wake, rules_for, wake_rules, without_calls
 from wake_list import RETRY_BACKOFF_SECONDS, WakeList
 
 MATCH_BUDGET_SECONDS = 0.5
@@ -59,6 +59,14 @@ def test_a_listed_hey_is_not_doubled_and_two_word_names_allow_a_pause():
     assert find_wake("Hey Jarvis lights on", rules=rules) == (True, "lights on")
     assert find_wake("ok mister, bot what's up", rules=rules) == (True, "what's up")
     assert rules.primer == "Hey Jarvis. Jarvis on. Jarvis off."
+
+
+def test_a_name_that_is_also_a_word_goes_only_where_it_is_a_call():
+    rules = wake_rules(["Hey Hope"])
+    for said, left in (("I have lost all hope", "I have lost all hope"), ("there is no hope for me", "there is no hope for me"), ("hope is gone", "hope is gone"),
+                       ("Hey Hope, it is sunny", "it is sunny"), ("it is sunny, hey hope", "it is sunny"), ("it was cold. Hey Hope what now", "it was cold. what now"),
+                       ("Hope, it is sunny", "it is sunny"), ("it is sunny, Hope.", "it is sunny"), ("well, Hope, it is sunny", "well, it is sunny"), ("Hope", "")):
+        assert without_calls(said, rules) == left, said
 
 
 def test_names_are_matched_literally_not_as_patterns():

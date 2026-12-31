@@ -31,6 +31,14 @@ The reply:
 
 A loose reply counts: "yep, since last spring" gives the newer of two places. Choose "none" when the reply is about something else, asks something, puts it off or could mean more than one answer.
 Answer only with JSON: {"answer": the name of one possible answer or "none", "words": the exact words of the reply that show it}"""
+THE_CHOICE = 'A loose reply counts: "yep, since last spring" gives the newer of two places. '
+WHAT_HAPPENED = ('A loose reply counts, also when it names no answer. When the question sets something earlier against something later, a reply that '
+                 'says the change happened ("yep, since last spring") gives the later one, and a reply that says nothing changed ("no, still the '
+                 'same") gives the earlier one. ')
+ANSWER_FIRST = '{"answer": the name of one possible answer or "none", "words": the exact words of the reply that show it}'
+WORDS_FIRST = '{"words": the exact words of the reply that show the answer, "answer": the name of the possible answer they give or "none"}'
+READ_PROMPT_WHAT_HAPPENED = READ_PROMPT.replace(THE_CHOICE, WHAT_HAPPENED)
+READ_PROMPT_WORDS_FIRST = READ_PROMPT_WHAT_HAPPENED.replace(ANSWER_FIRST, WORDS_FIRST)
 
 
 def fenced(text: str) -> str:

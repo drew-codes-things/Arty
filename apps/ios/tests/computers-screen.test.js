@@ -182,6 +182,20 @@ function settle() {
 
 const ASKING = sessionRead({ events: [{ seq: 1, type: "permission", request_id: "r1", tool: "bash", text: "pytest" }], next: 1 });
 
+test("the sign above Allow watches the question and the box with the rest of it", async (t) => {
+  fakePage();
+  globalThis.document.addEventListener = () => {};
+  const watched = [];
+  globalThis.ResizeObserver = class { observe(element) { watched.push(element.className); } };
+  globalThis.addEventListener = () => {};
+  t.after(() => { delete globalThis.ResizeObserver; delete globalThis.addEventListener; });
+  const { followComputer } = await import("../js/computers.js");
+  const reads = [sessionRead({ events: [{ seq: 1, type: "permission", request_id: "r1", tool: "", text: "Run it?\nrm -rf ~/work" }], next: 1 }),
+    sessionRead({ next: 1, ended: true })];
+  await followComputer(new FakeElement("div"), { remoteEvents: async () => reads.shift() }, SESSION, () => {});
+  assert.deepEqual(watched, ["card-title", "remote-preview"]);
+});
+
 test("an answer from the phone is sent once and its card goes as soon as it is accepted", async (t) => {
   fakePage();
   stopTheClock(t);

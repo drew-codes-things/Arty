@@ -10,6 +10,7 @@ from pathlib import Path
 
 import first_run
 import secret_scrub
+import settings_file
 import setup_code
 import setup_settings
 import setup_state
@@ -23,6 +24,7 @@ SHOWS_CODE_SETTING = "ARTY_SHOWS_SETUP_CODE"
 KEY_BYTES = 32
 SECONDS_TO_END = 20
 SECONDS_BETWEEN_LOOKS = 0.5
+SECONDS_BETWEEN_WRITES = 5
 
 log = logging.getLogger("brain.easy_start")
 
@@ -80,9 +82,32 @@ def stop_on_a_signal(is_stopping: threading.Event) -> None:
         signal.signal(name, note)
 
 
+def write_the_settings_later(is_stopping: threading.Event) -> None:
+    while not is_stopping.wait(SECONDS_BETWEEN_WRITES):
+        try:
+            setup_settings.bring_up_to_date()
+        except settings_file.BusySettingsFile:
+            continue
+        except (OSError, ValueError) as error:
+            log.error("the settings file couldn't be brought up to date: %s", error)
+            return
+        log.info("the settings file is up to date now")
+        return
+
+
+def bring_settings_up_to_date(is_stopping: threading.Event) -> None:
+    try:
+        setup_settings.bring_up_to_date()
+    except settings_file.BusySettingsFile as error:
+        if setup_state.is_done() and not setup_settings.live_file().is_file():
+            raise
+        log.warning("starting with the settings as they are, and writing what this version adds later: %s", error)
+        threading.Thread(target=write_the_settings_later, args=(is_stopping,), daemon=True).start()
+
+
 def set_up_and_run(is_stopping: threading.Event, output=None) -> int:
     keys = setup_state.keys()
-    setup_settings.bring_up_to_date()
+    bring_settings_up_to_date(is_stopping)
     if not setup_state.is_done():
         if os.environ.get(SHOWS_CODE_SETTING) and not setup_state.has_code():
             setup_code.show_new_code()

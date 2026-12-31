@@ -19,14 +19,15 @@ What it needs from the desktop:
   work with kdotool on KDE; elsewhere typing is on the OK they give.
 """
 import base64
+import contextlib
 import getpass
-import glob
 import hashlib
 import html
 import io
 import json
 import fnmatch
 import itertools
+import math
 import os
 import re
 import shlex
@@ -35,6 +36,7 @@ import tempfile
 import time
 import unicodedata
 from collections import namedtuple
+from contextvars import ContextVar
 from pathlib import Path
 
 try:
@@ -55,13 +57,17 @@ from process.tools import held_keys
 from process.tools import look_target
 from process.tools import mac_apps
 from process.tools import mac_desktop
+from process.tools import plain_line
 from process.tools import portal
+from process.tools import private_names
 from process.tools import restore_points
 from process.tools import written_files
 from process import screen_control
 from process import stoppable
+from process import switch_commands
 from process.tools import session
 from process.tools import shell
+from process.tools import wildcards
 from process.tools import win_apps
 from process.tools import win_desktop
 from process.tools import xwd
@@ -73,19 +79,23 @@ HOME = Path.home()
 OUTPUT_CHARS = 6000
 READ_LINES = 400
 READ_FILE_BYTES = 20_000_000
-COMMAND_GLOB_MATCHES = 200
 SUBSTITUTED_ASSIGNMENTS = 32
 MAX_LABEL_CHARS = 80
 UNDO_NOTE = " (Restore point saved: computer_undo_last_change puts it back.)"
 CANT_UNDO_INPUT_NOTE = " Clicks and typing can't be undone."
 CANT_UNDO_COMMAND_NOTE = " A command can't be undone."
 _ASSIGNMENT = re.compile(r"(?:^|[\s;&|(])([A-Za-z_]\w*)=([^\s;&|)]+)")
+_POWERSHELL_ASSIGNMENT = re.compile(r"\$(\w+)\s*=\s*(?!=)")
 _CD_TARGET = re.compile(r"(?:^|[;&|(]\s*)cd\s+([^\s;&|)]+)")
-_BRACES = re.compile(r"\{([^{}]*,[^{}]*)\}")
-_RECURSES = re.compile(
-    r"\b(?:e|f)?grep\b[^|;&]*\s(?:-\w*[rR]\w*\b|--recursive\b|--dereference-recursive\b)|\brg\b|\bag\b"
-    r"|\bfind\b|\btar\b|\bzip\b[^|;&]*\s-\w*r|\bcp\b[^|;&]*\s-\w*[rRa]|\brsync\b|\bscp\b[^|;&]*\s-\w*r"
-    r"|\bSelect-String\b[^|;&]*-Recurse|\bGet-ChildItem\b[^|;&]*-Recurse|\bdir\b[^|;&]*/s\b", re.I)
+_BRACES = re.compile(r"\{([^{}]*)\}")
+_LISTS_CHOICES = re.compile(r",|\.\.")
+_MOST_BRACE_CHOICES = 256
+_SEVERAL_STARS = re.compile(r"\*{2,}")
+_PART_ENDS = re.compile(r"[|;&]")
+_ALWAYS_WALKS = re.compile(r"\b(?:rg|ag|find|tar|rsync)\b", re.I)
+_WALKS_WITH_AN_OPTION = [(re.compile(rf"\b{program}\b", re.I), re.compile(option, re.I)) for program, option in (
+    ("(?:e|f)?grep", r"\s(?:-\w*[rR]\w*\b|--recursive\b|--dereference-recursive\b)"), ("zip", r"\s-\w*r"), ("cp", r"\s-\w*[rRa]"),
+    ("scp", r"\s-\w*r"), ("Select-String", "-Recurse"), ("Get-ChildItem", "-Recurse"), ("dir", r"/s\b"))]
 _BROWSER_WINDOWS = re.compile(r"chrom|firefox|brave|vivaldi|opera|edge|epiphany|falkon|librewolf|waterfox|mozilla")
 _STARTUP_FOLDERS = [("AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup"),
                     ("Documents", "WindowsPowerShell"), ("Documents", "PowerShell")]
@@ -93,6 +103,7 @@ _MAC_STARTUP_FOLDERS = frozenset({"library", "applications"})
 _MAC_SYSTEM_STARTUP_FOLDERS = ("/library", "/applications")
 _RUN_ON_OPEN_FILES = {".envrc"}
 _EDITOR_TASK_FILES = {("vscode", "tasks.json"), ("vscode", "launch.json"), ("vscode", "settings.json")}
+_SOME_TEXT = "x"
 _EMPTY, _ANY_START = "", object()
 _TYPED_LITERALLY = re.compile(r"[A-Za-z]:\\|\\\\|^\s*(?:echo|printf)\b")
 _SHELL_PUNCTUATION = re.compile(r"\$\(|[\s()`;|&<>\"'=]+")
@@ -150,9 +161,13 @@ _CREDENTIAL_FILE_NAMES = frozenset({".credentials.json", "credentials.json", "cr
 _SHAREABLE_ENV_FILES = {".env.example", ".env.sample", ".env.template", ".env.dist"}
 
 
+_ARTYS_PRIVATE_FILES = (cfg.CONFIG_PATH.name, ".arty_token", "portal_token", ".arty_browser_pairing", ".arty_link",
+                        "voice_print.json", ".voice_print.json.new")
+
+
 def secret_paths(home):
-    own = [cfg.CONFIG_PATH, cfg.DATA_ROOT / ".arty_token", cfg.DATA_ROOT / "portal_token", cfg.DATA_ROOT / "own-browser",
-           cfg.DATA_ROOT / ".arty_browser_pairing", cfg.DATA_ROOT / ".arty_link", cfg.DATA_ROOT / "native-host"]
+    own = [cfg.CONFIG_PATH, *(cfg.DATA_ROOT / name for name in _ARTYS_PRIVATE_FILES), cfg.DATA_ROOT / "own-browser",
+           cfg.DATA_ROOT / "native-host", cfg.DATA_ROOT / "models" / "voice-id", cfg.models_root() / "models" / "voice-id"]
     return ([home / place for place in _SECRET_PLACES] + own + guard_windows.secret_paths(home)
             + guard_macos.secret_paths(home))
 
@@ -174,7 +189,7 @@ _SECRET_APPS = _WiderOnMacos(re.compile(
     r"|polkit|pinentry|authentication required|gcr-prompter|" + guard_windows.SECRET_APPS.pattern, re.I),
     guard_macos.SECRET_APPS)
 _SECRET_COMMANDS = _WiderOnMacos(re.compile(
-    r"\bsecret-tool\b|\bgpg2?\b[^|;&]*--(?:export|decrypt)|\.ssh\b|\.gnupg\b|\.password-store"
+    r"\bsecret-tool\b|\bgpg2?\b(?:(?!\bgpg)[^|;&])*--(?:export|decrypt)|\.ssh\b|\.gnupg\b|\.password-store"
     r"|\bkeyrings?\b|kwallet|keepassxc|1password|bitwarden|\bbw\s+(?:get|list|unlock)\b"
     r"|\bop\s+(?:item|read)\b|" + guard_windows.SECRET_COMMANDS.pattern, re.I), guard_macos.SECRET_COMMANDS)
 
@@ -237,7 +252,7 @@ TYPE_APP_WAIT_SECONDS = 3.0
 ACTIVATE_WAIT_SECONDS = 1.0
 ACTIVATE_POLL_SECONDS = 0.1
 
-GUI_TOOLS = {"computer_click", "computer_type", "computer_key", "computer_scroll"}
+GUI_TOOLS = {"computer_click", "computer_drag", "computer_type", "computer_key", "computer_scroll"}
 _RUN_PROGRAM_QUESTION = "Let Arty run the program"
 
 
@@ -275,6 +290,8 @@ def _path(path, must_exist=False):
 def _with_assignments(command):
     if "$" not in command:
         return command
+    if shell.is_windows():
+        command = _POWERSHELL_ASSIGNMENT.sub(r"\1=", command)
     for name, value in _ASSIGNMENT.findall(command)[:SUBSTITUTED_ASSIGNMENTS]:
         value = value.strip("\"'")
         command = re.sub(r"\$\{" + name + r"\}|\$" + name + r"\b", lambda _match: value, command)
@@ -282,9 +299,12 @@ def _with_assignments(command):
 
 
 def _brace_choices(piece):
-    groups = list(_BRACES.finditer(piece))
-    if not groups or len(groups) > 4:
+    groups = [group for group in _BRACES.finditer(piece) if _LISTS_CHOICES.search(group.group(1))]
+    if not groups:
         return [piece]
+    counts = [group.group(1).count(",") + 1 for group in groups]
+    if 1 in counts or math.prod(counts) > _MOST_BRACE_CHOICES:
+        return [_with_unknown_choices(piece)]
     literals, start = [], 0
     for group in groups:
         literals.append(piece[start:group.start()])
@@ -293,11 +313,17 @@ def _brace_choices(piece):
     return ["".join(itertools.chain.from_iterable(zip(literals, choice))) + piece[start:] for choice in choices]
 
 
+def _with_unknown_choices(piece):
+    return _SEVERAL_STARS.sub("*", _BRACES.sub(lambda group: "*" if _LISTS_CHOICES.search(group.group(1)) else group.group(), piece))
+
+
 def _working_folders(command, where):
     folders = [where]
     for target in _CD_TARGET.findall(command):
         target = os.path.expandvars(os.path.expanduser(target.strip("\"'")))
-        folders.append(target if os.path.isabs(target) else os.path.join(folders[-1], target))
+        folders.append(os.path.normpath(os.path.join(folders[-1], target)))
+        if len(folders) > command_line.FOLDER_LIMIT:
+            break
     return folders
 
 
@@ -307,26 +333,6 @@ def _folded_on_macos(text):
 
 def _path_key(path):
     return _folded_on_macos(os.path.normcase(str(path)))
-
-
-def _name_fits(name, pattern):
-    if name.startswith(".") and not pattern.startswith((".", "[")):
-        return False
-    return fnmatch.fnmatchcase(_folded_on_macos(name), _folded_on_macos(pattern))
-
-
-def _parts_fit(pattern_parts, path_parts):
-    return all(_name_fits(name, pattern) for name, pattern in zip(path_parts, pattern_parts))
-
-
-def _pattern_names_a_secret(pattern):
-    parts = Path(pattern).parts
-    return any(len(parts) >= len(secret.parts) and _parts_fit(parts, secret.parts) for secret in _SECRET_PATHS)
-
-
-def _pattern_holds_a_secret(pattern):
-    parts = Path(pattern).parts
-    return any(len(parts) <= len(secret.parts) and _parts_fit(parts, secret.parts) for secret in _SECRET_PATHS)
 
 
 def _command_words(command, reading):
@@ -393,7 +399,7 @@ def _placed_candidates(form, folders, places):
 
 def _links_resolved(path):
     parts = path.split("/")
-    wild = next((index for index, part in enumerate(parts) if any(mark in part for mark in "*?[")), len(parts))
+    wild = next((index for index, part in enumerate(parts) if wildcards.has_wildcards(part)), len(parts))
     resolved = os.path.realpath("/".join(parts[:wild]) or "/")
     return "/".join([resolved, *parts[wild:]]) if wild < len(parts) else resolved
 
@@ -406,7 +412,7 @@ class _Places:
 
     def may_reach(self, folder, relative):
         first = relative.split("/", 1)[0]
-        if first in ("", ".", "..") or any(mark in first for mark in "*?[") or self._inside_a_secret(folder):
+        if first in ("", ".", "..") or wildcards.has_wildcards(folder + first) or self._inside_a_secret(folder):
             return True
         names = self._names(folder)
         return names is None or first in names
@@ -428,27 +434,81 @@ class _Places:
 
 
 def _names_a_secret_path(command, where, reading=None):
+    if not _spells_a_secret_path(command, where, reading):
+        return False
+    unsearched = _without_searched_text(command, where)
+    return unsearched is None or _spells_a_secret_path(unsearched, where)
+
+
+def _only_searches_for_a_secret(command, where):
+    return _without_searched_text(command, where) is not None and _spells_a_secret_path(command, where)
+
+
+def _without_searched_text(command, where):
+    reading = _read_windows_line(command, where) if shell.is_windows() else _read_line(command, where)
+    if reading.unclear:
+        return None
+    texts = [text for each in reading.commands if each.run and not each.is_data
+             for text in card_free.searched_texts(each.name, [word.text for word in each.run[1:]]) if text]
+    for text in dict.fromkeys(texts):
+        if command.count(text) != texts.count(text):
+            return None
+        command = command.replace(text, _SOME_TEXT)
+    return command if texts else None
+
+
+def _spells_a_secret_path(command, where, reading=None):
+    if _SECRET_COMMANDS.search(command):
+        return True
     plain, command = command, _with_assignments(command)
+    if any(private_names.names_one(text, _ARTYS_PRIVATE_FILES, _brace_choices) for text in dict.fromkeys([plain, command])):
+        return True
     if shell.is_windows():
-        reading = None
-        folders, recurses = _working_folders(command, where), bool(_RECURSES.search(command))
+        reading = _read_windows_line(command, where)
+        if _names_a_stored_secret(reading):
+            return True
+        folders = list(dict.fromkeys([*_working_folders(command, where), *reading.every_folder]))
+        command, recurses = command_line.with_plain_slashes(command), _walks_folders(command)
     else:
         reading = reading if reading is not None and command == plain else _read_line(command, where)
-        if _walks_into_a_secret(reading):
+        if _names_a_stored_secret(reading):
             return True
         folders, recurses = reading.every_folder, False
     secrets = _SecretIndex()
-    candidates = dict.fromkeys(_candidate_paths(command, folders, reading, _Places(secrets) if reading else None))
-    for full in itertools.chain(candidates, folders if recurses else []):
-        has_wildcard = any(mark in full for mark in "*?[")
-        if has_wildcard and (_pattern_names_a_secret(full) or (recurses and _pattern_holds_a_secret(full))):
+    candidates = dict.fromkeys(_candidate_paths(command, folders, reading, None if shell.is_windows() else _Places(secrets)))
+    places = [*candidates, *(folders if recurses else [])]
+    walked = [] if shell.is_windows() else _walked_places(reading)
+    patterns = [full for full in places if wildcards.has_wildcards(full)]
+    with _unlimited_time_to_judge():
+        if any(secrets.named_by(full) or (recurses and secrets.held_by(full)) for full in patterns):
             return True
-        named = itertools.islice(glob.iglob(full), COMMAND_GLOB_MATCHES) if has_wildcard else [full]
-        for path in named:
-            resolved = Path(path).resolve() if os.path.lexists(path) else Path(path)
-            if secrets.covers(resolved) or (recurses and _holds_a_secret(resolved)):
+        if any(_covers_or_holds(full, secrets, recurses) for full in places if not wildcards.has_wildcards(full)):
+            return True
+        if any(secrets.held_by(place) if wildcards.has_wildcards(place) else _covers_or_holds(place, secrets, True) for place in walked):
+            return True
+    if any(_covers_or_holds(match, secrets, recurses) for full in patterns for match in _named_paths(full)):
+        return True
+    return bool(walked) and _walks_into_a_secret(reading)
+
+
+def _covers_or_holds(place, secrets, recurses):
+    resolved = _resolved(place)
+    return secrets.covers(resolved) or (recurses and secrets.holds(resolved))
+
+
+def _walks_folders(command):
+    if _ALWAYS_WALKS.search(command):
+        return True
+    for part in _PART_ENDS.split(command):
+        for program, option in _WALKS_WITH_AN_OPTION:
+            found = program.search(part)
+            if found and option.search(part, found.end()):
                 return True
     return False
+
+
+def _named_paths(place):
+    return (_glob_matches(place, MOST_WALKED_ENTRIES) or []) if wildcards.has_wildcards(place) else [place]
 
 
 class _SecretIndex:
@@ -456,9 +516,12 @@ class _SecretIndex:
         places = [_path_key(secret).rstrip(os.sep) for secret in _SECRET_PATHS]
         self.exact = frozenset(places)
         self.inside = tuple(place + os.sep for place in places)
+        self.under = {}
 
     def covers(self, p):
         name = _folded_on_macos(p.name)
+        if private_names.is_one_of(p.name, _ARTYS_PRIVATE_FILES):
+            return True
         if name not in _SHAREABLE_ENV_FILES and (_ENV_FILE.match(name) or _is_credential_file(p)):
             return True
         path = _path_key(p)
@@ -468,21 +531,49 @@ class _SecretIndex:
         inside = _path_key(p).rstrip(os.sep) + os.sep
         return any(place.startswith(inside) for place in self.exact)
 
+    def named_by(self, pattern, hidden_too=False):
+        start, rest = self._split(pattern)
+        return self.covers(Path(start)) or any(
+            wildcards.leads_into(rest, parts, hidden_too) for parts in self._under(start, rest[0], hidden_too))
+
+    def held_by(self, pattern):
+        start, rest = self._split(pattern)
+        return any(wildcards.leads_above(rest, parts) for parts in self._under(start, rest[0]))
+
+    def _split(self, pattern):
+        parts = Path(pattern).parts
+        first = next((index for index, part in enumerate(parts) if wildcards.has_wildcards(part)), len(parts))
+        return os.path.join("", *parts[:first]), wildcards.folders_of(parts[first:])
+
+    def _under(self, start, first, hidden_too=False):
+        if start not in self.under:
+            inside = private_names.folded(start).rstrip(os.sep) + os.sep
+            self.under[start] = {}
+            for place in map(private_names.folded, self.exact):
+                if place.startswith(inside):
+                    parts = place[len(inside):].split(os.sep)
+                    self.under[start].setdefault(parts[0], []).append(parts)
+        return [parts for name, places in self.under[start].items() for parts in places
+                if first == wildcards.ANY_FOLDERS or wildcards.expands_to(name, first, hidden_too)]
+
 
 def _read_line(command, where=None):
     return command_line.read(command, str(where or HOME), str(HOME))
 
 
+def _read_windows_line(command, where):
+    return command_line.read(command_line.with_plain_slashes(command), str(where or HOME), str(HOME), is_windows=True)
+
+
 def _reaches_a_secret(full, secrets):
-    has_wildcard = any(mark in full for mark in "*?[")
-    if has_wildcard and _pattern_holds_a_secret(full):
+    if wildcards.has_wildcards(full) and secrets.held_by(full):
         return True
-    named = itertools.islice(glob.iglob(full), COMMAND_GLOB_MATCHES) if has_wildcard else [full]
-    return any(secrets.holds(resolved) or secrets.covers(resolved) for resolved in map(_resolved, named))
+    return any(secrets.holds(resolved) or secrets.covers(resolved) for resolved in map(_resolved, _named_paths(full)))
 
 
 def _resolved(path):
-    return Path(path).resolve() if os.path.lexists(path) else Path(path)
+    _stop_when_judging_takes_too_long()
+    return Path(os.path.realpath(path)) if os.path.lexists(path) else Path(path)
 
 
 def _walks_into_a_secret(reading):
@@ -504,8 +595,9 @@ def _walked_places(reading):
 def _links_in_walked_folders(reading, secrets):
     folders, seen, entries = [], set(), 0
     for place in _walked_places(reading):
-        globbed = any(mark in place for mark in "*?[")
-        named = itertools.islice(glob.iglob(place), COMMAND_GLOB_MATCHES) if globbed else [place]
+        named = _glob_matches(place) if wildcards.has_wildcards(place) else [place]
+        if named is None:
+            return _WALK_TOO_BIG
         folders.extend(os.path.realpath(path) for path in named if os.path.isdir(path))
     while folders:
         folder = folders.pop()
@@ -529,6 +621,7 @@ def _links_in_walked_folders(reading, secrets):
 
 
 def _linked_folder_or_secret(entry, secrets):
+    _stop_when_judging_takes_too_long()
     try:
         if entry.is_dir(follow_symlinks=False):
             return entry.path
@@ -694,9 +787,193 @@ def _walk_bases(each):
     return list(bases)[:command_line.FOLDER_LIMIT + 1]
 
 
-def _holds_a_secret(p):
+def _run_words(each):
+    return [command_line.expanded(word.text, str(HOME)) for word in each.run[1:]]
+
+
+def _places_git_works_in(each):
+    folders, words, index = list(each.folders), _run_words(each), 0
+    named = [word.text.partition("=")[2] for word in each.words if word.text.startswith(("GIT_DIR=", "GIT_WORK_TREE="))]
+    while index < len(words) and words[index].startswith("-"):
+        option, has_value, value = words[index].partition("=")
+        if option in _GIT_OPTIONS_WITH_VALUES and not has_value:
+            index += 1
+            value = words[index] if index < len(words) else ""
+        if option == "-C":
+            folders = [os.path.normpath(os.path.join(folder, value)) for folder in folders]
+        elif option in ("--git-dir", "--work-tree"):
+            named.append(value)
+        index += 1
+    places = [os.path.join(folder, name) for folder in folders for name in map(_home_expanded, named)]
+    return folders, [*folders, *places], words[index:]
+
+
+def _home_expanded(text):
+    return command_line.expanded(text, str(HOME))
+
+
+def _with_home_filled_in(word):
+    option, separator, value = word.partition(":") if word.startswith("-") else ("", "", word)
+    return option + separator + _home_expanded(value)
+
+
+def _repository_tops(places):
+    found = [place for folder in places for place in _discovered_repository(os.path.realpath(folder))]
+    return [os.path.dirname(place) if os.path.basename(place) == _GIT_FOLDER_NAME else place
+            for place in dict.fromkeys([*found, *map(os.path.realpath, places)])]
+
+
+def _names_a_stored_secret(reading):
     secrets = _SecretIndex()
-    return secrets.holds(p) or secrets.covers(p)
+    for each in reading.commands:
+        if each.name != "git":
+            continue
+        _folders, places, words = _places_git_works_in(each)
+        stored = dict.fromkeys(_STORED_PATH.sub("", word) for word in words if ":" in word)
+        bases = _repository_tops(places) if stored else []
+        for full in (os.path.normpath(os.path.join(base, name)) for base in bases for name in stored if name):
+            if secrets.covers(Path(full)) or (wildcards.has_wildcards(full) and secrets.named_by(full)):
+                return True
+    return False
+
+
+def _touches_artys_folder(place):
+    data, place = os.path.realpath(cfg.DATA_ROOT), os.path.realpath(place)
+    return _is_within(place, data) or _is_within(data, place)
+
+
+def _picks_up_artys_files(reading):
+    if shell.is_windows() and _windows_line_picks_up_artys_files(reading):
+        return True
+    is_fed = shell.is_windows() and any(each.name in _READS_WHAT_IT_IS_FED and not _path_operands(each) for each in reading.commands)
+    return any(_picks_up_unnamed(each, is_fed) for each in reading.commands if each.run and not each.is_data)
+
+
+def _windows_line_picks_up_artys_files(reading):
+    listing = [(each, [text for word in each.words for text in map(_with_home_filled_in, dict.fromkeys([word.text, *word.text.split()]))])
+               for each in reading.commands]
+    if any(_copies_later_in_the_line(each, words) or _reads_everything_in_reach(each) for each, words in listing):
+        return True
+    if any(guard_windows.CALLS_CODE.search(word) for _each, words in listing for word in words) and any(
+            _names_artys_folder(each, words) for each, words in listing):
+        return True
+    if all(guard_windows.only_lists(each.words) for each, _words in listing):
+        return False
+    goes_deeper = any(guard_windows.goes_deeper(words) for _each, words in listing)
+    if any(_lists_artys_files(each, words, goes_deeper) for each, words in listing):
+        return True
+    named = [os.path.join(folder, each.typed) for each in reading.commands for folder in each.folders if each.typed]
+    return any(guard_windows.listed(words) is not None for _each, words in listing) and any(
+        os.path.isdir(place) and _listing_reaches_artys_data(place, goes_deeper) for place in named)
+
+
+def _names_artys_folder(each, words):
+    places = [os.path.join(folder, piece) for folder in each.folders for piece in guard_windows.operands([_home_expanded(each.typed), *words[1:]])]
+    return any(_is_in_artys_data(folder) for folder in each.folders) or any(
+        os.path.isdir(place) and _touches_artys_folder(place) for place in places)
+
+
+def _copies_later_in_the_line(each, words):
+    rest = guard_windows.copied_later(words)
+    return any(os.path.lexists(place) and not os.path.isfile(place) and _touches_artys_folder(place)
+               for place in (os.path.join(folder, piece) for folder in each.folders for piece in rest))
+
+
+def _reads_everything_in_reach(each):
+    if each.name not in _READS_WHAT_IT_IS_FED | _COPIES_OR_PACKS:
+        return False
+    secrets = _SecretIndex()
+    places = [os.path.normpath(os.path.join(folder, word)) for word in _path_operands(each) for folder in each.folders]
+    return any(wildcards.has_wildcards(place) and secrets.named_by(place, hidden_too=True) for place in places)
+
+
+def _lists_artys_files(each, words, goes_deeper):
+    if each.name == "git" and guard_windows.LISTS_WITH_GIT & set(words):
+        return any(map(_touches_artys_folder, _repository_tops(_places_git_works_in(each)[1])))
+    roots = guard_windows.listed(words)
+    if roots is None:
+        return False
+    places = [root for root in roots if (wildcards.has_wildcards(root) and "/" in root)
+              or any(os.path.isdir(os.path.join(folder, root)) for folder in each.folders)]
+    roots = places or [*roots, "."]
+    return any(_listing_reaches_artys_data(os.path.join(folder, root), goes_deeper) for root in roots for folder in each.folders)
+
+
+def _listing_reaches_artys_data(place, goes_deeper):
+    folder = _folder_before_wildcards(place) if wildcards.has_wildcards(place) else place
+    if _is_in_artys_data(folder) or (goes_deeper and _touches_artys_folder(folder)):
+        return True
+    matches = _glob_matches(place) if wildcards.has_wildcards(place) else []
+    return matches is None or any(map(_is_in_artys_data, matches))
+
+
+def _is_in_artys_data(place):
+    return _is_within(os.path.realpath(place), os.path.realpath(cfg.DATA_ROOT))
+
+
+def _picks_up_unnamed(each, is_fed):
+    if each.name == "git":
+        return _git_picks_up_unnamed(each)
+    if each.name in _SEARCHES_CONTENTS:
+        return any(_place_picks_up(os.path.join(folder, root), True) for root in _walked_roots(each) or []
+                   for folder in each.folders)
+    if each.name in _COPIES_OR_PACKS or (is_fed and each.name in _LISTS_FILES):
+        recurses = each.name in _ALWAYS_RECURSES or guard_windows.recurses(_run_words(each))
+        roots = _path_operands(each) or ["."]
+        return any(_place_picks_up(os.path.join(folder, root), recurses) for root in roots for folder in _walk_bases(each))
+    return False
+
+
+def _path_operands(each):
+    if shell.is_windows():
+        return guard_windows.operands(_run_words(each))
+    return [word for word in _run_words(each) if not word.startswith("-")]
+
+
+def _place_picks_up(place, recurses):
+    if not wildcards.has_wildcards(place):
+        return not os.path.isfile(place) and _touches_artys_folder(place)
+    base = _folder_before_wildcards(place)
+    if recurses or _is_within(os.path.realpath(base), os.path.realpath(cfg.DATA_ROOT)):
+        return _touches_artys_folder(base)
+    matches = _glob_matches(place)
+    return matches is None or any(map(_touches_artys_folder, matches))
+
+
+def _is_a_checked_out_file(name, folders):
+    return any(os.path.isfile(place) and not _is_in_a_git_folder(place) for place in (os.path.join(folder, name) for folder in folders))
+
+
+def _is_in_a_git_folder(place):
+    folder = os.path.dirname(os.path.realpath(place))
+    return _GIT_FOLDER_PART in folder + "/"
+
+
+def _folder_before_wildcards(place):
+    return wildcards.before_wildcards(place).rpartition("/")[0] or "/"
+
+
+def _git_picks_up_unnamed(each):
+    folders, places, words = _places_git_works_in(each)
+    verb, rest = words[0] if words else "", words[1:]
+    sources = [os.path.join(folder, word.removeprefix(_LOCAL_ADDRESS)) for folder in folders for word in rest]
+    if verb in _GIT_TAKES_FROM_ELSEWHERE and any(_touches_artys_folder(source) for source in sources if os.path.isdir(source)):
+        return True
+    if not card_free.git_picks_up_files(verb, rest, lambda name: _is_a_checked_out_file(name, folders)):
+        return False
+    found = [folder for folder in places if _discovered_repository(os.path.realpath(folder))]
+    return any(map(_touches_artys_folder, _repository_tops(found)))
+
+
+_STORED_PATH = re.compile(r"^[^:]*:(?:[0-3]:|\([^)]*\)|[!^/])?")
+_LOCAL_ADDRESS = "file://"
+_GIT_TAKES_FROM_ELSEWHERE = frozenset({"fetch", "pull", "clone", "ls-remote"})
+_SEARCHES_CONTENTS = _GREPS | {"rg", "ag", "ack", "diff"}
+_ALWAYS_RECURSES = frozenset({"tar", "7z", "zip", "rsync", "robocopy", "rclone", "compress-archive"})
+_COPIES_OR_PACKS = _ALWAYS_RECURSES | {"copy-item", "cpi", "copy", "cp", "xcopy", "scp", "select-string", "sls", "findstr"}
+_LISTS_FILES = frozenset({"get-childitem", "gci", "dir", "ls"})
+_READS_WHAT_IT_IS_FED = frozenset({"get-content", "gc", "cat", "type", "select-string", "sls", "copy-item", "cpi",
+                                   "compress-archive"})
 
 
 def _is_within(path, folder):
@@ -715,7 +992,6 @@ MAX_FOLLOWED_CHARS = 8192
 _HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp"})
 _SHOWN_AS_IS = frozenset("\t\n")
 _PROCESS_LINK_ROOTS = {"proc": None, "dev": "fd"}
-_CHARACTER_CLASS = "[:"
 MOST_GLOB_MATCHES = 2000
 _PROCESS_LINK = re.compile(r"/proc/+(?!(?:self|thread-self)/+(?:cwd|root)(?![^/\s]))[^/\s]+/|/dev/+fd(?![^/\s])")
 _OWN_PROCESS_FOLDER = re.compile(r"^/+proc/+(?:self|thread-self)/+cwd(?=/|$)")
@@ -731,6 +1007,10 @@ MOST_REMEMBERED_PER_LINE = 256
 MOST_WALKED_ENTRIES = 50_000
 _LINK_TO_A_SECRET = "a link leads to a secret"
 _WALK_TOO_BIG = "too many entries to check for links"
+MOST_SECONDS_TO_JUDGE = 1.0
+MOST_REMEMBERED_QUESTIONS = 50
+_lines_asked_about = {}
+_judging_ends = ContextVar("judging_ends", default=math.inf)
 MOST_CHECKED_FOLDERS = 32
 MOST_CHECKED_ENTRIES = 20_000
 MOST_EXAMINED_PLACES = 1024
@@ -797,9 +1077,7 @@ def _is_an_input_device(path, globbed):
 
 
 def _pattern_reaches(pattern, place):
-    pattern_parts, place_parts = pattern.split("/"), place.split("/")
-    return len(pattern_parts) >= len(place_parts) and all(
-        fnmatch.fnmatchcase(name, part) for name, part in zip(place_parts, pattern_parts))
+    return wildcards.leads_into(pattern.split("/"), place.split("/"))
 
 
 def hides_characters(command):
@@ -822,16 +1100,172 @@ def _platform_finds_it_risky(command):
     return False
 
 
+class _TakesTooLongToJudge(Exception):
+    pass
+
+
+def _stop_when_judging_takes_too_long():
+    if time.monotonic() > _judging_ends.get():
+        raise _TakesTooLongToJudge
+
+
+@contextlib.contextmanager
+def _limited_time_to_judge():
+    started = _judging_ends.set(min(_judging_ends.get(), time.monotonic() + MOST_SECONDS_TO_JUDGE))
+    try:
+        yield
+    finally:
+        _judging_ends.reset(started)
+
+
+@contextlib.contextmanager
+def _unlimited_time_to_judge():
+    started = _judging_ends.set(math.inf)
+    try:
+        yield
+    finally:
+        _judging_ends.reset(started)
+
+
 def _asks_before_running(command, where=None):
+    with _limited_time_to_judge():
+        return _may_change_things(command, where) or not _is_plainly_harmless(command, where or str(HOME))
+
+
+def _may_change_things(command, where=None):
+    try:
+        with _limited_time_to_judge():
+            return _is_not_surely_harmless(command, where)
+    except _TakesTooLongToJudge:
+        return True
+
+
+def _is_plainly_harmless(command, where):
+    words = plain_line.words(command, shell.is_windows())
+    try:
+        with _limited_time_to_judge():
+            return words is not None and _reaches_nothing_private(command, where, words)
+    except _TakesTooLongToJudge:
+        return False
+
+
+def _reaches_nothing_private(command, where, words):
+    reading = _read_windows_line(command, where) if shell.is_windows() else _read_line(command, where)
+    if any(not _PATTERN_SIGNS.isdisjoint(folder) for folder in reading.every_folder):
+        return False
+    if shell.is_windows() and any(guard_windows.hands_on_code(each) for each in reading.commands):
+        return False
+    if any(_prints_variables(each) for each in reading.commands):
+        return False
+    return not (_names_a_secret_path(command, where) or _words_reach_a_secret(words, reading) or _reads_a_folder_with_a_secret(reading, _PIPE in command))
+
+
+def _prints_variables(each):
+    name, *words = [word.text for word in each.run or each.words] or [""]
+    if shell.is_windows() and guard_windows.shows_keys_or_variables(each):
+        return True
+    return card_free.prints_variables(os.path.basename(name), words)
+
+
+def _words_reach_a_secret(words, reading):
+    secrets = _SecretIndex()
+    only_lists = shell.is_windows() and all(
+        guard_windows.opens_no_file(each.words) and not guard_windows.shapes_by_pattern(each.words) for each in reading.commands)
+    for folder, piece in itertools.product(reading.every_folder, dict.fromkeys(piece for word in words for piece in _pieces_of(word))):
+        place = os.path.join(folder, _home_expanded(piece))
+        if _is_a_secret_place(place, secrets):
+            return True
+        if wildcards.has_wildcards(piece) and not only_lists:
+            matches = _glob_matches(piece, MOST_WALKED_ENTRIES, folder)
+            if matches is None or any(_is_a_secret_place(match, secrets) for match in matches):
+                return True
+    return False
+
+
+def _pieces_of(word):
+    yield word
+    yield from filter(None, _BETWEEN_PIECES.split(word))
+    for sign in _BETWEEN_PIECES.finditer(word):
+        yield word[sign.end():]
+    if word.startswith("-"):
+        yield from (word[start:] for start in range(2, min(len(word), _LONGEST_SHORT_OPTIONS)))
+
+
+def _is_a_secret_place(place, secrets):
+    plain = os.path.normpath(place.rstrip(". ") if shell.is_windows() else place)
+    return any(os.path.lexists(path) and (secrets.covers(Path(path)) or secrets.covers(_resolved(path))) for path in (place, plain))
+
+
+def _reads_a_folder_with_a_secret(reading, hands_on):
+    secrets = _SecretIndex()
+    for folder, root in _read_folders(reading, hands_on):
+        matches = _glob_matches(root, MOST_WALKED_ENTRIES, folder)
+        if matches is None or any(_holds_a_secret_file(match, secrets) for match in matches):
+            return True
+    return False
+
+
+def _read_folders(reading, hands_on):
+    for each in reading.commands:
+        if each.run and each.name not in _WALKS_ONLY_FOR_NAMES:
+            yield from itertools.product(_walk_bases(each), _walked_roots(each) or [])
+        if each.name in _COMPARES_FOLDERS:
+            yield from itertools.product(each.folders, _path_operands(each))
+    if not shell.is_windows() or all(guard_windows.opens_no_file(each.words) for each in reading.commands):
+        return
+    for each in reading.commands:
+        if each.name not in _COPIES_OR_PACKS | _READS_WHAT_IT_IS_FED | (_LISTS_FILES if hands_on else frozenset()):
+            continue
+        roots = [(folder, word) for folder in each.folders for word in _path_operands(each) if _glob_matches(word, None, folder) != []]
+        walks = each.name in _LISTS_FILES or guard_windows.recurses(_run_words(each))
+        yield from roots or [(folder, ".") for folder in each.folders if walks]
+
+
+def _holds_a_secret_file(place, secrets):
+    folders, seen, entries = [place], set(), 0
+    while folders:
+        folder = os.path.realpath(folders.pop())
+        if folder in seen or not os.path.isdir(folder):
+            continue
+        seen.add(folder)
+        with contextlib.suppress(OSError), os.scandir(folder) as listing:
+            for entry in listing:
+                entries += 1
+                if entries > MOST_WALKED_ENTRIES:
+                    return True
+                _stop_when_judging_takes_too_long()
+                if secrets.covers(Path(entry.path)) or (entry.is_symlink() and secrets.covers(_resolved(entry.path))):
+                    return True
+                if entry.is_dir():
+                    folders.append(entry.path)
+    return False
+
+
+_PIPE = "|"
+_PATTERN_SIGNS = frozenset("*?")
+_BETWEEN_PIECES = re.compile(r"[=,: ]")
+_LONGEST_SHORT_OPTIONS = 64
+_COMPARES_FOLDERS = frozenset({"diff", "cmp", "fc", "comp", "compare-object", "compare"})
+_WALKS_ONLY_FOR_NAMES = frozenset({"find", "du"})
+
+
+def _is_not_surely_harmless(command, where):
     if len(command) > MAX_FOLLOWED_CHARS or hides_characters(command):
         return True
     if _RISKY.search(command) or _platform_finds_it_risky(command):
         return True
+    reading = _read_windows_line(command, where) if shell.is_windows() else _read_line(command, where)
+    if reading.folders_lost or switch_commands.names_the_switch(command, where):
+        return True
     if shell.is_windows():
-        return False
+        filled = _with_assignments(command)
+        readings = [reading, *([_read_windows_line(filled, where)] if filled != command else [])]
+        return (not reading.commands or any(map(_picks_up_artys_files, readings))
+                or _only_searches_for_a_secret(command, where or str(HOME)) or _too_much_to_look_through(command, reading))
     if _PROCESS_LINK.search(command):
         return True
-    reading = _read_line(command, where)
+    if _picks_up_artys_files(reading) or _only_searches_for_a_secret(command, where or str(HOME)):
+        return True
     if reading.unclear or _reaches_artys_records(reading) or _reaches_process_links(reading):
         return True
     if _names_an_ask_first_place(command, reading):
@@ -842,21 +1276,22 @@ def _asks_before_running(command, where=None):
     return any(_command_asks(each, written) for each in reading.commands)
 
 
+def _too_much_to_look_through(command, reading):
+    places = _candidate_paths(command_line.with_plain_slashes(command), reading.every_folder, reading)
+    return any(wildcards.has_wildcards(place) and _glob_matches(place, MOST_WALKED_ENTRIES) is None for place in dict.fromkeys(places))
+
+
 def _reaches_process_links(reading):
-    if any(_is_a_process_link(folder, _has_wildcards(folder)) for folder in reading.every_folder):
+    if any(_is_a_process_link(folder, wildcards.has_wildcards(folder)) for folder in reading.every_folder):
         return True
     for each in reading.commands:
-        for word in [*each.words, *each.redirects]:
+        for word in dict.fromkeys([*each.words, *each.redirects]):
             text = command_line.expanded(word.text, str(HOME))
             for piece in dict.fromkeys([text, text.partition("=")[2]]):
                 places = [os.path.join(folder, piece) for folder in each.folders] if piece else []
-                if any(_is_a_process_link(place, word.globbed or _has_wildcards(place)) for place in places):
+                if any(_is_a_process_link(place, word.globbed or wildcards.has_wildcards(place)) for place in places):
                     return True
     return False
-
-
-def _has_wildcards(path):
-    return any(mark in path for mark in "*?[")
 
 
 def _names_process_links(path):
@@ -886,39 +1321,40 @@ def _pattern_may_name_process_links(pattern):
     if not pattern.startswith("/") or not parts:
         return False
     for root, links in _PROCESS_LINK_ROOTS.items():
-        if not _part_matches(root, parts[0]):
+        if not wildcards.fits(root, parts[0]):
             continue
         rest = parts[1:]
-        if rest and _has_wildcards(rest[0]) and (links is None or _part_matches(links, rest[0])):
+        if rest and wildcards.has_wildcards(rest[0]) and (links is None or wildcards.fits(links, rest[0])):
             return True
-        if any(map(_has_wildcards, rest)) and (links is None or rest[0] == links):
+        if any(map(wildcards.has_wildcards, rest)) and (links is None or rest[0] == links):
             return True
         if _names_process_links("/".join(["", root, *rest])):
             return True
     return False
 
 
-def _part_matches(name, pattern):
-    if _CHARACTER_CLASS in pattern:
-        return True
-    return fnmatch.fnmatchcase(name, pattern.replace("[^", "[!"))
-
-
-def _glob_matches(pattern):
-    found = ["/" if pattern.startswith("/") else "."]
+def _glob_matches(pattern, most=None, start=None):
+    most = most or MOST_GLOB_MATCHES
+    place = Path(_home_expanded(pattern) if start else pattern)
+    found = [place.anchor or start or "."]
     scanned = 0
-    for part in [part for part in pattern.split("/") if part]:
-        if not _has_wildcards(part):
+    for part in wildcards.folders_of(place.parts[bool(place.anchor):]):
+        if not found:
+            return []
+        if not wildcards.has_wildcards(part):
             found = [os.path.join(base, part) for base in found]
             continue
-        following = []
+        following = list(found) if part == wildcards.ANY_FOLDERS else []
         for base in found:
             names = _listed_names(base, MOST_WALKED_ENTRIES - scanned)
             if names is None:
                 return None
             scanned += len(names)
-            following.extend(os.path.join(base, name) for name in names if _glob_part_matches(name, part))
-            if len(following) > MOST_GLOB_MATCHES:
+            for name in names:
+                _stop_when_judging_takes_too_long()
+                if wildcards.expands_to(name, part, hidden_too=bool(start) and shell.is_windows()):
+                    following.append(os.path.join(base, name))
+            if len(following) > most:
                 return None
         found = following
     return [match for match in found if os.path.lexists(match)]
@@ -933,18 +1369,12 @@ def _listed_names(folder, room):
     return names if len(names) <= room else None
 
 
-def _glob_part_matches(name, part):
-    if name.startswith(".") and not part.startswith("."):
-        return False
-    return _part_matches(name, part)
-
-
 def _names_an_ask_first_place(command, reading):
     places = [str(HOME / place) for place in _ASK_FIRST_PLACES]
     candidates = _candidate_paths(command, reading.every_folder, reading, _Places(_SecretIndex()))
     for full in dict.fromkeys(candidates):
-        if any(mark in full for mark in "*?["):
-            if any(_pattern_reaches_record(full, place) for place in places) or _may_be_repository_config(full):
+        if wildcards.has_wildcards(full):
+            if any(_pattern_reaches(full, place) for place in places) or _may_be_repository_config(full):
                 return True
             continue
         paths = (full, os.path.realpath(full)) if os.path.lexists(full) else (full,)
@@ -957,7 +1387,7 @@ def _names_an_ask_first_place(command, reading):
 
 def _may_be_repository_config(path):
     parts = os.path.normpath(path).split("/")
-    return len(parts) >= 2 and all(map(_part_matches, _REPOSITORY_CONFIG_PARTS, parts[-2:]))
+    return len(parts) >= 2 and all(map(wildcards.fits, _REPOSITORY_CONFIG_PARTS, parts[-2:]))
 
 
 class _WrittenFiles:
@@ -1138,7 +1568,7 @@ def _reaches_artys_records(reading):
 
 
 def _command_reaches_records(each, records):
-    for word in [*each.run[1:], *each.redirects]:
+    for word in dict.fromkeys([*each.run[1:], *each.redirects]):
         text = command_line.expanded(word.text, str(HOME))
         for piece in dict.fromkeys([text, text.partition("=")[2]]):
             if piece and any(_place_reaches_records(os.path.normpath(os.path.join(folder, piece)), word.globbed, records)
@@ -1154,16 +1584,10 @@ def _command_reaches_records(each, records):
 
 def _place_reaches_records(path, globbed, records):
     if globbed:
-        return any(_pattern_reaches_record(path, record) for record in records)
+        return any(_pattern_reaches(path, record) for record in records)
     if _is_a_record(path, records):
         return True
     return os.path.lexists(path) and _is_a_record(os.path.realpath(path), records)
-
-
-def _pattern_reaches_record(pattern, record):
-    pattern_parts, record_parts = pattern.split("/"), record.split("/")
-    return len(pattern_parts) >= len(record_parts) and all(
-        _name_fits(name, part) for name, part in zip(record_parts, pattern_parts))
 
 
 def _paths_a_line_may_write(reading):
@@ -1488,9 +1912,16 @@ def computer_run_command(command, cwd="", timeout_seconds=None):
         return ("Not running that: it works their mouse or keyboard behind the checks. Use "
                 "computer_type, computer_key and computer_click, which look at what's in "
                 "front first, and if those aren't working, tell them.")
-    if _SECRET_COMMANDS.search(command) or _names_a_secret_path(command, str(where), reading):
+    try:
+        with _limited_time_to_judge():
+            is_secret = _names_a_secret_path(command, str(where), reading)
+            asked = reading is not None and not is_secret and _may_change_things(command, str(where))
+    except _TakesTooLongToJudge:
+        if (command, str(where)) not in _lines_asked_about:
+            return "Not run: looking through the folders it names took too long to be sure it's safe. Try it once more, or name fewer files."
+        is_secret, asked = False, reading is not None
+    if is_secret:
         return "Not running that: it reaches into their passwords or keys, which are off limits."
-    asked = reading is not None and _asks_before_running(command, str(where))
     deep = reading is not None and _changes_deeply(reading)
     if asked:
         _remember_written(_paths_a_line_may_write(reading))
@@ -1609,7 +2040,8 @@ def computer_undo_last_change():
 
 UNDO_TASK_TOOL = "computer_undo_task"
 RETRY_TOOL = "computer_retry_failed_step"
-CARD_TOOLS = (UNDO_TOOL, UNDO_TASK_TOOL, RETRY_TOOL)
+DRAG_TOOL = "computer_drag"
+CARD_TOOLS = (UNDO_TOOL, UNDO_TASK_TOOL, RETRY_TOOL, DRAG_TOOL)
 EDIT_TASK_LABEL = re.compile(r"\(edit task ([0-9a-f]{%d})\)" % RESTORE_LABEL_CHARS)
 RETRY_LABEL = re.compile(r"\(retry in edit task ([0-9a-f]{%d})\)" % RESTORE_LABEL_CHARS)
 MOST_SUMMARY_CHARS = 700
@@ -1771,6 +2203,8 @@ def _retry_with_card(card):
 
 
 def run_with_card(name, args, card):
+    if name == DRAG_TOOL:
+        return computer_drag(**args, card=card)
     try:
         if name == UNDO_TOOL:
             return undo_for_card(card)
@@ -2720,14 +3154,16 @@ def _place_among_the_windows(spot):
 
 def _is_in_the_judged_window(judged, spot):
     session.forget_front_window()
-    if judged is None or _front_window_id() != judged:
-        return False
+    return judged is not None and _front_window_id() == judged and _is_place_in(judged, spot)
+
+
+def _is_place_in(window_id, spot):
     if session.kind() == "x11":
         if spot is not None:
             _send(["xdotool", "mousemove", str(int(spot[0])), str(int(spot[1]))])
-        return session.is_pointer_in(judged)
+        return session.is_pointer_in(window_id)
     place = session.pointer_place() if spot is None else _place_among_the_windows(spot)
-    return place is not None and session.topmost_window_at(*place) == judged
+    return place is not None and session.topmost_window_at(*place) == window_id
 
 
 def _refuse_another_window(judged, spot=None):
@@ -2763,11 +3199,11 @@ def _click_in(judged, px, py, right, double):
     _click_at(px, py, right, double)
 
 
-def _target_problem(target):
+def _target_problem(target, verb="click"):
     if len(target) > MAX_LABEL_CHARS:
-        return f"Didn't click: the target is over {MAX_LABEL_CHARS} characters, too long to show plainly. Name it shorter."
+        return f"Didn't {verb}: the target is over {MAX_LABEL_CHARS} characters, too long to show plainly. Name it shorter."
     if not screen_control.is_shown_plainly(target):
-        return "Didn't click: the target has characters that can't be shown plainly."
+        return f"Didn't {verb}: the target has characters that can't be shown plainly."
     return None
 
 
@@ -2813,6 +3249,524 @@ def _click(target, x, y, button, double):
         return f"Clicking failed: {type(e).__name__}: {e}"
     print(f"[computer] clicked {what}", flush=True)
     return f"Clicked {what}. Look at the screen to check it did what you meant."
+
+
+DRAG_BURSTS = 4
+DRAG_MOVES_PER_BURST = 5
+DRAG_MOVE_SECONDS = 0.02
+DROP_WAIT_SECONDS = 0.6
+MOST_POINTER_DRIFT = 8
+YDOTOOL_NUDGES = 2
+FREE_PLACES_ACROSS = 6
+FREE_PLACE_SECONDS = 1.0
+FRAME_PLACE_SECONDS = 0.4
+DragEnd = namedtuple("DragEnd", "name spot")
+WantedDrag = namedtuple("WantedDrag", "start end app moves_window")
+WayBack = namedtuple("WayBack", "steps spot is_at_the_start window")
+AskedDrag = namedtuple("AskedDrag", "wanted start end")
+_asked_drags = {}
+_drag_numbers = itertools.count(1)
+_drag_in_hand = {}
+DRAG_NEEDS_NUMBERS = "Didn't drag: give both x and y of a place as numbers, in screen pixels."
+DRAG_NEEDS_ENDS = "Say where the drag begins (from_target, or from_x and from_y) and where it ends (to_target, or to_x and to_y)."
+DRAG_NEEDS_A_WINDOW = ("Didn't drag: this computer doesn't tell Arty which window is in front, so Arty can't say where it would drag. "
+                       "Nothing was done.")
+DRAG_NEEDS_PLACES = ("Didn't drag: this computer doesn't tell Arty which window is at a place on the screen, so a drag could end in "
+                     "the wrong one. Dragging works on X11 with xdotool, on KDE Plasma with Wayland, on Windows and on macOS. "
+                     "Nothing was done.")
+DRAG_WAS_NOT_ASKED = "Didn't drag: nobody was asked about exactly this drag. Nothing was done. Ask for it once more."
+DRAG_ELSEWHERE = ("Didn't drag: {place} isn't in {window}, or another window lies over it. Nothing was done. If the drag ends in another "
+                  "window, name that window's app in to_app; if it moves the window itself, set moves_window.")
+NOT_ON_THE_FRAME = ("Didn't drag: {place} isn't on the bar or an edge of {window}, so this wouldn't move the window. Nothing was done. "
+                    "To drag something inside it, ask again without moves_window.")
+DROP_ELSEWHERE = "Didn't let go there: the mouse pointer isn't where it should be in {window}, or another window lies over that place."
+DRAG_END_CHANGED = "{window} was closed or changed since you were asked. Ask for it once more."
+UNSAVED_MARK = re.compile(r"(?<!\S)[*●•]{1,3}|[*●•]{1,3}(?!\S)|[(\[](?:modified|unsaved|edited|changed)[)\]]", re.I)
+COUNTER = re.compile(r"(?<!\S)[(\[]\d+(?:\+| ?/ ?\d+)?[)\]](?!\S)|(?<![\w.:/])(?:\d{1,3}(?::\d\d){1,2}|\d{1,3}(?:[.,]\d{1,2})? ?%|\d{1,5} (?:of|von|de|sur) \d{1,5})(?![\w:/])")
+MAY_BE_HELD = ("The drag stopped halfway, and Arty can't be sure that it let go of the mouse button. Tell them: if it is still held, "
+               "clicking the left button once lets go of it.")
+ARTY_IS_CLOSING = "The drag stopped halfway, as Arty Desktop is closing."
+STOPPED_HALFWAY = ("The drag stopped halfway: Arty {done}. {dropped}, and a slider, a drawing or a selection may have changed. "
+                   "Look at the screen.")
+DROPPED_AT_THE_START = "Most programs then drop nothing, but Arty can't be sure of that"
+DROPPED_ELSEWHERE = "What was dragged may have been dropped {landing}"
+
+
+class DragStoppedHalfway(RuntimeError):
+    pass
+
+
+class DragCard(str):
+    number = None
+
+
+def _drag_card(words, number):
+    card = DragCard(words)
+    card.number = number
+    return card
+
+
+def reworded_card(card, words):
+    return _drag_card(words, card.number) if isinstance(card, DragCard) else words
+
+
+def forget_card(card):
+    return _asked_drags.pop(card.number, None) if isinstance(card, DragCard) else None
+
+
+def computer_drag(from_target="", from_x=None, from_y=None, to_target="", to_x=None, to_y=None, to_app="", moves_window=False,
+                  card=None):
+    asked = forget_card(card)
+    if not can_control():
+        return _no_control()
+    args = {"from_target": from_target, "from_x": from_x, "from_y": from_y, "to_target": to_target, "to_x": to_x, "to_y": to_y,
+            "to_app": to_app, "moves_window": moves_window}
+    return screen_control.control.run(lambda: _drag(args, asked))
+
+
+def _drag_end(target, x, y):
+    name = str(target or "").strip()
+    problem = _target_problem(name, "drag") if name else None
+    if problem:
+        raise PermissionError(problem)
+    if x is None and y is None:
+        if not name:
+            raise PermissionError(DRAG_NEEDS_ENDS)
+        return DragEnd(name, None)
+    try:
+        return DragEnd(name, (int(float(x)), int(float(y))))
+    except (TypeError, ValueError, OverflowError):
+        raise PermissionError(DRAG_NEEDS_NUMBERS) from None
+
+
+def _wanted_drag(args):
+    app, moves_window = str(args.get("to_app") or "").strip(), args.get("moves_window")
+    if moves_window not in (None, True, False) or (moves_window and app):
+        raise PermissionError("Didn't drag: moves_window is true or false, and never goes together with to_app.")
+    if app and (len(app) > MAX_CARD_TITLE_CHARS or not screen_control.is_shown_plainly(app)):
+        raise PermissionError("Didn't drag: the name in to_app is too long or has characters that can't be shown plainly.")
+    return WantedDrag(_drag_end(args.get("from_target"), args.get("from_x"), args.get("from_y")),
+                      _drag_end(args.get("to_target"), args.get("to_x"), args.get("to_y")), app, bool(moves_window))
+
+
+def _says_which_window_is_where():
+    if session.kind() == "x11":
+        return _input_tool() == "xdotool"
+    return session.placed_windows()[0] is not None
+
+
+def _drag_windows(wanted):
+    _guard_front()
+    front, front_id = session.front_window(), _front_window_id()
+    if not front or front_id is None:
+        raise PermissionError(DRAG_NEEDS_A_WINDOW)
+    if not _says_which_window_is_where():
+        raise PermissionError(DRAG_NEEDS_PLACES)
+    start = _window_on_a_drag_card(front_id, *front[:2])
+    return start, _window_to_let_go_in(wanted.app, start, front)
+
+
+def _window_to_let_go_in(app, start, front):
+    if not app:
+        return start
+    others = [_window_on_a_drag_card(window_id, name, title) for window_id, name, title in _listed_windows()
+              if window_id != start.window_id and _is_named_by(app, name, title)]
+    if len(others) > 1:
+        raise PermissionError(f"Didn't drag: more than one window of {app} is open. Give the whole title of the right one in to_app. "
+                              "Nothing was done.")
+    if others:
+        _refuse_a_changed_end(start, others[0])
+        return others[0]
+    if _is_named_by(app, *front[:2]):
+        return start
+    raise PermissionError(f"Didn't drag: no window of {app} is open, or this computer doesn't say so. Nothing was done.")
+
+
+def _is_named_by(wanted, app, title):
+    return _is_exactly_app(wanted, (app, title)) or wanted.casefold() == str(title or "").strip().casefold()
+
+
+def _window_by_id(window_id):
+    if shell.is_macos():
+        return mac_desktop.named_window(window_id)
+    return next(((app, title) for listed_id, app, title in _listed_windows() if listed_id == window_id), None)
+
+
+def _without_marks(window):
+    unmarked = UNSAVED_MARK.sub(" ", window)
+    is_a_folder = _squashed(_app_part(window)) in FILE_MANAGERS
+    return " ".join((unmarked if is_a_folder else COUNTER.sub(" ", unmarked)).split())
+
+
+def _is_as_the_card_showed_it(window, now):
+    is_cut, title_now = window.front != window.whole, _without_marks(_whole_window(*now[:2]))
+    if is_cut:
+        return title_now.startswith(_without_marks(window.front[:-1]))
+    return title_now == _without_marks(window.front)
+
+
+def _refuse_a_changed_start(start):
+    session.forget_front_window()
+    if not _is_as_the_card_showed_it(start, session.front_window() or ("", "")):
+        raise PermissionError(DRAG_END_CHANGED.format(window=start.front))
+
+
+def _refuse_a_changed_end(start, end):
+    if end.window_id == start.window_id:
+        return
+    now = _window_by_id(end.window_id)
+    if now is None or not _is_as_the_card_showed_it(end, now):
+        raise PermissionError(DRAG_END_CHANGED.format(window=end.front))
+    if _SECRET_APPS.search(" ".join(now)) or is_artys_own_window(now):
+        raise PermissionError(f"Arty never drags anything into {end.front}.")
+    refusal = guard_macos.front_refusal(now) if shell.is_macos() else None
+    if refusal:
+        raise PermissionError(refusal)
+
+
+def _drag_spot(end):
+    if not can_see() and (end.spot is None or session.kind() != "x11"):
+        raise PermissionError(_no_screen())
+    x, y = end.spot or _locate(end.name)
+    if can_see():
+        width, height = _screen_pixels()
+        if not (0 <= x < width and 0 <= y < height):
+            raise PermissionError(f"Didn't drag: ({int(x)}, {int(y)}) isn't on the screen, which is {width} by {height}. "
+                                  "Nothing was done.")
+    return int(x), int(y)
+
+
+def _drag(args, asked):
+    try:
+        wanted = _wanted_drag(args)
+        if asked is None:
+            _drag_windows(wanted)
+        if asked is None or asked.wanted != wanted:
+            return DRAG_WAS_NOT_ASKED
+        if shell.is_macos():
+            _screen_pixels()
+        moved = _pin_problem(asked.start)
+        if moved:
+            return moved
+        _guard_front()
+        start, end = _drag_spot(wanted.start), _drag_spot(wanted.end)
+        if start == end:
+            return "Didn't drag: it would begin and end at the same place. Nothing was done."
+        left = _left_window(asked.start)
+        if left:
+            return f"Didn't drag: {left} came to the front while Arty looked for the places. Nothing was dragged."
+        _drag_held(asked, start, end)
+    except DragStoppedHalfway as e:
+        return str(e)
+    except screen_control.ControlStopped as e:
+        return f"{e} Nothing was dragged."
+    except (PermissionError, LookupError, RuntimeError) as e:
+        return str(e)
+    except Exception as e:
+        return f"Dragging failed: {type(e).__name__}: {e}"
+    what = " to ".join(f"{end.name} at {spot}" if end.name else str(spot) for end, spot in ((wanted.start, start), (wanted.end, end)))
+    print(f"[computer] dragged {what}", flush=True)
+    return f"Dragged from {what}. Look at the screen to check it did what you meant."
+
+
+def _drag_path(start, end):
+    count = DRAG_BURSTS * DRAG_MOVES_PER_BURST
+    slowing_down = [1 - (1 - step / count) ** 2 for step in range(1, count + 1)]
+    points = [tuple(round(a + (b - a) * part) for a, b in zip(start, end)) for part in slowing_down]
+    return [points[first:first + DRAG_MOVES_PER_BURST] for first in range(0, count, DRAG_MOVES_PER_BURST)]
+
+
+def _drag_held(asked, start, end):
+    control, has_pressed = screen_control.control, False
+    try:
+        control.inject(lambda: _press_at_the_start(asked, start, end))
+        has_pressed = True
+        for points in _drag_path(start, end):
+            control.inject(lambda points=points: _drag_along(asked, points))
+        control.inject(lambda: _let_go_at_the_end(asked, end))
+    except BaseException as why:
+        if not _drag_in_hand:
+            if has_pressed and isinstance(why, screen_control.ControlStopped):
+                raise DragStoppedHalfway(ARTY_IS_CLOSING) from why
+            raise
+        told = control.let_go(let_go_of_a_held_drag)
+        if not isinstance(why, Exception):
+            raise
+        raise DragStoppedHalfway(f"{_as_sentence(str(why) or type(why).__name__)} {told}") from why
+
+
+def _press_at_the_start(asked, start, end):
+    _point_at(*start)
+    _refuse_a_changed_end(asked.start, asked.end)
+    if not asked.wanted.moves_window and not _is_place_in(asked.end.window_id, end):
+        raise PermissionError(DRAG_ELSEWHERE.format(place=end, window=asked.end.front))
+    if not _is_in_the_judged_window(asked.start.window_id, start) or not _is_pointer_at(start):
+        raise PermissionError(DRAG_ELSEWHERE.format(place=start, window=asked.start.front))
+    if asked.wanted.moves_window and session.is_pointer_on_the_frame(asked.start.window_id) is False:
+        raise PermissionError(NOT_ON_THE_FRAME.format(place=start, window=asked.start.front))
+    _refuse_a_changed_start(asked.start)
+    _drag_in_hand["now"] = asked, start
+    _left_button(True, *start)
+    if not _drag_in_hand:
+        _let_go_of_the_button(*start)
+        raise PermissionError(ARTY_IS_CLOSING)
+
+
+def _drag_along(asked, points):
+    _refuse_a_third_window(asked)
+    for point in points:
+        _refuse_a_drag_that_was_ended()
+        _drag_to(*point)
+        time.sleep(DRAG_MOVE_SECONDS)
+
+
+def _refuse_a_drag_that_was_ended():
+    if not _drag_in_hand:
+        raise PermissionError(ARTY_IS_CLOSING)
+
+
+def _refuse_a_third_window(asked):
+    session.forget_front_window()
+    if _front_window_id() not in (asked.start.window_id, asked.end.window_id):
+        raise PermissionError(f"{_shown_in_front() or 'Another window'} came to the front during the drag.")
+
+
+def _let_go_at_the_end(asked, end):
+    deadline = time.monotonic() + DROP_WAIT_SECONDS
+    while not (_is_pointer_at(end) and _is_place_in(asked.end.window_id, None)):
+        if time.monotonic() >= deadline:
+            raise PermissionError(DROP_ELSEWHERE.format(window=asked.end.front))
+        time.sleep(ACTIVATE_POLL_SECONDS)
+    _refuse_a_third_window(asked)
+    if asked.end.window_id == asked.start.window_id:
+        _refuse_a_changed_start(asked.start)
+    _refuse_a_changed_end(asked.start, asked.end)
+    _refuse_a_drag_that_was_ended()
+    _left_button(False, *end)
+    _drag_in_hand.clear()
+
+
+def let_go_for_good():
+    return screen_control.control.close(let_go_of_a_held_drag)
+
+
+def let_go_of_a_held_drag():
+    asked, start = _drag_in_hand.pop("now", (None, None))
+    if start is None:
+        return ""
+    way = _way_to_a_harmless_place(asked, start)
+    if not (_is_done(lambda: _let_go_of_the_button(*way.spot)) or _is_done(lambda: _let_go_of_the_button(*way.spot))):
+        held_keys.let_go()
+        return MAY_BE_HELD
+    return STOPPED_HALFWAY.format(done=" and ".join([", ".join(way.steps), "let go of the mouse button"]), dropped=_what_was_dropped(way))
+
+
+def _what_was_dropped(way):
+    if way.is_at_the_start:
+        return DROPPED_AT_THE_START
+    is_there = way.window or _is_done(lambda: _refuse_a_lost_pointer(way.spot))
+    window = way.window or (_window_lying_at(way.spot) if is_there else None)
+    in_the_window = f" in {window.front}" if window else ""
+    return DROPPED_ELSEWHERE.format(landing=f"at {way.spot}{in_the_window}" if is_there else "wherever the mouse pointer was")
+
+
+def _window_lying_at(spot):
+    try:
+        window_id = session.x11_window_at(*spot) if session.kind() == "x11" else session.topmost_window_at(*_place_among_the_windows(spot))
+        named = _window_by_id(window_id) if window_id else None
+    except Exception as error:
+        print(f"[computer] which window lies there: {type(error).__name__}: {error}", flush=True)
+        return None
+    return _window_on_a_drag_card(window_id, *named[:2]) if named else None
+
+
+def _way_to_a_harmless_place(asked, start):
+    back = "went back to the start"
+    if _is_done(lambda: _go_back_to(asked, start)):
+        return WayBack([back], start, True, asked.start)
+    escape = ["pressed Escape"] if _is_done(lambda: _press_escape_in(asked)) else []
+    if _is_done(lambda: _go_to_the_place(asked.start, start)):
+        return WayBack([*escape, back], start, True, asked.start)
+    begun_at = time.monotonic()
+    spot = None if escape else _place_on_the_frame_of(asked.start, start, begun_at + FRAME_PLACE_SECONDS)
+    if spot:
+        return WayBack([f"moved to the bar or an edge of {asked.start.front}"], spot, False, asked.start)
+    for window in dict.fromkeys((asked.start, asked.end)):
+        spot = _free_place_in(asked, window, start, begun_at + FREE_PLACE_SECONDS)
+        if spot:
+            return WayBack([*escape, f"moved to a free place in {window.front}"], spot, False, window)
+    _is_done(lambda: _drag_to(*start))
+    return WayBack([*escape, f"couldn't reach a free place in {asked.start.front}"], start, False, None)
+
+
+def _is_done(step):
+    try:
+        step()
+    except Exception as error:
+        print(f"[computer] ending a drag: {type(error).__name__}: {error}", flush=True)
+        return False
+    time.sleep(DRAG_MOVE_SECONDS)
+    return True
+
+
+def _refuse_a_lost_pointer(spot):
+    if not _is_pointer_at(spot):
+        raise PermissionError("the mouse pointer didn't get back to the start")
+
+
+def _go_to_the_place(window, spot):
+    _drag_to(*spot)
+    time.sleep(DRAG_MOVE_SECONDS)
+    _refuse_a_lost_pointer(spot)
+    _refuse_a_place_outside(window)
+
+
+def _refuse_a_place_outside(window):
+    if not _is_place_in(window.window_id, None):
+        raise PermissionError(f"the mouse pointer isn't over {window.front}")
+
+
+def _go_back_to(asked, start):
+    deadline = time.monotonic() + DROP_WAIT_SECONDS
+    while True:
+        try:
+            return _go_to_the_place(asked.start, start)
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+        time.sleep(ACTIVATE_POLL_SECONDS)
+
+
+def _free_place_in(asked, window, start, deadline):
+    def spots():
+        _refuse_a_changed_end(asked.start, window)
+        return _spots_in(window.window_id)
+
+    return _nearest_place(spots, lambda: _refuse_a_place_outside(window), start, deadline)
+
+
+def _place_on_the_frame_of(window, start, deadline):
+    return _nearest_place(lambda: _spots_on_the_frame(session.frame_around(window.window_id)), lambda: _refuse_a_place_off_the_frame(window),
+                          start, deadline)
+
+
+def _refuse_a_place_off_the_frame(window):
+    if not session.is_pointer_on_the_frame(window.window_id):
+        raise PermissionError(f"the mouse pointer isn't on the bar or an edge of {window.front}")
+
+
+def _nearest_place(find_spots, refuse_a_wrong_place, start, deadline):
+    def go_to(spot):
+        _drag_to(*spot)
+        time.sleep(DRAG_MOVE_SECONDS)
+        refuse_a_wrong_place()
+
+    try:
+        spots = sorted(find_spots(), key=lambda spot: math.dist(spot, start))
+    except Exception as error:
+        print(f"[computer] looking for a free place: {type(error).__name__}: {error}", flush=True)
+        return None
+    in_time = itertools.takewhile(lambda spot: time.monotonic() < deadline, spots)
+    return next((spot for spot in in_time if _is_done(lambda spot=spot: go_to(spot))), None)
+
+
+def _spots_on_the_frame(frame):
+    if frame is None:
+        return []
+    (x, y, width, height), (left, top, across, down) = frame.inner, frame.outer
+    right, bottom = left + across, top + down
+    rows = [(left, top, across, y - top), (left, y + height, across, bottom - y - height)]
+    columns = [(left, y, x - left, height), (x + width, y, right - x - width, height)]
+    return [*(spot for row in rows if row[3] > 0 for spot in _spots_over(row, down=1)),
+            *(spot for column in columns if column[2] > 0 for spot in _spots_over(column, across=1))]
+
+
+def _spots_in(window_id):
+    if session.kind() == "x11":
+        return _spots_over(session.window_place(window_id))
+    area, windows = session.placed_windows()
+    window = next((placed for placed in windows if placed.window_id == window_id), None)
+    if area is None or window is None:
+        return []
+    (left, top, width, height), (across, down) = area, _screen_pixels()
+    free = [(x, y) for x, y in _spots_over((window.x, window.y, window.width, window.height)) if session.topmost_of(windows, x, y) == window_id]
+    return [(round((x - left) * across / width), round((y - top) * down / height)) for x, y in free]
+
+
+def _spots_over(place, across=FREE_PLACES_ACROSS, down=FREE_PLACES_ACROSS):
+    if place is None:
+        return []
+    x, y, width, height = place
+    return [(math.floor(x + width * (column + 0.5) / across), math.floor(y + height * (row + 0.5) / down))
+            for row in range(down) for column in range(across)]
+
+
+def _press_escape_in(asked):
+    session.forget_front_window()
+    if _front_window_id() not in (asked.start.window_id, asked.end.window_id):
+        raise PermissionError("Escape would go to a window nobody was asked about")
+    _press_route([], "escape", _key_name_and_code("escape"))
+
+
+def _is_pointer_at(spot):
+    actual = session.pointer_place()
+    wanted = spot if session.kind() == "x11" else _place_among_the_windows(spot)
+    return None not in (actual, wanted) and max(abs(a - b) for a, b in zip(actual, wanted)) <= MOST_POINTER_DRIFT
+
+
+def _point_at(px, py):
+    if _input_tool() == "windows":
+        win_desktop.move_to(px, py)
+    elif _input_tool() == "macos":
+        mac_desktop.move_to(px, py, screen_size=_screen_pixels())
+    elif _input_tool() == "xdotool":
+        _send(["xdotool", "mousemove", str(px), str(py)])
+    elif _input_tool() == "portal":
+        portal.move_to(px, py, screen_size=_screen_pixels())
+    else:
+        _send(["ydotool", "mousemove", "--absolute", "-x", str(px), "-y", str(py)])
+
+
+def _drag_to(px, py):
+    if _input_tool() == "macos":
+        mac_desktop.drag_to(px, py, screen_size=_screen_pixels())
+    elif _input_tool() == "portal":
+        portal.drag_to(px, py, screen_size=_screen_pixels())
+    elif _input_tool() == "ydotool":
+        _nudge_ydotool_to((px, py))
+    else:
+        _point_at(px, py)
+
+
+def _nudge_ydotool_to(spot):
+    for _ in range(YDOTOOL_NUDGES):
+        actual, wanted = session.pointer_place(), _place_among_the_windows(spot)
+        if None in (actual, wanted):
+            raise RuntimeError("this computer doesn't say where the mouse pointer is.")
+        across, down = (round(b - a) for a, b in zip(actual, wanted))
+        if not across and not down:
+            return
+        _send(["ydotool", "mousemove", "-x", str(across), "-y", str(down)])
+
+
+def _left_button(is_down, px, py):
+    if _input_tool() == "windows":
+        win_desktop.left_button(is_down)
+    elif _input_tool() == "macos":
+        mac_desktop.left_button(is_down, px, py, screen_size=_screen_pixels())
+    elif _input_tool() == "xdotool":
+        _send(["xdotool", "mousedown" if is_down else "mouseup", "1"])
+    elif _input_tool() == "portal":
+        portal.left_button(is_down)
+    else:
+        _send(["ydotool", "click", "0x40" if is_down else "0x80"])
+
+
+def _let_go_of_the_button(px, py):
+    if _input_tool() == "portal":
+        portal.let_go()
+    else:
+        _left_button(False, px, py)
 
 
 def _as_typed(text):
@@ -3268,23 +4222,33 @@ class _SendingSoFar:
         self.message_typed = 0
         self.is_open = False
         self.is_sending = False
+        self.is_typing = False
 
     def told(self):
         if self.is_sending:
             return "The whole message was typed and Enter may have been pressed, so check whether it was sent."
         if self.message_typed:
             return (f"{self.message_typed} of {_counted(self._message_chars, 'character')} of the message were typed, but "
-                    "Enter was not pressed, so it was not sent.")
+                    f"Enter was not pressed, so it was not sent.{' A few more characters may have gone in.' if self.is_typing else ''}")
+        if self.is_open and self.is_typing:
+            return "Part of the message may have been typed, but Enter was not pressed, so it was not sent."
         if self.is_open:
             return "Enter was pressed in the quick switcher, but nothing of the message was typed or sent."
+        if self.is_typing:
+            return "Part of the name may have gone into the quick switcher. Nothing was sent."
         if self.name_typed:
             return f"{_counted(self.name_typed, 'character')} of the name went into the quick switcher. Nothing was sent."
         return "Nothing was typed or sent."
 
 
-def _type_in_session(text):
+def _type_in_session(text, sending):
+    def type_piece(piece):
+        sending.is_typing = True
+        _type_route(piece)
+        sending.is_typing = False
+
     for piece in screen_control.control.chunks(text):
-        screen_control.control.inject(lambda: _type_route(piece))
+        screen_control.control.inject(lambda: type_piece(piece))
         yield len(piece)
 
 
@@ -3314,7 +4278,7 @@ def _send_message(app, to, text):
         if not _switcher_open():
             _press_in_session("escape")
             return f"Didn't send: the quick switcher didn't open in {app}. Nothing was typed."
-        for count in _type_in_session(to):
+        for count in _type_in_session(to, sending):
             sending.name_typed += count
         time.sleep(SWITCHER_SECONDS)
         _press_in_session("return")
@@ -3328,7 +4292,7 @@ def _send_message(app, to, text):
         refusal = screen_control.private_typing_refusal(text, [_front_text()])
         if refusal:
             return refusal
-        for count in _type_in_session(text):
+        for count in _type_in_session(text, sending):
             sending.message_typed += count
         _press_enter_to_send(sending)
     except (PermissionError, RuntimeError, ValueError) as error:
@@ -3362,7 +4326,7 @@ def _key_question(keys, front):
     return f"Let Arty press {keys} in {front}? Keys and shortcuts can change, close or send things."
 
 
-AskedWindow = namedtuple("AskedWindow", "window_id front")
+AskedWindow = namedtuple("AskedWindow", "window_id front whole", defaults=("",))
 _asked_in_front = {}
 
 
@@ -3376,6 +4340,7 @@ def forget_asked_fronts(name=None):
     if name is None:
         _asked_in_front.clear()
         _held_to_card.clear()
+        _asked_drags.clear()
     else:
         _asked_in_front.pop(name, None)
         _held_to_card.pop(name, None)
@@ -3540,9 +4505,17 @@ def every_time_question(name, args):
     return _pinned(name, question, front)
 
 
+def _whole_window(app, title):
+    whole = " ".join(": ".join(part for part in (app, title) if part).split())
+    return "".join(character for character in whole if not shown_text.is_hidden(character))
+
+
+def _window_on_a_drag_card(window_id, app, title):
+    return AskedWindow(window_id, _shown_window(app, title), _whole_window(app, title))
+
+
 def _shown_window(app, title):
-    shown = " ".join(": ".join(part for part in (app, title) if part).split())
-    shown = "".join(character for character in shown if not shown_text.is_hidden(character))
+    shown = _whole_window(app, title)
     return shown if len(shown) <= MAX_LABEL_CHARS else shown[:MAX_LABEL_CHARS - 1] + "…"
 
 
@@ -3611,6 +4584,70 @@ def click_question(args):
         target = "something it described with characters that can't be shown (it will be refused)"
     shown = _spot(args) if has_a_spot(args) or not target else f"“{target}”"
     return _pinned("computer_click", f"Let Arty {_click_verb(args)} {shown} in {front or 'the app in front'}?", front)
+
+
+BIN_WORDS = (r"trash(?:[ _-]?can)?|waste[ _-]?(?:paper[ _-]?)?(?:basket|bin)|garbage|recycl(?:e|ing)[ ._-]?bin|(?<![./\\])bin(?![/\\])|papierkorb|mülleimer|abfall|"
+             r"prullenbak|corbeille|poubelle|papelera|cestino|lixeira|lixo|kosz(?:a|u|em)?|papperskorg(?:en)?|papirkurv(?:en)?|"
+             r"roskakori(?:in|n|ssa)?|koš(?:e|i|em)?|çöp kutusu(?:na)?|корзин(?:а|ы|е|у|ой)")
+BIN_NAME = re.compile(rf"(?<![^\W\d_])(?:{BIN_WORDS})(?![^\W\d_])|[ごゴ][みミ]箱|回收站|垃圾桶|휴지통", re.I)
+FILE_ENDING = re.compile(r"\.(?!(?:bin|lnk|desktop)$)(?=\d*[a-z])[a-z0-9]{1,8}$", re.I)
+SAYS_WHERE = re.compile(r"[,;:]|\b(?:the|your|my|this|that|next|beside|near|by|with|in|into|on|onto|at|under|over|above|below|behind|after|before)\b",
+                        re.I)
+TITLE_PARTS = re.compile(r": | [-|\u2013\u2014] ")
+FILE_MANAGERS = frozenset({"dolphin", "orgkdedolphin", "nautilus", "orggnomenautilus", "thunar", "nemo", "caja", "pcmanfm",
+                           "pcmanfmqt", "explorer", "finder"})
+
+
+def _is_named_like_a_bin(name):
+    is_a_file = bool(FILE_ENDING.search(name)) and not SAYS_WHERE.search(name)
+    return any(not is_a_file or "bin" not in found.group().casefold() for found in BIN_NAME.finditer(name))
+
+
+def _is_a_bin_window(window):
+    return any(_is_named_like_a_bin(part) for part in TITLE_PARTS.split(window.whole))
+
+
+def drag_question(args):
+    try:
+        wanted = _wanted_drag(args)
+        start, end = _drag_windows(wanted)
+    except (PermissionError, RuntimeError):
+        return None
+    number = next(_drag_numbers)
+    _asked_drags[number] = AskedDrag(wanted, start, end)
+    return _drag_card(" ".join([f"Let Arty {_drag_words(wanted, start, end)}?", *_drag_notes(wanted, start, end)]), number)
+
+
+def _shown_end(end):
+    return " at ".join(filter(None, [chat_lines.quoted(" ".join(end.name.split())) if end.name else "", str(end.spot) if end.spot else ""]))
+
+
+def _drag_words(wanted, start, end):
+    first, last = _shown_end(wanted.start), _shown_end(wanted.end)
+    if wanted.moves_window:
+        return f"move the window {start.front} by dragging from {first} to {last}"
+    if start.window_id == end.window_id:
+        return f"drag from {first} to {last} in {start.front}"
+    return f"drag from {first} in {start.front} to {last} in {end.front}"
+
+
+def _drag_notes(wanted, start, end):
+    if wanted.moves_window:
+        yield f"If the window doesn't move along, Arty lets go at the end only if {start.front} lies there, and otherwise goes back to the start."
+    unnamed = [str(place.spot) for place in (wanted.start, wanted.end) if not place.name]
+    if unnamed:
+        yield f"Nothing says what is at {' or '.join(unnamed)}."
+    if any(place.name and place.spot for place in (wanted.start, wanted.end)):
+        yield "Nothing checks that the names fit the numbers."
+    if _is_named_like_a_bin(wanted.end.name) or _is_a_bin_window(end):
+        yield "The place where it ends is named like a bin, so this may delete something."
+    yield from _file_manager_note(start, end)
+    yield "Dragging can move or change things."
+
+
+def _file_manager_note(start, end):
+    if _squashed(_app_part(start.front)) in FILE_MANAGERS and _app_part(start.front) != _app_part(end.front):
+        yield "This goes from a file manager into another program: if it is a file, that program gets it."
 
 
 # --- apps ----------------------------------------------------------------------
@@ -3822,6 +4859,7 @@ def computer_open(app="", url="", new_document=False):
 STEP_TITLES = {
     "computer_look": "look at the screen", "computer_apps": "list the open windows", "computer_open": "open an app",
     "computer_click": "click", "computer_type": "type text", "computer_key": "press keys", "computer_scroll": "scroll",
+    "computer_drag": "drag with the mouse",
     "computer_send_message": "send a message",
     "computer_run_command": "run a command", "computer_read_file": "read a file", "computer_write_file": "write a file",
     "computer_edit_file": "change part of a file", "computer_list_files": "list files", "computer_search": "search inside files",
@@ -3846,6 +4884,8 @@ def _described(name, args):
         return f"running `{lines[0][:MAX_LABEL_CHARS - len('running ``') - len(more)]}`{more}"
     if name == "computer_click":
         return f"clicking {_spot(args)}" if has_a_spot(args) else f"clicking {args.get('target') or 'on the screen'}"
+    if name == DRAG_TOOL:
+        return f"dragging {_described_end(args, 'from')} to {_described_end(args, 'to')}"
     if name == "computer_type":
         text = str(args.get("text") or "")
         return f"typing “{text[:40]}{'…' if len(text) > 40 else ''}”"
@@ -3865,6 +4905,12 @@ def _described(name, args):
         "computer_look": "looking at your screen", "computer_apps": "checking what's open",
         "computer_scroll": f"scrolling {args.get('direction', 'down')}",
     }.get(name, name)
+
+
+def _described_end(args, end):
+    if args.get(f"{end}_x") is None and args.get(f"{end}_y") is None:
+        return str(args.get(f"{end}_target") or "a place on the screen")[:MAX_LABEL_CHARS // 3]
+    return f"({args.get(f'{end}_x')}, {args.get(f'{end}_y')})"
 
 
 def presses_keys(name, args):
@@ -3907,6 +4953,8 @@ def _last_restore_point():
 
 def needs_ok(name, args, consented):
     """The question to ask them first, or None."""
+    if name == DRAG_TOOL:
+        return drag_question(args)
     app = str(args.get("app") or "").strip()
     if name == "computer_open" and app and not args.get("url") and _find_app(app) is None:
         return f"{_RUN_PROGRAM_QUESTION} “{app[:60]}” on your computer? It isn't one of your installed apps."
@@ -3919,7 +4967,9 @@ def needs_ok(name, args, consented):
         return "Let Arty use your mouse and keyboard for this?" + CANT_UNDO_INPUT_NOTE
     if name == "computer_run_command":
         command = str(args.get("command") or "").strip()
-        if _asks_before_running(command, _folder_or_none(args.get("cwd"))):
+        where = _folder_or_none(args.get("cwd"))
+        if _asks_before_running(command, where):
+            _remember_asked(command, where)
             return f"Let Arty run this on your computer?{CANT_UNDO_COMMAND_NOTE}\n{visible(command)}"
     if name in ("computer_write_file", "computer_edit_file"):
         try:
@@ -3938,6 +4988,12 @@ def needs_ok(name, args, consented):
             _remember_shown_undo(point)
             return f"Let Arty {_undo_action(point)} ({_undo_label(point)})?"
     return None
+
+
+def _remember_asked(command, where):
+    _lines_asked_about[command, where] = True
+    while len(_lines_asked_about) > MOST_REMEMBERED_QUESTIONS:
+        _lines_asked_about.pop(next(iter(_lines_asked_about)))
 
 
 def _folder_or_none(cwd):
@@ -3964,6 +5020,8 @@ def _undo_action(point):
 
 
 def asked_change(name, question):
+    if name == DRAG_TOOL and question:
+        return {"change": question.partition("Let Arty ")[2]}
     if name in (UNDO_TASK_TOOL, RETRY_TOOL):
         return _asked_task_change(name, question)
     if name != UNDO_TOOL or not _label_on(question):
@@ -4011,6 +5069,17 @@ SPECS = [
             "target": {"type": "string"}, "x": {"type": "number"}, "y": {"type": "number"},
             "button": {"type": "string", "enum": ["left", "right"]},
             "double": {"type": "boolean"}}}}),
+    ("computer_drag", computer_drag, {
+        "description": "Drag on their computer's screen: press the left button at one place, move, and let go at another. For "
+                       "files, sliders, selections, drawings and windows. Give each place as computer_click takes it: in words "
+                       "(from_target, to_target), or in screen pixels. It begins in the window in front and must end in that same "
+                       "window. If it ends in another window, name that window in to_app; both must be visible. It asks them "
+                       "every time.",
+        "parameters": {"type": "object", "properties": {
+            "from_target": {"type": "string"}, "from_x": {"type": "number"}, "from_y": {"type": "number"},
+            "to_target": {"type": "string"}, "to_x": {"type": "number"}, "to_y": {"type": "number"},
+            "to_app": {"type": "string", "description": "The app, or the whole window title, it ends in, if that is another window."},
+            "moves_window": {"type": "boolean", "description": "True only to move or resize the window itself by its bar or edge."}}}}),
     ("computer_type", computer_type, {
         "description": "Type text into whatever has focus on their computer. Give app (the "
                        "app you mean to type into) and nothing is typed unless it is in "
@@ -4098,7 +5167,7 @@ PROMPT = """
 
 You can also work on their computer, the one they are using right now:
 computer_look to see the screen, computer_apps to see what's open,
-computer_open, computer_click, computer_type, computer_key and
+computer_open, computer_click, computer_drag, computer_type, computer_key and
 computer_scroll to use it, and computer_run_command and the computer_*_file
 tools for commands and files, and computer_undo_last_change to put back the
 last file you wrote or edited (not commands, clicks or typing). If a job

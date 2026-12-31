@@ -4,6 +4,8 @@ import sys
 
 import numpy as np
 
+import program_errors
+
 SAMPLE_RATE = 16000
 MAX_SECONDS = 90
 MIN_SECONDS = 0.5
@@ -59,7 +61,7 @@ def decode(path: str, start: float) -> np.ndarray:
                "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "-"]
     result = subprocess.run(command, capture_output=True, timeout=300)
     if result.returncode != 0:
-        raise RuntimeError(result.stderr.decode(errors="replace")[-300:] or "ffmpeg failed")
+        raise RuntimeError(program_errors.last_line(result.stderr.decode(errors="replace"), command, 300))
     return np.frombuffer(result.stdout, dtype="<i2").astype(np.float64) / 32768.0
 
 

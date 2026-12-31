@@ -210,7 +210,7 @@ class WhenItFails(unittest.TestCase):
     def test_a_broken_scrubber_hides_the_line_and_keeps_logging(self):
         handler, output = self.handler_and_output()
         record = logging.LogRecord("brain", logging.WARNING, "/srv/ai/brain/mail_box.py", 77, f"signed in with {LONG}", (), None)
-        with unittest.mock.patch.object(secret_scrub, "scrubbed", side_effect=RecursionError("deep")), \
+        with unittest.mock.patch.object(secret_scrub, "without_keys_and_numbers", side_effect=RecursionError("deep")), \
                 unittest.mock.patch.object(sys, "stderr", io.StringIO()) as errors:
             handler.handle(record)
         shown = output.getvalue()

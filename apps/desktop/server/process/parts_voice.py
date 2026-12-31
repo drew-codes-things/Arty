@@ -19,7 +19,7 @@ from process.asr_func.listen import Ear, request_in, wake_match
 from process.asr_func.primer import HearingPrimer
 from process.asr_func.recorder import SAMPLERATE, close_input, open_output
 from process.asr_func.vad import VAD
-from process.parts_questions import ALLOWED, DECLINED, MOST_TITLE, MOST_WORDS, UNANSWERED, can_be_shown
+from process.parts_questions import ALLOWED, DECLINED, MOST_TITLE, MOST_WORDS, UNANSWERED, can_be_shown, has_unseen_characters
 from process.parts_told import ANSWER, HEARD, NOTE, pieces
 from process.text_func.speech import SentenceSplitter, split_reply
 from process.tools import computer
@@ -47,6 +47,8 @@ NOT_ALLOWED = ("Not done: the user hasn't allowed {kinds} now. They can allow it
                "don't try another way.")
 CANNOT_BE_SHOWN = ("Not done: this step needs the user's OK first, and it can't be shown to them in full: it is over {most} characters, "
                    "or it has characters that can't be seen. Do it in shorter, plain parts.")
+TOLD_WHEN_UNSEEN = "Arty didn't do a step: it has characters that can't be shown to you on a card."
+TOLD_WHEN_TOO_LONG = "Arty didn't do a step: it is too long to be shown to you on a card."
 NOT_ALLOWED_ON_THE_CARD = {DECLINED: brain.DECLINED_STEP, UNANSWERED: brain.UNANSWERED_STEP}
 NAMES_NO_WINDOW = ("Clicked ", "Pressed ", "Scrolled ")
 OWN_WINDOWS = ("starfire", "starfiredesktop")
@@ -337,9 +339,13 @@ class Voice:
 
     def _allowed_step(self, turn, uses, name, arguments):
         question = tools.question_before(name, arguments, {"gui"})
-        refusal = self._refused_on_the_card(turn, uses, name, tools._args(arguments), question) if question else None
+        args = tools._args(arguments)
+        refusal = self._refused_without_a_card(turn, name, args)
+        if question:
+            refusal = refusal or self._refused_on_the_card(turn, uses, name, args, question)
         if refusal:
-            tools.consent_refused(name, arguments)
+            if question:
+                tools.consent_refused(name, arguments)
             return refusal
         if any(use.kind == "press" for use in uses):
             self._tell_that_the_sign_is_up()
@@ -348,10 +354,13 @@ class Voice:
             tools.note_read(tools.SCREEN)
         return result
 
-    def _refused_on_the_card(self, turn, uses, name, args, question):
+    def _refused_without_a_card(self, turn, name, args):
         refusal = computer.refused_without_asking(name, args)
-        if refusal:
-            return refusal
+        if refusal and any(has_unseen_characters(value) for value in args.values() if isinstance(value, str)):
+            self._teller.tell(NOTE, TOLD_WHEN_UNSEEN, turn.use.over)
+        return refusal
+
+    def _refused_on_the_card(self, turn, uses, name, args, question):
         tools.let_go_of_the_screen_for_a_card()
         try:
             computer.hold_to_the_card(name, args)
@@ -365,6 +374,7 @@ class Voice:
         title, words = computer.words_for_the_card(name, question)
         title, words = next(pieces(title, MOST_TITLE)), tools.with_where_it_read(words)
         if not can_be_shown(title, MOST_TITLE) or not can_be_shown(words, MOST_WORDS):
+            self._teller.tell(NOTE, TOLD_WHEN_UNSEEN if has_unseen_characters(title + words) else TOLD_WHEN_TOO_LONG, turn.use.over)
             return CANNOT_BE_SHOWN.format(most=MOST_WORDS)
         press = next(use for use in uses if use.kind == "press")
         others = [turn.use, *(use for use in uses if use is not press)]

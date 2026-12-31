@@ -26,8 +26,10 @@ except Allow cards (below).
 ## Features
 
 - **Private chat** - every message goes to Arty.
-- **Groups** - `/arty <text>`, an @mention, or a reply to one of Arty's messages. Everyone in the group can read the
-  reply, so Arty leaves out what it remembers about you there and doesn't use its memory tools.
+- **Groups** - `/arty <text>`, an @mention, or a reply to one of Arty's messages.
+  Whatever is asked in a group, by you too, is answered without any tools and without your memory, past chats, calendar, mail,
+  notes, files or home, whether group memory is on or not. A finished answer is posted only where it was asked and only while that
+  group stayed open; otherwise a line in your private chat says so, without the answer.
 - **Group memory** - off by default. `/groupmemory on` in a group (from you, or from the group's owner while you are in
   it) lets everyone there talk to Arty, and Arty remembers simple things about each person, only for that person
   and only in that group. The bot says so once in the group.
@@ -38,11 +40,12 @@ except Allow cards (below).
   something, and nothing at all about someone who says they are under 18 ([the exact
   rule](../../docs/API.md#memory-and-history)).
   Anyone can ask "what do you know about me here", "forget what I said" or "don't remember me". You are one more person
-  there: no tools and none of your memory.
+  there.
   `/groupmemory off`, or removing the bot, deletes it all. If a group becomes a supergroup, switch it on again.
   It works only while you are in the group: when you leave, the bot stops answering there and deletes it all, at once
-  when Telegram tells it (for certain when the bot is an administrator), otherwise within 5 minutes or so. While it
-  can't check that you are there it answers nobody else and deletes nothing. After 7 days without any answer it switches
+  when Telegram tells it (for certain when the bot is an administrator), otherwise within 5 minutes or so.
+  Each of these closes the group, also when it is opened again at once: answers and questions that still wait for it are dropped.
+  While it can't check that you are there it answers nobody else and deletes nothing. After 7 days without any answer it switches
   itself off; you writing in the group starts those days again. They are kept in `group-checks.json` beside the bot.
   In your private chat, `/groupmemory` lists the groups where it is on and `/groupmemory off <number>` switches one off.
 - **Forwards** - a message you forward to Arty is someone else's words: Arty can explain or answer it, but never
@@ -53,16 +56,27 @@ except Allow cards (below).
 - **Attachments** - photos, voice notes, audio, video and files go to Arty; files it makes come back as Telegram
   files.
   An album counts as one message.
-- **Stop** - send `stop` or `/stop` while Arty is answering. In a group it has to be meant for Arty, such as `/arty stop`.
-- **After a restart** - Arty says which of your messages it didn't finish, and runs none of them again by itself. Only their numbers are
-  kept, in `unanswered.json` beside the bot.
+- **Stop** - send `stop` or `/stop` while Arty is answering, still taking in your files or sending the answer; a forwarded `stop` doesn't count. In a group it has to be meant for Arty, such as `/arty stop`.
+- **A yes that comes too early** - a yes counts only for an answer that was shown before you wrote it. An earlier one gets a line that says so, and the
+  question stays open.
+- **Long waits** - when Telegram takes no messages for a while, a finished answer waits for up to an hour and goes on at the missing part,
+  also after a restart. The hour starts anew with every part that goes out, but after a restart it counts from when the answer was finished.
+  After that hour one line says that it is missing. Until it is out, the rest of the answer is kept in
+  `answers-to-send.json` beside the bot, which only the bot's own account can read. Your next messages in that chat wait behind it.
+  At most 20 questions wait in one chat; the next one is told to try again later, once to each person in a group.
+  An answer Telegram refuses is sent again without its formatting, and if that fails too, a line says that it is missing.
+- **Full disk** - cards, answers and messages go on. What can't be written is kept in memory, named once in the log and written later.
+- **After a restart** - Arty says which of your messages it didn't finish, and runs none of them again by itself. Only the numbers of those
+  messages, the group they were asked in and if group memory was on there are kept, in `unanswered.json` beside the bot.
 - **Not read** - changes to a message you already sent, and locations, contacts and polls.
 - **Fresh start** - `/new` forgets the current conversation in that chat.
 - **Owner only** - after pairing, everyone else is ignored and their messages never reach Arty, except in groups where
   group memory is on.
 - **Allow cards** - each Allow card a background job raises arrives with Allow and Deny buttons. Answer it here or
   anywhere else and the message changes to "Allowed by ...", "Denied by ...", "Withdrawn" or "Expired" and loses its
-  buttons. Characters that turn or hide words are written out, such as `[U+202E]`. Which cards were sent is kept in `sent-cards.json` beside the bot.
+  buttons. Characters that nobody sees or that turn words round are written out, such as `[U+202E]`. A card of more than 20 lines
+  or with a long gap is shortened, says so, and can only be denied here. Which cards were sent is kept in
+  `sent-cards.json` beside the bot. A card that Telegram doesn't take after five tries is named in a short message.
 
 ---
 

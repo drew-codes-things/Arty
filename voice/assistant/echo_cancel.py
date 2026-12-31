@@ -16,6 +16,12 @@ LEVEL_WINDOW_FRAMES = 4
 LEVEL_CHANGE_LEAVES = 0.5
 MOST_LEVEL_CHANGE = 5.0
 FAINTEST_ECHO_DB = -45.0
+STEADY_LOOK_FRAMES = 4
+STEADY_LOOKS = 64
+FEWEST_STEADY_LOOKS = 16
+STEADY_PERCENTILE = 10
+STEADY_MARGIN = 20.0
+SMALLEST_SHARE = 1e-9
 
 
 class EchoCanceller:
@@ -127,6 +133,36 @@ class LevelFollower:
             return 1.0
         self._heard = deque(((heard, gain * expected) for heard, expected in self._heard), self._heard.maxlen)
         return gain
+
+
+class SteadySound:
+
+    def __init__(self, block: int = FRAME_SAMPLES):
+        self._window = numpy.hanning(block)
+        self._looks: deque[numpy.ndarray] = deque(maxlen=STEADY_LOOKS)
+        self.clear()
+
+    def clear(self) -> None:
+        self._looks.clear()
+        self._frames = 0
+        self._steady = numpy.zeros(len(self._window) // 2 + 1)
+
+    def level_without_it(self, sound: numpy.ndarray) -> float:
+        power = numpy.abs(numpy.fft.rfft(sound * self._window)) ** 2
+        rest = numpy.maximum(power - STEADY_MARGIN * self._steady, 0.0)
+        share = max(SMALLEST_SHARE, float(rest.sum()) / (float(power.sum()) + 1e-20))
+        self._listen(power)
+        return 10.0 * float(numpy.log10(numpy.mean(numpy.square(sound)) * share + 1e-18))
+
+    def _listen(self, power: numpy.ndarray) -> None:
+        self._frames += 1
+        if self._frames % STEADY_LOOK_FRAMES:
+            return
+        self._looks.append(power)
+        if len(self._looks) < FEWEST_STEADY_LOOKS:
+            return
+        rank = len(self._looks) * STEADY_PERCENTILE // 100
+        self._steady = numpy.partition(numpy.array(self._looks), rank, axis=0)[rank]
 
 
 class DelayTracker:

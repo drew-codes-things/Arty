@@ -328,7 +328,7 @@ class WhatIsRefusedOrAsked(WithStrangers):
         self.assertEqual(self.everything(), self.before)
 
     def packages_are_missing(self) -> None:
-        self.patch(installer.setup_parts, "missing_programs", lambda _: ["reader"])
+        self.patch(installer.setup_parts, "missing_programs", lambda *_: ["reader"])
         self.patch(installer, "size_of", lambda *_: "1 MB")
 
     def test_a_no_to_the_plan_changes_nothing(self):

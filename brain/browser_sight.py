@@ -136,8 +136,7 @@ UNSURE_STARTS = tuple(text.partition("{")[0] for text in (MAYBE_CLICKED, NO_SIGN
 HINT = ("(This page has no items in its structure. browser_click with the words on the thing you want still works: it then looks at a "
         "picture of the page.)")
 NOBODY_KNOWS = ", and nobody can tell all that it does"
-BOUND_TO = " (mark {mark} of this address, this thing and the words beside it)"
-BOUND_START = BOUND_TO.partition("{")[0]
+BOUND_START = policy.BOUND_TO.partition("{")[0]
 ASKS_BECAUSE = ", and I ask because {reasons}"
 MOST_REASONS = 3
 MARK_LETTERS = 12
@@ -590,7 +589,7 @@ def why_ask(spot: Spot, context: dict, rules: dict, approved: str | None = None)
     reasons = reasons_to_ask(spot, rules)
     if not (usual or approved or reasons):
         return None
-    bound = f"{description(spot)}{tail(spot.wanted)}{BOUND_TO.format(mark=bound_mark(spot))}"
+    bound = f"{description(spot)}{tail(spot.wanted)}{policy.BOUND_TO.format(mark=bound_mark(spot))}"
     if approved and policy.same_words(approved).startswith(policy.same_words(auto_ask.inert(policy.with_marks(bound)))):
         return approved
     told = reasons[:MOST_REASONS] or ["the page was not like this when you were asked before" if approved else "it is a click that always needs your yes"]

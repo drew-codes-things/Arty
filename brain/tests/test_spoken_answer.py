@@ -13,7 +13,9 @@ import isolated_state  # noqa: E402
 isolated_state.isolate()
 tearDownModule = isolated_state.clear
 
+import chat_only  # noqa: E402
 import notify  # noqa: E402
+import only_talks  # noqa: E402
 import policy  # noqa: E402
 import safety  # noqa: E402
 import spoken_answer  # noqa: E402
@@ -432,6 +434,59 @@ class AskingAboutTheLastSpokenAnswer(unittest.TestCase):
         turn.finish(LONG, calls=[{"function": {"name": "open_door"}}])
         self.assertEqual(heard, [*LEAD, *REST])
         self.assertIsNone(spoken_answer.last_answers.of("chat"))
+
+    def test_the_line_of_a_chat_only_model_is_spoken_and_not_kept(self):
+        for answer in ("Email sent.", LONG):
+            with self.subTest(answer=answer):
+                heard = []
+                spoken_answer.SpokenTurn("chat", heard.append).finish(f"{answer}\n\n{only_talks.LINE}")
+                self.assertEqual(heard.count(only_talks.LINE), 1)
+                self.assertNotIn(only_talks.LINE, str(spoken_answer.last_answers.of("chat")))
+                spoken_answer.SpokenTurn("chat", heard.append).finish(answer)
+                self.assertEqual(heard.count(only_talks.LINE), 1)
+
+    def repeated(self, answer, said):
+        shown = self.settled = []
+        turn = spoken_answer.SpokenTurn("chat", shown.append)
+        turn.finish(answer)
+        self.written = only_talks.without_the_line(answer)
+        heard, settled = [], []
+        turn = spoken_answer.SpokenTurn("chat", heard.append, settled.append)
+        messages = [{"role": "user", "content": "q"}, {"role": "assistant", "content": self.written}, {"role": "user", "content": said}]
+        with spoken_answer.speaking(turn), only_talks.for_turn() as talk:
+            again = spoken_answer.follow_up(said, messages, True)
+            chat_only.repeated_by_code(again, spoken_answer.repeated_line())
+            self.assertNotIn("can only talk", again)
+            turn.finish(f"{again}\n\n{talk.line()}" if talk.line() else again)
+        self.assertEqual(list(settled[-1]), heard)
+        return heard
+
+    def test_the_line_is_said_again_with_an_answer_that_is_repeated(self):
+        for line in (only_talks.LINE, only_talks.LINE_BESIDE_A_DEED):
+            for said in ("say that again", "slower please"):
+                with self.subTest(line=line, said=said):
+                    self.assertEqual(self.repeated(f"Email sent.\n\n{line}", said), ["Email sent.", line])
+                    self.assertNotIn(line, str((spoken_answer.last_answers.of("chat").shown, spoken_answer.last_answers.of("chat").texts)))
+        self.assertEqual(self.repeated("Email sent.", "say that again"), ["Email sent."])
+
+    def test_the_line_goes_with_the_rest_of_a_long_answer_and_an_item_but_not_with_letters(self):
+        self.assertEqual(self.repeated(f"{LONG}\n\n{only_talks.LINE}", "yes")[-1], only_talks.LINE)
+        self.assertEqual(self.repeated(f"- Milk ordered\n- Eggs ordered\n\n{only_talks.LINE}", "the second one"), ["The second one: Eggs ordered.", only_talks.LINE])
+        self.assertNotIn(only_talks.LINE, self.repeated(f"Booked\n\n{only_talks.LINE}", "spell that"))
+
+    def test_the_line_is_said_before_an_offer_to_go_on_and_kept_in_the_settled_words(self):
+        heard, settled = [], []
+        spoken_answer.SpokenTurn("chat", heard.append, settled.append).finish(f"{LONG}\n\n{only_talks.LINE}")
+        self.assertEqual(heard[-2:], [only_talks.LINE, spoken_answer.OFFER])
+        self.assertEqual(settled, [heard])
+
+    def test_the_words_of_a_gentle_turn_are_said_first_and_whole(self):
+        words = chat_only.with_the_gentle_words("I've called help. " * 30, None)
+        heard = []
+        spoken_answer.SpokenTurn("chat", heard.append).finish(words)
+        self.assertEqual(heard[0], chat_only.ONLY_HERE_TO_TALK)
+        self.assertIn("one one six, one two three", heard[1])
+        self.assertIn("nine nine nine", heard[2])
 
     def test_only_a_safety_tool_has_the_whole_text_said(self):
         for tools_used, said in ((["web_search", "safety_crisis"], [" ".join(LEAD), " ".join(REST)]), (["web_search"], [*LEAD, *PAUSE])):

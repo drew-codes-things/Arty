@@ -44,6 +44,12 @@ class PassThroughControl:
     def inject(self, action):
         return action()
 
+    def let_go(self, release):
+        return release()
+
+    def close(self, release):
+        return release()
+
     def new_reply(self):
         return None
 

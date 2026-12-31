@@ -721,7 +721,9 @@ h2 { letter-spacing: -.015em; font-weight: 600; }
   font-variant-numeric: tabular-nums;
 }
 .steps-line:hover { background: var(--hover); color: var(--text); }
-.steps-line-words { min-width: 0; overflow-wrap: anywhere; }
+.steps-line-words { display: flex; min-width: 0; }
+.steps-line-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.steps-line-seconds { flex: none; white-space: pre; }
 .steps-chevron { width: 14px; height: 14px; flex: none; color: var(--faint); }
 .steps-sheet { position: fixed; inset: 0; z-index: 30; display: flex; align-items: flex-end; padding: 6px; -webkit-app-region: no-drag; }
 .steps-scrim { position: absolute; inset: 6px; border-radius: var(--r-lg); background: color-mix(in srgb, var(--bg-sunken) 70%, transparent); }

@@ -9,7 +9,7 @@ class SettingsPagesTest {
     private val asked = """{"error":{"message":"m"},"type":"needs_yes","asks":[{"setting":"a","sentence":"One."},{"setting":"b","sentence":"Two."}]}"""
     private val group = SettingsGroup("models", "Models", "r2", true, "", true, emptyList(), emptyList(), emptyList(), emptyList(), "")
 
-    private fun refusing(status: Int, body: String, message: String = "m"): (SettingsYes?) -> SettingsGroup = { throw ArtyException(status, message, fromBrain = true, body = body) }
+    private fun refusing(status: Int, body: String, message: String = "m"): (SettingsYes?) -> SettingsStep = { throw ArtyException(status, message, fromBrain = true, body = body) }
 
     @Test
     fun `a risky change asks first, then the same sentences go with the typed key`() {
@@ -17,7 +17,7 @@ class SettingsPagesTest {
         assertEquals(SettingsStep.AskYes(listOf("One.", "Two.")), step)
         var sent: SettingsYes? = null
         val yes = SettingsYes(listOf("One.", "Two."), "owner")
-        assertEquals(SettingsStep.Done(group), SettingsPages.attempt(yes) { sent = it; group })
+        assertEquals(SettingsStep.Done(group), SettingsPages.attempt(yes) { sent = it; SettingsStep.Done(group) })
         assertEquals(yes, sent)
     }
 
@@ -26,6 +26,23 @@ class SettingsPagesTest {
         val body = """{"error":{"message":"m"},"type":"needs_key","asks":[]}"""
         assertEquals(SettingsStep.AskYes(listOf("One."), "Wrong key."), SettingsPages.attempt(SettingsYes(listOf("One."), "x"), refusing(403, body, "Wrong key.")))
         assertEquals(SettingsStep.Refused("Wrong key."), SettingsPages.attempt(null, refusing(403, body, "Wrong key.")))
+    }
+
+    @Test
+    fun `a wrong key is told as such when its page was left, and a first question as a question`() {
+        assertEquals("About the change on the page you left: Wrong key. It wasn't made. Open its page again to make it.",
+            SettingsPages.afterLeaving(SettingsStep.AskYes(listOf("One."), "Wrong key.")))
+        assertEquals(SettingsPages.NEEDS_YES_THERE, SettingsPages.afterLeaving(SettingsStep.AskYes(listOf("One."))))
+    }
+
+    @Test
+    fun `a question with a code keeps the code, also after a wrong key`() {
+        val question = """{"error":{"message":"m","type":"needs_approval","agree":"c0de"}}"""
+        val asked = SettingsPages.attempt(null) { throw ArtyException(409, "Mist gets it.", fromBrain = true, body = question) }
+        assertEquals(SettingsStep.AskYes(listOf("Mist gets it."), agree = "c0de"), asked)
+        val yes = SettingsYes(listOf("Mist gets it."), "x", "c0de")
+        val again = SettingsPages.attempt(yes) { throw ArtyException(403, "Wrong key.", fromBrain = true, body = """{"type":"needs_key"}""") }
+        assertEquals(SettingsStep.AskYes(listOf("Mist gets it."), "Wrong key.", "c0de"), again)
     }
 
     @Test

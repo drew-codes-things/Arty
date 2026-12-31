@@ -12,6 +12,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import made_things
 import message_source
 import notify
 import outbound_watch
@@ -19,6 +20,7 @@ import policy
 import reply_steps
 import secret_scrub
 import turn_limits
+import turns_taken
 from reply_rules import TOOL_FAILED
 
 log = logging.getLogger("brain")
@@ -84,6 +86,11 @@ class Held:
     turn: str = ""
     limits: turn_limits.Limits = turn_limits.UNLIMITED
     cancel: threading.Event = field(default_factory=threading.Event, repr=False)
+    taken: turns_taken.Turn | None = field(default=None, repr=False)
+
+    def note(self, state: str) -> None:
+        if self.taken is not None:
+            self.taken.held_moved(self.id, state)
 
     def is_seen_by(self, viewer: str | None) -> bool:
         return viewer is ANY_CALLER or self.caller in ("", viewer)
@@ -107,9 +114,9 @@ class Holding:
 
     def hold(self, tool: str, kind: str, summary: str, run, seconds: float) -> Held:
         holds = _turn_holds.get()
-        held = Held(uuid.uuid4().hex[:12], tool, kind, shortened(summary), self.clock(), seconds, outbound_watch.keeping_the_tool(run),
+        held = Held(uuid.uuid4().hex[:12], tool, kind, shortened(summary), self.clock(), seconds, made_things.carrying(outbound_watch.keeping_the_tool(run)),
                     owner=holds.owner if holds is not None else "", caller=holds.caller if holds is not None else "",
-                    turn=holds.turn if holds is not None else "", limits=turn_limits.current())
+                    turn=holds.turn if holds is not None else "", limits=turn_limits.current(), taken=turns_taken.current())
         with self.lock:
             self.items[held.id] = held
             self.write_waiting()
@@ -141,6 +148,7 @@ class Holding:
                 return
             held.state, held.started = RUNNING, self.clock()
             self.write_waiting()
+        held.note(turns_taken.STARTED)
         try:
             result = scrubbed_result(str(held.run()))
         except Exception as error:  # noqa: BLE001
@@ -150,6 +158,7 @@ class Holding:
         with self.lock:
             held.state, held.result, held.finished = (FAILED if failed else DONE), result, self.clock()
             self.write_waiting()
+        held.note(turns_taken.how_it_went(held.tool, result))
         log.info("held %s ran after its undo window: %s", held.tool, "failed" if failed else "done")
         if failed:
             notify.send(FAILED_TITLE, f"{held.summary}: {result[:SUMMARY_CHARS]}", category=notify.ARTY)
@@ -168,6 +177,7 @@ class Holding:
             if undone:
                 self.write_waiting()
         for held in undone:
+            held.note(turns_taken.NOTHING_CHANGED)
             log.info("undid held %s (%s) before it ran", held.tool, held.id)
         return undone, too_late
 

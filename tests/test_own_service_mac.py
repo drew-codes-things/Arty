@@ -11,23 +11,11 @@ from pathlib import Path
 from unittest import mock
 
 from pretend_linux import GOOD, ROOT, STRANGER_NUMBER, installer
-from pretend_service import OnAPretendSystem, PretendMac, SameOnEverySystem, arty_mac, options, own_service
-
-OWNER = 501
+from pretend_service import OWNER, OnAPretendMac, SameOnEverySystem, arty_mac, options, own_service
 
 
 @unittest.skipIf(os.name == "nt", "a Mac has POSIX paths and links")
-class OnAMac(SameOnEverySystem, OnAPretendSystem):
-    SERVICE, SYSTEM = arty_mac.Mac, PretendMac
-
-    def prepare(self) -> None:
-        self.patch(arty_mac, "SANDBOX", "/bin/sh")
-        self.patch(arty_mac, "owner_of", self.system.owner_of)
-        self.system.users.update({"/Users/owner": {"UniqueID": str(OWNER), "NFSHomeDirectory": str(self.root / "Users/owner")},
-                                  "/Users/nobody": {"UniqueID": "-2", "NFSHomeDirectory": "/var/empty"},
-                                  "/Users/_window": {"UniqueID": "88", "NFSHomeDirectory": str(self.root)},
-                                  "/Users/root": {"UniqueID": "0", "NFSHomeDirectory": f"/var/gone {self.root}/gone"}})
-
+class OnAMac(SameOnEverySystem, OnAPretendMac):
     def live_at(self, home) -> None:
         self.system.users["/Users/owner"]["NFSHomeDirectory"] = str(home)
 
@@ -358,6 +346,12 @@ class OnAMac(SameOnEverySystem, OnAPretendSystem):
         words = next(words for words in self.system.ran if any("home_probe" in word for word in words))
         self.assertEqual(words[:3], ("/usr/bin/sudo", "-u", "_arty"))
         self.assertEqual(words[words.index(arty_mac.SANDBOX):][:4], (arty_mac.SANDBOX, "-f", "/Library/Arty/sandbox.sb", self.service.python))
+
+    def test_the_setup_code_finds_the_settings_and_the_command_of_this_mac(self):
+        self.service.install(options())
+        words = next(words for words in self.system.ran if any("setup_code" in word for word in words))
+        self.assertIn("BRAIN_CONFIG=/Library/Arty/data/brain/live-settings/brain.json", words)
+        self.assertIn("ARTY_INSTALL_COMMAND=sudo /Library/Arty/arty-install", words)
 
     def test_the_setup_code_loads_nothing_from_the_home_of_the_account(self):
         self.service.install(options())

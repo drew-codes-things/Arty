@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { approveElsewhereLink, askedSince, codesMatch, isComplete, loadSettings, readCode, start, withoutCode } from "../authorise.js";
+import { approveElsewhereLink, askedSince, codesMatch, isComplete, loadSettings, marked, readCode, start, withoutCode } from "../authorise.js";
 import { FakeElement, fakeStorage, openPage, reply, settle } from "./fake_page.js";
 
 const ADDRESS = "https://arty.example/authorise?code=ABCD-EFGH";
@@ -54,6 +55,18 @@ test("a key with letters no key has is refused in the form, and nothing is sent"
   assert.equal(shown.inputs().length, 3);
 });
 
+test("every key is typed in a field that hides it and that the browser doesn't fill in", async () => {
+  const fields = (await opened({})).inputs();
+  assert.deepEqual(fields.map(({ attributes }) => attributes.name), ["apiKey", "accessId", "accessSecret"]);
+  for (const { attributes } of fields) assert.deepEqual([attributes.type, attributes.autocomplete], ["password", "off"]);
+});
+
+test("a key never follows a redirect to another address", async () => {
+  const page = await opened({ saved: OWN, queue: [reply(0, {}, "opaqueredirect")] });
+  assert.equal(page.calls[0].redirect, "manual");
+  assert.match(page.status.textContent, /way to Arty is closed/);
+});
+
 test("the help names the command that shows the key of an easy install on every system", async () => {
   const told = (await opened({ queue: [] })).content.textContent;
   assert.match(told, /sudo arty-install key/);
@@ -86,6 +99,18 @@ test("the page shows who asks, from where, since when and the code, and has answ
   assert.equal(shown.calls[0].headers.Authorization, "Bearer app-key");
   assert.ok(!shown.calls[0].path.includes("app-key"));
   assert.equal(FakeElement.focused, shown.title);
+});
+
+test("hidden characters in the name and the address are marked by the phone page's rules, and a line says so", async () => {
+  const cases = JSON.parse(readFileSync(new URL("../../ios/tests/fixtures/hidden-text.json", import.meta.url), "utf8"));
+  for (const one of cases) assert.equal(marked(one.text), one.marked, one.name);
+  for (const field of ["name", "address"]) {
+    const shown = await opened({ saved: OWN, queue: [reply(200, { ...WAITING, [field]: "Arty\u202e CLI\u001b[8m, evil" })] });
+    const told = shown.content.textContent;
+    assert.ok(told.includes("Arty[U+202E] CLI^[[8m, evil"), told);
+    assert.match(told, /This holds hidden characters/);
+  }
+  assert.doesNotMatch((await opened({ saved: OWN, queue: [reply(200, WAITING)] })).content.textContent, /hidden characters/);
 });
 
 test("Allow answers only once the right code is typed", async () => {
@@ -179,6 +204,127 @@ test("a door shut before Arty asks for the Access id and secret, which go togeth
     await shown.submit();
     assert.equal(shown.calls[1].headers["CF-Access-Client-Id"], "an-id");
     assert.equal(shown.calls[1].headers["CF-Access-Client-Secret"], "a-secret");
+  }
+});
+
+test("the Access id and secret that let the saved key through are kept, and another key leaves the saved one alone", async () => {
+  const typed = { apiKey: "app-key", accessId: "an-id", accessSecret: "a-secret" };
+  for (const [saved, kept] of [[OWN, typed], [DEVICE, DEVICE]]) {
+    const shown = await opened({ saved, queue: [reply(403, "<html>"), reply(200, WAITING)] });
+    shown.inputs().forEach((input) => { input.value = typed[input.attributes.name]; });
+    await shown.submit();
+    assert.ok(shown.button("Allow"));
+    assert.deepEqual(JSON.parse(shown.storage.kept.get("arty.connection")), kept);
+  }
+});
+
+const PAIR = { accessId: "an-id", accessSecret: "a-secret" };
+const kept = (shown) => JSON.parse(shown.storage.kept.get("arty.connection"));
+const saveInAnotherTab = (shown, settings) => shown.storage.kept.set("arty.connection", JSON.stringify(settings));
+
+async function typesKeys(shown, typed) {
+  for (const input of shown.inputs()) input.value = typed[input.attributes.name] ?? "";
+  await shown.submit();
+}
+
+test("an Access field left empty takes nothing away from what is saved", async () => {
+  const shut = reply(403, "<html>");
+  const off = reply(401, { error: { message: "invalid API key" } });
+  for (const [turnedAway, typed] of [[shut, OWN], [off, OWN], [off, { ...OWN, apiKey: "new-key" }]]) {
+    const shown = await opened({ saved: { ...OWN, ...PAIR }, queue: [turnedAway, reply(200, WAITING)] });
+    await typesKeys(shown, typed);
+    assert.ok(shown.button("Allow"));
+    assert.deepEqual(kept(shown), { ...typed, ...PAIR });
+  }
+});
+
+test("a new Access id and secret take the place of the saved ones only after they got through", async () => {
+  const shown = await opened({ saved: { ...OWN, ...PAIR }, queue: [reply(403, "<html>"), reply(403, "<html>"), reply(200, WAITING)] });
+  const typed = { apiKey: "app-key", accessId: "new-id", accessSecret: "new-secret" };
+  await typesKeys(shown, typed);
+  assert.deepEqual(kept(shown), { ...OWN, ...PAIR });
+  await typesKeys(shown, typed);
+  assert.deepEqual(kept(shown), typed);
+});
+
+test("a key another tab saved meanwhile is left alone, and gets the pair only when it is the same key", async () => {
+  const [shut, off] = [reply(403, "<html>"), reply(401, { error: { message: "invalid API key" } })];
+  for (const [saved, queue] of [[OWN, [shut]], [OWN, [off]], [undefined, []]]) {
+    const shown = await opened({ saved, queue: [...queue, reply(200, WAITING)] });
+    saveInAnotherTab(shown, DEVICE);
+    await typesKeys(shown, { ...OWN, ...PAIR });
+    assert.ok(shown.button("Allow"));
+    assert.deepEqual(kept(shown), DEVICE);
+  }
+  const same = await opened({ saved: DEVICE, queue: [shut, reply(200, WAITING)] });
+  saveInAnotherTab(same, OWN);
+  await typesKeys(same, { ...OWN, ...PAIR });
+  assert.deepEqual(kept(same), { ...OWN, ...PAIR });
+});
+
+test("a look with the saved key never puts back the pair another tab has renewed", async () => {
+  const shown = openPage(ADDRESS, { saved: { ...OWN, ...PAIR }, answers: { queue: [reply(200, WAITING)] } });
+  const renewed = { ...OWN, accessId: "new-id", accessSecret: "new-secret" };
+  start(shown.page);
+  saveInAnotherTab(shown, renewed);
+  await settle();
+  assert.ok(shown.button("Allow"));
+  assert.deepEqual(kept(shown), renewed);
+});
+
+test("a key typed after another tab forgot the saved one is used for this once", async () => {
+  const shown = await opened({ saved: DEVICE, queue: [reply(200, { ...WAITING, may_approve: false }), reply(200, WAITING)] });
+  shown.storage.kept.clear();
+  await typesKeys(shown, OWN);
+  assert.ok(shown.button("Allow"));
+  assert.equal(shown.storage.kept.size, 0);
+});
+
+test("a saved key turned off before the answer is named as such and replaced by the next one that works", async () => {
+  const shown = await opened({ saved: DEVICE, queue: [reply(200, WAITING), reply(401, { error: { message: "invalid API key" } }), reply(200, WAITING)] });
+  await shown.press("Refuse");
+  assert.match(shown.status.textContent, /saved no longer works/);
+  await typesKeys(shown, OWN);
+  assert.ok(shown.button("Allow"));
+  assert.deepEqual(kept(shown), OWN);
+});
+
+test("a key that was typed and kept counts as the saved one from then on", async () => {
+  const shown = await opened({ queue: [reply(200, WAITING), reply(401, { error: { message: "invalid API key" } }), reply(200, WAITING)] });
+  await typesKeys(shown, DEVICE);
+  await shown.press("Refuse");
+  assert.match(shown.status.textContent, /saved no longer works/);
+  await typesKeys(shown, OWN);
+  assert.deepEqual(kept(shown), OWN);
+});
+
+test("a typed key turned off before the answer says nothing about the saved one, which stays", async () => {
+  const shown = await opened({ saved: DEVICE, queue: [reply(200, { ...WAITING, may_approve: false }), reply(200, WAITING),
+    reply(401, { error: { message: "invalid API key" } }), reply(200, WAITING)] });
+  await typesKeys(shown, OWN);
+  await shown.press("Refuse");
+  assert.match(shown.status.textContent, /didn't accept that key/);
+  await typesKeys(shown, { ...OWN, apiKey: "new-key" });
+  assert.ok(shown.button("Allow"));
+  assert.deepEqual(kept(shown), DEVICE);
+});
+
+test("a key taken out of the browser while the page asks with it isn't put back", async () => {
+  const shown = openPage(ADDRESS, { saved: OWN, answers: { queue: [reply(200, WAITING)] } });
+  start(shown.page);
+  shown.storage.kept.clear();
+  await settle();
+  assert.ok(shown.button("Allow"));
+  assert.equal(shown.storage.kept.size, 0);
+});
+
+test("a door that shuts between the look and the answer asks for the keys too", async () => {
+  for (const press of ["Allow", "Refuse"]) {
+    const shown = await opened({ saved: OWN, queue: [reply(200, WAITING), reply(0, "", "opaqueredirect")] });
+    shown.inputs()[0].value = "ABCD-EFGH";
+    await (press === "Allow" ? shown.submit() : shown.press(press));
+    assert.match(shown.status.textContent, /Cloudflare Access id and secret/);
+    assert.deepEqual(shown.inputs().map(({ attributes }) => attributes.name), ["apiKey", "accessId", "accessSecret"]);
   }
 });
 

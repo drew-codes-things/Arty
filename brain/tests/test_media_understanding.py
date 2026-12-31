@@ -22,6 +22,7 @@ import file_reading  # noqa: E402
 import image_text  # noqa: E402
 import media  # noqa: E402
 import media_tools  # noqa: E402
+import picture_command  # noqa: E402
 import policy  # noqa: E402
 import songs  # noqa: E402
 import tool_guide  # noqa: E402
@@ -52,7 +53,7 @@ def three_colour_video(folder: Path, with_sound=False) -> Path:
 
 def plain_picture(folder: Path) -> Path:
     path = folder / "setup.png"
-    subprocess.run(["magick", "-size", "200x100", "xc:white", str(path)], check=True)
+    subprocess.run(picture_command.words("-size", "200x100", "xc:white", str(path)), check=True)
     return path
 
 

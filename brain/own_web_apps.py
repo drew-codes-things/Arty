@@ -1,3 +1,4 @@
+import codecs
 import contextlib
 import contextvars
 import http.client
@@ -8,6 +9,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import app_settings
@@ -16,6 +18,13 @@ import tryout_places
 SETTINGS_FILE = app_settings.settings_file("OWN_APPS_ENV", "/srv/ai/secrets/own-apps.env")
 TIMEOUT_SECONDS = 30
 MOST_ANSWER_BYTES = 2 * 1024 * 1024
+MOST_READ_IN_PIECES = 64 * 1024 * 1024
+PIECE_BYTES = 64 * 1024
+NOT_JSON = "the {name} app sent back something that isn't JSON"
+FAR_MORE = "the {name} app sent back far more than expected"
+JSON_SPACE = re.compile(r"[ \t\n\r]*")
+JSON = json.JSONDecoder()
+AFTER_AN_ENTRY = frozenset(" \t\n\r,]")
 MOST_ERROR_CHARS = 200
 NO_DETAILS = "no details"
 MOST_ERROR_WORD_CHARS = 24
@@ -40,6 +49,10 @@ class NotReached(WebAppError):
 
 
 class TooSlow(WebAppError):
+    pass
+
+
+class NotAList(WebAppError):
     pass
 
 
@@ -151,10 +164,81 @@ def _error_text(error: urllib.error.HTTPError, key: str) -> str:
     return " ".join(NOT_PLAIN_TEXT.sub(" ", " ".join(words)).split())[:MOST_ERROR_CHARS] or NO_DETAILS
 
 
-def _whole_answer(settings: WebAppSettings, request: urllib.request.Request, seconds: float) -> bytes:
+class _ListInPieces:
+    def __init__(self, response, name: str):
+        self._response, self._name = response, name
+        self._letters = codecs.getincrementaldecoder("utf-8-sig")("surrogatepass")
+        self._text, self._place, self._bytes_read, self._is_at_the_end = "", 0, 0, False
+
+    def _read_more(self) -> None:
+        piece = self._response.read(PIECE_BYTES)
+        self._bytes_read += len(piece)
+        if self._bytes_read > MOST_READ_IN_PIECES:
+            raise WebAppError(FAR_MORE.format(name=self._name))
+        self._is_at_the_end = not piece
+        try:
+            self._text = self._text[self._place:] + self._letters.decode(piece, final=self._is_at_the_end)
+        except UnicodeDecodeError:
+            raise self.not_json() from None
+        self._place = 0
+
+    def not_json(self) -> WebAppError:
+        return WebAppError(NOT_JSON.format(name=self._name))
+
+    def next_sign(self) -> str:
+        while True:
+            self._place = JSON_SPACE.match(self._text, self._place).end()
+            if self._place < len(self._text) or self._is_at_the_end:
+                return self._text[self._place:self._place + 1]
+            self._read_more()
+
+    def takes(self, sign: str) -> bool:
+        is_next = self.next_sign() == sign
+        self._place += is_next
+        return is_next
+
+    def next_entry(self):
+        self.next_sign()
+        tried = 0
+        while True:
+            waiting = len(self._text) - self._place
+            if self._is_at_the_end or waiting >= min(2 * tried, MOST_ANSWER_BYTES):
+                with contextlib.suppress(ValueError, RecursionError):
+                    entry, end = JSON.raw_decode(self._text, self._place)
+                    if self._text[end:end + 1] in AFTER_AN_ENTRY:
+                        self._place = end
+                        return entry
+                tried = waiting
+            if self._is_at_the_end:
+                raise self.not_json()
+            if waiting > MOST_ANSWER_BYTES:
+                raise WebAppError(FAR_MORE.format(name=self._name))
+            self._read_more()
+
+
+def _kept_of_each(response, name: str, keep: Callable) -> list:
+    pieces, kept, size = _ListInPieces(response, name), [], 0
+    if not pieces.takes("["):
+        raise NotAList(NOT_JSON.format(name=name))
+    is_empty = pieces.takes("]")
+    while not is_empty:
+        kept.append(keep(pieces.next_entry()))
+        size += len(json.dumps(kept[-1], ensure_ascii=False))
+        if size > MOST_ANSWER_BYTES:
+            raise WebAppError(FAR_MORE.format(name=name))
+        if pieces.takes("]"):
+            break
+        if not pieces.takes(","):
+            raise pieces.not_json()
+    if pieces.next_sign():
+        raise pieces.not_json()
+    return kept
+
+
+def _opened(settings: WebAppSettings, request: urllib.request.Request, seconds: float, read: Callable):
     try:
         with _OPENER.open(request, timeout=seconds) as response:
-            return response.read(MOST_ANSWER_BYTES + 1)
+            return read(response)
     except urllib.error.HTTPError as error:
         with error:
             raise AnsweredWithAnError(settings.name, error.code, _error_text(error, settings.key)) from None
@@ -164,8 +248,7 @@ def _ran_out_of_time(error: Exception) -> bool:
     return isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError)
 
 
-def call(settings: WebAppSettings, method: str, path: str, payload: dict | None = None, query: dict | None = None,
-         seconds: float = TIMEOUT_SECONDS):
+def _answer(settings: WebAppSettings, method: str, path: str, payload: dict | None, query: dict | None, seconds: float, read: Callable):
     if method != "GET":
         tryout_places.stay_inside("a change in one of your apps")
     address = settings.url + path + (f"?{urllib.parse.urlencode(query)}" if query else "")
@@ -176,15 +259,28 @@ def call(settings: WebAppSettings, method: str, path: str, payload: dict | None 
         request.add_header("Content-Type", "application/json")
     try:
         with Deadline(seconds) as request.deadline:
-            raw = _whole_answer(settings, request, seconds)
+            found = _opened(settings, request, seconds, read)
     except (OSError, http.client.HTTPException, ValueError) as error:
         kind = TooSlow if request.deadline.is_over or _ran_out_of_time(error) else NotReached
         raise kind(f"couldn't reach the {settings.name} app ({type(error).__name__})") from None
+    except WebAppError as error:
+        if isinstance(error, AnsweredWithAnError) or not request.deadline.is_over:
+            raise
     if request.deadline.is_over:
         raise TooSlow(f"no whole answer from the {settings.name} app within {seconds} seconds")
+    return found
+
+
+def call(settings: WebAppSettings, method: str, path: str, payload: dict | None = None, query: dict | None = None,
+         seconds: float = TIMEOUT_SECONDS):
+    raw = _answer(settings, method, path, payload, query, seconds, lambda response: response.read(MOST_ANSWER_BYTES + 1))
     if len(raw) > MOST_ANSWER_BYTES:
-        raise WebAppError(f"the {settings.name} app sent back far more than expected")
+        raise WebAppError(FAR_MORE.format(name=settings.name))
     try:
         return _parsed(raw)
     except ValueError:
-        raise WebAppError(f"the {settings.name} app sent back something that isn't JSON") from None
+        raise WebAppError(NOT_JSON.format(name=settings.name)) from None
+
+
+def each_of_a_list(settings: WebAppSettings, path: str, keep: Callable, seconds: float = TIMEOUT_SECONDS) -> list:
+    return _answer(settings, "GET", path, None, None, seconds, lambda response: _kept_of_each(response, settings.name, keep))

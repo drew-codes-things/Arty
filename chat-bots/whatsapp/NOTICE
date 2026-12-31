@@ -1,0 +1,70 @@
+The optional linked route of the WhatsApp bot is built on the owner's own machine from the source in linked_helper/. The
+modules below are not stored in this repository: Go fetches each one at the version in linked_helper/go.mod and checks it
+against linked_helper/go.sum. Arty changes none of them. Each module's own licence text comes with it.
+
+whatsmeow and go-util are under the Mozilla Public License 2.0, https://www.mozilla.org/MPL/2.0/. Their source is at the
+addresses below.
+
+libsignal, which whatsmeow needs, is under the GNU General Public License 3.0, https://www.gnu.org/licenses/gpl-3.0.html. The
+source in linked_helper/ stays under Arty's Apache License 2.0, but a built helper holds libsignal: who passes a built
+helper on has to do that under the GPL 3.0, with its whole source. Arty never passes one on.
+
+MPL-2.0:
+
+- go.mau.fi/util v0.9.5
+  https://github.com/mautrix/go-util
+- go.mau.fi/whatsmeow v0.0.0-20260211193157-7b33f6289f98
+  https://github.com/tulir/whatsmeow
+
+GPL-3.0:
+
+- go.mau.fi/libsignal v0.2.1
+  https://github.com/tulir/libsignal-protocol-go
+
+Apache-2.0:
+
+- github.com/petermattis/goid v0.0.0-20260113132338-7c7de50cc741, Copyright 2016 Peter Mattis
+  https://pkg.go.dev/github.com/petermattis/goid
+
+MIT:
+
+- github.com/beeper/argo-go v1.1.2, Copyright 2025 Automattic Inc
+  https://pkg.go.dev/github.com/beeper/argo-go
+- github.com/elliotchance/orderedmap/v3 v3.1.0, Copyright (c) 2020 Elliot Chance
+  https://pkg.go.dev/github.com/elliotchance/orderedmap/v3
+- github.com/mattn/go-colorable v0.1.14, Copyright (c) 2016 Yasuhiro Matsumoto
+  https://pkg.go.dev/github.com/mattn/go-colorable
+- github.com/mattn/go-isatty v0.0.20, Copyright (c) Yasuhiro MATSUMOTO
+  https://pkg.go.dev/github.com/mattn/go-isatty
+- github.com/mattn/go-sqlite3 v1.14.55, Copyright (c) 2014 Yasuhiro Matsumoto
+  https://pkg.go.dev/github.com/mattn/go-sqlite3
+- github.com/rs/zerolog v1.34.0, Copyright (c) 2017 Olivier Poitrey
+  https://pkg.go.dev/github.com/rs/zerolog
+- github.com/vektah/gqlparser/v2 v2.5.27, Copyright (c) 2018 Adam Scarr
+  https://pkg.go.dev/github.com/vektah/gqlparser/v2
+
+ISC:
+
+- github.com/coder/websocket v1.8.14, Copyright (c) 2025 Coder
+  https://pkg.go.dev/github.com/coder/websocket
+
+BSD 3-Clause:
+
+- filippo.io/edwards25519 v1.1.0, Copyright (c) 2009 The Go Authors
+  https://pkg.go.dev/filippo.io/edwards25519
+- github.com/google/uuid v1.6.0, Copyright (c) 2009,2014 Google Inc
+  https://pkg.go.dev/github.com/google/uuid
+- golang.org/x/crypto v0.47.0, Copyright 2009 The Go Authors
+  https://pkg.go.dev/golang.org/x/crypto
+- golang.org/x/exp v0.0.0-20260112195511-716be5621a96, Copyright 2009 The Go Authors
+  https://pkg.go.dev/golang.org/x/exp
+- golang.org/x/net v0.49.0, Copyright 2009 The Go Authors
+  https://pkg.go.dev/golang.org/x/net
+- golang.org/x/sys v0.40.0, Copyright 2009 The Go Authors
+  https://pkg.go.dev/golang.org/x/sys
+- golang.org/x/text v0.33.0, Copyright 2009 The Go Authors
+  https://pkg.go.dev/golang.org/x/text
+- google.golang.org/protobuf v1.36.11, Copyright (c) 2018 The Go Authors
+  https://pkg.go.dev/google.golang.org/protobuf
+
+github.com/mattn/go-sqlite3 holds SQLite, which is in the public domain, https://www.sqlite.org/copyright.html.

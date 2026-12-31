@@ -50,9 +50,8 @@ function readableModelName(id) {
 }
 
 function answeringModelName(id, models) {
-  const listed = models.find((model) => model.model === id || model.id === id || model.id === `arty/${id}`);
-  const label = listed?.label && listed.label !== id ? listed.label : '';
-  return label || readableModelName(id);
+  const listed = models.filter((model) => model.model === id || model.id === id || model.id === `arty/${id}`);
+  return listed.map((model) => model.label).find((label) => label && label !== id) ?? readableModelName(id);
 }
 
 function replyModelLabel(arty, models = []) {

@@ -12,7 +12,9 @@ scheduler as reminders. Everything they tell you arrives in Updates in the phone
   also cancel one. Arty Desktop has no such page.
 - **Watchers and quiet hours:** on the iPhone, **More > Watchers** and **More > Quiet hours**. In Arty Desktop, the menu of its icon near the
   clock, **Quiet hours and watchers…**. The Android app has no page for them.
-- **Digests and check-ins:** no page of their own. Ask in a chat, or use the [API](API.md).
+- **Digests:** no page of their own. Ask in a chat, or use the [API](API.md).
+- **Check-ins:** ask in a chat. To see, switch or start them: **More > Check-ins** on the iPhone and in the Android app,
+  and **Check-ins...** in the menu of Arty Desktop's icon near the clock.
 
 ## What you can ask for
 

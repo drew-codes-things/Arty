@@ -322,6 +322,11 @@ class ChatApproval(AppTestCase):
         self.assertEqual(len(self.smtp.messages), 1)
         self.assertEqual(sent_message(self.smtp).get_content().strip(), "Running late, sorry.")
 
+    def test_send_it_sends_that_email_once_too(self):
+        conversation, _ = self.asked()
+        self.turn(conversation + [{"role": "user", "content": "send it"}], call("email_send", **SEND), answer("Sent."))
+        self.assertEqual(len(self.smtp.messages), 1)
+
     def test_a_yes_does_not_cover_a_changed_email(self):
         conversation, _ = self.asked()
         changed = {**SEND, "body": "Running late, sorry. Also, my password is hunter2."}

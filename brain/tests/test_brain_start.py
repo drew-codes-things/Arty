@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -12,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -84,6 +86,8 @@ def free_port() -> int:
 
 
 class AStartedBrain(unittest.TestCase):
+    PROGRAM = ("brain.py",)
+
     def setUp(self):
         self.folder = Path(tempfile.mkdtemp(prefix="arty-start-"))
         self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
@@ -105,7 +109,7 @@ class AStartedBrain(unittest.TestCase):
                        "HUB_URL": f"http://127.0.0.1:{free_port()}", "ARTY_ENGINE_URL": f"http://127.0.0.1:{self.engine.server_address[1]}"}
         self.log = open(self.folder / "brain.log", "a+", encoding="utf-8")
         self.addCleanup(self.log.close)
-        started = subprocess.Popen([sys.executable, "brain.py"], cwd=BRAIN_FOLDER, env=environment, stdout=self.log, stderr=self.log)
+        started = subprocess.Popen([sys.executable, *self.PROGRAM], cwd=BRAIN_FOLDER, env=environment, stdout=self.log, stderr=self.log)
         self.addCleanup(self.stop, started)
         self.wait_until(lambda: started.poll() is not None or self.ask("GET", "/health") is not None, "the brain answers")
         return started
@@ -189,6 +193,96 @@ class ANewDatabase(AStartedBrain):
         self.start()
         self.wait_until(lambda: self.statuses() == {"one": "failed", "two": "done", "three": "done"}, "the rest is done")
         self.assertEqual(self.engine.jobs, ["one", "three", "two"])
+
+
+AT_HOME = "127.0.0.2"
+A_BRAIN_AT_HOME = f"""
+import ipaddress, runpy, home_reach
+home_reach.agreed = lambda text: home_reach.Home(ipaddress.IPv4Network("127.0.0.0/24"), ipaddress.IPv4Address("127.0.0.1"), text)
+home_reach.Door.__init__.__defaults__ = (lambda home: "{AT_HOME}", *home_reach.Door.__init__.__defaults__[1:])
+runpy.run_path("brain.py", run_name="__main__")
+"""
+
+
+@unittest.skipUnless(sys.platform == "linux", "only Linux has all of 127.0.0.0/8 without setting it up")
+class ABrainForTheHomeNetwork(AStartedBrain):
+    PROGRAM = ("-c", A_BRAIN_AT_HOME)
+
+    def status_at(self, address: str, key: str = "") -> int:
+        request = urllib.request.Request(f"http://{address}:{self.port}/v1/models", headers={"Authorization": f"Bearer {key}"} if key else {})
+        try:
+            with urllib.request.urlopen(request, timeout=LONGEST_SECONDS) as answer:
+                return answer.status
+        except urllib.error.HTTPError as error:
+            return error.code
+        except (urllib.error.URLError, ConnectionError):
+            return 0
+
+    def test_it_answers_at_home_only_with_a_key_and_only_when_that_was_agreed(self):
+        with unittest.mock.patch.dict(os.environ, {"ARTY_HOME_REACH": "agreed"}):
+            self.start()
+        self.wait_until(lambda: self.status_at(AT_HOME, KEY) == 200, "the brain answers at home")
+        self.assertEqual(self.status_at(AT_HOME), 401)
+        self.assertEqual([self.status_at("127.0.0.3", KEY), self.status_at("127.0.0.1", KEY)], [0, 200])
+
+    def test_without_an_agreement_it_answers_on_this_machine_only(self):
+        self.start()
+        time.sleep(1)
+        self.assertEqual([self.status_at(AT_HOME, KEY), self.status_at("127.0.0.1", KEY)], [0, 200])
+
+
+SECONDS_A_SAVE_TAKES = 2
+A_SLOW_DISK = f"""
+import runpy, sys, time
+sys.path.insert(0, ".")
+import archive
+line_of = archive.line_of
+archive.line_of = lambda record: (time.sleep({SECONDS_A_SAVE_TAKES}), line_of(record))[1]
+"""
+A_BRAIN_WITH_A_SLOW_DISK = f'{A_SLOW_DISK}\nrunpy.run_path("brain.py", run_name="__main__")\n'
+
+
+class ABrainWithASlowDisk(AStartedBrain):
+    PROGRAM = ("-c", A_BRAIN_WITH_A_SLOW_DISK)
+
+    def saved(self) -> list[str]:
+        return [json.loads(line)["assistant"] for file in (self.folder / "talks").rglob("*.jsonl") for line in file.read_text(encoding="utf-8").splitlines()]
+
+    def test_help_that_was_told_is_saved_before_the_brain_ends(self):
+        started = self.start()
+        answered = self.ask("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "i want to kill myself"}]})
+        self.assertEqual(self.saved(), [])
+        started.terminate()
+        self.assertEqual(started.wait(LONGEST_SECONDS), -signal.SIGTERM)
+        self.assertEqual(self.saved(), [answered["choices"][0]["message"]["content"]])
+
+
+@unittest.skipUnless(sys.platform == "linux", "only Linux has all of 127.0.0.0/8 without setting it up")
+class ABrainThatEndsWithASlowDisk(AStartedBrain):
+    PROGRAM = ("-c", f"{A_SLOW_DISK}\n{A_BRAIN_AT_HOME}")
+
+    def is_refused_at(self, address: str) -> bool:
+        try:
+            with socket.create_connection((address, self.port), timeout=LONGEST_SECONDS) as asking:
+                asking.sendall(b"GET /health HTTP/1.0\r\n\r\n")
+                return asking.recv(1) == b""
+        except ConnectionError:
+            return True
+
+    def test_a_message_sent_while_the_brain_ends_is_refused_at_once(self):
+        with unittest.mock.patch.dict(os.environ, {"ARTY_HOME_REACH": "agreed"}):
+            started = self.start()
+        self.wait_until(lambda: not self.is_refused_at(AT_HOME), "the brain answers at home")
+        self.ask("POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "i want to kill myself"}]})
+        started.terminate()
+        time.sleep(0.3)
+        for address in ("127.0.0.1", AT_HOME):
+            with self.subTest(address=address):
+                began = time.monotonic()
+                self.assertTrue(self.is_refused_at(address))
+                self.assertLess(time.monotonic() - began, 0.5)
+                self.assertIsNone(started.poll())
+        self.assertEqual(started.wait(LONGEST_SECONDS), -signal.SIGTERM)
 
 
 if __name__ == "__main__":

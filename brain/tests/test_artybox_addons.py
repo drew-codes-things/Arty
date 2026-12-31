@@ -81,14 +81,14 @@ REAL_LICENCES = (
     "Unlicense", "The Unlicense", "WTFPL", "MPL-2.0", "OFL-1.1", "Public Domain", "Artistic License 2.0", "No Rights Reserved", "X11", "NCSA",
 )
 MAY_IT_BE_PASSED_ON = (
-    ("MIT", True), ("MIT License", True), ("mit", True), ("The MIT Licence", True), ("MIT-0", True), ("(MIT)", True), ("MIT, \u00a9 2024 Sam Example", True),
+    ("MIT", True), ("MIT License", True), ("mit", True), ("The MIT Licence", True), ("MIT-0", True), ("(MIT)", True), ("MIT, \u00a9 2024 Sam Example", False),
     ("CC0", True), ("CC-BY-4.0", True), ("CC BY-SA 3.0", True), ("CC BY-NC-ND 4.0", True), ("cc-by", True), ("Creative Commons Attribution 4.0", True),
-    ("Creative Commons Zero", True), ("CC BY-ND, no derivatives", True), ("CC-BY-NC-4.0, non-commercial use only", True),
+    ("Creative Commons Zero", True), ("CC BY-ND, no derivatives", False), ("CC-BY-NC-4.0, non-commercial use only", False),
     ("Apache-2.0", True), ("Apache License, Version 2.0", True), ("GPL-3.0-only", True), ("GPLv3", True), ("AGPL-3.0", True), ("LGPL-2.1-or-later", True),
-    ("GNU General Public License v3", True), ("BSD-2-Clause", True), ("\u00a9 2024 Sam Example. All rights reserved. BSD-3-Clause", True), ("ISC", True),
+    ("GNU General Public License v3", True), ("BSD-2-Clause", True), ("\u00a9 2024 Sam Example. All rights reserved. BSD-3-Clause", False), ("ISC", True),
     ("Mozilla Public License 2.0", True), ("SIL Open Font License 1.1", True), ("EUPL-1.2", True), ("Boost Software License 1.0", True), ("Unlicense", True),
-    ("Public domain", True), ("No rights reserved", True), ("MIT, no warranty", True), ("Redistribution allowed", True), ("Free to share", True),
-    ("May be redistributed", True), ("You may share it", True), ("Free to use and redistribute", True), ("Dual licensed: MIT or Apache-2.0", True),
+    ("Public domain", True), ("No rights reserved", True), ("MIT, no warranty", False), ("Redistribution allowed", False), ("Free to share", False),
+    ("May be redistributed", False), ("You may share it", False), ("Free to use and redistribute", False), ("Dual licensed: MIT or Apache-2.0", False),
     ("Proprietary", False), ("proprietary licence", False), ("No redistribution", False), ("Redistribution forbidden", False), ("Forbidden", False),
     ("All rights reserved", False), ("\u00a9 2024 Name", False), ("\u00a9 Sam Example", False), ("Copyright 2024 Sam Example. All rights reserved.", False),
     ("Private", False), ("Confidential", False), ("Personal use only", False), ("Free for personal use", False), ("Commercial", False), ("Paid", False),
@@ -98,6 +98,32 @@ MAY_IT_BE_PASSED_ON = (
     ("CC-BY-4.0, redistribution prohibited", False), ("CC BY 4.0 except the hat", False), ("maybe MIT", False), ("MIT?", False), ("CC-BY-4.0 pending", False),
     ("Permitted", False), ("nur mit Erlaubnis", False), ("\u00a9 2024 MIT Press", False), ("Artistic work by Sam", False), ("Sam Apache", False),
     ("Commit", False), ("VRM Public License 1.0", False), ("Unknown Worlds licence 2.0", False),
+)
+
+SENTENCES_THAT_FORBID = (
+    "CC-BY-4.0. Void Once Resold", "CC-BY-4.0. Blocked Resellers Beware", "CC-BY-4.0 Blocked Reupload Sites", "MIT License. Blocked Several Nations",
+    "MIT. Void Outside Europe", "CC0. Barred Resellers", "Sharing by Banned Accounts, CC-BY-4.0", "CC-BY-4.0, reuploads by Blocked Accounts.",
+    "CC-BY-4.0 by Forbidden Reupload", "CC-BY-4.0 Blocked Reselling This Hat", "CC-BY-4.0 Void Dark Reseller", "CC-BY-4.0. Blocked Out Hat",
+    "Redistribution Prohibited. Textures are CC0.", "Do Not Redistribute. MIT", "Restricted. CC-BY-4.0 applies to the base mesh.",
+    "Never share this file, even though it was CC0 before.", "Banned From Resale, CC-BY-4.0", "CC-BY-4.0. Reuploading elsewhere is theft.",
+    "CC-BY-4.0 Only for friends", "CC-BY-4.0. Only for my patrons.", "CC-BY-4.0. Sharing Needs My Consent.", "CC-BY-4.0. Sharing requires a written yes.",
+    "CC-BY-4.0. Reuploading Is Against My Terms.", "You can share it once I agree.", "CC-BY-4.0. Stop sharing this file.",
+    "CC-BY-4.0. Keep this file to yourself.", "CC-BY-4.0. Licence terminated in 2024.", "MIT. Copies are for the buyer.", "CC-BY-4.0. Free to share by Blocked Studios.",
+)
+SENTENCES_NOT_UNDERSTOOD = (
+    "This hat is licensed under CC-BY-4.0.", "Released under the MIT License by Sam Example.", "Licensed under the Apache License, Version 2.0.",
+    "Dedicated to the public domain by its author.", "CC BY-SA 4.0. Share alike.",
+    "CC-BY-4.0. Please credit Sam Example.", "CC0. You may copy, change and share it.", "You can freely share this hat with credit.",
+    "This model may be redistributed.", "Redistribution is permitted.", "Free to use and share, also in games.", "CC-BY-4.0. Sharing is allowed.",
+    "SIL Open Font License 1.1, see the readme.", "GPL-3.0-only, the source is on the site.", "Made by Sam Example in 2024, CC-BY-4.0",
+    "CC-BY-NC 4.0. Commercial use prohibited.", "The Unlicense. No attribution required.", "CC-BY-4.0. Blender file included.",
+    "MIT License. Comes with no warranty.", "CC0. Copying it is welcome.", "Dual licensed: MIT or Apache-2.0.", "CC-BY-4.0 by Void Studio.",
+    "MIT License Void Star Hat", "CC-BY-4.0 Blocked Out Hat, by Void Studio (2024)", "CC-BY-ND 4.0. No derivatives.",
+    "Mozilla Public License 2.0, with thanks to all testers.", "Zlib. Textures by Sam Example.",
+)
+SENTENCES_THAT_ALLOW = (
+    "Creative Commons Attribution-ShareAlike 4.0 International", "CC-BY-4.0. Uploaded by Sam.", "Made by Sam Example, CC-BY-4.0", "CC-BY-4.0. Red Hat by Void Studio.",
+    "MIT or Apache-2.0.", "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)",
 )
 
 
@@ -134,6 +160,10 @@ class ServingAddons(Server):
 
     def licence_of_the_hat(self, **fields):
         self.write_manifest({**MANIFEST, "outfits": [{"id": "hat", "file": "Red-Hat.glb", **fields}]})
+        self.manifests_written = getattr(self, "manifests_written", 0) + 1
+        manifest = self.folder / artybox_app.MANIFEST_NAME
+        own_time = manifest.stat().st_mtime_ns + self.manifests_written
+        os.utime(manifest, ns=(own_time, own_time))
         return next((addon["licence"], addon["author"]) for addon in self.listing()["addons"] if addon["file"] == "Red-Hat.glb")
 
     def test_the_list_holds_items_and_animations_with_licence_author_and_manifest(self):
@@ -336,12 +366,63 @@ class ServingAddons(Server):
             with self.subTest(refusal=ascii(refusal)):
                 self.assertEqual(self.licence_of_the_hat(licence=refusal), ("licence unknown", None))
                 self.assertNotIn("Red-Hat.glb", self.files({}))
-        for licence in ("MIT, by Sam Banner", "CC-BY-4.0, Urban Hat", "CC0, unrestricted"):
+        self.assertEqual(self.licence_of_the_hat(licence="MIT, made by Sam Banner"), ("MIT, made by Sam Banner", None))
+
+    def test_a_rule_that_refuses_in_yet_other_words_allows_nothing(self):
+        for refusal in ("CC-BY-4.0, prohibiting copies", "neither share nor copy, CC-BY-4.0", "CC-BY-4.0, neither share nor copy", "nothing may be shared",
+                        "CC-BY-4.0, nothing may be shared", "CC-BY-4.0, forbidding copies", "CC-BY-4.0, denying all copies", "CC-BY-4.0, refusing all copies",
+                        "CC-BY-4.0, restricting copies", "CC-BY-4.0, rejecting copies",
+                        "CC-BY-4.0, nobody may be given a copy", "CC-BY-4.0, none may be shared",
+                        "CC-BY-4.0, void", "CC-BY-4.0 is void", "CC0, the author rejects sharing", "CC0, copies are rejected", "CC-BY-4.0, we reject copies",
+                        "CC-BY-4.0, copies are unlawful", "CC-BY-4.0, we deny copies", "CC-BY-4.0, the author denies copies", "CC-BY-4.0, sharing is impossible", "CC-BY-4.0, sharing is barred"):
+            with self.subTest(refusal=refusal):
+                self.assertEqual(self.licence_of_the_hat(licence=refusal), ("licence unknown", None))
+                self.assertNotIn("Red-Hat.glb", self.files({}))
+
+    def test_a_credit_names_the_item_itself_or_says_who_made_it(self):
+        for licence, name in (("CC-BY 4.0, made by Void Studio", "Hat"), ("Red Hat by Banned Books, MIT", "Hat"), ("CC-BY-4.0, Blocked Out Hat by Void Studio", "Blocked Out Hat")):
             with self.subTest(licence=licence):
-                self.assertEqual(self.licence_of_the_hat(licence=licence), (licence, None))
+                self.assertEqual(self.licence_of_the_hat(licence=licence, name=name), (licence, None))
+                self.assertIn("Red-Hat.glb", self.files({}))
+        for licence in ("CC-BY 4.0 by Void Studio", "CC-BY-4.0 Blocked Out Hat", "MIT, by The Forbidden Planet", "MIT License Void Star Hat", "CC-BY-4.0 by Banned Books Studio",
+                        "CC-BY-4.0, Blocked Out Hat by Void Studio", "Creative Commons Attribution 4.0 International Void Star Hat"):
+            with self.subTest(licence=licence):
+                self.assertEqual(self.licence_of_the_hat(licence=licence), ("licence unknown", None))
+
+    def test_a_rule_that_looks_like_a_name_still_refuses(self):
+        for refusal in ("CC-BY-4.0 Void", "CC-BY-4.0 Blocked", "CC-BY-4.0 Blocked Germany", "CC-BY-4.0 Blocked In Germany", "CC-BY-4.0 Void Where Prohibited",
+                        "CC-BY-4.0 Forbidden Commercial Resale", "CC-BY-4.0 Blocked Pending Review", "CC-BY-4.0 Sharing Blocked Out Here",
+                        "CC-BY-4.0 blocked out hat", "CC-BY-4.0 BLOCKED OUT HAT", "CC-BY-4.0, by Permission Only", "CC-BY-4.0 by Void Studio, sharing banned",
+                        "CC-BY-4.0 by Sam Example Blocked", "CC-BY-4.0, blocked by Void Studio", "Sharing Blocked by Void Studio, MIT",
+                        "CC-BY-4.0 Banned Across Europe", "CC-BY-4.0 Blocked Across Europe", "CC-BY-4.0 Forbidden Third Party Hosting", "CC-BY-4.0 Banned Books Hat",
+                        "MIT by Forbidden Law", "CC-BY-4.0 by Void Studio Blocked In Germany"):
+            with self.subTest(refusal=refusal):
+                self.assertEqual(self.licence_of_the_hat(licence=refusal), ("licence unknown", None))
+
+    def test_a_sentence_that_forbids_or_is_unclear_allows_nothing_and_a_clear_one_does(self):
+        self.assertGreaterEqual(min(len(set(SENTENCES_THAT_FORBID)), len(set(SENTENCES_NOT_UNDERSTOOD))), 15)
+        for licence, may_be_passed_on in (*((one, False) for one in (*SENTENCES_THAT_FORBID, *SENTENCES_NOT_UNDERSTOOD)), *((one, True) for one in SENTENCES_THAT_ALLOW)):
+            with self.subTest(licence=licence):
+                self.assertEqual(self.licence_of_the_hat(licence=licence), (licence if may_be_passed_on else "licence unknown", None))
+                self.assertEqual("Red-Hat.glb" in self.files({}), may_be_passed_on)
+
+    def test_words_on_commercial_use_next_to_a_licence_are_not_understood(self):
+        for refusal in ("CC-BY-NC 4.0 (commercial use restricted)", "CC-BY-NC 4.0, commercial use is prohibited.", "CC-BY-NC 4.0: commercial use not allowed",
+                        "CC-BY-NC 4.0, sharing and commercial use restricted", "CC-BY-NC 4.0, redistribution, commercial use prohibited",
+                        "CC-BY-NC 4.0 (commercial use restricted to nobody)", "CC-BY-NC 4.0 (commercial use restricted), copies prohibited",
+                        "CC-BY-NC 4.0, non-commercial use restricted", "CC-BY-NC 4.0, commercial use restricted and copies too"):
+            with self.subTest(refusal=refusal):
+                self.assertEqual(self.licence_of_the_hat(licence=refusal), ("licence unknown", None))
+
+    def test_a_very_long_licence_is_read_quickly(self):
+        for piece in ("Blocked Out Hat, ", "by Void Studio, ", "gpl 3 ", "CC-BY 4.0 ", "commercial use restricted ", "Void Out "):
+            started = time.process_time()
+            artybox_addons.licence_among([piece * (200_000 // len(piece))])
+            with self.subTest(piece=piece):
+                self.assertLess(time.process_time() - started, 2)
 
     def test_a_refusal_after_the_part_that_is_shown_still_counts(self):
-        licence = f"CC-BY-4.0 {'by Sam Example ' * 20}"
+        licence = f"CC-BY-4.0{', CC-BY-4.0' * 20}"
         self.assertGreater(len(licence), artybox_addons.MAX_STATED_CHARACTERS)
         self.assertEqual(self.licence_of_the_hat(licence=licence), (licence[:artybox_addons.MAX_STATED_CHARACTERS], None))
         self.assertEqual(self.licence_of_the_hat(licence=f"{licence}, no redistribution"), ("licence unknown", None))
@@ -364,7 +445,9 @@ class ServingAddons(Server):
         self.assertEqual(self.licence_of_the_hat(licence="TBD", license="MIT"), ("MIT", None))
 
     def test_an_item_that_is_held_back_says_why(self):
-        for licence, reason in (("Proprietary", "licence doesn't say it may be passed on"), ("\u00a9 2024 Name", "licence doesn't say it may be passed on"),
+        not_understood = "licence doesn't say it may be passed on: \"{}\" wasn't understood. Set the licence by its short name alone, such as CC-BY-4.0"
+        for licence, reason in (("Proprietary", not_understood.format("Proprietary")), ("CC-BY-4.0. Weitergabe verboten.", not_understood.format("Weitergabe verboten")),
+                                ("MIT, " + "x" * 90, not_understood.format("x" * 60 + "...")),
                                 ("unknown", "licence unknown"), ("", "licence unknown"), (None, "licence unknown")):
             with self.subTest(licence=licence):
                 self.licence_of_the_hat(licence=licence)
@@ -391,10 +474,10 @@ class ServingAddons(Server):
                 self.assertEqual(self.licence_of_the_hat(licence=licence), (licence, None))
                 self.assertIn("Red-Hat.glb", self.files({}))
 
-    def test_a_copyright_line_with_a_licence_after_it_still_counts(self):
+    def test_a_copyright_line_with_a_licence_after_it_is_not_understood(self):
         for licence in ("\u00a9 2024 Sam Example, CC-BY-4.0", "Copyright 2024, MIT", "(c) 2024 GPL-3.0"):
             with self.subTest(licence=licence):
-                self.assertEqual(self.licence_of_the_hat(licence=licence), (licence, None))
+                self.assertEqual(self.licence_of_the_hat(licence=licence), ("licence unknown", None))
 
     def test_a_real_licence_name_counts(self):
         self.assertGreaterEqual(len(set(REAL_LICENCES)), 15)

@@ -22,8 +22,9 @@ import authorise_page  # noqa: E402
 import brain  # noqa: E402
 import devices  # noqa: E402
 import media  # noqa: E402
+import moved_page  # noqa: E402
 import share_links  # noqa: E402
-import web_app  # noqa: E402
+import start_page  # noqa: E402
 
 SEGMENTS = "segments"
 WHOLE, PREFIX, SUFFIX = "whole", "prefix", "suffix"
@@ -53,7 +54,8 @@ OPEN_FIRST_SEGMENTS = frozenset({
     ("GET", "hooks"),
     ("POST", "hooks"),
     ("GET", media.DOWNLOAD_PREFIX),
-    ("GET", web_app.PREFIX),
+    ("GET", moved_page.PREFIX),
+    ("GET", start_page.PREFIX),
     ("GET", artybox_app.PREFIX),
     ("GET", authorise_page.PREFIX),
     ("GET", share_links.PREFIX),
@@ -69,7 +71,7 @@ OWNER_ROUTES_THE_WALK_MUST_FIND = ("/v1/chat/completions", "/v1/devices", "/v1/m
                                    "/v1/speech", "/v1/persona", "/v1/persona/1", "/v1/skills", "/v1/skills/1", "/v1/plugins", "/v1/plugins/1",
                                    "/v1/pictures", "/v1/pictures/1", "/v1/pictures/look", "/v1/pictures/wish",
                                    "/v1/meetings", "/v1/meetings/1", "/v1/meetings/1/audio", "/v1/settings", "/v1/settings/1",
-                                   "/v1/engine/extra-runtimes")
+                                   "/v1/engine/extra-runtimes", "/v1/engine/models", "/v1/engine/models/1")
 REFUSED_BODY = {"name": 5, "device_code": 5, "offer": 5, "session": 5, "proof": 5}
 FORBIDDEN = 403
 HANDLER = "Handler"
@@ -78,8 +80,9 @@ KEY_CHECK = "if not self.authorised():\n    return"
 OPEN_BEFORE_THE_KEY_CHECK = {
     "do_GET": ("segments, query = self.route()", "self.refused_another_account()", "segments[:1] == ['hooks']",
                "segments == ['health']", "segments == ['v1', 'device', 'approver']", "segments == ['v1', 'identity']",
-               "segments[:1] == [media.DOWNLOAD_PREFIX]", "segments[:1] == [web_app.PREFIX]",
+               "segments[:1] == [media.DOWNLOAD_PREFIX]", "segments[:1] == [moved_page.PREFIX]",
                "segments[:1] == [artybox_app.PREFIX]", "segments[:1] == [authorise_page.PREFIX]",
+               "segments[:1] == [start_page.PREFIX]",
                "segments[:1] == [share_links.PREFIX]",
                "is_room_key(self.headers.get('Authorization', ''))",
                "self.is_answered_as_a_home_voice('GET', segments)"),
@@ -105,7 +108,8 @@ MAIN_KEY_ONLY_ROUTES = (("GET", "/v1/ratings/export"), ("GET", "/v1/phone-link/o
                         ("GET", "/v1/plugins"), ("PUT", "/v1/plugins"), ("POST", "/v1/plugins"), ("DELETE", "/v1/plugins/1"),
                         ("GET", "/v1/tests/1"), ("POST", "/v1/tests/1"), ("DELETE", "/v1/tests/1"),
                         ("POST", "/v1/models/check-up"), ("GET", "/v1/settings"),
-                        ("GET", "/v1/engine/extra-runtimes"), ("POST", "/v1/engine/extra-runtimes"))
+                        ("GET", "/v1/engine/extra-runtimes"), ("POST", "/v1/engine/extra-runtimes"),
+                        ("GET", "/v1/engine/models"), ("POST", "/v1/engine/models"))
 MAIN_KEY_CHECK = "require_main_key"
 
 

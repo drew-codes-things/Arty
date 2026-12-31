@@ -129,7 +129,7 @@ class FakeChromium:
 
     def presses_now(self):
         kinds = {"link": "a+opens-a-page", "field": "input:text"}
-        return [{"n": item["n"], "name": item["label"], "kind": kinds.get(item["kind"], "button")} for item in self.page.get("items") or []]
+        return [{"n": item["n"], "name": item["label"], "kind": kinds.get(item["kind"], "button"), "look": {"looked": item["label"], "sent": None}} for item in self.page.get("items") or []]
 
     def receive(self):
         return self.answers.get()
@@ -546,6 +546,9 @@ def test_a_site_named_in_the_request_and_a_plain_search_need_no_question(fake):
 
 @pytest.mark.parametrize("url,said", [
     ("https://readme.md/", "summarise readme.md for me"),
+    ("https://e.example/", "open stra\u00dfe.example"),
+    ("https://ller.example/", "open mu\u0308ller.example"),
+    ("https://9fe.example/", "open stra%C3%9Fe.example"),
     ("https://main.py/", "what does main.py do"),
     ("https://setup.zip/", "unpack setup.zip"),
     ("https://read.page/?d=SECRET", "can you read this page for me https://news.bbcsite.org/article"),

@@ -11,6 +11,9 @@ OUTSIDE_ADDRESS = re.compile(r"[a-z]+:")
 RELEASES_ON_THE_PROJECT_SITE = re.compile(r"(?:\.\./)+releases$")
 CODE_IN_A_PAGE = re.compile(r"^```.*?^```|`[^`\n]*`", re.M | re.S)
 WHERE_TO_FIND_IT = "**Where to find it:**"
+SITE_PAGES = ("downloads/public_site/index.html", "downloads/public_site/features.html")
+DAILY_FEATURES = ("digest", "check-in", "plugin", "voice note", "live camera", "take over")
+FURTHER_FEATURES = ("Home Assistant", "Trusted online model", "ArtyCode")
 
 
 def read(path: str) -> str:
@@ -163,6 +166,87 @@ class WhatTheDocsSayExists(unittest.TestCase):
                     self.assertIn(f"**{button}**", told)
         self.assertIn('page("homevoice", "Home Assistant")', read("apps/ios/js/app.js"))
         self.assertIn("More > Home Assistant", section("extensions/home-assistant/README.md", "Setup"))
+
+    def test_the_readme_and_the_feature_list_name_every_daily_feature(self):
+        for place, told in (("README.md", section("README.md", "What it can do")), ("docs/features.md", read("docs/features.md"))):
+            for feature in DAILY_FEATURES:
+                with self.subTest(place=place, feature=feature):
+                    self.assertIn(feature, told.lower())
+
+    def test_the_website_names_every_daily_feature(self):
+        for path in SITE_PAGES:
+            if not (ROOT / path).exists():
+                self.skipTest("the website is not in this copy")
+            shown = " ".join(re.sub(r"<[^>]+>", " ", read(path)).split()).lower()
+            for feature in DAILY_FEATURES:
+                with self.subTest(path=path, feature=feature):
+                    self.assertIn(feature, shown)
+
+    def test_the_feature_list_names_the_home_trusted_models_and_coding_jobs(self):
+        for feature in FURTHER_FEATURES:
+            with self.subTest(feature):
+                self.assertIn(feature, read("docs/features.md"))
+
+    def test_what_ships_switched_off_is_told_as_off(self):
+        shipped = json.loads(read("brain/brain.json"))
+        for setting, title in (("live_camera", "Live camera"), ("pc_takeover", "Take over Arty's PC")):
+            with self.subTest(title):
+                self.assertFalse(shipped[setting]["enabled"])
+                self.assertIn("off until", readme_point(title).lower())
+
+    def test_the_live_camera_page_says_what_it_was_not_tried_with(self):
+        self.assertIn("not yet with a real camera", section("docs/live-camera.md", "What it can't do"))
+
+    def test_small_models_are_not_told_apart_by_a_size_the_code_does_not_use(self):
+        told = section("docs/product.md", "Who it is for")
+        self.assertNotIn("7B", told)
+        self.assertIn("check-up", told)
+
+    def test_the_terminal_program_is_not_said_to_need_arty(self):
+        told = " ".join(read("docs/arty-cli-and-starfire.md").split())
+        self.assertNotIn("Arty CLI needs Arty", told)
+        self.assertNotIn("Talks only to Arty", told)
+        self.assertIn("any engine", told)
+
+    def test_every_app_with_a_page_to_take_over_is_named(self):
+        self.assertIn("fun OwnPcScreen", read("apps/android/app/src/main/kotlin/app/arty/ui/OwnPcScreen.kt"))
+        self.assertIn('"/own-pc"', read("apps/desktop/server/process/brain.py"))
+        told = section("docs/using-arty.md", "Taking over Arty's own PC")
+        self.assertNotIn("Only the iPhone app has the page", told)
+        for app in ("iPhone", "Android", "Arty Desktop"):
+            with self.subTest(app):
+                self.assertIn(app, told)
+
+    def test_check_ins_are_not_said_to_have_no_page(self):
+        first_words = " ".join(read("docs/background-jobs.md").split("\n## ")[0].split())
+        self.assertNotIn("Digests and check-ins:** no page", first_words)
+        for place in ("More > Check-ins", "Check-ins..."):
+            with self.subTest(place):
+                self.assertIn(place, first_words)
+
+    def test_the_model_engine_is_told_with_the_licence_it_has(self):
+        for place, told in (("how-it-works", section("docs/how-it-works.md", "How Arty Works")), ("product", section("docs/product.md", "Licence"))):
+            with self.subTest(place):
+                self.assertRegex(told, r"(?:ArtyEngine|model engine) is a separate (?:repository|project)[^.]*\. Since its release 1\.0\.0 it is under the[^.]*Apache License 2\.0")
+        for page in [*pages_of_the_docs(), *(ROOT / "downloads" / "public_site").glob("*.html")]:
+            with self.subTest(page.name):
+                self.assertNotRegex(page.read_text(encoding="utf-8"), r"(?i)polyform|a stricter licence|a different licence")
+
+    def test_every_app_with_the_pages_for_online_models_is_named(self):
+        self.assertIn("fun ConnectionsField", read("apps/android/app/src/main/kotlin/app/arty/ui/ConnectionFields.kt"))
+        self.assertIn('TITLE = "Trusted online models"', read("apps/android/core/src/main/kotlin/app/arty/core/OnlineTrust.kt"))
+        self.assertIn("label: 'Arty\u2019s settings\u2026'", read("apps/desktop/app/main.js"))
+        for script in ("apps/ios/js/settingspages.js", "apps/desktop/app/renderer/iphonepages.js"):
+            self.assertIn('TRUST = "Trusted online models"', read(script))
+        first_words = " ".join(read("docs/online-models.md").split("\n## ")[0].split())
+        for wrong in ("have no page for it", "in no app yet"):
+            with self.subTest(wrong):
+                self.assertNotIn(wrong, first_words)
+        self.assertIn("[iPhone app](../apps/ios-native/README.md)", first_words)
+        for title, told in (("first words", first_words), *((title, section("docs/online-models.md", title)) for title in ("Adding One", "Trusting a Model"))):
+            for app in ("iPhone", "Android", "Arty Desktop"):
+                with self.subTest(place=title, app=app):
+                    self.assertIn(app, told)
 
 
 class LinksOfTheDocs(unittest.TestCase):

@@ -8,7 +8,7 @@ from typing import Callable, Mapping, Protocol
 
 import numpy
 
-from echo_cancel import DEFAULT_PARTITIONS, DEFAULT_STEP, DelayTracker, EchoCanceller, LevelFollower, level_that_fits
+from echo_cancel import DEFAULT_PARTITIONS, DEFAULT_STEP, DelayTracker, EchoCanceller, LevelFollower, SteadySound, level_that_fits
 from listening import WebrtcSpeech
 
 SAMPLE_RATE = 16000
@@ -119,8 +119,9 @@ class BargeInDetector:
         self.canceller = EchoCanceller(FRAME_SAMPLES, self.settings.partitions, self.settings.step)
         self.delay = DelayTracker(FRAME_SAMPLES)
         self.level = LevelFollower()
+        self.steady = SteadySound(FRAME_SAMPLES)
         self.speech_frames = max(1, round(self.settings.speech_ms / 1000 / FRAME_SECONDS))
-        self.warmup_frames = round(self.settings.warmup_ms / 1000 / FRAME_SECONDS)
+        self.warmup_frames = max(1, round(self.settings.warmup_ms / 1000 / FRAME_SECONDS))
         self._floor_window: deque[float] = deque(maxlen=max(4, round(self.settings.floor_seconds / FRAME_SECONDS)))
         self._expected_echo: deque[float] = deque(maxlen=ECHO_RINGS_FRAMES)
         self._preroll: deque[bytes] = deque(maxlen=max(1, round(self.settings.preroll_ms / 1000 / FRAME_SECONDS)))
@@ -149,6 +150,7 @@ class BargeInDetector:
         self.reset_turn()
         self.canceller.reset()
         self.delay.reset()
+        self.steady.clear()
         self._floor_window.clear()
 
     def _forget_stale_signals(self) -> None:
@@ -170,6 +172,9 @@ class BargeInDetector:
             self._before_the_sentence = self.canceller.history()
             self._unjudged = self._knows_the_room = self.delay.is_searching
         self._pending = numpy.concatenate((self._pending, reference))
+
+    def play_on(self, pcm: bytes) -> None:
+        self._pending = numpy.concatenate((self._pending, to_float(pcm)))
 
     @property
     def pause_frames(self) -> int:
@@ -313,7 +318,7 @@ class BargeInDetector:
         return None
 
     def _judge(self, mic: numpy.ndarray, residual: numpy.ndarray, may_learn: bool = True) -> BargeIn | None:
-        residual_db, residual_pcm = level_db(residual), to_pcm(residual)
+        residual_db, residual_pcm = self.steady.level_without_it(residual), to_pcm(residual)
         self._preroll.append(residual_pcm)
         self._expected_echo.append(level_db(mic - residual))
         floor = self._floor()

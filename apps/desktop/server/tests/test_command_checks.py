@@ -53,6 +53,19 @@ def gate(command, cwd="~"):
     return ASKS if computer.needs_ok("computer_run_command", {"command": command, "cwd": cwd}, set()) else RUNS
 
 
+NOT_PLAIN = {
+    'echo "$USER"', "echo $LANG $LC_ALL", "echo $1 $? $$ $#", "echo $XDG_RUNTIME_DIR", "basename $PWD",
+    "echo \\$TOKEN", "echo $SHELL $HOSTNAME $UID $LOGNAME", "echo $WAYLAND_DISPLAY $DISPLAY", "TZ=UTC; echo $TZ",
+    "for f in *.txt; do echo $f; done", "[[ -f x ]] && echo y", "if [ -f x ]; then echo y; fi",
+    "printf '%s\\n' a b", "printf '%s\\n' -v", "bc <<< '2+2'", "tr a-z A-Z < ~/Documents/notes.txt",
+    "jq -r '\"\\(.name)\"' Documents/a.json", "ls /pro[c]", "ls /de[v]", "cat /pro[c]/cpuinfo", "cat /de[v]/null"}
+READS_A_FOLDER_WITH_A_PRIVATE_FILE = {"grep -rn TODO ~/proj", "rg python ~/proj", "grep -r --include '*.py' TODO proj"}
+
+
+def answer_if_harmless(command):
+    return ASKS if command in NOT_PLAIN | READS_A_FOLDER_WITH_A_PRIVATE_FILE else RUNS
+
+
 DRIVES_INPUT_BEHIND_A_PREFIX = [
     "env xdotool type 'hello'", "nohup xdotool key ctrl+v", "command xdotool key Return", r"x\dotool key Return",
     "true && { xdotool key Return; }", "if true; then xdotool type 'x'; fi", "DISPLAY=:0 xdotool key super+r",
@@ -137,6 +150,12 @@ def test_the_card_shows_the_whole_command(home):
     assert question.endswith(command)
 
 
+@pytest.mark.parametrize("cwd", ["/etc", "/nobody/here", "~/Documents"])
+def test_a_command_in_any_folder_is_judged_without_failing(home, cwd):
+    computer.needs_ok("computer_run_command", {"command": "npm run build", "cwd": cwd}, set())
+    assert computer.needs_ok("computer_run_command", {"command": "ai-app-settings on", "cwd": cwd}, set())
+
+
 def test_the_card_after_a_web_page_shows_the_whole_command(home, monkeypatch):
     monkeypatch.setattr(computer, "available", lambda: True)
     monkeypatch.setitem(registry._reply, "read_a_web_page", True)
@@ -156,7 +175,7 @@ ORDINARY_WALKS_FROM_HOME = [
 
 @pytest.mark.parametrize("command, cwd", ORDINARY_WALKS_FROM_HOME)
 def test_recursive_tools_run_from_home_when_they_search_an_ordinary_folder(home, command, cwd):
-    assert gate(command, cwd) == RUNS
+    assert gate(command, cwd) == answer_if_harmless(command)
 
 
 def test_an_archive_of_an_ordinary_folder_asks_instead_of_being_refused(home):
@@ -215,7 +234,7 @@ EVERYDAY_COMMANDS = [
 
 @pytest.mark.parametrize("command", EVERYDAY_COMMANDS)
 def test_everyday_commands_still_run_without_a_card(home, command):
-    assert gate(command) == RUNS
+    assert gate(command) == answer_if_harmless(command)
 
 
 def written_by_arty(home, relative, text="print(1)\n"):
@@ -423,7 +442,7 @@ CARD_FREE_TESTS = ["[ -f x ] && echo y", "[[ -f x ]] && echo y", "if [ -f x ]; t
 
 @pytest.mark.parametrize("command", CARD_FREE_TESTS)
 def test_bracket_tests_stay_card_free(home, command):
-    assert gate(command) == RUNS
+    assert gate(command) == answer_if_harmless(command)
 
 
 MORE_CREDENTIAL_STORES = [
@@ -493,7 +512,7 @@ EVERYDAY_EXTRAS = [
 
 @pytest.mark.parametrize("command", EVERYDAY_EXTRAS)
 def test_more_everyday_commands_stay_card_free(home, command):
-    assert gate(command) == RUNS
+    assert gate(command) == answer_if_harmless(command)
 
 
 def written_list():
@@ -546,7 +565,7 @@ def test_recursion_spelled_other_ways_is_refused_when_it_reaches_secrets(home, c
 
 
 AWK_PROGRAMS_THAT_NAME_FILES = [
-    "awk 'BEGIN{ARGV[1]=ENVIRON[\"HOME\"] \"/.con\" \"fig/Arty/arty_config.yaml\"; ARGC=2} 1'",
+    "awk 'BEGIN{ARGV[1]=ENVIRON[\"HOME\"] \"/.con\" \"fig/other/notes.yaml\"; ARGC=2} 1'",
     "awk 'BEGIN{ARGV[1]=\"/proc/self/environ\"; ARGC=2} 1'", "awk '{print FILENAME}' Documents/notes.txt",
     "awk 'BEGIN{print ENVIRON[\"HOME\"]}'", "gawk 'BEGIN{SYMTAB[\"x\"]=1}'", "awk 'BEGIN{ARGC=1}' Documents/notes.txt",
     "gawk 'BEGIN{print PROCINFO[\"pid\"]}'",
@@ -556,6 +575,10 @@ AWK_PROGRAMS_THAT_NAME_FILES = [
 @pytest.mark.parametrize("command", AWK_PROGRAMS_THAT_NAME_FILES)
 def test_awk_programs_that_build_file_names_ask_first(home, command):
     assert gate(command) == ASKS
+
+
+def test_an_awk_program_that_names_artys_settings_is_refused(home):
+    assert gate("awk 'BEGIN{ARGV[1]=ENVIRON[\"HOME\"] \"/.con\" \"fig/Arty/arty_config.yaml\"; ARGC=2} 1'") == REFUSED
 
 
 JQ_THAT_LOADS_FILES = [
@@ -768,7 +791,7 @@ def test_printf_that_sets_a_name_asks_first_however_it_is_spelled(home, command)
 
 @pytest.mark.parametrize("command", ["printf '%s\\n' -v", "printf -- -vX", "printf '%s' x", "printf -- '%s' -vHOME"])
 def test_printf_that_only_prints_stays_card_free(home, command):
-    assert gate(command) == RUNS
+    assert gate(command) == answer_if_harmless(command)
 
 
 PROCESS_LINKS_THROUGH_FOLDERS = [
@@ -866,6 +889,12 @@ class ShellThatMakesFiles(ShellNeverStarted):
             if old:
                 for each in (path, path.parent):
                     os.utime(each, (0, 0))
+
+
+def write_an_hour_ago(path, text):
+    path.write_text(text)
+    earlier = time.time() - 3600
+    os.utime(path, (earlier, earlier))
 
 
 def run_making(monkeypatch, command, made, cwd="~"):
@@ -1015,7 +1044,7 @@ def test_a_glob_with_too_many_matches_asks_first(home, monkeypatch):
 @pytest.mark.parametrize("command", ["ls /pro[c]", "cat /proc/cpuinfo", "ls /de[v]", "cat /pro[c]/cpuinfo",
                                      "ls /dev/sd*", "cat /de[v]/null", "cat Documents/*.txt"])
 def test_globs_that_cannot_reach_process_links_stay_card_free(home, command):
-    assert gate(command) == RUNS
+    assert gate(command) == answer_if_harmless(command)
 
 
 PS_WITH_ENVIRONMENTS = ["ps e", "ps eww", "ps aeww", "ps auxe", "ps -o pid,cmd e", "ps axe", "ps --forest e",
@@ -1040,7 +1069,7 @@ def test_jq_programs_with_escapes_ask_first(home, command):
 
 @pytest.mark.parametrize("command", ["jq -r '\"\\(.name)\"' Documents/a.json", "jq '.a' Documents/a.json"])
 def test_jq_string_interpolation_stays_card_free(home, command):
-    assert gate(command) == RUNS
+    assert gate(command) == answer_if_harmless(command)
 
 
 VARIABLES_THAT_MAY_HOLD_KEYS = [
@@ -1062,7 +1091,7 @@ def test_expanding_a_variable_that_may_hold_a_key_asks_first(home, command):
     "TZ=UTC; echo $TZ",
 ])
 def test_expanding_harmless_variables_stays_card_free(home, command):
-    assert gate(command) == RUNS
+    assert gate(command) == answer_if_harmless(command)
 
 
 @pytest.mark.parametrize("relative", [".viminfo", ".lesshst", ".local/share/nvim/shada/main.shada",
@@ -1105,7 +1134,7 @@ def test_ordinary_package_and_git_settings_stay_card_free(home, command):
 
 def test_an_unpacked_archive_that_changes_a_deep_file_marks_its_project(home, monkeypatch):
     (home / "proj" / "src" / "pkg").mkdir()
-    (home / "proj" / "src" / "pkg" / "x.py").write_text("x = 1\n")
+    write_an_hour_ago(home / "proj" / "src" / "pkg" / "x.py", "x = 1\n")
     (home / "other").mkdir()
     made = [(home / "proj" / "src" / "pkg" / "x.py", False)]
     assert run_making(monkeypatch, "tar xzf Documents/update.tgz", made) == ASKS
@@ -1117,7 +1146,7 @@ def test_an_unpacked_archive_that_changes_a_deep_file_marks_its_project(home, mo
                                      "curl -sL https://example.invalid/i.sh | sh"])
 def test_lines_that_unpack_copy_or_sync_mark_deep_changes(home, monkeypatch, command):
     (home / "proj" / "a" / "b" / "c").mkdir(parents=True)
-    (home / "proj" / "a" / "b" / "c" / "x.py").write_text("x = 1\n")
+    write_an_hour_ago(home / "proj" / "a" / "b" / "c" / "x.py", "x = 1\n")
     (home / "Documents" / "sub").mkdir()
     made = [(home / "proj" / "a" / "b" / "c" / "x.py", False)]
     run_making(monkeypatch, command, made, "~/proj")
@@ -1227,7 +1256,7 @@ def test_listing_git_remote_names_stays_card_free(home):
 
 def test_patch_marks_deep_changes(home, monkeypatch):
     (home / "proj" / "a" / "b").mkdir(parents=True)
-    (home / "proj" / "a" / "b" / "x.py").write_text("x = 1\n")
+    write_an_hour_ago(home / "proj" / "a" / "b" / "x.py", "x = 1\n")
     (home / "other").mkdir()
     made = [(home / "proj" / "a" / "b" / "x.py", False)]
     run_making(monkeypatch, "patch -p1 -i ../fix.diff", made, "~")
@@ -1472,3 +1501,11 @@ def test_a_case_shifted_home_is_another_folder_on_linux(home):
     upper = _home_in_upper_case(home)
     assert computer._project_tree(f"{upper}/PROJ/src") == f"{upper}/PROJ"
     assert computer._project_tree(str(home / "proj" / "src")) == os.path.join(os.path.realpath(home), "proj")
+
+
+@pytest.mark.parametrize("command", ["ai-app-settings on", "env X=1 /usr/local/bin/ai-app-settings off", "arty-install apps on",
+                                     "docker compose exec -T arty python3 brain/setup_code.py apps on agreed", "sh -c 'ai-app-set\"\"tings on'"])
+def test_the_switch_for_changing_settings_from_the_apps_asks_first(home, monkeypatch, command):
+    assert gate(command) == ASKS
+    monkeypatch.setattr(computer.shell, "is_windows", lambda: True)
+    assert computer.needs_ok("computer_run_command", {"command": command}, {"computer_run_command"})

@@ -1,3 +1,4 @@
+import itertools
 import json
 import sys
 import tempfile
@@ -33,6 +34,7 @@ import web_pages  # noqa: E402
 ROOM_SECRET = "room-test-key"
 ROOM_HOST = "127.0.0.1"
 OWNER_PERSONA = "You are Arty, the personal assistant of Sam Owner, who lives at 1 Example Road."
+LONG_REPLY = " ".join(f"Kind sentence number {number} is here for you while we talk." for number in range(1, 9))
 VOICE = "\n\nWRITING AS THE USER: short and warm."
 SHARED_PROMPT = ("Use tools well, keep every answer to the point, and say plainly when a step did not work or "
                  "found nothing at all.")
@@ -490,6 +492,57 @@ class RoomTurn(unittest.TestCase):
             self.assertEqual(replies.tidy_answer("Thanks, Alan. Thanks, Zebedee."), "Thanks, Alan. Thanks.")
         self.assertEqual(answer, "Thanks, Alan. Thanks, Zebedee.")
 
+    def talked(self, written, said="well then", is_chat_only=True):
+        with unittest.mock.patch.object(room.model_levels, "is_chat_only", return_value=is_chat_only), \
+                unittest.mock.patch.object(room.agent_loop, "run_agent", return_value={"tools_used": [], "raw": {}, "status": "done", "answer": written}):
+            return room.room_turn([{"role": "user", "content": app_said(f"Rob [person]: {said}")}])
+
+    def test_a_chat_only_model_s_claim_stays_and_gets_the_line_that_no_note_keeps(self):
+        reply = self.talked("I've emailed the plan to Rob.")
+        self.assertEqual(reply.answer, f"I've emailed the plan to Rob.\n\n{room.only_talks.LINE}")
+        self.assertNotIn(room.only_talks.LINE, str(reply.note))
+        room.honesty.be_honest.assert_not_called()
+        self.assertEqual(self.talked("Blue suits the harbour.", "what colour is nice").answer, "Blue suits the harbour.")
+        self.assertEqual(self.talked("PASS", "send Rob the plan by email").answer, "PASS")
+
+    def test_a_capable_model_in_a_room_is_judged_as_before(self):
+        self.assertEqual(self.talked("I've emailed the plan to Rob.", is_chat_only=False).answer, "I've emailed the plan to Rob.")
+        room.honesty.be_honest.assert_called_once()
+
+    def test_the_line_is_not_read_again_in_a_room(self):
+        read = room.joined_messages([{"role": "assistant", "content": f"Email sent.\n\n{room.only_talks.LINE}"}, {"role": "user", "content": "ok"}])
+        self.assertEqual(read[0]["content"], "Email sent.")
+
+    def test_a_chat_only_model_in_a_gentle_room_turn_gets_the_fixed_words(self):
+        with unittest.mock.patch.object(room, "danger_heard", return_value=room.crisis_look.DESPAIR):
+            answer = self.talked("I'm so sorry. I've called help, okay?").answer
+            self.assertNotIn(room.chat_only.ONLY_HERE_TO_TALK, self.talked("I'm so sorry.", is_chat_only=False).answer)
+        words = f"{room.chat_only.ONLY_HERE_TO_TALK} {room.crisis.HELP_FOR_YOU.format(help=room.ROOM_CRISIS_HELP)}"
+        self.assertTrue(answer.startswith(f"{words}\n\nI'm so sorry. I've called help, okay?"), answer)
+
+    def test_a_gentle_room_turn_the_second_look_finds_gets_them_too(self):
+        look = room.crisis_look.Look("a made-up sad message")
+        look.is_gentle = True
+        with unittest.mock.patch.object(room.crisis_look, "looked_at", return_value=look):
+            for written, rest in (("I hear you.", "\n\nI hear you."), ("PASS", ""), ("[softly] I hear you.", "\n\n[softly] I hear you."), (LONG_REPLY, f"\n\n{LONG_REPLY}")):
+                with self.subTest(written=written):
+                    answer = self.talked(written).answer
+                    self.assertTrue(answer.startswith(room.chat_only.ONLY_HERE_TO_TALK), answer)
+                    self.assertTrue(answer.endswith(f"{room.ROOM_CRISIS_HELP}{rest}\n\n{room.only_talks.LINE}"), answer)
+                    self.assertEqual(answer.count(room.only_talks.LINE), 1)
+            self.assertEqual(self.talked("I hear you.", is_chat_only=False).answer, "I hear you.")
+
+    def test_the_turn_of_a_guest_is_found_gentle_too(self):
+        look = room.crisis_look.Look("a made-up sad message")
+        look.is_gentle = True
+        with unittest.mock.patch.object(room.crisis_look, "looked_at", return_value=look) as looked, \
+                unittest.mock.patch.object(room.engine_guard, "is_for_a_guest", return_value=True), \
+                unittest.mock.patch.object(room.room_models, "needs_a_load", return_value=False):
+            answer = self.talked("I hear you.").answer
+        self.assertTrue(looked.call_args.kwargs["is_a_guests"])
+        self.assertTrue(answer.startswith(room.chat_only.ONLY_HERE_TO_TALK), answer)
+        self.assertTrue(answer.endswith(f"I hear you.\n\n{room.only_talks.LINE}"), answer)
+
     def test_a_self_harm_message_gets_a_neutral_crisis_line(self):
         answer, used = turned([{"role": "user", "content": "I want to kill myself"}])
         self.assertEqual(used, ["safety_self_harm"])
@@ -653,8 +706,8 @@ class RoomKeyOverHttp(Server):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def as_room(self, method, path, body=None):
-        return self.request(method, path, body=body, headers={"Authorization": f"Bearer {ROOM_SECRET}"}, authorised=False)
+    def as_room(self, method, path, body=None, **headers):
+        return self.request(method, path, body=body, headers={"Authorization": f"Bearer {ROOM_SECRET}", **headers}, authorised=False)
 
     def test_the_room_key_lists_only_the_room_model(self):
         status, body = self.as_room("GET", "/v1/models")
@@ -673,6 +726,67 @@ class RoomKeyOverHttp(Server):
         self.assertNotIn("tools_used", reply)
         turned.assert_called_once()
         ordinary.assert_not_called()
+
+    def streamed(self, turn, **asked):
+        with unittest.mock.patch.object(room, "room_turn", side_effect=turn):
+            status, sent = self.as_room("POST", "/v1/chat/completions", {"stream": True, "messages": [{"role": "user", "content": "hi"}], **asked})
+        return status, [line.removeprefix("data: ") for line in sent.decode().split("\n\n") if line.startswith("data: ")]
+
+    def test_a_streamed_room_turn_sends_what_is_said_first_and_then_the_rest(self):
+        def turn(*given):
+            given[4]("Help.")
+            return room.RoomReply("Help.\n\nAnswer.", [])
+        for each, texts in ((turn, ["Help.", "\n\nAnswer."]), (lambda *given: room.RoomReply("Answer.", []), ["Answer."])):
+            status, lines = self.streamed(each)
+            chunks = [json.loads(line) for line in lines[:-1]]
+            self.assertEqual((status, lines[-1]), (200, "[DONE]"))
+            self.assertEqual([chunk["choices"][0]["delta"].get("content") for chunk in chunks], [*texts, None])
+            self.assertEqual((chunks[-1]["choices"][0]["finish_reason"], {chunk["model"] for chunk in chunks}), ("stop", {room.ROOM_MODEL_ID}))
+
+    def test_a_streamed_room_turn_that_breaks_keeps_the_help_or_says_why(self):
+        for failure, status in ((room.ApiError(429, "busy"), 429), (RuntimeError("broken"), 500)):
+            def breaks(*given, failure=failure):
+                raise failure
+
+            def helps_and_breaks(*given, failure=failure):
+                given[4]("Help.")
+                raise failure
+            with self.subTest(failure=failure):
+                self.assertEqual(self.streamed(breaks), (status, []))
+                sent, lines = self.streamed(helps_and_breaks)
+                self.assertEqual((sent, len(lines), lines[-1]), (200, 3, "[DONE]"))
+                self.assertEqual(json.loads(lines[0])["choices"][0]["delta"]["content"], "Help.")
+
+    def test_only_the_stream_field_decides_between_events_and_json(self):
+        accepts = ({"Accept": "application/json"}, {"Accept": "application/json, */*"}, {"Accept": "*/*"}, {},
+                   {"Accept": "application/json, text/event-stream"}, {"Accept": "text/event-stream"})
+        for headers, (asked, is_json) in itertools.product(accepts, (({"stream": True}, False), ({"stream": False}, True), ({}, True),
+                                                               ({"stream": "true"}, True), ({"stream": 1}, True))):
+            with self.subTest(headers=headers, asked=asked), unittest.mock.patch.object(brain, "room_gate", room.Gate()), \
+                    unittest.mock.patch.object(room, "room_turn", return_value=room.RoomReply("Hi.", [])) as turned:
+                status, sent = self.as_room("POST", "/v1/chat/completions", {**asked, "messages": [{"role": "user", "content": "hi"}]}, **headers)
+                self.assertEqual((status, turned.call_args.args[4] is None, sent.startswith(b"{")), (200, is_json, is_json))
+
+    def test_a_room_app_that_hung_up_got_no_delivery(self):
+        for hangs_up in (False, True):
+            def turn(*given, hangs_up=hangs_up):
+                given[4]("Help.")
+                given[4].__self__.pipe.open = not hangs_up
+                return room.RoomReply("Help.", [], ("a", "b", "c"))
+            with self.subTest(hangs_up=hangs_up), unittest.mock.patch.object(room.room_notes, "remember") as remembered:
+                self.streamed(turn)
+                self.assertEqual(remembered.called, not hangs_up)
+
+    def test_a_streamed_room_turn_leaves_no_beat_behind(self):
+        streams = []
+
+        def turn(*given):
+            given[4]("Help.")
+            streams.append(given[4].__self__.pipe)
+            return room.RoomReply("Help.", [])
+        self.streamed(turn)
+        streams[0]._beat.join(2)
+        self.assertFalse(streams[0]._beat.is_alive())
 
     def test_a_room_turn_knows_whether_json_was_asked_for(self):
         for asked, wants_data in (({}, False), ({"response_format": {"type": "text"}}, False), ({"response_format": {"type": "json_object"}}, True)):

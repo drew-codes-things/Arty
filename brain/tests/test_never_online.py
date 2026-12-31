@@ -379,6 +379,50 @@ class WordsStuckToOthers(unittest.TestCase):
                 self.assertLess(min(milliseconds(text) for _ in range(TRIES)), MOST_MILLISECONDS)
                 self.assertTrue(refused(NEVER_CHESS, f"{text[:-6]}\u4e2dchess"))
 
+    def test_a_text_with_more_parts_than_can_be_compared_stays_whole(self):
+        text = " ".join(f"Tea{number}Cup" for number in range(400))
+        words = len({"".join(parts[start:end]) for number in range(400) for parts in [("Tea", str(number), "Cup")]
+                     for start in range(3) for end in range(start + 1, 4)})
+        self.assertEqual(routing_rules.MOST_WORDS_COMPARED, 200_000)
+        for most, stays in ((words, False), (words - 1, True)):
+            with self.subTest(most=most), unittest.mock.patch.object(routing_rules, "MOST_WORDS_COMPARED", most):
+                routing_rules.words_with_parts.cache_clear()
+                self.assertIs(refused(NEVER_CHESS, text), stays)
+        routing_rules.words_with_parts.cache_clear()
+
+    def test_a_curly_apostrophe_is_a_straight_one(self):
+        for curly in ("\u2018", "\u2019"):
+            with self.subTest(curly=ascii(curly)):
+                self.assertEqual(routing_rules.words_in(f"Don{curly}t send Anna{curly}s tea"), ("don't", "send", "anna's", "tea"))
+                self.assertTrue(refused("never send anything about anna's online", f"tea with Anna{curly}s aunt"))
+
+    def test_the_length_in_plain_characters_is_that_of_the_text_once_plain(self):
+        for text, length in (("tea", 3), ("", 0), ("\ufdfa", 18), ("\ufdfa\ufdfatea", 39), ("\ufb01\u00e9", 3), ("\u2460\u4e2d", 2)):
+            with self.subTest(text=ascii(text)):
+                self.assertEqual(routing_rules.length_in_plain_characters(text), length)
+                self.assertEqual(len(unicodedata.normalize("NFKC", text)), length)
+        with unittest.mock.patch.object(routing_rules, "MOST_CHARACTERS_LOOKED_THROUGH", 20):
+            for times, stays in ((1, False), (2, True)):
+                with self.subTest(times=times):
+                    routing_rules.readings_of.cache_clear()
+                    self.assertIs(routing_rules.readings_of("\ufdfa" * times) is None, stays)
+        routing_rules.readings_of.cache_clear()
+
+    def test_no_cache_of_what_was_said_grows_without_an_end(self):
+        kept = routing_rules.COMPARED_TEXTS_KEPT
+        caches = {routing_rules.words_in: kept, routing_rules.stems_in: kept, routing_rules.readings_of: kept, routing_rules.words_with_parts: kept,
+                  routing_rules.is_of_the_kind: kept * len(routing_rules.KINDS),
+                  routing_rules.is_of_the_kind_by_its_parts: kept * len(routing_rules.KINDS_KNOWN_BY_WORDS)}
+        self.assertLessEqual(kept, 16)
+        rules = routing_rules.read([NEVER_HEALTH, "never send money online", "coding goes to the big model"])
+        for number in range(max(caches.values()) + 5):
+            routing_rules.refused_targets(rules, [f"tea number {number}"])
+            routing_rules.plain_choice(rules, f"tea number {number}", [SMALL, BIG, ONLINE])
+        for cache, most in caches.items():
+            with self.subTest(cache=cache.__name__):
+                self.assertEqual(cache.cache_info().maxsize, most)
+                self.assertLessEqual(cache.cache_info().currsize, most)
+
     def test_a_text_too_long_or_too_deep_to_compare_stays_whole(self):
         def wrapped(times):
             text = "Hi\ntea"

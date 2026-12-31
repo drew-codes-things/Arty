@@ -3,10 +3,15 @@ set -euo pipefail
 umask 022
 
 LIST_ONLY=
-if [ "${1:-}" = --list ]; then
-  LIST_ONLY=yes
+ONLY_VOICE_ID=
+while :; do
+  case "${1:-}" in
+    --list) LIST_ONLY=yes ;;
+    --voice-id) ONLY_VOICE_ID=yes ;;
+    *) break ;;
+  esac
   shift
-fi
+done
 TARGET=${1:-/opt/ai-arty/models}
 SMART_TURN_URL=https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx
 SMART_TURN_SHA=2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f
@@ -43,6 +48,11 @@ PIPER_FILES=(
   "en_GB-alan-medium.onnx 63201294 0a309668932205e762801f1efc2736cd4b0120329622adf62be09e56339d3330"
   "en_GB-alan-medium.onnx.json 4888 c0f0d124e5895c00e7c03b35dcc8287f319a6998a365b182deb5c8e752ee8c1e"
 )
+VOICE_ID_DIR=voice-id
+VOICE_ID_FILE=voxceleb_CAM++_LM.onnx
+VOICE_ID_URL=https://huggingface.co/Wespeaker/wespeaker-voxceleb-campplus-LM/resolve/c5e01c6fcffcce160861e7e79782828320192b5c/voxceleb_CAM%2B%2B_LM.onnx
+VOICE_ID_SHA=1068e4ac3a76bb9c769e6816ef30bf89363f6e966f1d938210cb8ed4038f8e93
+VOICE_ID_CARD='{"name": "wespeaker-voxceleb-campplus-LM", "file": "'$VOICE_ID_FILE'", "features": "fbank-80", "same": 0.57, "different": 0.26, "speech_seconds": 2, "sha256": "'$VOICE_ID_SHA'"}'
 
 matches() {
   [ -f "$1" ] && echo "$2  $1" | sha256sum -c --quiet - >/dev/null 2>&1
@@ -84,6 +94,21 @@ fetch_all() {
     fetch "$base/$file" "$sha" "$folder$file" "$size"
   done
 }
+
+fetch_voice_id() {
+  fetch "$VOICE_ID_URL" "$VOICE_ID_SHA" "$VOICE_ID_DIR/$VOICE_ID_FILE" 29292449
+  if [ -z "$LIST_ONLY" ]; then
+    printf '%s\n' "$VOICE_ID_CARD" > "$TARGET/$VOICE_ID_DIR/voice-id.json.part"
+    chmod 644 "$TARGET/$VOICE_ID_DIR/voice-id.json.part"
+    mv "$TARGET/$VOICE_ID_DIR/voice-id.json.part" "$TARGET/$VOICE_ID_DIR/voice-id.json"
+    echo "$VOICE_ID_DIR/voice-id.json written"
+  fi
+}
+
+if [ -n "$ONLY_VOICE_ID" ]; then
+  fetch_voice_id
+  exit
+fi
 
 fetch "$SMART_TURN_URL" "$SMART_TURN_SHA" smart-turn-v3.2-cpu.onnx 8679182
 fetch "$SILERO_URL" "$SILERO_SHA" silero_vad.onnx 2327524

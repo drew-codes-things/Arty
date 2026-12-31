@@ -67,6 +67,7 @@ async function loadStatus() {
   renderDevices(status.devices);
   showWake(status.wake_enabled);
   showVoiceCheck(status.voice_check);
+  showLiveVoice(status.live_voice);
 }
 
 const VOICE_CHECK_IS_ON = 'On: Arty follows only that voice. A voice program from another maker can still allow a risky step with a spoken yes. '
@@ -99,6 +100,31 @@ async function wishForVoiceCheck(wish) {
   }
 }
 
+function showLiveVoice(live = { available: false, ready: false, on: false }) {
+  $('liveCard').hidden &&= !live.available && !live.on;
+  $('liveToggle').checked = live.on;
+  $('liveToggle').disabled = false;
+  if (!live.on) $('liveNote').textContent = 'Off: Arty answers with the normal voice.';
+  else if (!live.available) $('liveNote').textContent = `On, but not used now: ${live.note || "The live voice isn't there."} Arty answers with the normal voice.`;
+  else if (!live.ready) $('liveNote').textContent = 'Getting ready. Until then Arty answers with the normal voice.';
+  else $('liveNote').textContent = 'On: after "Hey Arty" you can both talk at once. What it says is only talk. Say "stop" to end it.';
+}
+
+async function setLiveVoice(enabled) {
+  $('liveToggle').disabled = true;
+  try {
+    const response = await fetch('/api/live-voice', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }),
+    });
+    if (!response.ok) throw new Error(await response.text());
+    showLiveVoice((await response.json()).live_voice);
+  } catch (error) {
+    $('liveNote').textContent = `Couldn't switch it: ${error.message}`;
+    $('liveToggle').checked = !enabled;
+    $('liveToggle').disabled = false;
+  }
+}
+
 function showWake(enabled) {
   $('wakeToggle').checked = enabled;
   $('wakeToggle').disabled = false;
@@ -122,6 +148,7 @@ async function setWake(enabled) {
 
 $('wakeToggle').addEventListener('change', event => setWake(event.target.checked));
 $('voiceToggle').addEventListener('change', event => wishForVoiceCheck(event.target.checked ? 'on' : 'off'));
+$('liveToggle').addEventListener('change', event => setLiveVoice(event.target.checked));
 $('voiceTeach').addEventListener('click', event => wishForVoiceCheck(event.target.dataset.wish));
 $('voiceForget').addEventListener('click', () => {
   if (window.confirm('Forget your voice? Arty then follows every voice again.')) wishForVoiceCheck('forget');

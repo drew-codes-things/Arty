@@ -18,6 +18,7 @@ SETTLE_SECONDS = 0.8
 SETTLE_LIMIT_SECONDS = 6.0
 WATCH_EVERY_SECONDS = 0.2
 CHUNK_CHARS = 8
+FINISH_AN_INJECTION_SECONDS = 3.0
 INJECTION_GAP_SECONDS = input_watch.INJECTION_GRACE_SECONDS + 0.15
 HOTKEY = "CommandOrControl+Alt+End"
 HOTKEY_SHOWN = "Ctrl+Alt+End"
@@ -25,12 +26,14 @@ STOPPED_BY_INPUT = "input"
 STOPPED_BY_BUTTON = "stop"
 STOPPED_BY_TIMEOUT = "timeout"
 FINISHED = "finished"
+CLOSING = "closing"
 STOP_MESSAGES = {
     STOPPED_BY_INPUT: "Stopped: you used the mouse or keyboard, so Arty let go of the screen. Ask again when you want it "
                       "to carry on.",
     STOPPED_BY_BUTTON: "Stopped: you pressed Stop, so Arty let go of the screen.",
     STOPPED_BY_TIMEOUT: "Stopped: screen control timed out. Ask again to carry on.",
     FINISHED: "Screen control has ended.",
+    CLOSING: "Stopped: Arty Desktop is closing.",
 }
 CARD_DIGITS = re.compile(r"\d(?:[\s.,/\\|_:;-]{0,3}\d)+")
 CARD_LENGTHS = range(13, 20)
@@ -116,6 +119,7 @@ class Control:
         self._last_injection_end = 0.0
         self._reason = ""
         self._stopped_this_reply = ""
+        self._is_closed = False
 
     def state(self):
         with self._state:
@@ -263,6 +267,8 @@ class Control:
             self.stop(STOPPED_BY_INPUT)
             raise ControlStopped(STOP_MESSAGES[STOPPED_BY_INPUT])
         with self._state:
+            if self._is_closed:
+                raise ControlStopped(STOP_MESSAGES[CLOSING])
             if not self._active:
                 raise ControlStopped(STOP_MESSAGES.get(self._reason, STOP_MESSAGES[FINISHED]))
             self._injecting = True
@@ -271,6 +277,7 @@ class Control:
         with self._state:
             self._injecting = False
             self._last_injection_end = self._last_action_at = self._clock()
+            self._state.notify_all()
 
     def inject(self, action):
         self.check()
@@ -279,6 +286,20 @@ class Control:
                 return action()
         finally:
             self.injected()
+
+    def let_go(self, release):
+        with self._state:
+            self._injecting = True
+        try:
+            return release()
+        finally:
+            self.injected()
+
+    def close(self, release):
+        with self._state:
+            self._is_closed = True
+            self._state.wait_for(lambda: not self._injecting, FINISH_AN_INJECTION_SECONDS)
+        return self.let_go(release)
 
     def chunks(self, text):
         return [text[start:start + CHUNK_CHARS] for start in range(0, len(text), CHUNK_CHARS)]

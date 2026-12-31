@@ -74,6 +74,11 @@ struct ArtyWebView: UIViewRepresentable {
             UIApplication.shared.open(url)
         }
 
+        private func showUnlessCancelled(_ error: Error) {
+            let failure = error as NSError
+            if !isCancelledLoad(domain: failure.domain, code: failure.code) { loadError.wrappedValue = failure.localizedDescription }
+        }
+
         @MainActor
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard let url = navigationAction.request.url else { return .cancel }
@@ -101,11 +106,11 @@ struct ArtyWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            loadError.wrappedValue = error.localizedDescription
+            showUnlessCancelled(error)
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            if (error as NSError).code != NSURLErrorCancelled { loadError.wrappedValue = error.localizedDescription }
+            showUnlessCancelled(error)
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

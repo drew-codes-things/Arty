@@ -19,8 +19,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -36,14 +34,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import app.arty.core.AppMatch
+import app.arty.core.HiddenText
 import app.arty.core.PhoneAction
 import app.arty.core.ScreenPlan
 import app.arty.core.ScreenReading
 import app.arty.core.ScreenReadings
 import app.arty.ui.ArtyButton
 import app.arty.ui.ArtyColors
+import app.arty.ui.ArtyDialog
 import app.arty.ui.ArtyTextButton
 import app.arty.ui.HeldQuestion
+import app.arty.ui.LocalIsCameraOn
 import app.arty.ui.rememberAnswerHold
 
 data class Contact(val name: String, val number: String) {
@@ -156,6 +157,7 @@ class ScreenCards(val readingOf: (ScreenPlan) -> ScreenReading?, val allow: (Scr
 @Composable
 fun PhoneActionHandler(request: PhoneAction?, onHandled: () -> Unit, onNotice: (String) -> Unit, screenCards: ScreenCards) {
     val context = LocalContext.current
+    val isCameraOn = LocalIsCameraOn.current
     var pending by remember { mutableStateOf<PhoneAction?>(null) }
     var choices by remember { mutableStateOf<List<Contact>>(emptyList()) }
     var asking by remember { mutableStateOf<PhoneAction?>(null) }
@@ -195,7 +197,7 @@ fun PhoneActionHandler(request: PhoneAction?, onHandled: () -> Unit, onNotice: (
         onHandled()
         val allowed = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
         when {
-            action.kind == PhoneAction.TEXT && !allowed -> {
+            action.kind == PhoneAction.TEXT && !allowed && !isCameraOn -> {
                 pending = action
                 askForContacts.launch(Manifest.permission.READ_CONTACTS)
             }
@@ -212,14 +214,14 @@ fun PhoneActionHandler(request: PhoneAction?, onHandled: () -> Unit, onNotice: (
 
     val choosing = pending
     if (choosing != null && choices.isNotEmpty()) {
-        AlertDialog(
+        ArtyDialog(
             onDismissRequest = { pending = null; choices = emptyList() },
             title = { Text("Call who?") },
             text = {
                 Column {
                     choices.forEach { contact ->
                         Text(
-                            "${contact.name}  ·  ${contact.number}",
+                            HiddenText.marked("${contact.name}  ·  ${contact.number}"),
                             Modifier.fillMaxWidth().clickable {
                                 pending = null
                                 choices = emptyList()
@@ -238,7 +240,7 @@ fun PhoneActionHandler(request: PhoneAction?, onHandled: () -> Unit, onNotice: (
 @Composable
 private fun Choice(label: String, chosen: Boolean, onChoose: () -> Unit) {
     Text(
-        (if (chosen) "● " else "○ ") + label,
+        (if (chosen) "● " else "○ ") + HiddenText.marked(label),
         Modifier.fillMaxWidth().clickable(onClick = onChoose).padding(vertical = 10.dp),
         color = if (chosen) ArtyColors.SignalText else ArtyColors.Text,
     )
@@ -303,7 +305,7 @@ private fun AllowCardDialog(action: PhoneAction, onDone: () -> Unit, onNotice: (
     }
 
     val whatIsOpen = reading?.let { it.screen.nameOfWhatIsOpen(it.app) }
-    val card = action.screen?.card(app?.label, whatIsOpen.orEmpty(), reading?.screen) ?: action.card(contact?.shown ?: app?.label)
+    val card = (action.screen?.card(app?.label, whatIsOpen.orEmpty(), reading?.screen) ?: action.card(contact?.shown ?: app?.label)).marked()
     val whyNot = remember(action, app) { when {
         action.kind != PhoneAction.SCREEN -> null
         isOutOfDate -> ScreenReadings.OUT_OF_DATE
@@ -318,12 +320,13 @@ private fun AllowCardDialog(action: PhoneAction, onDone: () -> Unit, onNotice: (
         PhoneAction.SCREEN -> app != null && whyNot == null && hasSeenTheEnd
         else -> true
     }
-    AlertDialog(
+    ArtyDialog(
         onDismissRequest = onDone,
+        scroll = scroll,
         title = { Text(card.title) },
         text = {
             HeldQuestion(hold) {
-                Column(Modifier.verticalScroll(scroll)) {
+                Column {
                     card.lines.forEach { Text(it, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium) }
                     if (action.kind == PhoneAction.TEXT) {
                         contacts.forEach { found -> Choice(found.shown, contact == found) { contact = found } }

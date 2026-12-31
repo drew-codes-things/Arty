@@ -17,6 +17,7 @@ PLAIN_WEB_START = re.compile(r"https?://[^/]", re.I)
 WEB_PORTS = {"http": 80, "https": 443}
 WHITE_SPACE = re.compile(r"\s")
 PRINTED = "".join(map(chr, range(0x21, 0x7F)))
+SMALL_ASCII = {capital: capital + 32 for capital in range(ord("A"), ord("Z") + 1)}
 
 
 class UnclearAddress(ValueError):
@@ -49,9 +50,22 @@ def plain_ip_form(host: str) -> str:
     return str(address)
 
 
-def canonical_host(host) -> str:
+def written_host(host) -> str:
     text = unicodedata.normalize("NFKC", urllib.parse.unquote(str(host or "")))
-    text = text.translate(DOT_LOOKALIKES).strip().rstrip(".").lower()
+    return text.translate(DOT_LOOKALIKES).strip().rstrip(".").translate(SMALL_ASCII)
+
+
+def is_read_one_way(written: str) -> bool:
+    if written.isascii():
+        return True
+    try:
+        return written.lower().encode("idna").decode("idna") == written.lower()
+    except UnicodeError:
+        return False
+
+
+def canonical_host(host) -> str:
+    text = written_host(host).lower()
     if not text:
         return ""
     try:
@@ -63,7 +77,7 @@ def canonical_host(host) -> str:
     return plain_ip_form(plain)
 
 
-def host_of(url) -> str:
+def host_in(url) -> str:
     text = str(url or "").strip()
     if UNCLEAR_CHARACTERS.search(text):
         raise UnclearAddress("the address holds a backslash or a control character, so it isn't used")
@@ -72,11 +86,21 @@ def host_of(url) -> str:
     try:
         parts = urllib.parse.urlsplit(text)
         host = parts.hostname or ""
+        host = host if ":" in host else parts.netloc.partition(":")[0]
     except ValueError:
         raise UnclearAddress("the address can't be read plainly, so it isn't used") from None
     if "@" in unicodedata.normalize("NFKC", parts.netloc):
         raise UnclearAddress("the address has a sign-in part before its host, so it isn't used")
-    return canonical_host(host)
+    return host
+
+
+def host_of(url) -> str:
+    return canonical_host(host_in(url))
+
+
+def host_to_compare(url) -> str:
+    host, written = host_of(url), written_host(host_in(url))
+    return host if is_read_one_way(written) else urllib.parse.quote(written)
 
 
 def page_address(url) -> PageAddress:
@@ -91,7 +115,8 @@ def page_address(url) -> PageAddress:
     if parts.scheme not in WEB_PORTS or not host or written_port == 0 or WHITE_SPACE.search(whole):
         raise UnclearAddress("the address isn't a plain http or https address, so it isn't used")
     port = written_port or WEB_PORTS[parts.scheme]
-    place = (f"[{host}]" if ":" in host else host) + ("" if port == WEB_PORTS[parts.scheme] else f":{port}")
+    compared = host_to_compare(whole)
+    place = (f"[{compared}]" if ":" in compared else compared) + ("" if port == WEB_PORTS[parts.scheme] else f":{port}")
     rest = [urllib.parse.quote(part, safe=PRINTED) for part in (parts.path or "/", parts.query, parts.fragment)]
     return PageAddress(urllib.parse.urlunsplit((parts.scheme, place, *rest)), parts.scheme, host, port)
 

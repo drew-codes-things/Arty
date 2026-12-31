@@ -10,13 +10,37 @@ the pages Models, Rules, Connections, Home devices and Earlier changes.
 
 ## Switching It On
 
-Looking works at once. Changing is off until you add this to `/srv/ai/brain/brain.json` on the server:
+Looking works at once. Changing is off until you allow it on Arty's own machine:
 
-```json
-"settings_in_apps": true
-```
+- **While setting Arty up** (one command or Docker): the last [setup page](easy-install.md#the-setup-pages) asks. "Keep it off" is chosen
+  until you pick "Allow it".
+- **Later**, with one command in a terminal on Arty's own machine:
 
-No page can switch it on or off. It works without a restart, and a deploy keeps it.
+| Your Arty | See how it stands | Allow it | Switch it off |
+|---|---|---|---|
+| Linux | `sudo arty-install apps` | `sudo arty-install apps on` | `sudo arty-install apps off` |
+| macOS | `sudo /Library/Arty/arty-install apps` | `sudo /Library/Arty/arty-install apps on` | `sudo /Library/Arty/arty-install apps off` |
+| Windows, as administrator | `cmd /c "C:\Program Files\Arty\arty-install.cmd" apps` | the same with `apps on` | the same with `apps off` |
+| Docker, in the `install` folder | `docker compose exec arty python3 brain/setup_code.py apps` | the same with `apps on` | the same with `apps off` |
+| The full home setup, on the server | `ai-app-settings` | `ai-app-settings on` | `ai-app-settings off` |
+
+Allowing it says what that means and waits until you type `allow it`. Without somebody at a terminal it changes nothing, also with `--yes`. It works
+without a restart, an update never changes your choice, and a deploy keeps it. After writing, the command reads the file again and says what it found.
+Only one program changes the settings file at a time, so a save from an app can't undo what you said here. If another one is busy with it for
+10 seconds, the command says so and changes nothing.
+
+No app, web page or chat has a button or a setting for it: the setup pages answer only on the machine itself, need the one-time code and close when
+you finish, and the command isn't on the network. The first screen of Arty Desktop can't do it either, because it only knows the address and the key
+of an Arty that runs already. Arty's own tools that run commands ask for your yes each time before a command that runs this switch, writes Arty's
+settings file, opens the setup pages again or shows Arty's own key, also inside `sh -c`, `docker exec` or
+`docker compose exec`, and whatever your own rules say.
+Arty goes by the words of a command: the same words in a commit message, a search or a listing don't ask, and where
+Arty can't tell what a command does with them, it asks. A script file that is run is read first where Arty can open it, but not the scripts that one
+starts. The question says which command it is and why Arty asks.
+
+This rule is a help against mistakes and pushy pages, not a wall. Whoever may run commands as the user that owns the settings file can change that
+file, and a script on another machine or a program that hides what it does isn't recognised. So read what Arty wants to run on the machine Arty
+itself lives on. For a wall, let Arty run commands there as another user than the one that owns the file.
 
 The pages need Arty's own key. A phone that was linked has a key of its own, which isn't enough, so the page asks for
 Arty's own key once each time you open it and doesn't keep it. The Android app also drops the key and everything not saved
@@ -35,10 +59,67 @@ yet when Arty leaves the front, the screen locks or nothing is touched for two m
 the server's own words, who gets what, and needs Arty's own key typed again. Switching it off is one tap. It works
 without `settings_in_apps`. What the trust means: [Trusting a model](online-models.md#trusting-a-model).
 
+**Download and remove models** is a page of its own in the Android app, on the iPhone and in Arty Desktop, see [below](#download-and-remove-models).
+It needs a brain that has `/v1/engine/models`; with an older one it says so.
+
 **Extra runtimes** is a page of its own too, see [below](#extra-runtimes).
 
-"Models that also need your PC's graphics card" is the only choice of card there is: Arty can't pin one model to one card.
+"Models that also need your PC's graphics card" is about your PC. Which card of the engine's machine a model uses is chosen under
+**Download and remove models**, see [more than one graphics card](#more-than-one-graphics-card).
 How far Arty trusts a small model with tools follows from its check-up, so it isn't a setting.
+
+## Download and Remove Models
+
+**More > Arty's settings > Download and remove models** lists what is on your engine's disk: the size, whether it fits the graphics memory
+set for models, and what Arty uses it for. Looking always works. Downloading and removing need the switch above and Arty's own key: a linked
+phone's own key, a guest or the room for other people can't do it, and Arty has no tool for this page.
+
+- **Download** offers every chat model the engine knows and says fits this machine, best first, with its size and whether it fits wholly or partly.
+  Those the engine left out are listed with its reason, without a button. So is one whose size it can't tell. No other name or address can be
+  typed in. It asks first, then shows the progress, and you can cancel. One download runs at a time.
+- **A download that breaks off**, also because Arty was restarted, is told on the page. Download it again to go on where it stopped.
+- **Remove** asks with the name and the size. A model in use can't be removed: one that has a job under Models, in your rules or in another setting that names it, one that is
+  loaded right now, and the one that notices when someone may be in danger. If Arty can't find out which model a job's name stands for, it removes
+  nothing. The question names the lists the model is still on, such as "Models Arty may use". The engine removes only models it downloaded itself.
+- **Room on the disk:** where Arty runs on the engine's machine and can see its disk, the page says how much is free, and a download that wouldn't leave
+  1 GB free doesn't start. The size before the start is mostly the engine's estimate from the model's name, so Arty looks again at the real size once the
+  download begins and ends it if that is too large. After a download that broke off, only the rest has to fit, and Arty learns how much that is
+  when it goes on. The engine doesn't tell its free disk, so where Arty can't see it the page and the question say so.
+
+An engine that only lists its models can't download or remove them here.
+
+### More Than One Graphics Card
+
+If the engine's machine has more than one card, the page shows each with its memory, how much is free and its id. Each model says which card it is set
+to use, or how it is split over them, and what the engine suggests. "Chosen automatically" means that the engine's runtime picks.
+
+On the iPhone, in the Android app and in Arty Desktop you can choose the card there too. Each model then also says who set its card (an app, the engine's own file or nobody) and whether it
+fits there when nothing else is loaded. Choosing needs the same switch and key as removing a model, and asks first:
+
+- **Automatic** leaves it to the engine's runtime, **Card 1**, **Card 2** and so on put the model on that card, and **The engine's own file** takes back
+  a choice made in an app, also one the engine doesn't use. The question says when the model is too big for the card.
+- A choice in an app counts over the engine's own file, from the next time the model is loaded. The file itself isn't changed.
+- A split over several cards is only shown.
+- Each change stands under [Earlier changes](#earlier-changes) and can be undone there, also when only one card is left.
+- A change counts only once the engine shows it. If Arty can't see whether it was made, the page says so and nothing is noted under Earlier changes.
+- If the engine refuses, such as for a card that is gone, the page shows its reason and nothing changes. The engine takes a choice only from its own
+  machine, so Arty has to run there.
+
+With one card or none there is no card to choose. Without any card the page says so. If a model still has a choice made in an app, such as for a card that
+was taken out of the machine, the page says that the card isn't there now, and **Automatic** and **The engine's own file** can still be chosen.
+
+An older engine takes no choice from an app. The page says so and shows the cards. If the engine says that it can't give out its cards, such as with Vulkan, the page shows its reason and the way below doesn't work either. Otherwise you set it on the engine's machine:
+
+1. Put `gpu` under the model's name in `model_settings` in the engine's `engine.json`, with the id of the card from the page:
+
+   ```json
+   "model_settings": {"example-model:8b": {"gpu": "GPU-11111111-aaaa-bbbb-cccc-222222222222"}}
+   ```
+
+   `python3 -m arty_engine gpu-layout` there prints these lines for the engine's whole suggestion, also for a split, and the `vram_budget_mb` that goes with it.
+2. Restart the engine.
+
+To go back to automatic, take `gpu` out again, or set it to `"auto"`, and restart the engine.
 
 ## Extra Runtimes
 
@@ -83,7 +164,7 @@ yourself can be used once their path is in `engine.json`.
 The last 50 changes are listed with when, from which app and what changed, and each can be undone. An undo leaves later
 changes to the same list, the same rules or other fields of the same connection alone and is checked like any other
 change. A change made in the file or by a deploy shows as "outside the apps". Keys aren't kept there: undoing the
-removal of a connection asks for its key. Extra headers aren't kept either: the connection comes back without them, and
+removal of a connection asks for its key. The [graphics card of a model](#more-than-one-graphics-card) is listed here too. Extra headers aren't kept either: the connection comes back without them, and
 Arty names the ones you have to type again under Connections.
 
 **A deploy** keeps the models and their names, reading sizes and numbers, and the devices you ticked. Other settings, among them every one on the Rules
@@ -101,7 +182,8 @@ repository's `brain/brain.json` too.
 
 ## What Only the File Can Change
 
-The page lists these under **Settings only Arty's server can change**. In `brain.json`:
+The page lists these under **Settings only Arty's server can change**. In `brain.json`, where `settings_in_apps` also has
+[a command](#switching-it-on):
 
 - **Safety**: `settings_in_apps`, `approval.command_patterns`, `crisis_help`, `safety_prompt`,
   `safety_prompt_file`, `remote_desktop_tools`, `room`.

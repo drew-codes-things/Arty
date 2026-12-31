@@ -18,12 +18,14 @@ import agent_loop  # noqa: E402
 import background_tasks  # noqa: E402
 import model_levels  # noqa: E402
 import person_memory  # noqa: E402
+import picture_programs  # noqa: E402
 import policy  # noqa: E402
 import short_yes  # noqa: E402
 import shortcuts  # noqa: E402
 import store  # noqa: E402
 import turn_fixes  # noqa: E402
 import turn_sources  # noqa: E402
+import unseen  # noqa: E402
 import who_typed  # noqa: E402
 from proven_model import setUpModule  # noqa: E402, F401
 from scripted_world import arty, user  # noqa: E402
@@ -40,6 +42,7 @@ VAGUE, NAMES_OLD, NAMES_GYM = "Shall I look into it?", "Shall I delete ~/old?", 
 BESIDE_GIN = "You are out of gin. Shall I add milk to your shopping list?"
 NOTHING = ()
 IN_A_BOT = {"own_words": True}
+UNREAD_PICTURE = "data:image/png;base64,iVBORw0KGgoAAAAA"
 CORRECTED = {turn_fixes.FIX_FIELD: {"heard": "no", "voice": False, "turn_ids": [], "tools": []}}
 
 
@@ -199,6 +202,24 @@ class OneYes(Beside):
         for row in ROWS:
             with self.subTest(row=row):
                 self.assertEqual(self.outcome(row), row.runs)
+
+    def test_a_yes_beside_an_unread_picture_covers_the_question_and_never_the_picture(self):
+        words, picture = {"type": "text", "text": "send it"}, {"type": "image_url", "image_url": {"url": UNREAD_PICTURE}}
+        with_the_picture = tuple((TO_SAM[0], {**TO_SAM[1], **more}) for more in ({"file": "image.png"}, {"text": "image.png"}, {"attachments": UNREAD_PICTURE}))
+        asks_sam = (TO_SAM[0], {"to": "Sam", "text": "are you home?"})
+        for asked, tried, runs in ((card(TO_SAM), TO_SAM, (TO_SAM,)), (card(asks_sam), asks_sam, (asks_sam,)),
+                                   *((card(TO_SAM), step, NOTHING) for step in with_the_picture), *(("Shall I send it?", step, NOTHING) for step in with_the_picture)):
+            with self.subTest(asked=asked, tried=tried), picture_programs.only():
+                self.start_again()
+                chat = self.asked_in(Row(asked, "send it", tried, runs))
+                self.start_again()
+                reply = self.answered([*chat, {"role": "user", "content": [words, picture]}], tried)
+                self.assertEqual((self.did(), self.ASKS in reply), (runs, not runs), reply)
+        for asked, tried in ((NAMES_OLD, OLD), (VAGUE, TO_SAM)):
+            with self.subTest(asked=asked, tried=tried), picture_programs.only():
+                self.start_again()
+                reply = self.answered([*self.asked_in(Row(asked, "send it", tried, NOTHING)), {"role": "user", "content": [words, picture]}], tried)
+                self.assertEqual((self.did(), reply.endswith(unseen.NOTHING_DONE)), (NOTHING, True), reply)
 
     def test_a_small_model_is_held_too_where_approvals_are_switched_off(self):
         self.is_proven = False

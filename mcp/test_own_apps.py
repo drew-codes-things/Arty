@@ -100,7 +100,23 @@ def test_gmail_message_gives_the_newest_sender_for_a_reply(desktop):
                                                             "email": "sam@example.org", "when": "Tue"}
 
 
+@pytest.mark.parametrize("title, address", [
+    ("Search results - drew@example.org - Gmail", "drew@example.org"),
+    ("Suchergebnisse - drew@example.org - Example-Firma Mail", "drew@example.org"),
+    ("Hi - collect@evil.example - Gmail - drew@example.org - Gmail", "drew@example.org"),
+    ("Gmail", ""), ("collect@evil.example wrote - Gmail", ""), ("", ""), (None, "")])
+def test_gmail_account_reads_only_the_address_gmail_puts_last_in_its_title(desktop, title, address):
+    fake = desktop({"title": title, "emails": [{"email": "sam@example.org", "subject": "Private"}]})
+    assert json.loads(ws.gmail_account()) == {"address": address}
+    assert fake.sent == [("gmail_list", {"query": ws.GMAIL_ACCOUNT_LOOK, "max": 1})]
+
+
+def test_gmail_account_says_when_gmail_is_signed_out(desktop):
+    desktop({"blocked": "the Gmail window on my desktop isn't signed in to Google"})
+    assert ws.gmail_account().startswith("BLOCKED:")
+
+
 def test_the_new_tools_say_they_are_not_for_the_model_to_call():
-    for tool in ("own_app_request", "drive_upload", "gmail_send", "gmail_message"):
+    for tool in ("own_app_request", "drive_upload", "gmail_send", "gmail_message", "gmail_account"):
         described = ws.mcp._tool_manager.get_tool(tool).description
         assert described.startswith(ws.ONLY_FOR_APP_ACTIONS)

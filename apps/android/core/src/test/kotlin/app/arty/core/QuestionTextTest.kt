@@ -37,4 +37,22 @@ class QuestionTextTest {
         assertEquals(long, QuestionText.inNotification(notice(long, emptyList())))
         assertEquals(listOf("done", "cancel"), QuestionText.notificationActions(notice(long, listOf("done", "cancel"))))
     }
+
+    @Test
+    fun `a question shows its hidden signs on the card and in the notification`() {
+        HiddenCases.all.forEach { case ->
+            val item = notice("a${case.text}b").copy(title = "t${case.text}")
+            assertEquals("a${case.marked}b", QuestionText.onCard(item.message, isExpanded = false, isQuestion = true), case.name)
+            assertEquals("t${case.marked}", QuestionText.title(item), case.name)
+            assertEquals("t${case.marked}: a${case.marked}b", QuestionText.onOneLine(item), case.name)
+            assertEquals(if (case.isHidden) "${HiddenText.NOTE}\na${case.marked}b" else "a${case.marked}b", QuestionText.inNotification(item), case.name)
+        }
+    }
+
+    @Test
+    fun `marks count when a question has to fit in a notification`() {
+        val item = notice("\u202E".repeat(QuestionText.PREVIEW_CHARS / 2))
+        assertEquals(listOf("deny"), QuestionText.notificationActions(item))
+        assertTrue(QuestionText.inNotification(item).startsWith(HiddenText.NOTE) && QuestionText.inNotification(item).endsWith(QuestionText.CUT_MARK))
+    }
 }

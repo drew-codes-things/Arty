@@ -12,7 +12,8 @@ REQUEST_TOOL = "workspace__own_app_request"
 UPLOAD_TOOL = "workspace__drive_upload"
 SEND_TOOL = "workspace__gmail_send"
 MESSAGE_TOOL = "workspace__gmail_message"
-TOOLS = frozenset({REQUEST_TOOL, UPLOAD_TOOL, SEND_TOOL, MESSAGE_TOOL})
+ACCOUNT_TOOL = "workspace__gmail_account"
+TOOLS = frozenset({REQUEST_TOOL, UPLOAD_TOOL, SEND_TOOL, MESSAGE_TOOL, ACCOUNT_TOOL})
 SIGN_IN_MARK = "BLOCKED:"
 RESULT_CHARS = 500_000
 DRIVE = "drive"
@@ -108,6 +109,10 @@ def send_email(to: list[str], cc: list[str], subject: str, body: str) -> str:
 
 def message_facts(query: str, number: int) -> dict:
     return _answer(MESSAGE_TOOL, {"query": query, "number": int(number)})
+
+
+def signed_in_address() -> str:
+    return str(_answer(ACCOUNT_TOOL, {}).get("address") or "") if available(ACCOUNT_TOOL) else ""
 
 
 def _segment(value: str) -> str:

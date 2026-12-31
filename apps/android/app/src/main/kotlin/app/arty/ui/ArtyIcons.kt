@@ -125,6 +125,24 @@ object ArtyIcons {
         moveTo(9f, 14f); lineTo(9f, 18f)
     }
 
+    val Swap = lineIcon("swap") {
+        moveTo(4f, 9f); arcToRelative(8f, 8f, 0f, false, true, 14f, -3f); lineTo(20f, 8f)
+        moveTo(20f, 4f); lineTo(20f, 8f); lineTo(16f, 8f)
+        moveTo(20f, 15f); arcToRelative(8f, 8f, 0f, false, true, -14f, 3f); lineTo(4f, 16f)
+        moveTo(4f, 20f); lineTo(4f, 16f); lineTo(8f, 16f)
+    }
+
+    val Copy = lineIcon("copy") {
+        moveTo(9f, 9f); lineTo(20f, 9f); lineTo(20f, 20f); lineTo(9f, 20f); close()
+        moveTo(15f, 9f); lineTo(15f, 4f); lineTo(4f, 4f); lineTo(4f, 15f); lineTo(9f, 15f)
+    }
+
+    val Person = lineIcon("person") {
+        moveTo(12f, 4f); curveTo(14.2f, 4f, 16f, 5.8f, 16f, 8f); curveTo(16f, 10.2f, 14.2f, 12f, 12f, 12f)
+        curveTo(9.8f, 12f, 8f, 10.2f, 8f, 8f); curveTo(8f, 5.8f, 9.8f, 4f, 12f, 4f); close()
+        moveTo(5f, 20f); curveTo(5f, 17f, 8f, 15f, 12f, 15f); curveTo(16f, 15f, 19f, 17f, 19f, 20f)
+    }
+
     val Save = lineIcon("save") {
         moveTo(12f, 4f); lineTo(12f, 15f); moveTo(7f, 10f); lineTo(12f, 15f); lineTo(17f, 10f)
         moveTo(5f, 20f); lineTo(19f, 20f)

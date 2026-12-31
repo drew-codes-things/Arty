@@ -305,6 +305,12 @@ def test_the_turn_numbers_pass_thinking_used_through():
     assert "thinking_used" not in brain.turn_numbers([{"model": "m"}], 0)
 
 
+def test_the_picker_carries_the_line_about_a_model_too_small_for_tools():
+    label = "Chat only: too small for tools"
+    listed = [{"id": "Arty", "model": "m", "tier_label": label}, {"id": "arty/a", "model": "a", "tier_label": 5}, {"id": "arty/b", "model": "b", "tier_label": ""}]
+    assert {entry["id"]: entry.get("tier_label") for entry in brain.picker_models(listed)} == {"Arty": label, "auto": None, "arty/a": None, "arty/b": None}
+
+
 def test_the_auto_entry_carries_the_brains_can_think():
     picked = brain.picker_models([{"id": "Arty", "model": "m"}], {"id": "auto", "can_think": False})
     assert [entry["can_think"] for entry in picked if entry["id"] == "auto"] == [False]

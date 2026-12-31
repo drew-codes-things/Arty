@@ -105,6 +105,14 @@ def test_late_repeated_unnumbered_and_broken_steps_are_harmless():
     assert kept[2]["ms"] is None and "results" not in kept[2]
 
 
+def test_a_step_that_lost_its_words_replaces_what_was_shown():
+    steps = reply_steps.ReplySteps()
+    steps.take(step(1, "running", detail="tallest lighthouse"))
+    emptied = steps.take({"id": 1, "kind": "search", "state": "running", "start_ms": 0, "ms": None})
+    assert emptied == {"id": 1, "kind": "search", "label": "", "state": "running", "ms": None}
+    assert "lighthouse" not in json.dumps(steps.finished())
+
+
 def read_again(state, label="Reading a page", **more):
     return step(1, state, label=label, kind="read", **more)
 

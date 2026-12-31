@@ -62,6 +62,7 @@ input and output, as starfire Desktop's page "One desktop app" says. Arty Deskto
 | `server/parts.py` | Takes the line for itself, starts and ends everything |
 | `server/process/parts_session.py` | The messages: what is right, what is answered |
 | `server/process/parts_setup.py` | Checks Arty's address, the key, the voice and the data folder |
+| `server/process/starfire_model.py` | Picks a model from starfire's list and asks it for a word |
 | `server/process/parts_questions.py` | The Allow card: one question, one answer |
 | `server/process/parts_told.py` | What is written in the small window |
 | `server/process/parts_models.py` | Which models are missing |
@@ -101,7 +102,8 @@ same reply ask first. Scrolling, moving with the keys and a click on a plainly n
   and macOS that is the product name in the app's `package.json`, and a test there keeps it so.
 - No, no answer, a stop, or "stop" said aloud: the step isn't done and Arty is told so. A question uses up **Press once**.
 - A step is refused without a card if it can't be shown in full: over 1,000 characters, with characters that can't be seen, or
-  where Arty can't tell which window is in front. Hidden characters in a window's title are left out of the card.
+  where Arty can't tell which window is in front. What starfire Desktop would refuse to show is refused here too, four accents in a
+  row included. For the length and the characters a note tells you why. Hidden characters in a window's title are left out of the card.
 - Arty never presses anything while starfire Desktop's own window is in front, so it can't press Allow for itself there.
 - Just before a click or a scroll, the window under the pointer has to be the one in front, or a menu of it. If another window
   lies over it, or the desktop doesn't say which window is there, nothing is pressed and Arty is told so. Arty Desktop itself
@@ -132,7 +134,7 @@ side pins its checksum for the version of the agreement, so a copy that was chan
 |---|---|---|
 | program | `{"type":"ready","version":2,"proof":"..."}` | The answer to `hello`, before anything slow is loaded |
 | app | `{"type":"setup","address":"https://...","key":"...","voice":"bm_george","data":"/absolute/folder"}` | Which Arty, which voice, and where to keep things |
-| program | `{"type":"set"}` or `{"type":"unset","why":"address"}` | Taken, or what was wrong: `address`, `key`, `voice`, `data` or `unreachable` |
+| program | `{"type":"set"}` or `{"type":"unset","why":"address"}` | Taken, or what was wrong: `address`, `key`, `voice`, `data`, `unreachable`, `nomodel` or `noanswer` |
 | program | `{"type":"ask","ask":7,"use":"press","id":3,"title":"Type into Notes","words":"...","until":45,"read":["screen"]}` | A card. `until` is in seconds, `read` is what was read before |
 | app | `{"type":"answer","ask":7,"allowed":true}` | The answer, counted once |
 | app | `{"type":"wait","ask":7,"seconds":1}` | The question came too soon. It is asked again, with a new number, after that time |
@@ -144,6 +146,13 @@ side pins its checksum for the version of the agreement, so a copy that was chan
 - It is taken once, after `hello` and before the first `allow`. After a wrong one a right one may follow. While one is being
   checked, or after the first `allow`, another gets no answer.
 - Arty is asked whether it takes the key, which can take up to 16 seconds. An address that answers but isn't Arty gives `address`.
+- Arty's own brain is known by the model `Arty` in its list, and nothing more is asked. From a starfire Arty takes one model of
+  the list: the one you chose, else the one marked `"default": true`, else the first that answers. starfire marks none yet. You
+  choose with `model` under `brain` in `arty_config.yaml` in the data folder, with the id from the list. The same model
+  gets the pictures, unless `model` under `vision` names one of the list.
+- That model is asked for one word, for at most 80 seconds. Without one the answer is `noanswer`, and `nomodel` when the key has no
+  model that can chat. A note says it in plain words. A chosen or marked model that doesn't answer is not swapped for another.
+- starfire gets only the usual fields of a chat request, as it may pass them on to servers that refuse others.
 - `http` is taken for a home network only, and that Arty has to prove it holds the key before the key is sent.
 - The key stays in memory. It is in no argument, environment, file or log.
 - `data` has to exist, belong to this user, be closed to everybody else and lie outside the parts folder. The history, wake words,
@@ -169,7 +178,8 @@ python3 build-voice-parts.py linux-x64 --out arty-parts-linux-x64.tar.gz --url h
 
 It prints the entry for `voiceParts.json`. Links become plain files, names are sorted, times and owners are zero, so the same
 folder gives the same bytes with the same Python. A name that leaves the folder, is too long or can't exist on Windows stops
-it. The web server packages and `arty_server.py` are left out.
+it. The web server packages and `arty_server.py` are left out, and so is the second name of Python's own library, which would be
+another 219 MB.
 
 `programSha256` in the entry is the checksum of the program, which starfire Desktop checks at every start.
 

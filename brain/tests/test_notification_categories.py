@@ -145,6 +145,31 @@ class ModelSwitches(unittest.TestCase):
         self.assertEqual(self.pull({"name": "qwen3:8b"}, usable=False), ["arty"])
         self.assertEqual(self.pull(None), ["arty"])
 
+    def pull_while_the_settings_say(self, *outcomes):
+        sent = []
+        with mock.patch.object(models, "_engine"), mock.patch.object(models, "find", return_value={"name": "qwen3:8b"}), \
+                mock.patch.object(models, "usable", return_value=True), mock.patch.object(models, "describe", return_value="qwen3:8b"), \
+                mock.patch.object(models, "SECONDS_BETWEEN_SWITCH_TRIES", 0), mock.patch.object(models, "SECONDS_TO_TRY_THE_SWITCH", 0.2), \
+                mock.patch.object(models, "tell_pick_listeners") as told, \
+                mock.patch.object(models.settings_file, "change", side_effect=outcomes if len(outcomes) > 1 else outcomes[0]) as tried:
+            models._pull_then_switch("qwen3:8b", "qwen3:14b", lambda title, message, **options: sent.append((title, message, options.get("category"))))
+        return sent, tried.call_count, told.called
+
+    def test_a_busy_settings_file_is_tried_again_after_a_download(self):
+        busy = models.settings_file.BusySettingsFile(models.settings_file.BUSY)
+        sent, tries, is_told = self.pull_while_the_settings_say(busy, busy, {})
+        self.assertEqual((sent, tries, is_told), ([("Arty: model switched", "Now running on qwen3:8b (was qwen3:14b).", "arty")], 3, True))
+
+    def test_a_switch_that_never_worked_after_a_download_says_what_to_press(self):
+        for error in (models.settings_file.BusySettingsFile(models.settings_file.BUSY), models.settings_file.UnreadableSettingsFile(models.settings_file.UNREADABLE)):
+            with self.subTest(type(error).__name__), self.assertLogs("brain", "ERROR"):
+                sent, tries, is_told = self.pull_while_the_settings_say(error)
+                self.assertEqual([(title, category) for title, _, category in sent], [("Arty: model not switched", "arty")])
+                for words in ("qwen3:8b is downloaded", "still running on qwen3:14b", str(error).rstrip("."), 'say "switch to qwen3:8b"', "More > Arty's settings > Models"):
+                    self.assertIn(words, sent[0][1])
+                self.assertFalse(is_told)
+                self.assertEqual(tries > 1, isinstance(error, models.settings_file.BusySettingsFile))
+
 
 if __name__ == "__main__":
     unittest.main()

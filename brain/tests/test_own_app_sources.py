@@ -305,6 +305,12 @@ class CouldNotBeChecked(Case):
         with self.assertRaisesRegex(own_web_apps.WebAppError, "no whole answer"):
             own_web_apps.call(settings, "GET", "/", seconds=0.3)
 
+    def test_a_list_cut_off_by_the_deadline_was_too_slow_and_not_broken(self):
+        app = self.raw_app(b"HTTP/1.1 200 OK\r\n\r\n[1", dripped=b" ", drips=DRIPS)
+        settings = own_web_apps.WebAppSettings(own_web_apps.MAIL_SORTER, app.url, KEY)
+        with self.assertRaisesRegex(own_web_apps.TooSlow, "no whole answer"):
+            own_web_apps.each_of_a_list(settings, "/", int, seconds=0.3)
+
     def test_the_question_is_asked_in_the_callers_context(self):
         self.connect(groups(group()))
         caller, seen = contextvars.ContextVar("caller", default="nobody"), []

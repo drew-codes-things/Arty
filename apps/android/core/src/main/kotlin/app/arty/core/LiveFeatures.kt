@@ -70,10 +70,11 @@ class InFlight<K> {
 
 enum class UndoOutcome { Stopped, TooLate, Gone }
 
-data class WaitInfo(val delayed: Boolean, val reason: String, val estimateSeconds: Int?)
+data class WaitInfo(val delayed: Boolean, val reason: String, val estimateSeconds: Int?, val words: String? = null, val isBusy: Boolean = true)
 
 object WaitNote {
     const val LATER_PAGE = "More > Answer later"
+    private const val LATER_OFFER = " Arty may offer to answer later: say yes and the answer shows up under $LATER_PAGE."
     private const val SECONDS_PER_MINUTE = 60
     private val REASONS = mapOf(
         "training" to "Arty's computer is busy training",
@@ -84,9 +85,10 @@ object WaitNote {
 
     fun text(info: WaitInfo?): String? {
         if (info == null || !info.delayed) return null
+        info.words?.let { return if (info.isBusy) it + LATER_OFFER else it }
         val reason = REASONS[info.reason] ?: "Arty is busy"
         val estimate = info.estimateSeconds?.let { " A reply would take ${estimateWords(it)}." }.orEmpty()
-        val offer = if (info.reason in REASONS) " Arty may offer to answer later: say yes and the answer shows up under $LATER_PAGE." else ""
+        val offer = if (info.reason in REASONS) LATER_OFFER else ""
         return "$reason, so replies are slow.$estimate$offer"
     }
 
@@ -100,7 +102,14 @@ object WaitNote {
     }
 }
 
-data class LaterItem(val id: String, val message: String, val status: String, val answer: String?, val created: Double)
+data class LaterItem(
+    val id: String, val message: String, val status: String, val answer: String?, val created: Double,
+    val stateWords: String? = null, val place: Int? = null,
+)
+
+data class LaterJob(val id: Long, val title: String, val status: String, val stateWords: String?, val answer: String?, val created: Double)
+
+data class LaterPage(val items: List<LaterItem>, val jobs: List<LaterJob>)
 
 object LaterView {
     private val STATUS_WORDS = mapOf(
@@ -112,12 +121,23 @@ object LaterView {
         "expired" to "Dropped after waiting too long",
     )
     private val IN_PROGRESS = setOf("waiting", "answering")
+    private val JOB_CAN_CANCEL = setOf("queued", "running")
+    private val JOB_IN_PROGRESS = JOB_CAN_CANCEL + "waiting"
 
     fun statusWords(status: String): String = STATUS_WORDS[status] ?: "Unknown state"
 
+    fun state(item: LaterItem): String = item.stateWords ?: statusWords(item.status)
+
+    fun state(job: LaterJob): String = job.stateWords ?: job.status
+
     fun canCancel(item: LaterItem): Boolean = item.status == "waiting"
 
-    fun anyInProgress(items: List<LaterItem>): Boolean = items.any { it.status in IN_PROGRESS }
+    fun canCancel(job: LaterJob): Boolean = job.status in JOB_CAN_CANCEL
+
+    fun canGoFirst(item: LaterItem): Boolean = canCancel(item) && item.place != null && item.place > 1
+
+    fun anyInProgress(items: List<LaterItem>, jobs: List<LaterJob> = emptyList()): Boolean =
+        items.any { it.status in IN_PROGRESS } || jobs.any { it.status in JOB_IN_PROGRESS }
 }
 
 data class LearnedFact(val entity: String, val fact: String, val learned: Double, val source: String?)
@@ -147,6 +167,19 @@ object Learned {
         val hours = minutes / MINUTES_PER_HOUR
         if (hours < HOURS_PER_DAY) return unitsAgo(hours, "hour")
         return unitsAgo(hours / HOURS_PER_DAY, "day")
+    }
+}
+
+class MemoryOrigins(private val cameFrom: Map<Pair<String, String>, String?> = emptyMap()) {
+    fun of(entity: String, fact: String): String? {
+        val key = entity to fact
+        if (key !in cameFrom) return null
+        return cameFrom[key]?.replaceFirstChar(Char::titlecase) ?: NO_RECORD
+    }
+
+    companion object {
+        const val PAGE_SIZE = 200
+        private const val NO_RECORD = "No record of where this came from"
     }
 }
 
@@ -202,6 +235,9 @@ sealed interface RatingOutcome {
 object Ratings {
     const val UP = "up"
     const val DOWN = "down"
+    const val MAX_REASON_CHARS = 500
+    const val REFUSED = "Arty can't keep a rating for this reply."
+    const val REASON_KEPT = "Thanks, Arty kept your reason"
     private val ARTY_IDS = setOf("auto", MainModel.ID)
     private val NOT_ARTY_PREFIXES = listOf("solo/", "remote/", "arty/remote/")
     private const val ARTY_PREFIX = "arty/"
@@ -211,6 +247,9 @@ object Ratings {
         if (NOT_ARTY_PREFIXES.any { modelId.startsWith(it) }) return false
         return modelId in ARTY_IDS || modelId.startsWith(ARTY_PREFIX)
     }
+
+    fun reasonQuestion(rating: String): String =
+        if (rating == UP) "What was good about it? (optional)" else "What was wrong with it? (optional)"
 
     private fun isPrivate(models: List<ModelOption>, identifier: String?): Boolean =
         identifier != null && models.any { it.private && (it.id == identifier || it.model == identifier) }

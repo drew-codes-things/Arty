@@ -40,6 +40,7 @@ object ArtyColors {
     val FillHover = Text.copy(alpha = 0.07f)
     val FillPress = Text.copy(alpha = 0.12f)
     val Signal = Color(0xFFE5383B)
+    val SignalFill = Color(0xFFD52C30)
     val SignalText = Color(0xFFFF7A7C)
     val SignalSoft = Signal.copy(alpha = 0.14f)
     val SignalContainer = Color(0xFF3D2529)

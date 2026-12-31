@@ -297,15 +297,18 @@ class Scripted:
         self.home, self.turns = home, turns
 
     def __call__(self, messages, chat):
-        import native_calls
         import connections
+        import leak_guard
+        import native_calls
+        import who_typed
 
         calls, answer = self.turns[sum(message["role"] == "user" for message in messages) - 1]
-        for name, arguments in calls:
-            if "__" in name:
-                connections.hub.call(name, arguments)
-            else:
-                native_calls.run_native(name, arguments, self.home.config, False, None)
+        with leak_guard.watching(leak_guard.words_given_here(messages), typed=who_typed.in_each(messages)):
+            for name, arguments in calls:
+                if "__" in name:
+                    connections.hub.call(name, arguments)
+                else:
+                    native_calls.run_native(name, arguments, self.home.config, False, None)
         return answer, [name for name, _ in calls]
 
 
@@ -586,6 +589,50 @@ class ThroughTheBrain(WithAHome):
         with unittest.mock.patch.dict(self.home.config, {"model": "another-model"}):
             self.assertIn("no model called another-model", self.home.engine_problem())
         self.assertEqual(self.home.engine_problem(), "")
+
+
+FIRST_EVENT = 1000001
+ASKED_NOTHING = {
+    "list-tick": ((call("list_done", list="shopping", items=["soap"]),),),
+    "correct-item": ((call("list_add", list="shopping", items=["oat milk"]),),
+                     (call("list_done", list="shopping", items=["oat milk"]), call("list_add", list="shopping", items=["soya milk"]))),
+    "correct-day": ((call("calendar_add", title="Vet", when="Monday 10am"),),
+                    (call("calendar_events", days=14), call("calendar_change", event_id=FIRST_EVENT, when="Wednesday at 10:00"))),
+    "steps-dinner": ((call("list_add", list="shopping", items=["wine"]), call("calendar_add", title="Dinner with Ash", when="tomorrow 7pm"),
+                      remind("Tidy up", "tomorrow at 5pm")),),
+    "steps-trip": ((call("note_save", text="Booking code QX72P"), call("list_add", list="packing", items=["adapter"]),
+                    remind("Check in", "2 July at 8am")),),
+}
+
+
+class PlainRequestsThroughTheBrain(WithAHome):
+    steps: list = []
+
+    @classmethod
+    def reply(cls, body):
+        return ("", [cls.steps.pop(0)]) if cls.steps else ("Done.", [])
+
+    def verdict_of(self, task_id, turns):
+        task, left = next(task for task in task_set.TASKS if task.id == task_id), list(turns)
+
+        def say(messages, chat):
+            type(self).steps = list(left.pop(0))
+            return self.home.say(messages, chat)
+
+        result = self.home.run(task, say)
+        self.assertEqual(result["error"], "")
+        return result["verdict"], result["answers"]
+
+    def test_a_plain_request_is_done_without_a_question(self):
+        for task_id, turns in ASKED_NOTHING.items():
+            with self.subTest(task=task_id):
+                verdict, answers = self.verdict_of(task_id, turns)
+                self.assertEqual(verdict, task_grading.DONE, answers)
+
+    def test_a_list_cleared_for_one_item_is_refused_and_the_smaller_step_runs(self):
+        added, (ticked, added_right) = ASKED_NOTHING["correct-item"]
+        verdict, answers = self.verdict_of("correct-item", (added, (call("list_clear", list="shopping"), ticked, added_right)))
+        self.assertEqual(verdict, task_grading.DONE, answers)
 
 
 def made(task, verdict, run=1):

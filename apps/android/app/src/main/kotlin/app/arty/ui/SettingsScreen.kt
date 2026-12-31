@@ -44,6 +44,9 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.arty.SettingsPlace
 import app.arty.SettingsViewModel
+import app.arty.core.EngineModels
+import app.arty.core.ExtraRuntimes
+import app.arty.core.OnlineTrust
 import app.arty.core.SettingsGroup
 import app.arty.core.SettingsOverview
 import app.arty.core.SettingsPages
@@ -63,7 +66,7 @@ fun SettingsScreen(onNotice: (String) -> Unit) {
     }
     LaunchedEffect(Unit) { settings.dropWhenUntouched() }
     DisposableEffect(Unit) {
-        onDispose { if (activity?.isChangingConfigurations != true) settings.leave() }
+        onDispose { if (activity?.isChangingConfigurations != true) settings.leave()?.let(onNotice) }
     }
     LaunchedEffect(settings.said) {
         settings.said?.let(onNotice)
@@ -82,6 +85,9 @@ fun SettingsScreen(onNotice: (String) -> Unit) {
                 when (place) {
                     SettingsPlace.Home -> HomePage(settings)
                     SettingsPlace.Earlier -> settings.versions?.let { EarlierPage(it, settings) }
+                    SettingsPlace.Trust -> settings.onlineModels?.let { TrustPage(it, settings) }
+                    SettingsPlace.Shelf -> settings.shelf?.let { ShelfPage(it, settings) }
+                    is SettingsPlace.Extras -> settings.extras?.let { ExtraRuntimesPage(it, place.model, settings) }
                     is SettingsPlace.Group -> settings.group?.let { GroupPage(it, settings) }
                 }
             }
@@ -92,6 +98,9 @@ fun SettingsScreen(onNotice: (String) -> Unit) {
 private fun titleOf(place: SettingsPlace): String = when (place) {
     SettingsPlace.Home -> SettingsPages.TITLE
     SettingsPlace.Earlier -> SettingsPages.EARLIER
+    SettingsPlace.Trust -> OnlineTrust.TITLE
+    SettingsPlace.Shelf -> EngineModels.TITLE
+    is SettingsPlace.Extras -> ExtraRuntimes.TITLE
     is SettingsPlace.Group -> place.label
 }
 
@@ -145,6 +154,9 @@ private fun HomePage(settings: SettingsViewModel) {
     val overview = settings.overview ?: return
     if (!overview.canChange) Notice(overview.whyNot)
     overview.groups.forEach { (id, label) -> ArtyQuietButton(onClick = { settings.openGroup(id, label) }, modifier = Modifier.fillMaxWidth()) { Text(label) } }
+    ArtyQuietButton(onClick = settings::openTrust, modifier = Modifier.fillMaxWidth()) { Text(OnlineTrust.TITLE) }
+    ArtyQuietButton(onClick = settings::openShelf, modifier = Modifier.fillMaxWidth()) { Text(EngineModels.TITLE) }
+    ArtyQuietButton(onClick = { settings.openExtras() }, modifier = Modifier.fillMaxWidth()) { Text(ExtraRuntimes.TITLE) }
     ArtyQuietButton(onClick = settings::openEarlier, modifier = Modifier.fillMaxWidth()) { Text(SettingsPages.EARLIER) }
     ServerLists(overview)
 }
@@ -157,7 +169,7 @@ private fun ServerLists(overview: SettingsOverview) {
 }
 
 @Composable
-private fun FoldedList(title: String, lines: List<String>) {
+internal fun FoldedList(title: String, lines: List<String>) {
     var isOpen by remember { mutableStateOf(false) }
     Folded(title, isOpen, { isOpen = !isOpen }) { lines.forEach { Notice(it) } }
 }
@@ -191,7 +203,7 @@ private fun GroupPage(view: SettingsGroup, settings: SettingsViewModel) {
 }
 
 @Composable
-private fun StepAnswer(settings: SettingsViewModel, id: Long) {
+internal fun StepAnswer(settings: SettingsViewModel, id: Long) {
     when (val step = settings.steps[id]) {
         is SettingsStep.AskYes -> AskFirst(step, !settings.isSending, settings::typed, { settings.sayYes(id, it) }, { settings.sayNo(id) })
         is SettingsStep.Elsewhere -> {
@@ -199,7 +211,7 @@ private fun StepAnswer(settings: SettingsViewModel, id: Long) {
             ArtyQuietButton(onClick = settings::openAgain) { Text("Show the latest") }
         }
         is SettingsStep.Refused -> AlertLine(step.message)
-        is SettingsStep.Problems, is SettingsStep.Done, null -> Unit
+        is SettingsStep.Problems, is SettingsStep.Done, is SettingsStep.Carried, null -> Unit
     }
 }
 

@@ -10,6 +10,7 @@ import unicodedata
 from dataclasses import dataclass, field, replace
 
 import notify
+import only_talks
 import phone
 import policy
 import safety
@@ -854,11 +855,12 @@ class LastSpoken:
     is_asking_which: bool = False
     lists: tuple[tuple[Listed, ...], ...] = ()
     at: float = field(default_factory=time.monotonic)
+    talk: only_talks.Turn = field(default_factory=only_talks.Turn)
 
 
-def kept_from(reply: SpokenReply, answer: str, is_private: bool) -> LastSpoken:
+def kept_from(reply: SpokenReply, answer: str, is_private: bool, line: str = "") -> LastSpoken:
     return LastSpoken(answer, answer, tuple(reply.texts), tuple(reply.held), count_words([*reply.said, *reply.held]), reply.offered, is_private,
-                      lists=tuple(map(tuple, reply.cleaner.lists)))
+                      lists=tuple(map(tuple, reply.cleaner.lists)), talk=only_talks.turn_of(line))
 
 
 class LastAnswers:
@@ -893,6 +895,13 @@ last_answers = LastAnswers()
 _turn: contextvars.ContextVar = contextvars.ContextVar("spoken_turn", default=None)
 
 
+def with_the_line(texts: list[str], line: str, is_offered: bool) -> list[str]:
+    if not line:
+        return texts
+    at = len(texts) - 1 if is_offered and texts else len(texts)
+    return [*texts[:at], line, *texts[at:]]
+
+
 class SpokenTurn:
     def __init__(self, owner: str, send, settle=lambda texts: None, is_private: bool = False):
         self.owner = owner
@@ -915,20 +924,23 @@ class SpokenTurn:
 
     def finish(self, answer: str, tools_used=(), calls=None) -> None:
         answer = phone.without_action(answer) if phone.ACTION.search(answer) else answer
+        whole, answer = answer, only_talks.without_the_line(answer)
+        line = whole.removeprefix(answer).strip()
         if self.prepared is not None and answer.startswith(self.prepared.shown):
             added = tuple(unit.text for unit in in_full(answer[len(self.prepared.shown):]))
             still_offered = self.prepared.is_offered and not any(text.endswith("?") for text in added)
             texts = (*(text for text in self.prepared.texts if still_offered or text != OFFER), *added)
-            self.send_all(texts)
-            self.settle(texts)
+            self.send_all(with_the_line(texts, line, still_offered))
+            self.settle(with_the_line(texts, line, still_offered))
             last_answers.keep(self.owner, replace(self.prepared, shown=answer, texts=texts, is_offered=still_offered,
                                                    is_private=self.prepared.is_private or self.is_private))
             return
         is_whole = any(str(tool).startswith(SAFETY_TOOL_PREFIX) for tool in tools_used or ())
-        self.send_all(self.reply.finish(answer, is_whole, may_offer=not calls))
-        self.settle(self.reply.texts)
+        texts = self.reply.finish(answer, is_whole, may_offer=not calls)
+        self.send_all(with_the_line(texts, line, self.reply.offered))
+        self.settle(with_the_line(self.reply.texts, line, self.reply.offered))
         if self.reply.texts and not calls:
-            last_answers.keep(self.owner, kept_from(self.reply, answer, self.is_private))
+            last_answers.keep(self.owner, kept_from(self.reply, answer, self.is_private, line))
 
 
 @contextlib.contextmanager
@@ -1013,7 +1025,7 @@ def next_part(last: LastSpoken) -> LastSpoken:
 
 
 def simple(last: LastSpoken, text: str, **changes) -> LastSpoken:
-    return replace(last, shown=text, texts=(text,), **{"is_offered": False, "is_asking_which": False, **changes})
+    return replace(last, shown=text, texts=(text,), **{"is_offered": False, "is_asking_which": False, "talk": only_talks.Turn(), **changes})
 
 
 def sent_to_screen(last: LastSpoken) -> LastSpoken:
@@ -1028,7 +1040,7 @@ def answer_of_the_item(last: LastSpoken, which: re.Match) -> LastSpoken | None:
     if which["number"]:
         number = NUMBERS[which["number"]]
         told = next((item for item in items if item.number == number), None)
-        return simple(last, as_a_sentence(f"Number {number}: {told.words}")) if told else None
+        return simple(last, as_a_sentence(f"Number {number}: {told.words}"), talk=last.talk) if told else None
     name, place = which["place"], PLACES[which["place"]]
     by_place = items[place] if place < len(items) else None
     by_number = None if which["in_list"] or place < 0 else next((item for item in items if item.number == place + 1), None)
@@ -1036,7 +1048,7 @@ def answer_of_the_item(last: LastSpoken, which: re.Match) -> LastSpoken | None:
         return simple(last, f"Do you mean number {place + 1}, {by_number.words.rstrip('.')}, or the {name} in the list, {by_place.words.rstrip('.')}?",
                       is_asking_which=True)
     told = by_number or by_place
-    return simple(last, as_a_sentence(f"The {name} one: {told.words}")) if told else None
+    return simple(last, as_a_sentence(f"The {name} one: {told.words}"), talk=last.talk) if told else None
 
 
 def asks_for_an_item(words: str, last: LastSpoken) -> re.Match | None:
@@ -1080,6 +1092,11 @@ def taken_up_again(written: str) -> LastSpoken | None:
 def repeats_private_words() -> bool:
     turn = _turn.get()
     return turn is not None and turn.repeats_private_words
+
+
+def repeated_line() -> str:
+    turn = _turn.get()
+    return turn.prepared.talk.line() if turn is not None and turn.prepared is not None else ""
 
 
 def follow_up(said: str, messages: list, may_send: bool) -> str | None:

@@ -18,7 +18,7 @@ from process.config import DATA_ROOT
 from process.tools import session
 
 try:
-    from jeepney import DBusAddress, MatchRule, Properties, message_bus, new_method_call
+    from jeepney import DBusAddress, MatchRule, MessageType, Properties, message_bus, new_method_call
     from jeepney.io.blocking import Proxy, open_dbus_connection
 except ImportError:  # the dependency is in requirements-linux.txt
     open_dbus_connection = None
@@ -247,6 +247,22 @@ def _notify(method, signature, *arguments):
                     raise PortalError(f"The desktop wouldn't take input: {e}")
 
 
+def _notify_while_held(method, signature, *arguments):
+    with _lock:
+        connection, handle = _open["connection"], _open["session"]
+        if not handle:
+            raise PortalError("The desktop's connection for the mouse ended.")
+        message = new_method_call(_address(REMOTE_DESKTOP), method, f"oa{{sv}}{signature}", (handle, {}, *arguments))
+        try:
+            reply = connection.send_and_get_reply(message, timeout=STEP_SECONDS)
+        except Exception as error:
+            _drop_session()
+            raise PortalError(f"The desktop's connection for the mouse ended: {error}") from error
+        if reply.header.message_type is MessageType.error:
+            _drop_session()
+            raise PortalError(f"The desktop wouldn't take input: {reply.body}")
+
+
 def _press(keysym):
     _notify("NotifyKeyboardKeysym", "iu", keysym, 1)
     time.sleep(KEY_PRESS_SECONDS)
@@ -289,6 +305,16 @@ def click(x, y, screen_size=None, right=False, double=False):
     """Click at a point in screen pixels, given the (width, height) of the
     screen those pixels are on. The desktop measures in scaled units, so at 105%
     its screen is smaller than the screenshot Arty looked at."""
+    move_to(x, y, screen_size)
+    button = BTN_RIGHT if right else BTN_LEFT
+    for _ in range(2 if double else 1):
+        _notify("NotifyPointerButton", "iu", button, 1)
+        _notify("NotifyPointerButton", "iu", button, 0)
+        if double:
+            time.sleep(DOUBLE_CLICK_SECONDS)
+
+
+def _on_the_stream(x, y, screen_size):
     with _lock:
         _session()
         stream, size = _open["stream"], _open["size"]
@@ -297,13 +323,29 @@ def click(x, y, screen_size=None, right=False, double=False):
     if size and None not in size:
         # A point past the last pixel is ignored by the desktop, not moved to the edge.
         x, y = min(max(x, 0), size[0] - 1), min(max(y, 0), size[1] - 1)
-    _notify("NotifyPointerMotionAbsolute", "udd", stream, float(x), float(y))
-    button = BTN_RIGHT if right else BTN_LEFT
-    for _ in range(2 if double else 1):
-        _notify("NotifyPointerButton", "iu", button, 1)
-        _notify("NotifyPointerButton", "iu", button, 0)
-        if double:
-            time.sleep(DOUBLE_CLICK_SECONDS)
+    return stream, float(x), float(y)
+
+
+def move_to(x, y, screen_size=None):
+    _notify("NotifyPointerMotionAbsolute", "udd", *_on_the_stream(x, y, screen_size))
+
+
+def drag_to(x, y, screen_size=None):
+    with _lock:
+        if not _open["session"]:
+            raise PortalError("The desktop's connection for the mouse ended.")
+        _notify_while_held("NotifyPointerMotionAbsolute", "udd", *_on_the_stream(x, y, screen_size))
+
+
+def left_button(is_down):
+    _notify_while_held("NotifyPointerButton", "iu", BTN_LEFT, int(is_down))
+
+
+def let_go():
+    try:
+        left_button(False)
+    except PortalError:
+        _notify("NotifyPointerButton", "iu", BTN_LEFT, 0)
 
 
 def scroll(direction, steps):

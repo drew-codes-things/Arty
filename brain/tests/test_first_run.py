@@ -23,6 +23,7 @@ import extras_engine  # noqa: E402
 import first_run  # noqa: E402
 import home_engine  # noqa: E402
 import online_models  # noqa: E402
+import settings_file  # noqa: E402
 import setup_settings  # noqa: E402
 import setup_state  # noqa: E402
 
@@ -186,10 +187,12 @@ class HomeEngine(WizardCase):
         last = self.go_through(("parts", [("parts", "sound"), ("parts", "made-up")]), ("finish", {}))
         self.assertIn(APP_KEY, last.text)
         self.assertIn("sudo arty-install parts sound", last.text)
-        told = last.text[last.text.index(APP_KEY):last.text.index('<a href="/ios/">')]
+        told = last.text[last.text.index(APP_KEY):last.text.index('<a href="/start">')]
         self.assertIn("only time this page shows it", told)
         self.assertIn("<code>sudo arty-install key</code>", told)
         self.assertIn("<code>docker compose exec arty python3 brain/setup_code.py key</code>", told)
+        self.assertIn("connect your phone, Arty Desktop and starfire", last.text)
+        self.assertNotIn("/ios", last.text)
         self.assertNotIn(chat_engine.KEY, last.text)
         live = self.live()
         self.assertEqual((live["user_name"], live["time_zone"], live["crisis_help"]), (YOU["name"], YOU["time_zone"], YOU["crisis_help"]))
@@ -237,26 +240,38 @@ class HomeEngine(WizardCase):
         self.assertIn("<code>docker compose up -d --build</code>", page)
         self.assertNotRegex(page, "ARTY_PARTS=[^<]*docker")
 
-    def test_on_a_mac_and_windows_the_pages_name_the_command_that_is_there_and_offer_no_parts(self):
+    def test_on_windows_the_pages_name_the_command_that_is_there_and_offer_no_parts(self):
         command = '"C:\\Program Files\\Arty\\arty-install.cmd"'
         engine = self.engine()
         self.assertIn("run <code>sudo arty-install setup</code>", self.ask("/setup").text)
         with mock.patch.dict(os.environ, {setup_state.COMMAND_SETTING: command}), mock.patch.object(first_run.setup_parts, "missing_programs", return_value=["x"]):
             self.assertIn(f"run <code>{html.escape(command)} setup</code>", self.ask("/setup").text)
             self.sign_in()
-            for system in ("win32", "darwin"):
-                with self.subTest(system), mock.patch.object(first_run, "sys", SimpleNamespace(platform=system)):
-                    self.go_through(("you", YOU), ("engine", {"address": engine.root}), ("model", {"model": MODEL}))
-                    page = self.ask("/setup/parts").text
-                    self.assertIn("not offered on this system yet", page)
-                    self.assertNotIn('type="checkbox"', page)
-                    self.go_through(("parts", {"parts": "sound"}))
-                    self.assertIn("<b>Optional parts</b>: none", self.ask("/setup/finish").text)
+            with mock.patch.object(first_run, "sys", SimpleNamespace(platform="win32")):
+                self.go_through(("you", YOU), ("engine", {"address": engine.root}), ("model", {"model": MODEL}))
+                page = self.ask("/setup/parts").text
+                self.assertIn("not offered on this system yet", page)
+                self.assertNotIn('type="checkbox"', page)
+                self.go_through(("parts", {"parts": "sound"}))
+                self.assertIn("<b>Optional parts</b>: none", self.ask("/setup/finish").text)
             last = self.go_through(("finish", {})).text
         self.assertIn(f"<code>{html.escape(command)} setup</code> opens these pages again", last)
         self.assertIn(f"<code>{html.escape(command)} key</code>", last)
         self.assertNotIn("sudo", last)
         self.assertNotIn("Your optional parts", last)
+
+    def test_on_a_mac_the_pages_offer_the_parts_of_homebrew_and_name_the_command(self):
+        command = "sudo /Library/Arty/arty-install"
+        engine = self.engine()
+        self.sign_in()
+        with mock.patch.dict(os.environ, {setup_state.COMMAND_SETTING: command}), mock.patch.object(first_run.setup_parts, "missing_programs", return_value=["x"]), \
+                mock.patch.object(first_run, "sys", SimpleNamespace(platform="darwin")):
+            self.go_through(("you", YOU), ("engine", {"address": engine.root}), ("model", {"model": MODEL}))
+            page = self.ask("/setup/parts").text
+            self.assertEqual(page.count('type="checkbox"'), len(first_run.setup_parts.PARTS))
+            self.assertIn("Needs: poppler, ghostscript, tesseract, Homebrew", page)
+            last = self.go_through(("parts", {"parts": "sound"}), ("finish", {})).text
+        self.assertIn(f"<code>{command} parts sound</code>", last)
 
     def test_no_step_can_be_skipped(self):
         self.sign_in()
@@ -373,11 +388,12 @@ class ExtraRuntimes(WizardCase):
         self.addCleanup(engine.close)
         return engine
 
-    def test_the_model_step_links_to_the_page_when_the_engine_offers_some(self):
+    def test_the_model_step_names_the_page_when_the_engine_offers_some(self):
         engine = self.extras()
         page = self.model_page(engine)
         self.assertEqual(page.count(f">{self.TOLD}<"), 1)
-        self.assertIn('<a href="/ios/#extra-runtimes" target="_blank" rel="noopener">Extra runtimes</a>', page)
+        self.assertIn("in its apps, under <b>Extra runtimes</b> in Arty's settings", page)
+        self.assertNotIn("/ios", page)
         self.assertNotIn("Quick runtime", page)
         self.assertEqual([path for _, path, _ in engine.heard if path == extras_engine.PATH], [extras_engine.PATH])
 
@@ -398,6 +414,115 @@ class ExtraRuntimes(WizardCase):
         engine = self.engine()
         self.assertNotIn(self.TOLD, self.model_page(engine))
         self.assertFalse(any(extras_engine.PATH in path for _, path, _ in engine.heard))
+
+
+class SettingsInTheApps(WizardCase):
+    SWITCH = "settings_in_apps"
+
+    def to_the_last_page(self, **you) -> None:
+        self.sign_in()
+        self.go_through(("you", {**YOU, **you}), ("engine", {"address": self.engine().root}), ("model", {"model": MODEL}), ("parts", {}))
+
+    def chosen(self) -> list[str]:
+        page = self.ask("/setup/finish").text
+        return re.findall(rf'name="{self.SWITCH}" value="(\w+)" checked', page)
+
+    def live_with(self, **more) -> None:
+        setup_settings.bring_up_to_date()
+        setup_settings.live_file().write_text(json.dumps({**self.live(), **more}), encoding="utf-8")
+
+    def test_it_is_asked_in_plain_words_with_off_chosen(self):
+        self.to_the_last_page()
+        page = self.ask("/setup/finish").text
+        self.assertIn("Changing Arty&#x27;s settings from the apps", page)
+        self.assertIn("Keep it off", page)
+        self.assertEqual(self.chosen(), ["no"])
+
+    def test_it_is_only_switched_on_by_a_clear_yes(self):
+        for sent, expected in (({}, None), ({self.SWITCH: "no"}, None), ({self.SWITCH: "true"}, None), ({self.SWITCH: ""}, None),
+                               ({self.SWITCH: "yes"}, True)):
+            with self.subTest(sent):
+                self.to_the_last_page()
+                self.go_through(("finish", sent))
+                self.assertIs(self.live().get(self.SWITCH), expected)
+                setup_state.open_again()
+                self.start()
+
+    def test_an_earlier_choice_stays_until_it_is_answered(self):
+        for before, sent, expected in ((True, {}, True), (True, {self.SWITCH: "no"}, False), (False, {}, False), ("yes", {}, "yes"),
+                                       ("yes", {self.SWITCH: "yes"}, True), ("yes", {self.SWITCH: "no"}, "yes"), (None, {self.SWITCH: "yes"}, True)):
+            with self.subTest(before=before, sent=sent):
+                self.live_with(**{self.SWITCH: before})
+                self.start()
+                self.to_the_last_page()
+                self.assertEqual(self.chosen(), ["yes" if before is True else "no"])
+                self.go_through(("finish", sent))
+                self.assertEqual(self.live()[self.SWITCH], expected)
+                setup_state.open_again()
+
+    def test_an_update_alone_changes_nothing(self):
+        self.live_with()
+        before = self.live()
+        setup_settings.bring_up_to_date()
+        self.assertEqual(self.live(), before)
+        self.assertNotIn(self.SWITCH, before)
+
+    def test_no_other_step_page_or_caller_switches_it_on(self):
+        yes = {self.SWITCH: "yes"}
+        self.to_the_last_page(**yes)
+        self.assertEqual(self.chosen(), ["no"])
+        self.assertEqual(self.ask("/setup/finish", yes, Origin="https://evil.example").status, 403)
+        self.assertEqual(self.ask("/setup/finish", yes, Host="192.0.2.7:8081", Origin="http://192.0.2.7:8081").status, 403)
+        session, self.cookie = self.cookie, ""
+        self.assertEqual(self.ask("/setup/finish", yes).status, 403)
+        self.cookie = session
+        self.assertFalse(setup_state.is_done())
+        self.go_through(("finish", {}))
+        self.assertNotIn(self.SWITCH, self.live())
+        self.assertEqual(self.ask("/setup/finish", yes).status, 403)
+        self.assertNotIn(self.SWITCH, self.live())
+
+    def test_the_answer_stays_in_the_form_when_saving_fails(self):
+        self.to_the_last_page()
+        with mock.patch.object(setup_settings, "change", side_effect=OSError(28, "full")), self.assertLogs("brain.first_run", "ERROR"):
+            page = self.ask("/setup/finish", {self.SWITCH: "yes"})
+        self.assertEqual(page.status, 400)
+        self.assertIn(f'name="{self.SWITCH}" value="yes" checked', page.text)
+
+    def test_a_settings_file_that_is_busy_is_told_in_plain_words(self):
+        self.to_the_last_page()
+        with mock.patch.object(setup_settings, "change", side_effect=settings_file.BusySettingsFile(settings_file.BUSY)):
+            page = self.ask("/setup/finish", {self.SWITCH: "yes"})
+        self.assertEqual(page.status, 400)
+        self.assertIn(html.escape(settings_file.BUSY), page.text)
+
+    def test_the_answers_are_worked_out_and_saved_under_one_lock(self):
+        self.to_the_last_page()
+        real, seen = setup_settings.answers_for_a_model, []
+
+        def answers(*given):
+            seen.append(set(settings_file._folders_held))
+            return real(*given)
+        with mock.patch.object(setup_settings, "answers_for_a_model", answers):
+            self.assertEqual(self.ask("/setup/finish", {}).status, 200)
+        self.assertEqual(seen, [{settings_file.folder_of(setup_settings.live_file())}])
+
+    def test_the_page_names_the_command_for_later(self):
+        self.to_the_last_page()
+        for given, command in (({}, "sudo arty-install apps on"), ({"ARTY_INSTALL_COMMAND": "sudo /Library/Arty/arty-install"}, "sudo /Library/Arty/arty-install apps on"),
+                               ({first_run.CONTAINER_SETTING: "1"}, "docker compose exec arty python3 brain/setup_code.py apps on")):
+            with self.subTest(command), mock.patch.dict(os.environ, given):
+                self.assertIn(f"<code>{command}</code>", self.ask("/setup/finish").text)
+
+    def test_nothing_that_answers_a_request_can_reach_the_command_for_the_switch(self):
+        code = Path(first_run.__file__).parent
+        using = {path.name for path in code.glob("*.py") if re.search(r"^(?:import|from) setup_code\b", path.read_text(encoding="utf-8"), re.MULTILINE)}
+        self.assertEqual(using, {"easy_start.py"})
+
+    def test_only_the_setup_pages_and_the_command_write_the_switch(self):
+        code = Path(first_run.__file__).parent
+        naming = {path.name for path in code.glob("*.py") if re.search(r"settings_in_apps|IN_APPS_SWITCH", path.read_text(encoding="utf-8"))}
+        self.assertEqual(naming, {"first_run.py", "setup_code.py", "setup_pages.py", "settings_catalogue.py", "settings_routes.py", "switch_commands.py"})
 
 
 class OnlineModel(WizardCase):

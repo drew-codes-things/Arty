@@ -83,6 +83,8 @@
       {"name": "unset voice", "line": {"type": "unset", "why": "voice"}},
       {"name": "unset data", "line": {"type": "unset", "why": "data"}},
       {"name": "unset unreachable", "line": {"type": "unset", "why": "unreachable"}},
+      {"name": "unset nomodel", "line": {"type": "unset", "why": "nomodel"}},
+      {"name": "unset noanswer", "line": {"type": "unset", "why": "noanswer"}},
       {"name": "pong", "line": {"type": "pong"}},
       {"name": "ask after nothing", "line": {"type": "ask", "ask": 1, "use": "press", "id": 1, "title": "Type into Notes", "words": "Let Arty type this into Notes?\nMilk and eggs", "until": 45, "read": []}},
       {"name": "ask after a look", "line": {"type": "ask", "ask": 1, "use": "press", "id": 1, "title": "Type into Notes", "words": "Let Arty type this into Notes?\nMilk and eggs", "until": 45, "read": ["screen"]}},

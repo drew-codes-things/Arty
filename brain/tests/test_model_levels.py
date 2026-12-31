@@ -497,7 +497,7 @@ class FactChecks(Levels):
         messages = [user("What does that page say about the power limit?"),
                     {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "fetch__fetch", "arguments": {"url": url}}}]},
                     {"role": "tool", "tool_name": "fetch__fetch", "content": result.format(url=url)}]
-        turn = unittest.mock.Mock(is_chat=True, config={"model": MODEL}, last_request=messages[0]["content"], messages=messages)
+        turn = unittest.mock.Mock(is_chat=True, config={"model": MODEL}, last_request=messages[0]["content"], asked=messages[0]["content"], messages=messages)
         turn.run.room, turn.run.looked_up = False, None
         return agent_loop.with_checked_sources(turn, answer.format(url=url))
 

@@ -12,7 +12,9 @@ from typing import Protocol
 
 import arty_code
 import arty_code_checks
+import arty_code_keeper
 import arty_code_server
+import arty_code_verdict
 import secret_scrub
 
 log = logging.getLogger("brain.arty_code_worker")
@@ -29,7 +31,7 @@ STEP_CHARS = 1000
 MOST_STEP_CHARS = 100_000
 MOST_QUESTIONS = 40
 
-DONE, FAILED, STOPPED = "done", "failed", "stopped"
+DONE, NOT_ALL_DONE, FAILED, STOPPED = "done", "not_all_done", "failed", "stopped"
 
 NOT_STARTED = "ArtyCode didn't start."
 REFUSED = "ArtyCode turned the job down (it answered {status})."
@@ -44,14 +46,29 @@ TOO_MANY_QUESTIONS = "ArtyCode kept asking, so I ended the job."
 IN_A_COPY = ("ArtyCode is set to work in a copy of the project, so its changes would never reach your folder and I gave it nothing. To let it work "
              "in the folder itself, put \"sandboxReview\": false in the settings.json of ArtyCode's own account.")
 COPY_NOTE = "copy of {folder} at "
+TOO_OLD = ("This ArtyCode is too old for jobs from me, which need version 1.6.0 or newer. Install a newer one (its own `arty-cli update` says how), then "
+           "ask again.")
+NOT_THERE = "The ArtyCode program in Arty's settings isn't there or can't be started. Install it, or put the right command in the settings, then ask again."
+START_TROUBLES = {"unrecognized arguments": TOO_OLD, arty_code_keeper.CAN_NOT_START: NOT_THERE}
 CHECKS_FAILED = "ArtyCode says it is finished, but its own checks had not all passed at the end."
+OWN_WORDS = "ArtyCode says: \"{line}\"."
+OWN_WORDS_CHARS = 300
+NOT_DONE = "Not done:"
+STEPS_OPEN = "ArtyCode says that {open} of the {total} steps of its plan are still open."
+STEPS = {
+    "read_file": ("reading", "path"), "write_file": ("writing", "path"), "edit_file": ("changing", "path"), "multi_edit": ("changing", "path"),
+    "list_files": ("looking through the files", "path"), "search": ("searching the project for", "pattern"), "run_command": ("running", "command"),
+    "command_output": ("waiting for a command it started", ""), "stop_command": ("stopping a command it started", ""),
+    "todo_write": ("updating its list of steps", ""), "explore": ("looking through the project", ""),
+    "web_search": ("searching the web for", "query"), "web_fetch": ("reading the page", "url"),
+}
 NOT_ANSWERED = "ArtyCode's question got no answer within one hour, so I ended the job and the next one can start. Ask again if you still want it."
 OWNER_ADDS = "About \"{question}\", which I answered with {word}: {note}"
 
 
 @dataclass(frozen=True)
 class Limits:
-    quiet_seconds: float = 15 * 60
+    quiet_seconds: float = 35 * 60
     total_seconds: float = 2 * 60 * 60
     answer_seconds: float = 60 * 60
     line_bytes: int = 5 * 1024 * 1024
@@ -65,6 +82,7 @@ class Outcome:
     said: str = ""
     is_over: bool = True
     left: str = ""
+    checks: tuple[tuple[str, str], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -150,13 +168,39 @@ def text_of(event: dict, name: str) -> str:
 
 def step_of(event: dict) -> str:
     given = event.get("input")
+    if (known := STEPS.get(text_of(event, "name"))) and isinstance(given, dict):
+        words, target = known
+        return f"{words} {arty_code_checks.whole_words(text_of(given, target), MOST_STEP_CHARS)}".strip()
     shown = given if isinstance(given, str) else json.dumps(given, ensure_ascii=False) if given else ""
     return " ".join(filter(None, (text_of(event, "name"), arty_code_checks.whole_words(shown, MOST_STEP_CHARS))))
 
 
+def checks_in(event: dict) -> tuple[tuple[str, str], ...] | None:
+    listed = event.get("checks")
+    if not isinstance(listed, list):
+        return None
+    return tuple((text_of(check, "command"), text_of(check, "state")) for check in listed if isinstance(check, dict))
+
+
+def steps_open(event: dict) -> str:
+    plan = event.get("plan")
+    done, total = (plan.get(name) for name in ("steps_done", "steps_total")) if isinstance(plan, dict) else (0, 0)
+    is_open = isinstance(done, int) and isinstance(total, int) and done < total
+    return STEPS_OPEN.format(open=total - done, total=total) if is_open else ""
+
+
+def own_ending(event: dict, said: str, folder: str) -> Outcome:
+    line = arty_code_verdict.line_in_doubt(said)
+    doubt = OWN_WORDS.format(line=arty_code_checks.command_shown(line, folder, OWN_WORDS_CHARS)) if line else ""
+    is_not_done, open_steps = said.startswith(NOT_DONE), steps_open(event)
+    has_failed_checks = event.get("checks_green") is False or is_not_done
+    why = " ".join(filter(None, (doubt, CHECKS_FAILED if has_failed_checks else "", open_steps)))
+    return Outcome(NOT_ALL_DONE if doubt or is_not_done or open_steps else DONE, why, arty_code_verdict.shortened(said), checks=checks_in(event))
+
+
 class Listener:
     def __init__(self, owner: Owner, folder_wanted: str):
-        self.owner = owner
+        self.owner, self.folder_wanted = owner, folder_wanted
         self.copy_note = COPY_NOTE.format(folder=folder_wanted)
         self.folder = ""
         self.said = self.trouble = self.last_note = ""
@@ -202,14 +246,13 @@ class Listener:
         if event.get("is_error") is not False:
             self.ending = Outcome(FAILED, SAID_IT_FAILED, said or self.trouble or self.last_note)
         elif self.requests_left < 1:
-            why = CHECKS_FAILED if event.get("checks_green") is False else ""
-            self.ending = Outcome(DONE, why, said) if said else Outcome(FAILED, UNREADABLE)
+            self.ending = own_ending(event, said, self.folder_wanted) if said else Outcome(FAILED, UNREADABLE)
 
     def cut_off(self) -> Outcome:
         return Outcome(FAILED, DIED, self.last_words())
 
     def last_words(self) -> str:
-        return arty_code_checks.hidden(arty_code_checks.whole_words(self.said, MOST_KEPT_CHARS))[-SAID_CHARS:].strip() or self.trouble or self.last_note
+        return arty_code_checks.hidden(arty_code_checks.last_whole_words(arty_code_checks.whole_words(self.said, MOST_KEPT_CHARS)))[-SAID_CHARS:].strip() or self.trouble or self.last_note
 
 
 class Run:
@@ -307,19 +350,26 @@ def followed(api: arty_code_server.Api, folder: str, job: str, owner: Owner, lim
         log.info("ArtyCode's line dropped: %s", secret_scrub.error_text(error))
         outcome = Outcome(FAILED, DIED)
     finally:
-        is_over = session.end()
+        is_over = session.end(arty_code_server.END_SECONDS if is_elsewhere else arty_code_server.OWN_END_SECONDS)
         if is_over and is_elsewhere:
             owner.note_session(None)
         owner.take_back()
     return dataclasses.replace(outcome, is_over=is_over or not is_elsewhere)
 
 
+def not_started(said: str) -> Outcome:
+    known = next((words for sign, words in START_TROUBLES.items() if sign in said), "")
+    return Outcome(FAILED, f"{NOT_STARTED} {known}") if known else Outcome(FAILED, NOT_STARTED, said)
+
+
 def attempt(server: arty_code_server.StartedServer | arty_code_server.OtherServer, folder: str, job: str, owner: Owner, limits: Limits) -> Outcome:
     try:
         api = server.api(owner.is_stopped)
         return followed(api, folder, job, owner, limits, server.is_elsewhere) if api is not None else Outcome(STOPPED)
+    except arty_code_server.Stopped:
+        return Outcome(STOPPED)
     except arty_code_server.NotStarted as problem:
-        return Outcome(FAILED, NOT_STARTED, str(problem))
+        return not_started(str(problem))
     except arty_code_server.TurnedDown as refused:
         return Outcome(FAILED, REFUSED.format(status=refused.status), refused.said)
     except (OSError, ValueError, http.client.HTTPException) as error:

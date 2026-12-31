@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -93,7 +92,7 @@ internal fun PickLine(label: String, options: List<Pair<String, String>>, picked
             ArtyOutlinedButton(onClick = { isOpen = true }, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "$label: $shown" }) {
                 Text(shown, modifier = Modifier.weight(1f))
             }
-            DropdownMenu(expanded = isOpen, onDismissRequest = { isOpen = false }, shape = MaterialTheme.shapes.medium) {
+            ArtyMenu(expanded = isOpen, onDismissRequest = { isOpen = false }) {
                 options.forEach { (name, words) ->
                     DropdownMenuItem(
                         text = { Text(words, color = if (name == picked) ArtyColors.SignalText else ArtyColors.Text) },

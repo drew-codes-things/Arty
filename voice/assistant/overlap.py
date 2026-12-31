@@ -2,6 +2,7 @@ import re
 from typing import Mapping
 
 from listening import FRAME_MS, LiveText
+from single_words import words_of
 from thought_pause import switched_on
 from wake import LAUGH
 
@@ -14,7 +15,6 @@ QUIET_FRAMES = 10
 LOOK_EVERY_FRAMES = 8
 UNREAD_LIMIT_FRAMES = 15
 SENTENCE_WORDS = 3
-SPOKEN_WORD = re.compile(r"[\w']+")
 GO_ON_PHRASES = re.compile(r"\b(?:i see|got it|go on|carry on|all right)\b")
 STOP_PHRASES = re.compile(
     r"\b(?:stop|wait|no|nope|nah|nuh|uh uh(?! huh)|arty|artie|quiet|enough|pause|actually|shush|shut up|"
@@ -24,15 +24,23 @@ LISTENING_WORDS = frozenset({
     "yep", "yup", "aye", "right", "okay", "ok", "sure", "cool", "nice", "lovely", "great", "good", "true", "fine",
     "really"})
 YES_WORDS = frozenset({"yes", "yeah", "yep", "yup", "aye", "sure", "okay", "ok"})
-POLITE_WORDS = frozenset({"please", "thanks"})
-
-
-def words_of(text: str) -> list[str]:
-    return [word.strip("'") for word in SPOKEN_WORD.findall(text.lower()) if word.strip("'")]
+POLITE_WORDS = frozenset({"please", "thanks", "pls", "plz"})
+SAID_WITH_A_SNEER = re.compile(r"(?:oh )?(?:yeah|yea|sure) right")
+HESITATIONS = frozenset({"mm", "mmm", "mhm", "mmhm", "hm", "hmm", "uh", "um", "ooh", "aha"})
+NO_PART_OF_A_YES = frozenset({"nice", "lovely", "really", "true", "wow", "lol", "good", "huh"}) | HESITATIONS
+YES_PHRASES = re.compile(r"\b(?:let's (?:do (?:it|this|that)|go)|that works|(?:yes|yeah|yep|yup|sure|okay|ok) you (?:can|may))\b")
 
 
 def is_a_yes(words: list[str]) -> bool:
-    return not YES_WORDS.isdisjoint(words) and LISTENING_WORDS.union(POLITE_WORDS).issuperset(words)
+    said = " ".join(words)
+    if SAID_WITH_A_SNEER.fullmatch(said):
+        return False
+    words = YES_PHRASES.sub("yes", said).split()
+    return not YES_WORDS.isdisjoint(words) and (LISTENING_WORDS - NO_PART_OF_A_YES | POLITE_WORDS).issuperset(words)
+
+
+def may_be_a_yes(words: list[str]) -> bool:
+    return is_a_yes([word for word in words if word not in HESITATIONS])
 
 
 def is_only_listening_noise(words: list[str]) -> bool:
@@ -47,7 +55,7 @@ def judge(text: str | None, quiet: bool, overdue: bool, asked: bool) -> str:
     words = words_of(text or "")
     if STOP_PHRASES.search(" ".join(words)):
         return STOP
-    says_yes = asked and is_a_yes(words)
+    says_yes = asked and may_be_a_yes(words)
     harmless = says_yes or is_only_listening_noise(words)
     if quiet and harmless:
         return OVERLAPPED_YES if says_yes else GO_ON

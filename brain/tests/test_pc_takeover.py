@@ -711,6 +711,10 @@ class WhatEndsAStepOnThePc(unittest.TestCase):
         (self.home / "bin" / name).write_text(script, encoding="utf-8")
         (self.home / "bin" / name).chmod(0o755)
 
+    def waits_under_the_name(self, name):
+        shutil.copy(shutil.which("bash"), self.home / "bin" / name)
+        self.stand_in("60", f"{WAITS}\ntrue\n")
+
     def owners(self, command):
         door = subprocess.Popen(["sshd: ai@notty", "-c", IN_ITS_OWN_SESSION, "sshd", command], executable=shutil.which("sh"),
                                 env=self.settings, stdout=subprocess.PIPE, text=True)
@@ -752,7 +756,7 @@ class WhatEndsAStepOnThePc(unittest.TestCase):
 
     def test_only_a_full_mark_counts(self):
         folder, script = self.home / ".local/state/arty-steps", pc_screen.STOP_WHAT_ARTY_LEFT.replace("/tmp/", f"{self.home}/")
-        shutil.copy(shutil.which("sleep"), self.home / "bin" / "xdotool")
+        self.waits_under_the_name("xdotool")
         owners = self.owners("xdotool 60 & wait")
         self.steps("true")
         half = ("0.", "0.0", f"{owners}.", f"{owners},999999.", f"{owners},999999.5", f"0{owners}.5", f"{owners}.5.", str(owners))
@@ -795,7 +799,7 @@ class WhatEndsAStepOnThePc(unittest.TestCase):
         self.assertEqual(subprocess.run(["pgrep", "-s", str(step.pid), "sleep"], stdout=subprocess.DEVNULL).returncode, 0)
 
     def test_what_the_owner_types_goes_on_when_its_session_has_the_number_of_an_old_step(self):
-        shutil.copy(shutil.which("sleep"), self.home / "bin" / "xdotool")
+        self.waits_under_the_name("xdotool")
         owners = self.owners("xdotool 60 & wait")
         self.steps("true")
         (self.home / ".local/state/arty-steps" / f"{owners}.1").touch()
@@ -837,8 +841,8 @@ class WhatEndsAStepOnThePc(unittest.TestCase):
     def test_what_types_and_records_is_stopped_only_when_arty_started_it(self):
         recording = str(self.home / "arty-live-recording.mp4")
         script = pc_screen.STOP_WHAT_ARTY_LEFT.replace("/tmp/", f"{self.home}/")
-        shutil.copy(shutil.which("sleep"), self.home / "bin" / "xdotool")
-        shutil.copy(shutil.which("sleep"), self.home / "bin" / "ffmpeg")
+        self.waits_under_the_name("xdotool")
+        self.waits_under_the_name("ffmpeg")
         types = "xdotool 60"
         records = f"bash -c 'exec -a ffmpeg sh -c \"{WAITS}; true\" {recording}'"
         converts = "ffmpeg 60"

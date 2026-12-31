@@ -8,6 +8,7 @@ import store
 JOBS_SHOWN = 20
 FINISHED_SHOWN_SECONDS = 24 * 3600
 LEFT_OUT = (*store.VOICE_NOTE_SOURCES, store.PC_JOB)
+OPEN = f"'queued', '{store.QUEUED_FOR_ARTY_CODE}', 'running', 'waiting'"
 QUEUED = "queued"
 QUESTION_WORDS = {later_queue.WAITING: "Waiting", later_queue.ANSWERING: "Being answered now", later_queue.DONE: "Answered",
                   later_queue.FAILED: "Couldn't be answered", later_queue.CANCELLED: "Cancelled",
@@ -27,7 +28,7 @@ def state_words(item: dict, words: dict) -> str:
 
 def job(row) -> dict:
     done = row["status"] == "done"
-    return {"id": row["id"], "title": row["shown_title"] or row["title"], "status": row["status"],
+    return {"id": row["id"], "title": row["shown_title"] or row["title"], "status": store.shown_status(row["status"]),
             "answer": (row["result"] or None) if done else None, "created": row["created"]}
 
 
@@ -38,8 +39,8 @@ def jobs(viewer: str | None, now: float | None = None) -> list[dict]:
     with store.connect() as connection:
         rows = connection.execute(
             f"SELECT id, title, shown_title, status, result, created FROM tasks WHERE {seen} AND source NOT IN ({left_out}) "
-            "AND (status IN ('queued', 'running', 'waiting') OR updated > ?) "
-            "ORDER BY status IN ('queued', 'running', 'waiting') DESC, id DESC LIMIT ?", (*values, *LEFT_OUT, since, JOBS_SHOWN)).fetchall()
+            f"AND (status IN ({OPEN}) OR updated > ?) "
+            f"ORDER BY status IN ({OPEN}) DESC, id DESC LIMIT ?", (*values, *LEFT_OUT, since, JOBS_SHOWN)).fetchall()
     return gpu_queue.with_places(gpu_queue.TASK, [job(row) for row in rows])
 
 

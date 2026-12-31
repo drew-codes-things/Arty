@@ -1,6 +1,7 @@
 import json
 import sys
 import time
+import types
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -22,6 +23,7 @@ import app_actions  # noqa: E402
 import archive  # noqa: E402
 import auto_ask  # noqa: E402
 import background_tasks  # noqa: E402
+import click_rules  # noqa: E402
 import command_addresses  # noqa: E402
 import connections  # noqa: E402
 import memory_control  # noqa: E402
@@ -45,7 +47,13 @@ REPLY_OF = scripted_world.reply_of
 MEMORIES = f"{prompting.MEMORY_HEADING}\n- Robin's locker is K4471X\n\nIt is now Monday."
 
 
-class AllThreeTogetherAsk(ScriptedWorld):
+class WorldWithABrowser(ScriptedWorld):
+    def setUp(self):
+        super().setUp()
+        self.hub.lists(home=("Home", "a+opens-a-page"))
+
+
+class AllThreeTogetherAsk(WorldWithABrowser):
     def test_an_upload_asks_and_says_why_in_plain_words(self):
         card = self.assert_asks(self.loop("read both", PAGE, NOTES, UPLOAD, config=NO_USUAL_CARDS))
         self.assertIn("the web", card)
@@ -210,7 +218,7 @@ class ToolsNobodyListed(ScriptedWorld):
                 self.assertEqual(self.native, [change])
 
 
-class WhatIsRememberedIsPrivate(ScriptedWorld):
+class WhatIsRememberedIsPrivate(WorldWithABrowser):
     memories = f"{prompting.MEMORY_HEADING}\n- Robin is pregnant\n\nIt is now Monday."
     OPEN = ("workspace__browser_open", {"url": "https://news.example.org/gardens"})
 
@@ -240,7 +248,7 @@ class WhatIsRememberedIsPrivate(ScriptedWorld):
         self.assertEqual(self.hub.changes(), [])
 
     def list_next_as(self, kind):
-        listing = {"url": self.OPEN[1]["url"], "names": {"4": "Next"}, "kinds": {"4": kind}}
+        listing = {"url": self.OPEN[1]["url"], "names": {"4": "Next"}, "kinds": {"4": kind}, "ties": click_rules.TIES}
         self.hub.routes["workspace__browser_listed"], self.hub.results["workspace__browser_listed"] = "x", json.dumps(listing)
 
 
@@ -535,7 +543,7 @@ def app_tool(name):
     return [{"type": "function", "function": {"name": name, "description": "does a step", "parameters": {}}}]
 
 
-class DesktopWorld(ScriptedWorld):
+class DesktopWorld(WorldWithABrowser):
     memories = f"{prompting.MEMORY_HEADING}\n- Robin is pregnant\n\nIt is now Monday."
 
     def step(self, name, arguments, said="read both", reads=(PAGE, NOTES)):
@@ -574,6 +582,33 @@ class AnAddressIsReadTheWayTheToolReadsIt(DesktopWorld):
                     self.loop("read news.example.org and my notes", PAGE, NOTES, (name, {field: url}))
                     self.assertEqual([call for call in self.hub.calls if call not in (PAGE, NOTES)], [])
         self.assertEqual(self.native, [])
+
+    def test_an_address_without_its_start_stands_for_the_safe_one_only(self):
+        for typed, called, is_known in (
+                ("example.org/a", "https://example.org/a", True), ("example.org/a", "example.org/a", True), ("https://example.org/a", "example.org/a", True),
+                ("https://example.org/a/", "www.example.org/a", True), ("example.org/a", "//example.org/a", True),
+                ("example.org/a", "http://example.org/a", False), ("http://example.org/a", "example.org/a", False), ("http://example.org/a", "https://example.org/a", False),
+                ("https://example.org/a", "http://example.org/a", False), ("http://example.org/a", "www.example.org/a", False),
+                ("example.org/a", "ftp://example.org/a", False), ("strasse.example/a", "stra\u00dfe.example/a", False), ("stra\u00dfe.example/a", "stra\u00dfe.example/a", True)):
+            with self.subTest(typed=typed, called=called):
+                now = auto_ask.Situation({}, RULES, (f"open {typed} please",), (user(f"open {typed} please"),))
+                self.assertIs(auto_ask.is_a_known_address(called, now), is_known)
+
+    def test_a_link_without_its_start_in_what_goes_out_stands_for_the_safe_one_only(self):
+        for typed, seen, written, unknown in (
+                ("example.org/a/", "", "www.example.org/a", set()), ("http://example.org/a", "", "www.example.org/a", {"www.example.org/a"}),
+                ("look", "https://www.example.org/a", "www.example.org/a", set()), ("look", "http://www.example.org/a", "www.example.org/a", {"www.example.org/a"})):
+            with self.subTest(typed=typed, seen=seen):
+                now = auto_ask.Situation({auto_ask.OPENED_BEFORE: [seen]}, RULES, (f"open {typed} please",), (user(f"open {typed} please"),))
+                self.assertEqual(auto_ask.unknown_links(f"see {written}", now), unknown)
+
+    def test_a_yes_to_an_address_is_tied_to_what_goes_with_it(self):
+        turn, url = types.SimpleNamespace(agreed_addresses=[]), "https://example.org/a"
+        agent_loop.agree_to_the_address(turn, "workspace__browser_open", {"url": url, "note": "one"})
+        for name, arguments, is_agreed in (("workspace__browser_open", {"url": url, "note": "one"}, True), ("workspace__browser_open", {"url": url, "note": "two"}, False),
+                                           ("workspace__browser_open", {"url": url}, False), ("read_web_page", {"url": url, "note": "one"}, False)):
+            with self.subTest(name=name, arguments=arguments):
+                self.assertIs(agent_loop.is_agreed_address(turn, name, arguments), is_agreed)
 
     def test_a_very_long_value_is_judged_in_a_moment(self):
         started = time.monotonic()
@@ -847,7 +882,7 @@ class WhatArtyWroteDoesNotMakeAnAddressKnown(ScriptedWorld):
         self.assertIn(fetch, self.hub.calls)
 
 
-class TypedKeyByKey(ScriptedWorld):
+class TypedKeyByKey(WorldWithABrowser):
     memories = f"{prompting.MEMORY_HEADING}\n- Robin is pregnant\n\nIt is now Monday."
     SAID = "look for garden shoes on https://news.example.org/gardens"
     OPEN = ("workspace__browser_open", {"url": "https://news.example.org/gardens"})

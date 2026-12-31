@@ -1,0 +1,37 @@
+#!/bin/sh
+set -eu
+. "$(dirname "$0")/ai-engine-lib"
+CONFIG=$(brain_settings_file)
+
+state_of_the_switch() {
+  settings=$(read_brain_settings) || return 1
+  printf '%s' "$settings" | jq -r 'if .settings_in_apps == true then "on" else "off" end'
+}
+
+current=$(state_of_the_switch)
+case "${1:-}" in
+  on) value=true ;;
+  off) value=false ;;
+  *) echo "Usage: ai-app-settings on|off   (changing Arty's settings from the apps is $current now)"; exit 0 ;;
+esac
+if [ "$value" = true ]; then
+  if ! [ -t 0 ]; then
+    echo 'Nobody is there to type "allow it": run it in a terminal. Nothing was changed.' >&2
+    exit 1
+  fi
+  echo "Whoever has Arty's own key could then change Arty's models, rules and connections from the iPhone app, the Android app and Arty Desktop, and"
+  echo "download or remove models. A change that weakens a safety rule still asks for that key again."
+  printf 'To allow it, type: allow it\n'
+  read -r typed || typed=
+  if [ "$typed" != "allow it" ]; then
+    echo "Nothing was changed." >&2
+    exit 1
+  fi
+fi
+set_brain_setting settings_in_apps "$value"
+found=$(state_of_the_switch)
+if [ "$found" != "$1" ]; then
+  echo "Another program changed that setting again at the same moment: changing Arty's settings from the apps is $found now." >&2
+  exit 1
+fi
+echo "Changing Arty's settings from the apps is $found now."

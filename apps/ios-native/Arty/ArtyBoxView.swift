@@ -160,7 +160,8 @@ private struct ArtyBoxPage: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            if (error as NSError).code != NSURLErrorCancelled { problem.wrappedValue = "ArtyBox can't be opened: \(error.localizedDescription)" }
+            let failure = error as NSError
+            if !isCancelledLoad(domain: failure.domain, code: failure.code) { problem.wrappedValue = "ArtyBox can't be opened: \(failure.localizedDescription)" }
         }
     }
 }

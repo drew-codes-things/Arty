@@ -301,7 +301,7 @@ class RecordingAssistant:
     def checks_voices(self):
         return False
 
-    def has_just_asked(self):
+    def awaits_an_answer(self):
         return False
 
     async def interrupt(self):

@@ -587,6 +587,7 @@ CLIENT_REFUSED = re.compile("|".join(map(refusal_pattern, CLIENT_REFUSAL_TEXTS))
 
 NOT_RUN = "not_run"
 SAID_BY_ARTY = "said_by_arty"
+BESIDE_FILES = "beside_files"
 
 
 class NotRun(str):
@@ -607,7 +608,7 @@ def part_said_by_arty(message: dict) -> str:
 
 
 def without_the_mark(message: dict) -> dict:
-    return {key: value for key, value in message.items() if key not in (NOT_RUN, SAID_BY_ARTY)}
+    return {key: value for key, value in message.items() if key not in (NOT_RUN, SAID_BY_ARTY, BESIDE_FILES)}
 
 
 def is_client_refusal(result: str) -> bool:

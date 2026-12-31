@@ -54,3 +54,20 @@ def test_the_listing_says_that_the_page_moved_and_where_the_focus_is(monkeypatch
     for answer, told in ((plain, plain), ({**plain, "moved": True, "focus": focus, "more": 1}, {**plain, "moved": True, "focus": focus})):
         monkeypatch.setattr(ws, "_agent_json", lambda *given, answer=answer, **more: answer)
         assert json.loads(ws.browser_listed()) == told
+
+
+def test_the_listing_is_asked_about_words_and_keys_and_hands_on_what_was_looked_at(monkeypatch):
+    asked, answer = [], {"url": "https://shop.example/", "names": {}, "kinds": {}, "looks": {"aimed": ["0123456789ab", "Ann: photos"]},
+                         "sends": {"aimed": {"more": 1}}, "details": {"aimed": {"words": "Ann"}}, "ties": "values", "unseen": ["4"]}
+    monkeypatch.setattr(ws, "_agent_json", lambda action, seconds, **more: asked.append(more) or answer)
+    monkeypatch.setattr(ws, "asking_words", dict)
+    assert json.loads(ws.browser_listed(target="Erase")) == answer
+    ws.browser_listed(keys="#")
+    ws.browser_listed()
+    assert asked == [{"target": "Erase"}, {"keys": "#"}, {}]
+
+
+def test_a_download_takes_the_yes_along_too(asked, monkeypatch):
+    beside(monkeypatch, {ws.APPROVED_PRESS_META: "#0123456789ab"})
+    ws.browser_download("4")
+    assert asked[0]["approved_press"] == "#0123456789ab"

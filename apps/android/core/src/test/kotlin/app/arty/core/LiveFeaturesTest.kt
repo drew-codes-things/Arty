@@ -78,6 +78,38 @@ class LiveFeaturesTest {
         assertEquals("about 2 minutes", WaitNote.estimateWords(110))
     }
 
+    private val iphone = java.io.File("../../ios/js")
+
+    @Test
+    fun `the brain's words for the wait are shown as they are, with the offer only while the computer is busy`() {
+        val words = "The GPU is training my own model, so replies are slow. A reply would take about 3 minutes."
+        val offer = " Arty may offer to answer later: say yes and the answer shows up under More > Answer later."
+        assertEquals(words + offer, WaitNote.text(WaitInfo(true, "training", 150, words)))
+        assertEquals("Arty is answering another chat first.", WaitNote.text(WaitInfo(true, "", null, "Arty is answering another chat first.", isBusy = false)))
+        assertNull(WaitNote.text(WaitInfo(false, "", null, words)))
+        assertTrue("Arty may offer to answer later: say yes and the answer shows up under" in iphone.resolve("live.js").readText())
+    }
+
+    @Test
+    fun `only a waiting question behind another can go first, and only a job that waits or runs can be cancelled`() {
+        fun item(status: String, place: Int?) = LaterItem("1", "q", status, null, 1.0, place = place)
+        assertTrue(LaterView.canGoFirst(item("waiting", 2)))
+        for (other in listOf(item("waiting", 1), item("waiting", null), item("answering", 2))) assertFalse(LaterView.canGoFirst(other))
+        fun job(status: String) = LaterJob(7, "Tidy up", status, null, null, 1.0)
+        assertEquals(listOf("queued", "running"), listOf("queued", "running", "waiting", "done", "failed").filter { LaterView.canCancel(job(it)) })
+        assertEquals(listOf("queued", "running", "waiting"), listOf("queued", "running", "waiting", "done", "failed").filter { LaterView.anyInProgress(emptyList(), listOf(job(it))) })
+        assertEquals("Waiting, number 2 in line", LaterView.state(item("waiting", 2).copy(stateWords = "Waiting, number 2 in line")))
+        assertEquals("Being answered now", LaterView.state(item("answering", null)))
+    }
+
+    @Test
+    fun `the reason is asked for in the iPhone's words and is no longer than the brain takes`() {
+        val theirs = iphone.resolve("ratingreason.js").readText()
+        for (rating in listOf(Ratings.UP, Ratings.DOWN)) assertTrue("$rating: \"${Ratings.reasonQuestion(rating)}\"" in theirs, rating)
+        assertTrue("MAX_REASON_CHARS = ${Ratings.MAX_REASON_CHARS};" in theirs)
+        assertTrue("\"${Ratings.REASON_KEPT}\"" in iphone.resolve("chat.js").readText())
+    }
+
     @Test
     fun `only a waiting item can be cancelled`() {
         fun item(status: String) = LaterItem("1", "a question", status, null, 1.0)

@@ -76,7 +76,7 @@ NOT_HEARD = {
         "/v1/device/token", "/v1/device/in-use", "/v1/live-camera", "/v1/live-camera/*", "/v1/coach/*/*", "/v1/meetings/*/*", "/v1/pictures/*/*", "/v1/models/check-up", "/v1/models/check-up/*",
         "/link/phone/begin", "/link/phone/finish", "/v1/phone-link/offers", "/v1/chat/turns/*/trace", "/v1/digests/*/*",
         "/v1/check-ins/app", "/v1/check-ins/*/*", "/v1/online-models", "/v1/online-models/*", "/v1/settings", "/v1/settings/*", "/v1/settings/*/*",
-        "/v1/settings/*/*/*", "/v1/engine/extra-runtimes", "/v1/undo", "/v1/undo/*", "/v1/remote/sessions/*/answers",
+        "/v1/settings/*/*/*", "/v1/engine/extra-runtimes", "/v1/engine/models", "/v1/engine/models/*", "/v1/undo", "/v1/undo/*", "/v1/remote/sessions/*/answers",
         "/v1/remote/sessions/*/interrupt", "/v1/memory/versions/*/rollback", "/hooks/tasks/*/*",
         "/v1/artybox/memory/undo"),
     "what is taken out of the memory, not something told": (

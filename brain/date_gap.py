@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 import spoken_time
 import timing
 from archive import message_text
-from policy import is_plain_approval
+from policy import is_a_go_ahead
 from reply_rules import without_app_notes
 
 TIME_FIELD = "time"
@@ -806,7 +806,7 @@ def is_a_go_ahead_to_an_offer(chat: list[TimedMessage]) -> bool:
         return False
     offer, reply = offered_part(chat[-2].text), chat[-1].text.strip()
     if asks_to_act(offer):
-        return is_plain_approval(reply)
+        return is_a_go_ahead(reply)
     return OFFERS_WITHOUT_A_QUESTION.search(offer) is not None and REAL_GO_AHEAD.fullmatch(reply) is not None
 
 

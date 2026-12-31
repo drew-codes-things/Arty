@@ -313,6 +313,7 @@ class WhatIsRefused(SplitWorld):
     def test_a_tool_nobody_knows_and_a_button_get_a_card_and_no_refusal(self):
         self.hub.routes["cards__add_card"] = "x"
         self.hub.results["workspace__browser_open"] = f'Page: Trains | {PAGE_ADDRESS}\n[4] button "Submit"'
+        self.hub.lists(PAGE_ADDRESS, **{"4": ("Submit", "button:submit")})
         opened = ("workspace__browser_open", PAGE[1])
         for step in (("cards__add_card", {"front": "When is the show?"}), ("workspace__browser_click", {"target": "4"})):
             with self.subTest(step=step[0]):

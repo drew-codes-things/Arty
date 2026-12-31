@@ -20,6 +20,7 @@ from process import reply_steps
 from process import route
 from process import stoppable
 from process.config import load_config, resolve_data, write_private
+from process.streamed_calls import CUT_OFF_REASONS, StreamedCalls, is_an_object, may_leave_out_arguments
 from process.text_func.speech import TOOLS_NOTE_ECHO
 from process.tools import context
 from process.tools import registry as tools
@@ -49,6 +50,9 @@ def as_current_name(model_id):
 
 
 MODEL = as_current_name(str(_brain.get("model") or MAIN_MODEL))
+STANDARD_FIELDS_ONLY = bool(_brain.get("standard_fields_only"))
+STANDARD_FIELDS = ("model", "messages", "stream", "tools")
+STANDARD_MESSAGE_FIELDS = ("role", "content", "tool_calls", "tool_call_id")
 CLIENT_NAME = "desktop"
 CHAT_ID_HEADER = "X-Arty-Chat-Id"
 TURN_ID_HEADER = "X-Arty-Turn-Id"
@@ -78,6 +82,8 @@ SETTINGS_VERSION_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 ONLINE_MODELS_PATH = "/online-models"
 ONLINE_PROVIDER_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 EXTRA_RUNTIMES_PATH = "/engine/extra-runtimes"
+ENGINE_MODELS_PATH = "/engine/models"
+CHECK_UP_PATH = "/models/check-up"
 OWNER_KEY_PATTERN = re.compile(r"[!-~]{1,512}")
 NOT_THE_OWNER_KEY = "That isn't the key of Arty's server."
 HOLD_ID_PATTERN = re.compile(r"[0-9a-f]{1,64}")
@@ -110,6 +116,12 @@ WITHDRAWN_STEP = ("Not run: the user interrupted, so this request was withdrawn 
                   "Do not say it was done or that they said no; ask whether they still want it.")
 UNANSWERED_STEP = ("The user did not answer the question about this step in time, so it was not done. "
                    "Tell the user it was not done because they did not answer, and ask whether they want it done.")
+BROKE_OFF = "The answer broke off in the middle of a step, so I didn't do that step."
+BROKEN_OFF_STEP = ("Not done: your answer broke off before this step was complete. Nothing was done. If the step is still needed, "
+                   "send it again, whole and shorter.")
+BROKEN_OFF_ROUND = "broken off"
+NAMELESS_TOOL = "unknown"
+CALL_ID_BYTES = 6
 WITHHELD_STEPS = (DECLINED_STEP, WITHDRAWN_STEP, UNANSWERED_STEP)
 TYPED_NOTE_TAG = re.compile(r"<(\s*/?\s*(?:context|screen)\b[^<>]*)>", re.I)
 TYPED_NOTE_TAG_ESCAPED = "\u2039\\1\u203a"
@@ -135,6 +147,10 @@ class BrainError(RuntimeError):
 
 
 class BrainUnreached(BrainError):
+    pass
+
+
+class BrainKeyRefused(BrainError):
     pass
 
 
@@ -420,6 +436,28 @@ def stop_open_turns():
         threading.Thread(target=_stop_turn, args=(turn, chat), name="stop-turn", daemon=True).start()
 
 
+def _only(names, fields):
+    return {name: fields[name] for name in names if name in fields}
+
+
+def _with_standard_fields_only(body):
+    return {**_only(STANDARD_FIELDS, body), "messages": [_only(STANDARD_MESSAGE_FIELDS, message) for message in body["messages"]]}
+
+
+def _as_tool_calls(streamed):
+    return [{"id": call.id or f"call_{secrets.token_hex(CALL_ID_BYTES)}", "type": "function",
+             "function": {"name": call.name, "arguments": call.arguments}} for call in streamed]
+
+
+def _undone_round(content, calls):
+    shown = []
+    for call in calls:
+        name, arguments = call["function"]["name"], call["function"]["arguments"]
+        shown.append({**call, "function": {"name": name or NAMELESS_TOOL, "arguments": arguments if is_an_object(arguments) else "{}"}})
+    return [{"role": "assistant", "content": content or None, "tool_calls": shown},
+            *({"role": "tool", "tool_call_id": call["id"], "content": BROKEN_OFF_STEP} for call in shown)]
+
+
 def _stream(messages, offer_tools, lead="", thinking=None, spoken=False):
     turn, chat = secrets.token_hex(TURN_ID_BYTES), chat_id()
     _open_turns[turn] = chat
@@ -441,6 +479,8 @@ def _stream_turn(turn, chat, messages, offer_tools, lead, thinking, spoken):
         body[THINKING_FIELD] = thinking
     if spoken:
         body.update({SPOKEN_FIELD: True, QUICK_FIRST_FIELD: True, BUSY_VOICE_FIELD: True})
+    if STANDARD_FIELDS_ONLY:
+        body = _with_standard_fields_only(body)
     try:
         response = requests.post(
             f"{_base()}/chat/completions", json=body, timeout=(10, TIMEOUT_SECONDS), stream=True,
@@ -466,15 +506,18 @@ def _stream_turn(turn, chat, messages, offer_tools, lead, thinking, spoken):
             except ValueError:
                 detail = response.text[:200]
             raise BrainError(f"Arty's brain hit an error: {detail or response.status_code}")
-        content, calls, report = [], {}, None
+        content, streamed, report = [], StreamedCalls(), None
         timeline, showed_steps = None, False
+        is_finished, is_cut, may_be_blank = False, False, True
         try:
             for line in response.iter_lines(decode_unicode=True):
                 if not line or not line.startswith("data: "):
                     continue
                 if line == "data: [DONE]":
+                    is_finished = True
                     break
                 event = json.loads(line[len("data: "):])
+                is_cut = is_cut or bool(event.get("error"))
                 arty = event.get("arty")
                 if isinstance(arty, dict) and "step" in arty:
                     showed_steps = True
@@ -489,20 +532,26 @@ def _stream_turn(turn, chat, messages, offer_tools, lead, thinking, spoken):
                 card = event.get(RESULT_CARD_FIELD)
                 if isinstance(card, dict) and card.get("call_id") not in withheld:
                     yield ResultCard(card)
-                delta = ((event.get("choices") or [{}])[0]).get("delta") or {}
+                choice = (event.get("choices") or [{}])[0]
+                delta, reason = choice.get("delta") or {}, choice.get("finish_reason")
+                is_finished = is_finished or bool(reason)
+                is_cut = is_cut or reason in CUT_OFF_REASONS
+                may_be_blank = may_be_blank and may_leave_out_arguments(reason)
                 if delta.get("content"):
                     yield (lead if not content else "") + delta["content"]
                     content.append(delta["content"])
-                for tool_call in delta.get("tool_calls") or []:
-                    index = tool_call.pop("index", len(calls))
-                    calls[index] = tool_call  # the brain sends each call whole
+                streamed.add_event(delta.get("tool_calls") or [])
         except requests.RequestException:
             raise BrainError("Lost the connection to Arty's brain partway through the answer.") from None
         except ValueError as error:
             raise BrainError(f"Arty's brain sent something unreadable: {error}") from None
     if showed_steps or timeline is not None:
         yield RoundSteps(timeline)
-    return {"role": "assistant", "content": "".join(content), "tool_calls": [calls[i] for i in sorted(calls)], "arty": report}
+    has_ended = is_finished and not is_cut
+    calls = streamed.finished(has_ended and may_be_blank, tools.NEEDING_ARGUMENTS)
+    is_broken_off = bool(calls) and (not has_ended or not all(call.is_whole() for call in calls))
+    return {"role": "assistant", "content": "".join(content), "tool_calls": _as_tool_calls(calls), "arty": report,
+            "broken_off": is_broken_off}
 
 
 ANNOUNCEMENT_WAIT_SECONDS = 55
@@ -582,6 +631,14 @@ def hearing_words():
         raise BrainError(f"Couldn't reach Arty's hearing words: {type(error).__name__}") from None
 
 
+def voice_help(messages):
+    _status, answer = _brain_call("POST", "/voice/help", "ask whether someone needs help", {"messages": messages})
+    help_text = answer.get("help") if isinstance(answer, dict) else None
+    if not isinstance(help_text, str):
+        raise BrainError("the brain's answer had no help text")
+    return help_text
+
+
 def calendar_call(method, path="", body=None):
     """Arty's calendar on the brain (GET events, POST an event, DELETE /<id>), for the window's calendar view."""
     try:
@@ -637,7 +694,8 @@ def _picker_entry(entry, name, group):
     return {"id": entry["id"], "name": name, "model": str(entry.get("model") or ""), "description": entry.get("description", ""),
             "private": entry.get("private") is True, "group": group,
             "can_think": entry["can_think"] if isinstance(entry.get("can_think"), bool) else None,
-            **({"levels": entry["levels"]} if isinstance(entry.get("levels"), dict) else {})}
+            **({"levels": entry["levels"]} if isinstance(entry.get("levels"), dict) else {}),
+            **({"tier_label": entry["tier_label"]} if entry.get("tier_label") and isinstance(entry["tier_label"], str) else {})}
 
 
 def _once_each(entries, group):
@@ -704,17 +762,24 @@ def change_memory(action, change):
         raise BrainError(f"Couldn't change Arty's memory: {route.trouble(error)}") from None
 
 
+def _marked_unsent(failure, cause, answered=()):
+    failure.unsent = not answered and route.never_reached(cause)
+    return failure
+
+
 def _brain_call(method, path, what, body=None, params=None, headers=None, timeout=BRAIN_CALL_TIMEOUT_SECONDS):
+    answered = []
     try:
         response = requests.request(method, f"{_base()}{path}", json=body, params=params, timeout=timeout,
-                                    headers=_headers(**(headers or {})))
+                                    headers=_headers(**(headers or {})),
+                                    hooks={"response": lambda found, **_: answered.append(found)})
         if route.refused_key(response):
-            raise BrainError(route.KEY_REFUSED)
+            raise BrainKeyRefused(route.KEY_REFUSED)
         return response.status_code, response.json()
     except route.UnprovenBrain as error:
-        raise BrainError(str(error)) from None
+        raise _marked_unsent(BrainError(str(error)), error) from None
     except (requests.ConnectionError, requests.Timeout) as error:
-        raise BrainUnreached(f"Couldn't {what}: {route.trouble(error)}") from None
+        raise _marked_unsent(BrainUnreached(f"Couldn't {what}: {route.trouble(error)}"), error, answered) from None
     except (requests.RequestException, ValueError) as error:
         raise BrainError(f"Couldn't {what}: {route.trouble(error)}") from None
 
@@ -783,12 +848,28 @@ def trust_online_model(provider, typed_key, body):
     return _call_with_a_typed_key("PUT", f"{ONLINE_MODELS_PATH}/{provider}/trust", typed_key, body)
 
 
+def start_check_up(typed_key, body):
+    return _call_with_a_typed_key("POST", CHECK_UP_PATH, typed_key, body)
+
+
 def extra_runtimes(typed_key, model):
     return _call_with_a_typed_key("GET", EXTRA_RUNTIMES_PATH, typed_key, params={"model": model} if model else None)
 
 
 def change_extra_runtimes(typed_key, body):
     return _call_with_a_typed_key("POST", EXTRA_RUNTIMES_PATH, typed_key, body)
+
+
+def engine_models(typed_key):
+    return _call_with_a_typed_key("GET", ENGINE_MODELS_PATH, typed_key)
+
+
+def model_download(typed_key):
+    return _call_with_a_typed_key("GET", f"{ENGINE_MODELS_PATH}/download", typed_key)
+
+
+def change_engine_models(typed_key, body):
+    return _call_with_a_typed_key("POST", ENGINE_MODELS_PATH, typed_key, body)
 
 
 def settings_overview(typed_key):
@@ -1026,6 +1107,16 @@ def llm_stream(user_input, extra_system=None, note="", arty_started=False, think
             lead = "\n\n"
         if not calls:
             break
+        if reply.get("broken_off"):
+            if BROKEN_OFF_ROUND not in recent_calls:
+                yield lead + BROKE_OFF
+                lead = "\n\n"
+            recent_calls = (recent_calls + [BROKEN_OFF_ROUND])[-STUCK_REPEATS:]
+            if recent_calls == [BROKEN_OFF_ROUND] * STUCK_REPEATS:
+                break
+            messages += _undone_round(content, calls)
+            yield STOP_POINT
+            continue
         signature = _calls_signature(calls)
         if recent_calls[-(STUCK_REPEATS - 1):] == [signature] * (STUCK_REPEATS - 1):
             yield lead + _stopped_repeating(calls)
@@ -1054,7 +1145,7 @@ def llm_stream(user_input, extra_system=None, note="", arty_started=False, think
                     tools.consent_given(name, arguments)
                     result = step.run(lambda: tools.run(name, arguments, card=question))
                 else:
-                    tools.consent_refused(name, arguments)
+                    tools.consent_refused(name, arguments, card=question)
                     result = withheld_step_result(ask)
             elif tools.runs_on_an_earlier_yes(name, arguments, consented):
                 result = stoppable.allowed_step(label or name).run(lambda: tools.run(name, arguments))

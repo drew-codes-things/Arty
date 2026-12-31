@@ -14,6 +14,7 @@ Guides and reference for Arty. Each app and part also has its own README in its 
 | [How Arty works](how-it-works.md) | Which app talks to what, and where ArtyEngine fits |
 | [Reading files, spreadsheets and the camera](reading-files-and-the-camera.md) | PDFs, Word files, exact spreadsheet sums, photos, and the webcam and phone camera |
 | [The live camera](live-camera.md) | Off by default: Arty watches through a phone or webcam while you talk; the question, the red sign, what is kept and what it can't do |
+| [Talking at the same time](talking-at-the-same-time.md) | An experiment, off by default: a voice that listens and talks at once; what it may do, the models compared, and the trial on a rented card |
 | [Making pictures](image-making.md) | "Draw me a boat": what Arty draws, what it never draws, the checks every picture passes, and how to set it up |
 | [Scoring everyday tasks, websites and the voice](scores.md) | The measures you run by hand, with a benchmark for any assistant: how, what the results mean and what they miss |
 | [Learning from failed tasks](learning-from-failures.md) | Training a small tool-calling add-on on your own failed tasks: choosing them, training, the score before and after, and the way back |
@@ -41,7 +42,7 @@ Guides and reference for Arty. Each app and part also has its own README in its 
 | [Linking Arty Desktop to starfire Desktop](desktop-starfire-link.md) | Pairing with a 6 digit code, the Allow cards and window screenshots |
 | [Grading a website](website-grading.md) | Two scores for a page you name: how it looks and what works. Off until you switch it on |
 | [Arty's own browser, screen control and quizzes](desktop-control.md) | The browser Arty runs itself, controlling the screen, and quiz help |
-| [Changing settings in the apps](settings-in-apps.md) | Models, rules and connections in the iPhone app, what stays on, undoing a change, and what only the file can change |
+| [Changing settings in the apps](settings-in-apps.md) | Models, rules and connections in the apps, what stays on, undoing a change, and what only the file can change |
 | [Online models](online-models.md) | Adding a model that runs on an online service, its monthly spending limit, and what happens when it or the home model is down |
 | [Email, Starfire Calendar and Starfire Drive](acting-in-your-apps.md) | Sending email, changing your Starfire Calendar app and saving to your Starfire Drive app, each only after your yes |
 | [Reading the web and checking prices](reading-the-web.md) | Reading pages on its own, price checks, and what stays behind an Allow card |

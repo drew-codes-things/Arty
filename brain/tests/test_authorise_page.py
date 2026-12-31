@@ -55,10 +55,11 @@ class AuthorisePage(unittest.TestCase):
         self.assertEqual(set(started), {"device_code", "user_code", "verify_path", "interval", "expires_in"})
         self.assertTrue(started["verify_path"].startswith("/"))
 
-    def test_the_old_address_still_opens_the_phone_page(self):
+    def test_the_old_address_opens_the_page_that_links_here(self):
         response, page = self.ask("GET", f"/ios/?authorise={self.started()['user_code']}")
         self.assertEqual(response.status, 200)
-        self.assertIn("js/app.js", page)
+        self.assertIn("/ios/moved.js", page)
+        self.assertIn("/authorise?code=", self.ask("GET", "/ios/moved.js")[1])
 
     def test_every_file_of_the_page_is_locked_down_and_never_kept(self):
         for path, content_type in PAGE_FILES.items():

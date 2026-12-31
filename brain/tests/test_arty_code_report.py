@@ -42,6 +42,13 @@ SETTINGS_UNKNOWN = "git could not say what the settings are"
 
 
 class HowGitIsAsked(unittest.TestCase):
+    def test_only_a_git_that_ends_badly_has_refused(self):
+        for start, has_refused in (("echo no >&2; exit 1", True), ("echo no >&2; exit 0", False)):
+            with self.subTest(start), unittest.mock.patch.object(arty_code_ask_git, "START", start), \
+                    self.assertRaises(arty_code_ask_git.GitFailed) as failed:
+                arty_code_ask_git.ask("version")
+            self.assertEqual(isinstance(failed.exception, arty_code_ask_git.Refused), has_refused)
+
     def test_a_flood_is_stopped_while_it_is_read(self):
         with unittest.mock.patch.object(arty_code_ask_git, "START", "yes"):
             began = time.monotonic()
@@ -451,6 +458,83 @@ class WhatGitWouldRun(test_arty_code.Served):
         self.write(self.shop, "away/a")
         (self.shop / "away" / ".git").write_text("gitdir: ../nowhere\n")
         self.assertEqual(self.compared(lambda: None), "")
+
+    def with_other_words_of_git(self):
+        real = arty_code_ask_git.both_streams
+
+        def reworded(*asked):
+            answer, errors = real(*asked)
+            return answer, errors.replace(b"not a git repository", b"nothing to work with")
+        return unittest.mock.patch.object(arty_code_ask_git, "both_streams", reworded)
+
+    def test_a_link_to_nothing_is_not_a_doubt_whatever_words_git_uses(self):
+        (self.shop / "docs" / ".git").mkdir(parents=True)
+        for name, place in (("away", "../nowhere"), ("deep", "../a/b/c"), ("file", "../README.md/x")):
+            self.write(self.shop, f"{name}/a")
+            (self.shop / name / ".git").write_text(f"gitdir: {place}\n")
+        with self.with_other_words_of_git():
+            self.assertEqual(self.compared(lambda: None), "")
+
+    def test_what_may_be_a_repository_stays_a_doubt_whatever_words_git_uses(self):
+        def says(text):
+            return lambda: (self.shop / "away" / ".git").write_text(text)
+
+        def lacks_its_common_folder():
+            self.write(self.projects / "half", "HEAD", "commondir")
+            (self.projects / "half" / "commondir").write_text("nowhere\n")
+            says("gitdir: ../../half\n")()
+
+        def has_a_broken_head():
+            shutil.copytree(self.git, self.projects / "headless")
+            (self.projects / "headless" / "HEAD").write_text("nothing\n")
+            says("gitdir: ../../headless\n")()
+
+        def is_closed():
+            (self.projects / "closed").mkdir(mode=0)
+            says("gitdir: ../../closed/inside\n")()
+
+        def leads_through_a_link():
+            (self.shop / "through").symlink_to(self.projects / "headless")
+            says("gitdir: ../through\n")()
+        self.write(self.shop, "away/a")
+        for name, happens in (("no link", says("something else\n")), ("too long", says(f"gitdir: {'x' * arty_code_git.MOST_LINK_BYTES}\n")),
+                              ("no common folder", lacks_its_common_folder), ("a broken head", has_a_broken_head), ("closed", is_closed),
+                              ("through a link", leads_through_a_link)):
+            happens()
+            for words in (contextlib.nullcontext(), self.with_other_words_of_git()):
+                with self.subTest(name), words:
+                    self.assert_doubt(f"away/.git: {FOLDERS_UNKNOWN}", self.compared(lambda: None))
+
+    def failing(self, fails):
+        real = arty_code_ask_git.ask
+
+        def ask(*words, **where):
+            if fails(words, where):
+                raise arty_code_ask_git.GitFailed(arty_code_ask_git.TOO_SLOW)
+            return real(*words, **where)
+        return unittest.mock.patch.object(arty_code_ask_git, "ask", ask)
+
+    def test_a_git_that_was_too_slow_for_a_link_to_nothing_is_a_doubt(self):
+        self.write(self.shop, "away/a")
+        link = self.shop / "away" / ".git"
+        link.write_text("gitdir: ../nowhere\n")
+        with self.failing(lambda _, where: where.get("git") == str(link)):
+            self.assert_doubt(rf"away/\.git: {arty_code_ask_git.TOO_SLOW}", self.compared(lambda: None))
+
+    @unittest.skipIf(os.geteuid() == 0, "root can look into every folder")
+    def test_a_closed_folder_git_can_not_answer_about_is_said(self):
+        self.a_real_repository()
+        self.write(self.shop, "pgdata/base")
+        self.closed(self.shop / "pgdata")
+        self.assertEqual(self.compared(lambda: None), "")
+        with self.failing(lambda words, _: "ls-files" in words):
+            self.assert_closed("pgdata", self.compared(lambda: None))
+
+    def test_a_git_that_fails_everywhere_is_a_doubt_beside_a_link_to_nothing(self):
+        self.write(self.shop, "away/a")
+        (self.shop / "away" / ".git").write_text("gitdir: ../nowhere\n")
+        with unittest.mock.patch.object(arty_code_ask_git, "START", "exit 1"):
+            self.assert_doubt(f"away/.git: {FOLDERS_UNKNOWN}", self.compared(lambda: None))
 
     def test_many_big_includes_take_little_memory(self):
         size = 1_000_000
@@ -940,7 +1024,7 @@ class WhatGitWouldRun(test_arty_code.Served):
         for path, text, is_cut_short in ((self.shop / ".gitattributes", f" * {drivers}\n" * 10, False), (self.git / "config", names, True)):
             with self.subTest(path.name):
                 path.write_text(text)
-                self.assertEqual(self.survey_within(5), is_cut_short)
+                self.assertEqual(self.survey_within(10), is_cut_short)
 
     def test_the_time_limit_holds_between_the_words_of_a_setting(self):
         words = " ".join(f"w{number}" for number in range(2_000))

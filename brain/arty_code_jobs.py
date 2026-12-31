@@ -4,6 +4,7 @@ import signal
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 
 import allow_cards
 import archive
@@ -37,6 +38,7 @@ LINE_BREAK = " \u23ce "
 OPEN_STATUSES = ("queued", "running", "waiting")
 LIMITS = arty_code_worker.Limits()
 is_stopping = threading.Event()
+stop_listeners: list[Callable[[], None]] = []
 
 CARD = ("Pass this coding job to ArtyCode?\nJob: {job}\nFolder: {folder}\nIt may read and change files in that folder and run commands "
         "there, under its own approval rules. Anything it asks comes back to you.\n{where} Don't count on a sandbox: its commands can do all that "
@@ -161,8 +163,10 @@ def reply_to(messages: list, config: dict) -> str | None:
     if (told := about_a_job(typed, chat)) is not None:
         return told
     wanted = arty_code_request.wanted_in(typed, place)
-    if wanted is None or not arty_code.is_answering(place):
+    if wanted is None:
         return None
+    if not arty_code.is_answering(place):
+        return arty_code.what_is_wrong(place) if wanted.names_the_worker else None
     if not wanted.folder:
         return WHICH_FOLDER.format(names=", ".join(arty_code.usable_folders(place)) or "none is listed")
     return ask_first(wanted, chat, place)
@@ -231,12 +235,14 @@ def end(task: dict, status: str, words: str) -> None:
 def ending_words(outcome: arty_code_worker.Outcome, folder: str, changed: list[str] | None, git_warning: str) -> str:
     first = STOPPED if outcome.state == arty_code_worker.STOPPED else outcome.why or FINISHED
     said = REPORTED.format(said=arty_code_checks.cleaned(outcome.said, REPORT_CHARS)) if outcome.said else ""
-    tests = arty_code_checks.tests_words(changed, folder) if outcome.state == arty_code_worker.DONE else arty_code_checks.NO_TESTS_RUN
+    has_reported = outcome.state in (arty_code_worker.DONE, arty_code_worker.NOT_ALL_DONE)
+    tests = arty_code_checks.tests_words(changed, folder) if has_reported else arty_code_checks.NO_TESTS_RUN
     checked = CHECKED.format(files=arty_code_checks.files_words(changed, folder, bool(git_warning)), tests=tests)
-    maybe = PART_MAY_BE_DONE if outcome.state != arty_code_worker.DONE else ""
+    maybe = "" if has_reported else PART_MAY_BE_DONE
     there = "" if outcome.is_over else CHECK_THERE
     left = arty_code_checks.one_line(outcome.left, REPORT_CHARS)
-    return "\n\n".join(part for part in (" ".join(filter(None, (first, maybe, there, left))), git_warning, said, checked) if part)
+    return "\n\n".join(part for part in (" ".join(filter(None, (first, maybe, there, left))), git_warning, said,
+                                       arty_code_checks.own_checks_words(outcome.checks, folder), checked) if part)
 
 
 def work_on(task: dict, state: dict) -> None:
@@ -249,7 +255,8 @@ def work_on(task: dict, state: dict) -> None:
     outcome = arty_code_worker.run(place, folder, task["instructions"], Follower(task, state), LIMITS)
     changed = arty_code_checks.changed_between(before, arty_code_checks.files_in(folder))
     git_warning = arty_code_git.warning(git_before, arty_code_git.files_that_run(folder), folder)
-    status = "done" if outcome.state == arty_code_worker.DONE else "failed"
+    has_red_checks_on_its_changes = bool(outcome.why) and changed != []
+    status = "done" if outcome.state == arty_code_worker.DONE and not has_red_checks_on_its_changes else "failed"
     return end(task, status, ending_words(outcome, folder, changed, git_warning))
 
 
@@ -293,10 +300,12 @@ def worker(left: list[dict]) -> None:
 def stop(number: int, _frame) -> None:
     signal.signal(number, signal.SIG_DFL)
     is_stopping.set()
-    try:
-        init()
-    except Exception:
-        log.exception("couldn't end ArtyCode's job before stopping")
+    for work, name in [*((listener, "stop listening") for listener in stop_listeners), (init, "end ArtyCode's job")]:
+        try:
+            work()
+        except Exception:
+            log.exception("couldn't %s before stopping", name)
+    archive.finish_the_saves()
     signal.raise_signal(number)
 
 

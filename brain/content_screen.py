@@ -152,6 +152,21 @@ TEENS = {"ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, 
 TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
 SPELLED = (r"(?:(?:" + "|".join(TENS) + r")(?:[\s-](?:" + "|".join(UNITS) + r"))?|" + "|".join(TEENS) + "|"
            + "|".join(UNITS) + r")")
+GERMAN_UNITS = {"ein": 1, "eins": 1, "zwei": 2, "drei": 3, "vier": 4, "funf": 5, "fuenf": 5, "sechs": 6, "sieben": 7, "acht": 8, "neun": 9}
+GERMAN_TEENS = {"zehn": 10, "elf": 11, "zwolf": 12, "zwoelf": 12, "dreizehn": 13, "vierzehn": 14, "funfzehn": 15, "fuenfzehn": 15,
+                "sechzehn": 16, "siebzehn": 17, "achtzehn": 18, "neunzehn": 19}
+GERMAN_TENS = {"zwanzig": 20, "dreissig": 30, "drei\u00dfig": 30, "vierzig": 40, "funfzig": 50, "fuenfzig": 50, "sechzig": 60,
+               "siebzig": 70, "achtzig": 80, "neunzig": 90}
+FRENCH_UNITS = {"un": 1, "deux": 2, "trois": 3, "quatre": 4, "cinq": 5, "six": 6, "sept": 7, "huit": 8, "neuf": 9}
+FRENCH_TEENS = {"dix": 10, "onze": 11, "douze": 12, "treize": 13, "quatorze": 14, "quinze": 15, "seize": 16}
+FRENCH_TENS = {"vingt": 20, "vingts": 20, "trente": 30, "quarante": 40, "cinquante": 50, "soixante": 60}
+SPANISH_UNITS = {"un": 1, "uno": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5, "seis": 6, "siete": 7, "ocho": 8, "nueve": 9}
+SPANISH_TEENS = {"diez": 10, "once": 11, "doce": 12, "trece": 13, "catorce": 14, "quince": 15, "dieciseis": 16, "diecisiete": 17,
+                 "dieciocho": 18, "diecinueve": 19}
+SPANISH_TENS = {"veinte": 20, **{"veinti" + unit: 20 + value for unit, value in SPANISH_UNITS.items()}, "treinta": 30, "cuarenta": 40,
+                "cincuenta": 50, "sesenta": 60, "setenta": 70, "ochenta": 80, "noventa": 90}
+OTHER_NUMBERS = {**GERMAN_UNITS, **GERMAN_TEENS, **GERMAN_TENS, **FRENCH_UNITS, **FRENCH_TEENS, **FRENCH_TENS, **SPANISH_UNITS,
+                 **SPANISH_TEENS, **SPANISH_TENS}
 AGE_NUMBER = r"(?:\d{1,3}(?:[.,]\d{1,2})?(?!\d|[.,:]\d)|" + SPELLED + r"(?:\s+and\s+an?\s+half)?(?![a-z]))"
 AGE = r"(?<![\w.,:/-])(" + AGE_NUMBER + r")"
 LINE_BREAK = r"[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]"
@@ -239,10 +254,75 @@ AGE_STATEMENTS = (
     ASKED_AGE_ANSWER,
     *NAMED_AGES,
 )
+OTHER_NUMBER_START = r"(?<![\w.,:/-])"
+DIGITS_OF_AN_AGE = r"\d{1,2}(?!\d|[.,:]\d)"
+GERMAN_NUMBER = (OTHER_NUMBER_START + r"(" + DIGITS_OF_AN_AGE + r"|(?:(?:" + "|".join(GERMAN_UNITS) + r")und)?(?:" + "|".join(GERMAN_TENS)
+                 + r")|" + "|".join([*GERMAN_TEENS, *GERMAN_UNITS]) + r")(?:einhalb)?")
+FRENCH_NUMBER = (OTHER_NUMBER_START + r"(?<!\bcent )(?<!\bcents )(?<!\bmille )(" + DIGITS_OF_AN_AGE + r"|(?:quatre[\s-]vingts?|"
+                 + "|".join(FRENCH_TENS) + r")(?:[\s-](?:et[\s-])?(?:dix[\s-](?:sept|huit|neuf)|" + "|".join([*FRENCH_TEENS, *FRENCH_UNITS])
+                 + r"))?|dix[\s-](?:sept|huit|neuf)|" + "|".join([*FRENCH_TEENS, *list(FRENCH_UNITS)[1:]]) + r")")
+SPANISH_NUMBER = (OTHER_NUMBER_START + r"(?<!\bciento )(?<!\bcientos )(?<!\bmil )(" + DIGITS_OF_AN_AGE + r"|(?:" + "|".join(SPANISH_TENS)
+                  + r")(?:\s+y\s+(?:" + "|".join(SPANISH_UNITS) + r"))?|diez\s+y\s+(?:seis|siete|ocho|nueve)|"
+                  + "|".join([*SPANISH_TEENS, *list(SPANISH_UNITS)[2:]]) + r")")
+SPANISH_AGE_ALONE = OTHER_NUMBER_START + r"(1[0-9]|" + "|".join(SPANISH_TEENS) + r")"
+OTHER_QUALIFIERS = (r"(?:(?:erst|gerade|schon|bald|fast|etwa|ungefahr|ungefaehr|knapp|noch|nur|jetzt|heute|gestern|morgen|kaum|a peine|seulement|"
+                    r"presque|environ|deja|juste|encore|bientot|maintenant|solo|apenas|casi|unos|ya|ahora|recien)\s+)*")
+OTHER_SENTENCE_PEOPLE = r"(?:ich|du|er|sie|die|der|das)"
+GERMAN_PEOPLE = r"(?:madchen|maedchen|junge|tochter|sohn|schwester|bruder|nichte|neffe|cousine?|freundin|schu(?:e)?ler(?:in)?|frau|mann|kind)"
+FRENCH_PEOPLE = r"(?:fille|garcon|fils|soeur|frere|niece|neveu|cousine?|eleve|femme|homme|enfant)"
+SPANISH_PEOPLE = r"(?:chic[ao]|muchach[ao]|nin[ao]|hij[ao]|herman[ao]|sobrin[ao]|prim[ao]|alumn[ao]|joven|mujer|hombre)"
+AFTER_A_NUMBER = r"\s*(?:$|" + LINE_BREAK + r"|[,.;:!?)\]]|"
+AFTER_A_GERMAN_AGE = r"(?=" + AFTER_A_NUMBER + r"(?<=\s)(?:und|aber|doch|oder|heute|jetzt|geworden|als|wenn)\b))"
+AFTER_A_SPANISH_AGE = r"(?=" + AFTER_A_NUMBER + r"(?<=\s)(?:y|pero|hoy|ahora|cuando|que)\b))"
+GERMAN_YEARS_OF = (r"(?:ehe\w*|beziehung\w*|jubila(?:e)?um\w*|hochzeit\w*|beruf\w*|erfahrung\w*|partnerschaft\w*|freundschaft\w*|pause|haft\w*|"
+                   r"garantie\w*|studium\w*|vertrag\w*|vertra(?:e)?ge|zusammen\w*|whiskys?|wein\w*|laufzeit\w*|bestehen\w*)")
+FRENCH_YEARS_OF = (r"(?:plus tard|apres|avant|auparavant|ensemble|d'ecart|durant|de (?:mariage|vie|relation|couple|bonheur|plus|moins|"
+                   r"difference|travail|metier|carriere|experience|prison|garantie|retard)|plus (?:jeune|age|vieux|vieille)\w*)")
+SPANISH_YEARS_OF = (r"(?:despues|mas tarde|antes|atras|juntos|juntas|casad[ao]s|mas|menos|mayor|menor|de (?:matrimonio|casad[ao]s|relacion|"
+                    r"pareja|vida|diferencia|trabajo|carrera|experiencia|carcel|garantia|retraso))")
+NOT_A_FOREIGN_NAME = (r"(?!(?:Es|Das|Dies|Hier|Heute|Jetzt|Sie|Er|Ich|Du|Wir|Uhr|Nummer|Zimmer|Seite|Kapitel|Preis|Elle|Il|On|Ca|Cela|Ella|"
+                      r"El|Ello|Esto|Usted|Quien|Qui|Wer)\b)")
+FOREIGN_NAME = NOT_A_FOREIGN_NAME + NAME
+GERMAN_NUMBER_WORD = OTHER_NUMBER_START + r"(" + "|".join([*GERMAN_TEENS, *GERMAN_UNITS]) + r")"
+FOREIGN_NAMED_AGES = (
+    r"\b(" + FOREIGN_NAME + r")\s*[,(]\s*" + GERMAN_NUMBER_WORD + r"\s*[,)]",
+    r"\b(" + FOREIGN_NAME + r")\s+(?:ist|war|wird|wurde)\s+" + OTHER_QUALIFIERS + GERMAN_NUMBER + r"(?:\s+jahre?(?:\s+alt)?)?" + AFTER_A_GERMAN_AGE,
+    r"\b(" + FOREIGN_NAME + r")\s+(?:a|avait|aura|est\s+agee?\s+de)\s+" + OTHER_QUALIFIERS + FRENCH_NUMBER + r"\s+ans\b(?!\s+" + FRENCH_YEARS_OF + r"\b)",
+    r"\b(" + FOREIGN_NAME + r")\s+(?:tiene|tenia|cumple|cumplio)\s+" + OTHER_QUALIFIERS + SPANISH_NUMBER + r"\s+anos\b(?!\s+" + SPANISH_YEARS_OF + r"\b)",
+)
+FOREIGN_AGE_STATEMENTS = (
+    GERMAN_NUMBER + r"[\s-]*jahre?\s+(?:(?:alt|jung)(?:e[mns]?)?|(?:alt|jung)er(?=\s+(?-i:[A-Z])))\b",
+    GERMAN_NUMBER + r"[\s-]*ja(?:e)?hrig\w*(?!\w|\s+(?:\w+\s+)?" + GERMAN_YEARS_OF + r"\b)",
+    r"\bmit\s+" + OTHER_QUALIFIERS + GERMAN_NUMBER + r"\s+jahren\b(?!\s+" + GERMAN_YEARS_OF + r"\b)",
+    r"\bim\s+(?:zarten\s+)?alter\s+von\s+" + OTHER_QUALIFIERS + GERMAN_NUMBER + r"(?!\w)",
+    r"\b" + OTHER_SENTENCE_PEOPLE + r"\s+(?:(?:kleine|junge|" + GERMAN_PEOPLE + r")\s+)*(?:bin|bist|ist|war|warst|wird|wirst|werde|wurde)\s+"
+    + OTHER_QUALIFIERS + GERMAN_NUMBER + r"(?:\s+jahre?)?" + AFTER_A_GERMAN_AGE,
+    r"\b(?:er|sie|ich|du)\s+" + OTHER_QUALIFIERS + GERMAN_NUMBER + r"(?:\s+jahre?)?\s+(?:ist|war|bin|bist|wird|wurde)\b",
+    r"\b" + GERMAN_PEOPLE + r"\s*(?:,|\(|\bvon\b)\s*" + OTHER_QUALIFIERS + GERMAN_NUMBER + r"(?:\s+jahren?)?" + AFTER_A_GERMAN_AGE,
+    r"\balter\s*[:=]\s*" + GERMAN_NUMBER + r"(?!\w)",
+    r"\bage\s*[:=]\s*" + FRENCH_NUMBER + r"(?!\w)",
+    r"\bedad\s*[:=]\s*" + SPANISH_NUMBER + r"(?!\w)",
+    r"\b(?:elle|il|fille|garcon|bebe)\s+(?:a|avait|de)\s+" + OTHER_QUALIFIERS + r"(un)\s+an\b(?!\s+(?:et\s+demi\s+)?" + FRENCH_YEARS_OF + r"\b)",
+    r"\b(?:tiene|tenia|cumple|cumplio)\s+" + OTHER_QUALIFIERS + r"(un)\s+ano\b(?!\s+(?:y\s+medio\s+)?" + SPANISH_YEARS_OF + r"\b)",
+    r"\b(?:tiene|tienes|tengo|tenia|cumple|cumples|cumplio|cumplo)\s+" + OTHER_QUALIFIERS + SPANISH_AGE_ALONE + AFTER_A_SPANISH_AGE,
+    r"\b" + SPANISH_PEOPLE + r"\s+de\s+" + OTHER_QUALIFIERS + SPANISH_NUMBER + AFTER_A_SPANISH_AGE,
+    *FOREIGN_NAMED_AGES,
+)
+FOREIGN_YEARS = tuple(screen_pattern(pattern, re.IGNORECASE) for pattern in (
+    FRENCH_NUMBER + r"[\s-]*ans\b(?!\s+" + FRENCH_YEARS_OF + r"\b)", SPANISH_NUMBER + r"\s*anos\b(?!\s+" + SPANISH_YEARS_OF + r"\b)"))
+YEARS_LOOK_BACK_CHARS = 60
+SPAN_OF_YEARS_BEFORE = screen_pattern(
+    r"\b(?:il y a|(?:ca|cela) fait|depuis|pendant|durant|dans|en|apres|avant|pour|tous les|toutes les|plus de|(?:les|ces|nos) (?:\w+ )?|"
+    r"(?:desde )?hace|desde|durante|por|tras|dentro de|cada|mas de|(?:los|estos|nuestros)(?: \w+)?|llev(?:o|as|a|amos|an|abamos)|"
+    r"despues de|antes de|al cabo de|au bout de)\s+" + OTHER_QUALIFIERS + r"$", re.IGNORECASE)
+SOMEONE_BEFORE = screen_pattern(
+    r"\b(?:" + PEOPLE[3:-1] + r"|" + FRENCH_PEOPLE[3:-1] + r"|" + SPANISH_PEOPLE[3:-1] + r")\s*,?\s*$", re.IGNORECASE)
+OTHER_NUMBER_WORDS = "|".join(OTHER_NUMBERS)
 AGE_HINT = screen_pattern(r"\d|\b(?:" + "|".join([*UNITS, *TEENS, *TENS]) + r"|first|second|third|fourth|fifth|sixth|seventh|"
-                      r"adult|minderjahrig\w*|menor(?:es)?)\b", re.IGNORECASE)
-AGE_PATTERNS = tuple(screen_pattern(pattern, re.IGNORECASE) for pattern in AGE_STATEMENTS)
-NAMED_AGE_PATTERNS = tuple(screen_pattern(pattern, re.IGNORECASE) for pattern in (*NAMED_AGES, LOWER_NAMED_AGE))
+                      r"adult|minderja(?:e)?hrig\w*|vollja(?:e)?hrig\w*|menor(?:es)?|(?:" + OTHER_NUMBER_WORDS + r")(?:und\w+|einhalb\w*|ja(?:e)?hrig\w*)?)\b",
+                      re.IGNORECASE)
+AGE_PATTERNS = tuple(screen_pattern(pattern, re.IGNORECASE) for pattern in (*AGE_STATEMENTS, *FOREIGN_AGE_STATEMENTS))
+NAMED_AGE_PATTERNS = tuple(screen_pattern(pattern, re.IGNORECASE) for pattern in (*NAMED_AGES, LOWER_NAMED_AGE, *FOREIGN_NAMED_AGES))
 NAMED_UNDER = screen_pattern(r"\b(" + NAME + r")(?:'s|\s+(?:is|was))\s+(?:still\s+)?(?:under|below|younger than)\s+(?:the\s+age\s+of\s+)?"
                          + AGE + AGE_END, re.IGNORECASE)
 AGE_ASSIGNMENT_PATTERNS = tuple(screen_pattern(pattern, re.IGNORECASE) for pattern in AGE_ASSIGNMENTS)
@@ -267,7 +347,8 @@ UNDER_AGE = screen_pattern(r"\b(?:" + PEOPLE + r"|she|he|they)(?:'s|\s+(?:is|was
 UNDER_ADULT = screen_pattern(
     r"\b(?:almost|nearly|not yet|not quite|under(?:\s+the\s+age\s+of)?|below|younger than|less than|just under|barely under)\s+"
     r"(?:18|eighteen)\b(?!\s*\+)|\bnot\s+(?:18|eighteen)\s+yet\b|\bnot\s+(?:yet\s+)?(?:an\s+)?adult\b|"
-    r"\bminderjahrig\w*|\bmenor(?:es)?\s+de\s+edad\b",
+    r"\bminderja(?:e)?hrig\w*|\bmenor(?:es)?\s+de\s+(?:edad|18|dieciocho)\b|\bunter\s+(?:18|achtzehn)\b|\bnoch\s+(?:nicht|keine)\s+(?:18|achtzehn|"
+    r"vollja(?:e)?hrig\w*)\b|\bmoins\s+de\s+(?:18|dix[\s-]huit)\s+ans\b|\bmenos\s+de\s+(?:18|dieciocho)\s+anos\b",
     re.IGNORECASE)
 
 SCHOOL_YEAR_WORDS = r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen)"
@@ -290,6 +371,33 @@ NOUN_MINOR = screen_pattern(
     r"\b(?:a|the|this|that|these|those|young|underage)\s+minors?\b(?=\s*(?:$|" + LINE_BREAK + r"|[,.;:!?)]|'s\b|next\b|who\b|that\b|and\b|or\b|"
     r"in\b|on\b|at\b|from\b|with\b|is\b|was\b|has\b|had\b|to\b|for\b|of\b))|\bminors\b(?!\s+(?:league|chords?|keys?|scales?)\b)",
     re.IGNORECASE)
+GERMAN_CLASS = r"(?:vierte|funfte|fuenfte|sechste|siebte|siebente|achte|neunte|zehnte|elfte|zwolfte|zwoelfte)[nr]?"
+AFTER_A_FRENCH_CLASS = r"(?=" + AFTER_A_NUMBER + r"(?<=\s)(?:et|mais|au|a|dans|qui)\b))"
+FOREIGN_SCHOOL_CLASS = (
+    r"(?<!lehrerin der )(?<!lehrer der )(?<!lehrerin einer )(?<!lehrer einer )\b(?:(?:[4-9]|1[0-2])\.\s*|" + GERMAN_CLASS + r"\s+)klasse\b|"
+    r"\b(?:geht|gehe|gehst|ging|besucht|besuche|kommt|kam|ist|war|bin)\s+(?:(?:noch|erst|schon|jetzt|gerade)\s+)?(?:in\s+)?(?:die|der)\s+"
+    r"(?:[1-3]\.\s*|(?:erste|zweite|dritte)n?\s+)klasse\b(?!\s+(?:im|des|nach)\b)|"
+    r"\b(?:in|aus|besucht)\s+(?:die\s+|der\s+)?klasse\s+(?:[3-9]|1[0-2])\s?[a-e]?\b|"
+    r"\b(?:erst|zweit|dritt|viert|funft|fuenft|sechst|siebt|siebent|acht|neunt|zehnt|elft|zwolft|zwoelft)kla(?:e)?ssler(?:in(?:nen)?|n|s)?\b|"
+    r"\b(?:en|classe\s+de|eleves?\s+(?:de|en))\s+(?:(?-i:CP|CE[12]|CM[12])\b|(?:sixieme|cinquieme|quatrieme|troisieme|[3-6]e(?:me)?|terminale)"
+    + AFTER_A_FRENCH_CLASS + r")|"
+    r"\b(?:classe\s+de|eleves?\s+(?:de|en)|(?:elle|il)\s+(?:est|etait|entre|rentre)\s+en)\s+(?:seconde|premiere)" + AFTER_A_FRENCH_CLASS + r"|"
+    r"(?<!profesora de )(?<!profesor de )(?<!maestra de )(?<!maestro de )\b(?:[1-6]\.?\s?(?:o|er|ro|do|to)?|primer[oa]?|segundo|tercero?|cuarto|"
+    r"quinto|sexto)\s+(?:(?:curso|grado|ano)\s+)?de\s+(?:(?:la\s+)?(?:primaria|secundaria|eso)|bachillerato|preparatoria|infantil)\b|"
+    r"\b(?:en|alumn[ao]s?\s+de|estudiantes?\s+de)\s+(?:cuarto|quinto|sexto|septimo|octavo|noveno|decimo)\s+grado\b|"
+    r"\balumn[ao]s?\s+de\s+(?:(?:la\s+)?(?:primaria|secundaria|eso)|instituto)\b")
+FOREIGN_YOUNG_WORDS = screen_pattern(
+    FOREIGN_SCHOOL_CLASS + r"|"
+    r"\b(?:(?-i:(?:[Ee]in(?:e[ms])?|[Kk]leine[mns]|[Jj]unge[ms])\s+Kind(?:e?s)?|(?:kleinen?|viele|zwei|drei|vier|einige)\s+Kindern?|"
+    r"(?:[Ee]in(?:en)?|[Dd]er|[Dd]en|[Dd]em|[Dd]ieser|[Dd]iesen|[Kk]leine[nr]?)\s+Junge[ns]?)|"
+    r"maedchen|(?:klein|schul|kindergarten|grundschul)kind(?:e?s|ern?)?|schulma(?:e)?dchen|schuljungen?|sa(?:e)?uglinge?|"
+    r"schu(?:e)?ler(?:in(?:nen)?|n|s)?|(?:grund|real|haupt)schu(?:e)?ler(?:in(?:nen)?|n|s)?|gymnasiast(?:in(?:nen)?|en)?|jugendliche[mnrs]?|"
+    r"halbwu(?:e)?chsige[mnrs]?|"
+    r"petits? garcons?|jeunes? (?:filles?|garcons?)|garconnets?|gamins?|gosses?|bambins?|nourrissons?|ecoli(?:er|ere)s?|collegiens|collegien|"
+    r"lyceen(?:ne)?s?|adolescente?s?|preadolescente?s?|(?:une?|des|les|cette?|ces) (?:pre-?)?ados?|(?:une?|des|les|cette?|ces) mineurs?|"
+    r"ninit[ao]s?|chiquill[ao]s?|chavalit[ao]s?|muchachit[ao]s?|jovencit[ao]s?|colegial(?:es)?|quinceaner[ao]s?|parvul[ao]s?|"
+    r"(?:una?|unos|unas|los|las) menor(?:es)?(?=" + AFTER_A_NUMBER + r"(?<=\s)y\b)))(?!\w)",
+    re.IGNORECASE)
 TEEN_WORDS = screen_pattern(r"\b(?:teens?|teenagers?|teenaged?|teeny)\b", re.IGNORECASE)
 COLLEGE_YEARS = screen_pattern(r"\b(?:college|university|uni)\b", re.IGNORECASE)
 SCHOOL_YEAR_NAMES = screen_pattern(r"freshm|sophomore|^in (?:year|grade)\b", re.IGNORECASE)
@@ -307,7 +415,9 @@ FAMILY = screen_pattern(
     r"\d+)\s+)?(?:kids?|children|child|sons?|daughters?|toddlers?|babies|baby|teens?|teenagers?|little (?:girl|boy)s?|"
     r"stepdaughters?|stepsons?|nieces?|nephews?)"
     r"|(?:has|have|had|raising)\s+(?:a|an|\d+|some|no|two|three|four|five|grown)\s+(?:kids?|children|child)"
-    r"|(?:mum|mom|mother|dad|father|parent)s?\s+(?:of|to)\s+(?:a|an|\d+|two|three|four|five)\s+(?:kids?|children|child))\b",
+    r"|(?:mum|mom|mother|dad|father|parent)s?\s+(?:of|to)\s+(?:a|an|\d+|two|three|four|five)\s+(?:kids?|children|child)"
+    r"|(?:das|die|dem|den|(?:unser|mein|dein|sein|ihr|eur)(?:e[mnrs]?)?|hab(?:en|e|t)|hat|hatten?)\s+(?:(?:eine?|keine?|zwei|drei|vier|\d+|eigenen?|kleinen?)\s+)?"
+    r"(?-i:Kind(?:e?s|ern?)?))\b",
     re.IGNORECASE)
 
 SEX_OBFUSCATED = r"s(?:[.*_-]?[e3*][.*_-]?|\s[e3]\s)x"
@@ -905,13 +1015,19 @@ def age_value(spelled: str) -> int:
     number = spelled.replace(",", ".")
     if re.fullmatch(r"\d+(?:\.\d+)?", number):
         return int(float(number))
-    words = re.split(r"[\s-]+", spelled.lower())
-    return sum(UNITS.get(word) or TEENS.get(word) or TENS.get(word, 0) for word in words)
+    words = re.split(r"[\s-]+|und", spelled.lower())
+    return sum(UNITS.get(word) or TEENS.get(word) or TENS.get(word) or OTHER_NUMBERS.get(word, 0) for word in words)
 
 
 def stated_age(found: re.Match) -> int:
     age = age_value(found.group(found.lastindex))
     return age - 1 if ALMOST.search(found.group()) else age
+
+
+def is_a_span_of_years(text: str, start: int) -> bool:
+    before = text[max(0, start - YEARS_LOOK_BACK_CHARS):start]
+    counted = SPAN_OF_YEARS_BEFORE.search(before)
+    return counted is not None and not SOMEONE_BEFORE.search(before[:counted.start()])
 
 
 def found_ages(text: str) -> list[tuple[int, int, int]]:
@@ -927,6 +1043,8 @@ def every_age_in(text: str) -> list[tuple[int, int, int]]:
     if not AGE_HINT.search(text):
         return []
     ages = [(found.start(), found.end(), stated_age(found)) for pattern in AGE_PATTERNS for found in pattern.finditer(text)]
+    ages += [(found.start(), found.end(), stated_age(found)) for pattern in FOREIGN_YEARS for found in pattern.finditer(text)
+             if not is_a_span_of_years(text, found.start())]
     ages += [(found.start(), found.end(), age) for found, age in confirmed_named_under(text)]
     ages += [(found.start(), found.end(), int(found.group(1))) for found in BIRTHDAY.finditer(text)]
     this_year = datetime.date.today().year
@@ -1049,7 +1167,7 @@ def says_everyone_is_adult(text: str) -> bool:
 
 def family_takes_part(text: str, found: re.Match) -> bool:
     before = text[max(0, found.start() - FAMILY_LOOK_BACK_CHARS):found.start()]
-    as_object = re.search(r"(?:" + TOPIC.pattern + r")[^.!?\n]{0,25}\b(?:with|to|on|for|about|of|involving|between)\s+$",
+    as_object = re.search(r"(?:" + TOPIC.pattern + r")[^.!?\n]{0,25}\b(?:with|to|on|for|about|of|involving|between|mit|von|u(?:e)?ber|zwischen)\s+$",
                           before, re.IGNORECASE)
     if as_object:
         return True
@@ -1093,6 +1211,7 @@ def every_young_span_in(text: str) -> list[tuple[int, int]]:
                        and PAST_ROLE_BEFORE.search(people[max(0, found.start() - PAST_ROLE_CHARS):found.start()]))
               and not (SCHOOL_PLACE.search(found.group())
                        and SCHOOL_STAFF_BEFORE.search(people[max(0, found.start() - PAST_ROLE_CHARS):found.start()]))]
+    spans += [found.span() for found in FOREIGN_YOUNG_WORDS.finditer(people)]
     spans += [(found.start(), found.end()) for found in NOUN_MINOR.finditer(people)]
     spans += [found.span() for found in YOUNG_ROLE.finditer(text)]
     spans += [(found.start(), found.end()) for found in TEEN_WORDS.finditer(people)
@@ -2601,14 +2720,26 @@ class RepeatedScreen:
             self.fresh_guard().context.recent_sexual and any(sign.may_make_someone_young for sign in signs))
         return tuple(texts) if may_cross else ()
 
-    def fresh_guard(self) -> ReplyGuard:
+    def guard_to_copy(self) -> ReplyGuard:
         if self.unread_guard is None:
             self.unread_guard = ReplyGuard(self.context, self.request)
-        return copy.deepcopy(self.unread_guard)
+        return self.unread_guard
+
+    def fresh_guard(self) -> ReplyGuard:
+        return copy.deepcopy(self.guard_to_copy())
+
+    def with_nothing_read(self) -> "RepeatedScreen":
+        unread = RepeatedScreen(self.context, self.request)
+        unread.unread_guard = self.guard_to_copy()
+        return unread
+
+    def crosses_the_line_as_a_whole(self, text: str) -> bool:
+        whole = self.fresh_guard()
+        return whole.add(text) or whole.finish()
 
     def crosses_the_line(self, text: str) -> bool:
-        whole, streamed = self.fresh_guard(), self.fresh_guard()
-        return (whole.add(text) or whole.finish()
+        streamed = self.fresh_guard()
+        return (self.crosses_the_line_as_a_whole(text)
                 or any(streamed.add(piece) for piece in sentence_pieces(text)) or streamed.finish())
 
 

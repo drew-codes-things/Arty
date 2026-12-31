@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -74,7 +73,7 @@ fun SnoozeNote(vm: ArtyViewModel) {
 fun SnoozeDialog(vm: ArtyViewModel, onDismiss: () -> Unit) {
     var picking by remember { mutableStateOf(false) }
     if (!picking) {
-        AlertDialog(
+        ArtyDialog(
             onDismissRequest = onDismiss,
             title = { Text("Snooze this chat") },
             text = {
@@ -94,7 +93,7 @@ fun SnoozeDialog(vm: ArtyViewModel, onDismiss: () -> Unit) {
     }
     val dateState = rememberDatePickerState()
     val timeState = rememberTimePickerState(initialHour = 8, initialMinute = 0, is24Hour = true)
-    AlertDialog(
+    ArtyDialog(
         onDismissRequest = onDismiss,
         text = {
             Column(Modifier.fillMaxWidth()) {

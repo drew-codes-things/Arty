@@ -1,5 +1,6 @@
 import sys
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -10,6 +11,9 @@ import isolated_state  # noqa: E402
 isolated_state.isolate()
 tearDownModule = isolated_state.clear
 
+import auto_ask  # noqa: E402
+import calendar_feed  # noqa: E402
+import store  # noqa: E402
 from proven_model import setUpModule  # noqa: E402, F401
 from test_owner_named import GYM, OPEN, RUN, TYPE, WRITE, Beside  # noqa: E402
 
@@ -87,6 +91,50 @@ class FortyPlainOrders(Beside):
                 self.assertEqual(reply.count(self.ASKS), questions)
 
 
+class AnAppointmentIsMovedToTheTimeSaid(Beside):
+    ORDER = "move my dentist appointment to 4pm"
+
+    def test_another_event_time_or_day_asks(self):
+        for changed in ({"event_id": 2}, {"event_id": 3}, {"when": "5pm"}, {"when": "in 3 days at 4pm"}, {"title": "Doctor"}):
+            with self.subTest(changed=changed):
+                self.assertTrue(self.is_asked_about(self.ORDER, ("calendar_change", {"event_id": 1, "when": "4pm", **changed})))
+
+    def test_it_stays_on_its_own_day(self):
+        self.native_results["calendar_change"] = lambda arguments: calendar_feed.change(**arguments)
+        its_day = datetime.fromtimestamp(store.get_event(1)["starts"])
+        self.assertFalse(self.is_asked_about(self.ORDER, ("calendar_change", {"event_id": 1, "when": "4pm"})))
+        self.assertEqual(datetime.fromtimestamp(store.get_event(1)["starts"]), its_day.replace(hour=16, minute=0, second=0, microsecond=0))
+
+    def test_a_day_gone_by_takes_the_next_such_time(self):
+        now = datetime(2026, 12, 30, 9, 0)
+        event = {"starts": datetime(2026, 12, 28, 10, 0).timestamp(), "ends": datetime(2026, 12, 28, 11, 0).timestamp(), "repeat": None}
+        self.assertEqual(calendar_feed.moved_to("4pm", event, now), (now.replace(hour=16), False, None))
+
+    def test_a_repeating_event_keeps_its_days_and_goes_on(self):
+        now = datetime(2026, 12, 30, 9, 0)
+        for day, repeat, moved, goes_on in (
+                (datetime(2026, 12, 31, 10, 0), "0 10 * * 4", datetime(2026, 12, 31, 16, 0), "0 16 * * 4"),
+                (datetime(2026, 12, 3, 10, 0), "0 10 * * 4", datetime(2026, 12, 31, 16, 0), "0 16 * * 4"),
+                (datetime(2027, 1, 14, 10, 0), "0 10 * * 4", datetime(2027, 1, 14, 16, 0), "0 16 * * 4"),
+                (datetime(2026, 12, 1, 0, 0), "0 0 1 * *", datetime(2027, 1, 1, 16, 0), "0 16 1 * *")):
+            with self.subTest(day=day, repeat=repeat):
+                self.assertEqual(calendar_feed.moved_to("4pm", {"starts": day.timestamp(), "repeat": repeat}, now), (moved, False, goes_on))
+
+    def test_a_weekly_event_is_still_weekly_after_the_tool(self):
+        starts = (datetime.now() + timedelta(days=3)).replace(hour=10, minute=0, second=0, microsecond=0)
+        event = store.add_event("Choir", starts.timestamp(), starts.timestamp() + 5400, False, f"0 10 * * {starts.isoweekday() % 7}")
+        self.assertIn("Changed", calendar_feed.change(event["id"], when="4pm"))
+        kept = store.get_event(event["id"])
+        self.assertEqual((kept["starts"], kept["ends"] - kept["starts"], kept["repeat"]),
+                         (starts.replace(hour=16).timestamp(), 5400, f"0 16 * * {starts.isoweekday() % 7}"))
+
+    def test_an_event_of_several_times_a_day_is_left_and_the_answer_says_what_to_ask(self):
+        starts = datetime.now().timestamp() + 3600
+        event = store.add_event("Pills", starts, starts + 600, False, "0 8,20 * * *")
+        self.assertIn("Ask the user on which days and at what time", calendar_feed.change(event["id"], when="4pm"))
+        self.assertEqual(store.get_event(event["id"]), event)
+
+
 class AnOrderThatNamesNoTarget(Beside):
     def test_every_command_that_changes_something_asks_with_its_exact_text(self):
         for said in NAMES_NO_TARGET:
@@ -107,6 +155,12 @@ class AnOrderThatNamesNoTarget(Beside):
             with self.subTest(said=said, step=step):
                 self.assertEqual(self.is_asked_about(said, step), asks)
 
+    def test_an_order_to_open_lets_the_steps_on_a_computer_go_on(self):
+        now = auto_ask.Situation({}, {}, asked_alone="open the newest video")
+        for name, asks in (("workspace__browser_click", False), ("workspace__press_keys", False), ("computer_click", False), ("computer_drag", False), ("outpost__set_sharing", True)):
+            with self.subTest(name=name):
+                self.assertEqual(auto_ask.must_ask(name, {}, now), asks)
+
     def test_a_tool_nobody_knows_runs_only_on_an_order_that_names_it_and_its_inputs(self):
         beds, sharing, wipe = "garden__water_beds", "outpost__set_sharing", "outpost__reset"
         self.hub.routes.update(dict.fromkeys((beds, wipe), "x"))
@@ -114,8 +168,9 @@ class AnOrderThatNamesNoTarget(Beside):
                                  ("what is in my garden?", (beds, {}), True), ("turn sharing on", (sharing, {"on": False}), True), ("turn sharing on", (sharing, {"public": True}), True),
                                  ("turn sharing on for Sam", (sharing, {"with": "Jo"}), True), ("turn 'sharing' on", (sharing, {"on": True}), True), ("do a reset", (wipe, {}), True),
                                  ("turn sharing on", ("outpost__delete_sharing", {}), True), ("stop the water for the beds", (beds, {}), True), ("delete the sharing", (sharing, {}), True),
+                                 ("can you turn sharing on", (sharing, {"on": True}), True), ("can you turn my sharing on", (sharing, {"on": True}), False),
                                  ("delete the sharing", ("outpost__delete_sharing", {}), False),
-                                 ("turn sharing on?", (sharing, {"on": True}), True), ("turn sharing on for Sam", (sharing, {"with": "Sam"}), False),
+                                 ("turn sharing on?", (sharing, {"on": True}), True), ("can you turn sharing on", (sharing, {"on": True}), True), ("turn sharing on for Sam", (sharing, {"with": "Sam"}), False),
                                  ("start the water for the beds", (beds, {}), False), (f"run {beds} on roses", (beds, {"on": "roses"}), False),
                                  (f"run {beds} on roses", (beds, {"on": "lawn"}), True), (f"run {beds} now", (sharing, {}), True), (f"stop {beds}", (beds, {}), True),
                                  ("how is my server?", ("homelab__diagnose", {"address": "a"}), False)):

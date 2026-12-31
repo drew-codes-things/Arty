@@ -1,11 +1,13 @@
 import { answerGuard, flashNewQuestion } from "./answerguard.js";
 import { cardDeck } from "./cardpager.js";
 import { fill, h, sectionHead, showToast } from "./dom.js";
+import { hiddenNote, marked } from "./hiddentext.js";
 import {
   COMPACTED_LINE, NO_SUMMARY_SHOWN, addedSince, sessionTitle,
   FINISHED_AFTER_MS, FIRST_POLL, activityOf, addEvent, addNote, diffTone, isNearBottom, markdownBlocks, newTranscript,
   nextPoll, openRequests, permissionPrompt, readableInput, sender, sessionDetails, sessionLine, stepLine, toolSummary, trimTranscript,
 } from "./remote.js";
+import { hideSignOnceSeen } from "./seentext.js";
 
 const WAIT_SECONDS = 20;
 const LIST_REFRESH_MS = 5000;
@@ -15,6 +17,7 @@ const ENDED_STATUSES = new Set([404, 410]);
 const NOT_ALLOWED = "This key can't control Arty CLI. Turn on Arty CLI for this device in starfire's Arty devices page.";
 const MISSED_NOTE = "Some lines were missed while this phone was behind. Showing from where the computer is now.";
 const ENDED_REASON = "This session has ended on the computer, so it can't take messages.";
+const MORE_TO_READ = "There is more to read. Scroll to see all of it.";
 const MAX_OPEN_REQUESTS = 20;
 const BUSY_PHASES = new Set(["working", "waiting"]);
 
@@ -62,7 +65,8 @@ function stepView() {
   const line = h("span");
   const input = h("pre", { class: "remote-step-input" });
   const output = h("pre", { class: "remote-step-output" });
-  const element = h("details", { class: "remote-step" }, h("summary", {}, line), input, output);
+  const note = h("div");
+  const element = h("details", { class: "remote-step" }, h("summary", {}, line), note, input, output);
   let shownInput = null;
   const update = (step) => {
     line.replaceChildren(step.failed ? `${stepLine(step)} (failed)` : stepLine(step));
@@ -71,7 +75,8 @@ function stepView() {
     if (readable !== shownInput) input.replaceChildren(...previewNodes(readable));
     shownInput = readable;
     input.hidden = !readable;
-    output.replaceChildren(step.output ?? "Still running...");
+    output.replaceChildren(marked(step.output ?? "Still running..."));
+    note.replaceChildren(...[hiddenNote(step.input, step.output)].filter(Boolean));
   };
   return { element, update };
 }
@@ -183,9 +188,12 @@ function permissionCard(api, sessionId, request, answered, readUpTo, onAnswered)
   buttons.push(h("button", { type: "button", class: "button primary", onclick: () => answer(true) }, "Allow"),
     h("button", { type: "button", class: "button", onclick: () => answer(false) }, "Deny"));
   const { heading, preview } = permissionPrompt(request);
-  const card = h("article", { class: "card status-waiting remote-permission" }, h("div", { class: "card-title" }, heading),
-    preview ? h("pre", { class: "remote-preview" }, previewNodes(preview)) : null,
-    h("div", { class: "row remote-answers" }, ...buttons), problem);
+  const question = h("div", { class: "card-title" }, heading);
+  const box = preview ? h("pre", { class: "remote-preview" }, previewNodes(preview)) : null;
+  const sign = h("p", { class: "notice" }, MORE_TO_READ);
+  const card = h("article", { class: "card status-waiting remote-permission" }, question,
+    hiddenNote(request.tool, request.text), box, sign, h("div", { class: "row remote-answers" }, ...buttons), problem);
+  hideSignOnceSeen(sign, question, box);
   return flashNewQuestion(card, buttons, guard);
 }
 
@@ -386,6 +394,7 @@ export async function renderComputers(container, api) {
     if (!isCurrent()) return;
     const cards = sessions.map((session) => h("article", { class: session.waiting_for?.length ? "card status-waiting" : "card" },
       h("div", { class: "card-title" }, sessionLine(session)),
+      hiddenNote(session.title, session.name, session.folder, session.model),
       session.waiting_for?.length ? h("div", { class: "card-meta" }, "Waiting for an answer") : null,
       h("div", { class: "row" }, h("button", { type: "button", class: "button small", onclick: () => {
         fill(container, sectionHead("Computers"), page);

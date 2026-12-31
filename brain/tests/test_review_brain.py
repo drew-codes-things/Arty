@@ -28,6 +28,7 @@ import agent_loop  # noqa: E402
 import alerts  # noqa: E402
 import archive  # noqa: E402
 import background_tasks  # noqa: E402
+import click_rules  # noqa: E402
 import connections  # noqa: E402
 import native_calls  # noqa: E402
 import scheduler  # noqa: E402
@@ -204,7 +205,7 @@ class FakeHub:
     def call(self, name, arguments, limit=0):
         self.calls.append(name)
         if name == "workspace__browser_listed":
-            return json.dumps({"url": self.page.rpartition(" | ")[2], "names": self.names, "kinds": dict.fromkeys(self.names, "a+opens-a-page")})
+            return json.dumps({"url": self.page.rpartition(" | ")[2], "names": self.names, "kinds": dict.fromkeys(self.names, "a+opens-a-page"), "ties": click_rules.TIES})
         return self.page if name == "workspace__browser_read" else "done"
 
 

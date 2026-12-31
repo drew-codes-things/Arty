@@ -40,6 +40,7 @@ import later_queue  # noqa: E402
 import memory_control  # noqa: E402
 import memory_facts  # noqa: E402
 import memory_questions  # noqa: E402
+import message_source  # noqa: E402
 import mood_notes  # noqa: E402
 import online_typed  # noqa: E402
 import own_words  # noqa: E402
@@ -49,10 +50,13 @@ import pc_jobs  # noqa: E402
 import person_memory  # noqa: E402
 import phone  # noqa: E402
 import policy  # noqa: E402
+import reply_rules  # noqa: E402
 import schedules  # noqa: E402
 import spoken_answer  # noqa: E402
 import tryouts  # noqa: E402
+import turn_manner  # noqa: E402
 import turn_sources  # noqa: E402
+import short_yes  # noqa: E402
 import who_typed  # noqa: E402
 import writing_voice  # noqa: E402
 from proven_model import setUpModule  # noqa: E402, F401
@@ -61,7 +65,7 @@ from test_passed_on_changes import CHANGES, SEEN  # noqa: E402
 
 NOTE = {"role": "system", "content": person_memory.OTHER_PERSON_NOTE}
 APP_NOTE = "\n\n<context>the phone is at 54% battery and charging</context>"
-APPS = ("android", "desktop", "ios", "phone", "voice")
+APPS = ("android", "desktop", "ios", "phone", "voice", "web")
 OTHER_CLIENTS = {"later", "arty-check-in"}
 REASON = "restarting CT 103"
 CARD = policy.approval_question(REASON)
@@ -167,8 +171,15 @@ class TheSplit(unittest.TestCase):
         self.assertEqual((arty_bot.VOUCHED_FOR_FIELD, arty_bot.OTHER_PERSON_NOTE, arty_bot.NO_WORDS),
                          (online_typed.VOUCHED_FOR, who_typed.OTHER_PERSON_NOTE, who_typed.NO_WORDS))
 
+    def test_the_bots_know_the_same_yes_as_the_brain(self):
+        for name in ("A_YES", "SIGN_ENDINGS", "SENT_AS_A_STICKER", "MOST_YES_CHARS"):
+            self.assertEqual(getattr(arty_bot, name), getattr(short_yes, name), name)
+        for text in ("yes", "Ja, bitte!", "\U0001f44d\U0001f3fd", "\U0001f44d (sent as a sticker)", "that\u2019s fine", "", "no", "yes " * 30, "yes, the blue one"):
+            with self.subTest(text=text):
+                self.assertEqual(arty_bot.is_a_yes(text), short_yes.is_a_yes(text))
 
-TAKES_WORDS_BUT_HAS_NO_TOOLS = frozenset({"home_voice.py", "told_words.py", "voice_help.py"})
+
+TAKES_WORDS_BUT_HAS_NO_TOOLS = frozenset({"home_voice.py", "told_words.py", "voice_help.py", "voice_talk.py"})
 
 
 class EveryRoute(ScriptedWorld):
@@ -182,6 +193,13 @@ class EveryRoute(ScriptedWorld):
         found = {name for path in self.sources() for name in CLIENT_NAMED.findall(path.read_text(encoding="utf-8", errors="replace"))}
         self.assertEqual(found - OTHER_CLIENTS, who_typed.BOT_CLIENTS | (set(APPS) - {"phone"}))
         self.assertIn(phone.PHONE_CLIENT, APPS)
+
+    def test_the_start_page_may_do_no_more_than_the_phone_page(self):
+        for lists in ((phone.PHONE_CLIENTS, phone.DEVICE_ACTION_CLIENTS, phone.CAMERA_CLIENTS), (reply_rules.NOTE_CLIENTS, turn_manner.TYPING_CLIENTS, turn_manner.SPEAKING_CLIENTS)):
+            for names in lists:
+                with self.subTest(names=sorted(names)):
+                    self.assertLessEqual("web" in names, "phone" in names)
+        self.assertNotEqual(message_source.DESKTOP_CLIENT, "web")
 
     def test_every_chat_bot_has_to_vouch(self):
         bots = {path.parent.name for path in (REPO / "chat-bots").glob("*/arty_*.py")} - {"shared"}

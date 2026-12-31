@@ -3,14 +3,20 @@ import re
 import sqlite3
 
 import auto_ask
+import kept_origin
+import message_source
 import personal
 import private_saves
+import prompting
 import risky_plan
 import turn_sources
+import who_typed
 
 log = logging.getLogger("brain")
 
 TOOL, FINDS_NOTES, SAVES_A_NOTE = "note_delete", "note_search", "note_save"
+KEEPS_ENTRIES = frozenset({"list_add", "calendar_add", "calendar_change"})
+KEEPS_WORDS = KEEPS_ENTRIES | {SAVES_A_NOTE}
 SHOWN_NOTE_CHARS = 80
 SHOWN_NUMBER = re.compile(r"^#(\d+) \(", re.MULTILINE)
 DELETION = re.compile(r"\b(?:delete|remove|bin|erase|scrap|get rid of|throw away)\b(?P<what>(?=[^.!?;\n]*\bnotes?\b)[^.!?;\n]*)", re.IGNORECASE)
@@ -56,7 +62,21 @@ def has_read_more_than_notes(now: auto_ask.Situation) -> bool:
     return bool(turn_sources.outside_kinds([name for name in now.names() if name != FINDS_NOTES], now.rules))
 
 
+def holds_a_quote(now: auto_ask.Situation) -> bool:
+    return now.holds_a_quote or any(who_typed.split(message).quotes for message in now.messages if message.get("role") == "user")
+
+
+def takes_words_from_recent_chats(given: str, now: auto_ask.Situation) -> bool:
+    recent = now.remembered.partition(prompting.RECENT_HEADING)[2]
+    return bool(kept_origin.telling_words(given) & kept_origin.telling_words(recent) - auto_ask.typed_words(now))
+
+
 def saves_outside_text(name: str, arguments: dict, now: auto_ask.Situation) -> bool:
+    if name in KEEPS_ENTRIES:
+        given = " ".join(str(part.value) for part in message_source.arguments_fields(arguments))
+        may_be_steered = now.is_passed_on or now.is_a_job or bool(auto_ask.looking_at(arguments, now).outside()) or holds_a_quote(now) \
+            or takes_words_from_recent_chats(given, now)
+        return may_be_steered and auto_ask.says_more_than_the_user(given, now)
     return name == SAVES_A_NOTE and has_read_more_than_notes(now) and auto_ask.says_more_than_the_user(arguments.get("text"), now)
 
 

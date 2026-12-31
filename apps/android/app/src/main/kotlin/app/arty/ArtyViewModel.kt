@@ -3,6 +3,9 @@ package app.arty
 import android.app.Application
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
@@ -19,6 +22,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import android.util.Log
@@ -58,12 +63,21 @@ import app.arty.core.WaitCheck
 import app.arty.core.Problem
 import app.arty.core.HeldWatcher
 import app.arty.core.LaterItem
+import app.arty.core.LaterJob
+import app.arty.core.LiveCamera
+import app.arty.core.LiveCameraState
+import app.arty.core.LiveCameraWords
+import app.arty.core.LiveLens
+import app.arty.core.LivePage
+import app.arty.core.LiveSending
+import app.arty.core.SignRoom
+import app.arty.core.SmallPicture
+import app.arty.core.withLiveLine
 import app.arty.core.ShareLink
 import app.arty.core.ShareView
 import app.arty.core.LearnedFact
 import app.arty.core.Ratings
 import app.arty.core.ReplyMode
-import app.arty.core.OpenSteps
 import app.arty.core.ReplySteps
 import app.arty.core.Timeline
 import app.arty.core.RatingOutcome
@@ -79,6 +93,7 @@ import app.arty.core.AnswerWait
 import app.arty.core.ChatWait
 import app.arty.core.MemoryEntity
 import app.arty.core.MemoryText
+import app.arty.core.MemoryOrigins
 import app.arty.core.MemoryTextDoc
 import app.arty.core.MemoryTextSave
 import app.arty.core.MemoryVersion
@@ -102,14 +117,19 @@ import app.arty.data.Retries
 import app.arty.phone.InstalledApp
 import app.arty.phone.ScreenService
 import app.arty.phone.ScreenSwitch
+import app.arty.data.MessageIdentity
 import app.arty.data.identity
 import app.arty.data.StoredMessage
 import app.arty.notify.Announcements
 import app.arty.notify.CheckInCalls
 import app.arty.notify.LiveConnection
 import app.arty.core.PhoneAction
+import app.arty.core.PhonePower
 import app.arty.core.ArtyClient
+import app.arty.phone.PhoneCamera
+import app.arty.phone.PhoneSenses
 import app.arty.ui.ArtyMedia
+import app.arty.ui.PhoneEar
 import app.arty.ui.speakableText
 import app.arty.widget.ArtyWidget
 import kotlinx.coroutines.Dispatchers
@@ -132,6 +152,25 @@ import java.util.UUID
 /** A file picked for the next message. [attachment] is set once it has uploaded; [error] if that failed. */
 data class PendingFile(val key: String, val name: String, val attachment: Attachment? = null, val error: String? = null) {
     val uploading: Boolean get() = attachment == null && error == null
+}
+
+private const val UNKNOWN_READING = -1
+
+private fun powerOf(status: Int, plugged: Int): PhonePower? = when (status) {
+    BatteryManager.BATTERY_STATUS_CHARGING -> PhonePower.CHARGING
+    BatteryManager.BATTERY_STATUS_FULL -> if (plugged < 0) null else if (plugged > 0) PhonePower.CHARGING else PhonePower.ON_BATTERY
+    BatteryManager.BATTERY_STATUS_DISCHARGING, BatteryManager.BATTERY_STATUS_NOT_CHARGING ->
+        if (plugged > 0) PhonePower.PLUGGED_IN else PhonePower.ON_BATTERY
+    else -> null
+}
+
+internal fun batteryNoteOf(state: Intent?): String {
+    fun read(name: String) = state?.getIntExtra(name, UNKNOWN_READING) ?: UNKNOWN_READING
+    val level = read(BatteryManager.EXTRA_LEVEL)
+    val scale = read(BatteryManager.EXTRA_SCALE)
+    val power = powerOf(read(BatteryManager.EXTRA_STATUS), read(BatteryManager.EXTRA_PLUGGED))
+    if (level < 0 || scale <= 0 || power == null) return ""
+    return batteryNote(level * 100 / scale, power)
 }
 
 /** Everything the screens show, and every action they can take. Network calls run on the IO dispatcher. */
@@ -177,6 +216,49 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
             Cancellable { timer.cancel() }
         },
     )
+    var isSignRoomTaken by mutableStateOf(false); private set
+    val signRoom = SignRoom(
+        schedule = { delayMs, work ->
+            val timer = viewModelScope.launch { delay(delayMs); work() }
+            Cancellable { timer.cancel() }
+        },
+        onChange = { isTaken ->
+            isSignRoomTaken = isTaken
+            Announcements.isQuiet = isTaken
+        },
+    )
+    private val phone = PhoneSenses(application)
+    private val lens = LiveLens(PhoneCamera(application), phone::clockMs)
+    val live = LiveCamera(
+        brain = client,
+        eye = lens,
+        ear = PhoneEar(application),
+        phone = phone,
+        page = LiveOnPage(),
+        room = signRoom,
+        inBackground = { work -> viewModelScope.launch(Dispatchers.IO) { work() } },
+        onMain = { work -> viewModelScope.launch(Dispatchers.Main) { work() } },
+        schedule = { delayMs, work ->
+            val timer = viewModelScope.launch { delay(delayMs); work() }
+            Cancellable { timer.cancel() }
+        },
+    )
+    private inner class LiveOnPage : LivePage {
+        override fun show(state: LiveCameraState) { liveState = state }
+        override fun showPreview(picture: SmallPicture?) {
+            livePreview = picture?.let { Bitmap.createBitmap(it.colours, it.width, it.height, Bitmap.Config.ARGB_8888).asImageBitmap() }
+        }
+        override fun showWords(words: String?) { liveWords = words }
+        override fun say(notice: String) { this@ArtyViewModel.notice = notice }
+        override fun hush() = stopTheAnswer()
+        override fun openChat(): String? = ChatIds.plain(current.id)
+        override fun addLine(text: String) = keepLiveLine(text)
+        override fun send(heard: String, sending: LiveSending) { this@ArtyViewModel.send(heard, spoken = true, heardIn = sending) }
+    }
+    var liveState by mutableStateOf(LiveCameraState()); private set
+    var liveWords by mutableStateOf<String?>(null); private set
+    var livePreview by mutableStateOf<ImageBitmap?>(null); private set
+    var isLiveOffered by mutableStateOf(false); private set
     private val inFlight = InFlight<String>()
     private val store = ConversationStore(application.filesDir)
     private val prefs = application.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -192,7 +274,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     var busyLine by mutableStateOf<String?>(null); private set
     var liveSteps by mutableStateOf<Timeline?>(null); private set
     var countedFrom by mutableStateOf<Long?>(null); private set
-    var openSteps by mutableStateOf<OpenSteps?>(null); private set
+    val openedSteps = OpenedSteps(client::stepDetails, client::stepSentences)
     var autoSpeak by mutableStateOf(prefs.getBoolean(PREF_AUTO_SPEAK, false)); private set
     private var askedThinking = false
     var replyMode by mutableStateOf(ReplyMode.stored(prefs.getString(PREF_REPLY_MODE, null))); private set
@@ -312,6 +394,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         foreground = onScreen
         watchHeld { setForeground(onScreen) }
         if (onScreen) Announcements.clearReply(getApplication())
+        if (onScreen) offerLive()
         following?.cancel()
         // With instant notifications on, the live connection already follows the feed.
         following = if (!onScreen || instantNotifications) null else viewModelScope.launch(Dispatchers.IO) {
@@ -330,6 +413,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     var tasks by mutableStateOf<List<ArtyTask>>(emptyList()); private set
     var schedules by mutableStateOf<List<Schedule>>(emptyList()); private set
     var memory by mutableStateOf<List<MemoryEntity>>(emptyList()); private set
+    var memoryOrigins by mutableStateOf(MemoryOrigins()); private set
     var learned by mutableStateOf<List<LearnedFact>>(emptyList()); private set
     var learnedNext by mutableStateOf<Int?>(null); private set
     var learnedFailed by mutableStateOf(false); private set
@@ -338,6 +422,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     private val waitCheck = WaitCheck()
     private var waitCheckJob: Job? = null
     var later by mutableStateOf<List<LaterItem>>(emptyList()); private set
+    var laterJobs by mutableStateOf<List<LaterJob>>(emptyList()); private set
     var shares by mutableStateOf<List<ShareLink>>(emptyList()); private set
     var madeShares by mutableStateOf<Map<String, ShareLink>>(emptyMap()); private set
     var calendar by mutableStateOf<List<CalendarEvent>>(emptyList()); private set
@@ -392,7 +477,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- chat ----
 
-    fun send(text: String, spoken: Boolean = false) {
+    fun send(text: String, spoken: Boolean = false, heardIn: LiveSending? = null) {
         val message = text.trim()
         if (thinkingSince != null || pendingFiles.any { it.uploading }) return
         Outbox.blockReason(heldMessage()?.delivery)?.let { notice = it; return }
@@ -405,7 +490,24 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         val asked = StoredMessage("user", message, System.currentTimeMillis(), attachments = attachments, turnId = UUID.randomUUID().toString(),
             delivery = Delivery.SENDING)
         update(current.copy(title = title, messages = current.messages + asked))
-        startTurn()
+        startTurn(heardIn)
+    }
+
+    private fun offerLive() = viewModelScope.launch {
+        isLiveOffered = try {
+            withContext(Dispatchers.IO) { client.liveCamera().isEnabled } && lens.sides().isNotEmpty()
+        } catch (error: ArtyException) {
+            false
+        }
+    }
+
+    fun startLive() {
+        ChatIds.plain(current.id)?.let(live::ask)
+    }
+
+    private fun keepLiveLine(text: String) {
+        val line = StoredMessage("assistant", text, System.currentTimeMillis(), noRating = true)
+        update(current.copy(messages = withLiveLine(current.messages, line, isLastOpen = thinkingSince != null || heldMessage() != null)))
     }
 
     // ---- files ----
@@ -596,13 +698,11 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         if (current.messages.lastOrNull()?.role == "user") startTurn()
     }
 
-    private fun deviceNote(): String {
-        val battery = getApplication<Application>().getSystemService(Context.BATTERY_SERVICE) as? BatteryManager ?: return ""
-        val percent = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it != Int.MIN_VALUE }
-        return batteryNote(percent, battery.isCharging)
-    }
+    private fun deviceNote(): String =
+        batteryNoteOf(getApplication<Application>().registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)))
 
-    private fun startTurn() {
+    private fun startTurn(heardIn: LiveSending? = null) {
+        live.dropWords()
         val recent = recentWindow(current.messages.filterNot { it.failed }, HISTORY_MESSAGES, HISTORY_STEP) { it.role == "user" }
             .map { ChatMessage(it.role, it.content, it.attachments, sentSeconds(it.time), it.isTyped) }
         val noted = withDeviceNote(if (inCall) listOf(ChatMessage("system", CALL_INSTRUCTIONS)) + recent else recent, deviceNote())
@@ -617,12 +717,13 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         val turnId = current.messages.lastOrNull()?.turnId
         val isSpoken = speakNextReply || inCall
         val workApps = if (mayTellApps) ScreenSwitch.tickedNames(getApplication()) else null
+        val liveSession = ChatIds.plain(conversationId)?.let(live::sessionFor)
         waitJob = viewModelScope.launch {
             val jobId = try {
                 withContext(Dispatchers.IO) { client.startChat(history, current.model, ChatIds.plain(conversationId), turnMode,
-                    ConfidenceSetting.forTurn(confidenceOn, confidencePercent), turnId, workApps, isSpoken) }
+                    ConfidenceSetting.forTurn(confidenceOn, confidencePercent), turnId, workApps, liveSession, heardIn, isSpoken) }
             } catch (error: ArtyException) {
-                failStart(conversationId, error)
+                failStart(conversationId, error, mayGoLater = heardIn == null)
                 return@launch
             }
             acknowledge(jobId, turnMode.thinks)
@@ -649,9 +750,9 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         update(current.copy(messages = withLastMessage { if (it.role == "user") it.withHandover(null) else it }, pendingJobId = jobId, pendingThinking = thinks))
     }
 
-    private fun failStart(conversationId: String, error: ArtyException) {
+    private fun failStart(conversationId: String, error: ArtyException, mayGoLater: Boolean) {
         val asked = current.messages.lastOrNull()
-        val kind = Outbox.classifyFailure(error, System.currentTimeMillis() - (asked?.time ?: System.currentTimeMillis()))
+        val kind = Outbox.classifyFailure(error, System.currentTimeMillis() - (asked?.time ?: System.currentTimeMillis()), mayGoLater)
         if (kind == null || asked?.role != "user") {
             finishTurn(conversationId, StoredMessage("assistant", error.message ?: "Something went wrong.", System.currentTimeMillis(), failed = true))
             return
@@ -669,7 +770,6 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         turnChanged()
         thinkingPick = null
         clearLiveReply()
-        openSteps = openSteps.takeUnless { it == OpenSteps.Running }
         scheduleOutbox()
     }
 
@@ -720,6 +820,10 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 viewModelScope.launch(Dispatchers.Main) { flushOutbox(force = true) }
+            }
+
+            override fun onLost(network: Network) {
+                viewModelScope.launch(Dispatchers.Main) { live.networkLost() }
             }
         }
         try {
@@ -827,7 +931,6 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
             thinkingPick = null
             val readOutEarly = spokenEarly
             clearLiveReply()
-            openSteps = ReplySteps.settle(openSteps, reply.time, reply.timeline)
             if (speakNextReply && (!reply.failed || inCall)) {
                 // The answer starts with what was already read out, so only the rest is still to say.
                 if (readOutEarly.isNotEmpty() && reply.content.startsWith(readOutEarly)) speakMore(reply.content.removePrefix(readOutEarly))
@@ -868,20 +971,6 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         spokenEarly = ""
         liveSteps = null
         countedFrom = null
-    }
-
-    fun openStepsSheet(steps: OpenSteps) {
-        openSteps = steps
-    }
-
-    fun closeStepsSheet() {
-        openSteps = null
-    }
-
-    val shownSteps: Timeline? get() = when (val open = openSteps) {
-        OpenSteps.Running -> liveSteps
-        is OpenSteps.Reply -> current.messages.firstOrNull { it.role == "assistant" && it.time == open.time }?.timeline
-        null -> null
     }
 
     private fun watchHeld(change: HeldWatcher.() -> Unit) {
@@ -972,35 +1061,35 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         message.role, message.content, message.failed, message.noRating, current.model, message.report?.model?.ifBlank { null }, models, modelsKnown,
     )
 
-    private fun ratingKey(conversationId: String, message: StoredMessage) = "rate:$conversationId:${message.identity().hashCode()}"
+    private fun ratingKey(conversationId: String, message: StoredMessage) = ratingKey(conversationId, message.identity())
+
+    private fun ratingKey(conversationId: String, message: MessageIdentity) = "rate:$conversationId:${message.hashCode()}"
 
     fun ratingBusy(index: Int): Boolean =
         current.messages.getOrNull(index)?.let { ratingsBusy.contains(ratingKey(current.id, it)) } ?: false
 
     private var ratingsBusy by mutableStateOf(emptySet<String>())
+    val openReason = OpenReason()
 
-    fun rate(index: Int, value: String) {
-        val conversationId = current.id
-        val reply = current.messages.getOrNull(index) ?: return
-        val asked = current.messages.take(index).lastOrNull { it.role == "user" }?.content
-        val target = reply.identity()
-        val key = ratingKey(conversationId, reply)
+    fun reasonAskedFor(index: Int): RatingReason? =
+        openReason.under(current.id, current.messages.getOrNull(index)?.identity())
+
+    fun sendReason(asked: RatingReason) {
+        val reason = openReason.typed.trim().ifEmpty { return openReason.close() }
+        whileRating(asked.conversationId, asked.target) {
+            val outcome = withContext(Dispatchers.IO) { client.rate(asked.reply, asked.rating, asked.question, reason) }
+            notice = if (outcome == RatingOutcome.Refused) Ratings.REFUSED else Ratings.REASON_KEPT
+            openReason.closeAfter(asked)
+        }
+    }
+
+    private fun whileRating(conversationId: String, target: MessageIdentity, step: suspend () -> Unit) {
+        val key = ratingKey(conversationId, target)
         if (!inFlight.tryStart(key)) return
         ratingsBusy = ratingsBusy + key
         viewModelScope.launch {
             try {
-                if (reply.rating == value) {
-                    reply.ratingId?.let { id -> withContext(Dispatchers.IO) { client.removeRating(id) } }
-                    patchMessage(conversationId, target) { it.copy(rating = null, ratingId = null) }
-                    return@launch
-                }
-                when (val outcome = withContext(Dispatchers.IO) { client.rate(reply.ratedText ?: reply.content, value, asked) }) {
-                    RatingOutcome.Refused -> {
-                        patchMessage(conversationId, target) { it.copy(rating = null, ratingId = null, noRating = true) }
-                        notice = "Arty can't keep a rating for this reply."
-                    }
-                    is RatingOutcome.Saved -> patchMessage(conversationId, target) { it.copy(rating = value, ratingId = outcome.id) }
-                }
+                step()
             } catch (error: ArtyException) {
                 notice = if (error.accessLapsed) Problem.ACCESS_LAPSED else Problem.text(error, "keep that rating")
             } finally {
@@ -1010,7 +1099,33 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun patchMessage(conversationId: String, target: app.arty.data.MessageIdentity, change: (StoredMessage) -> StoredMessage) {
+    fun rate(index: Int, value: String) {
+        val conversationId = current.id
+        val reply = current.messages.getOrNull(index) ?: return
+        val asked = current.messages.take(index).lastOrNull { it.role == "user" }?.content
+        val target = reply.identity()
+        whileRating(conversationId, target) {
+            if (openReason.isAbout(target)) openReason.close()
+            if (reply.rating == value) {
+                reply.ratingId?.let { id -> withContext(Dispatchers.IO) { client.removeRating(id) } }
+                patchMessage(conversationId, target) { it.copy(rating = null, ratingId = null) }
+                return@whileRating
+            }
+            val rated = reply.ratedText ?: reply.content
+            when (val outcome = withContext(Dispatchers.IO) { client.rate(rated, value, asked) }) {
+                RatingOutcome.Refused -> {
+                    patchMessage(conversationId, target) { it.copy(rating = null, ratingId = null, noRating = true) }
+                    notice = Ratings.REFUSED
+                }
+                is RatingOutcome.Saved -> {
+                    patchMessage(conversationId, target) { it.copy(rating = value, ratingId = outcome.id) }
+                    openReason.ask(RatingReason(conversationId, target, rated, asked, value))
+                }
+            }
+        }
+    }
+
+    private fun patchMessage(conversationId: String, target: MessageIdentity, change: (StoredMessage) -> StoredMessage) {
         val outcome = MessagePatch.apply(store, current, conversationId, target, change) ?: return
         if (outcome.isCurrent) update(outcome.conversation) else conversations = outcome.conversations
     }
@@ -1029,8 +1144,9 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         turnChanged()
         thinkingPick = null
         clearLiveReply()
-        openSteps = null
+        openedSteps.forget()
         current = Conversation(model = newChatModel())
+        live.keepTo(ChatIds.plain(current.id))
         prefs.edit().remove(PREF_LAST_CHAT).apply()
     }
 
@@ -1049,8 +1165,9 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         turnChanged()
         thinkingPick = null
         clearLiveReply()
-        openSteps = null
+        openedSteps.forget()
         current = conversation
+        live.keepTo(ChatIds.plain(current.id))
         prefs.edit().putString(PREF_LAST_CHAT, conversation.id).apply()
         conversation.pendingJobId?.let { jobId ->
             askedThinking = conversation.pendingThinking
@@ -1154,6 +1271,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     private var callReports: Job? = null
 
     fun startCall() {
+        live.keepTo(null)
         inCall = true
         CheckInCalls.beginArtyCall(getApplication())
         callReports?.cancel()
@@ -1289,7 +1407,10 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     init {
         // New announcements (from the live feed or the background check) go straight into the list.
         Announcements.onFresh = { fresh ->
-            viewModelScope.launch(Dispatchers.Main) { updates = (fresh.reversed() + updates).distinctBy { it.id }.take(MAX_UPDATES) }
+            viewModelScope.launch(Dispatchers.Main) {
+                updates = (fresh.reversed() + updates).distinctBy { it.id }.take(MAX_UPDATES)
+                if (live.isOn) notice = LiveCameraWords.inUpdates(fresh.last().title)
+            }
         }
         viewModelScope.launch {
             try {
@@ -1434,7 +1555,10 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         calendar = withContext(Dispatchers.IO) { client.calendar(CALENDAR_DAYS) }
     }
 
-    fun refreshMemory() = load { memory = withContext(Dispatchers.IO) { client.memory() } }
+    fun refreshMemory() = load {
+        memory = withContext(Dispatchers.IO) { client.memory() }
+        loadMemoryOrigins()
+    }
 
     private fun changeMemory(done: String, change: () -> String?) = load {
         try {
@@ -1451,6 +1575,15 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
             memory = withContext(Dispatchers.IO) { client.memory() }
         } catch (error: ArtyException) {
             showQuietly(error, "load what it remembers")
+        }
+        loadMemoryOrigins()
+    }
+
+    private suspend fun loadMemoryOrigins() {
+        memoryOrigins = try {
+            withContext(Dispatchers.IO) { client.memoryOrigins() }
+        } catch (error: ArtyException) {
+            MemoryOrigins()
         }
     }
 
@@ -1484,13 +1617,51 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         if (!inFlight.tryStart(LATER_KEY)) return
         load {
             try {
-                later = withContext(Dispatchers.IO) { client.later() }
+                loadLater()
                 quietNotices.reset()
             } catch (error: ArtyException) {
                 showQuietly(error, "load the answer later list")
             } finally {
                 inFlight.finish(LATER_KEY)
             }
+        }
+    }
+
+    private suspend fun loadLater() {
+        val page = withContext(Dispatchers.IO) { client.later() }
+        later = page.items
+        laterJobs = page.jobs
+    }
+
+    fun answerNext(item: LaterItem) = changeLater("front:${item.id}", "move that to the front") {
+        client.answerNext(item.id)
+        "Moved to the front"
+    }
+
+    fun cancelJob(job: LaterJob) = changeLater("cancel-job:${job.id}", "cancel that") {
+        client.decideTask(job.id, "cancel")
+        "Cancelled."
+    }
+
+    private fun changeLater(key: String, whatFailed: String, change: () -> String) {
+        if (!inFlight.tryStart(key)) return
+        load {
+            try {
+                notice = withContext(Dispatchers.IO) { change() }
+            } catch (error: ArtyException) {
+                notice = Problem.text(error, whatFailed)
+            } finally {
+                inFlight.finish(key)
+            }
+            reloadLater()
+        }
+    }
+
+    private suspend fun reloadLater() {
+        try {
+            loadLater()
+        } catch (error: ArtyException) {
+            showQuietly(error, "load the answer later list")
         }
     }
 
@@ -1505,11 +1676,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 inFlight.finish("cancel:${item.id}")
             }
-            try {
-                later = withContext(Dispatchers.IO) { client.later() }
-            } catch (error: ArtyException) {
-                showQuietly(error, "load the answer later list")
-            }
+            reloadLater()
         }
     }
 
@@ -1689,6 +1856,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         screenReadings.forget()
+        live.close()
         networkCallback?.let { getApplication<Application>().getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(it) }
         Announcements.onFresh = null
         CheckInCalls.endArtyCall()

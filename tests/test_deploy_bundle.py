@@ -1,3 +1,4 @@
+import fcntl
 import hashlib
 import json
 import os
@@ -5,13 +6,36 @@ import re
 import subprocess
 import tarfile
 import tempfile
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+ADD_ON_GOES_FIRST = "deploy the add-on first (brain/local_addon/deploy.sh), then the brain (deploy.sh)"
+WHATSAPP = ROOT / "chat-bots" / "whatsapp"
+LINKED_ROUTE_FILES = ["linked_route.py", "whatsapp_helper.py", "whatsapp_linking.py",
+                      *(f"linked_helper/{name}" for name in ("account.go", "connection.go", "frames.go", "go.mod", "go.sum", "linking.go",
+                                                             "main.go", "messages.go", "service.go"))]
+OLD_PAGES = ("ios", "ios.new", "ios.old", "start.old", "authorise.old")
+SECONDS_FOR_THE_LOCK = 20
+KEPT_FOLDERS = ("beta/ios", "beta/quest")
+NEW_START_PAGE = b"<title>Arty is running</title>"
+FAKE_SYSTEMCTL = """#!/bin/bash
+shift
+result=3
+for unit in "$@"; do
+  [ "$unit" != --quiet ] || continue
+  if [ "$unit" = "$STOPPED" ]; then echo failed; else echo active; result=0; fi
+done
+exit $result
+"""
 FAKE_SSH = """#!/bin/bash
 printf '%s\\n' "$*" >> "$LOG_DIR/ssh.log"
 case "$*" in
+  *arty-deploy.lock*) echo "${LOCK_SAYS-free}"; exec cat > /dev/null ;;
   *"python3 -I -"*) echo "${COOKIE_ROWS-0}"; cat > /dev/null; exit "${COOKIE_EXIT:-0}" ;;
   *"mktemp -d"*) echo /tmp/tmp.Fake5678 ;;
   *mktemp*) echo /tmp/tmp.Fake1234.tgz ;;
@@ -29,33 +53,116 @@ printf '%s\\n' "$destination" >> "$LOG_DIR/scp.log"
 cp "${sources[0]}" "$LOG_DIR/copy$count"
 exit 0
 """
+HOST_SSH = """#!/bin/bash
+shift
+case "$*" in
+  *arty-deploy.lock*) exec bash -c "${*//\\/run\\/arty-deploy.lock/$PUFFER_DIR/deploy.lock}" ;;
+  *"$PUFFER_DIR"*) exec bash -c "$*" ;;
+  *"mktemp -d"*) echo /tmp/tmp.Fake5678 ;;
+  *mktemp*) echo /tmp/tmp.Fake1234.tgz ;;
+esac
+cat > /dev/null
+exit 0
+"""
+HOST_SCP = """#!/bin/bash
+destination=${@: -1}
+case "$destination" in *":$PUFFER_DIR"/*) cp "${@: -2:1}" "${destination#*:}" ;; esac
+"""
 
 
 class PageInstall(unittest.TestCase):
     def setUp(self):
         script = (ROOT / "deploy.sh").read_text(encoding="utf-8")
-        self.install = script[script.index("for page in ios authorise; do"):script.index("private_group=")]
-        self.clean_up = next(line for line in script.splitlines() if line.startswith("rm -rf /srv/ai/apps/ios.old"))
+        self.install = script[script.index("for page in start authorise; do"):script.index("private_group=")]
+        self.after_the_start = script[script.index("systemctl is-active tool-hub brain docs-library"):script.index("'\nREMOTE\n")]
         self.folder = Path(tempfile.mkdtemp(prefix="arty-page-install-"))
         self.addCleanup(subprocess.run, ["rm", "-rf", str(self.folder)], check=False)
         self.apps = self.folder / "apps"
         self.apps.mkdir()
-        for page in ("ios", "authorise"):
+        for page in ("start", "authorise"):
             (self.folder / "deploy" / "apps" / page).mkdir(parents=True)
             (self.folder / "deploy" / "apps" / page / "index.html").write_text(f"new {page}")
 
-    def run_steps(self, steps: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["bash", "-ec", steps.replace("/srv/ai/apps", str(self.apps))], cwd=self.folder, capture_output=True,
-                              text=True, stdin=subprocess.DEVNULL)
+    def run_steps(self, steps: str, answer: bytes | None = NEW_START_PAGE, status: int = 200, stopped: str = "") -> subprocess.CompletedProcess:
+        tools = self.folder / "bin"
+        tools.mkdir()
+        for name, body in (("systemctl", FAKE_SYSTEMCTL), ("sleep", "#!/bin/bash\n")):
+            (tools / name).write_text(body)
+            (tools / name).chmod(0o755)
+        port = self.brain_that_answers(answer, status)
+        (self.folder / "brain.env").write_text(f"OTHER=1\nBRAIN_PORT={port}\n")
+        for place, own in (("/srv/ai/apps", self.apps), ("/srv/ai/secrets/brain.env", self.folder / "brain.env")):
+            steps = steps.replace(place, str(own))
+        return subprocess.run(["bash", "-ec", steps], cwd=self.folder, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                              env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "STOPPED": stopped}, timeout=120)
+
+    def brain_that_answers(self, answer: bytes | None, status: int) -> int:
+        class Brain(BaseHTTPRequestHandler):
+            def do_GET(self):
+                is_the_start_page = self.path == "/start"
+                self.send_response(status if is_the_start_page else 404)
+                self.end_headers()
+                self.wfile.write(answer if is_the_start_page else b"")
+
+            def log_message(self, *_):
+                return None
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Brain)
+        self.addCleanup(server.server_close)
+        if answer is not None:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+            return server.server_port
+        server.server_close()
+        return server.server_port
+
+    def plant_the_old_page(self) -> None:
+        for folder in (*OLD_PAGES, *KEPT_FOLDERS):
+            (self.apps / folder).mkdir(parents=True)
+            (self.apps / folder / "gone.js").write_text("old")
 
     def test_both_pages_are_swapped_in_and_nothing_old_is_left(self):
-        (self.apps / "ios").mkdir()
-        (self.apps / "ios" / "gone.js").write_text("old")
-        done = self.run_steps(f"{self.install}\n{self.clean_up}")
+        self.plant_the_old_page()
+        for page in ("start", "authorise"):
+            (self.apps / page).mkdir()
+            (self.apps / page / "index.html").write_text(f"live {page}")
+        done = self.run_steps(f"{self.install}\n{self.after_the_start}")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(sorted(str(path.relative_to(self.apps)) for path in self.apps.rglob("*") if path.is_file()),
-                         ["authorise/index.html", "ios/index.html"])
+                         ["authorise/index.html", *(f"{folder}/gone.js" for folder in KEPT_FOLDERS), "start/index.html"])
+        self.assertIn("/beta/ios was left in place", done.stdout)
         self.assertEqual((self.apps / "authorise" / "index.html").read_text(), "new authorise")
+
+    def test_the_old_page_stays_unless_every_unit_runs_and_the_new_brain_itself_answers(self):
+        starts = {"the brain is down": {"answer": None, "stopped": "brain"}, "nothing answers": {"answer": None},
+                  "an older brain answers": {"answer": b"invalid API key", "status": 401}, "another program answers": {"answer": b"hello"},
+                  "the tool hub is down": {"stopped": "tool-hub"}, "the docs library is down": {"stopped": "docs-library"}}
+        for name, start in starts.items():
+            with self.subTest(name):
+                self.setUp()
+                self.plant_the_old_page()
+                done = self.run_steps(self.after_the_start, **start)
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn("the old web page was left in place", done.stderr)
+                self.assertEqual({path.name for path in self.apps.iterdir()}, {*OLD_PAGES, "beta"})
+
+    def test_a_page_an_interrupted_deploy_left_aside_is_put_back_before_anything_else(self):
+        (self.apps / "start.old").mkdir()
+        (self.apps / "start.old" / "index.html").write_text("live start")
+        (self.folder / "deploy" / "apps" / "start" / "index.html").unlink()
+        (self.folder / "deploy" / "apps" / "start").rmdir()
+        self.assertNotEqual(self.run_steps(self.install).returncode, 0)
+        self.assertEqual((self.apps / "start" / "index.html").read_text(), "live start")
+
+    def test_no_other_part_of_the_deploy_deletes_a_page_or_touches_the_kept_copies(self):
+        lines = (ROOT / "deploy.sh").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([line.rstrip("'") for line in lines if "apps/beta" in line], [line for line in self.after_the_start.splitlines() if line.startswith("[ ! -d /srv/ai/apps/beta/ios ] || echo ")])
+        deleted = {folder for line in lines if re.search(r"\b(rm|find|rsync)\b", line) for folder in re.findall(r"/srv/ai/apps[^\s\"';]*", line)}
+        swapped = {f"/srv/ai/apps/$page.{state}" for state in ("new", "old")}
+        self.assertEqual(deleted, {*swapped, *(f"/srv/ai/apps/{page}" for page in OLD_PAGES), "/srv/ai/apps/artybox/site.old"})
+
+    def test_the_words_the_deploy_looks_for_are_on_the_start_page(self):
+        self.assertIn(NEW_START_PAGE.decode(), (ROOT / "apps/start/index.html").read_text(encoding="utf-8"))
 
 
 @unittest.skipUnless((ROOT / "desktop_known_hosts").is_file(), "needs the pinned desktop key file deploy.sh checks for")
@@ -144,23 +251,163 @@ class DeployBundle(unittest.TestCase):
         self.assertEqual(first_destination, "proxmox:/tmp/tmp.Fake1234.tgz")
         self.assertNotIn("/tmp/ai-deploy.tgz", (self.logs / "ssh.log").read_text())
 
-    def test_it_ends_by_saying_to_deploy_the_add_on_straight_after(self):
+    def test_the_add_on_is_named_first_and_not_again_at_the_end(self):
         self.assertEqual(self.run_result.returncode, 0, self.run_result.stderr)
-        self.assertTrue((ROOT / "brain/local_addon/deploy.sh").is_file())
-        last_line = self.run_result.stdout.strip().splitlines()[-1]
-        self.assertIn("deploy the add-on straight after the brain", last_line)
-        self.assertIn("brain/local_addon/deploy.sh", last_line)
+        first, *_, last = self.run_result.stdout.strip().splitlines()
+        self.assertIn(ADD_ON_GOES_FIRST, first)
+        self.assertEqual(last, "deployed")
 
+
+CODE_RUNNER = ROOT / "code-runner/deploy.sh"
+DEPLOYS = [script for script in (ROOT / "deploy.sh", ROOT / "brain/local_addon/deploy.sh", CODE_RUNNER) if script.is_file()]
+DROPS_THE_LOCK = """#!/bin/bash
+case "$*" in *arty-deploy.lock*) echo $$ > "$LOG_DIR/lock.pid"; echo free; exec cat > /dev/null ;; esac
+printf '%s\\n' "${0##*/} ${*%%$'\\n'*}" >> "$LOG_DIR/steps"
+[ "$(wc -l < "$LOG_DIR/steps")" != "${DROPS_AT-}" ] || { kill "$(cat "$LOG_DIR/lock.pid")"; sleep 0.2; }
+"""
+SSH_TO_A_BOT = DROPS_THE_LOCK + """case "$*" in
+  *"$PUFFER_DIR"*|*docker*) shift; exec bash -c "$*" ;;
+  *"mktemp -d"*) echo /tmp/tmp.Fake5678 ;;
+  *mktemp*) echo /tmp/tmp.Fake1234.tgz ;;
+esac
+cat > /dev/null
+"""
+SCP_TO_A_BOT = DROPS_THE_LOCK + """destination=${@: -1}
+case "$destination" in *":$PUFFER_DIR"/*) cp "${@: -2:1}" "${destination#*:}" ;; esac
+"""
+PCT_WITH_A_BOT = """#!/bin/bash
+case "$*" in
+  *"docker ps"*) echo 0123456789ab ;;
+  *"docker restart"*) cat "$PUFFER_DIR/abc123/"*.py > "$LOG_DIR/runs"; echo restarted >> "$LOG_DIR/restarts" ;;
+esac
+"""
+
+
+@unittest.skipUnless((ROOT / "desktop_known_hosts").is_file(), "needs the pinned desktop key file deploy.sh checks for")
+class OneDeployAtATime(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="arty-deploy-lock-"))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.folder)], check=False)
+
+    def with_tools(self, **tools: str) -> dict:
+        for name, body in tools.items():
+            (self.folder / name).write_text(body)
+            (self.folder / name).chmod(0o755)
+        return {**os.environ, "PATH": f"{self.folder}:{os.environ['PATH']}", "LOG_DIR": str(self.folder), "ARTY_HOSTS_FILE": "/dev/null",
+                "DESKTOP_ADDRESS": "192.0.2.9", "ARTY_DISCORD_ID": "", "ARTY_TELEGRAM_ID": "", "ARTY_WHATSAPP_ID": "",
+                "RUNNER_CT": "111", "AI_ADDRESS": "192.0.2.8"}
+
+    def deploy(self, script: Path, ssh: str = FAKE_SSH, **settings) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", str(script)], env={**self.with_tools(ssh=ssh, scp=FAKE_SCP), **settings}, capture_output=True, text=True, timeout=120)
+
+    def test_neither_script_starts_beside_a_running_deploy(self):
+        for script in DEPLOYS:
+            with self.subTest(script=script):
+                result = self.deploy(script, LOCK_SAYS="taken")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("another deploy is running, so nothing was deployed", result.stderr)
+                self.assertFalse((self.folder / "scp.log").exists())
+
+    def test_a_deploy_goes_no_further_once_the_connection_with_the_lock_has_dropped(self):
+        dropping = FAKE_SSH.replace('echo "${LOCK_SAYS-free}"; exec cat > /dev/null ;;', "echo free; exit 0 ;;")
+        slow = dropping.replace("*mktemp*) echo", "*mktemp*) sleep 0.5; echo")
+        for script in DEPLOYS:
+            with self.subTest(script=script):
+                result = self.deploy(script, slow)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("has dropped, so this deploy stopped halfway", result.stderr)
+                self.assertFalse((self.folder / "scp.log").exists())
+
+    def deploy_with_a_bot(self, script: Path, folder: Path, drops_at: int | str = "") -> tuple[subprocess.CompletedProcess, list[str]]:
+        (folder / "steps").write_text("")
+        environment = {**self.with_tools(), "LOG_DIR": str(folder), "DROPS_AT": str(drops_at), "ARTY_TELEGRAM_ID": "abc123",
+                       "PUFFER_DIR": str(folder), "PUFFER_UID": str(os.getuid())}
+        done = subprocess.run(["bash", str(script)], env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        return done, (folder / "steps").read_text().splitlines()
+
+    def a_server_with_an_old_bot(self, name: str) -> Path:
+        folder = self.folder / name
+        (folder / "abc123").mkdir(parents=True)
+        for part in ("arty_bot.py", "arty_telegram.py"):
+            (folder / "abc123" / part).write_text("old\n")
+        (folder / "runs").write_text("old\nold\n")
+        return folder
+
+    def test_a_lock_lost_at_any_step_ends_the_deploy_there_and_the_next_one_makes_up_for_it(self):
+        self.with_tools(ssh=SSH_TO_A_BOT, scp=SCP_TO_A_BOT, pct=PCT_WITH_A_BOT)
+        new = "".join((ROOT / "chat-bots" / part).read_text(encoding="utf-8") for part in ("shared/arty_bot.py", "telegram/arty_telegram.py"))
+        for script in DEPLOYS:
+            whole, steps = self.deploy_with_a_bot(script, self.a_server_with_an_old_bot(f"whole-{DEPLOYS.index(script)}"))
+            self.assertEqual(whole.returncode, 0, whole.stderr)
+            has_a_bot = any("docker restart" in step for step in steps)
+            first_of_the_bot = next((number for number, step in enumerate(steps, 1) if "abc123" in step), len(steps) + 1)
+
+            def lost_at(number: int, script=script, first_of_the_bot=first_of_the_bot) -> tuple:
+                folder = self.a_server_with_an_old_bot(f"{DEPLOYS.index(script)}-{number}")
+                stopped, taken = self.deploy_with_a_bot(script, folder, number)
+                if not has_a_bot or number < first_of_the_bot:
+                    return stopped, taken, None
+                again, _ = self.deploy_with_a_bot(script, folder)
+                third, _ = self.deploy_with_a_bot(script, folder)
+                return stopped, taken, (again.returncode, (folder / "runs").read_text(), "arty_telegram.py unchanged, left running" in third.stdout)
+            with ThreadPoolExecutor(2) as pool:
+                results = list(pool.map(lost_at, range(1, len(steps) + 1)))
+            for number, (stopped, taken, made_up_for) in enumerate(results, 1):
+                with self.subTest(script=script, lost_at=steps[number - 1]):
+                    self.assertNotEqual(stopped.returncode, 0)
+                    self.assertEqual(len(taken), number)
+                    self.assertNotIn("\ndeployed", stopped.stdout)
+                    named = steps[number][:20] if number < len(steps) else "the last line"
+                    self.assertIn(f"stopped halfway, before: {named}", stopped.stderr.splitlines()[-1])
+                    self.assertIn(made_up_for, (None, (0, new, True)))
+
+    def test_two_deploys_never_install_at_the_same_time(self):
+        lock = self.folder / "install.lock"
+        for script in DEPLOYS:
+            step = re.search(r"<<'REMOTE'\n(.*?)\nREMOTE\n", script.read_text(encoding="utf-8"), re.DOTALL).group(1)
+            environment = self.with_tools(pct='#!/bin/bash\necho "$1" >> "$LOG_DIR/pct.log"\n')
+            for is_held in (True, False):
+                with self.subTest(script=script, is_held=is_held), lock.open("a") as held:
+                    if is_held:
+                        fcntl.flock(held, fcntl.LOCK_EX)
+                    (self.folder / "bundle.tgz").write_text("")
+                    (self.folder / "pct.log").write_text("")
+                    result = subprocess.run(["bash", "-s", "--", "104", str(self.folder / "bundle.tgz"), "/target", "104"], env=environment, capture_output=True,
+                                            input=step.replace("/run/arty-deploy-install.lock", str(lock)), text=True, timeout=120)
+                    self.assertEqual(result.returncode != 0, is_held, result.stderr)
+                    self.assertEqual("another deploy is installing" in result.stderr, is_held)
+                    self.assertEqual((self.folder / "pct.log").read_text().split(), [] if is_held else ["push", *["exec"] * (4 if script == CODE_RUNNER else 1)])
+                    self.assertFalse((self.folder / "bundle.tgz").exists())
+
+
+@unittest.skipUnless((ROOT / "brain/local_addon/deploy.sh").is_file(), "needs the add-on")
+class OrderOfTheAddOn(unittest.TestCase):
+    def said_before_the_first_contact(self, script: Path) -> str:
+        with tempfile.TemporaryDirectory(prefix="arty-deploy-order-") as folder:
+            for name in ("ssh", "scp"):
+                (Path(folder) / name).write_text("#!/bin/bash\necho CONTACT\nexit 1\n")
+                (Path(folder) / name).chmod(0o755)
+            env = {**os.environ, "PATH": f"{folder}:{os.environ['PATH']}", "ARTY_HOSTS_FILE": "/dev/null", "DESKTOP_ADDRESS": "192.0.2.9"}
+            done = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, timeout=120)
+        self.assertNotEqual(done.returncode, 0)
+        return done.stdout.partition("CONTACT")[0]
+
+    def test_both_scripts_say_that_the_add_on_goes_first_before_they_change_anything(self):
+        for script in (ROOT / "deploy.sh", ROOT / "brain/local_addon/deploy.sh"):
+            with self.subTest(script=str(script.relative_to(ROOT))):
+                said = self.said_before_the_first_contact(script)
+                self.assertIn(ADD_ON_GOES_FIRST, said)
+                self.assertIn("fails every chat", said)
 
 
 @unittest.skipUnless((ROOT / "desktop_known_hosts").is_file(), "needs the pinned desktop key file deploy.sh checks for")
 class ChatBots(unittest.TestCase):
-    def deploy(self, **settings) -> tuple[subprocess.CompletedProcess, str]:
+    def deploy(self, ssh=FAKE_SSH, scp=FAKE_SCP, **settings) -> tuple[subprocess.CompletedProcess, str]:
         with tempfile.TemporaryDirectory(prefix="arty-deploy-test-") as folder:
             logs = Path(folder)
             fake_bin = logs / "bin"
             fake_bin.mkdir()
-            for name, body in (("ssh", FAKE_SSH), ("scp", FAKE_SCP)):
+            for name, body in (("ssh", ssh), ("scp", scp)):
                 (fake_bin / name).write_text(body)
                 (fake_bin / name).chmod(0o755)
             env = {key: value for key, value in os.environ.items()
@@ -190,6 +437,50 @@ class ChatBots(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(ssh_log, "")
 
+    def test_a_server_id_with_a_space_or_a_shell_character_is_refused_in_plain_words(self):
+        for bot, server_id in (("DISCORD", "abc 123"), ("TELEGRAM", " abc123"), ("WHATSAPP", "abc'; reboot; '"), ("DISCORD", "../abc")):
+            with self.subTest(bot=bot, server_id=server_id):
+                result, ssh_log = self.deploy(**{f"ARTY_{bot}_ID": server_id}, PUFFER_DIR="/srv/puffer/servers")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("may only hold letters, digits and _ -, without a space: nothing was deployed", result.stderr)
+                self.assertEqual(ssh_log, "")
+
+    def test_a_deploy_beside_a_running_one_stops_in_plain_words_before_it_changes_anything(self):
+        for answer, said in (("taken", "another deploy is running, so nothing was deployed"), ("", "couldn't find out")):
+            with self.subTest(answer=answer):
+                result, ssh_log = self.deploy(LOCK_SAYS=answer)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(said, result.stderr)
+                self.assertEqual(len(ssh_log.splitlines()), 1)
+
+    def test_a_host_that_can_not_be_reached_is_no_free_way(self):
+        result, _ = self.deploy(ssh="#!/bin/bash\nexit 255\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("couldn't find out on proxmox whether another deploy is running, so nothing was deployed", result.stderr)
+
+    def test_the_whole_deploy_holds_the_lock_and_lets_it_go_at_its_end(self):
+        folder = self.bots_folder()
+        lock = folder.parent / "deploy.lock"
+        with lock.open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            result, _ = self.deploy(HOST_SSH, HOST_SCP, ARTY_WHATSAPP_ID=folder.name, PUFFER_DIR=str(folder.parent), PUFFER_UID=str(os.getuid()))
+        self.assertIn("another deploy is running", result.stderr)
+        self.assertEqual([path for path in folder.rglob("*") if path.is_file()], [])
+        watching = HOST_SCP.replace("destination=${@: -1}\n", 'destination=${@: -1}\nflock -n "$PUFFER_DIR/deploy.lock" true && echo "$destination" >> "$PUFFER_DIR/unlocked"\n')
+        self.deploy_whatsapp(folder, watching)
+        self.assertFalse((folder.parent / "unlocked").exists())
+        with lock.open("a") as free:
+            self.wait_for_the_lock(free)
+
+    def wait_for_the_lock(self, lock) -> None:
+        ends = time.monotonic() + SECONDS_FOR_THE_LOCK
+        while True:
+            try:
+                return fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                self.assertLess(time.monotonic(), ends)
+                time.sleep(0.05)
+
     def test_the_bot_is_copied_into_the_configured_pufferpanel_folder(self):
         result, ssh_log = self.deploy(ARTY_DISCORD_ID="abc123", PUFFER_DIR="/srv/puffer/servers")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -197,17 +488,120 @@ class ChatBots(unittest.TestCase):
 
     def test_every_bot_gets_the_shared_module_and_its_own_parts_only(self):
         parts = {"DISCORD": {"arty_bot.py", "arty_discord.py"}, "TELEGRAM": {"arty_bot.py", "arty_telegram.py"},
-                 "WHATSAPP": {"arty_bot.py", "arty_whatsapp.py", "whatsapp_routes.py", "whatsapp_setup.py"}}
+                 "WHATSAPP": {"arty_bot.py", "arty_whatsapp.py", "whatsapp_helper.py", "whatsapp_linking.py", "whatsapp_routes.py", "whatsapp_setup.py", "linked_route.py",
+                              *(f"linked_helper/{name}" for name in ("account.go", "connection.go", "frames.go", "go.mod", "go.sum", "linking.go",
+                                                                     "main.go", "messages.go", "service.go"))}}
         for bot, files in parts.items():
             with self.subTest(bot=bot):
                 result, ssh_log = self.deploy(**{f"ARTY_{bot}_ID": "abc123"}, PUFFER_DIR="/srv/puffer/servers")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 owned = re.findall(r"chown 100000:100000 '/srv/puffer/servers/abc123/([^']+)'", ssh_log)
                 self.assertEqual((set(owned), len(owned)), (files, len(files)))
+                self.assertEqual("install -d -o 100000 -g 100000 '/srv/puffer/servers/abc123/linked_helper'" in ssh_log, bot == "WHATSAPP")
                 self.assertEqual(ssh_log.count("docker ps"), 1)
+
+    def bots_folder(self) -> Path:
+        servers = tempfile.TemporaryDirectory(prefix="arty-deploy-host-")
+        self.addCleanup(servers.cleanup)
+        folder = Path(servers.name) / "abc123"
+        (folder / "linked_helper").mkdir(parents=True)
+        return folder
+
+    def deploy_whatsapp(self, folder: Path, scp: str = HOST_SCP) -> list[str]:
+        result, _ = self.deploy(HOST_SSH, scp, ARTY_WHATSAPP_ID=folder.name, PUFFER_DIR=str(folder.parent), PUFFER_UID=str(os.getuid()))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in LINKED_ROUTE_FILES:
+            self.assertEqual((folder / name).read_bytes(), (WHATSAPP / name).read_bytes(), name)
+        return [line for line in result.stdout.splitlines() if "kept" in line]
+
+    def test_a_file_the_owner_wrote_is_kept_beside_the_one_of_the_linked_route(self):
+        folder = self.bots_folder()
+        for name in LINKED_ROUTE_FILES:
+            (folder / name).write_text(f"my own {name}\n")
+        told = self.deploy_whatsapp(folder)
+        self.assertEqual(len(told), len(LINKED_ROUTE_FILES))
+        for name in LINKED_ROUTE_FILES:
+            self.assertEqual((folder / f"{name}.own-1").read_text(), f"my own {name}\n")
+            self.assertEqual(len([line for line in told if f"{folder / name}.own-1" in line]), 1)
+
+    def test_every_own_file_gets_a_number_of_its_own(self):
+        folder = self.bots_folder()
+        live = folder / "linked_route.py"
+        for number in (1, 2):
+            live.write_text(f"my own {number}\n")
+            self.assertEqual(len(self.deploy_whatsapp(folder)), 1)
+        live.write_bytes((WHATSAPP / "linked_route.py").read_bytes() + b"my_change = 1\n")
+        self.assertEqual(len(self.deploy_whatsapp(folder)), 1)
+        kept = [(folder / f"linked_route.py.own-{number}").read_text() for number in (1, 2, 3)]
+        self.assertEqual(kept[:2], ["my own 1\n", "my own 2\n"])
+        self.assertIn("my_change = 1", kept[2])
+
+    def test_an_own_file_behind_a_link_is_left_as_it_is(self):
+        folder = self.bots_folder()
+        mine = folder / "mine.py"
+        mine.write_text("my own\n")
+        (folder / "linked_route.py").symlink_to(mine)
+        self.assertEqual(len(self.deploy_whatsapp(folder)), 1)
+        self.assertEqual((mine.read_text(), (folder / "linked_route.py.own-1").resolve()), ("my own\n", mine.resolve()))
+
+    def test_a_link_that_leads_nowhere_is_kept_and_so_is_a_folder_that_can_not_be_read_as_a_file(self):
+        folder = self.bots_folder()
+        (folder / "linked_route.py").symlink_to(folder / "gone.py")
+        (folder / "whatsapp_helper.py").mkdir()
+        self.assertEqual(len(self.deploy_whatsapp(folder)), 2)
+        self.assertEqual((folder / "linked_route.py.own-1").readlink(), folder / "gone.py")
+        self.assertTrue((folder / "whatsapp_helper.py.own-1").is_dir())
+        self.assertFalse((folder / "gone.py").exists())
+
+    def test_a_number_taken_by_a_link_that_leads_nowhere_is_not_used_again(self):
+        folder = self.bots_folder()
+        (folder / "linked_route.py").write_text("my own\n")
+        (folder / "linked_route.py.own-1").symlink_to(folder / "gone.py")
+        self.assertEqual(len(self.deploy_whatsapp(folder)), 1)
+        self.assertEqual((folder / "linked_route.py.own-1").readlink(), folder / "gone.py")
+        self.assertEqual((folder / "linked_route.py.own-2").read_text(), "my own\n")
+
+    def test_only_a_whole_line_of_the_list_says_that_a_file_came_from_a_deploy_and_each_is_listed_once(self):
+        folder = self.bots_folder()
+        put_there, mine = folder / ".arty-files.sha256", b"my own\n"
+        put_there.write_text(f"{hashlib.sha256(mine).hexdigest()} not from here\n")
+        (folder / "linked_route.py").write_bytes(mine)
+        self.assertEqual(len(self.deploy_whatsapp(folder)), 1)
+        (folder / "linked_route.py").unlink()
+        self.assertEqual(self.deploy_whatsapp(folder), [])
+        listed = put_there.read_text().splitlines()
+        self.assertEqual(len(listed), len(LINKED_ROUTE_FILES) + 1)
+        self.assertEqual(len(set(listed)), len(listed))
+
+    def test_a_list_that_is_a_link_is_not_followed(self):
+        folder = self.bots_folder()
+        elsewhere, older = folder.parent / "elsewhere", b"my own\n"
+        elsewhere.write_text(hashlib.sha256(older).hexdigest() + "\n")
+        before = elsewhere.read_text()
+        (folder / ".arty-files.sha256").symlink_to(elsewhere)
+        (folder / "linked_route.py").write_bytes(older)
+        self.assertEqual(len(self.deploy_whatsapp(folder)), 1)
+        self.assertEqual(elsewhere.read_text(), before)
+        self.assertEqual(len((folder / ".arty-files.sha256").read_text().splitlines()), len(LINKED_ROUTE_FILES))
+        self.assertFalse((folder / ".arty-files.sha256").is_symlink())
+
+    def test_a_file_an_earlier_deploy_put_there_is_replaced_without_a_copy(self):
+        folder = self.bots_folder()
+        self.assertEqual(self.deploy_whatsapp(folder), [])
+        self.assertEqual(self.deploy_whatsapp(folder), [])
+        older = b"an older version\n"
+        for name in LINKED_ROUTE_FILES:
+            (folder / name).write_bytes(older)
+        with (folder / ".arty-files.sha256").open("a") as put_there:
+            put_there.write(hashlib.sha256(older).hexdigest() + "\n")
+        self.assertEqual(self.deploy_whatsapp(folder), [])
+        self.assertEqual([path for path in folder.rglob("*.own-*")], [])
 
 
 STDIN_KEEPING_SSH = """#!/bin/bash
+case "$*" in
+  *arty-deploy.lock*) echo "${LOCK_SAYS-free}"; exec cat > /dev/null ;;
+esac
 count=$(ls "$LOG_DIR" | grep -c '^stdin' || true)
 printf '%s\\n' "$*" >> "$LOG_DIR/ssh.log"
 printf '%s\\n' "$*" > "$LOG_DIR/command$count"
@@ -449,7 +843,7 @@ class ArtyboxShipping(unittest.TestCase):
     def remote_script(self, logs: Path) -> str:
         return next(stdin.read_text() for stdin in sorted(logs.glob("stdin*")) if "pct push" in stdin.read_text())
 
-    def test_a_built_site_is_shipped_and_swapped_in_beside_the_ios_app(self):
+    def test_a_built_site_is_shipped_and_swapped_in_beside_the_start_page(self):
         result, logs = self.deploy()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue({"artybox-site/index.html", "artybox-site/assets/index.js"} <= set(self.members(logs)))

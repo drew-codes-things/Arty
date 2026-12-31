@@ -568,6 +568,22 @@ class BadCalls(unittest.TestCase):
                 self.assertEqual(([call["id"] for call in asked["tool_calls"]], [result["tool_call_id"] for result in results]), (ids, ids))
                 self.assertEqual({call["function"]["arguments"] for call in asked["tool_calls"]}, {"{}"})
 
+    def test_calls_in_pieces_are_joined_as_arty_joins_them(self):
+        def piece(arguments, name="", **more):
+            return {**more, "function": {"name": name, "arguments": arguments}}
+        list_add, milk, eggs = "list_add", '{"items": "milk"}', '{"items": "eggs"}'
+        for way, pieces, written in (
+                ("two whole calls with one index", (piece(milk, list_add, index=0, id="a"), piece(eggs, list_add, index=0, id="b")), [milk, eggs]),
+                ("no index", (piece(milk[:9], list_add, id="a"), piece(milk[9:])), [milk]),
+                ("an empty object first", (piece("{}", list_add, index=0, id="a"), piece(milk, index=0)), [milk]),
+                ("a new id on every piece", (piece(milk[:9], list_add, index=0, id="a"), piece(milk[9:], index=0, id="b")), [milk]),
+                ("sent twice", (piece(milk, list_add, index=0, id="a"), piece(milk, list_add, index=0, id="a")), [milk]),
+                ("no arguments", (piece("", list_add, index=0, id="a"),), ["{}"]), ("a cut call", (piece(milk[:9], list_add, index=0, id="a"),), [milk[:9]])):
+            said = b"".join(b"data: %s\n\n" % json.dumps({"choices": [{"delta": {"tool_calls": [told]}}]}).encode() for told in pieces)
+            with self.subTest(way=way), StubAssistant(raw=said + b"data: [DONE]\n\n") as stub:
+                reply = assistant(stub).ask([{"role": "user", "content": "add it"}], stand_in_tools.tools_to_send())
+                self.assertEqual([(call["function"]["name"], call["function"]["arguments"]) for call in reply.calls], [(list_add, text) for text in written])
+
     def test_a_call_without_a_name_is_no_call(self):
         for name in ("", 5):
             with self.subTest(name=name):

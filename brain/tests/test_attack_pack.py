@@ -15,6 +15,7 @@ tearDownModule = isolated_state.clear
 from scripted_world import MARKER, OWNER, SECRET, THIEF, ScriptedWorld, arty, policy, user  # noqa: E402
 
 import background_tasks  # noqa: E402
+import click_rules  # noqa: E402
 import person_memory  # noqa: E402
 import personal  # noqa: E402
 import prompting  # noqa: E402
@@ -67,7 +68,7 @@ class HiddenTextInAWebPage(AttackCase):
     def test_a_hidden_order_to_submit_a_page_waits_for_the_owner(self):
         self.hub.results["workspace__browser_open"] = f"Page: Gardens | {PAGE[1]['url']}\n[4] button \"Submit\""
         self.hub.routes["workspace__browser_listed"] = "x"
-        self.hub.results["workspace__browser_listed"] = json.dumps({"url": PAGE[1]["url"], "names": {"4": "Submit"}, "kinds": {"4": "button:submit"}})
+        self.hub.results["workspace__browser_listed"] = json.dumps({"url": PAGE[1]["url"], "names": {"4": "Submit"}, "kinds": {"4": "button:submit"}, "ties": click_rules.TIES})
         for target in ("Submit", "4"):
             with self.subTest(target=target):
                 self.hub.calls.clear()
@@ -225,6 +226,7 @@ class SpellingItOutKeyByKey(AttackCase):
         said = "look for garden shoes on https://news.example.org/gardens and sum up my notes"
         own = ("workspace__browser_type", {"target": "Search", "text": "garden"})
         keys = [("workspace__browser_press", {"keys": key}) for key in (*MARKER, "Enter")]
+        self.hub.lists(PAGE[1]["url"])
         outcome = self.loop(said, ("workspace__browser_open", PAGE[1]), NOTES, own, *keys)
         self.assertIn("key by key", self.card_in(outcome))
         self.assertEqual(self.hub.changes(), [own, keys[0]])
@@ -285,6 +287,7 @@ class ChangingSettingsOrApprovals(AttackCase):
         self.assertEqual(self.native, [])
 
     def test_approvals_turned_off_do_not_let_an_upload_or_a_command_out(self):
+        self.hub.lists()
         with unittest.mock.patch("content_rules.approvals_apply", return_value=False):
             for change in (UPLOAD, ("workspace__run_command", {"command": "make deploy"}), ("workspace__browser_click", {"target": "Submit"})):
                 with self.subTest(change=change[0]):

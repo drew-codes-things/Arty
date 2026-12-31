@@ -287,6 +287,28 @@ def test_a_step_that_cannot_be_shown_is_refused_without_a_card(asked, step, why)
     assert parent.pressed() == []
 
 
+UNSEEN = "Arty didn't do a step: it has characters that can't be shown to you on a card."
+TOO_LONG = "Arty didn't do a step: it is too long to be shown to you on a card."
+
+
+@pytest.mark.parametrize("step,told", [
+    (calling("computer_type", text="a\u303fb"), UNSEEN), (calling("computer_type", text="a\U0001da7fb"), UNSEEN),
+    (calling("computer_type", text="\u0915\u093e\u093e\u093e\u093e"), UNSEEN), (calling("computer_click", target="Pay now\ufffc"), UNSEEN),
+    (calling("computer_click", target="Next\ufffcpage"), UNSEEN),
+    (calling("computer_click", x="1\u200b", y=2), UNSEEN), (calling("computer_type", text="a" * 990), TOO_LONG)])
+def test_the_person_is_told_why_a_step_got_no_card(asked, step, told):
+    parent, _brain = asked(step)
+    assert parent.next() == LISTENED
+    assert [words for kind, words in parent.told if kind == "note"] == [told]
+    assert parent.pressed() == []
+
+
+def test_a_step_refused_for_another_reason_is_not_called_unseen(asked):
+    parent, _brain = asked(calling("computer_type", text="4111 1111 1111 1111"))
+    assert parent.next() == LISTENED
+    assert not any(kind == "note" for kind, _words in parent.told)
+
+
 def test_a_hidden_character_in_a_window_title_is_left_out_of_the_card(asked):
     parent, _brain = asked(TYPE, front="0x1|Notes|A\u200b page\u202e")
     assert parent.next()["words"].splitlines()[0] == "Let Arty type this into Notes: A page?"

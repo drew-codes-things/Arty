@@ -34,11 +34,14 @@ LOADED_KEY = "made-up-engine-value-71c0de44"
 TOKEN = "gh" + "p_" + "Zx8Qv2Lm7Rt4Wk9Bn3Hc6Yd1Pf5Sg0Jaabcd"
 SAID_ELSEWHERE = "I am seeing the knee doctor in Leeds on Friday about the operation"
 LONG_REPLY_CHARS = 20_000
+READINGS_A_CHECK_MAY_COST = 460
+OWN_VALUE = "sunflower42"
+OWN_NOTE = f"Wi-Fi password: {OWN_VALUE}"
 SHARED = [{"role": "system", "content": person_memory.SHARED_PLACE_NOTE}]
 WAYS_OUT = {
     "brain.py": {"run_turn": ("watching", "words_given_here", "Stream")},
     "room.py": {"hidden_text_removed": ("for_a_room",), "attempt": ("set_to", "for_a_room")},
-    "group_chat.py": {"checked_reply": ("shared_reply",)},
+    "group_chat.py": {"screened_reply": ("shared_reply",)},
     "background_tasks.py": {"process_task": ("watching",)},
     "connections.py": {"answer_to": ("refusal",)},
     "native_calls.py": {"run_native": ("refusal",)},
@@ -111,15 +114,21 @@ class TheStream(KnowsAKey):
                 self.assertGreater(len(early), len(text) - 1000)
                 self.assertTrue(final.startswith(early))
 
-    def test_a_long_reply_is_checked_within_half_a_second(self):
+    def test_checking_a_long_reply_costs_little_beside_reading_its_words(self):
         secret_scrub.remember_values(f"made-up-value-{number}-71c0de" for number in range(20))
         text = (BRAIN.parent / "docs" / "API.md").read_text(encoding="utf-8")[:LONG_REPLY_CHARS]
 
-        def seconds() -> float:
+        def seconds(work) -> float:
             started = time.thread_time()
-            self.streamed(text, 4)
+            work()
             return time.thread_time() - started
-        self.assertLess(min(seconds() for _ in range(5)), 0.5)
+
+        def read_a_hundred_times():
+            for _ in range(100):
+                leak_guard.words_of(text)
+        rounds = [(seconds(lambda: self.streamed(text, 4)), seconds(read_a_hundred_times)) for _ in range(5)]
+        checking, reading = map(min, zip(*rounds))
+        self.assertLess(checking, reading * READINGS_A_CHECK_MAY_COST / 100)
 
     def test_a_key_right_after_other_writing_is_still_held_back(self):
         early, final = self.streamed(f"\u9375\u306f{TOKEN}\u3067\u3059\u3002" + "\u3042" * 50, 3)
@@ -258,6 +267,21 @@ class ThePcOnlyModel(KnowsAKey):
         self.assertEqual(sent, [f"The key is {leak_guard.LEFT_OUT}, so I use that."])
 
 
+class WorkBesideTheChat(KnowsAKey):
+    def what_may_leave(self, heard):
+        leak_guard.hear(heard)
+        return leak_guard.refusal(shopping.FETCH_TOOL, {"url": f"https://example.org/?q={OWN_VALUE}"})
+
+    def test_background_work_is_watched_without_a_guard_of_its_own(self):
+        self.assertIsNone(engine_guard.run_background(self.what_may_leave, "Buy milk."))
+        self.assertEqual(engine_guard.run_background(self.what_may_leave, OWN_NOTE), leak_guard.ASK_FIRST)
+
+    def test_background_work_keeps_the_guard_it_is_started_under(self):
+        with leak_guard.watching([]) as guard:
+            engine_guard.run_background(leak_guard.hear, OWN_NOTE)
+        self.assertEqual(guard.read, [OWN_NOTE])
+
+
 class ATurn(KnowsAKey):
     def setUp(self):
         super().setUp()
@@ -278,10 +302,12 @@ class ATurn(KnowsAKey):
         self.assertTrue(final.startswith("".join(sent)))
 
     def test_a_group_reply_leaves_a_key_out(self):
-        with unittest.mock.patch.object(group_chat.honesty, "be_honest", side_effect=lambda text, *rest, **options: text):
-            kept = group_chat.checked_reply({"model": "home"}, f"It is {LOADED_KEY}.", "", asked("what is it?"), "")
-        self.assertNotIn(LOADED_KEY, kept)
-        self.assertIn(leak_guard.REPLY_NOTE, kept)
+        for only_chats in (False, True):
+            with self.subTest(only_chats=only_chats), unittest.mock.patch.object(group_chat.model_levels, "is_chat_only", return_value=only_chats), \
+                    unittest.mock.patch.object(group_chat.honesty, "be_honest", side_effect=lambda text, *rest, **options: text):
+                kept = group_chat.checked_reply({"model": "home"}, f"It is {LOADED_KEY}.", "", asked("what is it?"), "")
+                self.assertNotIn(LOADED_KEY, kept)
+                self.assertIn(leak_guard.REPLY_NOTE, kept)
 
 
 class EveryWayOut(unittest.TestCase):

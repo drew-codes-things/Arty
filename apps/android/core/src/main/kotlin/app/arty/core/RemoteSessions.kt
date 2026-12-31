@@ -1,5 +1,7 @@
 package app.arty.core
 
+import java.util.Locale
+
 data class PermissionRequest(val requestId: String, val tool: String, val text: String)
 
 data class RemoteSession(
@@ -44,36 +46,52 @@ object RemoteView {
     private val WEB_LINK = Regex("^https?://", RegexOption.IGNORE_CASE)
     private const val UNNAMED_COMPUTER = "A computer"
     private const val DEFAULT_MODE = "default"
+    private const val MOST_MESSAGE_CHARS = 8_000
 
     fun isSessionId(value: String): Boolean = SESSION_ID.matches(value)
 
     fun isWebLink(uri: String): Boolean = WEB_LINK.containsMatchIn(uri)
 
-    fun computerName(session: RemoteSession): String = session.name.ifBlank { UNNAMED_COMPUTER }
+    fun computerName(session: RemoteSession): String = HiddenText.marked(session.name).ifBlank { UNNAMED_COMPUTER }
 
-    fun sessionTitle(session: RemoteSession): String = session.title.ifBlank { computerName(session) }
+    fun sessionTitle(session: RemoteSession): String = HiddenText.marked(session.title).ifBlank { computerName(session) }
 
     fun sessionDetails(session: RemoteSession): String {
         val parts = mutableListOf<String>()
-        if (session.title.isNotBlank() && session.name.isNotBlank()) parts += session.name
-        if (session.folder.isNotBlank() && !sessionTitle(session).startsWith(session.folder)) parts += session.folder
-        if (session.model.isNotBlank()) parts += session.model
-        parts += "${session.mode.ifBlank { DEFAULT_MODE }} mode"
+        if (session.title.isNotBlank() && session.name.isNotBlank()) parts += computerName(session)
+        val folder = HiddenText.marked(session.folder)
+        if (folder.isNotBlank() && !sessionTitle(session).startsWith(folder)) parts += folder
+        if (session.model.isNotBlank()) parts += HiddenText.marked(session.model)
+        parts += "${HiddenText.marked(session.mode).ifBlank { DEFAULT_MODE }} mode"
         return parts.joinToString(" · ")
     }
 
     fun sessionLine(session: RemoteSession): String = "${sessionTitle(session)} · ${sessionDetails(session)}"
 
+    fun tooLongNote(message: String): String? {
+        val text = message.trim()
+        val tooMany = text.codePointCount(0, text.length) - MOST_MESSAGE_CHARS
+        if (tooMany <= 0) return null
+        val characters = if (tooMany == 1) "1 character" else "${grouped(tooMany)} characters"
+        return "$characters too many. One message holds ${grouped(MOST_MESSAGE_CHARS)}, so shorten it to send it."
+    }
+
+    private fun grouped(count: Int): String = "%,d".format(Locale.UK, count)
+
+    fun sessionNote(session: RemoteSession): String? = HiddenText.noteFor(session.title, session.name, session.folder, session.model, session.mode)
+
     fun permissionText(request: PermissionRequest): String {
-        if (request.tool.isBlank()) return request.text.ifBlank { "Arty wants to use a tool" }
-        val detail = if (request.text.isBlank()) "" else ": ${request.text}"
-        return "Arty wants to use ${request.tool}$detail"
+        val (tool, text) = HiddenText.marked(request.tool) to HiddenText.marked(request.text)
+        if (tool.isBlank()) return text.ifBlank { "Arty wants to use a tool" }
+        return "Arty wants to use $tool" + if (text.isBlank()) "" else ": $text"
     }
 
     fun permissionPrompt(request: PermissionRequest): PermissionPrompt {
-        val lines = request.text.lines()
-        return PermissionPrompt(permissionText(request.copy(text = lines.first())), lines.drop(1).joinToString("\n").trim())
+        val lines = HiddenText.marked(request.text).split("\n")
+        return PermissionPrompt(permissionText(request.copy(text = lines.first())), lines.drop(1).joinToString("\n").trim('\n'))
     }
+
+    fun permissionNote(request: PermissionRequest): String? = HiddenText.noteFor(request.tool, request.text)
 
     fun openRequests(waiting: List<PermissionRequest>, events: List<RemoteEvent>): List<PermissionRequest> {
         val open = LinkedHashMap<String, PermissionRequest>()

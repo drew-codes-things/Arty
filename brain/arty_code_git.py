@@ -143,6 +143,20 @@ def folders_behind(git: str) -> tuple[str, str]:
     return folder, os.path.join(folder, path_in(os.path.join(folder, "commondir")))
 
 
+def is_nothing_there(folder: str) -> bool:
+    try:
+        names = os.listdir(folder)
+    except OSError as error:
+        return error.errno in NOTHING_THERE
+    return not is_like_a_repository(names, names)
+
+
+def leads_to_no_repository(git: str) -> bool:
+    if os.path.isfile(git) and not path_in(git, LINK_TO_GIT_FOLDER):
+        return False
+    return all(map(is_nothing_there, folders_behind(git)))
+
+
 def nearest_folder(path: str) -> str:
     return next(parent for parent in map(str, Path(os.path.realpath(path)).parents) if os.path.exists(parent))
 
@@ -396,9 +410,18 @@ class Survey:
             self.git_files(top)
         return None
 
+    def is_no_repository(self, git: str, why: arty_code_ask_git.GitFailed) -> bool:
+        if not isinstance(why, arty_code_ask_git.Refused) or not leads_to_no_repository(git):
+            return False
+        try:
+            self.ask("config", *LISTED)
+        except arty_code_ask_git.GitFailed:
+            return False
+        return True
+
     def unanswered(self, git: str, why: arty_code_ask_git.GitFailed) -> None:
         behind = [next(self.walk(folder), (folder, [], [])) for folder in folders_behind(git)]
-        if not isinstance(why, arty_code_ask_git.NoRepository) or any(is_like_a_repository(folders, names) for _, folders, names in behind):
+        if not self.is_no_repository(git, why):
             self.doubt(git, why)
             inside = [os.path.join(here, name) for here, *_ in behind if os.access(here, os.X_OK) for name in sorted(CONFIG_FILES)]
             for path in (*inside, *arty_code_ask_git.settings_outside()):
@@ -427,10 +450,9 @@ class Survey:
             try:
                 if self.ask("-c", "core.fsmonitor=false", "ls-files", "-z", "--", inside, git=git, place=place):
                     return True
-            except arty_code_ask_git.NoRepository:
-                continue
-            except arty_code_ask_git.GitFailed:
-                return True
+            except arty_code_ask_git.GitFailed as why:
+                if not self.is_no_repository(git, why):
+                    return True
         return False
 
     def closed_folder(self, error: OSError) -> None:

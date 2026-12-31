@@ -1,0 +1,34 @@
+[Unit]
+Description=Arty's experiment: a voice that listens and talks at the same time, for the room assistant on this machine
+After=network-online.target
+
+[Service]
+User=arty
+Group=arty
+EnvironmentFile=/etc/arty-voice/duplex.env
+Environment=DUPLEX_MODEL_FOLDER=/opt/ai-arty/duplex/model
+Environment=HF_HUB_OFFLINE=1
+Environment=HF_HOME=/var/cache/arty-duplex/hub
+Environment=XDG_CACHE_HOME=/var/cache/arty-duplex
+Environment=TRITON_CACHE_DIR=/var/cache/arty-duplex/triton
+CacheDirectory=arty-duplex
+WorkingDirectory=/opt/ai-arty/duplex/app
+ExecStart=/opt/ai-arty/duplex/venv/bin/python /opt/ai-arty/duplex/app/service.py
+IPAddressDeny=any
+IPAddressAllow=localhost
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

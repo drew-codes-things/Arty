@@ -111,6 +111,7 @@ PYEOF
 echo "==> Trimming what the app will never run"
 rm -rf "$STAGE/models/whisper/$WHISPER_MODEL/.cache"
 rm -rf "$STAGE/python/include" "$STAGE/python/share"
+find "$STAGE/python/bin" -mindepth 1 ! -name 'python*' -delete
 rm -rf "$STAGE"/python/lib/tcl* "$STAGE"/python/lib/libtcl* "$STAGE"/python/lib/libtk*
 rm -rf "$STAGE"/python/lib/python3.12/{test,idlelib,tkinter,turtledemo,lib2to3,ensurepip}
 rm -rf "$STAGE"/python/lib/python3.12/site-packages/{pip,setuptools,wheel}
@@ -123,6 +124,7 @@ echo "==> Copying the backend and its assets"
 rsync -a --exclude '__pycache__' --exclude 'tests' --exclude '.pytest_cache' --exclude '.mypy_cache' --exclude '.ruff_cache' server "$STAGE/"
 rsync -a ${KOKORO_EXCLUDES[@]+"${KOKORO_EXCLUDES[@]}"} models/kokoro "$STAGE/models/"
 cp arty_config.example.yaml "$STAGE/arty_config.example.yaml"
+cp ../../LICENSE ../../NOTICE "$STAGE/"
 mkdir -p "$STAGE/extension"
 cp ../../extensions/browser/background.js "$STAGE/extension/background.js"
 

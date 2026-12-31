@@ -3,9 +3,15 @@ package app.arty.core
 private val TYPED_NOTE_TAG = Regex("<(\\s*/?\\s*(?:context|screen)\\b[^<>]*)>", RegexOption.IGNORE_CASE)
 private const val TYPED_NOTE_TAG_ESCAPED = "‹\$1›"
 
-fun batteryNote(percent: Int?, charging: Boolean): String {
+enum class PhonePower(val words: String) {
+    CHARGING(" and charging"),
+    PLUGGED_IN(" and plugged in"),
+    ON_BATTERY(", not charging"),
+}
+
+fun batteryNote(percent: Int?, power: PhonePower): String {
     if (percent == null || percent !in 0..100) return ""
-    return "the phone is at $percent% battery" + if (charging) " and charging" else ", not charging"
+    return "the phone is at $percent% battery${power.words}"
 }
 
 fun withTypedTagsEscaped(text: String): String = TYPED_NOTE_TAG.replace(text, TYPED_NOTE_TAG_ESCAPED)

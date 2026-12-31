@@ -37,6 +37,7 @@ in `/srv/ai/secrets`, so the table says what each one loads by itself, and the r
 | `homelab-security` (on the Proxmox host, root) | `ALERT_TOKEN` | Send alerts |
 | The Telegram and Discord bots (their own containers) | The bot's token and `ARTY_API_KEY` | Speak as the bot; act as the owner at the brain |
 | The WhatsApp bot (its own container) | `WHATSAPP_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` and `ARTY_API_KEY` | Speak as the bot; make up messages from anyone, the owner included; act as the owner at the brain |
+| | Only with a linked number: the folder `linked` beside the bot | Read what comes to that number and write as it |
 | The voice assistant (on the voice server) | `ARTY_API_KEY`, `HUB_TOKEN`, `HEADSET_TOKEN` | Act as the owner at the brain; use the room microphones and speakers |
 | The code runner (its own container) | `RUNNER_TOKEN` | Accept code to run |
 | The docs library (own account) | None | Nothing |

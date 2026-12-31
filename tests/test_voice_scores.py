@@ -1,7 +1,9 @@
 import contextlib
+import hashlib
 import io
 import json
 import random
+import re
 import sys
 import tempfile
 import types
@@ -20,7 +22,9 @@ from voice_scores import StandInVoice  # noqa: E402
 
 GOOD = StandInVoice()
 FEW_SENTENCES = {label: voice_scores.SENTENCES[label] for label in ("number", "list", "short", "bad news")}
-ALL_SENTENCES = voice_scores.SENTENCES
+USUAL_SENTENCES = voice_scores.SENTENCES
+ALL_SENTENCES = voice_scores.SENTENCES | voice_scores.MORE_SENTENCES
+USUAL_SENTENCES_SHA256 = "51e8157cf9510c0e0e1792438338e734e6caf13dd04e06c675aa4496cf6697bc"
 LONG_SENTENCE = voice_scores.SENTENCES["long"]
 THREE_MARKS = "Bring the small lamp, the long rope and a map. Then wait here, please."
 
@@ -51,6 +55,19 @@ def scores(voice, said=THREE_MARKS, heard=None, making_seconds=0.1):
 class SilentVoice:
     def wav(self, text):
         return StandInVoice(volume=0.0).wav(text)
+
+
+class ClickingVoice:
+    def wav(self, text):
+        sound = sound_of(StandInVoice(volume=0.002), text)
+        sound.samples[len(sound.samples) // 2] = 32767
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as writer:
+            writer.setnchannels(1)
+            writer.setsampwidth(2)
+            writer.setframerate(sound.rate)
+            writer.writeframes(sound.samples.tobytes())
+        return buffer.getvalue()
 
 
 class BrokenVoice:
@@ -239,6 +256,77 @@ class TheRanking(unittest.TestCase):
         self.assertEqual(last_row(found), "| all | 100 | 94 | 94 |")
 
 
+def measured(first=0.4, making=1.0, lasting=4.0, words=100.0):
+    sentence = sentence_with(words, **{"first sound": first, "loudness": -20.0, "clipping": 0.0})
+    return {**sentence, "making_seconds": making, "sound_seconds": lasting}
+
+
+class TheMeasures(unittest.TestCase):
+    def rows(self, *results):
+        lines = [[cell.strip() for cell in line.strip("| ").split("|")] for line in voice_scores.measures(list(results)).splitlines()]
+        return {line[0]: line[1:] for line in lines}
+
+    def with_memory(self, name, sentences, memory=None):
+        return {**result_of(name, sentences), "memory_mb": memory}
+
+    def test_two_voices_stand_side_by_side_with_what_was_measured(self):
+        slow = self.with_memory("slow", [measured(first=0.8, making=3.0, words=90.0), measured(first=0.6, making=1.0)], 300)
+        fast = self.with_memory("fast", [measured(making=0.5), measured(making=0.5)], 120)
+        self.assertEqual(self.rows(slow, fast), {
+            "measured": ["slow", "fast"], "---": ["---", "---"],
+            "time to the first sound": ["0.70 s", "0.40 s"],
+            "time per second of speech": ["0.500 s", "0.125 s"],
+            "words heard back right": ["95.0 %", "100.0 %"],
+            "loudness": ["-20.0 dB", "-20.0 dB"],
+            "clipped sound": ["0.000 %", "0.000 %"],
+            "memory": ["300 MB", "120 MB"],
+        })
+
+    def test_a_long_sentence_counts_for_its_length(self):
+        found = self.rows(self.with_memory("one", [measured(making=1.0, lasting=1.0), measured(making=1.0, lasting=9.0)]))
+        self.assertEqual(found["time per second of speech"], ["0.200 s"])
+
+    def test_only_sentences_that_every_voice_has_are_measured(self):
+        failed = {**sentence_with(), "parts": voice_rubric.failed_parts(True), "making_seconds": None, "sound_seconds": None}
+        one = self.with_memory("one", [measured(first=9.0), measured()])
+        found = self.rows(one, self.with_memory("other", [failed, measured()]))
+        self.assertEqual(found["time to the first sound (1 of 2 sentences)"], ["0.40 s", "0.40 s"])
+
+    def test_what_was_not_measured_is_said(self):
+        found = self.rows(self.with_memory("one", [measured(words=None)]))
+        self.assertEqual((found["words heard back right"], found["memory"]), (["not measured"], ["not measured"]))
+
+    def test_the_stand_in_is_never_measured_beside_a_real_voice(self):
+        found = self.rows(self.with_memory("one", [measured()]), self.with_memory(voice_scores.STAND_IN, [measured()]))
+        self.assertEqual(found["measured"], ["one"])
+
+
+class TheMemory(unittest.TestCase):
+    def memory_of(self, voice, sizes):
+        with unittest.mock.patch.object(voice_scores, "resident_mb", side_effect=sizes):
+            return voice_scores.memory_used(voice, 100.0)
+
+    def test_the_memory_is_what_grew_until_the_longest_sentence_was_spoken(self):
+        said = []
+        voice = types.SimpleNamespace(wav=said.append)
+        self.assertEqual(self.memory_of(voice, [350.4]), 250)
+        self.assertEqual(" ".join(said), LONG_SENTENCE)
+
+    def test_memory_that_cannot_be_read_is_not_measured(self):
+        self.assertIsNone(voice_scores.memory_used(GOOD, None))
+        self.assertIsNone(self.memory_of(GOOD, [None]))
+        self.assertIsNone(self.memory_of(BrokenVoice(), [350.0]))
+        with unittest.mock.patch.object(voice_scores, "OWN_MEMORY", Path("/nowhere/statm")):
+            self.assertIsNone(voice_scores.resident_mb())
+
+    @unittest.skipUnless(voice_scores.OWN_MEMORY.is_file(), "this system does not tell a program its memory")
+    def test_a_block_of_memory_is_seen(self):
+        before = voice_scores.resident_mb()
+        block = b"x" * 50_000_000
+        self.assertAlmostEqual(voice_scores.resident_mb() - before, 50, delta=5)
+        self.assertEqual(len(block), 50_000_000)
+
+
 class TheChance(unittest.TestCase):
     runs = 400
     most_false_alarms = 0.07
@@ -323,6 +411,32 @@ class TheChance(unittest.TestCase):
         self.assertIn("A difference is clear when", printed.getvalue())
 
 
+class TheEqualLoudness(unittest.TestCase):
+    def test_the_louder_one_comes_down_to_what_the_other_can_reach(self):
+        even, peaky = sound_of(StandInVoice(volume=0.1)), sound_of(StandInVoice(volume=0.1))
+        peaky.samples[len(peaky.samples) // 2] = 16000
+        for sounds in ([even, peaky], [peaky, even]):
+            matched, changes = voice_scores.equally_loud(sounds)
+            one, other = map(voice_rubric.loudness, matched)
+            self.assertAlmostEqual(one, other, delta=0.1)
+            self.assertAlmostEqual(max(max(map(abs, sound.samples)) for sound in matched), voice_scores.HIGHEST_PEAK, delta=1)
+            for sound, louder, change in zip(sounds, matched, changes):
+                self.assertAlmostEqual(voice_rubric.loudness(louder) - voice_rubric.loudness(sound), change, delta=0.1)
+
+    def test_sounds_that_still_differ_after_the_change_are_refused(self):
+        half_faint = voice_rubric.Sound(array("h", ([16000, -16000] * 400 + [640, -640] * 400) * 10), 8000)
+        with_a_click = voice_rubric.Sound(array("h", [400, -400] * 8000 + [32767] + [400, -400] * 8000), 8000)
+        with self.assertRaisesRegex(ValueError, r"still \d\.\d dB apart"):
+            voice_scores.equally_loud([half_faint, with_a_click])
+
+    def test_sound_at_full_scale_comes_down_and_is_not_changed_in_place(self):
+        full = voice_rubric.Sound(array("h", [32767, -32768] * 4000), 8000)
+        matched, changes = voice_scores.equally_loud([full, sound_of(GOOD)])
+        self.assertLess(changes[0], 0)
+        self.assertLessEqual(max(abs(sample) for sound in matched for sample in sound.samples), voice_scores.HIGHEST_PEAK)
+        self.assertEqual(full.samples[:2].tolist(), [32767, -32768])
+
+
 class TheCommand(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -333,6 +447,7 @@ class TheCommand(unittest.TestCase):
         self.errors = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
         self.voices = {}
         self.enterContext(unittest.mock.patch.object(voice_scores, "SENTENCES", FEW_SENTENCES))
+        self.enterContext(unittest.mock.patch.object(voice_scores, "MORE_SENTENCES", {}))
         self.enterContext(unittest.mock.patch.object(voice_scores, "service_voice", self.service_voice))
         self.heard_files = []
         self.enterContext(unittest.mock.patch.object(voice_scores, "service_ears", lambda: voice_scores.Ears("made-up ears", self.hear)))
@@ -360,6 +475,75 @@ class TheCommand(unittest.TestCase):
         self.assertIn("| words | 30 | 100 | 100 |", self.printed.getvalue())
         self.assertIn("| pitch | 5 | 100 | 0 |", self.printed.getvalue())
         self.assertNotIn("NOT RUN", self.printed.getvalue())
+
+    def test_the_second_engine_is_measured_beside_todays(self):
+        self.voices = {"piper": GOOD}
+        with unittest.mock.patch.object(voice_scores, "installed_voice", lambda: StandInVoice(swing=0.0)), \
+                unittest.mock.patch.object(voice_scores, "resident_mb", side_effect=[100.0, 180.0, 200.0, 350.0]):
+            self.assertEqual(self.run_voices("a.json", "--engine", "piper", "--engine", "supertonic"), 0)
+        self.assertIn("| memory | 80 MB | 150 MB |", self.printed.getvalue())
+        self.assertIn("| measured | piper | supertonic |", self.printed.getvalue())
+        self.assertIn("| words heard back right | 100.0 % | 100.0 % |", self.printed.getvalue())
+        self.assertEqual([result["memory_mb"] for result in self.saved("a.json")["results"]], [80, 150])
+        for result in self.saved("a.json")["results"]:
+            for sentence in result["sentences"]:
+                self.assertGreater(sentence["making_seconds"], 0)
+                self.assertGreater(sentence["sound_seconds"], 0.5)
+
+    def test_without_the_second_engine_one_sentence_says_so_and_todays_is_still_measured(self):
+        self.voices = {"piper": GOOD}
+        nowhere = self.folder / "none"
+        with unittest.mock.patch.dict(sys.modules, {"sherpa_onnx": None}), unittest.mock.patch.dict("os.environ", {"SUPERTONIC_MODEL": str(nowhere)}):
+            self.assertEqual(self.run_voices("a.json", "--engine", "piper", "--engine", "supertonic"), 1)
+            self.assertEqual(voice_scores.main(["pairs", "piper", "supertonic"]), 1)
+        said = f"NOT RUN: supertonic (missing: the package sherpa-onnx and the folder {nowhere}; docs/scores.md says how to get it)\n"
+        self.assertEqual(self.printed.getvalue().count("supertonic"), 1)
+        self.assertIn(said, self.printed.getvalue())
+        self.assertEqual(self.errors.getvalue(), said)
+        self.assertIn("| measured | piper |", self.printed.getvalue())
+
+    def test_the_usual_run_does_not_ask_for_the_second_engine(self):
+        self.voices = {"piper": GOOD, "piper-steady": GOOD}
+        with unittest.mock.patch.object(voice_scores, "installed_voice", side_effect=AssertionError("the second engine was asked for")):
+            self.assertEqual(self.run_voices("a.json"), 0)
+
+    @unittest.mock.patch.object(voice_scores, "speak", side_effect=RuntimeError("not needed here"))
+    def test_only_a_run_with_the_second_engine_speaks_the_further_sentences(self, _):
+        self.voices = {"piper": GOOD}
+        with unittest.mock.patch.object(voice_scores, "installed_voice", lambda: GOOD), \
+                unittest.mock.patch.object(voice_scores, "MORE_SENTENCES", {"further": "One more."}):
+            self.run_voices("a.json", "--engine", "piper")
+            self.run_voices("b.json", "--engine", "piper", "--engine", "supertonic")
+        spoken = [[[sentence["sentence"] for sentence in result["sentences"]] for result in self.saved(name)["results"]] for name in ("a.json", "b.json")]
+        self.assertEqual(spoken, [[[*FEW_SENTENCES]], [[*FEW_SENTENCES, "further"]] * 2])
+
+    def test_a_voice_speaks_once_before_it_is_measured(self):
+        said = []
+        voice = types.SimpleNamespace(wav=said.append)
+        self.assertIs(voice_scores.ready_voice(lambda: voice), voice)
+        self.assertEqual(said, [voice_scores.WARM_UP])
+
+    def test_the_time_of_making_a_sentence_holds_every_piece(self):
+        ticks = iter(range(100))
+        pieces = len(voice_scores.spoken_chunks(LONG_SENTENCE))
+        self.assertGreater(pieces, 1)
+        with unittest.mock.patch.object(voice_scores.time, "perf_counter", lambda: next(ticks)):
+            found = voice_scores.score_sentence(GOOD, None, LONG_SENTENCE, self.folder / "01.wav", lambda: 0.0)
+        self.assertEqual((found["error"], found["making_seconds"]), ("", pieces))
+
+    def test_a_voice_that_changes_its_sample_rate_halfway_fails_the_sentence(self):
+        rates = iter((8000, 16000, 16000, 16000))
+        voice = types.SimpleNamespace(wav=lambda text: StandInVoice(rate=next(rates)).wav(text))
+        found = voice_scores.score_sentence(voice, None, LONG_SENTENCE, self.folder / "01.wav")
+        self.assertEqual(found["error"], "ValueError: the voice changed its sample rate halfway")
+
+    def test_every_piece_of_a_sentence_counts_in_the_time_of_making(self):
+        ticks = iter(range(100))
+        with unittest.mock.patch.object(voice_scores.time, "perf_counter", lambda: next(ticks)):
+            voice = voice_scores.TimedVoice(GOOD)
+            for piece in ("One.", "Two.", "Three."):
+                voice.wav(piece)
+        self.assertEqual(voice.seconds, 3)
 
     def test_the_sound_is_only_in_files_of_a_temporary_folder_that_goes_away(self):
         self.voices = {"piper": GOOD}
@@ -418,7 +602,7 @@ class TheCommand(unittest.TestCase):
         self.assertGreater(len(asked), 1)
         self.assertEqual(" ".join(asked), LONG_SENTENCE)
 
-    @unittest.mock.patch.object(voice_scores, "SENTENCES", ALL_SENTENCES)
+    @unittest.mock.patch.object(voice_scores, "SENTENCES", USUAL_SENTENCES)
     def test_a_new_run_says_in_plain_words_what_got_worse_since_the_last(self):
         self.voices = {"piper": GOOD}
         self.run_voices("voices-1.json", "--engine", "piper")
@@ -436,7 +620,7 @@ class TheCommand(unittest.TestCase):
         self.run_voices("voices-2.json", "--engine", "piper")
         self.assertIn("no part got worse", self.printed.getvalue())
 
-    @unittest.mock.patch.object(voice_scores, "SENTENCES", ALL_SENTENCES)
+    @unittest.mock.patch.object(voice_scores, "SENTENCES", USUAL_SENTENCES)
     def test_every_part_that_got_worse_has_a_sentence(self):
         self.voices = {"piper": GOOD}
         self.run_voices("a.json", "--engine", "piper")
@@ -544,6 +728,48 @@ class TheCommand(unittest.TestCase):
                 self.assertFalse(folder.exists())
                 self.assertEqual(list(self.sound_folder.iterdir()), [])
 
+    def test_pairs_refuse_a_voice_that_cannot_be_heard(self):
+        self.voices = {"piper": GOOD, "piper-steady": SilentVoice()}
+        folder = self.folder / "pairs"
+        self.assertEqual(voice_scores.main(["pairs", "piper", "piper-steady", "--to", str(folder)]), 2)
+        self.assertEqual(self.errors.getvalue(), "piper-steady failed on 'number', so no pairs were made (NoSpeech: nothing can be heard)\n")
+        self.assertFalse(folder.exists())
+
+    def test_both_sounds_of_a_pair_are_equally_loud_and_the_text_says_what_was_changed(self):
+        self.voices = {"piper": StandInVoice(volume=0.5), "piper-steady": StandInVoice(volume=0.05)}
+        folder = self.folder / "pairs"
+        self.assertEqual(voice_scores.main(["pairs", "piper", "piper-steady", "--to", str(folder)]), 0)
+        which = json.loads((folder / "which-is-which.json").read_text(encoding="utf-8"))
+        sentences, changes = (folder / "sentences.txt").read_text(encoding="utf-8").split(voice_scores.CHANGES_TITLE)
+        self.assertNotIn(" dB", sentences)
+        self.assertEqual(len(re.findall(r"^\d\d ", sentences, re.MULTILINE)), len(FEW_SENTENCES))
+        told = dict(re.findall(r"^(\d\d A [-+]\d+\.\d dB, B [-+]\d+\.\d dB)()$", changes, re.MULTILINE))
+        self.assertEqual(len(told), len(FEW_SENTENCES))
+        for line in told:
+            number, _, *changed = line.replace(",", "").split()
+            changed = {"A": float(changed[0]), "B": float(changed[3])}
+            sounds = {side: voice_rubric.read_sound(next(folder.glob(f"{number}-*-{side}.wav")).read_bytes()) for side in "AB"}
+            by_voice = {which[next(folder.glob(f"{number}-*-{side}.wav")).name]: changed[side] for side in "AB"}
+            with self.subTest(number=number):
+                self.assertAlmostEqual(voice_rubric.loudness(sounds["A"]), voice_rubric.loudness(sounds["B"]), delta=0.1)
+                self.assertAlmostEqual(by_voice["piper-steady"] - by_voice["piper"], 20, delta=0.3)
+                self.assertEqual([voice_rubric.clipped_percent(sound) for sound in sounds.values()], [0.0, 0.0])
+
+    def test_a_pair_that_cannot_be_made_equally_loud_is_refused(self):
+        self.voices = {"piper": GOOD, "piper-steady": ClickingVoice()}
+        folder = self.folder / "pairs"
+        self.assertEqual(voice_scores.main(["pairs", "piper", "piper-steady", "--to", str(folder)]), 2)
+        self.assertRegex(self.errors.getvalue(), r"^the two sounds of 'number' can't be made equally loud, so no pairs were made "
+                                                 r"\(without clipping they only reach -46\.5 dB, less than -40 dB\)\n$")
+        self.assertFalse(folder.exists())
+
+    def test_a_run_measures_the_sound_as_the_voice_made_it(self):
+        self.voices = {"piper": StandInVoice(volume=0.5), "piper-steady": StandInVoice(volume=0.05)}
+        self.run_voices("a.json")
+        loud, quiet = ([sentence["parts"]["loudness"]["value"] for sentence in result["sentences"]] for result in self.saved("a.json")["results"])
+        for one, other in zip(loud, quiet):
+            self.assertAlmostEqual(one - other, 20, delta=0.3)
+
     def test_pairs_need_both_voices(self):
         self.assertEqual(voice_scores.main(["pairs", "stand-in", "piper"]), 1)
         self.assertIn("NOT RUN: piper", self.errors.getvalue())
@@ -552,9 +778,21 @@ class TheCommand(unittest.TestCase):
 class TheSentences(unittest.TestCase):
     def test_a_good_voice_does_well_on_every_sentence(self):
         with tempfile.TemporaryDirectory() as folder:
-            result = voice_scores.score_voice("good", GOOD, None, Path(folder))
-        self.assertEqual([sentence["sentence"] for sentence in result["sentences"]], list(voice_scores.SENTENCES))
+            result = voice_scores.score_voice("good", GOOD, None, Path(folder), ALL_SENTENCES)
+        self.assertEqual([sentence["sentence"] for sentence in result["sentences"]], list(ALL_SENTENCES))
         self.assertGreater(voice_rubric.total(voice_rubric.part_scores(result["sentences"])), 95)
+
+    def test_the_second_engine_is_compared_on_thirty_and_every_other_run_keeps_its_fourteen(self):
+        self.assertEqual(voice_scores.sentences_for(["piper", voice_scores.SECOND_ENGINE]), ALL_SENTENCES)
+        self.assertEqual(len(ALL_SENTENCES), 30)
+        self.assertEqual(len(set(ALL_SENTENCES.values())), 30)
+        for wanted in (voice_scores.DEFAULT_ENGINES, ["piper", "new=/path/new.py:make_voice"]):
+            self.assertEqual(voice_scores.sentences_for(wanted), USUAL_SENTENCES)
+
+    def test_the_older_sentences_keep_every_word_so_older_results_can_be_compared(self):
+        self.assertEqual(hashlib.sha256(json.dumps(USUAL_SENTENCES).encode()).hexdigest(), USUAL_SENTENCES_SHA256)
+        self.assertEqual(list(USUAL_SENTENCES), ["number", "date", "time", "units", "money", "name", "address", "email", "list",
+                                                             "question", "code word", "short", "bad news", "long"])
 
 
 class TheRepository(unittest.TestCase):

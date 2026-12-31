@@ -57,7 +57,7 @@ THE_HOUSE = {
     "light.front": ("Frontdoorlock", "off", {}), "fan.pump": ("Wasserpumpe", "off", {}), "light.pompe": ("Pompe", "off", {}),
     "light.grifo": ("Grifo", "off", {}), "fan.valvola": ("Valvola", "off", {}), "light.gasklep": ("Gasklep", "off", {}),
     "light.portao": ("Portao", "off", {}), "media_player.valve": ("Main valve speaker", "off", PLAYING),
-    "group.valves": ("Gas valves", "on", {"entity_id": ["light.kitchen"]}),
+    "group.valves": ("Gas valves", "on", {"entity_id": ["light.cellar"]}), "light.cellar": ("Cellar", "off", {}),
     "light.landing": ("Landing", "off", {"entity_id": ["light.bath", "light.heat"]}),
 }
 CHANGED = (
@@ -86,7 +86,7 @@ CHANGED = (
 READ = (("how warm is it in the bedroom?", "Bedroom temperature", "19.5 C"), ("how cold is it outside?", "sensor.outside", "4 C"),
         ("what is the hall set to?", "climate.hall", "measuring 17.5 degrees"), ("is the kitchen window open?", "Kitchen window", "off"),
         ("how loud is the stereo?", "Stereo", "volume 50%"))
-CAN_DO_HARM_INSIDE = ("lock.front", "switch.night", "light.heat", "light.kitchen")
+CAN_DO_HARM_INSIDE = ("lock.front", "switch.night", "light.heat", "light.cellar")
 NEEDS_TURNING_ON = (
     ("turn on the kettle plug", "switch.kettle", "on"), ("turn on the TV Heizung", "switch.heizung", "on"),
     ("turn on the nightheater lamp", "switch.night", "on"), ("turn on the lamp strike", "switch.strike", "on"), ("turn on relay 3", "switch.relay", "on"),

@@ -18,8 +18,8 @@ class OpenAI:
         self.base_url = base_url
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._answer))
 
-    def _answer(self, messages, **_options):
-        note("picture sent")
+    def _answer(self, messages, model, **_options):
+        note(f"picture sent to {model}")
         asked = messages[0]["content"][0]["text"]
         if asked.startswith("Find "):
             text = _next_of("spots", '{"x": 500, "y": 500}')

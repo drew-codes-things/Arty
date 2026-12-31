@@ -4,9 +4,9 @@ from dataclasses import dataclass, field
 import online_models
 
 from online_budget import Usage
+from streamed_calls import CUT_OFF_REASONS, StreamedCalls, arguments_text, is_blank, may_leave_out_arguments, tools_needing_arguments
 
 DEFAULT_REPLY_TOKENS = 2048
-CUT_OFF_REASONS = frozenset({"length", "max_tokens"})
 NO_RESULT = "(no result)"
 EARLIER_CHAT = "(the conversation so far)"
 NO_PARAMETERS = {"type": "object", "properties": {}}
@@ -59,11 +59,19 @@ class Reply:
     def raw(self, name: str) -> dict:
         if not self.finished:
             raise BadReply("the reply never finished")
-        calls = [{"function": {"name": named(call.name), "arguments": arguments_of(call.arguments)}}
+        calls = [{"function": {"name": named(call.name), "arguments": self.arguments_for(call)}}
                  for _, call in sorted(self.calls.items())]
         counts = {"prompt_eval_count": self.usage.prompt, "eval_count": self.usage.written} if self.usage else {}
         return {"model": name, "message": {"role": "assistant", "content": self.text, "tool_calls": calls}, "done": True,
                 "done_reason": "length" if self.reason in CUT_OFF_REASONS else "stop", **counts}
+
+
+    def arguments_for(self, call: WrittenCall) -> dict:
+        if not isinstance(call.arguments, str) or not is_blank(call.arguments):
+            return arguments_of(call.arguments)
+        if not may_leave_out_arguments(self.reason):
+            raise BadReply("a tool call was cut off before its arguments")
+        return {}
 
 
 def named(name) -> str:
@@ -73,7 +81,7 @@ def named(name) -> str:
 
 
 def arguments_of(written) -> dict:
-    found = json.loads(written or "{}") if isinstance(written, str) else written
+    found = json.loads(written) if isinstance(written, str) else written
     if not isinstance(found, dict):
         raise BadReply("a tool call's arguments aren't an object")
     return found
@@ -210,8 +218,10 @@ def refuse_a_reported_error(raw) -> None:
 
 
 class ChatReader:
-    def __init__(self):
+    def __init__(self, tools=()):
         self.reply = Reply()
+        self.needing_arguments = tools_needing_arguments(tools)
+        self.streamed = StreamedCalls()
 
     def read_whole(self, raw) -> Reply:
         refuse_a_reported_error(raw)
@@ -220,13 +230,14 @@ class ChatReader:
         message = answer["message"]
         self.reply.text = text_of(message.get("content"))
         for index, call in enumerate(message.get("tool_calls") or []):
-            self.reply.calls[index] = WrittenCall(call["function"]["name"], call["function"].get("arguments") or "")
+            self.reply.calls[index] = WrittenCall(call["function"]["name"], arguments_text(call["function"].get("arguments")))
         self.reply.reason, self.reply.finished = answer.get("finish_reason") or "", True
         return self.reply
 
     def read_event(self, data: str) -> str:
         if data == STREAM_END:
             self.reply.finished = True
+            self.note_calls()
             return ""
         event = json.loads(data)
         refuse_a_reported_error(event)
@@ -236,21 +247,21 @@ class ChatReader:
         for answer in (event.get("choices") or [])[:1]:
             delta = answer.get("delta") or {}
             text = text_of(delta.get("content"))
-            for position, piece in enumerate(delta.get("tool_calls") or []):
-                self.add_call_piece(piece.get("index", position), piece.get("function") or {})
+            self.streamed.add_event(delta.get("tool_calls") or [])
             if answer.get("finish_reason"):
                 self.reply.reason, self.reply.finished = answer["finish_reason"], True
+            self.note_calls()
         self.reply.text += text
         return text
 
-    def add_call_piece(self, index: int, function: dict) -> None:
-        call = self.reply.calls.setdefault(index, WrittenCall())
-        call.name = call.name or function.get("name") or ""
-        call.arguments += function.get("arguments") or ""
+    def note_calls(self) -> None:
+        calls = (self.streamed.finished(may_leave_out_arguments(self.reply.reason), self.needing_arguments) if self.reply.finished
+                 else self.streamed.in_order())
+        self.reply.calls = dict(enumerate(calls))
 
 
 class MessagesReader:
-    def __init__(self):
+    def __init__(self, _tools=()):
         self.reply = Reply()
         self.counted: dict = {}
 
@@ -264,7 +275,7 @@ class MessagesReader:
             if block["type"] == "text":
                 self.reply.text += block["text"]
             elif block["type"] == "tool_use":
-                self.reply.calls[index] = WrittenCall(block["name"], block.get("input") or {})
+                self.reply.calls[index] = WrittenCall(block["name"], block.get("input") or "")
         self.reply.reason, self.reply.finished = raw.get("stop_reason") or "", True
         return self.reply
 
@@ -310,8 +321,8 @@ def request_for(choice, body: dict, streams: bool) -> dict:
     return REQUESTS[choice.style](choice, body, streams)
 
 
-def reader_for(choice):
-    return READERS[choice.style]()
+def reader_for(choice, tools=()):
+    return READERS[choice.style](tools)
 
 
 def key_headers(choice) -> dict:

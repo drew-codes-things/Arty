@@ -279,7 +279,7 @@ def call(choice: online_models.Choice, body: dict, zone, on_text=None) -> dict:
 
 def one_call(choice: online_models.Choice, body: dict, zone, on_text=None) -> dict:
     with contextlib.ExitStack() as cleanup:
-        trace, reader = turn_trace.current(), online_wire.reader_for(choice)
+        trace, reader = turn_trace.current(), online_wire.reader_for(choice, body.get("tools"))
         try:
             data = request_data(choice, body, on_text is not None)
         except (ValueError, KeyError, TypeError) as error:

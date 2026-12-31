@@ -30,8 +30,8 @@ FIT_WORDS = {
     machine_look.NOT_KNOWN: "size not known",
 }
 MIB_PER_GIB = 1024
-EXTRAS = ('<p class="small">This engine offers extra runtimes for some cards and very big models. Once Arty has started you can look at them: '
-          '<a href="/ios/#extra-runtimes" target="_blank" rel="noopener">Extra runtimes</a>.</p>')
+EXTRAS = ('<p class="small">This engine offers extra runtimes for some cards and very big models. Once Arty has started you can look at them '
+          'in its apps, under <b>Extra runtimes</b> in Arty\'s settings.</p>')
 NO_PARTS = "<p>Optional parts are not offered on this system yet.</p>"
 
 
@@ -154,12 +154,22 @@ def parts_page(trial: dict, parts: list[dict], by_hand, problem: str = "") -> st
                 + f"<h2>Set up by hand later</h2><ul>{later}</ul>", "parts")
 
 
+def apps_choice(draft: dict) -> str:
+    is_on = draft["settings_in_apps"] == "yes"
+    told = ("<p>The iPhone app, the Android app and Arty Desktop can always show Arty's models, rules and connections. Changing them there "
+            "only works if you allow it here, and so does downloading or removing models on the iPhone and in Arty Desktop. It takes Arty's own key, so anybody who has that key could do it too.</p>")
+    return group("Changing Arty's settings from the apps", told + choice("settings_in_apps", "no", "Keep it off. This is the safe choice.", not is_on)
+                 + choice("settings_in_apps", "yes", "Allow it", is_on)
+                 + f'<p class="small">To change it later, run <code>{escape(setup_state.apps_command(setup_state.ON))}</code> on this machine, or the same with '
+                   f"<code>{setup_state.OFF}</code>. No app and no chat can change it.</p>")
+
+
 def finish_page(draft: dict, problem: str = "") -> str:
     where = "an online service" if draft["kind"] == "online" else "your own engine"
     rows = (("You", draft["name"]), ("Time zone", draft["time_zone"]), ("Engine", f"{where}, {draft['address']}"), ("Model", draft["model"]),
             ("Optional parts", ", ".join(draft["parts"]) or "none"))
     told = "".join(f"<li><b>{escape(name)}</b>: {escape(value)}</li>" for name, value in rows)
-    return page("Ready to finish", trouble(problem) + f"<ul>{told}</ul>" + form("finish", "", "Finish and start Arty"), "finish")
+    return page("Ready to finish", trouble(problem) + f"<ul>{told}</ul>" + form("finish", apps_choice(draft), "Finish and start Arty"), "finish")
 
 
 def parts_by_command(command: str) -> str:
@@ -181,7 +191,7 @@ def done_page(app_key: str, address: str, how_to_add_parts: str) -> str:
         "<p><b>Copy it before you leave: this is the only time this page shows it.</b> To see it again, run "
         f"<code>{escape(setup_state.own_command('key'))}</code> on the machine, or with Docker "
         "<code>docker compose exec arty python3 brain/setup_code.py key</code>.</p>"
-        f'<p>Open <a href="/ios/">{escape(address)}/ios/</a> in a minute and paste the key, or give <code>{escape(address)}/v1</code> and the key '
-        "to Arty Desktop.</p>"
+        f'<p>Open <a href="/start">{escape(address)}/start</a> in a minute, paste the key and ask your first question. '
+        "That page also shows how to connect your phone, Arty Desktop and starfire.</p>"
         f"{parts}<h2>Changing it later</h2><p><code>{escape(setup_state.own_command('setup'))}</code> opens these pages again with a new code. With Docker: "
         "<code>docker compose exec arty python3 brain/setup_code.py again</code>, then <code>docker compose restart arty</code>.</p>"))

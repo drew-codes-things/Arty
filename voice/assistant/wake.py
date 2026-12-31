@@ -1,6 +1,7 @@
 import re
 from dataclasses import dataclass
 
+from talk_modes import is_a_stop_sound
 from wake_word_rules import PART_EDGES, name_without_greeting, usable_words
 
 DEFAULT_WAKE_WORDS = ("Arty", "Artie", "Arti", "Ardy", "Hearty", "Harty")
@@ -8,13 +9,13 @@ GREETING = r"(?:hey|hay|hi|hiya|ok|okay)"
 SWITCH_GREETING = r"(?:hey|hay|hi|ok|okay)"
 NAME_GAP = r"[\s,.!?-]+"
 NAME_END = r"(?!\w)"
+POLITE_END = r"(?:[\s,.!?-]+(?:please|thanks|thank[\s-]+you))*"
 SOUNDS_LIKE = {"arty": (r"r\.?\s?t",)}
 TOO_COMMON_ALONE = frozenset({"hearty"})
 WORD = re.compile(r"[a-z0-9]", re.IGNORECASE)
 SPOKEN_WORD = re.compile(r"[a-z0-9']+", re.IGNORECASE)
 FILLER_WORDS = {"oh", "ah", "aw", "eh", "um", "umm", "uh", "er", "erm", "hmm", "mm", "huh", "wait", "wow", "lol", "ooh",
                 "my", "god", "gosh", "up", "what", "ow", "ouch", "yay", "whoa", "oops", "shh", "the", "a", "and"}
-STOP_SOUNDS = frozenset({"stop", "stops", "stopped", "off", "of", "top", "tops"})
 LAUGH = re.compile(r"^(?:ha|he|ah)+h?$", re.IGNORECASE)
 
 
@@ -25,6 +26,8 @@ class WakeRules:
     bare: re.Pattern | None
     switch: re.Pattern
     primer: str
+    named: re.Pattern
+    called: re.Pattern
 
 
 def names_in(words) -> list[str]:
@@ -62,11 +65,14 @@ def rules_for(words: tuple[str, ...], names: list[str]) -> WakeRules:
         words=words,
         wake=re.compile(rf"\b{GREETING}[\s,.!?-]*{every}{NAME_END}[\s,.!?-]*", re.IGNORECASE),
         bare=bare_pattern(names),
-        switch=re.compile(rf"^\W*(?:{SWITCH_GREETING}[\s,.!?-]*)?{every}[\s,.!?-]+(?:(?P<verb>(?:turn|switch)[\s-]+)?(?P<state>on|off|of)|(?P<end>stop\s+listening))\W*$",
+        switch=re.compile(rf"^\W*(?:{SWITCH_GREETING}[\s,.!?-]*)?{every}[\s,.!?-]+(?:(?P<verb>(?:turn|switch)[\s-]+)?(?P<state>on|off|of)|(?P<end>stop\s+listening)){POLITE_END}\W*$",
                           re.IGNORECASE),
-        primer=f"Hey {first}. {first} on. {first} off.")
+        primer=f"Hey {first}. {first} on. {first} off.",
+        named=re.compile(rf"\b(?:{GREETING}[\s,.!?-]*)?{every}{NAME_END}[\s,.!?-]*", re.IGNORECASE),
+        called=re.compile(rf"(?:\b{GREETING}[\s,.!?-]*{every}{NAME_END}|(?:^|(?<=[,.!?-]))\s*{every}(?=\s*(?:[,.!?-]|$)))[\s,.!?-]*", re.IGNORECASE))
 
 
+BETWEEN_PARTS = re.compile(r"[.!?,;:]+\s+(?:(?:and|then|but)\s+)*|\s+(?:and|then|but)\s+", re.IGNORECASE)
 DEFAULT_RULES = rules_for(DEFAULT_WAKE_WORDS, names_in(DEFAULT_WAKE_WORDS))
 
 
@@ -84,6 +90,28 @@ def find_wake(text: str, bare_name: bool = False, rules: WakeRules = DEFAULT_RUL
     return True, text[match.end():].strip()
 
 
+def without(pattern: re.Pattern, text: str) -> str:
+    return " ".join(pattern.sub(" ", text).split()).strip(" ,")
+
+
+def without_names(text: str, rules: WakeRules = DEFAULT_RULES) -> str:
+    return without(rules.named, text)
+
+
+def without_calls(text: str, rules: WakeRules = DEFAULT_RULES) -> str:
+    return without(rules.called, text)
+
+
+def parts_of(text: str) -> list[str]:
+    return [part for part in BETWEEN_PARTS.split(text) if has_words(part) and part != text]
+
+
+def words_before_wake(text: str, rules: WakeRules = DEFAULT_RULES) -> str:
+    match = rules.wake.search(text)
+    before = text[:match.start()].strip() if match else ""
+    return before if has_words(before) and not is_filler(before) else ""
+
+
 def has_words(text: str) -> bool:
     return len(WORD.findall(text)) >= 2
 
@@ -98,11 +126,6 @@ def find_switch(text: str, rules: WakeRules = DEFAULT_RULES) -> bool | None:
 def is_clearly_off(text: str, rules: WakeRules = DEFAULT_RULES) -> bool:
     match = rules.switch.match(text)
     return bool(match) and find_switch(text, rules) is False and bool(match.group("verb") or match.group("end"))
-
-
-def is_a_stop_sound(text: str) -> bool:
-    words = [word.lower() for word in SPOKEN_WORD.findall(text)]
-    return bool(words) and STOP_SOUNDS.issuperset(words)
 
 
 def sounds_like_stop(text: str, rules: WakeRules = DEFAULT_RULES) -> bool:

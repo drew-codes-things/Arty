@@ -4,25 +4,29 @@ import {
   heldLines, modelLine, receiptLines, sameContext, switchedBranch,
 } from "./branches.js";
 import { confidenceFor, shownTools } from "./confidence.js";
-import { ConversationStore, historyToSend, newChatModel, randomId, titleFor } from "./conversations.js";
-import { h, showToast, withBusy } from "./dom.js";
+import { ConversationStore, historyToSend, isChatKey, newChatModel, randomId, titleFor } from "./conversations.js";
+import { fill, h, showToast, withBusy } from "./dom.js";
 import { HeldWatcher } from "./heldwatch.js";
+import { hiddenNote, marked } from "./hiddentext.js";
 import { reasonForm } from "./ratingreason.js";
 import { canRateReply, chatIdFor, heldLine, heldSummary, ratingRequest, undoFailure, undoneMessage, usesArtyBrain, waitNote } from "./live.js";
 import { fileNameFromPath, mediaKind } from "./links.js";
+import { askedLast, questionId, questionsUnderWay, recovered, turnOf, withAcknowledged, withReply, withoutReply } from "./jobanswers.js";
 import { LiveCamera } from "./livecamera.js";
 import { renderMarkdown, speakableText } from "./markdown.js";
-import { RETRY_NOTE, SENDING, UNSURE, WAITING, blocksSending, classifyFailure, deliveryLabel, dueForRetry, markSending, markSent, markUnsure, queueAfterFailure, recoverAfterRestart, replyNeverCame, retryWarning, expireIfStale, mayHaveBeenTaken, placeBeforeOpenMessage, AUTO_RETRY_LIMIT_MS } from "./outbox.js";
+import { RETRY_NOTE, UNSURE, WAITING, blocksSending, classifyFailure, deliveryLabel, dueForRetry, isBeingAnswered, isDue, isInLine, markSending, markUnsure, queueAfterFailure, replyNeverCame, retryWarning, expireIfStale, mayHaveBeenTaken, placeBeforeOpenMessage, markWaiting, AUTO_RETRY_LIMIT_MS } from "./outbox.js";
 import { stampLabel } from "./messagestamp.js";
 import { callBody } from "./nativecall.js";
 import { PictureCards, pictureOf } from "./pictures.js";
 import { allowCard, isCameraAction, phoneLink, photoQuestion, splitPhoneAction } from "./phone.js";
 import { CANT_THINK_NOTE, REPLY_MODES, THINKING_NOT_USED_NOTE, nextReplyMode, shownReplyMode, thinkingAvailable, thinkingNotUsed, thinksFor } from "./replymode.js";
 import { copyText, saveFile } from "./savefile.js";
+import { withoutChatOnlyLine } from "./modeltier.js";
 import { loadPreferences, savePreferences } from "./settings.js";
 import { SpokenReply } from "./spokenreply.js";
-import { hasSteps, readTimeline, storedTimeline, thoughtLine } from "./steps.js";
+import { LABEL_STAYS_MS, hasSteps, nextLine, plainLine, readTimeline, storedTimeline, thoughtLine } from "./steps.js";
 import { StepSheet, chevron } from "./stepsheet.js";
+import { STOPPED_BEFORE_SENDING, TOO_LATE_TO_STOP, stopFailure, stopNote } from "./stopping.js";
 import { SNOOZE_CHOICES, clearIfPast, isSnoozed, snoozeLabel, snoozeUntil } from "./snooze.js";
 import { REMOTE_SECTION, chatStats, defaultModel, drawnTabs, modelLabel, persistedPick, pickerTab, pickerTabs, replyModelLabel, statusLine, timingLine, timingTurnId } from "./turnstatus.js";
 
@@ -38,6 +42,23 @@ const MAX_COMPOSER_HEIGHT = 160;
 const RING_WARN_PERCENT = 75;
 const RING_FULL_PERCENT = 90;
 const OTHER_CHAT_NOTE = "Arty is busy with a message from another chat.";
+const SEND_LABEL = "Send";
+const SEND_LATER_LABEL = "Send after this answer";
+const TABLE_FRAME = ".table-frame";
+const STOP_LABEL = "Stop the answer";
+const STOPPING_LABEL = "Stopping the answer";
+const DOUBLE_TAP_MS = 500;
+const STOPPING_NOTE = "Stopping. A step that has already begun is finished first.";
+const SEND_LATER_NOTE = "Arty is still answering. Send puts this in line for after the answer.";
+const SEND_ELSEWHERE_NOTE = "Arty is busy with a message from another chat. What you send here goes out after it.";
+const QUEUED_NOTE = "Goes out after this answer";
+const QUEUED_NEXT_NOTE = "Goes out as soon as this answer has stopped";
+const STOPPED_QUEUE_NOTE = "Stays here unsent, because you pressed Stop";
+const ELSEWHERE_NOTE = "Waiting in another window";
+const WAITING_BEAT_MS = 20 * MS_PER_SECOND;
+const ABANDONED_MS = 150 * MS_PER_SECOND;
+const STORAGE_FULL_NOTE = "There is no room left to save chats on this device. Delete an old chat to make some.";
+const NOT_SENT_NOTE = "Not sent, because the answer before it didn't finish";
 const COMPARE_UNAVAILABLE = "Comparing models isn't available right now.";
 const SAME_CONTEXT_NOTE = "Both models got exactly the same context.";
 const COMPARE_GIVE_UP_MS = 60 * 60 * 1000;
@@ -51,6 +72,8 @@ const THIS_MACHINE = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const isOnline = () => globalThis.navigator?.onLine !== false || THIS_MACHINE.has(globalThis.location?.hostname);
 
 const sendIcon = () => h("span", { "aria-hidden": "true" }, "↑");
+
+const joined = (first, second) => [first, second].filter(Boolean).join("\n");
 
 export class ChatView {
   constructor({ api, native = null, storage, container, titleElement, onConversationsChanged }) {
@@ -83,9 +106,20 @@ export class ChatView {
     this.results = new Map();
     this.stepSheet = new StepSheet({ shell: document.getElementById("shell") });
     this.openSteps = null;
+    this.shownChat = "";
+    this.tab = randomId();
+    this.waitTimer = null;
+    this.shownQueued = "";
+    this.stopReadyAt = 0;
+    this.unsaved = null;
+    this.fetching = new Set();
+    this.firstSeen = new Map();
     this.live = new LiveCamera({ api, onSaid: (text, chat) => this.keepLiveLine(text, chat) });
     this.buildLayout(container);
     globalThis.addEventListener?.("online", () => this.flushOutbox(true));
+    globalThis.addEventListener?.("storage", (event) => this.hearOtherTab(event));
+    globalThis.addEventListener?.("pagehide", () => this.leave());
+    globalThis.addEventListener?.("pageshow", (event) => { if (event.persisted) this.catchUp(); });
     native?.on("listening", (event) => this.hear(event));
   }
 
@@ -102,30 +136,34 @@ export class ChatView {
     this.cameraInput = h("input", { type: "file", accept: "image/*", capture: "environment", hidden: true,
       onchange: () => this.attachPhoto([...this.cameraInput.files]) });
     this.textInput = h("textarea", { rows: "1", placeholder: "Message Arty", "aria-label": "Message", oninput: () => this.resizeComposer() });
-    this.sendButton = h("button", { type: "submit", class: "send", "aria-label": "Send" }, sendIcon());
+    this.sendButton = h("button", { type: "submit", class: "send", "aria-label": SEND_LABEL }, sendIcon());
+    this.stopButton = h("button", { type: "button", class: "send stop", "aria-label": STOP_LABEL, onclick: () => this.pressStop() }, h("span", { "aria-hidden": "true" }));
+    this.stopButton.hidden = true;
     this.pendingList = h("div", { class: "pending" });
     const attachButton = h("button", { type: "button", class: "icon-button", "aria-label": "Attach files", onclick: () => this.fileInput.click() },
       h("span", { "aria-hidden": "true" }, "+"));
     this.replyModeSwitch = this.buildReplyModeSwitch();
     this.liveButton = h("button", { type: "button", class: "live-open", hidden: true, onclick: () => withBusy(this.liveButton, () => this.startLive()) }, h("span", {}, "Live"));
-    const talkButtons = this.native ? [this.voiceButton("Talk to Arty", MICROPHONE_SHAPE, () => this.listen()),
+    this.talkButtons = this.native ? [this.voiceButton("Talk to Arty", MICROPHONE_SHAPE, () => this.listen()),
       this.voiceButton("Call Arty", CALL_SHAPE, () => this.startCall())] : [];
-    this.composer = h("form", { class: "composer" }, this.pendingList, h("div", { class: "composer-top" }, this.replyModeSwitch, this.liveButton), this.replyModeNote,
-      h("div", { class: "composer-row" }, attachButton, this.textInput, talkButtons, this.sendButton), this.fileInput, this.cameraInput);
+    this.statusBar = h("div", { class: "status-bar", "aria-label": "Chat status" });
+    this.composerNote = h("p", { class: "composer-note", role: "status", hidden: true });
+    this.composer = h("form", { class: "composer" }, this.pendingList, h("div", { class: "composer-top" }, this.replyModeSwitch, this.liveButton, this.statusBar), this.replyModeNote, this.composerNote,
+      h("div", { class: "composer-row" }, attachButton, this.textInput, this.talkButtons, this.stopButton, this.sendButton), this.fileInput, this.cameraInput);
     this.composer.addEventListener("submit", (event) => {
       event.preventDefault();
       this.send();
     });
-    this.statusBar = h("div", { class: "status-bar", "aria-label": "Chat status", hidden: true });
     this.waitNote = h("p", { class: "wait-note", role: "status", hidden: true });
     this.heldSummary = h("p", { class: "visually-hidden", role: "status", "aria-live": "polite" });
     this.heldList = h("div", { class: "held-list" });
     this.heldBar = h("div", { class: "held-bar", hidden: true }, this.heldSummary, this.heldList);
+    this.queuedBar = h("div", { class: "queued-bar", role: "group", "aria-label": "Waiting message", hidden: true });
     this.snoozeRow = h("div", { class: "snooze-row" });
     this.branchRow = h("div", { class: "branch-row", hidden: true });
     this.deliveryStatus = h("p", { class: "visually-hidden", role: "status", "aria-live": "polite" });
     container.replaceChildren(h("div", { class: "model-row" }, h("label", { for: "model" }, "Model"), this.modelButton, this.modelPanel), this.snoozeRow, this.branchRow, this.deliveryStatus, this.messageList,
-      this.waitNote, this.heldBar, this.composer, this.statusBar);
+      this.waitNote, this.heldBar, this.queuedBar, this.composer);
   }
 
   voiceButton(label, shape, onclick) {
@@ -167,7 +205,8 @@ export class ChatView {
   }
 
   async startCall() {
-    if (this.busy) return showToast(STILL_ANSWERING);
+    this.refresh();
+    if (this.busy || isBeingAnswered(this.current)) return showToast(STILL_ANSWERING);
     const blocked = blocksSending(this.current.messages);
     if (blocked) return showToast(blocked);
     this.live.stop();
@@ -241,19 +280,76 @@ export class ChatView {
   start() {
     const { lastChat } = loadPreferences(this.storage);
     this.recoverInterruptedSends();
+    this.putRight();
     const last = lastChat && this.store.get(lastChat);
     this.current = (last && this.awake(last)) || this.store.create(newChatModel(loadPreferences(this.storage)));
+    this.resumePendingTurn();
+    this.fetchBesides(this.store.list());
+    this.tendWaiting();
     this.render();
     this.loadModels();
-    this.resumePendingTurn();
     this.flushOutbox(true);
+  }
+
+  saveIfRoom(save) {
+    try {
+      save();
+      return true;
+    } catch {
+      showToast(STORAGE_FULL_NOTE);
+      return false;
+    }
+  }
+
+  putRight() {
+    this.unsaved = this.saveIfRoom(() => this.store.putRight()) ? null : this.current?.id ?? "";
+  }
+
+  keep(conversation) {
+    const kept = this.store.remember(conversation);
+    this.unsaved = this.saveIfRoom(() => this.store.save(kept)) ? null : kept.id;
+    const known = this.store.get(kept.id) ?? kept;
+    if (this.current.id === known.id) this.current = known;
+    return known;
+  }
+
+  refresh() {
+    if (this.unsaved !== null) this.putRight();
+    const stored = this.store.get(this.current.id);
+    if (stored?.messages.length) this.current = stored;
+    else if (this.current.messages.length) this.current = stored ?? this.store.create(newChatModel(loadPreferences(this.storage)));
+  }
+
+  hearOtherTab({ key }) {
+    if (!this.current || !isChatKey(key) || this.fixing !== null) return;
+    this.putRight();
+    const shown = JSON.stringify(this.current);
+    this.refresh();
+    if (JSON.stringify(this.current) !== shown) return this.catchUp();
+    this.tendWaiting();
+    this.onConversationsChanged();
+    this.renderQueued();
+  }
+
+  catchUp() {
+    if (this.fixing !== null) return;
+    this.putRight();
+    this.refresh();
+    this.tendWaiting();
+    this.onConversationsChanged();
+    this.render();
+    this.followOtherTab();
+  }
+
+  followOtherTab() {
+    if (this.current.pendingJobId) this.follow(this.current, true);
+    this.fetchBesides([this.current]);
   }
 
   recoverInterruptedSends() {
     for (const conversation of this.store.list()) {
-      const last = conversation.messages.at(-1);
-      if (!last || recoverAfterRestart(last) === last) continue;
-      this.store.save({ ...conversation, messages: [...conversation.messages.slice(0, -1), recoverAfterRestart(last)], pendingJobId: null, pendingThinking: null });
+      const after = recovered(conversation);
+      if (after !== conversation) this.saveIfRoom(() => this.store.save(after));
     }
   }
 
@@ -280,6 +376,7 @@ export class ChatView {
   }
 
   async startLive() {
+    this.refresh();
     this.current = this.store.save(this.current);
     await this.live.ask(chatIdFor(this.current.id));
   }
@@ -287,7 +384,7 @@ export class ChatView {
   keepLiveLine(text, chat) {
     const stored = this.store.get(chat);
     if (!stored) return;
-    const kept = this.store.save({ ...stored, messages: [...stored.messages, { role: "assistant", content: text, sent: Date.now(), noRating: true }] });
+    const kept = this.store.save({ ...stored, messages: stored.messages.toSpliced(placeBeforeOpenMessage(stored), 0, { role: "assistant", content: text, sent: Date.now(), noRating: true }) });
     if (this.current.id !== chat) return;
     this.current = kept;
     this.render();
@@ -331,6 +428,7 @@ export class ChatView {
     return h("button", { type: "button", role: "option", class: "model-choice", "aria-selected": String(chosen), title: model.description || null,
       onclick: () => { this.chooseModel(model.id); this.toggleModelPanel(false); } },
     h("span", { class: "model-choice-name" }, model.name),
+    model.tierLabel ? h("span", { class: "model-choice-detail" }, model.tierLabel) : null,
     model.description ? h("span", { class: "model-choice-detail" }, model.description) : null);
   }
 
@@ -348,6 +446,7 @@ export class ChatView {
 
   chooseModel(model) {
     savePreferences(this.storage, { modelChoice: model });
+    this.refresh();
     this.current = { ...this.current, model };
     if (this.current.messages.length) this.current = this.store.save(this.current);
     this.renderModels();
@@ -364,6 +463,7 @@ export class ChatView {
     this.snoozePanelOpen = false;
     savePreferences(this.storage, { lastChat: id });
     this.render();
+    this.followOtherTab();
     if (!this.modelsLoaded) this.loadModels();
   }
 
@@ -385,11 +485,20 @@ export class ChatView {
     this.pictures.forget();
     for (const key of this.results.keys()) if (key.startsWith(`${id}:`)) this.results.delete(key);
     if (this.current.id === id) this.newChat();
+    if (this.unsaved !== null) this.catchUp();
     this.onConversationsChanged();
   }
 
   get busy() {
-    return this.turn !== null || this.pendingFiles.some((file) => file.uploading);
+    return this.turn !== null || this.isUploading;
+  }
+
+  get isUploading() {
+    return this.pendingFiles.some((file) => file.uploading);
+  }
+
+  get isAnsweringHere() {
+    return this.turn !== null && this.turn.conversationId === this.current?.id;
   }
 
   attach(files) {
@@ -419,7 +528,7 @@ export class ChatView {
     this.pendingList.replaceChildren(...this.pendingFiles.map((file) => h("span", { class: `chip${file.error ? " error" : ""}` },
       file.uploading ? `Uploading ${file.name}...` : file.error ? `${file.name}: ${file.error}` : file.name,
       h("button", { type: "button", "aria-label": `Remove ${file.name}`, onclick: () => this.dropPending(file.key) }, "×"))));
-    this.sendButton.disabled = this.busy;
+    this.renderComposer();
   }
 
   dropPending(key) {
@@ -430,42 +539,250 @@ export class ChatView {
   resizeComposer() {
     this.textInput.style.height = "auto";
     this.textInput.style.height = `${Math.min(this.textInput.scrollHeight, MAX_COMPOSER_HEIGHT)}px`;
+    this.renderComposer();
+  }
+
+  renderComposer() {
+    const canStop = this.isAnsweringHere && Boolean(this.turn.turnId);
+    const isStopping = canStop && this.turn.isStopping;
+    const hasDraft = Boolean(this.textInput.value.trim()) || this.pendingFiles.length > 0;
+    const focused = document.activeElement;
+    if (canStop && !hasDraft && !this.sendButton.hidden) this.stopReadyAt = Date.now() + DOUBLE_TAP_MS;
+    this.stopButton.hidden = !canStop;
+    this.stopButton.setAttribute("aria-label", isStopping ? STOPPING_LABEL : STOP_LABEL);
+    this.stopButton.setAttribute("aria-disabled", String(isStopping));
+    this.sendButton.hidden = canStop && !hasDraft;
+    this.sendButton.disabled = this.isUploading;
+    this.sendButton.setAttribute("aria-label", this.isAnsweringHere ? SEND_LATER_LABEL : SEND_LABEL);
+    for (const button of this.talkButtons) button.hidden = canStop && hasDraft;
+    if (focused === this.sendButton && this.sendButton.hidden) this.stopButton.focus();
+    if (focused === this.stopButton && this.stopButton.hidden) this.sendButton.focus();
+    const note = this.composerNoteText(isStopping, hasDraft);
+    if (this.composerNote.textContent !== note) this.composerNote.textContent = note;
+    this.composerNote.hidden = note === "";
+  }
+
+  composerNoteText(isStopping, hasDraft) {
+    if (isStopping) return STOPPING_NOTE;
+    if (!this.turn || !hasDraft) return "";
+    return this.isAnsweringHere ? SEND_LATER_NOTE : SEND_ELSEWHERE_NOTE;
+  }
+
+  pressStop() {
+    if (Date.now() < this.stopReadyAt) return;
+    this.stopAnswer();
+  }
+
+  stopAnswer() {
+    const { turn } = this;
+    if (!turn || turn.isStopping) return;
+    turn.isStopping = true;
+    this.hush();
+    this.renderComposer();
+    this.renderQueued();
+    this.updateElapsed();
+    if (turn.isTaken) this.tellBrainToStop(turn);
+  }
+
+  tellBrainToStop(turn) {
+    turn.stopSent = this.api.stopTurn(turn.turnId, chatIdFor(turn.conversationId)).then(({ stopped, withdrawn }) => {
+      Object.assign(turn, { isStopped: stopped === true, withdrawn });
+      if (stopped || this.turn !== turn) return;
+      showToast(TOO_LATE_TO_STOP);
+      this.renderQueued();
+    }).catch((error) => {
+      if (this.turn !== turn) return;
+      Object.assign(turn, { isStopping: false, sendsNext: null });
+      showToast(stopFailure(error));
+      this.render();
+    });
+  }
+
+  async noteOfTheStop(turn) {
+    const about = { withdrawn: turn.withdrawn };
+    try {
+      return stopNote({ ...about, turn: await this.api.turn(turn.turnId, chatIdFor(turn.conversationId)) });
+    } catch (error) {
+      return stopNote({ ...about, turn: null, problem: error.message });
+    }
+  }
+
+  hush() {
+    if (!this.isAloud()) return;
+    if (this.native) this.tellNative({ kind: "speak", text: "" });
+    else globalThis.speechSynthesis?.cancel();
+  }
+
+  renderQueued() {
+    const all = this.store.waitingMessages(this.current.id).map((waiting) => ({ waiting, note: this.queuedNote(waiting) }));
+    this.queuedBar.hidden = all.length === 0;
+    const shown = all.length ? JSON.stringify([this.isAnsweringHere, all.map(({ waiting: { id, content, attachments }, note }) => [note, id, content, attachments])]) : "";
+    if (this.shownQueued === shown) return;
+    this.shownQueued = shown;
+    const hadFocus = this.queuedBar.contains(document.activeElement);
+    fill(this.queuedBar, all.map(({ waiting, note }) => this.queuedParts(waiting, note)));
+    if (hadFocus) (this.stopButton.hidden ? this.sendButton : this.stopButton).focus();
+  }
+
+  queuedNote(waiting) {
+    if (waiting.tab !== this.tab) return ELSEWHERE_NOTE;
+    if (this.isAnsweringHere && this.turn.sendsNext === waiting.id) return QUEUED_NEXT_NOTE;
+    if (!isInLine(waiting, this.current)) return NOT_SENT_NOTE;
+    return this.isAnsweringHere && this.turn.isStopping && this.turn.isStopped !== false ? STOPPED_QUEUE_NOTE : QUEUED_NOTE;
+  }
+
+  queuedParts({ id, content, attachments }, note) {
+    const send = h("button", { type: "button", class: "link-button accent", onclick: () => this.sendQueuedNow(id) }, this.isAnsweringHere ? "Stop and send now" : "Send now");
+    send.hidden = note === QUEUED_NEXT_NOTE;
+    return [h("p", { class: "queued-note", role: "status" }, note),
+      content ? h("p", { class: "queued-text", tabindex: "0" }, content) : null,
+      attachments.length ? h("div", { class: "attachment-list" }, attachments.map((file) => h("span", { class: "chip" }, file.name))) : null,
+      note === ELSEWHERE_NOTE ? null : h("div", { class: "message-actions" }, send, h("button", { type: "button", class: "link-button", onclick: () => this.editQueued(id) }, "Edit"))];
+  }
+
+  queue(content, attachments) {
+    const now = Date.now();
+    const earlier = this.store.waitingMessages(this.current.id).find(({ tab }) => tab === this.tab);
+    this.store.keepWaiting({
+      id: earlier?.id ?? randomId(), tab: this.tab, chat: this.current.id, after: this.current.messages.findLast(({ role }) => role === "user")?.sent,
+      content: joined(earlier?.content, content), attachments: [...(earlier?.attachments ?? []), ...attachments], written: earlier?.written ?? now, seen: now,
+    });
+    this.tendWaiting();
+    this.render();
+  }
+
+  waitingMessage({ content, attachments, id = randomId() }) {
+    return markWaiting({ role: "user", content, attachments, sent: Date.now(), turnId: id, id }, Date.now());
+  }
+
+  tendWaiting() {
+    clearTimeout(this.waitTimer);
+    const now = Date.now();
+    for (const waiting of this.store.waitingMessages()) {
+      const isAbandoned = waiting.tab !== this.tab && (this.native !== null || now - waiting.seen > ABANDONED_MS);
+      const isBeatDue = waiting.tab === this.tab && now - waiting.seen >= WAITING_BEAT_MS;
+      if (isAbandoned || isBeatDue) this.saveIfRoom(() => this.store.keepWaiting({ ...waiting, tab: this.tab, seen: now }));
+    }
+    if (this.fixing === null && this.sendDue()) {
+      this.render();
+      this.flushOutbox(false);
+    }
+    if (!this.fetchLeftBehind(now) && this.store.waitingMessages().length === 0) return;
+    this.waitTimer = setTimeout(() => {
+      this.tendWaiting();
+      this.renderQueued();
+    }, WAITING_BEAT_MS);
+  }
+
+  leave() {
+    for (const waiting of this.store.waitingMessages()) if (waiting.tab === this.tab) this.store.keepWaiting({ ...waiting, seen: 0 });
+  }
+
+  sendDue() {
+    const nextIn = new Map();
+    for (const waiting of this.store.waitingMessages()) {
+      if (!nextIn.has(waiting.chat) && isDue(waiting, this.store.get(waiting.chat))) nextIn.set(waiting.chat, waiting.id);
+    }
+    return [...nextIn.values()].filter((id) => this.putInChat(id)).length > 0;
+  }
+
+  putInChat(id) {
+    const waiting = this.store.waitingMessage(id);
+    const chat = waiting?.tab === this.tab ? this.store.get(waiting.chat) : null;
+    if (!chat) return false;
+    const isThere = turnOf(chat, { id }) !== null;
+    if (!isThere && (isBeingAnswered(chat) || blocksSending(chat.messages))) return false;
+    const saved = isThere ? chat : { ...chat, messages: [...chat.messages, this.waitingMessage(waiting)] };
+    if (!isThere && !this.saveIfRoom(() => this.store.save(saved))) return false;
+    this.store.dropWaiting(id);
+    if (this.current.id === saved.id) this.current = this.store.get(saved.id);
+    return !isThere;
+  }
+
+  sendQueuedNow(id) {
+    if (this.isAnsweringHere) {
+      this.turn.sendsNext = id;
+      this.stopAnswer();
+      return this.renderQueued();
+    }
+    this.refresh();
+    const blocked = isBeingAnswered(this.current) ? "" : blocksSending(this.current.messages);
+    if (blocked) return showToast(blocked);
+    this.putInChat(id);
+    this.render();
+    this.followOtherTab();
+    return this.flushOutbox(false);
+  }
+
+  editQueued(id) {
+    const waiting = this.store.waitingMessage(id);
+    if (waiting?.tab !== this.tab) return this.render();
+    this.pendingFiles = [...waiting.attachments.map((attachment) => ({ key: randomId(), name: attachment.name, uploading: false, attachment })), ...this.pendingFiles];
+    this.textInput.value = joined(waiting.content, this.textInput.value);
+    this.store.dropWaiting(id);
+    this.renderPending();
+    this.resizeComposer();
+    this.render();
+    return this.textInput.focus();
   }
 
   send(spoken = false) {
     const text = this.textInput.value.trim();
     const attachments = this.pendingFiles.map((file) => file.attachment).filter(Boolean);
-    if (this.busy || (!text && attachments.length === 0)) return;
+    if (this.isUploading || (!text && attachments.length === 0)) return;
+    this.refresh();
+    if (this.isAnsweringHere || isBeingAnswered(this.current)) {
+      this.queue(text, attachments);
+      this.clearComposer();
+      return this.followOtherTab();
+    }
     const blocked = blocksSending(this.current.messages);
     if (blocked) return showToast(blocked);
+    if (this.turn) return this.sendAfterTheOtherChat(text, attachments);
     this.answerAloud = spoken;
     this.unlockSpeech();
     const title = this.current.messages.length ? this.current.title : titleFor(text, attachments);
+    const id = randomId();
     this.current = this.store.save({
       ...this.current, title,
-      messages: [...this.current.messages, markSending({ role: "user", content: text, attachments, sent: Date.now(), turnId: randomId() })],
+      messages: [...this.current.messages, markSending({ role: "user", content: text, attachments, sent: Date.now(), turnId: id, id, tries: 0 })],
     });
     savePreferences(this.storage, { lastChat: this.current.id });
-    this.textInput.value = "";
-    this.resizeComposer();
-    this.pendingFiles = [];
-    this.renderPending();
+    this.clearComposer();
     this.onConversationsChanged();
     this.startTurn(this.current);
     return undefined;
   }
 
+  clearComposer() {
+    this.textInput.value = "";
+    this.pendingFiles = [];
+    this.resizeComposer();
+    this.renderPending();
+  }
+
+  sendAfterTheOtherChat(content, attachments) {
+    const title = this.current.messages.length ? this.current.title : titleFor(content, attachments);
+    this.current = this.store.save({ ...this.current, title, messages: [...this.current.messages, this.waitingMessage({ content, attachments })] });
+    savePreferences(this.storage, { lastChat: this.current.id });
+    this.clearComposer();
+    this.onConversationsChanged();
+    this.render();
+  }
+
   retry() {
+    this.refresh();
+    if (this.turn || isBeingAnswered(this.current) || !this.current.messages.at(-1)?.failed) return this.catchUp();
     const messages = [...this.current.messages];
-    if (messages.at(-1)?.failed) messages.pop();
-    if (messages.at(-1)?.role === "user") messages[messages.length - 1] = { ...messages.at(-1), turnId: randomId() };
+    messages.pop();
+    if (messages.at(-1)?.role === "user") messages[messages.length - 1] = { ...markSending(messages.at(-1)), turnId: randomId() };
     this.current = this.store.save({ ...this.current, messages });
     this.startTurn(this.current);
   }
 
   async startTurn(conversation) {
-    this.beginTurn(conversation.id);
-    const asked = conversation.messages.at(-1);
+    const asked = askedLast(conversation);
+    this.beginTurn(conversation.id, asked);
     let jobId;
     try {
       if (!isOnline()) throw Object.assign(new Error("You're offline."), { status: 0, neverSent: true });
@@ -479,6 +796,8 @@ export class ChatView {
       return;
     }
     this.acknowledge(conversation.id, jobId, this.turn?.askedThinking);
+    if (this.turn) this.turn.isTaken = true;
+    if (this.turn?.isStopping) this.tellBrainToStop(this.turn);
     try {
       await this.awaitReply(conversation.id, jobId);
     } catch (error) {
@@ -488,37 +807,43 @@ export class ChatView {
 
   acknowledge(conversationId, jobId, thinks) {
     const stored = this.store.get(conversationId);
-    if (!stored) return;
-    const messages = stored.messages.map((message, index) => (index === stored.messages.length - 1 && message.role === "user" ? markSent(message) : message));
-    const saved = this.store.save({ ...stored, messages, pendingJobId: jobId, pendingThinking: thinks });
-    if (this.current.id === conversationId) this.current = saved;
+    if (!this.turn) return;
+    this.turn.jobId = jobId;
+    if (stored) this.keep({ ...withAcknowledged(stored, this.turn, jobId), pendingThinking: thinks });
   }
 
   failStart(conversationId, error) {
-    const kind = classifyFailure(error, Date.now() - (this.store.get(conversationId)?.messages.at(-1)?.sent ?? Date.now()));
-    const asked = this.store.get(conversationId)?.messages.at(-1);
-    if (!kind || asked?.role !== "user") {
+    const { turn } = this;
+    const kind = classifyFailure(error, Date.now() - (turn?.asked?.sent ?? Date.now()));
+    if (!kind) {
       this.finishTurn(conversationId, { role: "assistant", content: error.message, failed: true });
       return;
     }
-    this.holdLastMessage(conversationId, (message) => (kind === WAITING ? queueAfterFailure(message, Date.now(), mayHaveBeenTaken(error)) : markUnsure(message)));
+    const isStopping = turn?.isStopping === true;
+    if (isStopping && kind === WAITING && !mayHaveBeenTaken(error)) {
+      this.finishTurn(conversationId, { role: "assistant", content: "", stopNote: [STOPPED_BEFORE_SENDING] });
+      return;
+    }
+    if (isStopping) this.tellBrainToStop(turn);
+    this.holdQuestion(conversationId, (message) => (kind === WAITING && !isStopping ? queueAfterFailure(message, Date.now(), mayHaveBeenTaken(error)) : markUnsure(message)));
   }
 
-  holdLastMessage(conversationId, change) {
+  holdQuestion(conversationId, change) {
+    const { turn } = this;
     this.endTurn();
     const stored = this.store.get(conversationId);
-    if (stored) {
-      const last = stored.messages.length - 1;
-      const saved = this.store.save({ ...stored, pendingJobId: null, pendingThinking: null, messages: stored.messages.map((message, index) => (index === last ? change(message) : message)) });
-      if (this.current.id === conversationId) this.current = saved;
-    }
+    const held = stored && turn && withoutReply(stored, turn, change);
+    if (!held) return this.catchUp();
+    this.keep(held);
     this.onConversationsChanged();
     this.render();
     this.scheduleOutbox();
+    this.followOtherTab();
   }
 
   endTurn() {
     clearInterval(this.tick);
+    clearTimeout(this.nextLabel);
     this.turn = null;
     this.hideWait();
     this.held.setTurnActive(false);
@@ -540,7 +865,8 @@ export class ChatView {
       const last = conversation.messages.at(-1);
       const expired = last && expireIfStale(last, now);
       if (!expired || expired === last) continue;
-      const saved = this.store.save({ ...conversation, messages: [...conversation.messages.slice(0, -1), expired] });
+      const saved = { ...conversation, messages: [...conversation.messages.slice(0, -1), expired] };
+      if (!this.saveIfRoom(() => this.store.save(saved))) continue;
       if (this.current.id === saved.id) {
         this.current = saved;
         this.render();
@@ -563,9 +889,11 @@ export class ChatView {
 
   sendHeld(conversationId) {
     const stored = this.store.get(conversationId);
-    if (!stored || this.turn) return;
+    if (this.turn) return;
+    if (![WAITING, UNSURE].includes(stored?.messages.at(-1)?.delivery)) return this.catchUp();
     const messages = stored.messages.map((message, index) => (index === stored.messages.length - 1 ? markSending(message) : message));
-    const saved = this.store.save({ ...stored, messages });
+    const saved = { ...stored, messages };
+    if (!this.saveIfRoom(() => this.store.save(saved))) return;
     if (this.current.id === conversationId) this.current = saved;
     this.startTurn(saved);
   }
@@ -578,20 +906,20 @@ export class ChatView {
   }
 
   deleteHeld() {
-    const messages = this.current.messages.filter((message) => message.delivery !== WAITING && message.delivery !== UNSURE);
-    this.current = this.store.save({ ...this.current, messages });
+    this.refresh();
+    this.current = this.store.deleteHeld(this.current);
     this.onConversationsChanged();
     this.render();
     this.scheduleOutbox();
   }
 
-  beginTurn(conversationId) {
+  beginTurn(conversationId, asked, jobId = null) {
     let isFirst = true;
     const spoken = new SpokenReply((words) => {
       this.speak(words, !isFirst);
       isFirst = false;
     });
-    this.turn = { conversationId, partial: "", pick: null, timeline: null, spoken, started: Date.now() };
+    this.turn = { conversationId, jobId, asked, turnId: asked?.turnId, isTaken: false, isStopping: false, partial: "", pick: null, timeline: null, line: plainLine(Date.now()), spoken, started: Date.now() };
     clearInterval(this.tick);
     this.tick = setInterval(() => this.updateElapsed(), THINKING_TICK_MS);
     this.render();
@@ -668,9 +996,10 @@ export class ChatView {
   }
 
   async awaitReply(conversationId, jobId) {
+    const { turn } = this;
     const result = await this.api.waitForAnswer(jobId, {
       pollMs: this.isAloud() ? SPOKEN_POLL_MS : POLL_MS,
-      onSpoken: (job) => { if (this.isAloud() && this.store.get(conversationId)) this.turn.spoken.follow(job); },
+      onSpoken: (job) => { if (this.isAloud() && !turn.isStopping && !turn.isFollowed && this.store.get(conversationId)) this.turn.spoken.follow(job); },
       onPartial: (partial) => {
         this.turn.partial = partial;
         if (this.current.id === conversationId) this.render();
@@ -684,26 +1013,37 @@ export class ChatView {
         if (this.current.id === conversationId) this.render();
       },
     });
-    if (replyNeverCame(result)) {
-      this.holdLastMessage(conversationId, markUnsure);
-      return;
-    }
+    await turn.stopSent;
+    const reply = await this.replyFrom(turn, result);
+    if (reply) this.finishTurn(conversationId, reply, result);
+    else this.holdQuestion(conversationId, markUnsure);
+  }
+
+  async replyFrom(turn, result) {
+    const isCutShort = replyNeverCame(result) && turn.isStopped === true;
+    if (isCutShort) Object.assign(result, { failed: false, text: turn.partial });
+    if (replyNeverCame(result)) return null;
+    const wasStopped = isCutShort || result.arty?.stopped === true;
+    const note = wasStopped ? await this.noteOfTheStop(turn) : null;
     const { timeline, ...arty } = result.arty ?? {};
     const steps = storedTimeline(timeline);
     const { text, action } = result.failed ? { text: result.text, action: null } : splitPhoneAction(result.text);
-    this.finishTurn(conversationId, {
-      role: "assistant", content: text, ...(!result.failed && result.text !== text ? { rawContent: result.text } : {}), failed: result.failed, tools: result.toolsUsed ?? [], phone: action, ...(result.arty ? { arty } : {}), ...(steps ? { timeline: steps } : {}),
-      ...(thinkingNotUsed(result.arty, this.turn?.askedThinking) ? { thinkingNotUsed: true } : {}),
-    }, result);
+    return {
+      role: "assistant", content: text, ...(!result.failed && result.text !== text ? { rawContent: result.text } : {}), failed: result.failed, tools: result.toolsUsed ?? [], phone: action, ...(result.arty ? { arty } : {}), ...(steps ? { timeline: steps } : {}), ...(note ? { stopNote: note } : {}),
+      ...(thinkingNotUsed(result.arty, turn.askedThinking) ? { thinkingNotUsed: true } : {}),
+    };
   }
 
   noteSteps(conversationId, timeline) {
     const read = readTimeline(timeline);
     if (!read || !this.turn) return;
-    const isFirst = hasSteps(read) && !hasSteps(this.turn.timeline);
+    const changesTheLine = hasSteps(read) !== hasSteps(this.turn.timeline);
     this.turn.timeline = read;
     this.turn.started = Math.min(this.turn.started, Date.now() - read.ms);
-    if (isFirst && this.current.id === conversationId) this.render();
+    if (changesTheLine && this.current.id === conversationId) this.render();
+    this.updateElapsed();
+    clearTimeout(this.nextLabel);
+    this.nextLabel = setTimeout(() => this.updateElapsed(), LABEL_STAYS_MS);
     if (this.openSteps === RUNNING_STEPS) this.stepSheet.update(read, true);
   }
 
@@ -724,9 +1064,8 @@ export class ChatView {
     this.stepSheet.open(timeline, isRunning, () => this.stepsButton(this.openSteps));
   }
 
-  settleOpenSteps(conversation) {
+  settleOpenSteps(conversation, index) {
     if (this.openSteps !== RUNNING_STEPS || !this.stepSheet.isOpen) return;
-    const index = conversation.messages.length - 1;
     const { timeline } = conversation.messages[index];
     if (!timeline) return this.stepSheet.close();
     this.openSteps = index;
@@ -735,10 +1074,46 @@ export class ChatView {
 
   resumePendingTurn() {
     const waiting = this.store.list().find((conversation) => conversation.pendingJobId);
-    if (!waiting || this.turn) return;
-    this.beginTurn(waiting.id);
-    if (this.turn) this.turn.askedThinking = waiting.pendingThinking === true;
-    this.awaitReply(waiting.id, waiting.pendingJobId);
+    if (waiting) this.follow(waiting);
+  }
+
+  follow(conversation, isFollowed = false) {
+    if (this.turn) return;
+    const { id, pendingJobId, pendingThinking } = conversation;
+    this.beginTurn(id, askedLast(conversation), pendingJobId);
+    if (this.turn) Object.assign(this.turn, { askedThinking: pendingThinking === true, isTaken: true, isFollowed });
+    this.awaitReply(id, pendingJobId);
+  }
+
+  isFetched(job) {
+    return this.turn?.jobId === job || this.fetching.has(job);
+  }
+
+  fetchBesides(conversations) {
+    for (const { id } of conversations) {
+      const stored = this.store.get(id);
+      for (const asked of stored ? questionsUnderWay(stored) : []) if (!this.isFetched(asked.job)) this.fetchBeside(id, asked);
+    }
+  }
+
+  fetchLeftBehind(now) {
+    const underWay = this.store.list().flatMap((conversation) => questionsUnderWay(conversation).map((asked) => ({ conversation, asked }))).filter(({ asked }) => !this.isFetched(asked.job));
+    this.firstSeen = new Map(underWay.map(({ asked: { job } }) => [job, this.firstSeen.get(job) ?? now]));
+    this.fetchBesides(underWay.filter(({ asked: { job } }) => now - this.firstSeen.get(job) >= WAITING_BEAT_MS).map(({ conversation }) => conversation));
+    return underWay.length > 0;
+  }
+
+  async fetchBeside(conversationId, asked) {
+    const turn = { conversationId, asked, jobId: asked.job, turnId: asked.turnId, partial: "" };
+    this.fetching.add(asked.job);
+    const result = await this.api.waitForAnswer(asked.job, {}).catch((error) => ({ failed: true, text: error.message }));
+    const reply = await this.replyFrom(turn, result);
+    this.fetching.delete(asked.job);
+    const stored = this.store.get(conversationId);
+    if (stored && reply) this.keepAnswer(stored, turn, reply, result.results);
+    const held = stored && !reply && withoutReply(stored, turn, markUnsure);
+    if (held) this.keep(held);
+    this.catchUp();
   }
 
   isAloud() {
@@ -746,26 +1121,38 @@ export class ChatView {
   }
 
   finishTurn(conversationId, reply, { speech = "", results = [] } = {}) {
-    const spoken = this.turn?.spoken;
+    const { turn } = this;
+    const { spoken, isStopping, isFollowed, sendsNext } = turn ?? {};
     this.endTurn();
     const stored = this.store.get(conversationId);
     if (!stored) return this.render();
-    const switched = persistedPick(reply.arty);
-    if (switched) savePreferences(this.storage, { modelChoice: switched });
-    const asked = stored.messages.map((message, index) => (index === stored.messages.length - 1 && message.delivery === SENDING ? markSent(message) : message));
-    const kept = { ...reply, sent: Date.now() };
-    if (results.length) this.results.set(this.resultsKey(conversationId, kept), results);
-    const updated = this.store.save({
-      ...stored, ...(switched ? { model: switched } : {}), messages: [...asked, kept], pendingJobId: null, pendingThinking: null,
-    });
-    if (this.current.id === conversationId) this.current = updated;
+    const kept = this.keepAnswer(stored, turn, reply, results);
+    if (sendsNext) this.putInChat(sendsNext);
+    this.refresh();
+    this.sendDue();
     this.onConversationsChanged();
     this.render();
-    if (this.current.id === conversationId) this.settleOpenSteps(updated);
-    this.flushOutbox(false);
-    const isAloud = this.isAloud();
+    if (kept && this.current.id === conversationId) this.settleOpenSteps(this.current, this.current.messages.findIndex(({ role, job, sent }) => role === "assistant" && job === kept.job && sent === kept.sent));
+    const isAloud = this.isAloud() && !isFollowed;
     this.answerAloud = false;
-    if (!reply.failed && isAloud) spoken?.finish(speech, reply.content);
+    if (!reply.failed && !reply.stopNote && isAloud && !isStopping) spoken?.finish(speech, reply.content);
+    if (this.unsaved !== null) return;
+    this.flushOutbox(false);
+    this.followOtherTab();
+  }
+
+  keepAnswer(stored, turn, reply, results = []) {
+    if (turn?.asked && this.store.isDeleted(questionId(turn.asked))) return null;
+    const kept = { ...reply, job: turn?.jobId ?? null, sent: Date.now() };
+    const answered = turn && withReply(stored, turn, kept);
+    if (!answered) return null;
+    const switched = persistedPick(reply.arty);
+    if (results.length) this.results.set(this.resultsKey(stored.id, kept), results);
+    this.keep({ ...answered, ...(switched ? { model: switched } : {}) });
+    this.saveIfRoom(() => {
+      if (switched) savePreferences(this.storage, { modelChoice: switched });
+    });
+    return kept;
   }
 
   resultsKey(conversationId, message) {
@@ -778,8 +1165,17 @@ export class ChatView {
   }
 
   updateElapsed() {
-    const label = this.messageList.querySelector(".thinking .elapsed");
-    if (label && this.turn) label.textContent = `Thinking... ${Math.round((Date.now() - this.turn.started) / 1000)}s`;
+    const elapsed = this.messageList.querySelector(".thinking .elapsed");
+    if (!elapsed || !this.turn) return;
+    this.turn.line = nextLine(this.turn.line, this.turn.timeline, Date.now());
+    const [words, seconds] = elapsed.children;
+    const shown = this.workingWords();
+    if (words.textContent !== shown) words.textContent = shown;
+    seconds.textContent = this.turn.isStopping ? "" : ` ${Math.floor((Date.now() - this.turn.started) / 1000)}s`;
+  }
+
+  workingWords() {
+    return this.turn.isStopping ? "Stopping..." : `${this.turn.line.label}...`;
   }
 
   render() {
@@ -795,25 +1191,36 @@ export class ChatView {
     if (items.length === 0) items.push(this.emptyState());
     const focusedSteps = document.activeElement?.dataset?.steps;
     const typing = this.ratingReason?.form.contains(document.activeElement) ? document.activeElement : null;
+    const tables = this.shownChat === this.current.id ? this.tablePlaces() : [];
+    this.shownChat = this.current.id;
     this.messageList.replaceChildren(...items);
+    this.putTablesBack(tables);
     typing?.focus();
     if (focusedSteps !== undefined) this.stepsButton(focusedSteps)?.focus();
-    this.sendButton.disabled = this.busy;
+    this.renderComposer();
+    this.renderQueued();
     this.renderStatus();
     this.updateElapsed();
     requestAnimationFrame(() => { this.messageList.scrollTop = this.messageList.scrollHeight; });
   }
 
+  tablePlaces() {
+    return [...this.messageList.querySelectorAll(TABLE_FRAME)].map((table) => ({ scrollLeft: table.scrollLeft, hasFocus: table === document.activeElement }));
+  }
+
+  putTablesBack(places) {
+    [...this.messageList.querySelectorAll(TABLE_FRAME)].slice(0, places.length).forEach((table, index) => {
+      table.scrollLeft = places[index].scrollLeft;
+      if (places[index].hasFocus) table.focus({ preventScroll: true });
+    });
+  }
+
   renderStatus() {
     const stats = chatStats(this.current.messages);
-    if (stats.turns === 0) {
-      this.statusBar.hidden = true;
-      return;
-    }
-    const parts = statusLine(stats).map((line, index) => h("span", { class: index ? "status-part secondary" : "status-part" }, line));
+    const words = stats.turns === 0 ? [] : statusLine(stats).flatMap((line) => line.split(" · "));
+    const parts = words.map((word) => h("span", { class: "status-part" }, word));
     if (Number.isInteger(stats.contextUsed)) parts.push(this.contextRing(stats.contextUsed));
     this.statusBar.replaceChildren(...parts);
-    this.statusBar.hidden = false;
   }
 
   contextRing(percent) {
@@ -831,8 +1238,8 @@ export class ChatView {
 
   thinkingElement() {
     const partial = h("div", { class: "bubble" });
-    partial.innerHTML = renderMarkdown(splitPhoneAction(this.turn.partial).text);
-    const elapsed = h("span", { class: "elapsed" }, "Thinking...");
+    partial.innerHTML = renderMarkdown(splitPhoneAction(this.turn.partial).text, { isGrowing: true });
+    const elapsed = h("span", { class: "elapsed" }, h("span", { class: "elapsed-words" }, this.workingWords()), h("span", { class: "elapsed-seconds", "aria-hidden": "true" }));
     const pickLabel = replyModelLabel(this.turn.pick, this.models);
     return h("div", { class: "thinking" },
       h("span", { class: "dots", "aria-hidden": "true" }, h("i"), h("i"), h("i")),
@@ -846,9 +1253,9 @@ export class ChatView {
     const bubble = h("div", { class: "bubble" });
     bubble.innerHTML = renderMarkdown(message.content);
     this.hydrateFiles(bubble);
-    const actions = [
+    const actions = message.stopNote && !message.content ? [] : [
       h("button", { type: "button", class: "link-button", onclick: () => this.speak(message.content) }, "Read aloud"),
-      h("button", { type: "button", class: "link-button", onclick: () => this.copy(message.content) }, "Copy"),
+      h("button", { type: "button", class: "link-button", onclick: () => this.copy(withoutChatOnlyLine(message.content)) }, "Copy"),
     ];
     if (canRateReply(message, this.current.model, this.models, this.modelsLoaded)) actions.push(...this.ratingButtons(message, index));
     const turnId = message.failed ? "" : timingTurnId(this.current.messages, index);
@@ -859,6 +1266,7 @@ export class ChatView {
       modelLabel ? h("div", { class: "message-model" }, modelLabel) : null,
       hasSteps(message.timeline) ? this.stepsLine(index, thoughtLine(message.timeline)) : null,
       bubble,
+      (message.stopNote ?? []).map((line) => h("p", { class: "notice stop-note" }, line)),
       message.thinkingNotUsed ? h("p", { class: "notice" }, THINKING_NOT_USED_NOTE) : null,
       fixNote(message.arty) ? h("p", { class: "notice" }, fixNote(message.arty)) : null,
       receiptLines(message.arty).length ? h("div", { class: "receipts" }, h("p", { class: "notice" }, "Kept from the original branch:"),
@@ -909,13 +1317,16 @@ export class ChatView {
 
   cancelFix() {
     this.fixing = null;
-    this.render();
+    this.catchUp();
   }
 
   fixTurn(index, corrected) {
     if (this.busy) return undefined;
+    this.refresh();
+    if (isBeingAnswered(this.current)) return showToast(STILL_ANSWERING);
     try {
-      this.current = this.store.save(fixedBranch(this.current, index, corrected, { newId: randomId }));
+      const fixed = fixedBranch(this.current, index, corrected, { newId: randomId });
+      this.current = this.store.save({ ...fixed, messages: [...fixed.messages.slice(0, -1), markSending({ ...fixed.messages.at(-1), tries: 0 })] });
     } catch (error) {
       return showToast(error.message);
     }
@@ -942,7 +1353,8 @@ export class ChatView {
   }
 
   switchBranch(branchId) {
-    if (this.turn?.conversationId === this.current.id) return;
+    this.refresh();
+    if (this.isAnsweringHere || isBeingAnswered(this.current)) return this.catchUp();
     this.fixing = null;
     this.current = this.store.save(switchedBranch(this.current, branchId));
     this.render();
@@ -1038,7 +1450,6 @@ export class ChatView {
     const otherChat = this.turn !== null && this.turn.conversationId !== this.current.id;
     const status = deliveryLabel(held ?? {}) || (otherChat ? OTHER_CHAT_NOTE : "");
     if (this.deliveryStatus.textContent !== status) this.deliveryStatus.textContent = status;
-    if (otherChat) this.sendButton.title = OTHER_CHAT_NOTE;
   }
 
   renderSnooze() {
@@ -1073,6 +1484,7 @@ export class ChatView {
 
   setSnooze(choice, custom) {
     try {
+      this.refresh();
       const { snoozedUntil, ...awake } = this.current;
       this.current = this.store.save(choice ? { ...awake, snoozedUntil: snoozeUntil(choice, Date.now(), custom) } : awake);
       this.snoozePanelOpen = false;
@@ -1172,10 +1584,10 @@ export class ChatView {
       }, "Take a photo"));
     }
     const link = phoneLink(action);
-    if (!link) return h("p", { class: "notice" }, `This app can't look up contacts: open Phone to call ${action.who}.`);
+    if (!link) return h("p", { class: "notice" }, `This app can't look up contacts: open Phone to call ${marked(action.who)}.`);
     const card = allowCard(action);
-    if (!card) return h("div", { class: "message-actions" }, h("a", { class: "link-button accent", href: link }, `Call ${action.who}`));
-    return h("div", { class: "card" }, h("p", {}, h("strong", {}, card.title)), card.lines.map((line) => h("p", {}, line)),
+    if (!card) return h("div", { class: "message-actions" }, h("a", { class: "link-button accent", href: link }, `Call ${marked(action.who)}`), hiddenNote(action.who));
+    return h("div", { class: "card" }, h("p", {}, h("strong", {}, card.title)), hiddenNote(action.body, action.who), card.lines.map((line) => h("p", {}, line)),
       h("div", { class: "message-actions" }, h("a", { class: "link-button accent", href: link }, card.button)));
   }
 

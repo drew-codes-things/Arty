@@ -4,11 +4,14 @@ import json
 import re
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 
 import pc_turn
 import reply_steps
+import tool_outcome
 import turn_trace
+import turns_taken
 
 KEEP_SECONDS = 3600
 MAX_RECORDS = 500
@@ -20,7 +23,7 @@ ARGUMENT_NAMES_KEPT = 20
 ARGUMENT_NAME_CHARS = 100
 HEARD_CHARS = 8000
 ANY_CLIENT = ""
-PHONE_BATTERY_NOTE = re.compile(r"\n\n<context>the phone is at \d{1,3}% battery(?: and charging|, not charging)</context>\Z")
+PHONE_BATTERY_NOTE = re.compile(r"\n\n<context>the phone is at \d{1,3}% battery(?: and charging| and plugged in|, not charging)</context>\Z")
 MAX_RESULT_CARDS = 24
 MORE_KIND = "more"
 MORE_TITLE = "More results"
@@ -41,6 +44,7 @@ class Step:
     result: str | None = None
     state: str = STEP_STARTED
     held_ids: tuple = ()
+    worked: bool | None = None
 
 
 @dataclass
@@ -79,6 +83,7 @@ class TurnRecord:
     timeline: reply_steps.Timeline | None = None
     help_text: str = ""
     trace: turn_trace.TurnTrace = field(default_factory=turn_trace.TurnTrace)
+    taken: turns_taken.Turn | None = field(default=None, repr=False)
     changed: threading.Condition = field(default_factory=threading.Condition, repr=False)
 
     @property
@@ -176,21 +181,29 @@ class TurnRecords:
 
     def clear(self) -> None:
         with self.lock:
-            self.items.clear()
+            for key in list(self.items):
+                self.let_go(key)
+
+    def let_go(self, key: str) -> None:
+        record = self.items.pop(key)
+        if record.timeline is not None:
+            record.timeline.forget_details()
 
     def forget_old(self) -> None:
         now = self.clock()
-        for key in [key for key, record in self.items.items() if now - record.created > KEEP_SECONDS]:
-            del self.items[key]
+        for key in [key for key, record in self.items.items() if now - record.created > KEEP_SECONDS and not record.is_running]:
+            self.let_go(key)
         finished = [key for key, record in self.items.items() if not record.is_running]
         for key in finished[:max(0, len(self.items) - MAX_RECORDS)]:
-            del self.items[key]
+            self.let_go(key)
 
-    def claim(self, key: str, resumable: bool = False, fingerprint: str = "", request_id: str = "") -> tuple[TurnRecord, bool]:
+    def claim(self, key: str, resumable: bool = False, fingerprint: str = "", request_id: str = "",
+              asked: turns_taken.Asked | None = None) -> tuple[TurnRecord, bool]:
         fresh = TurnRecord(key, self.clock(), resumable=resumable, last_seen=self.clock(), fingerprint=fingerprint,
                            trace=turn_trace.TurnTrace(request_id))
         if not key:
             return fresh, False
+        fresh.taken = turns_taken.Turn(asked) if asked is not None else None
         with self.lock:
             self.forget_old()
             existing = self.items.get(key)
@@ -200,14 +213,46 @@ class TurnRecords:
                 return existing, True
             if existing is not None:
                 fresh.steps = list(existing.steps)
+                self.let_go(key)
             self.items[key] = fresh
-            return fresh, False
+        return fresh, fresh.taken is not None and self.is_settled_before(fresh, existing)
+
+    def is_settled_before(self, record: TurnRecord, earlier: TurnRecord | None) -> bool:
+        if earlier is not None and earlier.taken is not None:
+            record.taken.carry_on_from(earlier.taken)
+            return False
+        try:
+            settled = record.taken.begin()
+        except turns_taken.AskedDifferently:
+            record.taken = None
+            self.forget(record)
+            raise TurnIdReused(record.key) from None
+        except BaseException:
+            record.taken = None
+            self.forget(record)
+            raise
+        if settled is None:
+            return False
+        with record.changed:
+            record.stopped, record.partial, record.texts_before_stop = settled.is_stopped, [settled.answer], 1
+            record.help_text = record.taken.asked.help_text()
+            record.answer, record.tools_used, record.state = settled.answer, list(settled.tools_used), DONE
+            record.completion_id, record.completed_at = f"chatcmpl-{uuid.uuid4().hex}", int(settled.at)
+            record.usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+            record.changed.notify_all()
+        return True
+
+    def forget(self, record: TurnRecord) -> None:
+        with self.lock:
+            if self.items.get(record.key) is record:
+                self.let_go(record.key)
+        self.fail(record)
 
     def drop_conversation(self, conversation: str) -> int:
         with self.lock:
             keys = [key for key, record in self.items.items() if record.conversation == conversation and not record.is_running]
             for key in keys:
-                del self.items[key]
+                self.let_go(key)
             return len(keys)
 
     def get(self, key: str) -> TurnRecord | None:
@@ -238,6 +283,7 @@ class TurnRecords:
             step.result = str(result)[:RESULT_CHARS]
             step.state = STEP_CONFIRMED if confirmed else STEP_FAILED
             step.held_ids = tuple(held_ids)
+            step.worked = None if held_ids else confirmed and not tool_outcome.did_not_work(step.name, result)
             record.changed.notify_all()
 
     def finish(self, record: TurnRecord, answer: str, tools_used: list, calls: list, finish_reason: str, usage: dict,
@@ -250,20 +296,27 @@ class TurnRecords:
             record.state = DONE
             record.trace.mark(turn_trace.FINISHED)
             record.changed.notify_all()
+        if record.taken is not None:
+            for_the_app = [name for name in tools_used or [] if turns_taken.rests_with_the_app([name])]
+            record.taken.end(turns_taken.ENDED if replayable else turns_taken.FAILED, [*for_the_app, *(call["function"]["name"] for call in calls)])
         if replayable:
             pc_turn.steps.forget(record.key)
 
     def fail(self, record: TurnRecord) -> None:
         with record.changed:
-            if record.is_running:
+            was_running = record.is_running
+            if was_running:
                 record.state = FAILED
                 record.trace.mark(turn_trace.FINISHED)
                 record.changed.notify_all()
+        if was_running and record.taken is not None:
+            record.taken.end(turns_taken.FAILED)
 
     @contextlib.contextmanager
     def running(self, record: TurnRecord):
         try:
-            yield record
+            with turns_taken.for_turn(record.taken):
+                yield record
         finally:
             self.fail(record)
 
@@ -272,13 +325,16 @@ class TurnRecords:
         if record is None:
             return None
         with record.changed:
-            if record.is_running and not record.stopped and not record.past_last_stop:
+            is_stopping = record.is_running and not record.stopped and not record.past_last_stop
+            if is_stopping:
                 record.stopped = True
                 record.texts_before_stop = len(record.partial)
                 if record.timeline is not None:
                     record.timeline.end()
                 record.trace.cancel()
                 record.changed.notify_all()
+        if is_stopping and record.taken is not None:
+            record.taken.end(turns_taken.STOPPED)
         return record
 
     def note_heard(self, key: str, heard: str) -> TurnRecord | None:
@@ -362,7 +418,7 @@ def shortened_arguments(arguments) -> dict:
 
 
 def step_view(step: Step) -> dict:
-    return {"name": step.name, "arguments": step.arguments, "result": step.result, "state": step.state}
+    return {"name": step.name, "arguments": step.arguments, "result": step.result, "state": step.state, "worked": step.worked}
 
 
 def confirmed_step(record: TurnRecord) -> dict | None:

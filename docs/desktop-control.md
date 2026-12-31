@@ -73,7 +73,7 @@ installed.
 
 ## Screen control
 
-Arty can move the mouse, click, type and press keys on your desktop, and send a message in Discord or Slack by
+Arty can move the mouse, click, drag, type and press keys on your desktop, and send a message in Discord or Slack by
 driving the app on the screen ("text Sam on Discord: running late"). It is **off by default**: turn it on with **Let
 Arty control the screen** in the tray menu (HANDS has to be on too). No Discord or Slack account token or bot is
 used; Arty works the real app the way you would.
@@ -89,6 +89,27 @@ used; Arty works the real app the way you would.
   the same window; a title that changes on its own (like "Inbox (2)") is fine, another window is not. Typing is
   checked again before every burst, and a click again after its target is found. Typing "into an app" shows that
   app's real window on the card. Arty never clicks, types or presses keys while its own window is in front.
+- **Dragging asks every time.** Arty can press the left button at one place, move and let go at another: files, sliders,
+  selections, drawings and windows. The card says from where to where and in which window, and names both windows when
+  the drag ends in another one. It says so when the place is named like a bin (in many languages), or when the drag goes
+  from a file manager into another program. When Arty means to move a window, the card says all of that too, and that
+  Arty goes back to the start if the window doesn't move along and another one lies at the end. On X11 such a drag is
+  refused when it doesn't begin on the window's bar or edge; other systems, and windows that draw their own bar, don't
+  say so. A drag that would end in a window the card didn't name isn't done, and password managers and Arty's own window
+  are never its end. A yes counts for its own card and window only, also when two cards say the same. It ends when the
+  window shows another document than the card did; a mark for unsaved changes or a counter in the title changes nothing.
+- **A drag that stops halfway goes back.** Arty moves in short bursts and checks before each one whether you took over.
+  When you do, press Stop, or something fails, Arty goes back to the start, lets go of the button there and says that it
+  stopped halfway. Only when it can't get back to the start, or another window lies over it by then, Arty presses Escape
+  first and lets go at a free place of a window the card named. Escape never goes to a window the card didn't name: with
+  such a window in front, Arty lets go on the bar or an edge of the first window, where X11 says where those are, or else
+  at a free place. After about a second without one, Arty lets go all the same and says so. At the start most programs
+  drop nothing; anywhere else Arty says that something may have been dropped, and where. A slider, a drawing or a
+  selection may have changed.
+- **Where dragging works.** On X11 with `xdotool`, on KDE Plasma with Wayland, on Windows and on macOS. Other Wayland
+  desktops, such as GNOME, don't say which window is at a place, so Arty doesn't drag there and says why. When Arty
+  Desktop closes, it lets go of a held button and presses nothing after that. If it is killed in the middle of a drag,
+  the button can stay held until you click once.
 - **Arty checks before sending.** It opens the conversation with the app's quick switcher (Ctrl+K), looks at the
   screen to check the open conversation is the one named, and stops without typing anything if it is not. Names
   are compared whole, in any alphabet ("Ann - Bob" is not Ann). Messages are one line (Enter would send the rest

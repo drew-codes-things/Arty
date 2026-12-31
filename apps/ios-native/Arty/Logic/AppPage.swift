@@ -9,6 +9,8 @@ let sharedFilePrefix = "/shared/"
 private let bundledRootFiles: Set<String> = [appStartPath, "app.css"]
 private let bundledFolders: Set<String> = ["js", "fonts", "icons"]
 private let plainFileCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+private let webKitErrorDomain = "WebKitErrorDomain"
+private let frameLoadInterrupted = 102
 private let outsideSchemes: Set<String> = ["http", "https", "mailto", "tel", "sms"]
 
 let appPagePolicy = [
@@ -82,4 +84,8 @@ func decideLink(_ url: URL, isMainFrame: Bool) -> LinkDecision {
     guard isMainFrame, let scheme = url.scheme?.lowercased() else { return .refuse }
     if scheme == appScheme { return url.host == appHost && bundledFile(for: url.path) == appStartPath ? .loadInApp : .refuse }
     return outsideSchemes.contains(scheme) ? .openOutside : .refuse
+}
+
+func isCancelledLoad(domain: String, code: Int) -> Bool {
+    (domain == NSURLErrorDomain && code == NSURLErrorCancelled) || (domain == webKitErrorDomain && code == frameLoadInterrupted)
 }

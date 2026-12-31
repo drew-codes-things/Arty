@@ -456,7 +456,7 @@ class AutoPicks(TurnCase):
 
     def test_the_phone_s_battery_note_is_the_only_note_that_may_go_along(self):
         self.switched_on()
-        notes = ("the phone is at 54% battery and charging", "the phone is at 7% battery, not charging")
+        notes = ("the phone is at 54% battery and charging", "the phone is at 7% battery, not charging", "the phone is at 80% battery and plugged in")
         for note in notes:
             self.fake.scripts = [Script("Heat pumps win.")]
             self.assertEqual(self.turn(f"{HARD}\n\n<context>{note}</context>", "auto", client="android")[0], "Heat pumps win.")

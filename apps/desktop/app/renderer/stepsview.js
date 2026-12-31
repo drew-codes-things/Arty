@@ -49,19 +49,28 @@ function createStepsView({ doc, now, setTimer, clearTimer, openPage, clean }) {
   }
 
   function createLine(startedAt) {
-    const line = { list: createStepList(), isRunning: startedAt !== null, startedAt, ms: 0, ticking: null };
+    const line = { list: createStepList(), isRunning: startedAt !== null, startedAt, ms: 0, ticking: null, working: null };
     line.element = button('steps-line', '', () => openPanel(line));
     line.element.setAttribute('aria-haspopup', 'dialog');
     line.words = element('span', 'steps-line-words');
     line.words.setAttribute('aria-hidden', 'true');
+    line.label = element('span', 'steps-line-label');
+    line.seconds = element('span', 'steps-line-seconds');
+    line.words.append(line.label, line.seconds);
     line.element.append(line.words, icon('chevron', 'steps-chevron'));
     return line;
   }
 
+  function setText(shown, text) {
+    if (shown.textContent !== text) shown.textContent = text;
+  }
+
   function showWords(line) {
-    const words = line.isRunning ? clean(workingLabel(line.list.all(), now() - line.startedAt)) : thoughtLabel(line.ms);
-    if (line.words.textContent !== words) line.words.textContent = words;
-    const spoken = `${line.isRunning ? 'Arty is thinking' : thoughtLabel(line.ms)}. Show the steps`;
+    if (line.isRunning) line.working = nextWorkingLine(line.working, line.list.all(), now());
+    const label = line.isRunning ? clean(line.working.label) : thoughtLabel(line.ms);
+    setText(line.label, line.isRunning ? `${label}...` : label);
+    setText(line.seconds, line.isRunning ? workingSeconds(now() - line.startedAt) : '');
+    const spoken = `${label}. Show the steps`;
     if (line.element.getAttribute('aria-label') !== spoken) line.element.setAttribute('aria-label', spoken);
   }
 
@@ -71,11 +80,12 @@ function createStepsView({ doc, now, setTimer, clearTimer, openPage, clean }) {
   }
 
   function tick(line) {
+    const heldFor = line.working.since + STEP_LABEL_STAYS_MS - now();
     line.ticking = setTimer(() => {
       if (!line.isRunning) return;
       showWords(line);
       tick(line);
-    }, STEP_TICK_MS);
+    }, heldFor > 0 ? Math.min(STEP_TICK_MS, heldFor) : STEP_TICK_MS);
   }
 
   function start(startedAt, step) {

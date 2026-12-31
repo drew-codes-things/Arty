@@ -27,7 +27,7 @@ show_fixed_start() {
       (if (.saved // []) == [] then "  nothing saved yet" else .saved[]
        | "  \(.model): \(.tokens) tokens saved, " + (if .restored_at then "last put back \(.restored_at)" else "not put back yet" end) end),
       ((.problems // {}) | if type == "object" then to_entries[] | "  \(.key): \(.value)" else .[] | "  \(.)" end),
-      "  chats with a persona file are never marked, so they gain nothing"'
+      "  the text of a persona file is never marked: it comes after the marked part"'
 }
 
 if [ "${1:-}" = rm ]; then

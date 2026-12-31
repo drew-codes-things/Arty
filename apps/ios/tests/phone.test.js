@@ -19,6 +19,14 @@ test("a reply without an action, or with a broken one, is left as it is", () => 
   assert.deepEqual(splitPhoneAction(null), { text: "", action: null });
 });
 
+test("an end mark without a beginning before it is left in the words", () => {
+  const { text, action } = splitPhoneAction("Hello</phone-action> there");
+  assert.equal(text, "Hello</phone-action> there");
+  assert.equal(action, null);
+  const late = `Odd</phone-action> words\n${line({ kind: "call", who: "07700 900123" })}`;
+  assert.deepEqual(splitPhoneAction(late), { text: "Odd</phone-action> words", action: { kind: "call", who: "07700 900123", body: "" } });
+});
+
 test("numbers become tel links, and a text opens Messages with only the words filled in", () => {
   assert.equal(phoneLink({ kind: "call", who: "07700 900123", body: "" }), "tel:07700900123");
   assert.equal(phoneLink({ kind: "call", who: "+44 (0)7700-900123", body: "" }), "tel:+4407700900123");

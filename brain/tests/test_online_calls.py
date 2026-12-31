@@ -199,6 +199,82 @@ class Calls(OnlineCase):
                     self.provider(style, Script(body=said))
                     self.assertEqual(self.failure(on_text=lambda piece: None), reason)
 
+    def streamed_calls(self, *pieces, finish="tool_calls"):
+        events = [{"choices": [{"delta": {"tool_calls": [piece]}}]} for piece in pieces] + [{"choices": [{"delta": {}, "finish_reason": finish}]}]
+        lines = [json.dumps(event) for event in events] + [online_wire.STREAM_END]
+        self.provider(CHAT, Script(body="".join(f"data: {line}\n\n" for line in lines).encode()))
+        return [call["function"]["arguments"]["place"] for call in ask(on_text=lambda text: None)["message"]["tool_calls"]]
+
+    def test_streamed_calls_are_told_apart_the_way_each_server_sends_them(self):
+        def piece(arguments, name="weather", **more):
+            return {**more, "function": {"name": name, "arguments": arguments}}
+        oslo, rome = '{"place": "Oslo"}', '{"place": "Rome"}'
+        for way, pieces, places in (
+                ("no index", (piece(oslo[:9], id="a"), piece(oslo[9:], ""), piece(rome[:9], id="b"), piece(rome[9:], "")), ["Oslo", "Rome"]),
+                ("null index", (piece(oslo, id="a", index=None), piece(rome, id="b", index=None)), ["Oslo", "Rome"]),
+                ("one index", (piece(oslo, id="a", index=0), piece(rome, id="b", index=0)), ["Oslo", "Rome"]),
+                ("mixed", (piece(oslo[:9], id="a", index=0), piece(rome[:9], id="b", index=1), piece(oslo[9:], "", index=0),
+                           piece(rome[9:], "", index=1)), ["Oslo", "Rome"]),
+                ("an empty object first", (piece("{}", id="a", index=0), piece(oslo[:9], "", index=0), piece(oslo[9:], "", index=0)), ["Oslo"]),
+                ("a new id on every piece", (piece("", id="a", index=0), piece(oslo[:9], "", id="b", index=0), piece(oslo[9:], "", id="c", index=0)),
+                 ["Oslo"]),
+                ("sent twice", (piece(oslo, id="a", index=0), piece(oslo, id="a", index=0)), ["Oslo"])):
+            with self.subTest(way=way):
+                self.assertEqual(self.streamed_calls(*pieces), places)
+
+    def without_arguments(self, style, streams, written, reason, needed=()):
+        parameters = {"type": "object", "properties": {"place": {"type": "string"}}, "required": list(needed)}
+        asked = {**body(), "tools": [{"type": "function", "function": {"name": "weather", "description": "", "parameters": parameters}}]}
+        call = {"index": 0, "id": "a", "function": {"name": "weather", "arguments": written}}
+        block = {"type": "tool_use", "id": "a", "name": "weather", "input": {}}
+        if style == CHAT:
+            whole = {"choices": [{"message": {"tool_calls": [call]}, "finish_reason": reason}]}
+            events = [{"choices": [{"delta": {"tool_calls": [call]}}]}, {"choices": [{"delta": {}, "finish_reason": reason}]}]
+        else:
+            whole = {"content": [block], "stop_reason": reason}
+            events = [{"type": "content_block_start", "index": 0, "content_block": block}, {"type": "message_delta", "delta": {"stop_reason": reason}},
+                      {"type": "message_stop"}]
+        lines = [json.dumps(event) for event in events] + ([online_wire.STREAM_END] if style == CHAT else [])
+        said = "".join(f"data: {line}\n\n" for line in lines) if streams else json.dumps(whole)
+        self.provider(style, Script(body=said.encode()))
+        return ask(asked, (lambda text: None) if streams else None)["message"]["tool_calls"]
+
+    def test_a_finished_call_without_arguments_goes_on_to_its_tool_with_none(self):
+        for style, streams, written, reason in (*((CHAT, streams, written, reason) for streams in (True, False) for written in ("", None, "  \n", "null", [])
+                                                  for reason in ("tool_calls", "stop", None)), (MESSAGES, True, "", "tool_use"), (MESSAGES, False, "", "tool_use")):
+            for needed in ([], ["place"]):
+                with self.subTest(style=style, streams=streams, written=written, reason=reason, needed=needed):
+                    self.assertEqual(self.without_arguments(style, streams, written, reason, needed),
+                                     [{"function": {"name": "weather", "arguments": {}}}])
+
+    def test_a_call_whose_arguments_may_be_lost_is_unreadable(self):
+        for style, streams, written, reason, needed in (
+                *((CHAT, streams, "", reason, ["place"]) for streams in (True, False) for reason in ("length", "content_filter")),
+                *((CHAT, streams, written, reason, []) for streams in (True, False) for written in ("", "  ", "null") for reason in ("length", "content_filter")),
+                *((MESSAGES, streams, "", reason, needed) for streams in (True, False) for reason in ("max_tokens", "refusal") for needed in ([], ["place"]))):
+            with self.subTest(style=style, streams=streams, written=written, reason=reason, needed=needed):
+                with self.assertRaises(online_calls.OnlineFailure) as failed:
+                    self.without_arguments(style, streams, written, reason, needed)
+                self.assertEqual(str(failed.exception), online_calls.UNREADABLE)
+
+    def test_an_object_written_out_empty_is_taken_as_it_is(self):
+        for streams, written in ((True, "{}"), (False, "{}"), (True, {}), (False, {})):
+            with self.subTest(streams=streams, written=written):
+                self.assertEqual(self.without_arguments(CHAT, streams, written, "tool_calls", ["place"]),
+                                 [{"function": {"name": "weather", "arguments": {}}}])
+
+    def test_a_call_cut_before_its_arguments_is_unreadable_and_not_one_without_any(self):
+        started = {"index": 0, "id": "a", "function": {"name": "weather", "arguments": ""}}
+        whole = {"choices": [{"message": {"tool_calls": [started]}, "finish_reason": "length"}]}
+        self.provider(CHAT, Script(body=json.dumps(whole).encode()))
+        self.assertEqual(self.failure(), online_calls.UNREADABLE)
+        with self.assertRaises(online_calls.OnlineFailure):
+            self.streamed_calls(started, finish="length")
+        block = {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "a", "name": "weather", "input": {}}}
+        events = [block, {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}}, {"type": "message_stop"}]
+        self.provider(MESSAGES, Script(body="".join(f"data: {json.dumps(event)}\n\n" for event in events).encode()))
+        self.assertEqual(self.failure(on_text=lambda text: None), online_calls.UNREADABLE)
+
     def test_broken_tool_arguments_are_unreadable(self):
         broken = {"choices": [{"message": {"tool_calls": [{"function": {"name": "weather", "arguments": '{"place": "Os'}}]},
                                "finish_reason": "length"}]}

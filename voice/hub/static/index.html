@@ -47,6 +47,21 @@
       <p class="muted">Arty reads five sentences to you and you say them back near the server's microphone. The voice stays on the server. A recording of you can fool this, so it never replaces your OK for risky steps.</p>
     </section>
 
+    <section class="card" id="liveCard" hidden>
+      <div class="switch-row">
+        <div>
+          <h2>Talk at the same time (experiment)</h2>
+          <p class="muted" id="liveNote" role="status">Loading…</p>
+        </div>
+        <label class="switch" for="liveToggle">
+          <input type="checkbox" id="liveToggle" role="switch" disabled />
+          <span class="slider" aria-hidden="true"></span>
+          <span class="sr-only">Listen and talk at the same time</span>
+        </label>
+      </div>
+      <p class="muted">For small talk only: this voice can't do anything and can get facts wrong. Whatever needs doing goes to the normal voice, with the same OK as always. If it fails, the normal voice answers.</p>
+    </section>
+
     <section class="card">
       <h2>Link this PC</h2>
       <p>Use the server's microphone on this PC and hear Arty's replies here. The download is one script with this PC's key built in.</p>

@@ -111,6 +111,7 @@ test('a reply shows the model label, never the raw engine id', () => {
   assert.equal(context.replyModelLabel({ model: big }, listed), 'Big 35B');
   assert.equal(context.replyModelLabel({ model: big, auto: true, role: 'code' }, listed), 'Big 35B · Arty Auto: code');
   assert.equal(context.replyModelLabel({ model: big }), 'Big-35B-A3B');
+  assert.equal(context.replyModelLabel({ model: big }, [{ id: 'Arty', name: 'Arty', model: big }, ...listed]), 'Big 35B');
 });
 
 test('only a staying switch named in a message moves the picker', () => {

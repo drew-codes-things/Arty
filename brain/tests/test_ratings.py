@@ -17,6 +17,7 @@ from test_review_brain import KEY, Server  # noqa: E402
 import brain  # noqa: E402
 import connections  # noqa: E402
 import models  # noqa: E402
+import only_talks  # noqa: E402
 import ratings  # noqa: E402
 import store  # noqa: E402
 
@@ -132,6 +133,10 @@ class Routes(Server):
     def test_a_reply_shown_with_the_undo_note_can_be_rated(self):
         status, rated = self.rate("Emailing Robin now.\n\nSending in 10 s, say undo to stop.")
         self.assertEqual((status, rated["turn"]["reply"]), (201, "Emailing Robin now."))
+
+    def test_a_reply_shown_with_the_line_of_a_chat_only_model_can_be_rated(self):
+        status, rated = self.rate(f"Frank Herbert.\n\n{only_talks.LINE}")
+        self.assertEqual((status, rated["turn"]["reply"]), (201, "Frank Herbert."))
 
     def test_the_export_needs_the_main_key(self):
         with unittest.mock.patch.object(brain, "is_main_key", return_value=False), \

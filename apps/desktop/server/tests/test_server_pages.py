@@ -1,6 +1,8 @@
 import json
 import re
+import socket
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -8,6 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import requests
+import urllib3
 from fastapi.testclient import TestClient
 
 import arty_server
@@ -98,6 +101,79 @@ def test_a_brain_that_was_not_reached_is_told_apart_from_one_that_refused(asked)
         assert (answer.status_code, answer.json()["unreached"]) == (502, True)
 
 
+def _failure_of_a_real_request(is_answering):
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    url = f"http://127.0.0.1:{listener.getsockname()[1]}/"
+    if not is_answering:
+        listener.close()
+    else:
+        listener.listen()
+        threading.Thread(target=lambda: listener.accept()[0].close(), daemon=True).start()
+    with pytest.raises(requests.ConnectionError) as failed:
+        with requests.Session() as session:
+            session.trust_env = False
+            session.post(url, json={}, timeout=5)
+    listener.close()
+    return failed.value
+
+
+def _no_address():
+    reason = urllib3.exceptions.NameResolutionError("brain.invalid", None, OSError("no address"))
+    return requests.ConnectionError(urllib3.exceptions.MaxRetryError(None, "/", reason))
+
+
+@pytest.mark.parametrize("failure, marks", [
+    (lambda: _failure_of_a_real_request(is_answering=False), {"unreached": True, "unsent": True}),
+    (_no_address, {"unreached": True, "unsent": True}),
+    (requests.ConnectTimeout, {"unreached": True, "unsent": True}),
+    (lambda: route.UnprovenBrain("Not your brain."), {"unsent": True}),
+    (lambda: _failure_of_a_real_request(is_answering=True), {"unreached": True}),
+    (requests.ReadTimeout, {"unreached": True}),
+    (lambda: Answer(502), {}),
+    (lambda: Answer(401, {"error": {"message": "no"}}), {"refused": True}),
+])
+def test_a_change_says_whether_it_left_and_never_where_to(asked, failure, marks):
+    asked[1]["now"] = failure()
+    answer = client.post("/engine/models", headers=HEADERS, json={"action": "cancel", "model": "spare:7b"})
+    said = answer.json()
+    assert answer.status_code == 502
+    assert {name: value for name, value in said.items() if name != "error"} == marks
+    assert set(said["error"]) == {"message"}
+    assert "127.0.0.1" not in answer.text and "brain.invalid" not in answer.text
+
+
+def _answering_with_a_redirect_to_a_dead_address(status):
+    dead = socket.socket()
+    dead.bind(("127.0.0.1", 0))
+    location = f"http://127.0.0.1:{dead.getsockname()[1]}/"
+    dead.close()
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+
+    def answer():
+        connection = listener.accept()[0]
+        with connection, listener:
+            connection.recv(65536)
+            connection.sendall(f"HTTP/1.1 {status} Elsewhere\r\nLocation: {location}\r\n"
+                               "Content-Length: 0\r\nConnection: close\r\n\r\n".encode())
+
+    threading.Thread(target=answer, daemon=True).start()
+    return f"http://127.0.0.1:{listener.getsockname()[1]}"
+
+
+@pytest.mark.parametrize("status", [303, 307])
+def test_a_change_that_arrived_and_was_sent_on_to_a_dead_address_counts_as_sent(monkeypatch, status):
+    url = _answering_with_a_redirect_to_a_dead_address(status)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setattr(route, "base", lambda: url)
+    monkeypatch.setattr(route, "access_headers", lambda: {})
+    answer = client.post("/engine/models", headers=HEADERS, json={"action": "cancel", "model": "spare:7b"})
+    said = answer.json()
+    assert (answer.status_code, said["unreached"], said.get("unsent", False)) == (502, True, False)
+
+
 def test_the_window_may_send_and_read_the_headers_of_these_pages():
     [(_, options)] = [given for given in getattr(arty_server.app, "middleware_given", []) if "allow_headers" in given[1]] \
         or [(None, next(found.kwargs for found in arty_server.app.user_middleware if "allow_headers" in found.kwargs))]
@@ -108,7 +184,9 @@ def test_the_window_may_send_and_read_the_headers_of_these_pages():
 SETTINGS_CALLS = [
     ("GET", "/settings", None), ("GET", "/settings/rules", None), ("PUT", "/settings/rules", {"revision": "r1", "values": {"a": 1}, "via": "desktop"}),
     ("POST", "/settings/connections/test", {"id": "acme", "provider": {}}), ("GET", "/settings/versions", None),
+    ("POST", "/models/check-up", {"model": "m"}),
     ("GET", "/engine/extra-runtimes", None), ("POST", "/engine/extra-runtimes", {"action": "install", "id": "extra-3"}),
+    ("GET", "/engine/models", None), ("GET", "/engine/models/download", None), ("POST", "/engine/models", {"action": "remove", "model": "spare:7b"}),
     ("GET", "/online-models", None), ("PUT", "/online-models/acme/trust", {"model": "small", "trusted": True}),
     ("POST", "/settings/versions/v7/check", {"keys": {}}), ("POST", "/settings/versions/v7/undo", {"revision": "r1", "keys": {}, "via": "desktop"}),
 ]
@@ -181,7 +259,7 @@ def addresses_of_the_shared_pages():
 
 def test_the_addresses_of_the_shared_pages_are_all_found():
     found = addresses_of_the_shared_pages()
-    assert {("GET", "/settings"), ("GET", "/engine/extra-runtimes"), ("PUT", "/online-models/x1/trust"), ("POST", "/own-pc/take"), ("POST", "/live-camera/stop")} <= set(found)
+    assert {("GET", "/settings"), ("GET", "/engine/extra-runtimes"), ("GET", "/engine/models/download"), ("PUT", "/online-models/x1/trust"), ("POST", "/own-pc/take"), ("POST", "/live-camera/stop")} <= set(found)
     assert ("POST", "/own-pc/stop") not in found
 
 
@@ -196,7 +274,7 @@ def test_the_extra_runtimes_are_asked_for_one_model(asked):
     assert (asked[0][0]["path"], asked[0][0]["params"]) == ("/engine/extra-runtimes", {"model": "home:14b&all=1"})
 
 
-@pytest.mark.parametrize("path", ["/settings", "/engine/extra-runtimes", "/own-pc", "/own-pc/frame"])
+@pytest.mark.parametrize("path", ["/settings", "/engine/extra-runtimes", "/engine/models", "/engine/models/download", "/own-pc", "/own-pc/frame"])
 def test_only_the_window_gets_in(asked, path):
     assert client.get(path).status_code == 403
     assert asked[0] == []

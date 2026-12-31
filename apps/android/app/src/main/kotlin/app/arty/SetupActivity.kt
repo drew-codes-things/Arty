@@ -45,7 +45,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import app.arty.core.ArtyClient
 import app.arty.core.ArtyConfig
 import app.arty.core.ArtyException
 import app.arty.core.FallbackTransport
@@ -108,8 +107,8 @@ class SetupActivity : ComponentActivity() {
 }
 
 /** What went wrong trying [config], in words for the person setting it up; null when it worked. */
-private fun tryConnecting(config: ArtyConfig): String? = try {
-    ArtyClient(config).models()
+private fun tryConnecting(context: Context, config: ArtyConfig): String? = try {
+    newArtyClient(context, config).models()
     null
 } catch (error: ArtyException) {
     when (error.status) {
@@ -184,7 +183,7 @@ private fun SetupScreen(form: SetupViewModel, onConnected: (ArtyConfig) -> Unit,
         connecting = true
         problem = null
         scope.launch {
-            val failure = withContext(Dispatchers.IO) { tryConnecting(config) }
+            val failure = withContext(Dispatchers.IO) { tryConnecting(context, config) }
             connecting = false
             if (failure == null) onConnected(config) else problem = failure
         }

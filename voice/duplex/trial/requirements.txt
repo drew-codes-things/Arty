@@ -1,0 +1,9 @@
+piper-tts==1.8.0 \
+    --hash=sha256:25b4d3f31ff70c8fa7151908e00aaa5650cbdf16bca8fcf21299f3941b89a7d3
+faster-whisper==1.2.1 \
+    --hash=sha256:79a66ad50688c0b794dd501dc340a736992a6342f7f95e5811be60b5224a26a7
+onnxruntime==1.31.1 \
+    --hash=sha256:1f3dea47f2f0e5117c2404cea7d21fd253ae7836a3bf167a501cdfbb2600d536
+webrtcvad-wheels
+moonshine-voice==0.1.6 \
+    --hash=sha256:04e438f393af3f963ac7988204f379d04a9c8949801595cab4bd68a7ceedf6c7

@@ -701,7 +701,8 @@ class WhatIsSaidAfterwards(SightCase):
     def test_a_click_is_counted_the_moment_it_was_made(self):
         spot = browser_sight.Spot("Continue", SITE, [0, 0, 9, 9], ELEMENT, "m", "Continue", False, at_stake=False, page_words="Welcome", words_mark="w")
         for was_clicked, counted in ((True, agent_loop.CLICK_WENT_THROUGH), (None, agent_loop.CLICK_NOT_KNOWN), (False, agent_loop.NO_CLICK)):
-            turn = unittest.mock.Mock(context={"failed": []}, state={}, rules=RULES, clicks=agent_loop.NO_CLICK, recent_tools=[], allowed_sends=[], split=None, is_unproven=False, run=brain.AgentRun())
+            turn = unittest.mock.Mock(context={"failed": []}, state={}, messages=[{"role": "user", "content": "click Continue"}], rules=RULES, clicks=agent_loop.NO_CLICK, recent_tools=[],
+                                      allowed_sends=[], agreed_addresses=[], split=None, is_unproven=False, run=brain.AgentRun())
             pressed = browser_sight.Pressed("told", was_clicked=was_clicked)
             with self.subTest(was_clicked=was_clicked), unittest.mock.patch.object(browser_sight, "find", return_value=spot), \
                     unittest.mock.patch.object(browser_sight, "press", return_value=pressed):

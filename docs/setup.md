@@ -75,7 +75,7 @@ curl -fsS -X POST $engine/api/suggest -H 'Content-Type: application/json' -d '{}
 by the card's memory (or the container's, without a card) and says so. It never downloads the model it names.
 
 Whatever you pick starts in the careful tier, where Arty asks before every step that changes something, until it passes the
-check-up. Say "run the model check-up" once Arty runs; switching the main model starts one by itself, and so does an update, once Arty is idle. What each tier can
+check-up. A model too weak for tools, as some under 2 billion parameters are, becomes chat only. Say "run the model check-up" once Arty runs; switching the main model starts one by itself, and so does an update, once Arty is idle. What each tier can
 do, what it asks and what was tested is in [one table](limitations.md).
 
 The tool hub and its MCP servers:
@@ -219,9 +219,9 @@ and restarts everything. If your chat bots run in PufferPanel, set
 `ARTY_DISCORD_ID`, `ARTY_TELEGRAM_ID` and `ARTY_WHATSAPP_ID` (their PufferPanel server ids) and `PUFFER_DIR` (PufferPanel's servers folder
 on the Proxmox host) in `hosts.env`; left empty, the bots are skipped. Run it again after every change.
 
-A local add-on in `brain/local_addon` is deployed on its own with `brain/local_addon/deploy.sh`. Deploy the brain
-first and the add-on straight after it, every time either changes, so the running brain and add-on always match;
-`deploy.sh` reminds you when it finishes.
+A local add-on in `brain/local_addon` is deployed on its own with `brain/local_addon/deploy.sh`. When both changed, deploy
+the add-on first and the brain straight after it: a new brain with an old add-on fails every chat, while an old brain
+with a new add-on only makes the add-on's own models wait. Both scripts say so before they change anything.
 
 `brain/brain.json` is merged into the live one, not copied over it, so settings changed on the server survive:
 
@@ -309,7 +309,7 @@ Follow [arty-pc/README.md](../arty-pc/README.md) to sign Arty's browser in to th
 |---|---|
 | [Arty Desktop](../apps/desktop/README.md) | Asks for the brain's address (`http://<AI_ADDRESS>:8081/v1`) and the API key, and optionally the Cloudflare address and Access token. **Connect to another Arty…** in the tray menu changes them |
 | [Arty for Android](../apps/android/README.md) | Install `Arty-1.9.0.apk`; it asks for the same details and keeps them encrypted on the phone |
-| [Arty for iPhone](../apps/ios/README.md) | Open `https://<your address>/ios/` in Safari and add it to the Home Screen; it asks for the API key. It also approves new computers, and More > **Approved devices** lists and turns them off |
+| [Arty for iPhone](../apps/ios-native/README.md) | Build it on a Mac and put it on the iPhone, then scan the link code or type the details. It also approves new computers, and More > **Approved devices** lists and turns them off |
 | [Arty for Quest](../apps/beta/quest/README.md) (beta) | Asks for the voice server's headset address and key |
 | [Arty CLI](https://github.com/drew-codes-things/ArtyCode) | `./install.sh` (Debian) or `install.ps1` (Windows) from the ArtyCode repository, then `arty login`: an Arty API key, or approving the computer in your browser, on the brain's own page at `/authorise` |
 | [Arty for your browser](../extensions/browser/README.md) | Lets Arty Desktop use your own browsers: Chrome, Edge, Brave, Chromium or Firefox. Choosing one by name, and Opera and Vivaldi, need extension 1.6 and Arty Desktop 1.5.9 or newer; pairing without a code needs extension 1.7 and Arty Desktop 1.6.0 |
@@ -326,8 +326,8 @@ from Arty Desktop's tray menu > **Link a phone…**, or type the details in
 - The [Telegram](../chat-bots/telegram/README.md) and [Discord](../chat-bots/discord/README.md) bots.
 - The [WhatsApp](../chat-bots/whatsapp/README.md) bot, off until you run `python arty_whatsapp.py setup` beside it. Choose
   the official business platform (Arty can write only within 24 hours of your last message, and WhatsApp's terms restrict
-  AI assistants) or linking your own number, which is **against WhatsApp's terms and can get the number banned**; Arty has no
-  add-on for the second and asks you to type `yes` first. Strangers get a pairing code and nothing else until you allow them.
+  AI assistants) or linking a spare number like a second screen of WhatsApp, which is **against WhatsApp's terms and can get the
+  number banned**, and was never tested with a real number; it asks you to type `yes` first. Strangers get a pairing code and nothing else until you allow them.
 - Code checking: make a small Debian container, put its id in `hosts.env` as `RUNNER_CT` (and the brain's as
   `BRAIN_CT` if it isn't 104), and run `code-runner/deploy.sh setup` while it still has internet. Setup ends by putting
   up the firewall (only `AI_ADDRESS` can reach it afterwards; take its gateway away too), and every deploy refuses to

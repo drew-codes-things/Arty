@@ -1,6 +1,7 @@
 import json
 import re
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -11,6 +12,7 @@ import isolated_state  # noqa: E402
 isolated_state.isolate()
 tearDownModule = isolated_state.clear
 
+import click_rules  # noqa: E402
 import policy  # noqa: E402
 
 RULES = json.loads((Path(__file__).resolve().parents[1] / "brain.json").read_text())["approval"]
@@ -23,7 +25,7 @@ LINK, PLACE = "a+opens-a-page", "tools.example.org/me"
 def page_context(address=NEWS_PAGE, names=None, kinds=None):
     context, names = {}, NEWS_NAMES if names is None else names
     policy.remember_tool_result(context, "workspace__browser_read", f"A page | {address}\n")
-    policy.remember_listing(context, json.dumps({"url": address, "names": names, "kinds": kinds or dict.fromkeys(names, LINK)}))
+    policy.remember_listing(context, json.dumps({"url": address, "names": names, "kinds": kinds or dict.fromkeys(names, LINK), "ties": click_rules.TIES}))
     return context
 
 
@@ -35,11 +37,11 @@ def listed_context(listing, site="tools.example.org"):
 class HedgedYes(unittest.TestCase):
     def test_a_yes_with_a_condition_is_not_an_approval(self):
         for text in ["ok but don't post it yet", "okay wait, no", "sure, after I've read it", "yes but not until tomorrow",
-                     "ok hold on"]:
+                     "ok hold on", "send it!", "post it", "publish it please"]:
             self.assertFalse(policy.is_plain_approval(text), text)
 
     def test_a_plain_yes_still_is(self):
-        for text in ["yes", "ok go ahead", "Sure, do it", "yes please", "send it!"]:
+        for text in ["yes", "ok go ahead", "Sure, do it", "yes please"]:
             self.assertTrue(policy.is_plain_approval(text), text)
 
 
@@ -195,6 +197,92 @@ class Uploads(unittest.TestCase):
     def test_every_upload_needs_approval(self):
         self.assertIsNotNone(policy.approval_reason("workspace__browser_upload", {"target": "1", "path": "~/cv.pdf"},
                                                     page_context(), RULES))
+
+
+READ_IN_TWO_WAYS = (
+    ("strasse.de", "stra\u00dfe.de"), ("stra\u00dfe.de", "stra\u1e9ee.de"), ("\u03c3\u03b1\u03c3.gr", "\u03c3\u03b1\u03c2.gr"),
+    ("\u03c3\u03b1\u03c2.gr", "\u03a3\u0391\u03a3.gr"), ("example.com", "exam\u200cple.com"), ("example.com", "exam\u200dple.com"), ("example.com", "exam\u00adple.com"))
+
+
+class AnAddressSomebodyTyped(unittest.TestCase):
+    def test_it_counts_with_or_without_its_start_and_its_last_sign(self):
+        for typed, url in (("open example.com please", "https://example.com"), ("see www.example.com.", "https://example.com/"),
+                           ("(example.com)", "https://www.example.com"), ("example.com/a,", "https://example.com/a/"),
+                           ("https://example.com/a/", "https://example.com/a"), ("Example.com", "https://example.com:443"),
+                           ("b\u00fccher.de", "https://xn--bcher-kva.de"), ("192.0.2.5", "https://192.0.2.5")):
+            with self.subTest(typed=typed, url=url):
+                self.assertTrue(policy.is_typed_address(url, typed))
+
+    def test_anything_else_is_another_address(self):
+        for url in ("http://example.com", "https://example.com:8443", "https://sam@example.com", "https://example.com.evil.test",
+                    "https://evil.test/example.com", "https://sub.example.com", "https://exarnple.com", "https://ex\u0430mple.com",
+                    "https://example.com/a", "https://example.com?a=1", "https://example.com#a", "https://example.com\\@evil.test",
+                    "https://example.com%2f.evil.test", "https://example.com)@evil.test", "https:/example.com"):
+            with self.subTest(url=url):
+                self.assertFalse(policy.is_typed_address(url, "open example.com please"))
+        for typed, url in (("sam@example.com", "https://example.com"), ("ex\u0430mple.com", "https://example.com"), ("example.com/a", "https://example.com/A"),
+                           ("version 1.2", "https://1.0.0.2"), ("open notes.md", "https://notes.md"), ("www.com", "https://com"),
+                           ("example.com/a?b=c", "https://example.com/a?b=c&d=e")):
+            with self.subTest(typed=typed, url=url):
+                self.assertFalse(policy.is_typed_address(url, typed))
+
+    def test_the_kind_of_connection_has_to_be_the_typed_one(self):
+        for typed, url in (("http://example.com/a", "https://example.com/a"), ("https://example.com/a", "http://example.com/a"), ("http://example.com/a", "http://example.com/a"),
+                           ("example.com/a", "http://example.com/a"), ("example.com/a", "example.com/a"), ("ftp://example.com/a", "https://example.com/a"),
+                           ("https://example.com/a", "ftp://example.com/a")):
+            with self.subTest(typed=typed, url=url):
+                self.assertFalse(policy.is_typed_address(url, typed))
+
+    def test_a_number_is_a_host_only_as_a_whole_address(self):
+        for typed, url in (("1.2/1.0.0.2", "https://1.2/1.0.0.2"), ("\uff11.2", "https://1.0.0.2"), ("0x7f.1/127.0.0.1", "https://127.0.0.1/127.0.0.1"),
+                           ("3.5\u00a0kg/3.0.0.5", "https://3.0.0.5/3.0.0.5")):
+            with self.subTest(typed=typed, url=url):
+                self.assertFalse(policy.is_typed_address(url, typed))
+        self.assertTrue(policy.is_typed_address("https://1.0.0.2/1.2", "1.0.0.2/1.2"))
+
+    def test_a_typed_address_is_read_without_a_question_and_no_other(self):
+        for said, asks in (("open example.com/a?b=c", False), ("open example.com/a?b=d", True), ("open http://example.com/a?b=c", True), ("", True)):
+            with self.subTest(said=said):
+                reason = policy.web_read_reason("fetch__fetch", {"url": "https://example.com/a?b=c"}, {"untrusted": True}, said)
+                self.assertIs(reason is not None, asks)
+
+    def test_letters_browsers_read_in_two_ways_never_stand_for_others(self):
+        for typed, url in READ_IN_TWO_WAYS:
+            for said, opens in ((typed, url), (url, typed)):
+                with self.subTest(said=said, opens=opens):
+                    self.assertFalse(policy.is_typed_address(f"https://{opens}/x", f"open {said}/x"))
+                    self.assertFalse(policy.site_named_in(f"https://{opens}", f"open {said}"))
+                    self.assertIsNotNone(policy.web_read_reason("fetch__fetch", {"url": f"https://{opens}/x"}, {"untrusted": True}, f"open {said}/x"))
+
+    def test_the_very_letters_somebody_typed_count(self):
+        for host in dict.fromkeys(host for pair in READ_IN_TWO_WAYS for host in pair):
+            with self.subTest(host=host):
+                self.assertTrue(policy.is_typed_address(f"https://{host}/x", f"open {host}/x"))
+                self.assertIsNone(policy.web_read_reason("fetch__fetch", {"url": f"https://{host}/x"}, {"untrusted": True}, f"open {host}/x"))
+
+    def test_an_address_of_unusual_length_is_asked_about_at_once(self):
+        start = "https://example.com/"
+        longest = start + "a" * (policy.MOST_ADDRESS_CHARS - len(start))
+        self.assertTrue(policy.is_typed_address(longest, f"open {longest}"))
+        self.assertFalse(policy.is_typed_address(f"{longest}a", f"open {longest}a"))
+        self.assertFalse(policy.is_typed_address(longest, f"open {longest[:-1]}%61"))
+        cut_there = " " * (policy.MOST_TYPED_CHARS_SCANNED - len(start)) + start
+        self.assertTrue(policy.is_typed_address(start, cut_there))
+        self.assertFalse(policy.is_typed_address(start, f"{cut_there}other"))
+        many = " ".join(f"\u00e4{number}.example" for number in range(120_000))
+        for url, typed in ((start + "\u00e4" * 1_200_000, "open " + start + "\u00e4" * 1_200_000), (start, many), (start, "\u00e4." * 600_000)):
+            began = time.process_time()
+            self.assertFalse(policy.is_typed_address(url, typed))
+            self.assertLess(time.process_time() - began, 2)
+
+    def test_the_end_of_a_name_with_other_letters_is_no_site(self):
+        for typed, url in (("m\u00fcller.de", "https://ller.de"), ("mu\u0308ller.de", "https://ller.de"), ("stra\u00dfe.de", "https://e.de"),
+                           ("stra%C3%9Fe.de", "https://9fe.de"), ("ex\u200dample.com", "https://ample.com"), ("example.de\u00df", "https://example.de")):
+            with self.subTest(typed=typed, url=url):
+                self.assertFalse(policy.site_named_in(url, f"open {typed} please"))
+        for typed in ("\u201eexample.com\u201c", "_example.com_", "\u2014example.com\u2026", "https://example.com/a"):
+            with self.subTest(typed=typed):
+                self.assertTrue(policy.site_named_in("https://example.com", f"open {typed} please"))
 
 
 class Commands(unittest.TestCase):

@@ -1,5 +1,6 @@
 import { answerGuard, flashNewQuestion } from "./answerguard.js";
 import { fill, formatClock, formatDay, formatMoment, fromUnixSeconds, h, sectionHead, showToast, twoStepButton, withBusy } from "./dom.js";
+import { hiddenNote, marked } from "./hiddentext.js";
 import { renderMarkdown } from "./markdown.js";
 import { MAX_FACT_CHARS, MAX_NAME_CHARS, likelyOwner, matchingEntities } from "./memory.js";
 import { changeMemory, factEditor } from "./memoryedit.js";
@@ -103,8 +104,9 @@ function taskCard(task, api, reload, sharesChanged) {
   const buttons = share ? [...actions, share.toggle] : actions;
   const card = h("article", { class: `card status-${task.status}` },
     h("div", { class: "card-meta" }, h("span", {}, `#${task.id} · ${capitalised(task.status)}`), h("span", {}, formatMoment(fromUnixSeconds(task.updated)))),
-    h("div", { class: "card-title" }, task.title || task.instructions),
-    isQuestion ? h("div", { class: "waiting-message" }, task.waiting.message) : null,
+    h("div", { class: "card-title" }, marked(task.title || task.instructions)),
+    hiddenNote(task.title || task.instructions, isQuestion ? task.waiting.message : ""),
+    isQuestion ? h("div", { class: "waiting-message" }, marked(task.waiting.message)) : null,
     result, toggle,
     buttons.length ? h("div", { class: "row" }, buttons) : null,
     share?.slot);
@@ -128,7 +130,8 @@ export async function renderSchedules(container, api) {
     reload();
   });
   const cards = schedules.map((schedule) => h("article", { class: "card" },
-    h("div", { class: "card-title" }, schedule.title || schedule.instructions),
+    h("div", { class: "card-title" }, marked(schedule.title || schedule.instructions)),
+    hiddenNote(schedule.title || schedule.instructions),
     schedule.description ? h("div", { class: "card-body" }, schedule.description) : null,
     schedule.next_run ? h("div", { class: "card-meta" }, `Next: ${formatMoment(fromUnixSeconds(schedule.next_run))}`) : null,
     h("div", { class: "row" }, twoStepButton("Cancel", "Tap again to cancel", async () => {
@@ -177,8 +180,9 @@ function eventCard(event, start, api, reload) {
   });
   return h("article", { class: "card" },
     h("div", { class: "card-meta" }, h("span", {}, `${when}${event.repeats ? " · repeats" : ""}`), h("span", {}, event.calendar || "Arty")),
-    h("div", { class: "card-title" }, event.title),
-    event.location ? h("div", { class: "card-body" }, event.location) : null,
+    h("div", { class: "card-title" }, marked(event.title)),
+    hiddenNote(event.title, event.location),
+    event.location ? h("div", { class: "card-body" }, marked(event.location)) : null,
     remove ? h("div", { class: "row" }, remove) : null);
 }
 

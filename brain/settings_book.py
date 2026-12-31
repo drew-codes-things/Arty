@@ -447,12 +447,26 @@ def told_of_lost_headers(wanted: dict, plan: Plan) -> str:
     return " ".join(told)
 
 
+def saved_with_its_mark(store, group: str, plan: Plan) -> dict:
+    before = note_outside_changes(store, group)
+    if group != catalogue.HOME_GROUP:
+        store.save(plan)
+        return before
+    marked = settings_versions.marked_as_saved(before, (change["setting"] for change in plan.changes))
+    settings_versions.write(marked)
+    try:
+        store.save(plan)
+    except OSError:
+        settings_versions.write(before)
+        raise
+    return marked
+
+
 def carried_out(store, group: str, plan: Plan, permitted, who: str, source: str, undone: int | None = None) -> str:
     if not plan.changes:
         return ""
     permitted(plan.asks)
-    saved = note_outside_changes(store, group)
-    store.save(plan)
+    saved = saved_with_its_mark(store, group, plan)
     values = store.values()
     changes = changes_between(plan.before, values) + [change for change in plan.changes if KEY_CHANGED in change]
     try:

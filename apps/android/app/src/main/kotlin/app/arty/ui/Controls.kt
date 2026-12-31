@@ -55,7 +55,7 @@ fun Modifier.riseIn(arrivals: Arrivals, key: Any): Modifier = composed {
 }
 
 fun Modifier.arrival(scope: LazyItemScope, arrivals: Arrivals, key: Any): Modifier =
-    with(scope) { animateItem(fadeInSpec = null, placementSpec = ArtyMotion.quick(), fadeOutSpec = ArtyMotion.quick()) }
+    with(scope) { animateItem(fadeInSpec = null, placementSpec = ArtyMotion.quick(), fadeOutSpec = null) }
         .riseIn(arrivals, key)
 
 fun Modifier.pressScale(source: InteractionSource, pressedScale: Float = ArtyMotion.PRESS_SCALE_BUTTON): Modifier = composed {

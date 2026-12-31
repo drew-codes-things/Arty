@@ -382,6 +382,13 @@ def found(token: str, now: float) -> dict | None:
     return dict(row)
 
 
+def opens_a_share(token: str) -> bool:
+    return found(token, time.time()) is not None
+
+
+secret_scrub.know_own_links(PREFIX, opens_a_share)
+
+
 def expiry_words(expires: float) -> str:
     return time.strftime("%d %b %Y, %H:%M UTC", time.gmtime(expires))
 

@@ -99,7 +99,7 @@ and what `deploy.sh` installed as root.
 
 ## Usage
 
-- **Watch or help** - in the iPhone web app under More > Arty's PC, once `"pc_takeover": {"enabled": true}` is in `brain.json`:
+- **Watch or help** - in the iPhone app under More > Arty's PC, once `"pc_takeover": {"enabled": true}` is in `brain.json`:
   **Take over** pauses Arty before its next step here, **Hand back** lets it look at the screen and carry on. It needs `ffmpeg` and `xdotool` on
   this VM. The Proxmox web UI > the desktop VM > Console works too, but Arty doesn't pause for it.
 - **Logins and bot checks** - when a site blocks Arty, it asks you. Double-click **Sign in to websites**, sign in,

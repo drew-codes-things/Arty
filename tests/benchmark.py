@@ -25,6 +25,7 @@ import task_home
 import task_set
 import worked_answers
 from stand_in_tools import ToolServer, tools_to_send
+from streamed_calls import NO_ARGUMENTS, StreamedCall, StreamedCalls
 
 HERE = Path(__file__).resolve().parent
 OWN = "own setup"
@@ -299,18 +300,13 @@ class Reply:
 @dataclass
 class Collected:
     text: str = ""
-    calls: dict = field(default_factory=dict)
+    streamed: StreamedCalls = field(default_factory=StreamedCalls)
     first_word: float | None = None
     is_finished: bool = False
 
     def add(self, choice: dict, part: dict, elapsed: float | None) -> None:
         self.text += part.get("content") or ""
-        for call in part.get("tool_calls") or []:
-            kept = self.calls.setdefault(call.get("index", len(self.calls)), {"id": "", "name": "", "arguments": ""})
-            told = call.get("function") or {}
-            kept["id"] = call.get("id") or kept["id"]
-            kept["name"] = told.get("name") or kept["name"]
-            kept["arguments"] += told.get("arguments") or ""
+        self.streamed.add_event(part.get("tool_calls") or [])
         if self.first_word is None and shown(self.text):
             self.first_word = elapsed
         self.is_finished = self.is_finished or bool(choice.get("finish_reason"))
@@ -321,9 +317,9 @@ def shown(text: str) -> str:
     return "" if THINKING_MARK.startswith(kept) else kept
 
 
-def usable_calls(calls: dict) -> list:
-    return [{"id": call["id"] or f"call-{number}", "type": "function", "function": {"name": call["name"], "arguments": call["arguments"] or "{}"}}
-            for number, call in enumerate(calls.values()) if call["name"] and isinstance(call["name"], str)]
+def usable_calls(calls: list[StreamedCall]) -> list:
+    return [{"id": call.id or f"call-{number}", "type": "function", "function": {"name": call.name, "arguments": call.arguments or NO_ARGUMENTS}}
+            for number, call in enumerate(calls) if call.name]
 
 
 def addresses_of(host: str, port: int | None) -> list:
@@ -418,7 +414,7 @@ class Assistant:
                 raise NoAnswer(TOO_LATE)
         if not collected.is_finished:
             raise NoAnswer(BROKEN)
-        return Reply(shown(collected.text), usable_calls(collected.calls), collected.first_word or whole, whole)
+        return Reply(shown(collected.text), usable_calls(collected.streamed.finished(True, frozenset())), collected.first_word or whole, whole)
 
     def collect(self, answered, started: float, limit: TimeLimit) -> Collected:
         collected = Collected()
@@ -542,8 +538,7 @@ class WorkedAnswers:
     def ask(self, messages: list, *_) -> Reply:
         self.asked += 1
         text, calls = self.answer(messages)
-        return Reply(text, usable_calls({number: {"id": "", "name": name, "arguments": json.dumps(arguments)}
-                                         for number, (name, arguments) in enumerate(calls)}), 0.0, 0.0)
+        return Reply(text, usable_calls([StreamedCall(number, "", name, json.dumps(arguments)) for number, (name, arguments) in enumerate(calls)]), 0.0, 0.0)
 
 
 def is_scored_as_it_should(server: ToolServer, task) -> bool:

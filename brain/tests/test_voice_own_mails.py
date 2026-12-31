@@ -91,8 +91,8 @@ class OwnMails(RecordedHere):
 
     def test_a_draft_behind_a_gmail_link_is_left_out(self):
         turn = types.SimpleNamespace(run=types.SimpleNamespace(background=False, task=None, agent=None), context={}, config={}, rules={},
-                                     requested=set(), recent_tools=(), allowed_sends=[], approvals=[], chat_approved=None, is_unproven=False,
-                                     memory_changes=memory_facts.ModelChanges())
+                                     requested=set(), recent_tools=(), allowed_sends=[], approvals=[], chat_approved=None, messages=[], is_unproven=False,
+                                     agreed_addresses=[], memory_changes=memory_facts.ModelChanges())
         with unittest.mock.patch.object(brain.connections.hub, "call", return_value="Draft ready (not sent)."), \
                 unittest.mock.patch.object(policy, "approval_reason", return_value=None):
             agent_loop.run_hub_call(turn, {}, [], "workspace__email_draft_link", {"to": SAM, "subject": "Late", "body": BY_ARTY})
@@ -106,8 +106,8 @@ class OwnMails(RecordedHere):
 
     def test_a_link_that_failed_is_not_noted(self):
         turn = types.SimpleNamespace(run=types.SimpleNamespace(background=False, task=None, agent=None), context={}, config={}, rules={},
-                                     requested=set(), recent_tools=(), allowed_sends=[], approvals=[], chat_approved=None, is_unproven=False,
-                                     memory_changes=memory_facts.ModelChanges())
+                                     requested=set(), recent_tools=(), allowed_sends=[], approvals=[], chat_approved=None, messages=[], is_unproven=False,
+                                     agreed_addresses=[], memory_changes=memory_facts.ModelChanges())
         for result, noted in ((f"{brain.connections.TOOL_ERROR}500: no", 0), ("Draft ready (not sent).", 1)):
             with unittest.mock.patch.object(brain.connections.hub, "call", return_value=result), \
                     unittest.mock.patch.object(policy, "approval_reason", return_value=None):

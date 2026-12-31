@@ -413,7 +413,7 @@ _dnd = {"connection": None, "cookie": None}
 
 
 @_on_this_system
-def system_do_not_disturb(on=True):
+def system_do_not_disturb(on):
     """Holds a notification inhibition on a connection of our own: it lasts while that connection does."""
     from jeepney import DBusAddress, new_method_call
     from jeepney.io.blocking import open_dbus_connection

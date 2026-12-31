@@ -193,7 +193,7 @@ class Session:
             await self.send("error", {"text": "Arty couldn't transcribe that audio."})
             return
         if self.voice_gate is not None:
-            text = await self.voice_gate.words_to_pass_on(audio, text)
+            text = await self.voice_gate.words_to_pass_on(audio, text, self.client)
         log.info("satellite %s heard something (%d chars)", self.client, len(text))
         await self.send("transcript", {"text": text})
 
@@ -201,22 +201,33 @@ class Session:
         if len(raw_text) > MAX_SPEAK_CHARS:
             await self.send("error", {"text": f"That's too much to speak at once (over {MAX_SPEAK_CHARS} characters)."})
             return
+        if self.voice_gate is None:
+            await self.say(raw_text)
+            return
+        is_said = False
+        try:
+            is_said = await self.say(self.voice_gate.with_late_help(self.client, raw_text))
+        finally:
+            self.voice_gate.settle_late_help(self.client, raw_text, is_said)
+
+    async def say(self, raw_text: str) -> bool:
         text = plain_speech(raw_text)
         if not text:
             await self.send("error", {"text": "There was no text to speak."})
-            return
+            return False
         try:
             pcm, rate = wav_to_pcm(await asyncio.to_thread(self.senses.wav, text))
         except Exception as error:
             log.error("speaking for %s failed: %s", self.client, error)
             await self.send("error", {"text": "Arty couldn't speak that text."})
-            return
+            return False
         audio_format = {"rate": rate, "width": SAMPLE_WIDTH, "channels": 1}
         await self.send("audio-start", audio_format)
         one_second = rate * SAMPLE_WIDTH
         for start in range(0, len(pcm), one_second):
             await self.send("audio-chunk", audio_format, pcm[start:start + one_second])
         await self.send("audio-stop")
+        return True
 
 
 def connection_handler(senses, allowed: set[str], voice_gate=None):

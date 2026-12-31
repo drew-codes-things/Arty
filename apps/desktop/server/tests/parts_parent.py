@@ -55,6 +55,7 @@ class StandInBrain:
         self.requests, self.replies, self.delay = [], list(replies or ["All is well. Nothing else to tell you now."]), delay
         self.looked_up, self.lookup_delay = [], 0.0
         self.reports = [{"steps": 0}]
+        self.listed, self.silent = [{"id": "Arty"}], set()
         brain = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -63,20 +64,23 @@ class StandInBrain:
                 time.sleep(brain.lookup_delay)
                 path, _, query = self.path.partition("?")
                 nonce = query.removeprefix("nonce=")
-                answers = {"/v1/identity": {"proofs": [proof(KEY, nonce)]}, "/v1/models": {"data": []}}
+                answers = {"/v1/identity": {"proofs": [proof(KEY, nonce)]}, "/v1/models": {"data": brain.listed}}
                 self._answer(json.dumps(answers.get(path, {})).encode(), "application/json")
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 brain.requests.append((self.headers["Authorization"], body))
                 time.sleep(brain.delay)
+                if body["model"] in brain.silent or not any(body["model"] == entry["id"] for entry in brain.listed):
+                    self._answer(b'{"error": {"message": "no such model"}}', "application/json", 404)
+                    return
                 reply = brain.replies.pop(0) if len(brain.replies) > 1 else brain.replies[0]
                 report = brain.reports.pop(0) if len(brain.reports) > 1 else brain.reports[0]
                 piece = json.dumps({**({"arty": report} if report is not None else {}), "choices": [{"delta": {"content": reply} if isinstance(reply, str) else reply}]})
                 self._answer(f"data: {piece}\n\ndata: [DONE]\n\n".encode(), "text/event-stream")
 
-            def _answer(self, body, kind):
-                self.send_response(200)
+            def _answer(self, body, kind, status=200):
+                self.send_response(status)
                 self.send_header("Content-Type", kind)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()

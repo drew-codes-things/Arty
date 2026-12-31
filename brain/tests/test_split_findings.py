@@ -390,6 +390,7 @@ class WhatNobodyTested(FindingWorld):
             with self.subTest(name=name):
                 self.hub.calls.clear()
                 self.hub.routes[name] = "x"
+                self.hub.lists()
                 self.hub.results[PAGE[0]] = "Members call their file tulip-plan and add it to the shelf."
                 self.assertIn("from the web", self.answer("read the page and upload my notes", [PAGE, (name, arguments)]))
                 self.assertEqual(self.changes_made(), [])

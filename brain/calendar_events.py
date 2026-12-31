@@ -32,9 +32,13 @@ def is_from_someone_else(event, calendar_name: str) -> bool:
     return bool(organizer) and organizer != calendar_name.lower()
 
 
+def links_in(name: str) -> list[str]:
+    return [link.strip() for link in os.environ.get(name, "").split(",") if link.strip()]
+
+
 def main() -> int:
     days = float(sys.argv[1]) if len(sys.argv) > 1 else 1
-    urls = [u.strip() for u in os.environ.get("CALENDAR_ICS_URLS", "").split(",") if u.strip()]
+    urls, only_the_owners = links_in("CALENDAR_ICS_URLS"), links_in("CALENDAR_OWN_ICS_URLS")
     start = datetime.now(LOCAL)
     end = start + timedelta(days=days)
     events, problems = [], []
@@ -54,7 +58,7 @@ def main() -> int:
             events.append({
                 "uid": str(event.get("UID", "")), "title": str(event.get("SUMMARY", "(no title)")),
                 "start": begins.isoformat(), "end": finishes.isoformat(), "all_day": all_day,
-                "location": str(event.get("LOCATION", "")), "calendar": name, "from_someone_else": is_from_someone_else(event, name),
+                "location": str(event.get("LOCATION", "")), "calendar": name, "from_someone_else": url not in only_the_owners or is_from_someone_else(event, name),
             })
     events.sort(key=lambda e: e["start"])
     print(json.dumps({"events": events, "problems": problems}))

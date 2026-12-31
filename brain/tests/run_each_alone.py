@@ -8,13 +8,23 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 BRAIN = Path(__file__).resolve().parents[1]
+ADD_ON_TESTS = BRAIN / "local_addon" / "tests"
 LONGEST_FILE_SECONDS = 2400
 MADE_UP_KEYS = {"BRAIN_API_KEY": "abcdefghijklmnopqrstuvwxyz0123456789", "MCPO_API_KEY": "k"}
 TESTS_RAN = re.compile(r"^Ran (\d+) tests?", re.MULTILINE)
 
 
+def folders_run_with(folder: Path) -> list[Path]:
+    return [folder, ADD_ON_TESTS] if folder == BRAIN / "tests" and ADD_ON_TESTS.is_dir() else [folder]
+
+
 def files_of_part(folder: Path, part: int, parts: int) -> list[Path]:
-    return sorted(folder.glob("test_*.py"))[part - 1::parts]
+    return [file for tests in folders_run_with(folder) for file in sorted(tests.glob("test_*.py"))][part - 1::parts]
+
+
+def counted_by_folder(files: list[Path], folders: list[Path]) -> str:
+    counts = [f"{sum(file.parent == folder for file in files)} from {os.path.relpath(folder, BRAIN)}" for folder in folders]
+    return f"files run: {', '.join(counts)}"
 
 
 def run_alone(file: Path, seconds: int = LONGEST_FILE_SECONDS) -> tuple[bool, str]:
@@ -54,6 +64,7 @@ def main(arguments: list[str] | None = None) -> int:
     if not files:
         print(f"no test files in {chosen.folder}")
         return 1
+    print(counted_by_folder(files, folders_run_with(chosen.folder.resolve())), flush=True)
     return 1 if run_all(files, chosen.at_once) else 0
 
 

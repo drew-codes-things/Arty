@@ -1,3 +1,4 @@
+import itertools
 import sys
 import unittest
 import unittest.mock
@@ -55,6 +56,20 @@ class WithoutRouter(RoomOnFakeEngine):
         self.assertFalse(room_models.use(config, pick))
         self.assertFalse(room_models.is_on(config))
         self.assertEqual(room_models.safe_main(config), MAIN_MODEL)
+
+    def test_every_model_that_is_not_on_the_card_needs_a_load(self):
+        for model, is_loaded in itertools.product((MAIN_MODEL, "other:9b"), (False, True)):
+            with self.subTest(model=model, is_loaded=is_loaded), unittest.mock.patch.object(models, "is_on_the_card", return_value=is_loaded):
+                self.assertEqual(room_models.needs_a_load(model), not is_loaded)
+
+    def test_a_remote_model_never_needs_the_card(self):
+        for is_loaded in (False, True, None):
+            with self.subTest(is_loaded=is_loaded), unittest.mock.patch.object(models, "is_on_the_card", return_value=is_loaded):
+                self.assertIs(room_models.needs_a_load("remote/starfire/big:70b"), False)
+
+    def test_an_engine_that_does_not_answer_is_told_apart(self):
+        with unittest.mock.patch.object(models, "is_on_the_card", return_value=None):
+            self.assertIsNone(room_models.needs_a_load(MAIN_MODEL))
 
     def test_the_config_is_never_changed(self):
         config = {"model": MAIN_MODEL, "room": {"seconds_per_hour": 900}}

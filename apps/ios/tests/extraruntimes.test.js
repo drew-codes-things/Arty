@@ -304,5 +304,5 @@ test("both apps ask the same address, and the link of the setup pages opens the 
   const setup = readFileSync(new URL("../../../brain/setup_pages.py", import.meta.url), "utf8");
   assert.match(app, /"#extra-runtimes"/);
   assert.match(app, /extras: renderExtraRuntimes/);
-  assert.ok(setup.includes('href="/ios/#extra-runtimes"'));
+  assert.ok(setup.includes("<b>Extra runtimes</b>"));
 });

@@ -7,6 +7,7 @@ import re
 import urllib.error
 from contextlib import contextmanager
 
+import beside_files
 import connections
 import file_reading
 import media
@@ -15,6 +16,7 @@ import online_typed
 import passed_on
 import reply_steps
 import step_words
+import unseen
 
 from api_support import ApiError
 from archive import message_text
@@ -23,6 +25,7 @@ from steering import parse_arguments
 from model_choice import session_keep_alive
 
 log = logging.getLogger("brain")
+NOTHING_DESCRIBED = "(the vision model gave no description)"
 SPOKEN_AT = re.compile(r"^\[\d+:\d{2}\] ", re.MULTILINE)
 
 
@@ -94,7 +97,7 @@ def look(images: list[str], prompt: str, keep_alive=0, answers_json: bool = Fals
         raw = connections.http_json(f"{ARTY_ENGINE_URL}/api/chat", body=models.for_runner(config, {
             "model": looker, "stream": False, "think": False, "options": options, "keep_alive": kept,
             "messages": [{"role": "user", "content": prompt, "images": images}], **shape}), **patience)
-    return ((raw or {}).get("message") or {}).get("content", "").strip() or "(the vision model gave no description)"
+    return ((raw or {}).get("message") or {}).get("content", "").strip() or NOTHING_DESCRIBED
 
 
 def audio_model_name() -> str:
@@ -170,19 +173,37 @@ def typed_texts(messages: list[dict]) -> list[str]:
     return [text for text in said[:-1] if not passed_on.is_quoted(text)] + said[-1:]
 
 
+def described(images: list[str], prompt: str, keep_alive=0) -> str:
+    seen = look(images, prompt, keep_alive=keep_alive)
+    if seen == NOTHING_DESCRIBED:
+        raise media.MediaError("the model that looks at pictures gave no description")
+    return seen
+
+
+def why_not(error: Exception) -> str:
+    if isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError):
+        return "the model that looks at pictures took too long"
+    return "the model that looks at pictures didn't answer" if isinstance(error, urllib.error.URLError) else str(error)
+
+
+def note_that_only_words_are_read(messages: list[dict]) -> None:
+    unseen.note([unseen.ONLY_WORDS] if messages[-1].get("role") == "user" and has_new_picture(messages) else [])
+
+
 def expand_attachments(messages: list[dict], look_keep_alive=0) -> tuple[list[dict], bool]:
     """Replaces attachments in user messages with text the chat model can use: what's in them, and the
     file id for convert_file. Returns (messages, whether there were any)."""
     last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
     found = False
     expanded = []
+    not_seen, read = [], 0
     for index, message in enumerate(messages):
         content = message.get("content")
         if message.get("role") != "user" or not isinstance(content, list):
             expanded.append(message)
             continue
         question = message_text(message)
-        notes = []
+        notes, spoken, shown, kept = [], [], [], []
         for part in content:
             if not isinstance(part, dict) or part.get("type") == "text":
                 continue
@@ -190,23 +211,40 @@ def expand_attachments(messages: list[dict], look_keep_alive=0) -> tuple[list[di
             try:
                 meta = stored_attachment(part)
             except (ValueError, OSError) as error:
-                notes.append(f"[An attachment couldn't be read: {error}]")
+                log.warning("could not open an attachment: %s", error)
+                notes.append(f"[An attachment couldn't be read. {unseen.told_to_the_model()}]")
+                not_seen += [unseen.GONE] if index == last_user else []
                 continue
             if meta is None:
                 notes.append("[An attachment has expired or couldn't be read; ask the user to attach it again if you need it]")
+                not_seen += [unseen.GONE] if index == last_user else []
                 continue
             # Plain sentences: small models copy bracket/link-like notes back into their replies as fake links.
             heading = f'(The user attached a{"n" if meta["kind"][0] in "aeiou" else ""} {meta["kind"]} file called {meta["name"]}, {meta["size"] // 1024} KB, file id {meta["id"]}.)'
             if index != last_user and not meta.get("analysis"):
-                notes.append(heading)
+                notes.append(f"{heading}\n({unseen.NOT_LOOKED_AT})" if meta["kind"] in unseen.SEEN_AS else heading)
+                kept.append(heading)
                 continue
+            looks = described if meta["kind"] == "image" else look
             try:
-                notes.append(f"{heading}\nWhat's in it: {media.analyse(meta, question, functools.partial(look, keep_alive=look_keep_alive))}")
+                analysis = media.analyse(meta, question, functools.partial(looks, keep_alive=look_keep_alive))
+                notes.append(f"{heading}\nWhat's in it: {analysis}")
+                kept.append(notes[-1])
+                transcript = str((media.get(meta["id"]) or {}).get("transcript") or "") if meta["kind"] == "audio" else ""
+                spoken += [transcript] if transcript else []
+                shown += [] if transcript else [beside_files.contents_alone(analysis, meta["id"])]
+                read += index == last_user
             except (media.MediaError, ApiError, urllib.error.URLError, TimeoutError) as error:
                 log.warning("could not analyse %s: %s", meta["id"], error)
-                notes.append(f"{heading}\n(Couldn't look inside it: {error})")
+                is_to_be_seen = meta["kind"] in unseen.SEEN_AS
+                notes.append(f"{heading}\n(Couldn't look inside it: {error}{'. ' + unseen.told_to_the_model() if is_to_be_seen else ''})")
+                kept.append(heading)
+                if index == last_user:
+                    not_seen += [unseen.line_for(meta, why_not(error))] if is_to_be_seen else []
+                    read += not is_to_be_seen
         text = "\n\n".join(notes + ([question] if question.strip() else []))
-        expanded.append({**message, "content": text})
+        expanded.append(beside_files.marked(message, text, "\n".join(filter(None, [*spoken, question.strip()])), shown, kept))
+    unseen.note(not_seen if last_user == len(messages) - 1 else [], is_all_there_was=not read)
     return expanded, found
 
 

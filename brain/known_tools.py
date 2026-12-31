@@ -15,7 +15,7 @@ ONLY_READS = frozenset({
     "workspace__read_screen_text", "workspace__find_on_screen", "workspace__screen_size", "workspace__active_window",
     "workspace__list_windows", "workspace__get_clipboard", "workspace__browser_open", "workspace__browser_read", "workspace__browser_listed",
     "workspace__browser_scroll", "workspace__browser_back", "workspace__browser_grade", "workspace__youtube_info", "workspace__youtube_play",
-    "workspace__gmail_unread", "workspace__gmail_search", "workspace__gmail_read", "workspace__gmail_message",
+    "workspace__gmail_unread", "workspace__gmail_search", "workspace__gmail_read", "workspace__gmail_message", "workspace__gmail_account",
     "workspace__linkedin_posts",
     "read_file", "list_files", "glob", "grep", "search", "command_output", "web_search", "web_fetch",
     "computer_look", "computer_apps", "computer_read_file", "computer_list_files", "computer_search", "computer_find_files",
@@ -59,7 +59,7 @@ SHOWS_FILES = (
     "computer_read_file", "computer_list_files", "computer_search", "computer_find_files")
 BUILDS_FILES = ("*edit_file", "*run_command")
 ASKED_BY_THE_DESKTOP_APP = frozenset({
-    "computer_run_command", "computer_write_file", "computer_edit_file", "computer_click", "computer_type", "computer_key",
-    "computer_send_message", "computer_undo_last_change", "computer_undo_task", "computer_retry_failed_step", "chrome_click",
-    "chrome_forget_site", "arty_browser_click",
+    "computer_run_command", "computer_write_file", "computer_edit_file", "computer_click", "computer_drag", "computer_type",
+    "computer_key", "computer_send_message", "computer_undo_last_change", "computer_undo_task", "computer_retry_failed_step",
+    "chrome_click", "chrome_forget_site", "arty_browser_click",
 })

@@ -1,4 +1,5 @@
 import { fill, formatMoment, fromUnixSeconds, h, sectionHead, twoStepButton, withBusy } from "./dom.js";
+import { hiddenNote, marked } from "./hiddentext.js";
 
 const TITLE = "Check-ins";
 const EXPLAINED = "A check-in is a chat that Arty starts by itself, at a time you picked, with one question.";
@@ -57,7 +58,8 @@ function checkInCard(api, checkIn, hooks) {
     h("label", { class: "toggle" }, h("span", {}, `Asks about ${about || HOW_YOU_ARE}`), isOn),
     h("p", { class: "notice" }, [`Comes ${checkIn.when}`, stateLine(checkIn)].filter(Boolean).join(". ")),
     checkIn.once_a_week_for_now && !waiting?.asks_to_go_on ? h("p", { class: "notice" }, ONCE_A_WEEK) : null,
-    waiting ? h("div", { class: "card-title" }, waiting.title) : null,
+    waiting ? h("div", { class: "card-title" }, marked(waiting.title)) : null,
+    waiting ? hiddenNote(waiting.title) : null,
     waiting?.asks_to_go_on ? h("p", { class: "notice" }, ASKS_TO_GO_ON) : null,
     h("div", { class: "row" }, waiting ? waitingButtons(api, waiting, hooks) : paused ? null : startNow, remove));
 }

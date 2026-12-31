@@ -10,6 +10,7 @@ data class ToolStep(
     val readable: String,
     val output: String? = null,
     val failed: Boolean = false,
+    val look: TextLook = TextLook.PLAIN,
 )
 
 sealed interface TranscriptItem {
@@ -20,7 +21,9 @@ data class UserMessage(override val id: Long, val who: String, val text: String)
 
 data class ArtyReply(override val id: Long, val text: String) : TranscriptItem
 
-data class ToolGroup(override val id: Long, val steps: List<ToolStep>) : TranscriptItem
+data class ToolGroup(override val id: Long, val steps: List<ToolStep>, val since: Long? = null) : TranscriptItem {
+    fun waitsFor(tool: String?): Boolean = steps.any { it.output == null && (tool == null || it.tool == tool) }
+}
 
 data class TranscriptNote(override val id: Long, val text: String, val problem: Boolean) : TranscriptItem
 
@@ -40,9 +43,10 @@ data class RemoteTranscript(
     val last: LastActivity? = null,
     val nextId: Long = 1,
     val inHistory: Boolean = false,
+    val openGroup: Long? = null,
 ) {
-    fun added(event: RemoteEvent): RemoteTranscript {
-        val changed = sharingMarked(event).changedBy(event)
+    fun added(event: RemoteEvent, seenAt: Long? = null): RemoteTranscript {
+        val changed = sharingMarked(event).changedBy(event, seenAt)
         val movesActivity = event.type in MOVES_ACTIVITY && !event.history
         val moved = if (movesActivity) changed.copy(last = LastActivity(event.type, latestStep(changed, event))) else changed
         return moved.trimmed()
@@ -58,54 +62,55 @@ data class RemoteTranscript(
 
     private fun trimmed(): RemoteTranscript = if (items.size <= MAX_KEPT_ITEMS) this else copy(items = items.takeLast(MAX_KEPT_ITEMS))
 
-    private fun pushed(item: TranscriptItem) = copy(items = items + item, nextId = nextId + 1)
+    private fun pushed(item: TranscriptItem) = copy(items = items + item, nextId = nextId + 1, openGroup = (item as? ToolGroup)?.id)
+
+    private fun pushedBetweenSteps(item: TranscriptItem) = pushed(item).copy(openGroup = openGroup)
+
+    private fun groupGoingOn(): ToolGroup? = openGroup?.let { id -> items.lastOrNull { it.id == id } as? ToolGroup }
+
+    private fun withGroup(group: ToolGroup) = copy(items = items.map { if (it.id == group.id) group else it })
 
     private fun replacedLast(item: TranscriptItem) = copy(items = items.dropLast(1) + item)
 
     private fun latestStep(changed: RemoteTranscript, event: RemoteEvent): ToolStep? =
-        if (event.type == "tool_call") (changed.items.last() as ToolGroup).steps.last() else null
+        if (event.type == "tool_call") changed.groupGoingOn()?.steps?.last() else null
 
-    private fun changedBy(event: RemoteEvent): RemoteTranscript = when (event.type) {
+    private fun changedBy(event: RemoteEvent, seenAt: Long?): RemoteTranscript = when (event.type) {
         "user" -> pushed(UserMessage(nextId, ON_THE_COMPUTER, event.text))
         "remote_message" -> pushed(UserMessage(nextId, event.by.ifBlank { "Someone" }, event.text))
         "assistant" -> when (val reply = items.lastOrNull()) {
             is ArtyReply -> replacedLast(reply.copy(text = reply.text + event.text))
             else -> pushed(ArtyReply(nextId, event.text))
         }
-        "tool_call" -> withStep(RemoteWords.newStep(event.tool, event.text))
+        "tool_call" -> withStep(RemoteWords.newStep(event.tool, event.text), seenAt)
         "tool_result" -> withResult(event.tool, event.text)
         "permission" -> if (event.requestId.isBlank()) this else copy(questions = remembered(event.requestId, event.text))
-        "permission_answered" -> pushed(TranscriptNote(nextId, RemoteWords.answeredLine(event, questions[event.requestId].orEmpty()), false))
-        "status" -> if (event.text.isBlank()) this else pushed(TranscriptNote(nextId, event.text, false))
+        "permission_answered" -> pushedBetweenSteps(TranscriptNote(nextId, RemoteWords.answeredLine(event, questions[event.requestId].orEmpty()), false))
+        "status" -> if (event.text.isBlank()) this else pushedBetweenSteps(TranscriptNote(nextId, event.text, false))
         "error" -> pushed(TranscriptNote(nextId, event.text.ifBlank { "Something went wrong on the computer." }, true))
         "compacted" -> pushed(CompactedMark(nextId, event.text))
         "end" -> pushed(TranscriptNote(nextId, SESSION_ENDED, false))
         else -> this
     }
 
-    private fun withStep(step: ToolStep): RemoteTranscript = when (val group = items.lastOrNull()) {
-        is ToolGroup -> replacedLast(group.copy(steps = group.steps + step))
-        else -> pushed(ToolGroup(nextId, listOf(step)))
+    private fun withStep(step: ToolStep, seenAt: Long? = null): RemoteTranscript = when (val group = groupGoingOn()) {
+        null -> pushed(ToolGroup(nextId, listOf(step), seenAt))
+        else -> withGroup(group.copy(steps = group.steps + step))
     }
 
     private fun withResult(tool: String, text: String): RemoteTranscript {
-        val group = items.lastOrNull() as? ToolGroup
+        val group = groupGoingOn()?.takeIf { it.waitsFor(null) } ?: items.lastOrNull { it is ToolGroup && it.waitsFor(tool) } as? ToolGroup
         val open = group?.steps?.withIndex()?.filter { it.value.output == null }.orEmpty()
         val waiting = open.lastOrNull { it.value.tool == tool } ?: open.lastOrNull()
         val finished = { step: ToolStep -> step.copy(output = text, failed = FAILED_RESULT.containsMatchIn(text)) }
-        if (group == null || waiting == null) {
-            val added = withStep(RemoteWords.newStep(tool, ""))
-            val grown = added.items.last() as ToolGroup
-            return added.replacedLast(grown.copy(steps = grown.steps.dropLast(1) + finished(grown.steps.last())))
-        }
-        val steps = group.steps.toMutableList().also { it[waiting.index] = finished(waiting.value) }
-        return replacedLast(group.copy(steps = steps))
+        if (group == null || waiting == null) return withStep(finished(RemoteWords.newStep(tool, "")))
+        return withGroup(group.copy(steps = group.steps.mapIndexed { index, step -> if (index == waiting.index) finished(step) else step }))
     }
 
     private fun remembered(requestId: String, text: String): Map<String, String> {
         val kept = LinkedHashMap(questions)
         kept.remove(requestId)
-        kept[requestId] = text.lineSequence().first()
+        kept[requestId] = HiddenText.marked(text).lineSequence().first()
         while (kept.size > MAX_REMEMBERED_QUESTIONS) kept.remove(kept.keys.first())
         return kept
     }
@@ -171,12 +176,12 @@ object RemoteWords {
 
     private fun unknownAction(tool: String): Action {
         val mcp = MCP_TOOL.matchEntire(tool)
-        val label = if (mcp != null) "${mcp.groupValues[2]} from ${mcp.groupValues[1]}" else tool.ifBlank { "a tool" }
+        val label = HiddenText.marked(if (mcp != null) "${mcp.groupValues[2]} from ${mcp.groupValues[1]}" else tool.ifBlank { "a tool" })
         return Action(null, false, { "Used $label" }, { "Used $label $it times" }, { "Using $label" })
     }
 
     private fun oneLine(text: String): String {
-        val flat = text.replace(SPACES, " ").trim()
+        val flat = HiddenText.marked(text).replace(SPACES, " ").trim()
         return if (flat.length > MAX_TARGET_CHARS) flat.take(MAX_TARGET_CHARS - 3) + "..." else flat
     }
 
@@ -188,7 +193,7 @@ object RemoteWords {
 
     private fun targetOf(tool: String, args: JSONObject?): String {
         if (args == null) return ""
-        if (actionOf(tool).files) return args.optString("path").split(PATH_SEPARATORS).lastOrNull { it.isNotBlank() }.orEmpty()
+        if (actionOf(tool).files) return args.optString("path").split(PATH_SEPARATORS).lastOrNull { it.isNotBlank() }.orEmpty().let(::oneLine)
         val key = STEP_TARGETS.firstOrNull { args.opt(it) is String && args.optString(it).isNotBlank() } ?: return ""
         return oneLine(args.optString(key))
     }
@@ -225,7 +230,9 @@ object RemoteWords {
 
     fun newStep(tool: String, input: String): ToolStep {
         val args = parsed(input)
-        return ToolStep(tool, targetOf(tool, args), readableOf(tool, input, args))
+        val readable = readableOf(tool, input, args)
+        return ToolStep(tool, targetOf(tool, args), readable,
+            look = RemoteSteps.lookOf(tool, readable, args?.keys()?.asSequence()?.toSet().orEmpty()))
     }
 
     fun toolSummary(steps: List<ToolStep>): String {
@@ -240,8 +247,9 @@ object RemoteWords {
         }.joinToString(", ")
     }
 
-    fun stepLine(step: ToolStep): String {
+    fun stepLine(step: ToolStep, isRunning: Boolean = false): String {
         val action = actionOf(step.tool)
+        if (isRunning) return action.doing(step.target)
         if (action.files || step.target.isBlank()) return action.one(step.target)
         return "${action.one(step.target)}: ${step.target}"
     }
@@ -255,7 +263,7 @@ object RemoteWords {
     }
 
     fun answeredLine(event: RemoteEvent, question: String): String {
-        val by = event.by.ifBlank { THE_COMPUTER }
+        val by = HiddenText.marked(event.by).ifBlank { THE_COMPUTER }
         val who = if (by == THE_COMPUTER) "on the computer" else "by $by"
         val how = if (event.allow == true) "Allowed" else "Denied"
         return "$how $who" + if (question.isBlank()) "" else ": $question"
@@ -268,7 +276,7 @@ object RemoteWords {
             waiting == 1 -> Activity(Phase.Waiting, "Waiting for you to allow or deny a step")
             waiting > 1 -> Activity(Phase.Waiting, "Waiting for you: $waiting requests to allow or deny")
             last == null -> Activity(Phase.Idle, "Waiting for a message")
-            last.step != null -> Activity(Phase.Working, actionOf(last.step.tool).doing(last.step.target))
+            last.step != null -> Activity(Phase.Working, stepLine(last.step, isRunning = true))
             last.type == "error" -> Activity(Phase.Finished, "Stopped. Your turn.")
             last.type != "assistant" -> Activity(Phase.Working, "Thinking")
             quietMs >= FINISHED_AFTER_MS -> Activity(Phase.Finished, "Finished. Your turn.")

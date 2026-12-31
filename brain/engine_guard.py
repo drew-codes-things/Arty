@@ -27,6 +27,8 @@ AS_A_GUEST = {**IN_THE_BACKGROUND, "carry_on": True}
 SHORTEST_GUEST_SILENCE_SECONDS = 30
 VERSION_SECONDS = 2
 VERSION_KEPT_SECONDS = 60
+MOST_LOOKS_AT_THE_CARD = 3
+MOST_SECONDS_TO_SEND_A_GUESTS_CALL = 1
 STREAM_CUT = "model error: the engine stream ended before the reply was finished"
 
 
@@ -86,6 +88,7 @@ class Guard:
     paused_before: float = 0.0
     longest: float = float("inf")
     longest_pause: float = float("inf")
+    look_at_the_card: object = None
 
     def seconds_left(self) -> float:
         paused = self.pauses.paused_for() - self.paused_before if self.pauses else 0.0
@@ -161,7 +164,30 @@ class ModelCalls:
             return self.running > 0
 
 
+class CardWatch:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.calls_of_the_owner = 0
+
+    def note_a_call_of_the_owner(self) -> None:
+        self.calls_of_the_owner += 1
+        if self.lock.acquire(timeout=MOST_SECONDS_TO_SEND_A_GUESTS_CALL):
+            self.lock.release()
+
+    @contextlib.contextmanager
+    def looked_first(self, look, model: str):
+        for _ in range(MOST_LOOKS_AT_THE_CARD):
+            calls_before = self.calls_of_the_owner
+            look(model)
+            with self.lock:
+                if self.calls_of_the_owner == calls_before:
+                    yield
+                    return
+        raise Preempted("the owner kept calling the engine while a guest looked at the card")
+
+
 outside_work = OutsideWork()
+card_watch = CardWatch()
 engine_version = EngineVersion()
 task_model_calls = ModelCalls()
 _guard: contextvars.ContextVar = contextvars.ContextVar("engine_guard", default=None)
@@ -182,11 +208,26 @@ def is_for_a_guest() -> bool:
     return _is_for_a_guest.get()
 
 
+def looked_at_the_card_first(guard: Guard, model: str):
+    return card_watch.looked_first(guard.look_at_the_card, model) if guard.look_at_the_card else contextlib.nullcontext()
+
+
+def without_a_long_stay(body: dict) -> dict:
+    import model_choice
+    if body.get("keep_alive") in (0, model_choice.OTHER_MODEL_KEEP_ALIVE):
+        return body
+    return {name: value for name, value in body.items() if name != "keep_alive"}
+
+
 def marked_for_its_asker(url: str, body):
     parts = urllib.parse.urlsplit(url)
+    if body is not None and not is_for_a_guest() and parts.path in GENERATION_PATHS:
+        card_watch.note_a_call_of_the_owner()
     is_the_engines = parts.netloc in ("", urllib.parse.urlsplit(ARTY_ENGINE_URL).netloc)
     if body is None or not is_for_a_guest() or not is_the_engines or parts.path not in (*GENERATION_PATHS, EMBED_PATH):
         return body
+    if parts.path in GENERATION_PATHS:
+        body = without_a_long_stay(body)
     can_carry_on = parts.path != EMBED_PATH and not body.get("raw") and not body.get(NOT_STREAMED)
     return {**body, **(AS_A_GUEST if can_carry_on else IN_THE_BACKGROUND)}
 
@@ -356,10 +397,10 @@ class EngineCall:
         self.sock = None
         self.stopped = False
 
-    def ask(self, body: dict, on_text, on_thinking, on_line=None, headers: dict | None = None, pauses=None):
+    def ask(self, body: dict, on_text, on_thinking, on_line=None, headers: dict | None = None, pauses=None, looked_first=contextlib.nullcontext):
         self.connection.connect()
         self.connection.auto_open = 0
-        with self.lock:
+        with looked_first(), self.lock:
             self.sock = self.connection.sock
             if self.stopped:
                 raise TurnStopped("the room call was stopped before it was sent")
@@ -427,10 +468,12 @@ def watched_guarded_call(url: str, body: dict, guard: Guard, timeout: float, on_
     call = EngineCall(url, guard.longest_silence(timeout))
     outcome: dict = {}
     headers = turn_trace.engine_headers()
+    looked_first = functools.partial(looked_at_the_card_first, guard, str(body.get("model") or ""))
 
     def run():
         try:
-            outcome["reply"] = call.ask(streamed_body(body, guard.pauses is not None), on_text, on_thinking, on_line, headers, guard.pauses)
+            outcome["reply"] = call.ask(streamed_body(body, guard.pauses is not None), on_text, on_thinking, on_line, headers, guard.pauses,
+                                        looked_first)
         except Exception as error:  # noqa: BLE001
             outcome["error"] = error
 

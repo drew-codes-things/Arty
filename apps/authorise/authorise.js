@@ -1,12 +1,12 @@
 const CODE_SHAPE = /^[A-Z2-9]{4}-?[A-Z2-9]{4}$/;
 const PLAIN_CHARACTERS = /^[!-~]*$/;
 const CODE_PARAM = "code";
-const SETTINGS_KEY = "arty.connection";
+export const SETTINGS_KEY = "arty.connection";
 const WEB_PROTOCOLS = new Set(["http:", "https:"]);
 const REQUEST_TIMEOUT_MS = 45000;
 const SECONDS_PER_MINUTE = 60;
 const MS_PER_SECOND = 1000;
-const UNAUTHORISED = 401;
+export const UNAUTHORISED = 401;
 const FORBIDDEN = 403;
 const NOT_FOUND = 404;
 
@@ -22,11 +22,76 @@ const ALLOWED = ["Allowed", "Go back to the terminal: it signs in by itself. You
 const REFUSED = ["Refused", "The program got no key. You can close this page."];
 const NEEDS_OWN_KEY = "The key you gave can't approve sign-ins. Enter Arty's own key, the app key.";
 const SAVED_KEY_CAN_NOT = "The key this browser has saved can't approve sign-ins. Enter Arty's own key, the app key: it is used for this once and not saved.";
-const KEY_REFUSED = "Arty didn't accept that key.";
+export const KEY_REFUSED = "Arty didn't accept that key.";
 const REFUSED_ON_THE_WAY = "The way to Arty is closed for this browser. Away from home it needs the Cloudflare Access id and secret too.";
 const KEYS_MISSING = "Enter the app key. The Access id and secret go together: both or neither.";
 const NOT_A_KEY = "Those keys can't be right: a key only has plain letters, digits and signs, without spaces.";
 const WRONG_CODE = "That isn't the code this page is about. If your terminal shows a different one, choose Refuse.";
+
+const HIDDEN_NOTE = "This holds hidden characters. They are shown as marks like ^[ or [U+202E].";
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u2800\u3164\ufdd0-\ufdef\ufe00-\ufe0f\uffa0\ufff0-\ufffb\ufffe\uffff\u{16fe4}\u{1d159}\u{e0000}-\u{e0fff}]/u;
+const PICTURE = /(?![\0-\x7f\u2800\u{1d159}])[\p{So}\p{Sm}\u203c\u2049\u2139\u3030]/u;
+const PICTURE_STYLE = /[\ufe0e\ufe0f]/u;
+const SKIN_TONE = /[\u{1f3fb}-\u{1f3ff}]/u;
+const KEYCAP = /[0-9#*]/;
+const JOINER = "\u200d";
+const NON_JOINER = "\u200c";
+const CURSIVE_LETTER = /(?=[\p{L}\p{M}])[\u0600-\u077f\u08a0-\u08ff]/u;
+const LETTER_WITH_BOTH_JOINERS = /(?=[\p{L}\p{M}])[\u0700-\u074f\u0900-\u0dff\u1000-\u109f\u1780-\u17b3\u17b6-\u17ff]/u;
+const LETTERS_OF_ONE_SCRIPT = 0x80;
+const FLAG = "\u{1f3f4}";
+const FIRST_TAG = 0xe0000;
+const LAST_TAG = "\u{e007f}";
+const inTags = (region) => [...region].map((sign) => String.fromCodePoint(FIRST_TAG + sign.charCodeAt(0))).join("");
+const FLAG_ENDINGS = new Set(["gbeng", "gbsct", "gbwls"].map((region) => inTags(region) + LAST_TAG));
+const FLAG_ENDING_LENGTH = 6;
+const ENCLOSING_KEYCAP = "\u20e3";
+const CARET_SHIFT = 0x40;
+const LAST_CARET = 0x1f;
+const DELETE = 0x7f;
+const HEX = 16;
+const HEX_DIGITS = 4;
+
+function isPartOfPicture(letter, before, after) {
+  if (PICTURE_STYLE.test(letter)) return PICTURE.test(before) || (KEYCAP.test(before) && after === ENCLOSING_KEYCAP);
+  return letter === JOINER && (PICTURE.test(before) || PICTURE_STYLE.test(before) || SKIN_TONE.test(before)) && PICTURE.test(after);
+}
+
+function scriptOf(letter) {
+  return Math.floor(letter.codePointAt(0) / LETTERS_OF_ONE_SCRIPT);
+}
+
+function isBetweenLetters(letter, before, after) {
+  if (letter === NON_JOINER && CURSIVE_LETTER.test(before) && CURSIVE_LETTER.test(after)) return true;
+  return (letter === JOINER || letter === NON_JOINER) && LETTER_WITH_BOTH_JOINERS.test(before) && LETTER_WITH_BOTH_JOINERS.test(after) && scriptOf(before) === scriptOf(after);
+}
+
+function isPartOfFlag(index, letters) {
+  const flag = letters.slice(Math.max(0, index - FLAG_ENDING_LENGTH), index).lastIndexOf(FLAG);
+  if (flag < 0) return false;
+  const start = Math.max(0, index - FLAG_ENDING_LENGTH) + flag + 1;
+  return FLAG_ENDINGS.has(letters.slice(start, start + FLAG_ENDING_LENGTH).join(""));
+}
+
+function isHidden(letter, index, letters) {
+  if (letter === "\n" || letter === "\t" || !UNSEEN.test(letter)) return false;
+  const [before, after] = [letters[index - 1] ?? "", letters[index + 1] ?? ""];
+  return !isPartOfPicture(letter, before, after) && !isBetweenLetters(letter, before, after) && !isPartOfFlag(index, letters);
+}
+
+function markOf(letter) {
+  const code = letter.codePointAt(0);
+  if (code <= LAST_CARET || code === DELETE) return `^${String.fromCharCode(code ^ CARET_SHIFT)}`;
+  return `[U+${code.toString(HEX).toUpperCase().padStart(HEX_DIGITS, "0")}]`;
+}
+
+export function marked(text) {
+  return [...String(text ?? "")].map((letter, index, letters) => (isHidden(letter, index, letters) ? markOf(letter) : letter)).join("");
+}
+
+function hasHidden(text) {
+  return [...String(text ?? "").replaceAll("\r\n", "\n")].some(isHidden);
+}
 
 export function readCode(search) {
   const raw = new URLSearchParams(search ?? "").get(CODE_PARAM);
@@ -145,7 +210,7 @@ export async function ask(settings, method, path, json) {
   return response.json();
 }
 
-function h(tag, props = {}, ...children) {
+export function h(tag, props = {}, ...children) {
   const element = document.createElement(tag);
   for (const [key, value] of Object.entries(props)) {
     if (value === false) continue;
@@ -160,6 +225,27 @@ function secretField(label, name) {
   return h("label", {}, label, h("input", { type: "password", name, autocomplete: "off", autocapitalize: "off", spellcheck: "false" }));
 }
 
+export function keyForm({ onKeys, showProblem }) {
+  const connect = h("button", { type: "submit", class: "primary" }, "Continue");
+  const form = h("form", {
+    onsubmit: async (event) => {
+      event.preventDefault();
+      const typed = cleanSettings(Object.fromEntries(new FormData(form)));
+      if (!isComplete(typed)) return showProblem(KEYS_MISSING);
+      if (!isSendable(typed)) return showProblem(NOT_A_KEY);
+      connect.disabled = true;
+      await onKeys(typed);
+      connect.disabled = false;
+      return undefined;
+    },
+  }, secretField("App key", "apiKey"),
+  h("details", {}, h("summary", {}, "Away from home, behind Cloudflare Access"),
+    secretField("Cloudflare Access id", "accessId"), secretField("Cloudflare Access secret", "accessSecret")),
+  h("p", { class: "help" }, "The app key is on the machine running the brain, in /srv/ai/secrets/arty-api.txt. With the easy install, one command shows it there: sudo arty-install key on Linux, sudo /Library/Arty/arty-install key on a Mac, or cmd /c \"C:\\Program Files\\Arty\\arty-install.cmd\" key on Windows, as administrator. It stays in this browser and is only sent to Arty."),
+  connect);
+  return form;
+}
+
 function codeShown(code) {
   return h("p", { class: "code" },
     h("span", { "aria-hidden": "true" }, code),
@@ -170,6 +256,7 @@ export function start({ storage, location, history }) {
   const [title, status, content] = ["title", "status", "content"].map((id) => document.getElementById(id));
   const code = readCode(location.search);
   let saved = loadSettings(storage);
+  let turnedOff = "";
 
   const show = (heading, text, ...parts) => {
     title.textContent = heading;
@@ -192,24 +279,8 @@ export function start({ storage, location, history }) {
   };
 
   const askForKey = (problem = "") => {
-    const connect = h("button", { type: "submit", class: "primary" }, "Continue");
+    const form = keyForm({ onKeys: lookUp, showProblem });
     const elsewhere = h("p", {});
-    const form = h("form", {
-      onsubmit: async (event) => {
-        event.preventDefault();
-        const typed = cleanSettings(Object.fromEntries(new FormData(form)));
-        if (!isComplete(typed)) return showProblem(KEYS_MISSING);
-        if (!isSendable(typed)) return showProblem(NOT_A_KEY);
-        connect.disabled = true;
-        await lookUp(typed);
-        connect.disabled = false;
-        return undefined;
-      },
-    }, secretField("App key", "apiKey"),
-    h("details", {}, h("summary", {}, "Away from home, behind Cloudflare Access"),
-      secretField("Cloudflare Access id", "accessId"), secretField("Cloudflare Access secret", "accessSecret")),
-    h("p", { class: "help" }, "The app key is on the machine running the brain, in /srv/ai/secrets/arty-api.txt. With the easy install, one command shows it there: sudo arty-install key on Linux, sudo /Library/Arty/arty-install key on a Mac, or cmd /c \"C:\\Program Files\\Arty\\arty-install.cmd\" key on Windows, as administrator. It stays in this browser and is only sent to Arty."),
-    connect);
     show(TITLE, `This link is about the code ${code}. Enter Arty's key to see which program asks.`, form, elsewhere);
     if (problem) showProblem(problem);
     offerStarfire(elsewhere);
@@ -217,10 +288,19 @@ export function start({ storage, location, history }) {
 
   const refusedKey = (error, wasSaved) => {
     if (error.status === UNAUTHORISED) {
-      if (wasSaved) saved = null;
+      if (wasSaved) [turnedOff, saved] = [saved.apiKey, null];
       return askForKey(wasSaved ? "The key this browser has saved no longer works." : KEY_REFUSED);
     }
     return askForKey(error.message);
+  };
+
+  const keepTyped = (settings) => {
+    const kept = loadSettings(storage);
+    const isFree = kept ? [settings.apiKey, turnedOff].includes(kept.apiKey) : !saved;
+    if (!isFree) return;
+    const { accessId, accessSecret } = settings.accessId ? settings : kept ?? settings;
+    saveSettings(storage, { ...settings, accessId, accessSecret });
+    saved = settings;
   };
 
   const lookUp = async (settings) => {
@@ -234,10 +314,7 @@ export function start({ storage, location, history }) {
       return show(TITLE, error.message, h("button", { type: "button", class: "primary", onclick: () => lookUp(settings) }, "Try again"));
     }
     if (!waiting.may_approve) return askForKey(wasSaved ? SAVED_KEY_CAN_NOT : NEEDS_OWN_KEY);
-    if (!saved) {
-      saveSettings(storage, settings);
-      saved = settings;
-    }
+    if (!wasSaved) keepTyped(settings);
     return showRequest(settings, waiting);
   };
 
@@ -258,7 +335,7 @@ export function start({ storage, location, history }) {
         await ask(settings, "POST", "/v1/device/approve", { user_code: code, approve });
       } catch (error) {
         if (error.status === NOT_FOUND) return showEnding(error.reason);
-        if (error.status === UNAUTHORISED) return refusedKey(error, settings === saved);
+        if (error.status === UNAUTHORISED || error.status === FORBIDDEN) return refusedKey(error, settings === saved);
         allow.disabled = refuse.disabled = false;
         return showProblem(error.message);
       }
@@ -276,9 +353,10 @@ export function start({ storage, location, history }) {
     }, h("label", {}, "Type the code your terminal shows", typed), problem, h("div", { class: "row" }, allow, refuse));
     show("A program wants to sign in", "Only allow this if you started it yourself. It gets its own key and can then do everything Arty can.",
       h("dl", {},
-        h("dt", {}, "It calls itself"), h("dd", {}, h("bdi", {}, String(waiting.name || "A device"))),
-        h("dt", {}, "Asks from"), h("dd", {}, h("bdi", {}, String(waiting.address || "an unknown address"))),
+        h("dt", {}, "It calls itself"), h("dd", {}, h("bdi", {}, marked(waiting.name || "A device"))),
+        h("dt", {}, "Asks from"), h("dd", {}, h("bdi", {}, marked(waiting.address || "an unknown address"))),
         h("dt", {}, "Since"), h("dd", {}, askedSince(waiting.waited_seconds))),
+      ...([waiting.name, waiting.address].some(hasHidden) ? [h("p", { class: "problem" }, HIDDEN_NOTE)] : []),
       codeShown(code), form);
   };
 

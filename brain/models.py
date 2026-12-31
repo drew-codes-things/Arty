@@ -1,4 +1,5 @@
 import contextlib
+import http.client
 import ipaddress
 import json
 import logging
@@ -27,12 +28,15 @@ from settings import CONFIG_FILE, ARTY_ENGINE_URL
 CACHE_SECONDS = 60
 MOST_REMEMBERED_ENGINE_NAMES = 256
 PULL_TIMEOUT_SECONDS = 6 * 3600
+SECONDS_TO_TRY_THE_SWITCH = 300
+SECONDS_BETWEEN_SWITCH_TRIES = 5
 MODEL_NAME = re.compile(r"^[a-z0-9][a-z0-9._/-]*(:[a-z0-9._-]+)?$")
 DROPDOWN_PREFIX = "arty/"
 SOLO_PREFIX = "solo/"
 REMOTE_PREFIX = "remote/"
 LOADED_CHECK_SECONDS = 2
 OFFLINE_MARK = "offline"
+BROKEN_LIST = "the engine's list of models can't be read"
 CODER_MARK = "coder"
 VRAM_BUDGET_MB = 11500
 LOAD_OVERHEAD = 1.2
@@ -360,9 +364,20 @@ def reported_quantization(details: dict) -> str:
     return level.strip() if isinstance(level, str) else ""
 
 
+def listed_models(answer) -> list[dict]:
+    listed = answer.get("models", []) if isinstance(answer, dict) else None
+    if not isinstance(listed, list) or not all(isinstance(entry, dict) and isinstance(entry.get("name"), str) for entry in listed):
+        raise ValueError(BROKEN_LIST)
+    return listed
+
+
+def told_bytes(size) -> int:
+    return size if isinstance(size, int) and not isinstance(size, bool) and size > 0 else 0
+
+
 def _refresh_installed() -> list[dict]:
     models = []
-    for entry in _engine("/api/tags").get("models", []):
+    for entry in listed_models(_engine("/api/tags")):
         try:
             shown = _engine("/api/show", {"model": entry["name"]})
         except (urllib.error.URLError, TimeoutError):
@@ -371,7 +386,7 @@ def _refresh_installed() -> list[dict]:
         details = shown.get("details") or entry.get("details") or {}
         models.append({
             "name": entry["name"],
-            "bytes": entry.get("size", 0),
+            "bytes": told_bytes(entry.get("size")),
             "billions": _parameter_billions(details),
             "quantization": reported_quantization(details),
             "tools": "tools" in capabilities,
@@ -731,6 +746,17 @@ def _write_main_model(name: str):
     settings_file.change(CONFIG_FILE, lambda raw: {**raw, "model": name})
 
 
+def write_main_model_when_free(name: str) -> None:
+    ends = time.monotonic() + SECONDS_TO_TRY_THE_SWITCH
+    while True:
+        try:
+            return _write_main_model(name)
+        except settings_file.BusySettingsFile:
+            if time.monotonic() >= ends:
+                raise
+        time.sleep(SECONDS_BETWEEN_SWITCH_TRIES)
+
+
 def tell_pick_listeners(name: str):
     for listener in pick_listeners:
         listener(name)
@@ -739,7 +765,9 @@ def tell_pick_listeners(name: str):
 def describe(model: dict) -> str:
     size = f"{model['billions']:g}B" if model["billions"] else "size unknown"
     extras = (", can see images" if model["vision"] else "") + ("" if model["tools"] else ", no tools")
-    return f"{model['name']} ({size}{extras})"
+    import model_levels
+    label = model_levels.tier_label(model["name"])
+    return f"{model['name']} ({size}{extras}{f'; {label[0].lower()}{label[1:]}' if label else ''})"
 
 
 def list_text(current: str) -> str:
@@ -779,6 +807,10 @@ def switch(name: str, current: str, notify_send) -> str:
     return f"{name} isn't downloaded yet. I've started downloading it and will switch (and notify you) when it's ready."
 
 
+NOT_SWITCHED = ("{name} is downloaded, but I'm still running on {previous}. {error}. To switch, say \"switch to {name}\" to me, "
+                "or open More > Arty's settings > Models and pick it as the main model.")
+
+
 def _pull_then_switch(name: str, previous: str, notify_send):
     try:
         _engine("/api/pull", {"model": name, "stream": False}, timeout=PULL_TIMEOUT_SECONDS)
@@ -788,14 +820,21 @@ def _pull_then_switch(name: str, previous: str, notify_send):
         elif not usable(model):
             notify_send("Arty: model not usable", f"{name} downloaded, but I'm staying on {previous}: " + TOOLLESS_REFUSAL.format(name=name), category=notify.ARTY)
         else:
-            _write_main_model(model["name"])
+            write_main_model_when_free(model["name"])
             notify_send("Arty: model switched", f"Now running on {describe(model)} (was {previous}).", category=notify.ARTY)
             tell_pick_listeners(model["name"])
+    except settings_file.UnreadableSettingsFile as error:
+        log.error("%s is downloaded, but the main model stays %s: %s", name, previous, error)
+        notify_send("Arty: model not switched", NOT_SWITCHED.format(name=name, previous=previous, error=str(error).rstrip(".")), category=notify.ARTY)
     except (urllib.error.URLError, TimeoutError) as error:
         log.error("pull of %s failed: %s", name, error)
         notify_send("Arty: model download failed", f"{name}: {error}", category=notify.ARTY)
     finally:
         _pulls.discard(name)
+
+
+def is_downloading() -> bool:
+    return bool(_pulls)
 
 
 def is_positive_megabytes(value) -> bool:
@@ -825,6 +864,10 @@ def fit_together(names: set[str], budget_bytes: int) -> bool:
     return sum(_size_on_card(name, budget_bytes) for name in names) <= budget_bytes
 
 
+def loaded() -> list[dict]:
+    return listed_models(_engine("/api/ps"))
+
+
 def is_loaded(name: str) -> bool:
     try:
         running = _engine("/api/ps").get("models", [])
@@ -839,14 +882,16 @@ def is_among(name: str, running: list[dict]) -> bool:
     return any(model.get("name") in wanted or model.get("model") in wanted for model in running)
 
 
-def has_to_load(name: str) -> bool:
-    if not name or is_remote(name):
-        return False
+def is_on_the_card(name: str) -> bool | None:
     try:
         running = _engine("/api/ps", timeout=LOADED_CHECK_SECONDS).get("models", [])
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
-        return False
-    return not is_among(name, running)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, http.client.HTTPException):
+        return None
+    return is_among(name, running)
+
+
+def has_to_load(name: str) -> bool:
+    return bool(name) and not is_remote(name) and is_on_the_card(name) is False
 
 
 def _wait_until_gone(names: list[str]) -> None:

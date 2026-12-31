@@ -28,7 +28,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -52,8 +51,10 @@ import app.arty.core.ArtyTask
 import app.arty.core.CalendarEvent
 import app.arty.core.CheckIns
 import app.arty.core.ForgetWindow
+import app.arty.core.HiddenText
 import app.arty.core.Learned
 import app.arty.core.MemoryKeys
+import app.arty.core.MemoryOrigins
 import app.arty.core.ShareView
 import app.arty.core.LearnedFact
 import app.arty.core.Lecture
@@ -114,7 +115,7 @@ private fun TextInputDialog(
     onConfirm: (List<String>) -> Unit,
 ) {
     var values by remember { mutableStateOf(initial) }
-    AlertDialog(
+    ArtyDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, style = MaterialTheme.typography.titleMedium) },
         text = {
@@ -214,11 +215,12 @@ private fun TaskCardBody(task: ArtyTask, vm: ArtyViewModel, modifier: Modifier, 
             Text(time(task.updated), style = MaterialTheme.typography.labelSmall, color = ArtyColors.TextFaint)
         }
         Spacer(Modifier.size(4.dp))
-        Text(task.title, style = MaterialTheme.typography.bodyLarge)
+        Text(HiddenText.marked(task.title), style = MaterialTheme.typography.bodyLarge)
         val waitingMessage = task.waitingMessage
+        HiddenNote(task.title, waitingMessage.orEmpty())
         if (task.status == "waiting" && waitingMessage != null) {
             Spacer(Modifier.size(8.dp))
-            Text(waitingMessage, style = MaterialTheme.typography.bodyMedium, color = ArtyColors.Caution)
+            Text(HiddenText.marked(waitingMessage), style = MaterialTheme.typography.bodyMedium, color = ArtyColors.Caution)
             Spacer(Modifier.size(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val actions = if (task.waitingKind == "approval") listOf("approve" to "Approve", "deny" to "Deny") else listOf("done" to "Done")
@@ -292,10 +294,12 @@ private fun UpdateCardBody(update: Announcement, vm: ArtyViewModel, modifier: Mo
             if (update.created > 0) Text(time(update.created), style = MaterialTheme.typography.labelSmall, color = ArtyColors.TextFaint)
         }
         Spacer(Modifier.size(4.dp))
-        Text(update.title, style = MaterialTheme.typography.bodyLarge)
+        Text(QuestionText.title(update), style = MaterialTheme.typography.bodyLarge)
+        HiddenNote(update.title, update.message)
         if (update.message.isNotBlank()) {
             Spacer(Modifier.size(6.dp))
-            MarkdownText(QuestionText.onCard(update.message, expanded, isQuestion))
+            val message = QuestionText.onCard(update.message, expanded, isQuestion)
+            if (isQuestion) Text(message, style = MaterialTheme.typography.bodyMedium) else MarkdownText(message)
             if (QuestionText.canBeShortened(update.message, isQuestion)) ArtyTextButton(if (expanded) "Show less" else "Show all", onClick = { expanded = !expanded })
         }
         if (update.kind == CheckIns.KIND && update.actions.isNotEmpty()) ArtyTextButton("Open check-ins", onClick = vm::showCheckIns)
@@ -355,7 +359,8 @@ private fun ScheduleCard(schedule: Schedule, vm: ArtyViewModel, modifier: Modifi
             Column(Modifier.weight(1f)) {
                 Text(schedule.description.replaceFirstChar(Char::titlecase), style = KickerStyle, color = ArtyColors.TextDim)
                 Spacer(Modifier.size(4.dp))
-                Text(schedule.title, style = MaterialTheme.typography.bodyLarge)
+                Text(HiddenText.marked(schedule.title), style = MaterialTheme.typography.bodyLarge)
+                HiddenNote(schedule.title)
                 schedule.nextRun?.let { Text("Next: ${time(it)}", style = MaterialTheme.typography.labelSmall, color = ArtyColors.TextDim) }
             }
             ArtyIconButton(onClick = { vm.cancelSchedule(schedule) }) { Icon(Icons.Filled.Delete, "Cancel schedule", tint = ArtyColors.TextFaint) }
@@ -398,7 +403,7 @@ fun MemoryScreen(vm: ArtyViewModel) {
             LazyColumn(contentPadding = PaddingValues(12.dp, 0.dp, 12.dp, 88.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (filter.isBlank()) recentlyLearned(vm, onChange = { change = it })
                 items(shown, key = { MemoryKeys.entity(it.name) }) { entity ->
-                    MemoryCard(entity, Modifier.arrival(this, arrivals, entity.name), onChange = { change = it })
+                    MemoryCard(entity, vm.memoryOrigins, Modifier.arrival(this, arrivals, entity.name), onChange = { change = it })
                 }
             }
         }
@@ -453,22 +458,25 @@ private fun LearnedCard(fact: LearnedFact, onChange: (MemoryChange) -> Unit) {
 }
 
 @Composable
-private fun MemoryCard(entity: MemoryEntity, modifier: Modifier, onChange: (MemoryChange) -> Unit) {
+private fun MemoryCard(entity: MemoryEntity, origins: MemoryOrigins, modifier: Modifier, onChange: (MemoryChange) -> Unit) {
     Card(ArtyColors.Caution, modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(entity.type.replaceFirstChar(Char::titlecase), style = KickerStyle, color = ArtyColors.Caution)
-                Text(entity.name, style = MaterialTheme.typography.titleSmall)
+                Text(HiddenText.marked(entity.name), style = MaterialTheme.typography.titleSmall)
             }
             ArtyIconButton(onClick = { onChange(MemoryChange.Deleting(entity, null)) }) {
-                Icon(Icons.Filled.Delete, "Forget everything about ${entity.name}", tint = ArtyColors.TextFaint)
+                Icon(Icons.Filled.Delete, "Forget everything about ${HiddenText.marked(entity.name)}", tint = ArtyColors.TextFaint)
             }
         }
         Spacer(Modifier.size(6.dp))
         entity.observations.forEach { fact ->
             Row(Modifier.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("•", color = ArtyColors.Signal, modifier = Modifier.width(16.dp))
-                Text(fact, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text(fact, style = MaterialTheme.typography.bodyMedium)
+                    origins.of(entity.name, fact)?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = ArtyColors.TextDim) }
+                }
                 ArtyIconButton(onClick = { onChange(MemoryChange.Editing(entity, fact)) }, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Filled.Edit, "Edit", tint = ArtyColors.TextFaint, modifier = Modifier.size(18.dp))
                 }
@@ -511,17 +519,22 @@ private fun MemoryDialog(vm: ArtyViewModel, change: MemoryChange?, onDone: () ->
                 if (minutes == null) vm.notice = ForgetWindow.RANGE_HINT else onForget(minutes)
             },
         )
-        is MemoryChange.ConfirmForgetting -> AlertDialog(
+        is MemoryChange.ConfirmForgetting -> ArtyDialog(
             onDismissRequest = onDone,
             title = { Text(ForgetWindow.title(change.minutes)) },
             text = { Text("Everything Arty learned in that time is deleted, for every chat on every app. Edits and older facts stay.") },
             confirmButton = { ArtyTextButton("Forget", onClick = { vm.forgetRecent(change.minutes); onDone() }) },
             dismissButton = { ArtyTextButton("Keep", onClick = onDone, colour = ArtyColors.TextDim) },
         )
-        is MemoryChange.Deleting -> AlertDialog(
+        is MemoryChange.Deleting -> ArtyDialog(
             onDismissRequest = onDone,
-            title = { Text(if (change.fact == null) "Forget everything about ${change.entity.name}?" else "Forget this?") },
-            text = { Text(change.fact ?: "All ${change.entity.observations.size} facts go, for every chat on every app.") },
+            title = { Text(if (change.fact == null) "Forget everything about ${HiddenText.marked(change.entity.name)}?" else "Forget this?") },
+            text = {
+                Column {
+                    Text(change.fact?.let(HiddenText::marked) ?: "All ${change.entity.observations.size} facts go, for every chat on every app.")
+                    HiddenNote(change.fact ?: change.entity.name)
+                }
+            },
             confirmButton = { ArtyTextButton("Forget", onClick = { vm.deleteMemory(change.entity, change.fact); onDone() }) },
             dismissButton = { ArtyTextButton("Keep", onClick = onDone, colour = ArtyColors.TextDim) },
         )
@@ -567,10 +580,15 @@ fun CalendarScreen(vm: ArtyViewModel) {
         )
     }
     removing?.let { event ->
-        AlertDialog(
+        ArtyDialog(
             onDismissRequest = { removing = null },
-            title = { Text("Remove ${event.title}?") },
-            text = { Text(if (event.repeats) "This stops it repeating too." else "It comes out of Arty's calendar.") },
+            title = { Text("Remove ${HiddenText.marked(event.title)}?") },
+            text = {
+                Column {
+                    Text(if (event.repeats) "This stops it repeating too." else "It comes out of Arty's calendar.")
+                    HiddenNote(event.title)
+                }
+            },
             confirmButton = { ArtyTextButton("Remove", onClick = { vm.deleteEvent(event); removing = null }) },
             dismissButton = { ArtyTextButton("Keep", onClick = { removing = null }, colour = ArtyColors.TextDim) },
         )
@@ -586,13 +604,14 @@ private fun EventCard(event: CalendarEvent, modifier: Modifier, onRemove: () -> 
             Column(Modifier.weight(1f)) {
                 Text(if (event.allDay) "All day" else "${event.start.substring(11, 16)}-${event.end.substring(11, 16)}",
                     style = KickerStyle, color = ArtyColors.TextDim)
-                Text(event.title, style = MaterialTheme.typography.titleSmall)
-                val details = listOfNotNull(event.location.ifBlank { null }, "repeats".takeIf { event.repeats },
+                Text(HiddenText.marked(event.title), style = MaterialTheme.typography.titleSmall)
+                val details = listOfNotNull(HiddenText.marked(event.location).ifBlank { null }, "repeats".takeIf { event.repeats },
                     event.calendar.takeIf { it != "Arty" })
                 if (details.isNotEmpty()) Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = ArtyColors.TextFaint)
+                HiddenNote(event.title, event.location)
             }
             if (event.id != null) {
-                ArtyIconButton(onClick = onRemove) { Icon(Icons.Filled.Delete, "Remove ${event.title}", tint = ArtyColors.TextFaint) }
+                ArtyIconButton(onClick = onRemove) { Icon(Icons.Filled.Delete, "Remove ${HiddenText.marked(event.title)}", tint = ArtyColors.TextFaint) }
             }
         }
     }
@@ -685,7 +704,7 @@ fun LecturesScreen(vm: ArtyViewModel, onRecord: () -> Unit, onStop: () -> Unit) 
         )
     }
     removing?.let { file ->
-        AlertDialog(
+        ArtyDialog(
             onDismissRequest = { removing = null },
             title = { Text("Delete this recording?") },
             text = { Text("It hasn't been sent to Arty, so it'll be gone for good.") },

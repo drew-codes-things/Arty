@@ -9,6 +9,9 @@ const REPLY_RULE = /^\s*(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/;
 const REPLY_QUOTE = /^\s*>\s?(.*)$/;
 const REPLY_ITEM = /^(\s*)([-*+•]|\d{1,9}[.)])(?:\s+(.*))?$/;
 const REPLY_COLUMN = /^:?-+:?$/;
+const REPLY_TABLE_COLUMNS = 40;
+const REPLY_TABLE_ROWS = 500;
+const REPLY_TABLE_CELLS = 2500;
 const REPLY_ADDRESS_END = /[.,;:!?'"*_~]$/;
 const REPLY_LINK_WORDS_CHARS = 120;
 const REPLY_MARKED = /[\\`*_[]|https?:\/\//;
@@ -182,13 +185,14 @@ function startsTable(lines, index) {
 
 function readTable(lines, start) {
   const sides = tableCells(lines[start + 1]).map(columnSide);
-  const rows = [];
   let next = start + 2;
-  while (next < lines.length && lines[next].includes('|')) {
-    const source = lines[next++];
-    rows.push({ type: 'row', sides, cells: tableCells(source).slice(0, sides.length), source });
-  }
-  return { block: { type: 'table', sides, head: tableCells(lines[start]), rows }, next };
+  while (next < lines.length && lines[next].includes('|')) next += 1;
+  const head = tableCells(lines[start]);
+  const rows = lines.slice(start + 2, next).map((source) => ({ type: 'row', sides, cells: tableCells(source), source }));
+  const cells = rows.reduce((count, row) => count + row.cells.length, head.length);
+  const isClean = sides.length <= REPLY_TABLE_COLUMNS && rows.length < REPLY_TABLE_ROWS && cells <= REPLY_TABLE_CELLS
+    && rows.every((row) => row.cells.length <= sides.length);
+  return { block: isClean ? { type: 'table', sides, head, rows } : { type: 'paragraph', text: lines.slice(start, next).join('\n').trim() }, next };
 }
 
 function readFence(lines, start) {

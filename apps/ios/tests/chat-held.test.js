@@ -11,6 +11,7 @@ class FakeElement {
     this.hidden = false;
     this.parent = null;
     this.className = "";
+    this.value = "";
     this.style = { setProperty() {} };
   }
   setAttribute(name, value) {
@@ -23,6 +24,7 @@ class FakeElement {
     this.children.push(...children);
   }
   replaceChildren(...children) { this.children = []; this.append(...children); }
+  querySelectorAll() { return []; }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this); }
 }
 

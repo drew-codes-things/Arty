@@ -15,7 +15,9 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import kept_origin
 import secret_scrub
+import spoken_time
 import store
 import timing
 import tryout_places
@@ -32,9 +34,11 @@ REMINDED_KEPT = 500
 DEFAULT_MINUTES = 60
 MAX_OCCURRENCES = 200
 MAX_DAYS = 366
+MIDNIGHT_HOUR = 0
 MAX_EVENT_MINUTES = MAX_DAYS * 24 * 60
 SUB_DAILY_REPEAT = ("calendar events repeat daily, weekly, monthly or yearly; for every few minutes or hours, "
                     "set a reminder instead")
+WHICH_REPEAT = "it repeats more than once a day, so I can't tell which of its times becomes {clock}. Ask the user on which days and at what time it should repeat"
 
 MONTHS = {name: number for number, names in enumerate(
     [("jan", "january"), ("feb", "february"), ("mar", "march"), ("apr", "april"), ("may",), ("jun", "june"),
@@ -256,6 +260,34 @@ def add(title, when, duration_minutes=None, location="", notes="") -> str:
     return f"Added to the calendar: {_next(event)}."
 
 
+def repeated_at(clock: datetime, event: dict, now: datetime) -> tuple[datetime, bool, str]:
+    if timing.repeats_within_a_day(event["repeat"]):
+        raise ValueError(WHICH_REPEAT.format(clock=f"{clock:%H:%M}"))
+    repeat = " ".join([str(clock.minute), str(clock.hour), *event["repeat"].split()[2:]])
+    first_day = datetime.fromtimestamp(event["starts"]).replace(hour=0, minute=0, second=0, microsecond=0)
+    return timing.next_run(repeat, max(now, first_day - timedelta(minutes=1))), False, repeat
+
+
+def on_the_events_day(clock: datetime, starts: datetime, now: datetime) -> datetime:
+    is_the_midnight_after_it = clock.hour == MIDNIGHT_HOUR and starts.hour != MIDNIGHT_HOUR
+    moved = datetime.combine(starts.date() + timedelta(days=is_the_midnight_after_it), clock.time().replace(second=0, microsecond=0))
+    while moved <= now:
+        moved += timedelta(days=1)
+    return moved
+
+
+def moved_to(when: str, event: dict, now: datetime) -> tuple[datetime, bool, str | None]:
+    start, all_day, repeat = parse_when(when, now)
+    spoken = spoken_time.read(timing.in_plain_words(when.strip()))
+    if spoken is None or not spoken.names_only_a_clock():
+        return start, all_day, repeat
+    if event["repeat"]:
+        return repeated_at(start, event, now)
+    if event["ends"] > now.timestamp():
+        start = on_the_events_day(start, datetime.fromtimestamp(event["starts"]), now)
+    return start, all_day, repeat
+
+
 def change(event_id, title=None, when=None, duration_minutes=None, location=None) -> str:
     """The calendar_change tool."""
     try:
@@ -272,7 +304,7 @@ def change(event_id, title=None, when=None, duration_minutes=None, location=None
     length = event["ends"] - event["starts"]
     try:
         if when:
-            start, all_day, repeat = parse_when(str(when))
+            start, all_day, repeat = moved_to(str(when), event, datetime.now())
             fields.update(starts=start.timestamp(), all_day=int(all_day), repeat=repeat)
             if all_day != bool(event["all_day"]):
                 length = 24 * 3600 if all_day else DEFAULT_MINUTES * 60
@@ -281,6 +313,8 @@ def change(event_id, title=None, when=None, duration_minutes=None, location=None
     except ValueError as error:
         return f"Couldn't change it: {error}"
     fields["ends"] = fields.get("starts", event["starts"]) + length
+    if store.is_from_outside(*(fields[field] for field in ("title", "location") if field in fields)):
+        fields["from_outside"] = 1
     store.update_event(event["id"], **fields)
     return f"Changed: {_next(store.get_event(event['id']))}."
 
@@ -293,17 +327,17 @@ def remove(event_id) -> str:
         event = None
     if event is None:
         return f"There's no event #{event_id}."
-    store.delete_event(event["id"])
+    store.take_out_event(event["id"])
     return f"Removed #{event['id']} ({event['title']}) from the calendar."
 
 
 # ---------- Google Calendar (optional) ----------
 
-def _google_urls() -> str:
+def _google_urls(setting: str = "CALENDAR_ICS_URLS") -> str:
     if not ENV_FILE.exists():
         return ""
     for line in ENV_FILE.read_text().splitlines():
-        if line.startswith("CALENDAR_ICS_URLS="):
+        if line.startswith(f"{setting}="):
             urls = line.split("=", 1)[1].strip()
             secret_scrub.remember(urls, *urls.split(","))
             return urls
@@ -316,7 +350,7 @@ def google_events(days: float) -> dict:
         return {"events": [], "problems": []}
     try:
         result = subprocess.run([TOOLS_PYTHON, str(SCRIPT), str(days)], capture_output=True, text=True,
-                                timeout=FETCH_SECONDS, env={**os.environ, "CALENDAR_ICS_URLS": _google_urls()})
+                                timeout=FETCH_SECONDS, env={**os.environ, "CALENDAR_ICS_URLS": _google_urls(), "CALENDAR_OWN_ICS_URLS": _google_urls("CALENDAR_OWN_ICS_URLS")})
     except subprocess.TimeoutExpired:
         raise RuntimeError("Google Calendar took too long to load") from None
     if result.returncode != 0:
@@ -339,6 +373,11 @@ def is_the_owners_entry(event: dict) -> bool:
     return bool(event.get("id")) or event.get("from_someone_else") is False
 
 
+def shows_others_words(found: list[dict]) -> bool:
+    from_outside = {event["id"] for event in store.list_events() if event["from_outside"]}
+    return any(event.get("id") in from_outside or not is_the_owners_entry(event) for event in found)
+
+
 def events(days=1) -> str:
     """The calendar_events tool: Arty's own events and Google's, soonest first."""
     try:
@@ -353,6 +392,7 @@ def events(days=1) -> str:
     except (RuntimeError, ValueError) as error:
         problems.append(str(error))
     found.sort(key=lambda e: e["start"])
+    kept_origin.note_shown(bool(problems) or shows_others_words(found))
     import leak_guard
 
     leak_guard.hear([_describe(event) for event in found if is_the_owners_entry(event)])

@@ -189,7 +189,8 @@ class WhereAYesCameFrom(Server):
                     with self.subTest(is_strict=is_strict, check=check, voice=voice, path=path):
                         counts = check == "off" and not is_strict
                         reply = self.answered(words, path=path)
-                        self.assertEqual(allow_cards.ALLOWED if counts else allow_cards.WITHDRAWN, self.card_state)
+                        not_allowed = allow_cards.WITHDRAWN if words else allow_cards.PENDING
+                        self.assertEqual(allow_cards.ALLOWED if counts else not_allowed, self.card_state)
                         if words == marked:
                             self.assertEqual(allow_cards.SPOKEN_YES_REPLY, reply)
 

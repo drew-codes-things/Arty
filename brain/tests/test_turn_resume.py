@@ -1,3 +1,4 @@
+import errno
 import http.client
 import json
 import socket
@@ -40,6 +41,7 @@ WAIT_SECONDS = 5
 POLL_SECONDS = 0.02
 QUICK_WORKING_NOTES_SECONDS = 0.05
 STOP_NOTICED_SECONDS = 1.0
+TIME_LIMIT_OF_A_SOCKET = 0.3
 API_DOCS = Path(__file__).resolve().parents[2] / "docs" / "API.md"
 
 
@@ -107,8 +109,8 @@ class ResumeFixture(Server):
                       unittest.mock.patch.object(brain, "chat_jobs", brain.ChatJobs())):
             patch.start()
             self.addCleanup(patch.stop)
-        turn_records.records.clear()
-        self.addCleanup(turn_records.records.clear)
+        isolated_state.forget_turns()
+        self.addCleanup(isolated_state.forget_turns)
 
     def chat_body(self, client, stream=True):
         return {"messages": [{"role": "user", "content": "save a note called groceries"}], "stream": stream, "client": client}
@@ -390,6 +392,16 @@ class TheRecordKeepsTheStepsOfOneTurn(unittest.TestCase):
         self.assertIsNone(view["last_confirmed_step"])
         self.assertEqual(view["steps"][0]["state"], "started")
 
+    def test_a_step_says_whether_its_tool_worked(self):
+        record, _ = self.records.claim("k")
+        long_error = json.dumps({"error": "x" * turn_records.RESULT_CHARS})
+        for result, confirmed, held in (("Sent", True, ()), ("tool error: gmail_send didn't work", True, ()), (long_error, True, ()),
+                                        ("Refused: not allowed", False, ()), ("Sending in 10 seconds", True, ("h1",))):
+            step = self.records.step_started("k", "workspace__gmail_send", {})
+            self.records.step_finished("k", step, result, confirmed, held)
+        self.records.step_started("k", "workspace__gmail_send", {})
+        self.assertEqual([step["worked"] for step in turn_records.view(record, [])["steps"]], [True, False, False, False, None, None])
+
     def test_a_step_that_failed_is_not_a_confirmed_action(self):
         record, _ = self.records.claim("k")
         step = self.records.step_started("k", "email_send", {})
@@ -521,6 +533,45 @@ class RetriesThatHungUpFreeTheirSlot(ResumeFixture):
         self.assertFalse(brain.has_hung_up(ours))
         theirs.close()
         self.assertTrue(brain.has_hung_up(ours))
+
+
+    def test_a_socket_that_was_closed_here_reads_as_hung_up(self):
+        ours, theirs = socket.socketpair()
+        self.addCleanup(theirs.close)
+        ours.close()
+        self.assertTrue(brain.has_hung_up(ours))
+
+    def test_an_open_socket_does_not_read_as_hung_up_when_no_file_handle_is_free(self):
+        ours, theirs = socket.socketpair()
+        self.addCleanup(ours.close)
+        self.addCleanup(theirs.close)
+        for number, hung_up in ((errno.EMFILE, False), (errno.ENFILE, False), (errno.EBADF, True)):
+            with self.subTest(number=number), unittest.mock.patch.object(brain.selectors, "DefaultSelector", side_effect=OSError(number, "no")):
+                self.assertIs(brain.has_hung_up(ours), hung_up)
+
+    def test_an_open_socket_with_a_time_limit_does_not_read_as_hung_up(self):
+        ours, theirs = socket.socketpair()
+        self.addCleanup(ours.close)
+        self.addCleanup(theirs.close)
+        ours.settimeout(TIME_LIMIT_OF_A_SOCKET)
+        began = time.monotonic()
+        self.assertFalse(brain.has_hung_up(ours))
+        self.assertLess(time.monotonic() - began, TIME_LIMIT_OF_A_SOCKET / 2)
+
+    def test_a_second_page_that_does_not_stream_gets_the_answer_of_a_turn_that_takes_longer(self):
+        self.enterContext(unittest.mock.patch.object(brain.Handler, "timeout", TIME_LIMIT_OF_A_SOCKET))
+        self.enterContext(unittest.mock.patch.object(brain, "REPLAY_POLL_SECONDS", POLL_SECONDS))
+        self.open_stream("phone")
+        self.assertTrue(self.turns.reached.wait(WAIT_SECONDS))
+        second = {}
+        asking = threading.Thread(target=lambda: second.update(reply=self.post("laptop")))
+        asking.start()
+        time.sleep(3 * TIME_LIMIT_OF_A_SOCKET)
+        self.turns.release.set()
+        asking.join(WAIT_SECONDS)
+        self.assertEqual((second.get("reply") or (None,))[0], 200)
+        self.assertEqual(json.loads(second["reply"][1])["choices"][0]["message"]["content"], ANSWER)
+        self.assertEqual(self.turns.calls, 1)
 
 
 class PendingDecisionsBelongToTheTurnsChat(ResumeFixture):

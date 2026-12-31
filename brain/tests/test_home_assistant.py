@@ -21,6 +21,7 @@ import asked_calls  # noqa: E402
 import brain  # noqa: E402
 import content_rules  # noqa: E402
 import home_assistant  # noqa: E402
+import models  # noqa: E402
 import native_tools  # noqa: E402
 import own_web_apps  # noqa: E402
 import policy  # noqa: E402
@@ -101,10 +102,14 @@ class FakeHome(FakeKeyedApp):
         self.ignores_changes = False
         self.refuses_changes = False
         self.raw = {}
+        self.listed = None
         self.answers = self
 
     def get(self, route, missing):
         method, path = route
+        if route == ("GET", "/api/states"):
+            whole = [{"entity_id": device, "state": state, "attributes": details} for device, (state, details) in self.states.items()]
+            return self.listed or (200, whole)
         device = path.removeprefix("/api/states/")
         if method == "GET" and device in self.states:
             state, details = self.states[device]
@@ -142,6 +147,9 @@ class HomeCase(AppTestCase):
     def setUp(self):
         super().setUp()
         self.home = self.serve(FakeHome())
+        config_file = self.folder / "brain.json"
+        config_file.write_text("{}", encoding="utf-8")
+        self.enterContext(unittest.mock.patch.object(models, "CONFIG_FILE", str(config_file)))
         self.connect(HOME, changes=TURNED_ON, thermostats=COMFORT)
         patcher = unittest.mock.patch.object(home_assistant, "SETTLE_SECONDS", 0)
         patcher.start()
@@ -350,7 +358,7 @@ class Changing(HomeCase):
             with self.subTest(scene=scene):
                 self.home.requests.clear()
                 self.scene_kept({}, scene=scene)
-                self.assertEqual([entry["path"] for entry in self.home.requests if "/api/states/" not in entry["path"]], [])
+                self.assertEqual([entry["path"] for entry in self.home.requests if "/api/states/" not in entry["path"]], ["/api/states"])
         self.home.requests.clear()
         self.scene_kept({})
         self.assertIn("/api/config/scene/config/1700000000001", [entry["path"] for entry in self.home.requests])
@@ -509,6 +517,7 @@ class Guarded(HomeCase):
                 self.assertEqual(isinstance(self.prepare(LAMP, "on"), str), holder != EVENING)
                 self.connect([holder, LAMP], changes=[LAMP])
                 self.assertEqual(bool(self.prepare(LAMP, "on").needs_own_words), holder != EVENING)
+                del self.home.states[holder]
         self.connect([LAMP, "group.gone"])
         self.assertEqual(self.prepare(LAMP, "on").needs_own_words, ())
 

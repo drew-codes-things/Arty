@@ -18,12 +18,15 @@ from pretend_linux import BROKEN, GOOD, NEWER, ROOT, installer
 
 import arty_mac
 import arty_windows
+import home_reach
 import own_service
+import setup_parts
 
 IS_PORT_FREE = own_service.is_port_free
 PROGRAM = {"install/home_probe.py": b"probe", "install/arty_install.py": b"installer", "brain/setup_code.py": b"code", "brain/easy_start.py": b"start"}
 CODE_SHOWN = "Setup code: MADE-UP"
 SECONDS_A_LOOK_TAKES = 30
+OWNER = 501
 RIGHTS_COMMANDS = frozenset({"icacls.exe", "chown", "chmod"})
 
 
@@ -100,8 +103,11 @@ class PretendSystem:
             self.is_acting = False
         return subprocess.CompletedProcess(words, code, said, "")
 
-    def answers(self, port: int) -> bool:
-        return bool(self.running) and self.running["port"] == str(port) and self.running["code"] != BROKEN.encode()
+    def answers(self, port: int, address: str = "127.0.0.1") -> bool:
+        return self.is_open_at(address) and bool(self.running) and self.running["port"] == str(port) and self.running["code"] != BROKEN.encode()
+
+    def is_open_at(self, address: str) -> bool:
+        return address == "127.0.0.1"
 
     def started(self, words, port: str) -> dict:
         release = next(re.search(r"releases[/\\]([0-9a-f]{16})", word)[1] for word in words if "releases" in word)
@@ -121,6 +127,23 @@ class PretendMac(PretendSystem):
         self.users, self.owners = {"/Users/_other": {"UniqueID": "399"}, "/Groups/_other": {"PrimaryGroupID": "399"}}, {}
         self.keeps_running, self.helpers, self.helpers_stay = False, set(), False
         self.has_full_disk_access, self.switched = True, ""
+        self.address, self.mask, self.router, self.router_hardware = "192.0.2.20", "0xffffff00", "192.0.2.1", "a:0:5e:0:53:1"
+        self.settings, self.firewall_state, self.brews = {}, 1, True
+
+    def is_open_at(self, address: str) -> bool:
+        if super().is_open_at(address):
+            return True
+        home = home_reach.agreed(self.settings.get("ARTY_HOME_REACH", ""))
+        is_home = home and str(home.router) == self.router and home.hardware == home_reach.plain_hardware(self.router_hardware)
+        return bool(is_home and self.running and not self.running["is_setting_up"] and address == self.address)
+
+    def put_homebrew_in(self, folder: str, owner: int = OWNER, *programs: str) -> None:
+        for name in ("brew", *programs):
+            place = self.root / folder.lstrip("/") / name
+            place.parent.mkdir(parents=True, exist_ok=True)
+            place.write_text("made up")
+            place.chmod(0o755)
+            self.owners[str(place)] = owner
 
     def owner_of(self, place) -> int:
         os.lstat(place)
@@ -158,7 +181,8 @@ class PretendMac(PretendSystem):
                 job = plistlib.loads((self.root / place.lstrip("/")).read_bytes())
                 if self.running or "/Users/_arty" not in self.users:
                     return 5, "Input/output error"
-                self.running = self.started(job["ProgramArguments"], job["EnvironmentVariables"]["BRAIN_PORT"])
+                self.settings = job["EnvironmentVariables"]
+                self.running = self.started(job["ProgramArguments"], self.settings["BRAIN_PORT"])
             case ("launchctl", "bootout", domain) if domain.startswith("user/"):
                 was = self.helpers
                 self.helpers = was if self.helpers_stay else {number for number in was if domain != f"user/{number}"}
@@ -168,6 +192,20 @@ class PretendMac(PretendSystem):
                 return (0, "") if was else (3, "No such process")
             case ("launchctl", "print", _):
                 return (0, "\tpid = 4321\n") if self.running else (113, "not found")
+            case ("route", "-n", "get", "default"):
+                return (0, f"   route to: default\ndestination: default\n    gateway: {self.router}\n  interface: en0\n      flags: <UP,GATEWAY>\n") if self.router else (1, "route: not in table")
+            case ("arp", "-n", asked):
+                return (0, f"? ({asked}) at {self.router_hardware} on en0 ifscope [ethernet]\n") if asked == self.router else (1, f"{asked} ({asked}) -- no entry\n")
+            case ("ifconfig", "en0"):
+                return 0, f"en0: flags=8863<UP> mtu 1500\n\tinet {self.address} netmask {self.mask} broadcast 192.0.2.255\n"
+            case ("socketfilterfw", "--getglobalstate"):
+                return 0, f"Firewall is on or off. (State = {self.firewall_state})\n"
+            case ("sudo", "-H", "-u", _, "/usr/bin/env", *more) if "install" in more:
+                brew = next(word for word in more if word.endswith("/brew"))
+                packages = more[more.index("--formula") + 1:]
+                brought = [program for part in setup_parts.PARTS if set(part.packages["homebrew"]) <= set(packages) for program in part.programs]
+                self.put_homebrew_in(brew.rpartition("/")[0], OWNER, *(brought if self.brews else []))
+                return 0, ""
             case ("ps", "-U", number, *_):
                 return 0, "4321\n" if self.running else "555\n" if int(number) in self.helpers else ""
             case ("ps", "-o", "uid=", *_):
@@ -248,7 +286,7 @@ class PretendWindows(PretendSystem):
 
 
 def options(**given) -> SimpleNamespace:
-    return SimpleNamespace(**{"port": None, "yes": True, "dry_run": False, "data": False, **given})
+    return SimpleNamespace(**{"port": None, "yes": True, "dry_run": False, "data": False, "names": [], "who": "machine", **given})
 
 
 class OnAPretendSystem(unittest.TestCase):
@@ -308,6 +346,19 @@ class OnAPretendSystem(unittest.TestCase):
     def with_chats(self) -> None:
         self.service.install(options())
         self.chats().write_text("mine")
+
+
+class OnAPretendMac(OnAPretendSystem):
+    SERVICE, SYSTEM = arty_mac.Mac, PretendMac
+
+    def prepare(self) -> None:
+        self.patch(arty_mac, "SANDBOX", "/bin/sh")
+        self.patch(arty_mac, "owner_of", self.system.owner_of)
+        self.patch(home_reach, "ask_the_router_who_it_is", lambda _: None)
+        self.system.users.update({"/Users/owner": {"UniqueID": str(OWNER), "NFSHomeDirectory": str(self.root / "Users/owner")},
+                                  "/Users/nobody": {"UniqueID": "-2", "NFSHomeDirectory": "/var/empty"},
+                                  "/Users/_window": {"UniqueID": "88", "NFSHomeDirectory": str(self.root)},
+                                  "/Users/root": {"UniqueID": "0", "NFSHomeDirectory": f"/var/gone {self.root}/gone"}})
 
 
 class SameOnEverySystem:
@@ -388,6 +439,34 @@ class SameOnEverySystem:
             self.service.key(options())
             self.service.setup(options())
         self.assertEqual([line for line in self.said if "Code" in line], ["Code: ü\\x1b[2J\\x9b1m\\r\\u202e\nnext"] * 2)
+
+    def test_changing_settings_from_the_apps_takes_a_person_who_types_it(self):
+        self.service.install(options())
+        self.system.setup_done().unlink(missing_ok=True)
+        with self.assertRaisesRegex(own_service.Failed, "Finish the setup pages first"):
+            self.service.apps(options(switch="on"))
+        self.with_chats()
+        self.system.setup_done().write_text("{}")
+        asked = []
+        self.patch(self.SERVICE, "run_setup_code", lambda _, *words: asked.append(words) or "told")
+        for typed, is_there in (("yes", True), ("allow it", False)):
+            self.typed = typed
+            with self.subTest(typed=typed, is_there=is_there), mock.patch.object(own_service.sys, "stdin", SimpleNamespace(isatty=lambda is_there=is_there: is_there)), \
+                    self.assertRaisesRegex(own_service.Failed, "(?i)nothing was changed"):
+                self.service.apps(options(switch="on"))
+        self.assertEqual(asked, [])
+        self.typed = "allow it"
+        for switch in ("on", "off", None):
+            self.service.apps(options(switch=switch))
+        self.assertEqual(asked, [("apps", "on", "agreed"), ("apps", "off"), ("apps",)])
+        self.patch(own_service, "input", mock.Mock(side_effect=EOFError))
+        with self.assertRaisesRegex(own_service.Failed, "nothing was changed"):
+            self.service.apps(options(switch="on"))
+        self.service.remember(step=own_service.INSTALLING)
+        for switch in ("on", "off"):
+            with self.subTest(switch), self.assertRaisesRegex(own_service.Failed, "was cut off"):
+                self.service.apps(options(switch=switch))
+        self.assertEqual(len(asked), 3)
 
     def test_an_update_keeps_the_data_the_port_and_the_account(self):
         self.service.install(options(port=9000))

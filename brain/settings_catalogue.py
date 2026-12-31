@@ -489,6 +489,7 @@ SERVICES = {
     "ARTY_VOICE_CHECKER_URL": "Voice check",
     "BRAIN_STARFIRE_URL": "starfire",
     "CALENDAR_ICS_URLS": "Calendars to read",
+    "CALENDAR_OWN_ICS_URLS": "Which of those are only your own",
     "CODE_RUNNER_URL": "Code runner",
     "CODE_RUNNER_TOKEN": "Key of the code runner",
     "DOCS_LIBRARY_URL": "Offline docs library",

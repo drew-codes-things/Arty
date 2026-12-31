@@ -351,6 +351,36 @@ class WhatAnAppSendsBack(WebAppCase):
                 for result in (self.run_tool("tasks_today"), app_actions.prepare("tasks_done", {"task": 7}, [], {})):
                     self.assertIn(words, result)
 
+    def each_of(self, body, keep=lambda one: one):
+        settings = own_web_apps.load_settings(own_web_apps.TASKS)
+        with unittest.mock.patch.object(own_web_apps._OPENER, "open", side_effect=lambda *_, **__: io.BytesIO(body)):
+            return own_web_apps.each_of_a_list(settings, "/list", keep)
+
+    def test_a_list_read_in_pieces_is_the_same_as_one_read_whole(self):
+        listed = [12345, -1.5e3, True, None, "a \u00e9\U0001f600 ] , [", [], {}, {"a": [1, {"b": "]"}]}, [[2]], 987654321]
+        for size in (1, 2, 3, 7, 64, own_web_apps.PIECE_BYTES):
+            for body in (json.dumps(listed), json.dumps(listed, ensure_ascii=False, indent=1) + " \n", "\ufeff" + json.dumps(listed), "[]", " [ ] "):
+                with self.subTest(size=size, body=body[:12]), unittest.mock.patch.object(own_web_apps, "PIECE_BYTES", size):
+                    self.assertEqual(self.each_of(body.encode()), json.loads(body.lstrip("\ufeff")))
+
+    def test_a_list_that_is_broken_or_too_big_is_a_plain_refusal(self):
+        big = b"x" * own_web_apps.MOST_ANSWER_BYTES
+        for body, words in ((b"[1", "isn't JSON"), (b"[1,]", "isn't JSON"), (b"[1 2]", "isn't JSON"), (b"[1] 2", "isn't JSON"), (b"[", "isn't JSON"),
+                            (b"[,1]", "isn't JSON"), (b'["\xff"]', "isn't JSON"), (b"[" * 200_000, "isn't JSON"), (b"", "isn't JSON"), (b"{}", "isn't JSON"),
+                            (b'["' + big + b'"]', "far more than expected"), (b'["' + big, "far more than expected"),
+                            (b"[" + b'"' + big[:-9] + b'",' + b'"more than fits"]', "far more than expected")):
+            with self.subTest(body=body[:9], words=words), self.assertRaisesRegex(own_web_apps.WebAppError, words):
+                self.each_of(body)
+        with unittest.mock.patch.object(own_web_apps, "MOST_READ_IN_PIECES", 1000), self.assertRaisesRegex(own_web_apps.WebAppError, "far more than expected"):
+            self.each_of(b"[" + b" " * 1000 + b"]")
+
+    def test_only_what_is_kept_of_a_list_counts_towards_the_limit(self):
+        body = json.dumps(["x" * 1000] * 4000).encode()
+        self.assertGreater(len(body), own_web_apps.MOST_ANSWER_BYTES)
+        self.assertEqual(self.each_of(body, keep=len), [1000] * 4000)
+        with self.assertRaisesRegex(own_web_apps.WebAppError, "far more than expected"):
+            self.each_of(body)
+
     def refuse_with(self, body):
         return urllib.error.HTTPError(self.tasks.url, 500, "no", {}, body)
 

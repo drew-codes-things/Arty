@@ -33,9 +33,16 @@ class CheckInRingTest {
     fun `a phone call that starts during a ring stops it and puts it off`() {
         assertTrue(Regex("""post\(context, waiting\.id, ring\(context, waiting\)\)\s+thread \{ stopForPhoneCall\(""").containsMatchIn(bodyOf("startRinging")))
         val stop = bodyOf("stopForPhoneCall")
-        assertTrue("ringTurn.cutShortWhen(waiting.id, { isInPhoneCall(context) }" in stop)
+        assertTrue("ringTurn.cutShortWhen(waiting.id, { isInPhoneCall(context) || Announcements.isQuiet }" in stop)
         assertTrue("clear(context, cutShort.id)" in stop && "ringLater(context, cutShort)" in stop)
         assertTrue("isInCall = isInArtyCall || isInPhoneCall(context)" in calls)
+    }
+
+    @Test
+    fun `a check-in that comes while the live camera is on waits without a sound or a banner and rings after it`() {
+        val conditions = bodyOf("conditions")
+        assertTrue("isInCall = isInArtyCall || isInPhoneCall(context) || Announcements.isQuiet," in conditions)
+        assertTrue("wasPutOff = wasPutOff || Announcements.isQuiet," in conditions)
     }
 
     @Test

@@ -1,5 +1,7 @@
+import io
 import json
 import os
+import shutil
 import socket
 import ssl
 import sys
@@ -24,6 +26,53 @@ import personal  # noqa: E402
 import sharing  # noqa: E402
 import store  # noqa: E402
 import undo  # noqa: E402
+
+
+NO_RECORDS = ("[]", "42", "\"text\"", "null", "{}", "{", "[" * 100_000)
+DAMAGED_FIELDS = ({"token": None}, {"name": None}, {"id": 7}, {"mime": None}, {"kind": []}, {"size": "big"}, {"created": "today"}, {"created": None},
+                  {"created": float("nan")}, {"created": float("inf")})
+
+
+class DamagedRecords(unittest.TestCase):
+    def setUp(self):
+        self.data = b"damaged " + os.urandom(8)
+        self.other = media.save_bytes(b"beside it " + os.urandom(8), "b.txt", "text/plain", "chat")
+
+    def damaged(self) -> list[str]:
+        whole = media._new_meta(media.hashlib.sha256(self.data).hexdigest()[:24], "a.txt", "text/plain", len(self.data), "chat")
+        return [*NO_RECORDS, *(json.dumps({**whole, **fields}) for fields in DAMAGED_FIELDS)]
+
+    def stored_with(self, record: str) -> dict:
+        shutil.rmtree(media.FILES_DIR / media.hashlib.sha256(self.data).hexdigest()[:24], ignore_errors=True)
+        meta = media.save_bytes(self.data, "a.txt", "text/plain", "chat")
+        (media.FILES_DIR / meta["id"] / "meta.json").write_text(record)
+        self.addCleanup(shutil.rmtree, media.FILES_DIR / meta["id"], ignore_errors=True)
+        return meta
+
+    def test_it_is_no_file(self):
+        for record in self.damaged():
+            with self.subTest(record=record[:200]):
+                meta = self.stored_with(record)
+                self.assertIsNone(media.for_download(meta["id"], meta["token"]))
+                self.assertIsNone(media.get(meta["id"]))
+                self.assertFalse(media.touch(meta["id"]))
+
+    def test_the_same_file_can_be_attached_again_and_no_other_is_deleted(self):
+        for record in self.damaged():
+            with self.subTest(record=record[:200]):
+                meta = self.stored_with(record)
+                again = media.save_stream(io.BytesIO(self.data), len(self.data), "a.txt", "text/plain", "upload")
+                self.assertEqual(again["id"], meta["id"])
+                self.assertEqual(Path(media.for_download(again["id"], again["token"])["path"]).read_bytes(), self.data)
+                self.assertIsNotNone(media.get(self.other["id"]))
+
+    def test_clearing_up_deletes_it_alone(self):
+        for record in self.damaged():
+            with self.subTest(record=record[:200]):
+                meta = self.stored_with(record)
+                media.cleanup()
+                self.assertFalse((media.FILES_DIR / meta["id"]).exists())
+                self.assertIsNotNone(media.get(self.other["id"]))
 
 
 class Media(unittest.TestCase):

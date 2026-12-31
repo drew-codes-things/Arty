@@ -1,6 +1,7 @@
 import { answerGuard, flashNewQuestion } from "./answerguard.js";
 import { fill, formatMoment, fromUnixSeconds, h, sectionHead, showToast, withBusy } from "./dom.js";
 import { forgetButton } from "./forgetask.js";
+import { hiddenNote, marked } from "./hiddentext.js";
 import { needsOwnKey, ownKeyForm } from "./ownkey.js";
 import { OUTSIDE_WORDS, answerCard, askForFile, askForPlaced, cardParts, readShelf, removePlugin, switchAll, switchOne } from "./plugins.js";
 import { inputLine } from "./settingsfields.js";
@@ -42,7 +43,7 @@ function waitingCard(asked, api, container, reload) {
   const guard = answerGuard();
   const { ours, theirs } = cardParts(asked.card);
   const answer = (action, label) => {
-    const button = h("button", { type: "button", class: `button small${action === "approve" ? " primary" : ""}`, "aria-label": `${label}: ${asked.name} ${asked.version}` }, label);
+    const button = h("button", { type: "button", class: `button small${action === "approve" ? " primary" : ""}`, "aria-label": marked(`${label}: ${asked.name} ${asked.version}`) }, label);
     button.addEventListener("click", () => {
       if (!guard.isReady()) return undefined;
       buttons.forEach((one) => { one.disabled = true; });
@@ -53,8 +54,9 @@ function waitingCard(asked, api, container, reload) {
   };
   const buttons = [...(asked.answers ? [answer("approve", "Allow")] : []), answer("deny", "Deny")];
   const card = h("article", { class: "card kind-approval plugin-card", tabindex: "-1", dataset: { task: String(asked.task_id) } },
-    h("div", { class: "card-body plugin-asks" }, ours),
-    theirs ? h("div", { class: "plugin-words" }, h("p", { class: "learned-meta" }, OUTSIDE_WORDS), h("div", { class: "card-body" }, theirs)) : null,
+    hiddenNote(asked.card),
+    h("div", { class: "card-body plugin-asks" }, marked(ours)),
+    theirs ? h("div", { class: "plugin-words" }, h("p", { class: "learned-meta" }, OUTSIDE_WORDS), h("div", { class: "card-body" }, marked(theirs))) : null,
     asked.answers ? null : h("p", { class: "error-text" }, NOT_WHOLE),
     h("div", { class: "row" }, buttons));
   return flashNewQuestion(card, buttons, guard);

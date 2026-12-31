@@ -38,12 +38,16 @@ def _page(page):
     return shown if any(shown.values()) else None
 
 
+def _lost_its_words(step):
+    return not step.get("label") and isinstance(step.get("kind"), str)
+
+
 def _step(step):
     if not isinstance(step, dict):
         return None
     label = _text(step.get("label"), LABEL_CHARS)
     state = step.get("state")
-    if not label.strip() or state not in STATES:
+    if state not in STATES or not (label.strip() or _lost_its_words(step)):
         return None
     shown = {"kind": _text(step.get("kind"), LABEL_CHARS), "label": label, "state": state,
              "ms": _number(step.get("ms"))}

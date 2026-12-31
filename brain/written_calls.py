@@ -121,6 +121,11 @@ def wrong_arguments_note(name: str, parameters: list[str]) -> str:
             f"{', '.join(safe_names(parameters))}. Make the call again with only those, each at the top level.)")
 
 
+def missing_arguments_note(name: str, needed: list[str]) -> str:
+    return (f"{NOTHING_HAPPENED} {', '.join(safe_names([name])) or 'that tool'} was called without what it needs: "
+            f"{', '.join(safe_names(needed))}. Make the call again with that, or answer in words.)")
+
+
 def missing_tool_note(missing: list[str], offered: list[str]) -> str:
     return (f"{NOTHING_HAPPENED} you have no tool called {', '.join(safe_names(missing)) or 'that'} here. The tools you can "
             f"use right now are: {', '.join(safe_names(offered))}. Use one of those, or answer in words.)")

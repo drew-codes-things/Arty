@@ -19,6 +19,9 @@ KEY_NAMES = ("BRAIN_API_KEY", "MCPO_API_KEY", "ARTY_API_KEY")
 APP_KEY_NAME, APP_KEY_START = "ARTY_API_KEY", "sk-arty-"
 KEY_BYTES = 24
 COMMAND_SETTING, USUAL_COMMAND = "ARTY_INSTALL_COMMAND", "sudo arty-install"
+CONTAINER_SETTING, CONTAINER_COMMAND = "ARTY_IN_A_CONTAINER", "docker compose exec arty python3 brain/setup_code.py"
+FULL_SETUP_COMMAND = "ai-app-settings"
+ON, OFF = "on", "off"
 
 
 def folder() -> Path:
@@ -27,6 +30,14 @@ def folder() -> Path:
 
 def own_command(words: str) -> str:
     return f"{os.environ.get(COMMAND_SETTING) or USUAL_COMMAND} {words}"
+
+
+def apps_command(choice: str) -> str:
+    return f"{CONTAINER_COMMAND} apps {choice}" if os.environ.get(CONTAINER_SETTING) else own_command(f"apps {choice}")
+
+
+def apps_command_here(choice: str) -> str:
+    return apps_command(choice) if is_done() else f"{FULL_SETUP_COMMAND} {choice}"
 
 
 def read(name: str) -> dict:

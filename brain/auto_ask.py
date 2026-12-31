@@ -1,6 +1,8 @@
 import bisect
 import json
+import logging
 import re
+import sqlite3
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field, replace
@@ -24,6 +26,8 @@ import prices
 import private_saves
 import prompting
 import shopping
+import short_yes
+import small_steps
 import turn_sources
 import web_host
 import web_yes
@@ -31,6 +35,8 @@ import yes_covers
 
 from connections import USER_NAME
 from native_tools import NATIVE_TOOLS
+
+log = logging.getLogger("brain")
 
 WHY_START = " (I always ask here, because this chat has read "
 WHY_MIDDLE = " and also holds "
@@ -96,7 +102,7 @@ HOW_A_FIELD_IS_READ = {"workspace__browser_download": ONLY_WITH_HTTP, "workspace
 WRITTEN_HOST = re.compile(r"(?:https?:[/\\]*(?:[^\s/?#\\@]{0,1000}+@)?|(?<![\w.@/-]))(?P<host>[\w-]+(?:\.[\w-]+)*)(?P<rest>[/?#:][^\s<>\"'`\])]*)?",
                           re.IGNORECASE)
 WHOLE_SITE_LINK = re.compile(r"https?://[^/?#]+", re.IGNORECASE)
-WRITTEN_AROUND = "<>\"'`()[]{},;:!?."
+WRITTEN_AROUND = policy.AROUND_AN_ADDRESS
 PLAIN_FETCH = re.compile(r"(?:git clone|curl(?: -[sSLfI]+)*) (?P<url>https?://\S+)")
 OPTION = re.compile(r"-{1,2}[a-zA-Z][\w-]*")
 SYMBOL = re.compile(r"[^\w\s]|(?<=\s)\s")
@@ -155,6 +161,8 @@ class Situation:
     asked_alone: str | None = None
     said_yes_to: yes_covers.Answered | None = None
     is_a_job: bool = False
+    approves_nothing: bool = False
+    question_before: str = ""
     looks: file_loss.Looks = field(default_factory=file_loss.Looks)
 
     def names(self) -> list[str]:
@@ -310,7 +318,8 @@ def known_links(now: Situation) -> set[str]:
 
 
 def as_the_user_wrote_it(url: str, now: Situation) -> bool:
-    return any(url == word.strip(WRITTEN_AROUND) for text in now.own_words for word in str(text).split())
+    return any(url == word.strip(WRITTEN_AROUND) for text in now.own_words for word in str(text).split()) \
+        or any(policy.is_typed_address(url, text) for text in now.own_words)
 
 
 def with_a_scheme(url: str) -> str:
@@ -330,7 +339,7 @@ def is_a_known_address(url: str, now: Situation) -> bool:
     if as_the_user_wrote_it(url, now):
         return True
     whole = with_a_scheme(url)
-    return policy.link_key(whole) in known_links(now) or is_a_bare_site_the_user_named(whole, now)
+    return as_the_user_wrote_it(whole, now) or policy.link_key(whole) in known_links(now) or is_a_bare_site_the_user_named(whole, now)
 
 
 def address_in(name: str, arguments: dict) -> str:
@@ -480,7 +489,7 @@ def click_action(arguments: dict, now: Situation) -> Action | None:
     telling = {*now.rules.get("commit_words", []), *now.rules.get("money_words", [])}
     if is_known and label and not label.isdigit() and not words_in(label) & telling:
         return None
-    return Action(f'clicking "{label}" on {page_host(now)}', ("target",))
+    return Action(f"clicking {policy.shown_target(arguments.get('target') or '', now.context)} on {page_host(now)}", ("target",))
 
 
 def press_action(arguments: dict, now: Situation) -> Action | None:
@@ -547,7 +556,8 @@ def unknown_links(text, now: Situation) -> set[str]:
     if not links:
         return set()
     known = known_links(now)
-    return {link for link in links if link not in known and with_a_scheme(link) not in known and not as_the_user_wrote_it(link, now)}
+    return {link for link in links if link not in known and with_a_scheme(link) not in known
+            and not as_the_user_wrote_it(link, now) and not as_the_user_wrote_it(with_a_scheme(link), now)}
 
 
 def shown_whole(text: str) -> str:
@@ -637,7 +647,8 @@ def says_it_all_itself(name: str) -> bool:
 
 
 def shown_action(name: str, arguments: dict, action: Action, usual: str | None) -> Action:
-    if not usual or usual.endswith(AFTER_READING) or name in TYPING or address_in(name, arguments):
+    is_spelled_out = name == policy.PRESSING and not action.shown
+    if not usual or usual.endswith(AFTER_READING) or name in TYPING or is_spelled_out or address_in(name, arguments):
         return action
     return Action(usual, tuple(arguments) if plugin_store.is_plugin_tool(name) else policy.shown_fields(name))
 
@@ -657,8 +668,26 @@ def is_an_unknown_tool(name: str, now: Situation) -> bool:
     return not is_known and not message_source.is_sending_tool(name, now.definitions.get(name))
 
 
+def changes_something(name: str) -> bool:
+    return name not in known_tools.ONLY_READS | known_tools.CHANGES_NOTHING_KEPT | known_tools.TELLS_THE_OWNER
+
+
+def is_no_yes_to_the_offer(name: str, arguments: dict, now: Situation) -> bool:
+    if not now.asked_alone or name == yes_covers.REMINDS and yes_covers.gives_the_reminder_a_time(now.asked_alone, now.question_before):
+        return False
+    if yes_covers.is_about_a_part(name, arguments, now.asked_alone, now.question_before):
+        return True
+    return bool(yes_covers.offer_answered(name, arguments, now.question_before)) \
+        and not yes_covers.is_ordered_anew(name, arguments, now.asked_alone, now.question_before)
+
+
 def is_beyond_the_owners_words(name: str, arguments: dict, now: Situation) -> bool:
-    if now.holds_a_quote or is_beyond_the_yes(name, arguments, now) or is_beyond_a_job(name, arguments, now):
+    if now.approves_nothing or now.holds_a_quote or is_beyond_the_yes(name, arguments, now) or is_beyond_a_job(name, arguments, now):
+        return True
+    if name == small_steps.MOVES and now.said_yes_to is None and small_steps.moves_into_the_past(arguments):
+        return True
+    if any(says(now.asked_alone) for says in (short_yes.only_says_to_send, short_yes.agrees_unclearly, short_yes.only_says_again)) \
+            or is_no_yes_to_the_offer(name, arguments, now):
         return True
     if name == owner_named.STARTS_A_BACKGROUND_JOB and now.said_yes_to is None:
         said = now.asked_alone or ""
@@ -668,12 +697,40 @@ def is_beyond_the_owners_words(name: str, arguments: dict, now: Situation) -> bo
         return True
     if now.asked_alone is not None and is_an_unknown_tool(name, now) and not owner_named.names_the_tool_and_its_inputs(name, arguments, now.asked_alone):
         return True
+    if now.asked_alone is not None and small_steps.adds_more_than_said(name, arguments, now.asked_alone, now.own_words):
+        return True
     is_unclear_alone = now.asked_alone is not None and name in owner_named.TOUCHES_A_TARGET
-    return is_unclear_alone and not owner_named.is_ordered(name, arguments, now.asked_alone)
+    return is_unclear_alone and not (is_a_plain_order(name, arguments, now.asked_alone) or is_a_small_step(name, arguments, now))
+
+
+def is_only_the_owner_heard(arguments: dict, now: Situation) -> bool:
+    is_unclear = now.holds_a_quote or now.is_passed_on or now.is_a_job or now.said_yes_to is not None or bool(now.context.get("untrusted"))
+    return not is_unclear and now.asked_alone in now.own_words and not looking_at(arguments, now).outside()
+
+
+def is_a_plain_order(name: str, arguments: dict, said: str) -> bool:
+    try:
+        return owner_named.is_ordered(name, arguments, said) and not small_steps.does_more_than_said(name, arguments, said)
+    except sqlite3.Error:
+        log.exception("could not look up what %s would change, so it asks", name)
+        return False
+
+
+def typed_before(now: Situation) -> tuple:
+    return now.own_words[:len(now.own_words) - 1 - now.own_words[::-1].index(now.asked_alone)]
+
+
+def is_a_small_step(name: str, arguments: dict, now: Situation) -> bool:
+    return name in small_steps.SMALL_STEPS and is_only_the_owner_heard(arguments, now) \
+        and small_steps.is_ordered(name, arguments, now.asked_alone, typed_before(now))
+
+
+def smaller_step(name: str, arguments: dict, now: Situation) -> str:
+    return small_steps.smaller_step(name, arguments, now.asked_alone, typed_before(now)) if is_only_the_owner_heard(arguments, now) else ""
 
 
 def unasked_change(name: str, arguments: dict, now: Situation) -> Action | None:
-    changes_nothing = name in known_tools.ONLY_READS | known_tools.CHANGES_NOTHING_KEPT | known_tools.TELLS_THE_OWNER
+    changes_nothing = not changes_something(name)
     if changes_nothing and now.said_yes_to is not None and not file_loss.keeps_everything(name, arguments, now.looks):
         return plain_action(name, arguments)
     if changes_nothing or not (now.is_passed_on or is_beyond_the_owners_words(name, arguments, now)):
@@ -727,6 +784,15 @@ def is_auto_ask(card: str | None) -> bool:
 
 def without_why(card: str | None) -> str | None:
     return SOURCES.sub("", WHY.sub("", card)) if is_auto_ask(card) else card
+
+
+def with_what_was_seen(card: str | None, seen: str, first: str = "") -> str | None:
+    if card and inert(first) not in inert(card):
+        card = f"{inert(first)}{card}"
+    if not card or not seen or inert(seen) in inert(card):
+        return card
+    action = without_why(card)
+    return f"{action}{inert(seen)}{card[len(action):]}"
 
 
 def with_sources(card: str, listed: str, now: Situation) -> str:

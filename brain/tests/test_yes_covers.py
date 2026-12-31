@@ -15,12 +15,14 @@ import isolated_state  # noqa: E402
 isolated_state.isolate()
 tearDownModule = isolated_state.clear
 
+import app_actions  # noqa: E402
 import asked_calls  # noqa: E402
 import auto_ask  # noqa: E402
 import brain  # noqa: E402
 import connections  # noqa: E402
 import file_loss  # noqa: E402
 import leak_guard  # noqa: E402
+import new_asking  # noqa: E402
 import turn_sources  # noqa: E402
 import who_typed  # noqa: E402
 import yes_covers  # noqa: E402
@@ -84,6 +86,7 @@ class AYes(Beside):
         return self.is_asked_about(messages, step)
 
     def keep_replies(self, messages):
+        app_actions.STATE_FILE.unlink(missing_ok=True)
         for at, message in enumerate(messages):
             if message["role"] == "assistant":
                 turn_sources.keep_reply(message["content"], [], messages[:at])
@@ -241,17 +244,24 @@ class AYes(Beside):
         def is_off(path):
             raise http.client.RemoteDisconnected("closed")
 
-        ends = threading.Event()
-        self.addCleanup(ends.set)
-        for what, look in (("slow", lambda path: time.sleep(1) or file_loss.NOT_THERE), ("hangs", lambda path: ends.wait(20) and ""), ("off", is_off)):
-            before, save = self.offered(f"the desktop {what} today")
+        def a_card_from(said, look):
+            before, save = self.offered(said)
             self.looks.clear()
-            with self.subTest(what=what), unittest.mock.patch.object(file_loss, "MOST_SECONDS", 0.3), unittest.mock.patch.object(self, "shown_file", side_effect=look):
+            with unittest.mock.patch.object(self, "shown_file", side_effect=look):
                 started = time.monotonic()
                 card = self.chat(before, save, "Done.")[0]
-                self.assertLess(time.monotonic() - started, 0.9)
+            return time.monotonic() - started, card, before, save
+
+        ends, looks_for, everything_else = threading.Event(), 0.3, 0.6
+        self.addCleanup(ends.set)
+        for what, look in (("slow", lambda path: time.sleep(3) or file_loss.NOT_THERE), ("hangs", lambda path: ends.wait(20) and ""), ("off", is_off)):
+            with self.subTest(what=what), unittest.mock.patch.object(file_loss, "MOST_SECONDS", looks_for):
+                without_a_wait, *_ = a_card_from(f"the desktop answers before it {what}", lambda path: "")
+                seconds, card, before, save = a_card_from(f"the desktop {what} today", look)
+                self.assertLess(seconds, looks_for + max(everything_else, 2 * without_a_wait))
                 self.assertEqual((card.count(file_loss.CANT_TELL), len(self.looks)), (1, 1))
-                self.assertFalse(self.is_asked_about([*before, arty(card), user("yes")], save))
+                with unittest.mock.patch.object(self, "shown_file", side_effect=look):
+                    self.assertFalse(self.is_asked_about([*before, arty(card), user("yes")], save))
                 self.assertEqual(len(self.looks), 1)
 
     def test_both_looks_of_a_call_share_the_time(self):
@@ -300,6 +310,18 @@ class AYes(Beside):
             self.assertIn(asked_calls.ASKED_AGAIN, again)
         self.assertEqual(self.hub.calls, [])
         self.assertFalse(self.is_asked_about([*answered, arty(again), user("yes")], save))
+
+    def test_a_new_chat_with_the_same_words_is_not_held_against_the_older_text(self):
+        self.files["notes.txt"] = yes_dialogues.TEA
+        before, save = self.offered("the bin code is 8845")
+        answered = [*before, arty(self.chat(before, save, "Done.")[0]), user("yes")]
+        self.files["notes.txt"] = "the only copy"
+        self.assertIn(asked_calls.ASKED_AGAIN, self.chat(answered, save, "Done.")[0])
+        later = time.time() + 3600
+        with unittest.mock.patch.object(time, "time", lambda: later):
+            self.assertEqual([*before, arty(self.chat(before, save, "Done.")[0]), user("yes")], answered)
+            self.assertNotIn(self.ASKS, self.chat(answered, save, "Done.")[0])
+        self.assertEqual(len(self.hub.calls), 1)
 
     def test_a_yes_sent_again_after_its_write_is_told_that_it_was_done(self):
         self.files["notes.txt"] = yes_dialogues.TEA
@@ -350,6 +372,20 @@ class AYes(Beside):
                 self.assertEqual(card.count(file_loss.HAS_CONTENT), 1)
                 self.assertFalse(self.is_asked_about([*before, arty(card), user("yes")], save))
 
+    def test_a_yes_whose_write_was_refused_writes_once_the_file_is_as_the_card_showed_it(self):
+        self.files["notes.txt"] = yes_dialogues.TEA
+        before, save = self.offered("the cellar code is 4418")
+        answered = [*before, arty(self.chat(before, save, "Done.")[0]), user("yes")]
+        with unittest.mock.patch.dict(self.hub.results, {yes_dialogues.WRITE: file_loss.CHANGED_SINCE}):
+            self.writes_while(lambda: self.files.update({"notes.txt": "the only copy"}))
+            self.assertIn(self.ASKS, self.chat(answered, save, "Done.")[0])
+        self.writes_while(lambda: None)
+        self.files["notes.txt"] = yes_dialogues.TEA
+        self.assertFalse(self.is_asked_about(answered, save))
+        self.hub.calls.clear()
+        self.chat(answered, save, "Done.")
+        self.assertEqual(self.hub.calls, [])
+
     def test_the_tool_server_says_it_in_the_same_words(self):
         said = Path(__file__).resolve().parents[2] / "mcp" / "remote.py"
         self.assertIn(f'CHANGED_REFUSAL = "{file_loss.CHANGED_SINCE}"', said.read_text())
@@ -373,6 +409,16 @@ class AYes(Beside):
         file_loss.looks_shown_at("the card", "the yes").forget(*step)
         file_loss.keep("the card", {key: "rum\n"})
         self.assertEqual(file_loss.looks_shown_at("the card", "the yes").texts, {key: "rum\n"})
+
+    def test_no_yes_an_overtaken_write_was_told_with_is_forgotten(self):
+        key = file_loss.key_of(*yes_dialogues.file("notes.txt", "a"))
+        now = time.time()
+        for at, name in enumerate(("first", "second"), 1):
+            file_loss.keep("the yes", {key: f"{name}\n"}, new_asking.Use(now + at, (f"ask-{name}", f"yes-{name}")))
+        for name, texts in (("first", {key: "second\n"}), ("second", {key: "second\n"}), ("third", {})):
+            with self.subTest(name):
+                asking = new_asking.Asking(now + 9, f"ask-{name}", f"yes-{name}")
+                self.assertEqual(file_loss.looks_shown_at("a card", "the yes", asking).texts, texts)
 
     def test_a_hanging_look_holds_up_no_other(self):
         ends, step = threading.Event(), yes_dialogues.file("notes.txt", "a")
@@ -435,6 +481,7 @@ class AYes(Beside):
                 self.assertTrue(self.is_asked_about(messages, OLD))
 
     def is_asked_in_a_bot(self, before, said, marks):
+        app_actions.STATE_FILE.unlink(missing_ok=True)
         self.hub.calls.clear()
         reply = self.chat([*before, {**user(said), "own_words": True, **marks}], OLD, "Done.", client="telegram")[0]
         self.assertEqual(self.hub.calls, [] if self.ASKS in reply else [OLD])
@@ -504,13 +551,26 @@ class AYes(Beside):
         self.assertIn("a yes to a question that didn't name this", card)
         self.assertFalse(self.is_asked_about([*before, arty(card), user("yes")], DOCUMENTS))
 
-    def test_send_it_is_a_yes_like_any_other(self):
+    def test_send_it_beside_a_yes_is_a_yes_like_any_other(self):
         message = ("outpost__send_message", {"to": "Sam", "text": "hi"})
-        for said in ("send it", "ok, post it", "yes publish it"):
+        for said in ("ok, send it", "ok, post it", "yes publish it"):
             now = yes_covers.answered_with_a_yes([said], [arty(VAGUE), user(said)])
             with self.subTest(said=said):
                 self.assertFalse(yes_covers.is_named(*message, now))
                 self.assertTrue(self.after([user(QUOTE)], VAGUE, said, DOCUMENTS))
+
+    def test_send_it_alone_is_no_yes_to_a_question(self):
+        for said in ("send it", "post it please", "Publish it!"):
+            with self.subTest(said=said):
+                self.assertIsNone(yes_covers.answered_with_a_yes([said], [arty(VAGUE), user(said)]))
+                self.assertTrue(self.after([user(QUOTE)], VAGUE, said, DOCUMENTS))
+
+    def test_send_it_goes_on_with_no_request_after_steps(self):
+        steps = {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "note_search", "arguments": {}}}]}
+        for said, goes_on in (("yes", True), ("yes, send it", True), ("send it", False), ("post it", False)):
+            with self.subTest(said=said):
+                request = "delete my gym note"
+                self.assertEqual(yes_covers.request_continued([request, said], [user(request), steps, user(said)]), request if goes_on else "")
 
     def test_an_answer_that_is_no_yes_is_read_as_before(self):
         for said, step in (("milk", ("list_add", {"items": "milk"})), ("delete my gym note", GYM), ("open the calculator", (OPEN, {"command": "galculator"}))):

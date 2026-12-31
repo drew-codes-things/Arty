@@ -65,7 +65,7 @@ Without systemd it prints the line that starts the tunnel instead.
   record stay, so opening it again is quick; delete those in the Cloudflare dashboard.
 - **Cloudflare Access is not set up by this command.** The brain's key is then the only lock, and the few routes that
   work without Arty's key can be reached by anyone: `/health`, `/v1/identity`, linking a phone or device (`/link/phone/`,
-  `/v1/device/start`, `/v1/device/token`, `/v1/device/approver`), the static files in `/ios/`, `/authorise` and `/artybox/`, and those that
+  `/v1/device/start`, `/v1/device/token`, `/v1/device/approver`), the static files in `/start`, `/ios/`, `/authorise` and `/artybox/`, and those that
   ask for their own token: share, file and task links (`/shared/`, `/arty-files/`, `/hooks/tasks/`) and alerts
   (`/hooks/alert`, `/hooks/notify`). Add Access with steps 3 to 10 below for the second lock.
 
@@ -107,22 +107,18 @@ brain's 401.
 
 ### Arty for iPhone
 
-Safari can't add the service token to the page itself, only to the requests the page makes, so the iPhone app's
-files need their own Access application that lets them through:
+The iPhone app carries its own pages and sends the service token with every request, like the Android app, so it needs no
+Access application of its own.
 
-6. **Access application for the page.** Zero Trust > Access controls > Applications > Add > Self-hosted, named "Arty for
-   iPhone", on `arty.<your domain>` with path `ios`. Give it one policy with action **Bypass** for Everyone. A more
-   specific path wins, so only `/ios/...` is affected: those are static files with no keys in them, and the brain
-   only serves known file types from `apps/ios` there. Everything else, including `/v1/...` and `/arty-files/...`,
-   stays behind "Arty API" and the service token.
-7. Open `https://arty.<your domain>/ios/` in Safari and follow [apps/ios/README.md](../apps/ios/README.md). Give the
-   iPhone its own service token if you want to be able to revoke it separately.
+6. **The old web page.** If you made an application named "Arty for iPhone" with path `ios`, keep it for a while: phones that
+   still have that page on the Home Screen then see where to go, and can save the chats and waiting messages kept on them. `/ios/...` holds no
+   keys. Delete the application once no phone uses it.
+7. **The start page and the sign-in page.** `/start` and the page that approves a new computer (`/authorise`) open at home
+   without this. To open them away from home, add one self-hosted application for each on `arty.<your domain>`, with path
+   `start` and path `authorise`, and one policy with action **Bypass** for Everyone. The start page needs both, as it uses files
+   of the sign-in page. They hold no keys and ask for the Access id and secret beside the app key.
 
-Check it: `/ios/` loads without the token, and `/v1/models` still gets Cloudflare's 401/403 without it.
-
-The page that approves a new computer (`/authorise`) needs the same to open away from home: one more application like
-step 6, named "Arty sign-in", with path `authorise`. It holds no keys either, and asks for the Access id and secret beside
-the app key.
+Check it: `/authorise` loads without the token, and `/v1/models` still gets Cloudflare's 401/403 without it.
 
 ### Linking phones by QR code
 
@@ -137,21 +133,21 @@ A phone that scans the link code from Arty Desktop has no token yet, so the two 
 Check it: `curl -X POST https://arty.<your domain>/link/phone/begin -d '{}'` gets the brain's own 400 (not
 Cloudflare's 403), and `/v1/models` still gets Cloudflare's 401/403 without the token.
 
-### ArtyBox on the iPhone
+### ArtyBox in a browser
 
-The desktop and Android apps add the service token to every ArtyBox request themselves. Safari can't add it to the
-page itself, so for More > ArtyBox to work away from home the page's files need the same kind of way in as `/ios/`:
+The desktop, Android and iPhone apps add the service token to every ArtyBox request themselves, so they need nothing
+here. A browser can't add it to the page itself, so to open `/artybox/` in one away from home the page's files need a way in:
 
 9. **Access application for ArtyBox.** Zero Trust > Access controls > Applications > Add > Self-hosted, named
    "ArtyBox", on `arty.<your domain>` with path `artybox`. One policy, action **Bypass** for Everyone. Only `/artybox/...`
    is affected: the brain serves nothing there but known file types from `apps/artybox/site`, which hold no keys. The
    character is at `/v1/artybox/character`, outside that path, so like chat (`/v1/chat/completions`) it stays behind
-   "Arty API": it needs the service token and the API key. The page sends both as headers, read from what the iPhone
-   web app saved.
+   "Arty API": it needs the service token and the API key. The page sends both as headers, read from what the
+   start page saved in the same browser.
 
 Check it: `/artybox/` loads without the token; `/v1/artybox/character` and `/v1/models` without the token get
 Cloudflare's 401/403; `/v1/artybox/character` with the token and the API key is the character. Without this
-application the iPhone link to ArtyBox only works at home.
+application ArtyBox in a browser only works at home.
 
 ### Share links
 

@@ -27,7 +27,7 @@ import store  # noqa: E402
 VISITOR, OTHER = "whatsapp:447900900111", "whatsapp:447900900222"
 OWNER_SECRET = test_group_memory.OWNER_SECRET
 GROUP_TEXTS = ("KNOWN", "KEPT", "KNOW_NOTHING", "FORGOTTEN", "NOTHING_TO_FORGET", "STOPPED", "REMEMBERING_AGAIN", "NOT_KEPT_HERE", "REFUSED",
-               "TOO_MANY_TURNS", "ASKED_TO_BE_LEFT_OUT", "GROUP_NOTE", "FACTS_HEADING")
+               "TOO_MANY_TURNS", "ASKED_TO_BE_LEFT_OUT", "GROUP_NOTE", "FACTS_HEADING", "CANNOT_SEE")
 
 
 class Guests(test_group_memory.Groups):
@@ -406,6 +406,27 @@ class GuestLimits(Guests):
         self.assertNotIn("tools", self.sent[-1])
         self.assertNotIn(OWNER_SECRET, self.prompt())
         self.assertIn("in a direct chat", self.prompt())
+
+    def test_a_guest_is_not_told_that_others_read_along(self):
+        self.chat(text="What is in your owner's calendar?")
+        self.assertNotIn(group_chat.ONLY_IN_PRIVATE, self.prompt())
+
+    def test_a_guest_with_a_picture_is_told_of_a_chat_and_not_of_a_group(self):
+        body = self.body(VISITOR, VISITOR, "what is this?")
+        body["messages"][-1]["came_with_a_picture"] = True
+        reply = self.post("/v1/groups/chat", body)[1]["reply"]
+        self.assertTrue(reply.startswith("I can't look at pictures or videos in a guest chat, so I only read your words."), reply)
+
+    def test_the_owners_mark_opens_no_chat_of_someone_who_is_no_guest(self):
+        self.assertEqual(self.chat(OTHER, from_owner=True)[0], 409)
+
+    def test_nothing_of_a_guest_removed_during_the_answer_is_kept(self):
+        def removed(*asked):
+            guest_pairing.remove(VISITOR)
+            return "Hello."
+
+        with unittest.mock.patch.object(group_chat, "model_reply", side_effect=removed):
+            self.assertEqual(self.chat()[1], {"reply": "Hello.", "keep_history": False})
 
     def test_a_guest_cannot_speak_in_the_chat_of_another(self):
         self.approve(OTHER)

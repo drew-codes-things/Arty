@@ -10,9 +10,14 @@ const STORED_PAGES = 3;
 const STATES = ["running", "done", "failed", "waiting"];
 const WEB_PROTOCOLS = ["http:", "https:"];
 const RUNNING = "running";
+const WAITING = "waiting";
+export const LABEL_STAYS_MS = 700;
 const THINKING_KIND = "thinking";
 const SEARCH_KIND = "search";
 const UNKNOWN_KIND_LABEL = "Step";
+const PLAIN_LABEL = "Thinking";
+const HIDDEN_CHARACTERS = /[\p{Bidi_Control}\u200b\u2060\ufeff]/gu;
+const SEEN_CHARACTER = /[^\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/u;
 const KIND_LABELS = {
   thinking: "Thinking", search: "Search", read: "Reading", calendar: "Calendar", mail: "Mail", memory: "Memory", file: "File",
   computer: "Computer", code: "Code", home: "Home server", job: "Reminders and jobs", check: "Check", writing: "Writing",
@@ -20,7 +25,8 @@ const KIND_LABELS = {
 
 function plainText(value, most) {
   if (typeof value !== "string") return "";
-  return value.replace(/\s+/g, " ").trim().slice(0, most);
+  const shown = value.replace(HIDDEN_CHARACTERS, "").replace(/\s+/g, " ").trim().slice(0, most);
+  return SEEN_CHARACTER.test(shown) ? shown : "";
 }
 
 function wholeNumber(value) {
@@ -43,9 +49,12 @@ function readPage(page) {
   return title ? { title, site, ...(url ? { url } : {}) } : null;
 }
 
+function plainWordFor(kind) {
+  return Object.hasOwn(KIND_LABELS, kind) ? KIND_LABELS[kind] : UNKNOWN_KIND_LABEL;
+}
+
 function labelOfAnEmptiedStep(step) {
-  if (typeof step?.kind !== "string" || step.label) return "";
-  return Object.hasOwn(KIND_LABELS, step.kind) ? KIND_LABELS[step.kind] : UNKNOWN_KIND_LABEL;
+  return typeof step?.kind !== "string" || step.label ? "" : plainWordFor(step.kind);
 }
 
 function readStep(step, index) {
@@ -60,9 +69,14 @@ function readStep(step, index) {
   };
 }
 
+function readInOrderOfIds(steps) {
+  return steps.map((step, index) => [wholeNumber(step?.id) ?? Infinity, readStep(step, index)])
+    .filter(([, read]) => read).sort(([one], [other]) => one - other || 0).map(([, read]) => read);
+}
+
 export function readTimeline(timeline) {
   if (!Array.isArray(timeline?.steps)) return null;
-  return { steps: timeline.steps.slice(0, MAX_STEPS).map(readStep).filter(Boolean), ms: wholeNumber(timeline.ms) ?? 0 };
+  return { steps: readInOrderOfIds(timeline.steps.slice(0, MAX_STEPS)), ms: wholeNumber(timeline.ms) ?? 0 };
 }
 
 export function hasSteps(timeline) {
@@ -105,6 +119,27 @@ export function thoughtLine(timeline) {
   return `Thought for ${durationLabel(timeline.ms)}`;
 }
 
+export function plainLine(now) {
+  return { id: null, label: PLAIN_LABEL, since: now };
+}
+
+function stepGoingOn(steps) {
+  return steps.filter(({ state }, index) => state === RUNNING || (state === WAITING && index === steps.length - 1)).at(-1);
+}
+
+function mayStillBeShown(line, steps) {
+  return line.id === null || steps.some(({ id, kind, label }) => id === line.id && (label === line.label || label !== plainWordFor(kind)));
+}
+
+export function nextLine(line, timeline, now) {
+  const steps = timeline?.steps ?? [];
+  const { id, label } = stepGoingOn(steps) ?? plainLine(now);
+  if (label === line.label) return { ...line, id };
+  const shownFor = now - line.since;
+  const isTooSoon = shownFor >= 0 && shownFor < LABEL_STAYS_MS;
+  return isTooSoon && mayStillBeShown(line, steps) ? line : { id, label, since: now };
+}
+
 function resultsLabel(count) {
   if (count === 0) return "No results";
   return `${count} result${count === 1 ? "" : "s"}`;
@@ -122,6 +157,6 @@ export function timelineRows(timeline, isRunning) {
   if (!isRunning) return steps.map(rowFor);
   const last = steps.at(-1);
   const lastIsTheThinking = last?.kind === THINKING_KIND && last.state === RUNNING;
-  const live = { key: "live", marker: "dot", state: "live", label: "Thinking", detail: "", note: "", pages: [] };
+  const live = { key: "live", marker: "dot", state: "live", label: PLAIN_LABEL, detail: "", note: "", pages: [] };
   return [...(lastIsTheThinking ? steps.slice(0, -1) : steps).map(rowFor), live];
 }

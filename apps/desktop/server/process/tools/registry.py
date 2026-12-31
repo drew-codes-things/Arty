@@ -192,6 +192,7 @@ _WEB_PAGE_TOOLS = ((_BROWSER_TOOLS - {"chrome_forget_site"}) | (_OWN_BROWSER_TOO
 _DESKTOP_TOOLS = {name for name, *_ in desktop.SPECS + notifications.SPECS}
 
 _HANDLERS = {name: (fn, on) for name, fn, on, _ in SPECS}
+NEEDING_ARGUMENTS = frozenset(name for name, _fn, _on, spec in SPECS if spec["parameters"].get("required"))
 
 
 def _args(arguments):
@@ -290,7 +291,7 @@ def _sources_of(name):
 
 def with_where_it_read(question):
     lead = WEB_PAGE_LEAD if _reply["read_a_web_page"] else OUTSIDE_READ_LEAD if _reply["read_outside"] else ""
-    return question if question.startswith(lead) else f"{lead} {question}"
+    return question if question.startswith(lead) else computer.reworded_card(question, f"{lead} {question}")
 
 
 def let_go_of_the_screen_for_a_card():
@@ -331,8 +332,8 @@ def _after_a_web_page_question(name, args):
     return f"{lead} Let Arty go on: {computer.describe(name, args)}?"
 
 
-ANSWERING_STEPS = {"chrome_click", "chrome_type", "arty_browser_click", "arty_browser_type", "computer_click", "computer_type",
-                   "computer_key"}
+ANSWERING_STEPS = {"chrome_click", "chrome_type", "arty_browser_click", "arty_browser_type", "computer_click", "computer_drag",
+                   "computer_type", "computer_key"}
 
 
 PAGES_OF = {"chrome_click": browser.YOUR_BROWSER_PAGES, "chrome_type": browser.YOUR_BROWSER_PAGES,
@@ -365,6 +366,8 @@ def question_before(name, arguments, consented):
     if _held_back_after_a_learning_page(name):
         return None
     question = _own_question(name, arguments, consented)
+    if question and name == computer.DRAG_TOOL:
+        return with_where_it_read(question)
     if question is None and name == "computer_click" and _reply["read_outside"] and not _reply["read_a_web_page"]:
         return f"{OUTSIDE_READ_LEAD} {computer.click_question(_args(arguments))}"
     if question or not (_reply["read_a_web_page"] and name in ASKED_AFTER_A_WEB_PAGE):
@@ -417,9 +420,10 @@ def consent_given(name, arguments):
         browser.remember_consent(name, _args(arguments))
 
 
-def consent_refused(name, arguments):
+def consent_refused(name, arguments, card=None):
     if name in _COMPUTER_TOOLS:
         computer.forget_asked_fronts(name)
+        computer.forget_card(card)
     if name in _BROWSER_TOOLS:
         browser.forget_question(name, _args(arguments))
 
@@ -492,8 +496,8 @@ TOOL_GROUPS = [
       "system_do_not_disturb", "system_status"}),
     (re.compile(r"notif|messag|missed|anyone|email|ping|alert|remind me when|let me know when", re.I),
      {"desktop_notifications", "desktop_notify"}),
-    (re.compile(r"click|type|typing|write (in|into)|press|scroll|key|button|menu|shortcut", re.I),
-     {"computer_click", "computer_type", "computer_key", "computer_scroll"}),
+    (re.compile(r"click|\bdrag(?!on)|\bslider|type|typing|write (in|into)|press|scroll|key|button|menu|shortcut", re.I),
+     {"computer_click", "computer_drag", "computer_type", "computer_key", "computer_scroll"}),
     (re.compile(r"file|folder|director|document|run |command|terminal|script|install|code|program|\.(py|txt|md|js|json|sh)\b|"
                 r"download|save|edit|read|bug|fix|build|compil|test|debug|error|crash|refactor|repo|project|git|commit|"
                 r"branch|function|class|method|variable|config|deploy|package|depend|log|grep|search (in|through|for)", re.I),

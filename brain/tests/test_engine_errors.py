@@ -1,7 +1,9 @@
 import io
 import json
 import os
+import socket
 import sys
+import threading
 import unittest
 import unittest.mock
 import urllib.error
@@ -16,6 +18,9 @@ import isolated_state  # noqa: E402
 
 isolated_state.isolate()
 tearDownModule = isolated_state.clear
+
+import connections  # noqa: E402
+import engine_guard  # noqa: E402
 
 from proven_model import setUpModule  # noqa: E402, F401
 from test_review_tonight import FakeHub, calls, run_agent, said  # noqa: E402
@@ -53,6 +58,49 @@ def answered(engine, messages):
     except urllib.error.HTTPError as error:
         raise AssertionError(f"the engine error ended the turn: {error!r}") from None
     return outcome
+
+
+CHUNKED, UNTIL_IT_CLOSES = b"Transfer-Encoding: chunked\r\n", b""
+
+
+class EngineThatHangsUp:
+    def __init__(self, framing, *lines):
+        self.framing, self.lines = framing, [json.dumps(line).encode() + b"\n" for line in lines]
+        self.listening = socket.create_server(("127.0.0.1", 0))
+        self.address = "http://127.0.0.1:%d" % self.listening.getsockname()[1]
+        threading.Thread(target=self.answer, daemon=True).start()
+
+    def answer(self):
+        asker, _ = self.listening.accept()
+        with asker, asker.makefile("rb") as asked:
+            size = 0
+            while (header := asked.readline()) not in (b"\r\n", b""):
+                size = int(header.split(b":")[1]) if header.lower().startswith(b"content-length") else size
+            asked.read(size)
+            asker.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n" + self.framing + b"\r\n")
+            for line in self.lines:
+                asker.sendall(b"%x\r\n%s\r\n" % (len(line), line) if self.framing else line)
+
+
+class StreamsThatBreakOff(unittest.TestCase):
+    CALL = {"message": {"content": "", "tool_calls": [{"function": {"name": "notes__append_line", "arguments": {"line": "milk"}}}]}}
+
+    def streamed(self, framing, *lines):
+        engine = EngineThatHangsUp(framing, *lines)
+        self.addCleanup(engine.listening.close)
+        with unittest.mock.patch.object(connections, "ARTY_ENGINE_URL", engine.address):
+            return connections.plain_stream_chat({"model": "m", "messages": []}, lambda text: None, timeout=10)
+
+    def test_a_call_from_a_stream_that_broke_off_is_not_handed_on(self):
+        for framing in (CHUNKED, UNTIL_IT_CLOSES):
+            with self.subTest(framing=framing):
+                with self.assertRaises(RuntimeError) as failed:
+                    self.streamed(framing, self.CALL)
+                self.assertEqual(str(failed.exception), engine_guard.STREAM_CUT)
+
+    def test_a_finished_stream_hands_its_call_on(self):
+        reply = self.streamed(UNTIL_IT_CLOSES, self.CALL, {"message": {"content": ""}, "done": True})
+        self.assertEqual(reply["message"]["tool_calls"], self.CALL["message"]["tool_calls"])
 
 
 APPEND = ("notes__append_line", {"line": "milk"})

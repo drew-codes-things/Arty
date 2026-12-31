@@ -1,3 +1,5 @@
+import contextlib
+import os
 import sys
 import time
 from pathlib import Path
@@ -45,7 +47,7 @@ def test_writes_and_runs_that_walked_round_the_asks_now_ask(command):
     assert computer.needs_ok("computer_run_command", {"command": command}, set()), command
 
 
-@pytest.mark.parametrize("command", ["make 2>&1", "ls > /dev/null", "grep -r foo src 2>/dev/null", "git status",
+@pytest.mark.parametrize("command", ["make 2>&1", "ls 2>/dev/null", "grep -r foo src 2>/dev/null", "git status",
                                      "echo 'a -> b'", "npm test", "curl -s https://example.com"])
 def test_ordinary_commands_still_just_run(command):
     assert computer.needs_ok("computer_run_command", {"command": command}, set()) is None
@@ -71,17 +73,18 @@ def test_listing_the_config_folder_does_not_show_what_is_inside_the_secret(home)
 
 def test_a_deep_wildcard_does_not_walk_the_whole_disk_before_running(home, monkeypatch):
     walked = []
-    real = computer.glob.iglob
+    real = os.scandir
 
-    def counting(pattern, **kwargs):
-        for found in real(pattern, **kwargs):
-            walked.append(found)
-            yield found
-    monkeypatch.setattr(computer.glob, "iglob", counting)
+    @contextlib.contextmanager
+    def counting(folder):
+        with real(folder) as listing:
+            yield (walked.append(entry) or entry for entry in listing)
     for n in range(300):
         (home / f"f{n}.txt").write_text("x")
+    monkeypatch.setattr(computer, "MOST_WALKED_ENTRIES", 200)
+    monkeypatch.setattr(computer.os, "scandir", counting)
     computer._names_a_secret_path("cat *.txt", str(home))
-    assert len(walked) <= computer.COMMAND_GLOB_MATCHES
+    assert 0 < len(walked) <= computer.MOST_WALKED_ENTRIES + 1
 
 
 @pytest.mark.parametrize("relative", [

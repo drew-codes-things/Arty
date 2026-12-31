@@ -31,6 +31,11 @@ NOT_ROOT_HERE = ("this brain isn't root, so it can't start ArtyCode as another a
                  "address instead")
 NO_ACCOUNTS_HERE = ("this system can't start ArtyCode as another account: run ArtyCode as a service of its own and give its address "
                     "instead")
+NOTHING_STARTED = "I can't pass this to ArtyCode, so nothing has started. "
+NOT_INSTALLED = "The program in Arty's settings, {command}, isn't on Arty's computer. Install ArtyCode there, or put the right command in the settings."
+NOT_THE_ACCOUNT = "The account in Arty's settings doesn't work: {why}."
+NO_ANSWER = ("It doesn't answer at the address in Arty's settings. Look whether its service runs, whether the key file holds its key, and whether it is "
+             "version 1.6.0 or newer.")
 NOT_AN_ACCOUNT_FOR_IT = "ArtyCode needs an account of its own that is neither root nor the brain's, so it can't read the brain's keys"
 
 
@@ -130,6 +135,18 @@ def answers(place: Place) -> bool:
     except (OSError, ValueError, http.client.HTTPException) as error:
         log.info("ArtyCode doesn't answer: %s", secret_scrub.error_text(error))
         return False
+
+
+def what_is_wrong(place: Place) -> str:
+    if place.address:
+        return NOTHING_STARTED + NO_ANSWER
+    if not shutil.which(place.command[0]):
+        return NOTHING_STARTED + NOT_INSTALLED.format(command=place.command[0])
+    try:
+        account_of(place)
+    except ValueError as error:
+        return NOTHING_STARTED + NOT_THE_ACCOUNT.format(why=error)
+    return NOTHING_STARTED
 
 
 def is_answering(place: Place) -> bool:

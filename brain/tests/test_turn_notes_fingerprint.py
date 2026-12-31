@@ -19,6 +19,7 @@ import turn_records  # noqa: E402
 ASKED = "save a note called groceries"
 BATTERY_80 = "the phone is at 80% battery, not charging"
 BATTERY_79 = "the phone is at 79% battery and charging"
+BATTERY_HELD = "the phone is at 80% battery and plugged in"
 
 
 def asked_with(note, content=None):
@@ -32,7 +33,7 @@ class ANoteTheAppAttachesDoesNotChangeTheTurn(ResumeFixture):
         return self.request("POST", "/v1/chat/jobs", {"messages": messages, "client": "phone"}, sent)
 
     def test_the_fingerprint_ignores_the_notes_on_the_last_message(self):
-        same = {turn_records.fingerprint(asked_with(note)) for note in (BATTERY_80, BATTERY_79, "")}
+        same = {turn_records.fingerprint(asked_with(note)) for note in (BATTERY_80, BATTERY_79, BATTERY_HELD, "")}
         self.assertEqual(len(same), 1)
         self.assertNotEqual(turn_records.fingerprint(asked_with("")), turn_records.fingerprint(asked_with("", "something else")))
 

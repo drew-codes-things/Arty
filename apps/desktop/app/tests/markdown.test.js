@@ -53,11 +53,20 @@ test('headings, rules and quotes', () => {
   assert.equal(shape('# Big #\ntext\n---\n> said\n> twice'), '<h3>Big</h3><p>text</p><hr></hr><blockquote><p>said\ntwice</p></blockquote>');
 });
 
-test('a table has a head, sides and only the cells it was given', () => {
-  const [frame] = drawn('| Train | Time |\n|:--|--:|\n| **Fast** | 9:15 | extra |\n| a \\| b |').children;
+test('a table has a head, sides and the cells it was given', () => {
+  const [frame] = drawn('| Train | Time |\n|:--|--:|\n| **Fast** | 9:15 |\n| a \\| b |').children;
   assert.equal(outline(frame), '<div><table><thead><tr><th>Train</th><th>Time</th></tr></thead><tbody><tr><td><strong>Fast</strong></td><td>9:15</td></tr>'
     + '<tr><td>a | b</td></tr></tbody></table></div>');
   assert.deepEqual(frame.querySelectorAll('th').map((cell) => cell.className), ['', 'right']);
+});
+
+test('a row with more cells than headings, or a table past the limits, stays text with every word', () => {
+  for (const written of ['| Train | Time |\n|:--|--:|\n| Fast | 9:15 | extra |', `|${'a|'.repeat(41)}\n|${'-|'.repeat(41)}`,
+    `|a|\n|-|${'\n|b|'.repeat(500)}`]) {
+    const reply = drawn(written);
+    assert.equal(reply.querySelectorAll('table').length, 0);
+    assert.equal(reply.textContent, written);
+  }
 });
 
 test('a code block keeps every character and its button copies exactly the code', async () => {

@@ -1,6 +1,7 @@
 import collections
 import threading
 import time
+import unicodedata
 
 from process import shown_text
 from process.parts_told import length_in_the_app
@@ -14,11 +15,21 @@ MINUTE_SECONDS = 60
 SPARE_SECONDS = 0.1
 ALLOWED, DECLINED, UNANSWERED, WITHDRAWN = "allowed", "declined", "unanswered", "withdrawn"
 TOO_SOON = "too soon"
+STACKED_ACCENTS = 4
+ACCENT_GROUP = "M"
+
+
+def _has_stacked_accents(words):
+    groups = "".join(unicodedata.category(character)[0] for character in words)
+    return ACCENT_GROUP * STACKED_ACCENTS in groups
+
+
+def has_unseen_characters(words):
+    return _has_stacked_accents(words) or any(shown_text.is_hidden(character) for character in words if character != "\n")
 
 
 def can_be_shown(words, most):
-    return bool(words.strip()) and length_in_the_app(words) <= most and not any(
-        shown_text.is_hidden(character) for character in words if character != "\n")
+    return bool(words.strip()) and length_in_the_app(words) <= most and not has_unseen_characters(words)
 
 
 class Question:

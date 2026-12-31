@@ -12,6 +12,8 @@ from pretend_linux import ARTY_NUMBER, NEWER, STRANGER_NUMBER, Cut, installer, o
 from pretend_service import Watch
 from test_easy_install_strangers import WithStrangers
 
+import setup_code
+
 EDITED = "[Service]\nExecStart=/bin/true\n"
 MOST_STEPS = 1000
 PROCESS = "4321"
@@ -413,6 +415,35 @@ class WhileItRuns(WithStrangers):
                     with self.assertRaisesRegex(installer.Failed, "does not answer on port 8081.*run: sudo arty-install setup"):
                         installer.setup(self.machine, options())
                 self.assertEqual((CODE in self.said, set(shown_before)), (is_open, {False}))
+
+    def test_changing_settings_from_the_apps_takes_a_person_who_types_it(self):
+        self.install()
+        with self.assertRaisesRegex(installer.Failed, "Finish the setup pages first"):
+            installer.apps(self.machine, options(switch="on"))
+        self.write(installer.SETUP_DONE, "{}")
+
+        def asked(switch) -> list:
+            self.linux.ran.clear()
+            installer.apps(self.machine, options(switch=switch))
+            return [words[words.index("apps"):] for words in self.linux.ran if "apps" in words]
+        for typed, is_there in (("yes", True), ("allow it", False)):
+            with self.subTest(typed=typed, is_there=is_there), mock.patch.object(installer.sys, "stdin", mock.Mock(isatty=lambda is_there=is_there: is_there)):
+                self.typed = typed
+                with self.assertRaisesRegex(installer.Failed, "(?i)nothing was changed"):
+                    asked("on")
+                self.assertFalse([words for words in self.linux.ran if "apps" in words])
+        self.assertIn(setup_code.ABOUT_APPS, self.said)
+        self.typed = "allow it"
+        self.assertEqual([asked("on"), asked("off"), asked(None)], [[("apps", "on", "agreed")], [("apps", "off")], [("apps",)]])
+        self.machine.remember(step=installer.COPYING)
+        with self.assertRaisesRegex(installer.Failed, "was cut off"):
+            asked("off")
+
+    def test_the_words_for_the_apps_are_read(self):
+        for words, switch, is_a_question in ((["apps"], None, True), (["apps", "on"], "on", False), (["apps", "off"], "off", False)):
+            with self.subTest(words):
+                read = installer.read_options(words)
+                self.assertEqual((read.action, read.switch, installer.is_a_question(read)), (installer.apps, switch, is_a_question))
 
     def with_a_code(self, words, **given):
         done = self.linux.run(words, **given)

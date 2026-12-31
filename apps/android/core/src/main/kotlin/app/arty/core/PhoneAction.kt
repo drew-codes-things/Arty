@@ -3,7 +3,9 @@ package app.arty.core
 import org.json.JSONException
 import org.json.JSONObject
 
-data class AllowCard(val title: String, val lines: List<String>, val allow: String)
+data class AllowCard(val title: String, val lines: List<String>, val allow: String) {
+    fun marked(): AllowCard = copy(title = HiddenText.marked(title), lines = listOfNotNull(HiddenText.noteFor(title, *lines.toTypedArray())) + lines.map(HiddenText::marked))
+}
 
 data class PhoneAction(
     val kind: String,
@@ -18,15 +20,17 @@ data class PhoneAction(
     val screen: ScreenPlan? = null,
 ) {
     val buttonLabel: String
-        get() = when (kind) {
-            CALL -> "Call $who"
-            TEXT -> "Text $who"
-            ALARM -> "Alarm at ${clockTime()}"
-            TIMER -> "Timer for ${timerWords(seconds)}"
-            CAMERA -> "Take a photo"
-            SCREEN -> "Work ${screen?.app.orEmpty()}"
-            else -> "Open $app"
-        }
+        get() = HiddenText.marked(buttonWords())
+
+    private fun buttonWords(): String = when (kind) {
+        CALL -> "Call $who"
+        TEXT -> "Text $who"
+        ALARM -> "Alarm at ${clockTime()}"
+        TIMER -> "Timer for ${timerWords(seconds)}"
+        CAMERA -> "Take a photo"
+        SCREEN -> "Work ${screen?.app.orEmpty()}"
+        else -> "Open $app"
+    }
 
     val needsAllowCard: Boolean get() = kind !in OPENS_SOMETHING_THAT_ASKS_ITSELF
 
@@ -34,7 +38,9 @@ data class PhoneAction(
 
     fun clockTime(): String = "%02d:%02d".format(hour, minute)
 
-    fun card(recipient: String? = null): AllowCard = when (kind) {
+    fun card(recipient: String? = null): AllowCard = cardWords(recipient).marked()
+
+    private fun cardWords(recipient: String?): AllowCard = when (kind) {
         TEXT -> AllowCard(
             if (body.isEmpty()) "Open a new text?" else "Send this text?",
             listOf("To: ${recipient ?: "pick $who from your contacts"}", if (body.isEmpty()) "Text: you write it in Messages" else "Text: $body"),

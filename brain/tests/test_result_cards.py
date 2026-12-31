@@ -351,11 +351,12 @@ class CardsReachTheApps(Server):
         super().setUp()
         self.turn = FakeSpokenTurn()
         for patch in (unittest.mock.patch.object(brain, "run_turn", self.turn),
-                      unittest.mock.patch.object(brain, "chat_jobs", brain.ChatJobs())):
+                      unittest.mock.patch.object(brain, "chat_jobs", brain.ChatJobs()),
+                      unittest.mock.patch.object(connections, "load_config", return_value=dict(MANY_MODELS))):
             patch.start()
             self.addCleanup(patch.stop)
-        turn_records.records.clear()
-        self.addCleanup(turn_records.records.clear)
+        isolated_state.forget_turns()
+        self.addCleanup(isolated_state.forget_turns)
 
     def headers(self):
         return {"X-Arty-Turn-Id": TURN, "X-Arty-Chat-Id": CHAT}
@@ -394,7 +395,7 @@ class CardsReachTheApps(Server):
     def test_a_typed_turn_carries_no_cards(self):
         for client in ("desktop", "ios", "web"):
             with self.subTest(client=client):
-                turn_records.records.clear()
+                isolated_state.forget_turns()
                 status, body = self.chat(client=client, stream=False)
                 self.assertNotIn("result_cards", json.loads(body))
                 self.assertEqual(self.turn_view()["result_cards"], [])

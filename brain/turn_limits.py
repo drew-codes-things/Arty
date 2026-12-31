@@ -3,6 +3,8 @@ import contextvars
 import functools
 from typing import NamedTuple
 
+import data_shape
+
 from api_support import ApiError
 
 TOOL_CHOICE_FIELD = "tool_choice"
@@ -23,6 +25,7 @@ class Limits(NamedTuple):
     heard: bool = False
     from_owner: bool = False
     wants_data: bool = False
+    fields_for_words: tuple[str, ...] = ()
     phone_apps: tuple[str, ...] | None = None
 
 
@@ -38,7 +41,8 @@ def wants_no_tools(choice) -> bool:
 
 
 def requested(request: dict) -> Limits:
-    return Limits(wants_no_tools(request.get(TOOL_CHOICE_FIELD)), asks_for_privacy(request))
+    return Limits(wants_no_tools(request.get(TOOL_CHOICE_FIELD)), asks_for_privacy(request),
+                  fields_for_words=data_shape.fields_for_words(request))
 
 
 def asks_for_privacy(request: dict) -> bool:
@@ -76,6 +80,10 @@ def test_mark() -> str:
 
 def wants_data() -> bool:
     return _limits.get().wants_data
+
+
+def fields_for_words() -> tuple[str, ...]:
+    return _limits.get().fields_for_words
 
 
 def was_heard() -> bool:

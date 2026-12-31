@@ -1,6 +1,8 @@
 import json
 import logging
 import re
+import sqlite3
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -34,12 +36,14 @@ import said_to_them
 import skill_requests
 import style
 import tryout_places
+import turn_limits
+import turns_taken
 import undo
 import weather
 import web_app_tools
 import writing_voice
 
-from archive import message_text, archive_records, is_from_a_remote_model
+from archive import MADE_IN, message_text, archive_records, current_chat, is_from_a_remote_model
 from settings import ARTY_ENGINE_URL
 from shortcut_prompts import QUIZ_JUDGE_PROMPT, RECAP_PROMPT
 from native_tools import NATIVE_TOOLS
@@ -130,24 +134,92 @@ def recap_conversations(config, said: str) -> str:
 
 WEATHER_QUESTION = re.compile(r"\b(weather|forecast|rain(ing|y)?|snow(ing)?|temperature|umbrella|sunny|windy)\b", re.I)
 MAKING_TOOLS = {"schedule_task", "calendar_add", "list_add", "note_save", "deadline_add", "card_add"}
+CHANGING_TOOLS = {"list_done", "list_clear", "calendar_change", "calendar_remove", "cancel_scheduled", "note_delete", "deadline_done"}
 TURN_SECONDS = 15 * 60
 TURN_SLACK_SECONDS = 5
-NOTHING_TO_UNDO = ("The last thing I did wasn't setting or adding something (a reminder, event, list item, note, deadline or "
+UNDO_TOOL = "undo"
+SAVED_WITHIN_SECONDS = 1
+STAYS_UNDONE = "I hadn't done that yet, I had only asked: {asked}. I won't do it, and nothing else was changed."
+STAYS_UNDONE_BESIDE_MORE = ("I hadn't done that yet, I had only asked: {asked}. I won't do it. What I did before I asked is still done: "
+                            "say \"undo that\" again to take it back.")
+STAYS_UNDONE_LONG_AGO = ("I hadn't done that yet, I had only asked: {asked}. I won't do it. If I did something before I asked, "
+                         "I can't undo that any more.")
+CANT_TELL_WHAT_TO_UNDO = ("I can't tell any more what the last thing I did here was, so I haven't undone anything. "
+                          "Tell me what to change back and I'll do that.")
+NOTHING_TO_UNDO = ("The last thing I did wasn't setting, adding or changing something (a reminder, event, list item, note, deadline or "
                    "card), so there's nothing for me to undo.")
 
 
+def stays_undone(asked: str, turn: str, at: float) -> str:
+    did_more = bool(turn) and (app_actions.was_last_used_in(turn) or undo.did_something_in(turn))
+    if did_more:
+        reminder_replies.speaks_of(turn)
+    is_all_known = bool(turn) and undo.is_within_reach(at)
+    return (STAYS_UNDONE_BESIDE_MORE if did_more else STAYS_UNDONE if is_all_known else STAYS_UNDONE_LONG_AGO).format(asked=auto_ask.without_why(asked))
+
+
+def is_a_later_turn_kept(config, noted: reminder_replies.Asked) -> bool:
+    chat, has_seen_another = current_chat.get(), False
+    for record in archive_records(config):
+        finished = datetime.fromisoformat(record["time"]).timestamp()
+        if finished < int(noted.at):
+            return False
+        is_this_chat = record.get("chat", "") == chat and (chat or reminder_replies.question_key(record["user"]) == noted.question)
+        if not is_this_chat:
+            continue
+        if record.get(MADE_IN) == noted.turn:
+            return has_seen_another
+        speaks_of_the_noted_one = UNDO_TOOL in (record.get("tools") or []) and finished <= noted.at + SAVED_WITHIN_SECONDS
+        if speaks_of_the_noted_one:
+            return False
+        if finished > noted.at:
+            return True
+        has_seen_another = True
+    return False
+
+
+def was_followed_by_another(config, noted: reminder_replies.Asked) -> bool:
+    try:
+        return turns_taken.has_begun_another_since(current_chat.get(), noted.at) or is_a_later_turn_kept(config, noted)
+    except (KeyError, ValueError, OSError, sqlite3.Error) as error:
+        log.warning("couldn't check whether a noted turn was the last one, so undo leaves it as it is: %s", error)
+        return True
+
+
 def undo_last_turn(config) -> str:
+    last_reply, before = reminder_replies.last_reply(), reminder_replies.last_asked()
+    if before.is_from_the_disk and was_followed_by_another(config, before):
+        before = reminder_replies.UNKNOWN
+    if asked := policy.asked_reason(last_reply):
+        return stays_undone(asked, before.turn, before.at)
+    if turn_limits.is_private() or before.turn and undo.is_within_reach(before.at):
+        return undo_what_was_done_in(before.turn, last_reply)
+    if reminder_replies.was_asked_before():
+        return CANT_TELL_WHAT_TO_UNDO
     try:
         last = next(archive_records(config), None)
         finished = datetime.fromisoformat(last["time"]).timestamp() if last else None
     except (KeyError, ValueError, OSError):
         last, finished = None, None
-    if last is not None and app_actions.ASKS_FIRST & set(last.get("tools") or []):
+    if last is None or finished is None:
+        return NOTHING_TO_UNDO
+    if asked := policy.asked_reason(last.get("assistant") or ""):
+        return stays_undone(asked, last.get(MADE_IN) or "", finished)
+    if reminder_replies.is_newer_than(last.get(MADE_IN) or ""):
+        return CANT_TELL_WHAT_TO_UNDO
+    if not (MAKING_TOOLS | CHANGING_TOOLS | app_actions.ASKS_FIRST) & set(last.get("tools") or []):
+        return NOTHING_TO_UNDO
+    return undo_what_was_done_in(last.get(MADE_IN) or "", last_reply, (finished - TURN_SECONDS, finished + TURN_SLACK_SECONDS))
+
+
+def undo_what_was_done_in(turn: str, last_reply: str, made_between: tuple[float, float] | None = None) -> str:
+    if app_actions.was_last_used_in(turn):
         card, nothing = app_actions.undo_card()
         return policy.approval_question(auto_ask.in_sight(card)) if card else nothing
-    if last is None or finished is None or not MAKING_TOOLS & set(last.get("tools") or []):
-        return NOTHING_TO_UNDO
-    return undo.undo_last(made_between=(finished - TURN_SECONDS, finished + TURN_SLACK_SECONDS))
+    undone = undo.undo_last(made_between=made_between, made_in=turn, agreed_to=last_reply)
+    if undo.asks_in(undone):
+        reminder_replies.speaks_of(turn)
+    return undone or NOTHING_TO_UNDO
 
 
 def text_for(told: dict) -> dict:
@@ -197,8 +269,11 @@ def quick_action(said: str, after_a_question: bool = False, may_change: bool = T
             return set_reminder(ask.parts(), bool(CHAT_APP.search(said))), "schedule_task"
     if may_change and (cancelled := cancel_by_name(said)) is not None:
         return cancelled, "cancel_scheduled"
-    if may_change and undo.is_request(said):
-        return undo_last_turn(connections.load_config()), "undo"
+    is_asked_about_edits = undo.asks_in(reminder_replies.last_reply())
+    if may_change and is_asked_about_edits and undo.is_request(said):
+        return undo.LEFT_AS_IT_IS, UNDO_TOOL
+    if may_change and (undo.is_request(said) or is_asked_about_edits and policy.is_plain_approval(said)):
+        return undo_last_turn(connections.load_config()), UNDO_TOOL
     if abilities.is_question(said):
         connections.hub.refresh()
         config = connections.load_config()

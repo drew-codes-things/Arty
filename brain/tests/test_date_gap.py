@@ -713,6 +713,7 @@ class RecheckFiveProbes(unittest.TestCase):
             with self.subTest(reply=reply):
                 self.assertIsNotNone(self.go_ahead("Book a table for tomorrow at 7pm", "I can book it for you.", FRIDAY_EVENING,
                                                    self.MONDAY_NOON, reply))
+        self.assertIsNotNone(self.go_ahead("Email Sam that I'm coming tomorrow at 7pm", "Shall I send it?", FRIDAY_EVENING, self.MONDAY_NOON, "send it"))
         for reply in ("ok", "ok thanks", "okay"):
             with self.subTest(reply=reply):
                 self.assertIsNone(self.go_ahead("Book a table for tomorrow at 7pm", "I can book it for you.", FRIDAY_EVENING,

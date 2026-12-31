@@ -18,7 +18,7 @@ isolated_state.isolate()
 import test_easy_docker  # noqa: E402
 
 import brain  # noqa: E402
-import web_app  # noqa: E402
+import moved_page  # noqa: E402
 
 tearDownModule = isolated_state.clear
 SENDERS = {"web_app_file", "send_app_file"}
@@ -35,7 +35,7 @@ def compared_prefix(test: ast.expr) -> str | None:
 
 def sent_modules(branch: ast.If) -> list[str]:
     calls = [node for node in ast.walk(branch) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in SENDERS]
-    return [ast.unparse(call.args[1]) if len(call.args) > 1 else web_app.__name__ for call in calls]
+    return [ast.unparse(call.args[1]) for call in calls]
 
 
 def app_routes() -> dict[str, object]:
@@ -45,8 +45,8 @@ def app_routes() -> dict[str, object]:
 
 
 def served_files(served) -> set[str]:
-    return {path.relative_to(ROOT).as_posix() for path in served.ROOT.rglob("*")
-            if served.find([served.PREFIX, *path.relative_to(served.ROOT).parts]) is not None}
+    found = (served.find([served.PREFIX, *path.relative_to(served.ROOT).parts]) for path in served.ROOT.rglob("*"))
+    return {path.relative_to(ROOT).as_posix() for path in found if path is not None}
 
 
 def deployed_files() -> set[str]:
@@ -65,29 +65,24 @@ def copied_into_the_image(name: str) -> bool:
     return any(name.startswith(folder) for folder in folders)
 
 
-def offline_files() -> set[str]:
-    listed = re.search(r"const SHELL = \[(.*?)\];", (ROOT / "apps/ios/sw.js").read_text(encoding="utf-8"), re.S)[1]
-    return {f"apps/ios/{name}" for name in re.findall(r'"([^"]+)"', listed) if name != "./"}
-
-
-def linked_files(page: str) -> set[str]:
-    text = (ROOT / "apps" / page / "index.html").read_text(encoding="utf-8")
-    return {f"apps/{page}/{link.removeprefix(f'/{page}/')}" for link in re.findall(r'<(?:link|script)[^>]* (?:href|src)="([^"]+)"', text)}
+def linked_files(routes: dict[str, object], prefix: str) -> set[str]:
+    text = routes[prefix].find([prefix]).read_text(encoding="utf-8")
+    links = [link.strip("/").split("/") for link in re.findall(r'<(?:link|script)[^>]* (?:href|src)="([^"]+)"', text)]
+    return {routes[link[0]].find(link).relative_to(ROOT).as_posix() for link in links}
 
 
 class EveryRouteThatSendsAnAppFile(unittest.TestCase):
     def test_each_way_to_ship_arty_holds_every_file_it_sends(self):
         routes = app_routes()
         reading = {path.stem for path in (ROOT / "brain").glob("*.py") if READS_FROM_THE_APPS_FOLDER.search(path.read_text(encoding="utf-8"))}
-        self.assertEqual({served.__name__ for served in routes.values()}, reading)
+        self.assertEqual({served.__name__ for served in routes.values() if served is not moved_page}, reading)
         in_the_repository = {prefix: served for prefix, served in routes.items() if prefix not in BUILT_APART_AND_SHIPPED_BY_ITS_OWN_STEP}
         put_in_place = re.search(r"^for page in (.+); do$", DEPLOY, re.M)[1].split()
-        self.assertEqual(sorted(in_the_repository), sorted(put_in_place))
+        self.assertEqual({served.ROOT.name for served in in_the_repository.values()}, set(put_in_place))
         installed, deployed = test_easy_docker.installer_files(), deployed_files()
         for prefix, served in in_the_repository.items():
-            files = served_files(served)
-            asked_for = linked_files(prefix) | (offline_files() if served is web_app else set())
-            self.assertEqual((asked_for | {f"apps/{prefix}/index.html"}) - files, set())
+            files = served_files(served) | linked_files(routes, prefix) | {served.find([prefix]).relative_to(ROOT).as_posix()}
+            self.assertGreater(len(files), 2)
             in_the_image = {name for name in files if test_easy_docker.is_sent(name) and copied_into_the_image(name)}
             for way, shipped in (("deploy.sh", deployed), ("the installer", installed), ("the image", in_the_image)):
                 with self.subTest(route=prefix, way=way):

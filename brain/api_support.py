@@ -3,6 +3,7 @@ import hmac
 import re
 import secrets
 
+from reply_rules import BESIDE_FILES
 
 MAX_LIST_LIMIT = 200
 IDENTITY_NONCE = re.compile(r"[0-9a-fA-F]{16,128}")
@@ -59,7 +60,7 @@ def valid_messages(messages) -> list[dict]:
             raise ApiError(400, "message content must be text or a list of parts")
         if isinstance(content, list) and not has_only_text_parts(content):
             raise ApiError(400, "the text of a message part must be text")
-    return messages
+    return [{key: value for key, value in message.items() if key != BESIDE_FILES} for message in messages]
 
 
 def has_only_text_parts(parts: list) -> bool:

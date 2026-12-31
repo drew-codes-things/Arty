@@ -227,6 +227,17 @@
         </label>
         <div id="finished-speaking-status" class="connect-status" role="status"></div>
       </div>
+      <div class="connect-form">
+        <h2>Only my voice</h2>
+        <p class="connect-help">Arty then follows only the voice you taught it, on this computer. A voice is never proof: a recording of you can fool it, so a spoken yes allows nothing while this is on. Say at least 2 seconds; shorter words are asked again. Someone in danger still gets help. Arty's voice parts in starfire Desktop don't check voices yet.</p>
+        <label><input id="my-voice-only" type="checkbox" disabled> Follow only my voice</label>
+        <p id="my-voice-sentence" class="connect-help" role="status" hidden></p>
+        <div id="my-voice-status" class="connect-status" role="status"></div>
+        <div class="connect-actions">
+          <button id="my-voice-forget" type="button" class="cancel" disabled>Forget my voice</button>
+          <button id="my-voice-teach" type="button" class="add" disabled>Teach my voice</button>
+        </div>
+      </div>
       <form id="wake-words-form" class="connect-form" autocomplete="off">
         <h2>Wake words</h2>
         <p class="connect-help">The names Arty answers to, kept on your Arty server and shared by this computer, the room speakers and the headset. Include the spellings speech-to-text might use. Separate them with commas.</p>

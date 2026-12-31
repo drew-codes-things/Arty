@@ -4,13 +4,18 @@ import os
 import plistlib
 import re
 import shlex
+import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
 
 import home_check
+import home_reach
+import homebrew
+import mac_network
+import setup_parts
 
-from own_service import ACCOUNT_FOLDERS, SECONDS_TO_STOP, Failed, OwnService, Step
+from own_service import ACCOUNT_FOLDERS, INSTALLING, REMOVING, SECONDS_TO_STOP, SETUP_DONE, YES, Failed, OwnService, Step
 
 LABEL = "home.arty.brain"
 SERVICE = f"system/{LABEL}"
@@ -30,6 +35,19 @@ CERTIFICATES = ("import os, ssl; places = ssl.get_default_verify_paths(); folder
                 "raise SystemExit(not (os.path.isfile(places.openssl_cafile) or os.path.isdir(folder) and os.listdir(folder)))")
 PRIVATE, SHARED_WITH_ACCOUNT, LOG_MODE = "0700", "0750", "0600"
 SECONDS_TO_END, UMASK = 40, 0o077
+SECONDS_TO_OPEN = 40
+HOME, REACHING, ADDING = "home", "changing who can reach Arty", "adding optional parts"
+HOME_WARNING = ("Every device on this network will be able to reach Arty over plain http. Each request still needs a key, but anyone on the way can read it. "
+                "The setup pages stay on this Mac. On any other network, or behind another router, Arty answers this Mac only, also after a restart. "
+                "Say yes only if this is your own home network, not one of a cafe, a hotel or work")
+FIREWALL_HELP = ("macOS may ask if \"Python\" may accept incoming connections: that is Arty, so choose Allow. A service often gets no question. If no other device gets "
+                 "through, open System Settings, Network, Firewall, Options, add this program and allow it: {program}. That counts for everything this Python runs")
+PARTS_WARNING = ("Homebrew downloads the packages from the internet and installs them as the owner of its folder, not as root. From then on Arty's account also runs programs "
+                 "from {folder}. Whoever can change that folder can change what Arty runs")
+NO_HOMEBREW = ("the packages come from Homebrew, and it is not on this Mac in {folders}. This installer never installs Homebrew itself: get it from https://brew.sh "
+               "if you want these parts, then run the same command again. Nothing was changed")
+SIZE_NOT_KNOWN = "not known without asking the network, which happens only after your yes"
+RUN_THE_INSTALLER = "run the installer again: {installer}, in your copy of Arty"
 
 
 class Mac(OwnService):
@@ -136,8 +154,29 @@ class Mac(OwnService):
                "EnvironmentVariables": self.environment(port), "WorkingDirectory": "/", "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False},
                "Umask": UMASK, "ExitTimeOut": SECONDS_TO_END, "StandardOutPath": log, "StandardErrorPath": log}
         installer = self.release_file(release, "install/arty_install.py")
-        return {self.RULES: self.rules(), self.PLIST: plistlib.dumps(job).decode(),
-                self.COMMAND: f'#!/bin/sh\nexec {shlex.quote(self.python)} -IB {shlex.quote(installer)} "$@"\n'}
+        return {self.RULES: self.rules(), self.PLIST: plistlib.dumps(job).decode(), self.COMMAND: self.command_text(installer)}
+
+    def command_text(self, installer: str) -> str:
+        python = shlex.quote(self.python)
+        gone = shlex.quote(f"The Python that Arty runs with is gone: {self.python}. Install Python from python.org again, then {self.the_installer_again()}")
+        return f'#!/bin/sh\nif ! [ -x {python} ]; then\n  echo {gone} >&2\n  exit 1\nfi\nexec {python} -IB {shlex.quote(installer)} "$@"\n'
+
+    def the_installer_again(self) -> str:
+        return RUN_THE_INSTALLER.format(installer=self.INSTALLER)
+
+    def environment(self, port: int) -> dict[str, str]:
+        record = self.record() if self.is_here else {}
+        tools, reach = self.agreed_tools(record), home_reach.agreed(record.get("reach", ""))
+        return {**super().environment(port), **({"PATH": homebrew.path_with(tools)} if tools else {}), **({home_reach.SETTING: str(reach)} if reach else {})}
+
+    def agreed_tools(self, record: dict) -> str:
+        return folder if (folder := record.get("tools", "")) in homebrew.TOOL_FOLDERS else ""
+
+    def said(self, *words: str) -> str:
+        try:
+            return self.asks(*words)[1]
+        except Failed:
+            return ""
 
     def service_steps(self, release: str, port: int) -> list[Step]:
         allow = [Step("let launchd start the service again, which somebody switched off", (LAUNCHCTL, "enable", SERVICE))] if self.is_switched_off() else []
@@ -214,11 +253,149 @@ class Mac(OwnService):
 
     def as_the_account(self, *words: str) -> tuple[str, ...]:
         needed = self.environment(self.record()["port"])
-        return (SUDO, "-u", self.ACCOUNT, "/usr/bin/env", *(f"{name}={needed[name]}" for name in ("ARTY_OWN_SECRETS", "BRAIN_PORT", "HOME", "TMPDIR")), *words)
+        return (SUDO, "-u", self.ACCOUNT, "/usr/bin/env", *(f"{name}={needed[name]}" for name in ("ARTY_INSTALL_COMMAND", "ARTY_OWN_SECRETS", "BRAIN_CONFIG", "BRAIN_PORT", "HOME", "TMPDIR")), *words)
 
     def run_setup_code(self, *words: str) -> str:
         code = self.release_file(self.record()["release"], "brain/setup_code.py")
         return self.command(*self.as_the_account(self.python, "-s", "-E", "-B", code, *words)).strip()
+
+    def refuse_while_cut_off(self) -> None:
+        if self.record().get("step") in (INSTALLING, REMOVING):
+            raise Failed(f"the last run was cut off: {self.the_installer_again()}, which finishes it")
+        for path in self.record().get("written", {}):
+            self.refuse_a_changed_file(path)
+
+    def restart_with(self, step: str, **changes) -> None:
+        self.remember(step=step, **changes)
+        record = self.record()
+        self.carry_out([*self.halt_steps(), *self.switch_steps(record["release"], record["port"])])
+        if not self.answers_in_time(record["port"]):
+            raise Failed(f"Arty does not answer on port {record['port']}. {self.where_the_log_is()}")
+        self.remember(step=None)
+
+    def reach(self, options) -> None:
+        self.needs_an_install()
+        self.refuse_while_cut_off()
+        if options.who != HOME:
+            self.restart_with(REACHING, reach=None)
+            return self.says("Arty is reachable from this machine only.")
+        try:
+            home, address = mac_network.home_here(self.said, self.clock.sleep)
+        except mac_network.NoHome as error:
+            raise Failed(f"{error}. Nothing was changed") from None
+        self.says(f"This Mac is on the network {home.network} now, behind the router {home.router} ({home.hardware}). {HOME_WARNING}.")
+        self.ask(options.yes, "Is this your home network, and may it reach Arty? Type yes: ", YES)
+        self.restart_with(REACHING, reach=str(home))
+        self.says(f"{FIREWALL_HELP.format(program=self.python_as_an_app())}. The firewall of this Mac is {mac_network.firewall(self.said)}.")
+        self.says(f"To close it again: {self.command_for_later()} reach machine")
+        if not self.is_setup_done():
+            return self.says(f"Finish the setup pages first. Then your home network reaches Arty at http://{address}:{self.record()['port']}")
+        if not self.waits_until(lambda: self.answers(self.record()["port"], address), SECONDS_TO_OPEN):
+            raise Failed(f"Arty runs, but does not answer at http://{address}:{self.record()['port']} yet. {self.where_the_log_is()}")
+        return self.says(f"Arty is reachable from your home network, at http://{address}:{self.record()['port']}")
+
+    def python_as_an_app(self) -> str:
+        return str(Path(self.python).parents[1] / "Resources/Python.app")
+
+    def is_setup_done(self) -> bool:
+        return self.at(f"{self.DATA}/{SETUP_DONE}").exists()
+
+    def reachable_from(self) -> str:
+        record = self.record()
+        home = home_reach.agreed(record.get("reach", ""))
+        if home is None:
+            return "this machine only"
+        address = home_reach.own_address(home, self.said, self.clock.sleep)
+        if address and self.answers(record["port"], address):
+            return f"your home network, at http://{address}:{record['port']}"
+        why = "the brain does not answer at its address there" if address else "this Mac is not on that network now"
+        return f"this machine only at the moment, because {why}. You agreed to {home.network} behind the router {home.router} ({home.hardware})"
+
+    def status(self, options) -> None:
+        super().status(options)
+        process, tools = PROCESS.search(self.said(LAUNCHCTL, "print", SERVICE)), self.agreed_tools(self.record())
+        running = f"process {process[1]}" if process else "does not run"
+        self.says(f"service {LABEL}: {running}\nfirewall of this Mac: {mac_network.firewall(self.said)}")
+        for part in setup_parts.PARTS:
+            self.says(f"optional part {part.name}: {'here' if not homebrew.missing(self.root, tools, part) else 'not here'}")
+        try:
+            found = self.what_to_do(bool(process)) or ["nothing"]
+        except Failed as error:
+            found = [f"not everything could be looked at: {error}"]
+        self.show("What to do:", found)
+
+    def what_to_do(self, is_running: bool) -> list[str]:
+        record, own = self.record(), self.command_for_later()
+        found = [*self.system_stops(), *(f"{self.shown(path)} {trouble}: {self.the_installer_again()}" for path in record.get("written", {}) if (trouble := self.trouble_with(path)))]
+        if self.number_of("Users") is None:
+            found.append(f"the account {self.ACCOUNT} is gone: {self.the_installer_again()}")
+        if self.is_switched_off():
+            found.append(f"somebody switched the service off: {self.the_installer_again()}")
+        elif not is_running:
+            found.append(f"the service does not run: {self.the_installer_again()}. {self.where_the_log_is()}")
+        elif not self.answers(record["port"]):
+            found.append(f"the service runs but does not answer: wait a minute after a start. {self.where_the_log_is()}")
+        elif not self.is_setup_done():
+            found.append(f"finish the setup pages. For a new code: {own} setup")
+        if "reach" in record and mac_network.firewall(self.said) == mac_network.BLOCKS_ALL:
+            found.append("the firewall blocks all incoming connections, so your home network can't reach Arty: System Settings, Network, Firewall, Options")
+        lost = [name for name in record.get("parts", []) if name in setup_parts.NAMES and homebrew.missing(self.root, self.agreed_tools(record), setup_parts.named(name))]
+        return found + ([f"programs of these optional parts are gone: {own} parts {' '.join(lost)}"] if lost else [])
+
+    def trouble_with(self, path: str) -> str:
+        if not os.path.lexists(self.at(path)):
+            return "is gone"
+        return "was changed by somebody, so move it away" if self.is_changed(path) else ""
+
+    def parts(self, options) -> None:
+        self.needs_an_install()
+        if unknown := [name for name in options.names if name not in setup_parts.NAMES]:
+            raise Failed(f"no such part: {', '.join(unknown)}. There are: {', '.join(setup_parts.NAMES)}")
+        folder, chosen = homebrew.tool_folder(self.root), [setup_parts.named(name) for name in options.names or setup_parts.NAMES]
+        for part in chosen:
+            size = SIZE_NOT_KNOWN if homebrew.missing(self.root, folder, part) else "already here"
+            self.says(f"{part.name}: {part.gives}\n  packages of Homebrew: {' '.join(homebrew.packages([part]))}\n  size: {size}")
+        if not options.names:
+            return self.says(f"Add one with: {self.command_for_later()} parts <name>. That needs Homebrew, which is {f'in {folder}' if folder else 'not on this Mac'}")
+        self.refuse_while_cut_off()
+        if not folder:
+            raise Failed(NO_HOMEBREW.format(folders=" or ".join(homebrew.TOOL_FOLDERS)))
+        self.says(f"{PARTS_WARNING.format(folder=folder)}.")
+        self.ask(options.yes, "Go ahead? Type yes: ", YES)
+        self.bring(folder, [part for part in chosen if homebrew.missing(self.root, folder, part)])
+        record = self.record()
+        names = sorted({*record.get("parts", []), *options.names})
+        if record.get("tools") != folder or record.get("parts") != names or "step" in record:
+            self.restart_with(ADDING, tools=folder, parts=names)
+        return self.says("Done. Arty uses them from now on.")
+
+    def bring(self, folder: str, parts: list[setup_parts.Part]) -> None:
+        if not parts:
+            return
+        owner = owner_of(self.at(f"{folder}/brew".lstrip("/")))
+        if owner < FIRST_ORDINARY_ACCOUNT:
+            raise Failed(f"{folder}/brew does not belong to a person on this Mac, and Homebrew never runs as root: put that right first. Nothing was changed")
+        self.show_command(*homebrew.install_words(folder, owner, homebrew.packages(parts)))
+        if missing := [program for part in parts for program in homebrew.missing(self.root, folder, part)]:
+            raise Failed(f"Homebrew is done, but these programs are still missing in {folder}: {', '.join(missing)}")
+
+    def show_command(self, *words: str) -> None:
+        self.says(f"Running: {self.as_typed(words)}")
+        if self.run(words, stdin=subprocess.DEVNULL, cwd=self.safe_folder(), env=self.safe_environment()).returncode:
+            raise Failed(f"{self.as_typed(words)} failed: its own words are above. Arty was not changed")
+
+    def remove(self, options) -> None:
+        record = self.record()
+        super().remove(options)
+        if names := [name for name in record.get("parts", []) if name in setup_parts.NAMES]:
+            packages = " ".join(homebrew.packages([setup_parts.named(name) for name in names]))
+            self.says(f"The packages of the optional parts stay, because other programs may use them. Homebrew takes them away: brew uninstall {packages}")
+        if "reach" in record:
+            self.says("If you allowed Python in the firewall of this Mac for Arty: System Settings, Network, Firewall, Options takes it off that list")
+
+    def take_program_away(self, has_data_to_go: bool) -> None:
+        self.remember(reach=None, tools=None, parts=None)
+        super().take_program_away(has_data_to_go)
 
     def homes(self) -> list[str]:
         numbers, found = self.listed("UniqueID"), self.listed("NFSHomeDirectory")

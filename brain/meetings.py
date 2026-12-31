@@ -9,6 +9,7 @@ from collections import Counter
 from datetime import datetime
 
 import engine_guard
+import kept_origin
 import lectures
 import media
 import meeting_notes
@@ -392,7 +393,8 @@ def _add_task(text: str):
             return
         except own_web_apps.WebAppError as error:
             log.warning("a meeting's action item goes on the to-do list instead: %s", error)
-    personal.list_add("to-do", [text])
+    with kept_origin.saving_outside_text(True):
+        personal.list_add("to-do", [text])
 
 
 def _add_what_is_left(meeting: dict) -> int:

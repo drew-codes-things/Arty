@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 import allow_cards
 import auto_ask
+import chat_only
 import connections
 import engine_guard
 import gpu_queue
@@ -36,13 +37,14 @@ import tryout_tools
 import voice_notes
 import turn_limits
 import turn_sources
+import turns_taken
 
 from native_tools import NATIVE_TOOLS
 from reply_rules import FAILED_NOTE, trim_offers, NOT_RUN, NotRun, SAID_BY_ARTY, TOOL_FAILED
 from steering import on_my_desktop, task_links
 from replies import tidy_answer
 from native_calls import run_native_safely
-from agent_loop import (FAILED_AFTER_A_YES, AgentRun, MessageTooLong, refusal_after_a_yes, run_agent, run_agreed_hub_call, run_at_once, situation,
+from agent_loop import (FAILED_AFTER_A_YES, AgentRun, MessageTooLong, how_it_went, refusal_after_a_yes, run_agent, run_agreed_hub_call, run_at_once, situation,
                         turn_after_a_yes, was_not_run, with_failure_noted)
 from archive import archive_turn
 
@@ -52,6 +54,7 @@ log = logging.getLogger("brain")
 WORKER_IDLE_SECONDS = 3
 CARD_SWEEP_SECONDS = 60
 SHORT_REPORT_CHARS = 60
+DONE_BY_CODE = (guest_pairing.SOURCE, inbox_tidy.SOURCE, plugins.SOURCE)
 
 
 # ---------- background tasks ----------
@@ -95,8 +98,11 @@ def tell_that_a_plugin_needs_a_chat(task: dict | None) -> str:
 
 
 def run_approved_call(call: dict, job: Job | None = None) -> str:
+    change = turns_taken.step_started(call["name"])
     with leak_guard.agreed_call(call["name"], call.get("arguments")):
         result = approved_call_result(call, job or Job({"messages": []}))
+    turns_taken.step_finished(change, how_it_went(call["name"], str(result), not was_not_run(call["name"], result)),
+                              str(result) if call["name"] in NATIVE_TOOLS else "")
     scrubbed = held_actions.scrubbed_result(result)
     return NotRun(scrubbed) if was_not_run(call["name"], result) else scrubbed
 
@@ -114,11 +120,11 @@ def approved_call_result(call: dict, job: Job) -> str:
     if name == page_grading.TOOL:
         arguments = page_grading.checked_arguments(arguments)
     auto_ask.note_call(name, arguments, situation(turn))
-    with outbound_watch.for_tool(name), personal.saving_outside_text(name == named_note.SAVES_A_NOTE):
+    with outbound_watch.for_tool(name), personal.saving_outside_text(name in named_note.KEEPS_WORDS):
         result = run_native_safely(name, arguments, config, True, job.task)[0] if name in NATIVE_TOOLS else \
             run_agreed_hub_call(turn, name, arguments, job.question, hold_or_run=run_at_once)
     auto_ask.note_done(name, arguments, turn.context)
-    return result
+    return open_page.outcome_of_a_press(call, turn.context, result)
 
 
 APPROVED = "The user approved. {note}Result:\n{outcome}"
@@ -162,10 +168,17 @@ def run_in_order(calls: list, job: Job) -> str:
     return "\n".join(results)
 
 
+def with_the_page_as_agreed(calls: list, job: Job) -> Job:
+    if not any(call["name"] in policy.PAGE_ACTIONS for call in calls):
+        return job
+    return job._replace(state={**job.state, "context": dict(job.state.get("context") or {})})
+
+
 def hold_approved_calls(state: dict, calls: list, note: str, keep_record, config: dict, job: Job) -> None:
     summary = "; ".join(held_actions.describe(call["name"], call.get("arguments") or {}) for call in calls)
     tool = next(call["name"] for call in calls if held_actions.kind_of(call["name"]) is not None)
-    held = held_actions.hold_or_run(tool, {}, lambda: run_in_order(calls, job), config, summary)
+    agreed = with_the_page_as_agreed(calls, job)
+    held = held_actions.hold_or_run(tool, {}, lambda: run_in_order(calls, agreed), config, summary)
     for index, call in enumerate(calls):
         tool_result(state, call["name"], APPROVED.format(note=note if index == 0 else "", outcome=held))
     keep_record(state)
@@ -210,7 +223,8 @@ def apply_decision(state: dict, waiting: dict, decision: str, note: str, keep_re
         for refused in calls:
             tool_result(state, refused.get("name", "ask_user"), DENIED, **MARKED_SAID_BY_ARTY)
     elif not all(open_page.is_as_agreed(agreed, state.setdefault("context", {})) for agreed in calls):
-        tool_result(state, call.get("name", "ask_user"), PAGE_HAS_CHANGED, **{SAID_BY_ARTY: PAGE_HAS_CHANGED})
+        told = state["context"].get("gave_up") or PAGE_HAS_CHANGED
+        tool_result(state, call.get("name", "ask_user"), told, **{SAID_BY_ARTY: told})
     else:
         still_needed, recheck_note = fix_still_needed(waiting)
         if still_needed:
@@ -275,7 +289,8 @@ def ask_for_approval(task: dict, message: str) -> None:
 def process_task(task: dict):
     if task.get("source") == guest_pairing.SOURCE:
         return guest_pairing.settle(task)
-    with leak_guard.watching([task["instructions"]]) as guard:
+    with leak_guard.watching([task["instructions"]]) as guard, \
+            turns_taken.for_job(task["id"], lambda: not turn_limits.is_private()):
         work_on(task, guard)
 
 
@@ -369,11 +384,23 @@ def was_cancelled(task_id: int) -> bool:
         return False
 
 
+def needs_a_model(task: dict) -> bool:
+    return task["source"] not in (*DONE_BY_CODE, *store.VOICE_NOTE_SOURCES, *store.DONE_ELSEWHERE)
+
+
+def tell_which_tasks_wait(why: str) -> None:
+    for task in filter(needs_a_model, store.list_tasks("queued", gpu_queue.MOST_WAITING)):
+        chat_only.tell_a_job_waits(f"task {task['id']}", task["title"], why)
+
+
 def worker_step() -> bool:
     if models.manual_rpc_in_use():
         return False
     try:
-        task = store.claim_next_task()
+        why_they_wait = chat_only.why_jobs_wait()
+        if why_they_wait:
+            tell_which_tasks_wait(why_they_wait)
+        task = store.claim_next_task(DONE_BY_CODE if why_they_wait else ())
     except Exception:
         log.exception("couldn't take the next task")
         return False
@@ -449,10 +476,11 @@ def report_after_a_restart() -> None:
 
 def report_interrupted_tasks(why: str = INTERRUPTED) -> None:
     for task in store.interrupted_tasks():
-        if store.finish_running_task(task["id"], "failed", why):
+        told = " ".join(filter(None, [why, turns_taken.done_by_job(task["id"])]))
+        if store.finish_running_task(task["id"], "failed", told):
             store.update_task(task["id"], waiting=None)
             log.warning("task %s was left running; not started again", task["id"])
-            notify.send(f"Arty: task #{task['id']} was interrupted", f"{task['title']}\n\n{why}", category=notify.TASKS)
+            notify.send(f"Arty: task #{task['id']} was interrupted", f"{task['title']}\n\n{told}", category=notify.TASKS)
 
 
 def jobs_in_order() -> list[str]:
@@ -591,4 +619,6 @@ def public_task(task: dict, with_history: bool = False) -> dict:
 
 
 def public_tasks(tasks: list[dict], with_history: bool = False) -> list[dict]:
-    return gpu_queue.with_places(gpu_queue.TASK, [public_task(task, with_history) for task in tasks])
+    listed = gpu_queue.with_places(gpu_queue.TASK, [public_task(task, with_history) for task in tasks])
+    why = chat_only.why_jobs_wait() if any(task["status"] == "queued" for task in tasks) else None
+    return [{**item, "waits_because": why} if why and item["status"] == "queued" and needs_a_model(item) else item for item in listed]

@@ -4,23 +4,28 @@ import urllib.error
 
 import connection_test
 import connections
+import engine_pulls
 import home_assistant
+import model_levels
 import models
 import online_models
 import settings_book
 import settings_catalogue as catalogue
 import settings_checks
 import settings_file
+import settings_versions
+import setup_state
 
 from api_keys import is_main_key
+from engine_extras import Trouble
 from prompting import local_zone
 
 log = logging.getLogger("brain")
 
 ROUTE = ["v1", "settings"]
 NEEDS_MAIN_KEY = "only Arty's own key can see or change these settings"
-SWITCHED_OFF = ("Changing settings here is switched off. To allow it, set \"settings_in_apps\" to true in brain.json on Arty's "
-                "server.")
+SWITCHED_OFF = ("Changing settings here is switched off. To allow it, run this in a terminal on the machine Arty runs on: {command}. No app and no "
+                "chat can switch it on.")
 TYPE_THE_KEY = "Type Arty's own key to confirm it is you."
 WRONG_KEY = "That isn't Arty's own key, so nothing was saved."
 BAD_VALUES = "values must be an object of settings and their new values"
@@ -31,6 +36,7 @@ NOT_WRITTEN = "Arty's server couldn't write its files, so nothing was changed. I
 NO_SUCH_MODEL = "That model isn't in this connection."
 NOT_FOUND = 404, {"error": {"message": "not found"}}
 NEEDS_YES_TYPE, NEEDS_KEY_TYPE, CHANGED_TYPE = "needs_yes", "needs_key", "changed_elsewhere"
+version_keepers: dict = {}
 
 
 class NeedsKey(Exception):
@@ -47,10 +53,14 @@ def is_switched_on() -> bool:
     return settings_file.read(models.CONFIG_FILE).get(catalogue.IN_APPS_SWITCH) is True
 
 
+def why_not() -> str:
+    return "" if is_switched_on() else SWITCHED_OFF.format(command=setup_state.apps_command_here(setup_state.ON))
+
+
 def overview() -> dict:
-    can_change = is_switched_on()
-    return {"groups": [{"id": group, "label": label} for group, label in catalogue.GROUPS.items()], "can_change": can_change,
-            "why_not": "" if can_change else SWITCHED_OFF, "safety_floors": list(catalogue.SAFETY_FLOORS),
+    reason = why_not()
+    return {"groups": [{"id": group, "label": label} for group, label in catalogue.GROUPS.items()], "can_change": not reason,
+            "why_not": reason, "safety_floors": list(catalogue.SAFETY_FLOORS),
             "file_only": catalogue.file_only(), "services": catalogue.services()}
 
 
@@ -65,15 +75,20 @@ def shown_setting(setting: catalogue.Setting, value) -> dict:
 
 def group_view(group: str) -> dict:
     store = settings_book.store_for(group)
-    values, can_change = store.values(), is_switched_on()
-    view = {"group": group, "label": catalogue.GROUPS[group], "revision": settings_book.revision_of(store), "can_change": can_change,
-            "why_not": "" if can_change else SWITCHED_OFF,
+    values, reason = store.values(), why_not()
+    view = {"group": group, "label": catalogue.GROUPS[group], "revision": settings_book.revision_of(store), "can_change": not reason,
+            "why_not": reason,
             "settings": [shown_setting(catalogue.SETTINGS[name], value) for name, value in values.items()]}
     if group == catalogue.CONNECTIONS_GROUP:
         return {**view, "styles": list(online_models.STYLE_PATHS), "reply_limit_fields": list(online_models.REPLY_LIMIT_FIELDS)}
     if group == catalogue.HOME_GROUP:
         return {**view, **home_assistant.page_of(values[home_assistant.APP_SETTING])}
-    return {**view, **engine_view()}
+    return {**view, **engine_view(), **(main_model_view() if group == catalogue.MODELS_GROUP else {})}
+
+
+def main_model_view() -> dict:
+    model = connections.load_config().get("model", "")
+    return {"main_model": {"model": model, "label": models.display_name(model), "tier_words": model_levels.shown(model)["tier_words"]}}
 
 
 def engine_view() -> dict:
@@ -85,7 +100,8 @@ def engine_view() -> dict:
     return {"engine_answers": True, "models": [
         {"name": model["name"], "label": models.display_name(model["name"]), "bytes": model["bytes"], "chats": not model["embedding"],
          "tools": model["tools"], "vision": model["vision"], "audio": model.get("audio", False),
-         "context_length": model.get("context_length", 0), "available": models.is_available(model)}
+         "context_length": model.get("context_length", 0), "available": models.is_available(model),
+         "tier_label": model_levels.tier_label(model["name"])}
         for model in installed if not models.is_remote(model["name"])]}
 
 
@@ -98,8 +114,19 @@ def shown_plan(plan: settings_book.Plan) -> dict:
 
 
 def shown_versions() -> dict:
-    return {"versions": [{**version, "changes": shown_changes(version["changes"]), "group_label": catalogue.GROUPS.get(version["group"], "")}
-                         for version in settings_book.listed_versions()]}
+    return {"versions": [shown_version(version) for version in settings_book.listed_versions()]}
+
+
+def shown_version(version: dict) -> dict:
+    if keeper := version_keepers.get(version["group"]):
+        return keeper.shown_version(version)
+    return {**version, "changes": shown_changes(version["changes"]), "group_label": catalogue.GROUPS.get(version["group"], "")}
+
+
+def kept_elsewhere(version_id: int) -> tuple | None:
+    version = settings_versions.one(settings_versions.book(), version_id)
+    keeper = version_keepers.get(version.get("group")) if version else None
+    return (keeper, version) if keeper else None
 
 
 def agreed_in(body: dict) -> list:
@@ -171,6 +198,12 @@ def changed(method: str, rest: list[str], body: dict, label) -> dict | None:
             return shown_plan(settings_book.look(group, an_object(body.get("values"), BAD_VALUES)))
         case "POST", [catalogue.CONNECTIONS_GROUP, "test"]:
             return tested(body)
+        case "POST", ["versions", number, "check"] if number.isdigit() and (kept := kept_elsewhere(int(number))):
+            keeper, version = kept
+            return keeper.look_at_undo(version)
+        case "POST", ["versions", number, "undo"] if number.isdigit() and (kept := kept_elsewhere(int(number))):
+            keeper, version = kept
+            return keeper.undo(version, body.get("revision"), label(body))
         case "POST", ["versions", number, "check"] if number.isdigit():
             group, plan, revision = settings_book.look_at_undo(int(number), an_object(body.get("keys", {}), BAD_KEYS))
             return {**shown_plan(plan), "group": group, "revision": revision}
@@ -187,8 +220,8 @@ def answered(method: str, rest: list[str], body, label) -> tuple[int, dict]:
         if rest == ["versions"]:
             return 200, shown_versions()
         return (200, group_view(rest[0])) if len(rest) == 1 and rest[0] in catalogue.GROUPS else NOT_FOUND
-    if not is_switched_on():
-        return refused(403, SWITCHED_OFF)
+    if reason := why_not():
+        return refused(403, reason)
     found = changed(method, rest, without_broken_characters(body or {}), label)
     return (200, found) if found is not None else NOT_FOUND
 
@@ -211,6 +244,8 @@ def answer(method: str, rest: list[str], body, label) -> tuple[int, dict]:
         return refused(404, str(missing))
     except settings_book.EDITABLE_FAILURES as error:
         return refused(503, str(error))
+    except Trouble as trouble:
+        return refused(trouble.status, str(engine_pulls.in_our_words(trouble)))
     except connection_test.TooManyTests as error:
         return refused(429, str(error))
     except OSError as error:

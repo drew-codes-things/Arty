@@ -17,17 +17,21 @@ for container in "$RUNNER_CT" "$BRAIN_CT"; do
 done
 [[ $BRAIN_ADDRESS =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || { echo "AI_ADDRESS must be an IPv4 address" >&2; exit 1; }
 
+. ../bin/deploy-lock
+take_the_deploy_lock
 staging=$(mktemp -d)
-trap 'rm -rf "$staging"' EXIT
+trap 'rm -rf "$staging" ${bundle:+"$bundle"}' EXIT
+bundle=$(mktemp --suffix=.tgz)
 cp runner.py secret_scrub.py languages.py checks.py parse.ps1 setup.sh code-runner.service "$staging/"
 sed "s/@BRAIN_ADDRESS@/$BRAIN_ADDRESS/" nftables.conf.template > "$staging/nftables.conf"
-tar czf "$staging.tgz" -C "$staging" .
+tar czf "$bundle" -C "$staging" .
 remote_bundle=$(ssh "$PROXMOX" mktemp --suffix=.tgz)
 [[ $remote_bundle =~ ^/tmp/tmp\.[A-Za-z0-9]+\.tgz$ ]] || { echo "unexpected temporary path on $PROXMOX: $remote_bundle" >&2; exit 1; }
-scp -q "$staging.tgz" "$PROXMOX:$remote_bundle"
-rm -f "$staging.tgz"
+scp -q "$bundle" "$PROXMOX:$remote_bundle"
 ssh "$PROXMOX" bash -s -- "$RUNNER_CT" "$remote_bundle" "$STAGE" "$BRAIN_CT" <<'REMOTE'
 set -euo pipefail
+exec 8>>/run/arty-deploy-install.lock
+flock -n 8 || { rm -f "$2"; echo "another deploy is installing right now, so nothing was installed. Wait until it has ended and deploy again" >&2; exit 1; }
 pct push "$1" "$2" /root/code-runner.tgz
 rm -f "$2"
 brain_needs_restart=$(pct exec "$4" -- bash -c 'set -euo pipefail
@@ -90,3 +94,4 @@ if [ "$brain_needs_restart" = yes ]; then
   pct exec "$4" -- systemctl is-active brain
 fi
 REMOTE
+stop_without_the_deploy_lock "the last line"

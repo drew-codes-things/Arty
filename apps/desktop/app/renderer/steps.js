@@ -7,6 +7,12 @@ const STEP_DETAIL_CHARS = 120;
 const STEP_URL_CHARS = 500;
 const STEP_STATES = ['running', 'done', 'failed', 'waiting'];
 const STEP_KINDS = ['thinking', 'search', 'read', 'calendar', 'mail', 'memory', 'file', 'computer', 'code', 'home', 'job', 'check', 'writing', 'other'];
+const STEP_KIND_WORDS = {
+  thinking: 'Thinking', search: 'Search', read: 'Reading', calendar: 'Calendar', mail: 'Mail', memory: 'Memory', file: 'File',
+  computer: 'Computer', code: 'Code', home: 'Home server', job: 'Reminders and jobs', check: 'Check', writing: 'Writing', other: 'Step',
+};
+const STEP_PLAIN_LABEL = 'Thinking';
+const STEP_LABEL_STAYS_MS = 700;
 const STEP_MS_PER_SECOND = 1000;
 const STEP_SECONDS_PER_MINUTE = 60;
 const HIDDEN_CHARACTERS = /[\p{Bidi_Control}\p{Cs}\u200b\u2060\ufeff]/gu;
@@ -43,13 +49,21 @@ function stepPage(page) {
   return title ? { title, host, url: address ? address.href : '' } : null;
 }
 
+function knownStepKind(kind) {
+  return STEP_KINDS.includes(kind) ? kind : 'other';
+}
+
+function labelOfAnEmptiedStep(step) {
+  return typeof step?.kind !== 'string' || step.label ? '' : STEP_KIND_WORDS[knownStepKind(step.kind)];
+}
+
 function readStep(step) {
-  const label = stepText(step?.label, STEP_LABEL_CHARS);
+  const label = stepText(step?.label, STEP_LABEL_CHARS) || labelOfAnEmptiedStep(step);
   if (!label || !STEP_STATES.includes(step.state)) return null;
   const pages = Array.isArray(step.pages) ? step.pages.slice(0, STEP_PAGE_LIMIT) : [];
   return {
     id: stepNumber(step.id),
-    kind: STEP_KINDS.includes(step.kind) ? step.kind : 'other',
+    kind: knownStepKind(step.kind),
     label,
     state: step.state,
     ms: stepNumber(step.ms),
@@ -98,10 +112,23 @@ function thoughtLabel(ms) {
   return `Thought for ${durationLabel(ms)}`;
 }
 
-function workingLabel(steps, elapsedMs) {
-  const running = steps.filter((step) => step.state === 'running').at(-1);
-  if (running && running.kind !== 'thinking') return running.label;
-  return `Thinking... ${Math.floor(elapsedMs / STEP_MS_PER_SECOND)}s`;
+function stepGoingOn(steps) {
+  return steps.filter(({ state }, index) => state === 'running' || (state === 'waiting' && index === steps.length - 1)).at(-1);
+}
+
+function mayStillBeShown(line, steps) {
+  return line.id === null || steps.some(({ id, kind, label }) => id === line.id && (label === line.label || label !== STEP_KIND_WORDS[kind]));
+}
+
+function nextWorkingLine(line, steps, now) {
+  const { id, label } = stepGoingOn(steps) ?? { id: null, label: STEP_PLAIN_LABEL };
+  if (label === line?.label) return { ...line, id };
+  const isTooSoon = line !== null && now - line.since < STEP_LABEL_STAYS_MS;
+  return isTooSoon && mayStillBeShown(line, steps) ? line : { id, label, since: now };
+}
+
+function workingSeconds(elapsedMs) {
+  return ` ${Math.floor(elapsedMs / STEP_MS_PER_SECOND)}s`;
 }
 
 function stepNotes(step) {
@@ -118,6 +145,6 @@ function stepRows(steps, isRunning) {
   if (!isRunning) return rows;
   const last = steps.at(-1);
   const lastIsTheThinking = last?.kind === 'thinking' && last.state === 'running';
-  const live = { key: 'live', kind: 'thinking', state: 'live', label: 'Thinking', detail: '', note: '', pages: [] };
+  const live = { key: 'live', kind: 'thinking', state: 'live', label: STEP_PLAIN_LABEL, detail: '', note: '', pages: [] };
   return [...(lastIsTheThinking ? rows.slice(0, -1) : rows), live];
 }

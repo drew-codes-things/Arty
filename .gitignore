@@ -6,6 +6,8 @@ apps/*/release/
 
 tests/results/
 
+chat-bots/whatsapp/linked/
+
 hosts.env
 desktop_known_hosts
 

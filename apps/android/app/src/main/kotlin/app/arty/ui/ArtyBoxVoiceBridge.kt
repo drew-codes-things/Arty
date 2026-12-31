@@ -139,7 +139,7 @@ internal class ArtyBoxVoiceBridge(private val context: Context, private val page
     }
 }
 
-private fun firstHeard(results: Bundle?): String? =
+internal fun firstHeard(results: Bundle?): String? =
     results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
 
 internal fun failureFor(error: Int): ArtyBoxVoice.Failure = when (error) {

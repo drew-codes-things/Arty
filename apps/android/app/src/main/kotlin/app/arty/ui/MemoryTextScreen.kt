@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -23,8 +22,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import app.arty.ArtyViewModel
 import app.arty.core.MemoryText
 import app.arty.core.MemoryTextDoc
@@ -40,7 +37,7 @@ private val MONOSPACE = TextStyle(fontFamily = FontFamily.Monospace)
 fun MemoryTextScreen(vm: ArtyViewModel, opened: MemoryTextDoc) {
     var text by remember(opened) { mutableStateOf(opened.text) }
     var rollingBack by remember { mutableStateOf<MemoryVersion?>(null) }
-    Dialog(onDismissRequest = vm::closeMemoryText, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    ArtyFullScreen(onDismissRequest = vm::closeMemoryText) {
         Column(
             Modifier.fillMaxSize().background(ArtyColors.Ink).padding(16.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -66,7 +63,7 @@ fun MemoryTextScreen(vm: ArtyViewModel, opened: MemoryTextDoc) {
         }
     }
     vm.memoryTextConfirm?.let { asked ->
-        AlertDialog(
+        ArtyDialog(
             onDismissRequest = vm::keepMemoryText,
             title = { Text(MemoryText.outcome(asked)) },
             confirmButton = { ArtyTextButton("Remove them", onClick = { vm.removeMemoryFacts(text) }) },
@@ -74,7 +71,7 @@ fun MemoryTextScreen(vm: ArtyViewModel, opened: MemoryTextDoc) {
         )
     }
     rollingBack?.let { version ->
-        AlertDialog(
+        ArtyDialog(
             onDismissRequest = { rollingBack = null },
             title = { Text("Roll back to #${version.id}?") },
             text = { Text("Arty's memory goes back to how it was then, for every chat on every app. The rollback is kept as a new version, so it can be undone.") },

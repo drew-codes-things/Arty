@@ -19,6 +19,7 @@ import skill_requests
 import skill_use
 import undo_list
 import voice_help
+import voice_talk
 import waiting_list
 
 JSON_LINES = "application/x-ndjson"
@@ -161,10 +162,14 @@ def plugins_answer(method: str, rest: list[str], query: dict, body) -> tuple[int
     return plugins.answer(method, rest, body)
 
 
+def voice_answer(method: str, rest: list[str], query: dict, body) -> tuple[int, object] | None:
+    return voice_help.answer(method, rest, query, body) or voice_talk.answer(method, rest, query, body)
+
+
 ROUTES = {"wait": wait_answer, "lectures": lecture_answer, "digests": digests_answer,
           "check-ins": check_ins_answer, "coach": coach_answer, "openers": openers_answer,
           "shares": share_links.answer, "skills": skills_answer, "meetings": meetings.answer, "plugins": plugins_answer,
-          "voice": voice_help.answer}
+          "voice": voice_answer}
 
 
 def shares_an_answer_of_another_device(method: str, rest: list[str], body, viewer: str | None) -> bool:

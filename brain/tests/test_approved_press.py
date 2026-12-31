@@ -14,8 +14,10 @@ tearDownModule = isolated_state.clear
 from proven_model import setUpModule  # noqa: F401
 from scripted_world import ScriptedWorld, connections, user
 
+import auto_ask
 import background_tasks
 import brain
+import click_rules
 import open_page
 import policy
 
@@ -27,7 +29,7 @@ DELETES, UNKNOWN = "+enter=Delete%20account", "+enter=?"
 
 def page_with(enter, site="tools.example.org"):
     address = f"https://{site}/me"
-    listing = {"url": address, "names": {"2": "Answer", "3": "Delete account"}, "kinds": {"2": f"input:text{enter}", "3": "button"}}
+    listing = {"url": address, "names": {"2": "Answer", "3": "Delete account"}, "kinds": {"2": f"input:text{enter}", "3": "button"}, "ties": click_rules.TIES}
     return {READ: f"Tools | {address}", LISTED: json.dumps(listing)}
 
 
@@ -71,7 +73,7 @@ class APressAfterAYes(ScriptedWorld):
 
 class OneYesIsOnePress(ScriptedWorld):
     def on_an_invoice(self, address):
-        listing = {"url": address, "names": {"3": "Delete"}, "kinds": {"3": "button"}}
+        listing = {"url": address, "names": {"3": "Delete"}, "kinds": {"3": "button"}, "ties": click_rules.TIES}
         self.hub.results.update({READ: f"Invoice | {address}", LISTED: json.dumps(listing)})
         self.hub.routes.update({READ: "x", LISTED: "x"})
 
@@ -211,6 +213,15 @@ class APressAfterTheYesToAJob(ScriptedWorld):
                 self.assertEqual(self.pressed_after(page_with(DELETES), then), (False, True))
 
 
+    def test_a_press_in_the_undo_window_keeps_the_page_of_the_yes(self):
+        state = {"messages": [user("say bye there")], "context": {"looks": {"3": ["0123456789ab", ""]}}}
+        kept = background_tasks.with_the_page_as_agreed([{"name": CLICK}], background_tasks.Job(state))
+        policy.remember_listing(state["context"], page_with(DELETES)[LISTED])
+        self.assertEqual(kept.state["context"]["looks"], {"3": ["0123456789ab", ""]})
+        job = background_tasks.Job(state)
+        self.assertIs(background_tasks.with_the_page_as_agreed([{"name": "gmail_send"}], job), job)
+
+
 class TheWordsForTheDesktopApp(unittest.TestCase):
     def test_only_an_app_with_a_browser_of_its_own_is_told_the_words(self):
         rules = {"approval": {"commit_words": ["post", "reserve"], "money_words": ["buy"]}}
@@ -232,6 +243,174 @@ class TheWordsForTheDesktopApp(unittest.TestCase):
             self.assertEqual((answered.call_args.args[0], [name for name, _ in sent]), (409, [READ, LISTED]))
             handler.call_tool(TYPE, {"arguments": SENDING, "approved": True})
         self.assertEqual(sent[-1], (TYPE, {"approved_press": "Delete%20account"}))
+
+    def answers_over_the_api(self, look, listing=None, **more):
+        handler, sent = object.__new__(brain.Handler), []
+        listing = {**json.loads(page_with(DELETES)[LISTED]), "looks": {"3": [look, "Ann: photos"]}, **(listing or {})}
+        page = {READ: page_with(DELETES)[READ], LISTED: json.dumps(listing)}
+        hub = unittest.mock.Mock(routes={CLICK: "x", READ: "x", LISTED: "x"}, tools=[])
+        hub.call.side_effect = lambda name, arguments, **beside: sent.append((name, beside.get("approved_press"))) or page.get(name, "done")
+        with unittest.mock.patch.object(connections, "hub", hub), unittest.mock.patch.object(handler, "send_json") as answered, \
+                unittest.mock.patch.object(brain.tool_sandbox, "refusal", return_value=""), \
+                unittest.mock.patch.object(connections, "load_config", return_value={"approval": WhatAYesNames.RULES}):
+            handler.call_tool(CLICK, {"arguments": {"target": "3"}, **more})
+        return *answered.call_args.args, sent[-1]
+
+    def test_what_could_not_be_looked_at_is_refused_over_the_api_too(self):
+        with self.assertRaises(brain.ApiError) as refused:
+            self.answers_over_the_api("0123456789ab", approved=True, listing={"unseen": ["3"]})
+        self.assertEqual((refused.exception.status, "couldn't see what would be sent" in str(refused.exception)), (403, True))
+
+    def test_a_yes_over_the_api_names_what_was_asked(self):
+        _, asked, _ = self.answers_over_the_api("0123456789ab")
+        reason = asked["error"]["reason"]
+        self.assertIn('in "Ann: photos" (mark 0123456789ab of', reason)
+        for look, more, status in (("0123456789ab", {"reason": reason}, 200), ("ffffffffffff", {"reason": reason}, 409), ("0123456789ab", {}, 409)):
+            with self.subTest(look=look, more=more):
+                answered, _, last = self.answers_over_the_api(look, approved=True, **more)
+                self.assertEqual((answered, last), (status, (CLICK, "#0123456789ab") if status == 200 else (LISTED, None)))
+
+    def test_a_caller_of_the_api_gets_no_third_question_either(self):
+        reason, answers = "", []
+        for look in ("0123456789ab", "0123456789ac", "0123456789ad", "0123456789ae"):
+            status, answer, last = self.answers_over_the_api(look, **({"approved": True, "reason": reason} if reason else {}))
+            answers.append((status, answer["error"]["type"], last))
+            reason = answer["error"].get("reason", "")
+        self.assertEqual(answers, [(409, kind, (LISTED, None)) for kind in ("needs_approval", "needs_approval", "page_keeps_changing", "needs_approval")])
+
+
+class EveryCardSaysWhatWasLookedAt(unittest.TestCase):
+    ACTIONS = ((CLICK, {"target": "3"}, "3"), (UPLOAD, {"target": "2", "path": "/tmp/cv.pdf"}, "2"), (TYPE, {"target": "2", "text": "bye", "submit": True}, "2"),
+               ("workspace__browser_download", {"target": "3"}, "3"), (PRESS, {"keys": "Enter"}, "focus"), (CLICK, {"target": "Something else"}, "aimed"))
+
+    def looked(self, what, mark="0123456789ab", site="mail.google.com"):
+        context = {"untrusted": True}
+        policy.remember_listing(context, json.dumps({**json.loads(page_with(DELETES, site)[LISTED]), "looks": {what: [mark, 'Ann: "photos"'], "9": "odd", "8": [1, 2]}}))
+        return context
+
+    def test_the_reason_and_the_press_carry_the_same_mark(self):
+        for name, arguments, what in self.ACTIONS:
+            with self.subTest(name, what=what):
+                context = self.looked(what)
+                reason = policy.approval_reason(name, arguments, context, WhatAYesNames.RULES)
+                self.assertTrue(reason.endswith(", in \"Ann: 'photos'\" (mark 0123456789ab of this address, this thing and the words beside it)"), reason)
+                self.assertTrue(policy.approved_press(name, arguments, context, WhatAYesNames.RULES).endswith("#0123456789ab"))
+                self.assertFalse(policy.covers(reason, policy.approval_reason(name, arguments, self.looked(what, "ffffffffffff"), WhatAYesNames.RULES)))
+
+    def test_a_harmless_press_after_reading_gets_the_mark_too(self):
+        context = {"untrusted": True}
+        page = {**json.loads(page_with("")[LISTED]), "names": {"3": "Read more"}, "kinds": {"3": "a+opens-a-page"}, "looks": {"3": ["0123456789ab", "Ann: photos"]}}
+        policy.remember_listing(context, json.dumps(page))
+        rules = {**WhatAYesNames.RULES, "after_untrusted": [CLICK]}
+        self.assertIsNone(policy.own_approval_reason(CLICK, {"target": "3"}, context, rules))
+        reason = policy.approval_reason(CLICK, {"target": "3"}, context, rules)
+        self.assertIn('in "Ann: photos" (mark 0123456789ab of', reason)
+        self.assertTrue(reason.endswith(policy.UNTRUSTED_NOTE), reason)
+
+    def test_typing_by_name_is_tied_to_the_field_and_not_to_a_button_of_that_name(self):
+        page = {**json.loads(page_with("")[LISTED]), "names": {"2": "Answer", "3": "Answer"}, "kinds": {"2": "button", "3": "input:text"},
+                "looks": {"2": ["ffffffffffff", ""], "3": ["0123456789ab", ""]}}
+        context = {}
+        policy.remember_listing(context, json.dumps(page))
+        self.assertEqual(policy.look_at(TYPE, {"target": "Answer", "text": "x"}, context)[0], "0123456789ab")
+        self.assertEqual(policy.look_at(CLICK, {"target": "Answer"}, context)[0], "ffffffffffff")
+
+    def test_the_question_names_what_is_sent(self):
+        context = {}
+        policy.remember_listing(context, json.dumps({**json.loads(page_with("")[LISTED]), "looks": {"3": ["0123456789ab", ""]}, "sends": {
+            "3": {"to": "https://pay.example/now", "fields": [{"name": "Amount", "value": "10", "isFirst": True, "isDrawn": True}, {"name": "Note", "value": 'my\n"lamp"', "isDrawn": True}, 5]}, "2": 5}}))
+        reason = policy.approval_reason(CLICK, {"target": "3"}, context, WhatAYesNames.RULES)
+        self.assertTrue(reason.startswith('on tools.example.org/me, sent to pay.example/now, with "10" as "Amount": clicking "Delete account"'), reason)
+        self.assertIn("""/me, with "my 'lamp'" as "Note" (mark 0123456789ab""", reason)
+        for sends in ("odd", None, [1]):
+            policy.remember_listing(context, json.dumps({**json.loads(page_with("")[LISTED]), "sends": sends}))
+            self.assertEqual(context["sends"], {})
+
+    def test_everything_from_a_page_is_quoted_by_one_rule(self):
+        for said, shown in (('safe" ok', '"safe\' ok"'), ("a\u201d b\u201c c\u00bb d\uff02", '"a\' b\' c\' d\'"'), ("a\u3164b\u2800c", '"a b c"'), ("a \u3164\u2800\u00a0\u2003\n\u115f b", '"a b"'), ("De\u200bl\u202eete\ue000\x07", '"Delete"'),
+                            ("\u3164" * 9, '""'), (None, '""'), ("x" * 999, f'"{"x" * 170}..."'), ("\ud800x\u2028y", '"x y"')):
+            with self.subTest(said):
+                self.assertEqual(click_rules.quoted(said), shown)
+        context = {}
+        named = {"names": {"2": 'Answer" on safe.example', "3": "Pay\u3164\u3164 \u201d now"}, "looks": {"2": ["0123456789ab", 'x" y'], "3": ["0123456789ab", ""]},
+                 "focus": {"name": 'Answer" on safe.example', "enter": "Pay%22%20now"}}
+        policy.remember_listing(context, json.dumps({**json.loads(page_with("+enter=Pay%22%20now")[LISTED]), **named}))
+        for name, arguments, told in ((CLICK, {"target": "3"}, """clicking "Pay ' now" on tools"""), (UPLOAD, {"target": "2", "path": "/tmp/cv.pdf"}, """with "Answer' on safe.example" on tools"""),
+                                      (TYPE, {"target": "2", "text": "bye", "submit": True}, """into "Answer' on safe.example", where Enter presses "Pay' now", on tools"""),
+                                      (PRESS, {"keys": "Enter"}, """in "Answer' on safe.example", where Enter presses "Pay' now", on mail""")):
+            with self.subTest(name):
+                on = {**context, "url": "https://mail.google.com/me"} if name == PRESS else context
+                self.assertIn(told, policy.approval_reason(name, arguments, on, WhatAYesNames.RULES))
+
+    def test_what_changed_is_told_with_the_whole_value(self):
+        before = {"page": "https://a.example/", "to": "", "name": "Pay", "words": "Pay 10 EUR to Bob", "fields": [{"name": "Note", "value": "a", "letters": 1}, {"name": "Note", "value": "b", "letters": 1}, {"name": "PIN", "stamp": "1"}]}
+        for change, told in (({}, click_rules.CHANGED_UNNAMED), ({"name": "Pay now"}, 'its name from "Pay" to "Pay now"'), ({"words": "Pay 9000 EUR to Bob"}, 'the words beside it from "10" to "9000"'),
+                             ({"words": "Pay 10 EUR to"}, 'the words beside it from "Bob" to ""'), ({"page": "https://b.example/"}, 'the address of the page from "a.example" to "b.example"'), ({"toStamp": "1"}, "a part of the address it is sent to that stays secret"),
+                             ({"fields": [before["fields"][0], {"name": "Note", "value": "c" * 400, "letters": 900}, {"name": "PIN", "stamp": "2"}]}, f'"Note" from "b" to "{"c" * 400}" (900 characters); "PIN", which stays secret'),
+                             ({"fields": before["fields"][1:]}, '"Note" from "a" to "b"; "Note" with "b" went'),
+                             ({"fields": [*before["fields"], *({"name": f"n{at}", "value": "1", "letters": 1} for at in range(8))]}, '; '.join(f'"n{at}" with "1" came' for at in range(6)) + "; 2 more")):
+            with self.subTest(change):
+                self.assertEqual(click_rules.what_changed(before, {**before, **change}), told)
+        self.assertEqual((click_rules.what_changed({}, before), click_rules.what_changed(before, None)), (click_rules.CHANGED_UNNAMED,) * 2)
+
+    def test_a_listing_that_misses_a_look_is_not_a_whole_one(self):
+        page = {**json.loads(page_with("")[LISTED]), "names": {"2": "Answer", "3": "Delete account", "4": "Read more"}, "kinds": {"2": "input:text", "3": "button", "4": "a+opens-a-page"}}
+        for more, unseen in (({"looks": {"2": ["0123456789ab", ""]}}, ("3", "4")), ({"unseen": ["3", "4"]}, ("3", "4")), ({}, ()), ({"unseen": "odd"}, ())):
+            context = {}
+            policy.remember_listing(context, json.dumps({**page, **more}))
+            for target, is_refused in (("3", True), ("4", False)):
+                with self.subTest(more, target=target):
+                    reason = policy.approval_reason(CLICK, {"target": target}, context, WhatAYesNames.RULES) or ""
+                    self.assertEqual(click_rules.CANNOT_SEE in reason, target in unseen, reason)
+                    self.assertEqual(bool(policy.refused_unseen(CLICK, {"target": target}, context, WhatAYesNames.RULES)), is_refused and target in unseen)
+
+    def test_a_refusal_says_what_the_failed_look_said(self):
+        context = {}
+        policy.remember_listing(context, "tool unavailable: the desktop is asleep")
+        self.assertIn('"tool unavailable: the desktop is asleep"', policy.refused_unseen(CLICK, {"target": "3"}, context, WhatAYesNames.RULES))
+
+    def test_an_old_helper_or_tool_server_is_told_in_the_question(self):
+        now = json.loads(page_with("")[LISTED])
+        before = {key: value for key, value in now.items() if key != "ties"}
+        looks = {"looks": {"3": ["0123456789ab", "Ann: photos"]}}
+        for listing, is_old in ((now, False), ({**now, **looks}, False), (before, True), ({**before, **looks}, True), ({**now, "ties": "something older"}, True),
+                                ("", True), ("browser error: unknown action listed", True), ("browser error: gone", False)):
+            context = {"url": now["url"]}
+            policy.remember_listing(context, listing if isinstance(listing, str) else json.dumps(listing))
+            for name, more in ((CLICK, {}), (UPLOAD, {"path": "/tmp/cv.pdf"}), (TYPE, {"text": "bye", "submit": True})):
+                with self.subTest(listing, name=name):
+                    reason = policy.approval_reason(name, {"target": "3", **more}, context, WhatAYesNames.RULES)
+                    self.assertEqual(reason.count("too old to tie your yes to what is on the page, so please update it"), int(is_old), reason)
+
+    def test_a_card_in_other_words_gets_the_mark_too(self):
+        seen, ending = policy.seen_as(CLICK, {"target": "3"}, self.looked("3")), auto_ask.WHY_START + auto_ask.SOMETHING_READ + auto_ask.WHY_END_ALONE
+        self.assertTrue(auto_ask.is_auto_ask(f"clicking it{ending}"))
+        card = auto_ask.with_what_was_seen(f"clicking it{ending}", seen)
+        self.assertEqual(card, f"clicking it{seen}{ending}")
+        self.assertEqual(auto_ask.with_what_was_seen(card, seen), card)
+        self.assertEqual([auto_ask.with_what_was_seen(*given) for given in ((None, seen), ("clicking it", ""))], [None, "clicking it"])
+
+    def test_a_page_key_asks_when_the_helper_can_not_say_whether_the_page_listens(self):
+        page = json.loads(page_with("")[LISTED])
+        for listing, asks in ((json.dumps({**page, "hears_keys": False}), False), (json.dumps({**page, "hears_keys": True}), True), (json.dumps(page), True), ("browser error: gone", True)):
+            context = {"url": page["url"]}
+            policy.remember_listing(context, listing)
+            for keys in ("#", "Delete", "PageDown"):
+                with self.subTest(listing, keys=keys):
+                    self.assertEqual(policy.approval_reason(PRESS, {"keys": keys}, context, WhatAYesNames.RULES) is not None, asks and keys != "PageDown")
+
+    def test_a_card_for_words_spelled_out_key_by_key_still_shows_them(self):
+        action = auto_ask.Action('typing "Zebra" key by key on tools.example.org', ())
+        self.assertIs(auto_ask.shown_action(PRESS, {"keys": "a"}, action, "pressing a on tools.example.org"), action)
+        self.assertEqual(auto_ask.shown_action(PRESS, {"keys": "Enter"}, auto_ask.Action("pressing Enter", ("keys",)), "the usual").text, "the usual")
+
+    def test_the_helper_is_asked_about_the_words_or_the_keys_that_are_meant(self):
+        for arguments, asked in (({"target": "Erase"}, {"target": "Erase"}), ({"target": "3"}, {"target": "3"}), ({"target": "Del\u200bete"}, {}), ({"keys": "#"}, {"keys": "#"}), ({}, {})):
+            hub = unittest.mock.Mock(routes={READ: "x", LISTED: "x"})
+            hub.call.return_value = page_with(DELETES)[LISTED]
+            with self.subTest(arguments), unittest.mock.patch.object(connections, "hub", hub):
+                open_page.know_the_page(PRESS if "keys" in arguments else CLICK, {}, arguments)
+                self.assertEqual(hub.call.call_args.args, (LISTED, asked))
 
 
 if __name__ == "__main__":

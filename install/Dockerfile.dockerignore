@@ -9,7 +9,7 @@
 !brain/fail_case_seeds.json
 !brain/crisis-examples.txt
 !mcp/*.py
-!apps/ios/**
+!apps/start/**
 !apps/authorise/**
 **/.*
 **/tests

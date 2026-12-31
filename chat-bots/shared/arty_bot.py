@@ -1,8 +1,10 @@
 import http.client
 import json
 import logging
+import math
 import os
 import re
+import string
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -15,7 +17,6 @@ HISTORY_STEP_MESSAGES = 4
 BRAIN_TIMEOUT_SECONDS = 900
 UPLOAD_TIMEOUT_SECONDS = 300
 MADE_FILE_TIMEOUT_SECONDS = 120
-SHARED_PLACE_NOTE = "This chat is shared: other people can read Arty's replies here."
 OTHER_PERSON_NOTE = "This message passes on words written by someone other than the owner."
 PASSED_ON_FIELD = "passed_on"
 VOUCHED_FOR_FIELD = "own_words"
@@ -38,8 +39,17 @@ CARD_BUTTONS = (("Allow", "allow"), ("Deny", "deny"))
 CARD_BUTTONS_WHEN_CUT = (("Deny", "deny"),)
 TASK_CARD_KIND = "task"
 PENDING = "pending"
-UNSEEN_CATEGORIES = ("Cc", "Cf")
-KEPT_UNSEEN = "\n\t\u200c\u200d"
+UNSEEN_CATEGORIES = ("Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp", "Zs")
+BLANK_NAME = re.compile(r"(?:FILLER|BLANK|NULL NOTEHEAD|JOINER|VOWEL INHERENT A[AQ]|VARIATION SELECTOR[- ]\w+|OBJECT REPLACEMENT CHARACTER)$")
+KEPT_BLANKS = " \n\t"
+JOINERS = "\u200c\u200d"
+EMOJI_STYLES = "\ufe0e\ufe0f"
+KEYCAP = "\u20e3"
+KEYCAP_LETTER = re.compile(r"[0-9#*]")
+EMOJI = re.compile("[\u00a9\u00ae\u203c\u2049\u2122\u2139\u2194-\u2199\u21a9\u21aa\u231a\u231b\u2328\u23cf\u23e9-\u23fa\u24c2\u25aa\u25ab\u25b6\u25c0"
+                   "\u25fb-\u25fe\u2600-\u27bf\u2934\u2935\u2b05-\u2b07\u2b1b\u2b1c\u2b50\u2b55\u3030\u303d\u3297\u3299\U0001f000-\U0001faff]")
+RIGHT_TO_LEFT_LETTER = "AL"
+VIRAMA = 9
 FENCE = "```"
 FENCE_LINE = re.compile(r"[ \t]*```[^\n`]{0,60}")
 NO_BRAIN = "I couldn't reach my brain, so this isn't answered. It may be switched off. Send it again in a moment."
@@ -49,8 +59,49 @@ BRAIN_LOST = ("I lost my brain in the middle of this answer. It may have done pa
 BRAIN_REFUSED_THE_KEY = "My brain refused my key, so this isn't answered. Check ARTY_API_KEY in config.env."
 BRAIN_TROUBLE = "Something went wrong in my brain, so this isn't answered. Send it again in a moment."
 BUTTON_NO_BRAIN = "I couldn't reach my brain, so I don't know if that counted. Press the button again in a moment."
+SEEN_KINDS = ("image/", "video/")
 NOT_ANSWERS = (NO_BRAIN, BRAIN_SLOW, BRAIN_LOST, BRAIN_REFUSED_THE_KEY, BRAIN_TROUBLE)
 KEY_REFUSED = (401, 403)
+
+YES_WORDS = (r"y|yes|yea|yeah|yep|yup|yes sir|aye|ok|okay|okey|k|kk|sure|alright|all right|right|correct|exactly|fine|great|perfect|cool|absolutely|definitely|"
+             r"of course|sounds good|go on|go ahead|go for it|go|carry on|continue|proceed|keep going|do it|do that|do so|do this|please do|make it so|"
+             r"approved?|confirm(?:ed)?|agreed|send it|post it|publish it|that's fine|that's ok(?:ay)?|works for me|why not|whatever you think|if you (?:want|like)|as you like|warum nicht|wie du meinst|wenn du (?:willst|magst)|"
+             r"ja|jo|jep|jup|joa|jawohl|klar|na klar|alles klar|gerne?|genau|passt|einverstanden|nat\u00fcrlich|sicher|in ordnung|los|leg los|weiter|mach weiter|"
+             r"mach(?:e)?(?: (?:das|es|mal|ruhig|so))+|mach|mach's|tu (?:es|das)|ja bitte|"
+             r"oui|si|s\u00ed|da|\u0434\u0430|sim|tak|evet|hai|\u306f\u3044|\u662f|\u597d|vale|d'accord|"
+             r"yess+|yeahh+|sure thing|certainly|indeed|by all means|sounds (?:great|perfect|fine)|(?:good|great) idea|that(?:'d| would) be (?:great|good|nice|lovely|perfect|helpful)|"
+             r"sehr gerne?|auf jeden fall|selbstverst\u00e4ndlich|unbedingt|perfekt|super|gute idee|das w\u00e4re (?:gut|nett|super|toll)|"
+             r"ouais|bien s\u00fbr|bien sur|\u00e7a marche|(?:vas|allez) y|fais (?:le|\u00e7a)|volontiers|avec plaisir|parfait|entendu|tr\u00e8s bien|bonne id\u00e9e|"
+             r"claro(?: que s[i\u00ed])?|por supuesto|desde luego|adelante|hazlo|dale|venga|de acuerdo|perfecto|muy bien|buena idea|"
+             r"let's (?:do (?:it|this|that)|go)|that works")
+POLITE = (r"please|pls|plz|bitte|thanks(?: a lot| so much)?|thank you(?: (?:so|very) much)?|many thanks|thx|cheers|danke(?: (?:dir|sch\u00f6n|sehr))?|vielen dank|dankesch\u00f6n|"
+          r"merci(?: (?:beaucoup|bien))?|s'il (?:te|vous) pla[i\u00ee]t|stp|svp|(?:muchas )?gracias|por favor|arty")
+WITH_A_YES = rf"{POLITE}|and|und|now|jetzt|then|dann|just|for me|f\u00fcr mich|mal|doch|sofort|you can|you may"
+OPENS_A_YES = r"oh|ah|please|bitte|por favor|s'il (?:te|vous) pla[i\u00ee]t|(?:(?:hey|hi|hello|hallo|ok|salut|hola) )?arty"
+THANKS_AND_A_YES = r"(?:thanks|thank you|cheers|danke|merci|gracias)\W+(?=(?:yes|yeah|yep|ja|oui|si|s\u00ed)\b)"
+SAID_WITH_A_SNEER = re.compile(r"\W*(?:oh\W+)?(?:yeah+|yea|sure)\W+right\W*", re.IGNORECASE)
+FRENCH_HYPHEN = re.compile(r"(?<=\w)-(?=(?:y|le|la|les)\b)", re.IGNORECASE)
+PLAIN_YES_SIGNS = "\U0001f44d\U0001f44c\u2705\u2714\u2611\U0001f197"
+KIND_SIGNS = "\U0001f64f\U0001f44f\U0001f91d\U0001f642\U0001f600\U0001f60a\u2764\U0001f4af\U0001fae1"
+YES_SIGNS = PLAIN_YES_SIGNS + KIND_SIGNS
+SIGNS_BESIDE_A_YES = (YES_SIGNS + "\u2713\U0001f603\U0001f604\U0001f601\u263a\U0001f970\U0001f917\u2665\U0001f9e1\U0001f49b\U0001f49a\U0001f499\U0001f49c\U0001faf6"
+                      "\U0001f389\U0001f38a\U0001f973\U0001f64c\U0001f64b")
+SIGN_ENDINGS = re.compile(rf"(?<=[{SIGNS_BESIDE_A_YES}])(?:[\U0001f3fb-\U0001f3ff]\ufe0f?|\ufe0f)")
+SENT_AS_A_STICKER = re.compile(rf"(?<=[{SIGNS_BESIDE_A_YES}]) ?\(sent as a sticker\)\Z", re.IGNORECASE)
+SPELLED_SIGNS = re.compile(r"[+]1|:(?:\+1|thumbsup|ok_hand|white_check_mark):", re.IGNORECASE)
+WRITTEN_SMILES = re.compile(r"(?:(?<=[\w\s.,!])|\A)(?::-?\)|\^\^)(?=\s|\Z)")
+MARKS_OF_OTHER_LANGUAGES = str.maketrans({"\u2019": "'", "\u3002": ".", "\uff01": "!", "\u2026": "...", "\u00a0": " ", "\u202f": " ", "\u2009": " "})
+OPENING_MARK = re.compile(r"\A\u00a1(?=\w)")
+BETWEEN_TWO_PARTS = re.compile(r"(?<=\w)(?:\s+[-\u2013\u2014]\s+|;\s+)(?=\w)")
+POLITE_IN_BRACKETS = re.compile(r"(?<=\w )\((please|bitte|thanks|thank you|thx|danke)\)", re.IGNORECASE)
+BOLD = re.compile(r"(?<!\w)(\*\*|__|\*)(?![\s*_])([^*_]*)(?<!\s)\1(?!\w)")
+LETTERS_LIKE_OTHERS = "\u0130\u0131\u017f\u212a"
+IS_NO_YES = re.compile(rf"[^\w .,!'\t\r\n{SIGNS_BESIDE_A_YES}]|[_{LETTERS_LIKE_OTHERS}]|(?<!\w)'|'(?!\w)|\A[.,!]")
+A_YES = re.compile(rf"\W*(?:(?:{OPENS_A_YES})\W+|{THANKS_AND_A_YES})*(?:{YES_WORDS})(?:\W+(?:{YES_WORDS}|{WITH_A_YES}))*\W*|[{YES_SIGNS}\s]+", re.IGNORECASE)
+MOST_YES_CHARS = 80
+NOT_SHOWN_YET = math.inf
+YES_TOO_EARLY = ("I didn't count that yes, because you wrote it before my last message was here. If that message asks you something, "
+                 "it is still open, so answer it now.")
 
 log = logging.getLogger("arty-bot")
 
@@ -78,6 +129,23 @@ def is_from_the_last_answer(text: str, history: list) -> bool:
     last = history[-1]["content"] if history and history[-1]["role"] == "assistant" else ""
     words = only_words(text)
     return bool(words) and f" {words} " in f" {only_words(last)} "
+
+
+def plain_words(said: str) -> str:
+    text = SENT_AS_A_STICKER.sub("", SIGN_ENDINGS.sub("", (said or "").translate(MARKS_OF_OTHER_LANGUAGES).strip()))
+    text = FRENCH_HYPHEN.sub(" ", text if not SPELLED_SIGNS.fullmatch(text) else YES_SIGNS[0])
+    text = BETWEEN_TWO_PARTS.sub(", ", WRITTEN_SMILES.sub(" ", OPENING_MARK.sub("", text)))
+    text = BOLD.sub(r"\2", POLITE_IN_BRACKETS.sub(r"\1", text)).strip()
+    return "" if IS_NO_YES.search(text) else text
+
+
+def is_a_yes(said: str) -> bool:
+    text = plain_words(said)
+    return 0 < len(text) <= MOST_YES_CHARS and bool(A_YES.fullmatch(text)) and not SAID_WITH_A_SNEER.fullmatch(text)
+
+
+def is_only_a_yes(prompt: str) -> bool:
+    return is_a_yes(without_quotes(prompt))
 
 
 def as_file_part(file_id: str, name: str, is_own_recording: bool) -> dict:
@@ -159,14 +227,18 @@ def upload_to_brain(base: str, api_key: str, data: bytes, name: str, mime: str) 
         return json.loads(response.read())["id"]
 
 
+def made_file_address(base: str, path: str) -> str:
+    return base + urllib.parse.quote(path, safe=string.punctuation)
+
+
 def send_made_files(base: str, answer: str, send) -> str:
     for link in DOWNLOAD_LINK.finditer(answer):
         name, path = link.group(1) or "file", link.group(3)
         try:
-            with urllib.request.urlopen(f"{base}{path}", timeout=MADE_FILE_TIMEOUT_SECONDS) as response:
+            with urllib.request.urlopen(made_file_address(base, path), timeout=MADE_FILE_TIMEOUT_SECONDS) as response:
                 send(urllib.parse.unquote(name), response.read())
             answer = answer.replace(link.group(0), f"{name} (sent below)")
-        except OSError as error:
+        except NETWORK_ERRORS as error:
             log.error("couldn't send %s: %s", name, error)
     return answer
 
@@ -179,6 +251,10 @@ def multipart(fields: dict[str, str], field: str, name: str, data: bytes, mime: 
     body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{safe_name}\"\r\n"
              f"Content-Type: {mime}\r\n\r\n").encode() + data + f"\r\n--{boundary}--\r\n".encode()
     return body, f"multipart/form-data; boundary={boundary}"
+
+
+def with_a_picture_named(asked: dict, kinds) -> dict:
+    return {**asked, "came_with_a_picture": True} if any(kind.startswith(SEEN_KINDS) for kind in kinds) else asked
 
 
 def answer_card(call, via: str, card_id: str, answer: str) -> tuple[str, dict | None]:
@@ -194,9 +270,34 @@ def answer_card(call, via: str, card_id: str, answer: str) -> tuple[str, dict | 
     return message or (card or {}).get("line") or f"Error {status}", card
 
 
+def joins_its_neighbours(joiner: str, before: str, after: str) -> bool:
+    if not before:
+        return False
+    if joiner == JOINERS[1] and EMOJI.match(after):
+        return before in EMOJI_STYLES or EMOJI.match(before) is not None
+    is_after_a_joining_letter = unicodedata.bidirectional(before) == RIGHT_TO_LEFT_LETTER or unicodedata.combining(before) == VIRAMA
+    return is_after_a_joining_letter and after.isalpha()
+
+
+def can_be_seen(letter: str, before: str, after: str) -> bool:
+    category = unicodedata.category(letter)
+    if letter in KEPT_BLANKS:
+        return True
+    if letter in JOINERS:
+        return joins_its_neighbours(letter, before, after)
+    if letter in EMOJI_STYLES:
+        return EMOJI.match(before) is not None or (KEYCAP_LETTER.match(before) is not None and after == KEYCAP)
+    if category in UNSEEN_CATEGORIES or BLANK_NAME.search(unicodedata.name(letter, "")):
+        return False
+    return not category.startswith("M") or bool(before.strip())
+
+
 def with_unseen_shown(words: str) -> str:
-    return "".join(f"[U+{ord(letter):04X}]" if unicodedata.category(letter) in UNSEEN_CATEGORIES and letter not in KEPT_UNSEEN else letter
-                   for letter in words)
+    shown, before = [], ""
+    for letter, after in zip(words, words[1:] + " "):
+        before = letter if can_be_seen(letter, before, after) else ""
+        shown.append(before or f"[U+{ord(letter):04X}]")
+    return "".join(shown)
 
 
 def is_too_long_to_show(card: dict, most_chars: int) -> bool:

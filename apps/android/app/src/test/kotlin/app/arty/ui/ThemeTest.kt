@@ -80,6 +80,11 @@ class ThemeTokensTest {
     }
 
     @Test
+    fun smallWordsOnTheRedOfTheLiveSignAreReadable() {
+        assertTrue(contrast(ArtyColors.OnSignal, ArtyColors.SignalFill) >= BODY_TEXT_CONTRAST)
+    }
+
+    @Test
     fun linesAndFillsAreMixedFromTheTextColour() {
         for (mixed in listOf(ArtyColors.Line, ArtyColors.LineStrong, ArtyColors.LineControl, ArtyColors.Fill, ArtyColors.FillHover, ArtyColors.FillPress)) {
             assertEquals(ArtyColors.Text.copy(alpha = mixed.alpha), mixed)

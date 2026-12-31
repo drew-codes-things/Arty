@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 import argparse
 import contextlib
+import fcntl
+import json
 import os
+import re
 import secrets
 import signal
 import stat
@@ -10,13 +13,57 @@ from pathlib import Path
 
 MOST_BYTES = 4 * 1024 * 1024
 MOST_SECONDS = 20
+MOST_SECONDS_WAITED = 10
 PRIVATE_FILE = 0o600
 ORDINARY_BITS = 0o777
 TOKEN_BYTES = 8
+PROGRAMS = Path("/proc")
+RUNS_A_FILE = re.compile(r"(?:python[\d.]*|sh|bash|dash)")
+PLAIN_NAME = re.compile(r"[\w.+-]{1,60}", re.ASCII)
 
 
 class Refused(Exception):
     pass
+
+
+class Busy(Exception):
+    pass
+
+
+def name_of_the_program(number: str) -> str:
+    name = (PROGRAMS / number / "comm").read_text(encoding="utf-8", errors="replace").strip()
+    words = (PROGRAMS / number / "cmdline").read_text(encoding="utf-8", errors="replace").split("\0")
+    if RUNS_A_FILE.fullmatch(name) and "-c" not in words:
+        name = next((os.path.basename(word) for word in words[1:] if word and not word.startswith("-")), name)
+    return name if PLAIN_NAME.fullmatch(name) else ""
+
+
+def who_holds(handle) -> str:
+    try:
+        found = os.fstat(handle if isinstance(handle, int) else handle.fileno())
+        place = f"{os.major(found.st_dev):02x}:{os.minor(found.st_dev):02x}:{found.st_ino}"
+        locks = map(str.split, (PROGRAMS / "locks").read_text(encoding="utf-8").splitlines())
+        number = next(words[4] for words in locks if words[1] == "FLOCK" and words[5] == place)
+        name = name_of_the_program(number)
+    except (OSError, AttributeError, IndexError, StopIteration):
+        return ""
+    return f" ({name}, process {number})" if name else ""
+
+
+def give_up(*_) -> None:
+    raise Busy
+
+
+def wait_until_alone(folder: int) -> None:
+    usual = signal.signal(signal.SIGALRM, give_up)
+    signal.alarm(MOST_SECONDS_WAITED)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX)
+    except Busy:
+        raise Busy(who_holds(folder)) from None
+    finally:
+        signal.signal(signal.SIGALRM, usual)
+        signal.alarm(MOST_SECONDS)
 
 
 def content_of(folder: int, name: str) -> bytes:
@@ -25,7 +72,7 @@ def content_of(folder: int, name: str) -> bytes:
         details = os.fstat(descriptor)
         if not stat.S_ISREG(details.st_mode):
             raise Refused("it is not a plain file")
-        if details.st_nlink != 1:
+        if details.st_nlink > 1:
             raise Refused("it has a second name")
         if details.st_uid not in (os.fstat(folder).st_uid, os.geteuid()):
             raise Refused("it belongs to someone else")
@@ -62,21 +109,41 @@ def save(folder: int, name: str, content: bytes, mode: int) -> None:
         raise
 
 
+def set_one(folder: int, name: str, setting: str, value) -> None:
+    settings = json.loads(content_of(folder, name))
+    if not isinstance(settings, dict):
+        raise Refused("it holds no settings")
+    save(folder, name, (json.dumps({**settings, setting: value}, indent=2, ensure_ascii=False) + "\n").encode(), mode_now(folder, name))
+
+
 def main(arguments: list[str]) -> int:
-    parser = argparse.ArgumentParser(prog="arty-settings-file", description="Read or save a settings file in a folder that another account may write in.")
-    parser.add_argument("action", choices=("read", "save"))
+    parser = argparse.ArgumentParser(prog="arty-settings-file", description="Read, save or change a settings file in a folder that another account may write in.")
+    parser.add_argument("action", choices=("read", "save", "set"))
     parser.add_argument("path", type=Path)
+    parser.add_argument("setting", nargs="?", help="for set: the name of the setting")
+    parser.add_argument("value", nargs="?", help="for set: its new value as JSON")
+    parser.add_argument("--lock-held", action="store_true", help="for a caller that has locked the folder itself")
     parser.add_argument("--mode", type=lambda text: int(text, 8), help="such as 600; without it the file keeps its mode")
     options = parser.parse_args(arguments)
+    if (options.action == "set") is (options.value is None):
+        parser.error("set needs the name of a setting and its value, read and save take neither")
     content = sys.stdin.buffer.read() if options.action == "save" else b""
     signal.alarm(MOST_SECONDS)
     try:
         folder = os.open(options.path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        if options.action != "read" and not options.lock_held:
+            wait_until_alone(folder)
+        if options.action == "set":
+            set_one(folder, options.path.name, options.setting, json.loads(options.value))
+            return 0
         if options.action == "save":
             save(folder, options.path.name, content, mode_now(folder, options.path.name) if options.mode is None else options.mode)
             return 0
         content = content_of(folder, options.path.name)
-    except (OSError, Refused) as error:
+    except Busy as error:
+        print(f"Another program{error} is changing Arty's settings file right now, so nothing was changed. Try again in a moment.", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, RecursionError, Refused) as error:
         print(f"{options.path} can't be used as a settings file: {error}", file=sys.stderr)
         return 1
     signal.alarm(0)

@@ -12,6 +12,8 @@
 
 ## The Quick Way: Scan the Link Code
 
+Without Arty Desktop, Arty's own [start page](easy-install.md#the-start-page) at `/start` shows the same code.
+
 1. On the computer, open **Arty Desktop**, then its tray menu (the Arty icon by the clock) and choose **Link a
    phone…**. Arty's window shows a QR code and the list of phones already linked.
 2. On the phone, open Arty and tap **Scan QR code**:
@@ -20,8 +22,7 @@
    - **iPhone**: on the first screen. If Arty is already set up, use **More > Forget the keys on this iPhone**
      first. Allow the camera when asked.
 3. **Android** asks "Link this phone with Arty at *address*?". Check it's your Arty, then tap **Link**. The
-   **iPhone** links straight away, because it only talks to the place it was opened from.
-   The **iPhone app** ([apps/ios-native](../apps/ios-native/README.md)) asks like Android, tries the home address when
+   **iPhone app** ([apps/ios-native](../apps/ios-native/README.md)) asks the same, tries the home address when
    Cloudflare stops it, and keeps the key in the Keychain.
 4. Arty's window says **Linked** with the phone's name, and the phone is in the **Linked phones** list. Tap **Done**.
 
@@ -37,8 +38,8 @@
 - If the computer reaches Arty through Cloudflare, Arty hands the phone the Cloudflare service token only after
   the phone has proved it scanned the code. The token is never in the QR code.
 
-Where the key is kept: on Android, encrypted with a key that never leaves the phone's Keystore; on the iPhone, in the
-Home Screen app's own storage, as before.
+Where the key is kept: on Android, encrypted with a key that never leaves the phone's Keystore; on the iPhone, in
+its Keychain.
 
 ### Removing a phone
 
@@ -67,14 +68,13 @@ Without that rule:
 
 - **Android** tries the public address, and when Cloudflare stops it, tries the home address in the code instead.
   So linking works on your home Wi-Fi, and the phone still saves the public address for later.
-- **iPhone** can only link through the address it was opened from, so it needs the rule, or open Arty from the home
-  address on your home Wi-Fi to link.
+- **iPhone** does the same.
 
 ## Typing Them In Instead
 
 Choose **Enter details manually**. **Where do I find these?** under the fields gives this list in short.
 
-### Brain address (Android only)
+### Brain address
 
 - Away from home: `https://arty.<your domain>`, the hostname routed through the tunnel ([cloudflare.md](cloudflare.md)).
 - Home network only: `http://<AI_ADDRESS>:8081`.
@@ -116,7 +116,7 @@ card with exactly what will happen, and nothing happens until you press the butt
 | Ask | Android | iPhone |
 |---|---|---|
 | "Text Sam saying I'm running late" | Card shows the words. You pick Sam from your own contacts on the card (or **Pick from contacts**), then **Send**. The first time, Android asks to let Arty send texts; say no and Messages opens filled in instead | Card shows the words; **Open Messages** opens them, and you pick who in Messages |
-| "Set an alarm for 7am" | Card shows the time and label; **Set alarm** sets it in the Clock app | Not possible from a Home Screen app: Arty says so |
+| "Set an alarm for 7am" | Card shows the time and label; **Set alarm** sets it in the Clock app | Not possible from the iPhone app: Arty says so |
 | "Set a timer for 10 minutes" | Card shows the length; **Start timer** | Not possible: Arty says so |
 | "Open Spotify" | Card lists the matching apps on the phone; pick one, then **Open** | Not offered |
 | "Call Mum" | Opens the dialler; you press call | Opens the call for a number |

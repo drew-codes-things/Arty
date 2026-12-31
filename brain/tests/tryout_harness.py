@@ -116,6 +116,7 @@ class TryoutTurns(ScriptedEngine):
             self.bodies.append(body)
             return real_reply(body, *rest, **named)
         self.enterContext(unittest.mock.patch.object(agent_loop, "model_reply", side_effect=recorded_reply))
+        self.addCleanup(isolated_state.wait_for_the_late_saving)
 
     def pinged_with(self, title, message, *_):
         self.pinged.append((title, message))

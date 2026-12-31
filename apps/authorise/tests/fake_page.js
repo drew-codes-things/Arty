@@ -9,6 +9,7 @@ export class FakeElement {
   append(child) { this.children.push(child); }
   replaceChildren(...children) { this.own = ""; this.children = children; }
   focus() { FakeElement.focused = this; }
+  querySelector(tag) { return this.all(tag)[0] ?? null; }
   all(tag) { return this.children.filter((child) => child instanceof FakeElement).flatMap((child) => [...(child.tag === tag ? [child] : []), ...child.all(tag)]); }
 }
 

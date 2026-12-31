@@ -68,7 +68,7 @@ class TheServersBrowser(unittest.TestCase):
     def test_the_page_script_and_the_brain_find_the_same_acting_words(self):
         rules = agent.click_rules
         texts = [*sorted(rules.ACTING_WORDS), *rules.ACTING_PARTS, *(f"{word[0]} {' '.join(word[1:])}" for word in rules.COMMIT_WORDS),
-                 "D\u0435l\u0435t\u0435", "\uff24elete", "De\u200blete", "Log this device out", "Log about", "Check out", "Sign\u2011out", "Read more", "Pay\u00eda",
+                 "D\u0435l\u0435t\u0435", "\uff24elete", "De\u200blete", "Log this device out", "Log about", "Check out", "Sign\u2011out", "Read more", "Pay\u00eda", "BuyNow", "buynow", "BUYNow", "D\u0435leteIt", "YouTube", "iPhone", "\u8cb7\u3046", "How it knows", "snow", "\u01c5x",
                  "\u1d05\u1d07\u029f\u1d07\u1d1b\u1d07", "\u8a73\u7d30", "Stra\u00dfe", "frobnicate it", "no frobnicating", "", "1234", "book club", "ta bort"]
         seen = self.browser.run(f"((askingWords) => {{ {agent.NAMES_JS} return {json.dumps(texts)}.map(text => !!actIn(text)); }})({json.dumps([press_table.OWNER_WORD])})")
         self.assertEqual(dict(zip(texts, seen, strict=True)), {text: rules.tells_an_act(text, [press_table.OWNER_WORD]) for text in texts})
@@ -79,6 +79,66 @@ class TheServersBrowser(unittest.TestCase):
         for around, outcome in ((inside, GOES_AHEAD), (press_table.form(press_table.SEARCH_FIELD, f"{hidden}<button>Search</button>", "method=post"), ASKS), (f"<div onclick='act()'>{inside}</div>", ASKS)):
             with self.subTest(around):
                 self.assertEqual(bool(self.reason(press_table.Press(around, outcome, SUBMIT), RULES)), outcome == ASKS)
+
+    def test_a_script_on_a_parent_makes_a_link_ask(self):
+        around = press_table.Press(f"<p>{press_table.link('Read more')}</p>", ASKS)
+        for script in ("0", *press_table.SCRIPTS_ON_A_PARENT):
+            with self.subTest(script):
+                self.browser.open("index.html")
+                self.browser.run(f"{press_table.put_on_the_page(around)}; {script}")
+                self.browser.run(f"({agent.MARK_SCRIPTS_JS})()")
+                self.assertEqual("opens-a-page" in self.on_it("(el, askingWords) => {" + agent.NAMES_JS + "return pressKind(el); }"), script == "0")
+        self.browser.open("index.html")
+        self.browser.run(press_table.STAYS_ON_THE_PAGE)
+
+    def links_that_ask(self, html, script):
+        self.browser.open("index.html")
+        self.browser.run(f"{press_table.put_on_the_page(press_table.Press(html, ASKS))}; {script}")
+        self.browser.run(f"({agent.MARK_SCRIPTS_JS})()")
+        items = self.browser.run(f"({agent.LIST_ELEMENTS_JS.strip()})({json.dumps([agent.ELEMENT_LIMIT, WORDS])})")
+        found = [item for item in items if item["name"].startswith("Story")]
+        self.assertEqual(len(found), 6)
+        return sum(agent.click_rules.click_asks(item["name"], item["kind"], WORDS) for item in found)
+
+    def test_a_script_on_the_root_of_the_page_does_not_make_its_links_ask(self):
+        for name, (html, script) in press_table.PAGES_BUILT_BY_SCRIPTS.items():
+            with self.subTest(name):
+                self.assertEqual(self.links_that_ask(html, script), 0)
+        for script in press_table.SCRIPTS_ON_THE_ROOT:
+            with self.subTest(script):
+                self.assertEqual(self.links_that_ask(press_table.SIX_LINKS, script), 0)
+        self.browser.open("index.html")
+        self.browser.run(press_table.STAYS_ON_THE_PAGE)
+
+    def test_a_script_between_a_link_and_its_list_or_the_root_makes_it_ask(self):
+        react = press_table.PAGES_BUILT_BY_SCRIPTS["React"][0]
+        for html, scripts in ((react, press_table.SCRIPTS_BELOW_THE_ROOT), (press_table.LIST_OF_LINKS, press_table.IN_A_LIST)):
+            for name, (asking, script) in scripts.items():
+                with self.subTest(name):
+                    self.assertEqual(self.links_that_ask(html, script), asking)
+        self.browser.open("index.html")
+        self.browser.run(press_table.STAYS_ON_THE_PAGE)
+
+    def test_thousands_of_buttons_in_one_place_are_looked_at_quickly(self):
+        looks = f"(() => {{ const look = {agent.NAMES_NOW_JS.strip()}; return Math.min(...[1, 2, 3].map(() => {{ const start = performance.now(); look([]); return performance.now() - start; }})); }})()"
+        for name, html in press_table.MANY_BUTTONS.items():
+            with self.subTest(name):
+                self.browser.run(f"document.body.innerHTML = {json.dumps(html)}; document.body.offsetHeight")
+                self.browser.run(f"({agent.LIST_ELEMENTS_JS.strip()})({json.dumps([agent.ELEMENT_LIMIT, WORDS])})")
+                self.assertLess(self.browser.run(looks), press_table.MOST_MILLISECONDS)
+
+    def test_reading_asks_as_little_as_when_it_was_reviewed(self):
+        for name, html, count, asked in press_table.READING:
+            with self.subTest(name):
+                self.browser.open("index.html")
+                self.browser.run(f"{press_table.put_on_the_page(press_table.Press(html, ASKS))}; {press_table.LISTENS_ON_ITS_BODY}")
+                self.browser.run(f"({agent.MARK_SCRIPTS_JS})()")
+                items = self.browser.run(f"({agent.LIST_ELEMENTS_JS.strip()})({json.dumps([agent.ELEMENT_LIMIT, WORDS])})")
+                asks = [item["name"] for item in items if agent.click_rules.click_asks(item["name"], item["kind"], WORDS) and not agent.click_rules.is_field(item["kind"])]
+                self.assertEqual(len(items), count)
+                self.assertLessEqual(abs(len(asks) - asked), press_table.MOST_MORE, asks)
+        self.browser.open("index.html")
+        self.browser.run(press_table.STAYS_ON_THE_PAGE)
 
     def done_by_the_helper(self, press, listed_as=None, **beside):
         helper, page = agent.Browser(), RealPage(self.browser)

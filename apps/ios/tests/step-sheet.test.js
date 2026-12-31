@@ -4,7 +4,7 @@ import { beforeEach, test } from "node:test";
 
 class FakeElement {
   constructor(tag) {
-    Object.assign(this, { tag, children: [], attributes: {}, listeners: {}, textContent: "", hidden: false, parent: null, className: "", dataset: {}, scrollTop: 0, scrollHeight: 0 });
+    Object.assign(this, { tag, children: [], attributes: {}, listeners: {}, hidden: false, parent: null, className: "", dataset: {}, value: "", scrollTop: 0, scrollHeight: 0 });
     this.style = { setProperty() {} };
   }
   setAttribute(name, value) { this.attributes[name] = value; }
@@ -26,7 +26,9 @@ class FakeElement {
   }
   querySelectorAll() { return descendants(this).filter((element) => element.tag === "button" || element.tag === "a" || element.attributes.tabindex === "0"); }
   focus() { document.activeElement = this; }
-  get text() { return [this.textContent, ...this.children.map((child) => (typeof child === "string" ? child : child.text))].join(""); }
+  get textContent() { return this.children.map((child) => (typeof child === "string" ? child : child.textContent)).join(""); }
+  set textContent(value) { this.children = value === "" ? [] : [String(value)]; }
+  get text() { return this.textContent; }
 }
 
 function descendants(element) {
@@ -271,10 +273,88 @@ test("a running sheet left open is not settled with the reply of another chat", 
 });
 
 test("the seconds go on from the brain's own count when the app comes back", async () => {
-  const { view, finish } = await viewWith([{ ...running, ms: 40000 }]);
-  view.updateElapsed();
-  assert.equal(view.messageList.querySelector(".thinking .elapsed").textContent, "Thinking... 40s");
+  const { view, tell, finish } = await viewWith([]);
+  view.turn.line.since -= 1000;
+  tell({ ...running, ms: 40000 });
+  assert.equal(view.messageList.querySelector(".thinking .elapsed").textContent, "Searching the web... 40s");
   await finish({ failed: true, text: "gone" });
+});
+
+const workingLine = (view) => view.messageList.querySelector(".thinking .elapsed");
+const later = (label) => ({ steps: [SEARCH, { id: 3, kind: "read", label, state: "running", start_ms: 0, ms: null }], ms: 9000 });
+
+test("the line says the step, follows it after a moment without a new poll, and ends at once", async () => {
+  const { view, tell, finish } = await viewWith([]);
+  view.turn.line.since -= 1000;
+  tell({ ...running, ms: 9000 });
+  assert.equal(workingLine(view).textContent, "Searching the web... 9s");
+  assert.doesNotMatch(workingLine(view).textContent, /lighthouse/);
+  tell(later("Reading a page"));
+  view.render();
+  assert.equal(workingLine(view).textContent, "Searching the web... 9s");
+  await new Promise((resolve) => { setTimeout(resolve, 760); });
+  assert.match(workingLine(view).textContent, /^Reading a page\.\.\. \d+s$/);
+  tell(later("Reading another page"));
+  await finish({ failed: false, text: "In Jeddah.", toolsUsed: [], arty: { model: "m", timeline: finished } });
+  assert.equal(workingLine(view), null);
+  assert.match(view.stepsButton("1").text, /^Thought for 12s/);
+});
+
+test("the seconds are counted whole, as in the other apps", async () => {
+  const { view, finish } = await viewWith([]);
+  view.turn.started = Date.now() - 9600;
+  view.updateElapsed();
+  assert.match(workingLine(view).textContent, /\.\.\. 9s$/);
+  await finish({ failed: true, text: "gone" });
+});
+
+test("the wait for the next label is called off by newer steps and by the end of the reply", async () => {
+  const { view, tell, finish } = await viewWith([running]);
+  const calledOff = [];
+  const clear = globalThis.clearTimeout;
+  globalThis.clearTimeout = (timer) => { calledOff.push(timer); clear(timer); };
+  try {
+    const first = view.nextLabel;
+    tell(later("Reading a page"));
+    assert.ok(calledOff.includes(first));
+    const second = view.nextLabel;
+    await finish({ failed: true, text: "gone" });
+    assert.ok(calledOff.includes(second));
+  } finally {
+    globalThis.clearTimeout = clear;
+  }
+});
+
+test("a screen reader never gets the seconds, and the words are written again only when they change", async () => {
+  for (const timelines of [[], [running]]) {
+    const { view, finish } = await viewWith(timelines);
+    const [words, seconds] = workingLine(view).children;
+    const [written] = words.children;
+    let writes = 0;
+    Object.defineProperty(words, "textContent", { get: () => written, set: () => { writes += 1; } });
+    view.updateElapsed();
+    assert.equal(writes, 0);
+    assert.equal(seconds.getAttribute("aria-hidden"), "true");
+    assert.match(seconds.textContent, /^ \d+s$/);
+    await finish({ failed: true, text: "gone" });
+  }
+});
+
+test("a list that comes back empty leaves the plain line, and stopping says so without seconds", async () => {
+  const { view, tell, finish } = await viewWith([running]);
+  tell({ steps: [], ms: 9000 });
+  assert.equal(view.stepsButton("running"), null);
+  view.turn.isStopping = true;
+  view.updateElapsed();
+  assert.equal(workingLine(view).textContent, "Stopping...");
+  await finish({ failed: true, text: "gone" });
+});
+
+test("a long label is cut while the seconds and the arrow stay", () => {
+  const css = readFileSync(new URL("../app.css", import.meta.url), "utf8");
+  assert.match(css, /\.elapsed-words \{[^}]*min-width: 0;[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/);
+  assert.match(css, /\.elapsed-seconds \{[^}]*flex: none;/);
+  assert.match(css, /\.steps-line \{[^}]*max-width: 100%;/);
 });
 
 test("the lines of the sheet grow with the text", () => {

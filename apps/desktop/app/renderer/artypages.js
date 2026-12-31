@@ -6,14 +6,14 @@ const PAGE_TIMEOUT_MS = 45000;
 const NO_CONNECTION = 0;
 const NO_WORDS = 'Arty’s server sent an answer this app doesn’t understand.';
 
-function pageError(status, message, answer) {
-  return Object.assign(new Error(message), { status, answer });
+function pageError(status, message, answer, neverSent = false) {
+  return Object.assign(new Error(message), { status, answer, ...(neverSent ? { neverSent } : {}) });
 }
 
 async function refusalOf(response) {
   const answer = await response.json().catch(() => null);
   const status = answer?.unreached ? NO_CONNECTION : response.status;
-  return pageError(status, answer?.error?.message || `Arty’s server answered ${response.status}.`, answer);
+  return pageError(status, answer?.error?.message || `Arty’s server answered ${response.status}.`, answer, answer?.unsent === true);
 }
 
 class BrainPages {
@@ -33,7 +33,7 @@ class BrainPages {
     try {
       response = await api(path.replace(BRAIN_ROOT, ''), { method, headers: sent, ...body, signal: AbortSignal.timeout(timeoutMs) });
     } catch (error) {
-      throw pageError(NO_CONNECTION, `Can’t reach Arty’s local service: ${error.message}`);
+      throw pageError(NO_CONNECTION, `Can’t reach Arty’s local service: ${error.message}`, undefined, error.neverSent === true);
     }
     if (!response.ok) throw await refusalOf(response);
     return response;
@@ -72,12 +72,28 @@ class BrainPages {
     return this.request('PUT', `/v1/online-models/${encodeURIComponent(provider)}/trust`, change);
   }
 
+  startCheckUp(model) {
+    return this.request('POST', '/v1/models/check-up', { model });
+  }
+
   extraRuntimes(model) {
     return this.request('GET', `/v1/engine/extra-runtimes${model ? `?model=${encodeURIComponent(model)}` : ''}`);
   }
 
   changeExtraRuntimes(change) {
     return this.request('POST', '/v1/engine/extra-runtimes', change);
+  }
+
+  engineModels() {
+    return this.request('GET', '/v1/engine/models');
+  }
+
+  modelDownload() {
+    return this.request('GET', '/v1/engine/models/download');
+  }
+
+  changeEngineModels(change) {
+    return this.request('POST', '/v1/engine/models', change);
   }
 
   async settingsVersions() {

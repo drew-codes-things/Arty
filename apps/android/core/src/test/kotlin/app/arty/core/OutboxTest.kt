@@ -10,6 +10,13 @@ class OutboxTest {
     private fun failure(status: Int, neverSent: Boolean = false) = ArtyException(status, "failed", neverSent = neverSent)
 
     @Test
+    fun `only a change that may have reached the brain may have arrived`() {
+        assertFalse(Outbox.mayHaveArrived(failure(0, neverSent = true)))
+        for (status in listOf(0, 502, 504, 520, 524)) assertTrue(Outbox.mayHaveArrived(failure(status)), "status $status")
+        for (status in listOf(409, 500, 503)) assertFalse(Outbox.mayHaveArrived(failure(status)), "status $status")
+    }
+
+    @Test
     fun `the wait before each retry grows and then stops growing`() {
         assertEquals(listOf(2_000L, 5_000L, 15_000L, 30_000L, 60_000L, 60_000L, 60_000L), listOf(1, 2, 3, 4, 5, 6, 40).map(Outbox::backoffMs))
         assertEquals(0L, Outbox.backoffMs(0))
@@ -34,6 +41,16 @@ class OutboxTest {
     @Test
     fun `a refusal from the brain is a real error and not an outbox case`() {
         for (status in listOf(400, 401, 403, 404, 413, 500)) assertNull(Outbox.classifyFailure(failure(status), 0L), "status $status")
+    }
+
+    @Test
+    fun `a message that may not go later is shown as unsent instead of waiting, a real error stays one`() {
+        for (error in listOf(failure(0, neverSent = true), failure(429), failure(503), failure(502), failure(0))) {
+            assertEquals(Delivery.UNSURE, Outbox.classifyFailure(error, 0L, mayGoLater = false), "status ${error.status}")
+            assertEquals(Outbox.classifyFailure(error, 0L), Outbox.classifyFailure(error, 0L, mayGoLater = true), "status ${error.status}")
+        }
+        assertNull(Outbox.classifyFailure(failure(403), 0L, mayGoLater = false))
+        assertFalse(Outbox.isDue(Outbox.afterFailure(null, Delivery.UNSURE, now = 0L), now = Long.MAX_VALUE))
     }
 
     @Test

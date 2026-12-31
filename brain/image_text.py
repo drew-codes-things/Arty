@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 import media
+import picture_command
 
 TEXT_EDGE = 1600
 TESSERACT_TIMEOUT_SECONDS = 90
@@ -30,7 +31,7 @@ def read_with_tesseract(path: str) -> str:
     media.refuse_scripted_image(path)
     with tempfile.TemporaryDirectory() as scratch:
         picture = Path(scratch) / "text.png"
-        media._run(["magick", f"{path}[0]", "-auto-orient", "-resize", f"{TEXT_EDGE}x{TEXT_EDGE}>", str(picture)], 120, "Reading the image")
+        media._run(picture_command.words(f"{path}[0]", "-auto-orient", "-resize", f"{TEXT_EDGE}x{TEXT_EDGE}>", str(picture)), 120, "Reading the image")
         result = media._run(["tesseract", str(picture), "stdout", "--psm", "3"], TESSERACT_TIMEOUT_SECONDS, "Reading the text with OCR")
     return result.stdout.strip()
 

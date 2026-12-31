@@ -61,6 +61,7 @@ settings in an extra file with `sudo systemctl edit brain.service`.
 | Use another port | `sudo ./install/install.sh --port 9000` |
 | See how it stands | `sudo arty-install status` |
 | Get a new setup code | `sudo arty-install setup` |
+| Let the apps change Arty's settings, or stop that | `sudo arty-install apps on` or `apps off` ([what that means](settings-in-apps.md#switching-it-on)) |
 | See the key for the apps | `sudo arty-install key` |
 | Prove that Arty can't read your home folder | `sudo arty-install check` |
 | See what a removal would do | `sudo arty-install remove --dry-run` |
@@ -72,7 +73,8 @@ can be unknown until you say yes.
 
 ## macOS
 
-**This part was tested only against a made-up Mac so far, not on a real one.** Look at the steps first.
+**This part was tested only against a made-up Mac so far, not on a real one.** All of it, with the home network and the optional parts, is
+UNVERIFIED on a real Mac. The steps to try it there are in [tests/mac_try.md](../tests/mac_try.md). Look at the steps first.
 
 You need Python 3.12 or newer from [python.org](https://www.python.org/downloads/macos/), which installs it for everybody. The one
 from Homebrew changes its place with every update, so it isn't used. That Python knows no certificates of websites until you run its own command once,
@@ -97,13 +99,35 @@ The first command prints every step, with the exact commands, and changes nothin
 | The service | `/Library/LaunchDaemons/home.arty.brain.plist` |
 | The account | `_arty`: hidden, without a shell, a home or a password |
 | The rules | `/Library/Arty/sandbox.sb` closes `/Users`, `/Volumes` and root's home to the service, whatever the rights of a folder there are |
-| The command for later | `sudo /Library/Arty/arty-install`, with `status`, `check`, `setup`, `key` or `remove` |
+| The command for later | `sudo /Library/Arty/arty-install`, with `status`, `check`, `setup`, `key`, `apps`, `reach`, `parts` or `remove` |
 
 An update or a removal stops the service, then ends the helpers that macOS itself started for the account `_arty` (such as `cfprefsd`), with
 `launchctl bootout user/<its number>`. If something of the account still runs a minute later, it stops there and changes nothing more.
 
 macOS calls the program that applies the rules, `sandbox-exec`, outdated. If a later macOS drops it, the service doesn't start,
 instead of starting without the rules. The log isn't shortened by itself.
+
+| To | Run |
+|---|---|
+| See what runs, what doesn't and what to do about it | `sudo /Library/Arty/arty-install status` |
+| Prove that Arty can't read your home folder | `sudo /Library/Arty/arty-install check` |
+| Let your home network reach Arty | `sudo /Library/Arty/arty-install reach home` ([what that means](#who-can-reach-it)) |
+| Close it again | `sudo /Library/Arty/arty-install reach machine` |
+| See the optional parts | `sudo /Library/Arty/arty-install parts` |
+| Add one | `sudo /Library/Arty/arty-install parts documents` (or `pictures`, `sound`) |
+
+**Optional parts on a Mac** are packages of [Homebrew](https://brew.sh). The installer never installs Homebrew: without it, it says so and changes nothing.
+After your yes it runs Homebrew as the owner of Homebrew's folder, not as root, with its usage statistics switched off. From then on Arty's account also
+runs programs from that folder, `/opt/homebrew/bin` or `/usr/local/bin`, so whoever can change that folder can change what Arty runs.
+The size isn't known before the download. If Homebrew has no ready-made package for your macOS, it may build it, which can take hours.
+
+| Part | On a Mac |
+|---|---|
+| `documents`, `pictures`, `sound` | From Homebrew. A damaged or hostile PDF is stopped by a time limit only: the memory limit on Linux comes from a program that macOS doesn't have |
+| Long-term memory and the tool servers | Not yet: they need a second service with its own keys, which only the full setup makes, with systemd |
+| Private web search | Not yet: SearXNG runs in Docker here, and on a Mac that needs Docker Desktop, which Arty doesn't use so far |
+| Speech to text and voice | Not yet: they are services of the full setup, made with systemd |
+| Code checking | No: it locks code up with systemd and runs on a second machine |
 
 ## Windows
 
@@ -129,7 +153,7 @@ py install\arty_install.py
 | The service | `ArtyBrain`, with one privilege left of all that Windows gives |
 | The account | `NT SERVICE\ArtyBrain`, which Windows makes for this one service. It has no password and nobody can log in with it |
 | Its rights | It may change its own folders in `data` and read the program. Nothing else on the disk gets new rights |
-| The command for later | `cmd /c "C:\Program Files\Arty\arty-install.cmd"`, in PowerShell and in cmd, with `status`, `check`, `setup`, `key` or `remove` |
+| The command for later | `cmd /c "C:\Program Files\Arty\arty-install.cmd"`, in PowerShell and in cmd, with `status`, `check`, `setup`, `key`, `apps` or `remove` |
 
 An install or an update stops the service first and looks for links after that. A link anywhere in Arty's folders stops it before any right is
 changed, because Windows passes rights on to all that is in a folder. If one shows up while the service stops, the service stays stopped: move the link away and run it again.
@@ -192,6 +216,7 @@ everything of yours in the volume `arty_arty-data`. No key is in the image: they
 - **Optional parts:** add `ARTY_PARTS=documents pictures sound` (or some of them) to `.env`, then
   `docker compose up -d --build`. In `.env` they are remembered for the next update.
 - **The key for the apps:** `docker compose exec arty python3 brain/setup_code.py key`.
+- **Changing settings from the apps:** `docker compose exec arty python3 brain/setup_code.py apps on`, or `apps off`.
 
 **How long it takes.** One run on 24 December 2026, on a busy computer with 12 processor threads and a fast line, with nothing of
 it downloaded before. The model was a stand-in that answers at once, so the speed of your engine comes on top. Nobody has timed the
@@ -201,7 +226,7 @@ reading and typing, or the installers for Linux, macOS and Windows.
 |---|---|
 | Look up the digest | 1.1 seconds |
 | `docker compose up -d --build`, with the download of Python | 12.3 seconds |
-| From "Finish and start Arty" until the web app opens | 6.8 seconds |
+| From "Finish and start Arty" until Arty answers | 6.8 seconds |
 | Remove everything | 1.8 seconds |
 
 The copy of this repository came from the same computer in that run, so the time of `git clone` isn't in the list.
@@ -221,15 +246,25 @@ ssh -L 8081:127.0.0.1:8081 you@<your machine>
 2. **The engine:** its address, and its key if it has one, on your network or online.
 3. **The model:** the ones the engine offers, with an estimate of what suits this machine. Arty then really asks it
    something and checks whether it can use tools. If the engine offers [extra runtimes](settings-in-apps.md#extra-runtimes),
-   one line links to their page.
+   one line says where the apps show them.
 4. **Optional parts:** what each gives, its size and what it needs. The pages install nothing: they show the command.
+5. **Finish:** a summary, and one question: whether [Arty's settings may be changed from the apps](settings-in-apps.md#switching-it-on).
+   It stays off unless you choose "Allow it". Running the setup again shows what you have and keeps it unless you choose otherwise. [One command](settings-in-apps.md#switching-it-on) changes it later.
 
-The last page shows the key for the apps, only once, and names the command that shows it again. The iPhone web app is at `/ios/`, and Arty Desktop takes the address and the key.
-
-To ask your first question right away, open `http://127.0.0.1:8081/ios/` in the browser of the same computer: the web app works there too.
-Choose "Enter details manually", paste the key under "App key", leave the two Cloudflare fields empty and choose "Connect".
+The last page shows the key for the apps, only once, and names the command that shows it again. It links to the start page.
 
 An online service gets only what [Online models](online-models.md) lets out.
+
+## The Start Page
+
+Open `http://127.0.0.1:8081/start` in the browser of the same computer. It says that Arty is running and does two things:
+
+- **Ask a test question.** Paste the key under "App key", choose "Continue", type a question and choose "Ask". The answer shows below it. When the
+  engine is off or has no model, the page says that no model is ready. The question is an ordinary chat turn, so it is kept in the chat history.
+- **Connect your devices.** The address to give each app, and with "Show the QR code" the code a phone scans. That code holds no key and works once, for
+  two minutes. It shows only at an address a phone can reach, so [open Arty to your home network](#who-can-reach-it) first and use the page at that address.
+
+The key stays in that browser until you choose "Forget the key in this browser". Without it the page shows nothing about your machine, your models or you.
 
 ## Who Can Reach It
 
@@ -238,10 +273,24 @@ Only the machine itself. Opening it to your home network is your choice:
 - **Linux:** `sudo arty-install reach home`, and `sudo arty-install reach machine` to close it again.
 - **Docker:** change `127.0.0.1:` in front of the port in `install/compose.yaml` to your machine's own address.
   Finish the setup pages first. Then run `docker compose up -d`. From then on, open Arty at that address on the machine itself too.
-- **macOS and Windows:** not yet.
+- **macOS:** `sudo /Library/Arty/arty-install reach home`, and `sudo /Library/Arty/arty-install reach machine` to close it again. UNVERIFIED on a real Mac.
+- **Windows:** not yet.
 
-On the phone, the address is then `http://<the machine's address>:8081`. Choose "Enter details manually" there: over plain http the
-iPhone web app can't use the camera, so it can't scan the code.
+**On a Mac you agree to one network,** because a MacBook moves. The command names the network the Mac is on and its router, and asks. Then:
+
+- The service keeps its own address, `127.0.0.1`. A second one is open only while the Mac is in that address range behind that same router. The brain looks
+  every few seconds, and again when a device connects. So on another network, and after a restart there, only the Mac itself reaches Arty. Back home it opens by itself.
+  When it closes, connections that are open already end too, even in the middle of an answer.
+- Only devices in that address range get an answer, and requests need a key as on Linux. IPv6 is never opened.
+- The router is known by its hardware address. Somebody on another network could copy that and the range, and would still need a key. After a new router, run `reach home` again.
+- The Mac's address can change. `sudo /Library/Arty/arty-install status` shows the one of now, or why the home network can't reach Arty.
+- An update keeps your choice. A removal ends it.
+- **The firewall of the Mac:** if it is on, macOS may ask whether "Python" may accept incoming connections. That is Arty: choose Allow. A service often gets no
+  question. If no other device gets through, open System Settings, Network, Firewall, Options, add the program that `reach home` named and allow it. That counts
+  for everything this Python runs. With "Block all incoming connections" nothing gets through. The installer changes nothing in the firewall.
+
+The address for the apps is then `http://<the machine's address>:8081`. Open that address with `/start` behind it on a computer: the page shows the code
+the phone scans.
 
 Requests need a key, but plain http can be read by others on the network. Never forward the port from your router: for
 use away from home see [Cloudflare](cloudflare.md).
@@ -293,6 +342,7 @@ Arty has no backup of its own in this kind of install: copy `/srv/ai`, or the vo
   to yourself first. Windows isn't asked whose files they are, so there every place where a link leads counts. It names the link: delete the link itself, never what it leads to.
   For a link to a folder that is, in PowerShell `cmd /c 'rmdir "<the link>"'`, in cmd `rmdir "<the link>"`, without `/s`. Keep the single quotes in PowerShell: between
   double quotes it would run a name such as `$(...)`. If the name itself holds a `'`, type that sign twice there.
+  On a Mac the packages of optional parts stay, and the removal names the `brew uninstall` command for them. If you allowed Python in the firewall for Arty, take it off that list yourself.
   `remove --data --dry-run` names all of this too. On Windows it also deletes the profile folder that Windows itself makes for the account, usually
   `C:\Users\ArtyBrain`.
 - **A removal that stops half way,** on any of the three, says that the service is stopped, or still stopping, and names the one command that starts Arty again.

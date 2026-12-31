@@ -59,7 +59,7 @@ class Service:
             found = {"said": setup_code.answer(asked["words"])} if "words" in asked else look(asked)
             with open(self.home / ANSWER, "r+", encoding="utf-8") as place:
                 json.dump({**found, "number": asked["number"]}, place)
-        except (OSError, ValueError, KeyError, setup_code.AlreadyDone):
+        except (OSError, ValueError, KeyError, setup_code.Refused):
             log.exception("a question of the installer could not be answered")
 
     def work(self) -> None:

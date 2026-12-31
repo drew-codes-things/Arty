@@ -95,6 +95,19 @@ class TurnStatusTest {
     }
 
     @Test
+    fun `the line about the model in use says its check-up, never the one of another model, and nothing with an older brain`() {
+        val main = ModelOption("Arty", "Arty", "main:latest", tierWords = "passed its check-up.")
+        val small = ModelOption("arty/small:3b", "Arty (small:3b)", "small:3b", label = "Small 3B", tierWords = "not checked yet.", tierLabel = "Chat only")
+        val listed = listOf(ModelOption("auto", "Arty Auto"), main, small, ModelOption("solo/plain", "plain", "plain"))
+        assertEquals("Model in use: main:latest, passed its check-up.", TurnStatus.tierLine(listed, "Arty"))
+        assertEquals("Model in use: Arty Auto picks one for each message.", TurnStatus.tierLine(listed, "auto"))
+        assertEquals("Model in use: Small 3B, not checked yet.", TurnStatus.tierLine(listed, "arty/small:3b"))
+        for (id in listOf("solo/plain", "arty/gone:7b")) assertEquals("Model in use: Arty can't tell how well it was checked.", TurnStatus.tierLine(listed, id))
+        assertEquals("", TurnStatus.tierLine(listOf(ModelOption("Arty", "Arty", "main:latest")), "Arty") + TurnStatus.tierLine(emptyList(), "Arty") + TurnStatus.tierLine(emptyList(), "auto"))
+        assertEquals("Chat only", TurnStatus.pickerTabs(listed).tabs[1].models.first { it.id == small.id }.tierLabel)
+    }
+
+    @Test
     fun `a new chat takes the last model picked by hand, else Arty`() {
         assertEquals("Arty", TurnStatus.newChatModel(null))
         assertEquals("Arty", TurnStatus.newChatModel(""))
@@ -116,6 +129,17 @@ class TurnStatusTest {
         assertEquals("Big 35B · Arty Auto: code", TurnStatus.replyModelLabel(TurnReport(model = big, auto = true, role = "code"), listed))
         assertEquals("Big-35B-A3B", TurnStatus.replyModelLabel(TurnReport(model = big)))
         assertEquals("Big-35B-A3B", TurnStatus.replyModelLabel(TurnReport(model = big), listOf(ModelOption("arty/$big", "Arty (big)", model = big, label = big))))
+    }
+
+    @Test
+    fun `a reply of the main model has the name the picker shows, though the main entry has no label`() {
+        val raw = "some2.5-27b-q1:latest"
+        val main = ModelOption("Arty", "Arty", raw)
+        val listed = listOf(ModelOption("auto", "Arty Auto"), main, ModelOption("arty/$raw", "Arty (Some 27B)", raw, label = "Some 27B"))
+        val inPicker = TurnStatus.pickerTabs(listed).tabs[1].models.single().name
+        assertEquals("Some 27B", inPicker)
+        assertEquals(inPicker, TurnStatus.replyModelLabel(TurnReport(model = raw), listed))
+        assertEquals(raw, TurnStatus.replyModelLabel(TurnReport(model = raw), listOf(main)))
     }
 
     @Test

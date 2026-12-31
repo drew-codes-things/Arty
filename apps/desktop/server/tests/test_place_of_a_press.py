@@ -9,12 +9,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from process.tools import computer, desktop, mac_desktop, registry, session, win_desktop
 
 FRONT, OTHER, MENU, SUBMENU = "0x10", "0x20", "0x30", "0x40"
+ROOT, FRAME, OTHER_FRAME = "0x1", "0x50", "0x60"
 ROW = "     {window} (has no name): ()  {width}x{height}+{x}+{y}  +{x}+{y}\n"
 
 
 class Screen:
-    def __init__(self, under, popups=(), owners=None, unmapped=()):
-        self.under, self.popups, self.owners, self.unmapped = under, popups, owners or {}, unmapped
+    def __init__(self, under, popups=(), owners=None, unmapped=(), frames=None):
+        self.under, self.popups, self.owners, self.unmapped, self.frames = under, popups, owners or {}, unmapped, frames or {}
 
     def run(self, command, timeout=2.0):
         if command[0] == "xdotool":
@@ -24,6 +25,8 @@ class Screen:
             return f"WM_TRANSIENT_FOR(WINDOW): window id # {owner}" if owner else "WM_TRANSIENT_FOR:  not found."
         if command[1] == "-root":
             return "".join(ROW.format(window=window, x=x, y=y, width=100, height=100) for window, x, y in self.popups)
+        if command[1] == "-children":
+            return f"  Root window id: {ROOT} (the root window)\n  Parent window id: {self.frames.get(command[3], ROOT)} (has no name)\n"
         return f"  Map State: {'IsUnMapped' if command[2] in self.unmapped else 'IsViewable'}"
 
 
@@ -34,8 +37,10 @@ class Screen:
     (Screen("0x0", [(OTHER, 0, 0), (MENU, 0, 0)], {MENU: FRONT}), False),
     (Screen("0x0", [(OTHER, 0, 0), (MENU, 0, 0)], {MENU: FRONT}, unmapped=[OTHER]), True),
     (Screen("0x0", [(OTHER, 500, 0), (MENU, 0, 0)], {MENU: FRONT}), True),
-    (Screen("0x0", [(MENU, 0, 0)], {MENU: MENU}), False)])
-def test_the_pointer_is_in_the_window_or_a_menu_of_it(monkeypatch, screen, is_in):
+    (Screen("0x0", [(MENU, 0, 0)], {MENU: MENU}), False),
+    (Screen(FRAME, frames={FRONT: FRAME}), True), (Screen(OTHER_FRAME, frames={FRONT: FRAME, OTHER: OTHER_FRAME}), False),
+    (Screen(ROOT, frames={FRONT: FRAME}), False)])
+def test_the_pointer_is_in_the_window_its_frame_or_a_menu_of_it(monkeypatch, screen, is_in):
     monkeypatch.setattr(session, "run", screen.run)
     assert session.is_pointer_in(FRONT) is is_in
 
@@ -44,6 +49,55 @@ def test_the_pointer_is_in_the_window_or_a_menu_of_it(monkeypatch, screen, is_in
 def test_a_pointer_nobody_can_place_is_in_no_window(monkeypatch, told):
     monkeypatch.setattr(session, "run", lambda command, timeout=2.0: told)
     assert session.is_pointer_in(FRONT) is False
+
+
+class PlacedScreen(Screen):
+    def __init__(self, places, **more):
+        super().__init__(**more)
+        self.places = places
+
+    def run(self, command, timeout=2.0):
+        if command[:2] == ["xwininfo", "-id"] and command[2] in self.places:
+            x, y, width, height = self.places[command[2]]
+            return (f"  Absolute upper-left X:  {x}\n  Absolute upper-left Y:  {y}\n  Width: {width}\n  Height: {height}\n"
+                    f"{super().run(command)}")
+        return super().run(command)
+
+
+@pytest.mark.parametrize("inner,outer,under,is_on_it", [
+    ((0, 80, 200, 100), (0, 50, 200, 130), FRAME, True), ((0, 80, 200, 100), (0, 50, 200, 130), FRONT, True),
+    ((0, 50, 200, 100), (0, 20, 200, 130), FRAME, False), ((0, 80, 200, 100), (0, 50, 200, 130), MENU, False),
+    ((0, 50, 200, 100), (0, 50, 200, 100), FRAME, None)])
+def test_a_place_on_the_frame_lies_outside_what_the_program_draws(monkeypatch, inner, outer, under, is_on_it):
+    monkeypatch.setattr(session, "kind", lambda: "x11")
+    monkeypatch.setattr(session, "run", PlacedScreen({FRONT: inner, FRAME: outer}, under=under, frames={FRONT: FRAME}).run)
+    assert session.is_pointer_on_the_frame(FRONT) is is_on_it
+    monkeypatch.setattr(session, "run", PlacedScreen({FRONT: inner}, under=FRONT).run)
+    assert session.is_pointer_on_the_frame(FRONT) is None
+
+
+def test_the_places_on_a_frame_are_all_around_what_the_program_draws(monkeypatch):
+    monkeypatch.setattr(session, "kind", lambda: "x11")
+    monkeypatch.setattr(session, "run", PlacedScreen({FRONT: (10, 80, 200, 100), FRAME: (4, 50, 210, 136)}, under=FRAME, frames={FRONT: FRAME}).run)
+    spots = computer._spots_on_the_frame(session.frame_around(FRONT))
+    is_inside = [10 <= x < 210 and 80 <= y < 180 for x, y in spots]
+    assert not any(is_inside) and all(4 <= x < 214 and 50 <= y < 186 for x, y in spots)
+    assert {(y < 80, y >= 180, x < 10, x >= 210) for x, y in spots if y < 80 or y >= 180 or 80 <= y < 180} >= {
+        (True, False, False, False), (False, True, False, False), (False, False, True, False), (False, False, False, True)}
+    assert computer._spots_on_the_frame(None) == []
+
+
+def test_other_systems_do_not_say_what_the_frame_is(monkeypatch):
+    monkeypatch.setattr(session, "kind", lambda: "wayland")
+    monkeypatch.setattr(session, "run", lambda command, timeout=2.0: pytest.fail("asked"))
+    assert session.is_pointer_on_the_frame(FRONT) is None and session.frame_around(FRONT) is None
+
+
+def test_x11_names_the_window_at_a_place_by_its_frame(monkeypatch):
+    screen = Screen(FRONT, [(OTHER_FRAME, 0, 0), (FRAME, 50, 50)], frames={FRONT: FRAME, OTHER: OTHER_FRAME})
+    monkeypatch.setattr(session, "run", screen.run)
+    monkeypatch.setattr(session, "open_windows_with_ids", lambda: [(FRONT, "notes", "Notes"), (OTHER, "mail", "Mail")])
+    assert [session.x11_window_at(*spot) for spot in ((10, 10), (60, 60), (120, 120), (500, 500))] == [OTHER, OTHER, FRONT, None]
 
 
 @pytest.fixture

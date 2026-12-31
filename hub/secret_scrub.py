@@ -1,3 +1,5 @@
+import base64
+import binascii
 import contextlib
 import contextvars
 import functools
@@ -8,6 +10,7 @@ import re
 import sys
 import threading
 import urllib.parse
+from collections.abc import Callable
 
 MASK = "[hidden]"
 SHORTEST_SECRET = 8
@@ -40,6 +43,7 @@ def quoted_by(group: int) -> str:
 
 
 LOWER_THEN_UPPER_AHEAD = rf"(?-i:(?=[^{TOKEN_END}a-z]*[a-z][^{TOKEN_END}A-Z]*[A-Z]))"
+LOWER_BEFORE_UPPER = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 LOWER_THEN_UPPER = re.compile(r"[^a-z]*[a-z][^A-Z]*[A-Z]")
 HOST_NAME = re.compile(r"(?:[a-z0-9-]+\.)+[a-z]{2,}")
 PLACEHOLDER_VALUES = frozenset(("localhost", "true", "false", "none", "null", "yes", "no", "changeme", "changeit",
@@ -114,6 +118,7 @@ FEWEST_ACCOUNT_DIGITS = {"code": 3, "named": 6, "bare": 8}
 MOST_JUDGED_CHARS = 300
 FEWEST_CHARS_OF_A_KEY = 40
 FEWEST_CHARS_OF_A_PASSWORD = 6
+FEWEST_CHARS_OF_A_SET_WORD = 4
 FEWEST_CHARS_OF_A_RANDOM_VALUE = 12
 FEWEST_LETTERS_OF_A_RANDOM_VALUE = 4
 FEWEST_CHARS_OF_RANDOM_HEX = 20
@@ -156,6 +161,7 @@ list local login map me message mock model my name new nil none not null num num
 passphrase password passwd path payload plain private process props public pw pwd query raw read record ref remote request req required res response
 result row sample secret secrets self server session set setting settings sid sig signature some src state static str string struct sub super target
 temp test text the this tmp to token tokens true type undefined uint update url user username users util value values var varchar void with yes
+passwort kennwort wachtwoord contrase contrasena mot de passe motdepasse
 """.split())
 WORDS_IN_A_SENTENCE = NOT_A_PASSWORD | frozenset((
     "are", "be", "before", "by", "can", "cannot", "characters", "do", "does", "enter", "field", "from", "has", "have", "if", "least", "letters", "long",
@@ -219,9 +225,91 @@ COMMIT_LINE = re.compile(r"(?:[-*] )?[0-9a-f]{7,64}(?: .*)?")
 BARE_KEY_LINE = re.compile(r"(?<![A-Za-z0-9+/=])(?=[^A-Z\s]{0,63}[A-Z])(?=[^a-z\s]{0,63}[a-z])(?=[^0-9\s]{0,63}[0-9])"
                            r"[A-Za-z0-9+/]{64,76}(?![A-Za-z0-9+/])={0,2}")
 
+OWN_NAMES = r"(?:[A-Za-z0-9]{0,40}(?:password|passwd|passphrase|token|secret)|pre[_-]?shared[_-]?key|psk|(?-i:[A-Za-z0-9]{0,40}[a-z0-9]Key))"
+NAME_WITH_PASS = r"[A-Za-z0-9]{1,40}(?:[_-][A-Za-z0-9]{1,40}){0,4}[_-]pass"
+PASSWORD_ELSEWHERE = r"(?:passwort|kennwort|wachtwoord|contrase(?:\u00f1|n)a|mot[ _-]de[ _-]passe|mdp)"
+QUOTED_OR_BARE = r"(?:\\{0,3}\"(?P<double>[^\"\\\n]{1,512})|\\{0,3}'(?P<single>[^'\\\n]{1,512})|(?P<bare>[^\s\"'`,;|&<>]{1,512}))"
+JOINED_NAME = re.compile(rf"(?<![A-Za-z0-9_-])(?P<name>{NAME_PREFIX}{OWN_NAMES}|{NAME_WITH_PASS})[\"'`\\]{{0,4}}(?P<gap>\s{{0,8}}[:=]\s{{0,8}}){QUOTED_OR_BARE}", re.IGNORECASE)
+MARK_OF_A_PAIR = r"[\"'\\]{0,4}"
+ENTRY_NAME = rf"(?<![\w-])(?:name|key|header){MARK_OF_A_PAIR}\s{{0,8}}[:=]\s{{0,8}}{MARK_OF_A_PAIR}(?P<name>[A-Za-z][\w.-]{{1,80}}){MARK_OF_A_PAIR}(?=[\s,}}/])"
+ENTRY_VALUE = rf"(?<![\w-])value{MARK_OF_A_PAIR}\s{{0,8}}[:=]\s{{0,8}}{QUOTED_OR_BARE}"
+INSIDE_ONE_ENTRY = r"(?:(?!\b(?:name|key|header|value)\b)[^{}]){0,200}"
+NAMED_ENTRIES = (re.compile(ENTRY_NAME + INSIDE_ONE_ENTRY + ENTRY_VALUE, re.IGNORECASE),
+                 re.compile(ENTRY_VALUE + MARK_OF_A_PAIR + INSIDE_ONE_ENTRY + ENTRY_NAME, re.IGNORECASE))
+SETTING_LINE = re.compile(rf"^(?:export[ \t]{{1,8}})?(?P<name>{NAME_PREFIX}(?:{PASSWORD_NAMES}|{PASSWORD_ELSEWHERE}|{FIELD_NAMES}))[ \t]{{0,8}}=[ \t]{{0,8}}"
+                          r"(?P<bare>[^\s\"'`]{0,511}[^\s\"'`;,(){}])[ \t\r]*$", re.IGNORECASE | re.MULTILINE)
+ENDS_WITH_PASS = re.compile(r"[_-]pass\Z", re.IGNORECASE)
+STEP_NAMED_A_PASS = re.compile(r"(?:\A|[_-])(?:band|blur|depth|first|high|light|low|render|second|shader|shadow)[_-]pass\Z", re.IGNORECASE)
+ONE_PASS_OF_TWO = re.compile(r"(?:\A|_)(?:FIRST|SECOND)_PASS\Z")
+SETS_A_PASSWORD = re.compile(rf"(?:{PASSWORD_NAMES}|{PASSWORD_ELSEWHERE})\Z", re.IGNORECASE)
+VALUE_ELSEWHERE = re.compile(rf"(?<!\w){PASSWORD_ELSEWHERE}[\"'`*]{{0,4}}(?P<gap>\s{{0,8}}[:=]\s{{0,8}}|\s{{1,8}}(?:ist|lautet|est|es|is)(?:\s{{0,8}}:)?\s{{1,8}}){QUOTED_OR_BARE}",
+                             re.IGNORECASE)
+SETTING_OF_A_WORD = re.compile(rf"^(?:export[ \t]{{1,8}})?{NAME_PREFIX}(?:{PASSWORD_NAMES}|{PASSWORD_ELSEWHERE})(?P<gap>[ \t]{{0,8}}=[ \t]{{0,8}})"
+                               r"(?P<bare>[^\W\d_]{4,64})[ \t\r]*$", re.IGNORECASE | re.MULTILINE)
+SECTION_HEADING = re.compile(r"^\[[\w .:-]{1,80}\][ \t\r]*$", re.MULTILINE)
+MOST_CHARS_FROM_A_HEADING = 1000
+SETTING_AFTER_A_COLON = re.compile(r"(?<![,{(]\n)^[ \t]{0,40}(?:-[ \t]{1,8})?(?P<name>(?:[a-z0-9]+[_-])*(?:pass(?:word|wd|code|phrase)|pwd)"
+                                   r"|(?:[A-Z0-9]+[_-])*(?:PASS(?:WORD|WD|CODE|PHRASE)|PWD)|(?:[A-Z0-9]+_)+PASS):[ \t]{1,8}(?P<bare>[^\W\d_]{4,64})[ \t\r]*$", re.MULTILINE)
+OPTION_WITH_A_VALUE = re.compile(rf"(?<![A-Za-z0-9_-])--?(?P<name>{NAME_PREFIX}(?:{FIELD_NAMES}|passphrase))[ \t]{{1,8}}(?!-){QUOTED_OR_BARE}", re.IGNORECASE)
+WORDS_AFTER_AN_OPTION = frozenset(("again", "argument", "because", "either", "every", "instead", "option", "parameter", "prompt", "twice", "unless", "which", "without"))
+OPTION_IN_A_COMMAND = re.compile(rf"(?<![A-Za-z0-9_-])--?(?P<name>{NAME_PREFIX}{PASSWORD_NAMES}|pass)(?:[ \t]{{1,8}}|=)(?!-){QUOTED_OR_BARE}", re.IGNORECASE)
+FEWEST_CHARS_OF_A_TYPED_WORD = 4
+MOST_CHARS_BESIDE_AN_OPTION = 400
+START_OF_A_COMMAND = re.compile(r"[|;&`(]|[$#%>][ \t]")
+SET_BEFORE_A_COMMAND = re.compile(r"\A[ \t]{0,40}(?:[A-Za-z_]\w{0,60}=[^\s\"']{0,200}[ \t]{1,8}){1,8}")
+NAME_OF_A_PROGRAM = re.compile(r"[a-z][\w.+-]{0,60}")
+GOES_ON_AS_A_SENTENCE = re.compile(r"[\"']?(?:[.,:!?]|(?:[ \t]{1,8}[^\W\d_]{1,40}){2})")
+ENDS_OF_A_SENTENCE = (".", "!", "?", ":")
+SIGN_IN_WITH_A_PASSWORD = re.compile(r"(?<!\S)(?:-u|--user|-U)[ \t=]{0,8}[\"']?(?P<user>[^\s:%\"']{1,128})[:%](?P<bare>[^\s\"']{1,512})")
+FEW_OPTIONS = r"(?:[^\s|;&]{1,200}[ \t]{1,8}){0,12}?"
+PASSWORD_FOR_A_PROGRAM = tuple(re.compile(pattern + QUOTED_OR_BARE) for pattern in (
+    rf"(?<![\w-])sshpass[ \t]{{1,8}}{FEW_OPTIONS}-p[ \t]{{0,8}}",
+    rf"(?<![\w-])(?:mysql|mariadb)[\w-]{{0,20}}[ \t]{{1,8}}{FEW_OPTIONS}-p",
+    rf"(?<![\w-])redis-cli[ \t]{{1,8}}{FEW_OPTIONS}-a[ \t]{{1,8}}",
+    rf"(?<![\w-])(?:docker|podman)[ \t]{{1,8}}login[ \t]{{1,8}}{FEW_OPTIONS}-p[ \t]{{0,8}}",
+    rf"(?<![\w-])sudo[ \t]{{1,8}}{FEW_OPTIONS}(?:-[A-Za-z]{{0,8}}S[A-Za-z]{{0,8}}|--stdin)\b[^\n|;&<]{{0,200}}<<<[ \t]{{0,8}}",
+    r"(?<![\w-])(?:requirepass|masterauth)[ \t]{1,8}", r"(?<![\w-])(?i:identified[ \t]{1,8}by|with[ \t]{1,8}password)[ \t]{1,8}(?=[\"'])",
+    r"(?m:^)[ \t]{0,8}(?:machine[ \t]{1,8}\S{1,128}|default)\s{1,8}login[ \t]{1,8}\S{1,128}\s{1,8}password[ \t]{1,8}",
+    r"(?<![\w-])login[ \t]{1,8}\S{1,128}\s{1,8}password[ \t]{1,8}(?=[^\s\d]{0,128}\d)"))
+PRINTED = r"(?<![\w-])(?:echo|printf)[ \t]{1,8}(?:-[A-Za-z]{1,4}[ \t]{1,8}){0,3}"
+WHOLE_PRINTED = r"(?:\"(?P<double>[^\"\n]{1,512})\"|'(?P<single>[^'\n]{1,512})'|(?P<bare>[^\s\"'|;&<>]{1,512}))[ \t]{0,8}\|[ \t]{0,8}"
+PRINTED_TO_A_SIGN_IN = re.compile(rf"{PRINTED}{WHOLE_PRINTED}(?:sudo[ \t]{{1,8}}{FEW_OPTIONS}(?:-[A-Za-z]{{0,8}}S|--stdin\b)|(?:sudo[ \t]{{1,8}})?chpasswd\b"
+                                  rf"|(?:docker|podman|passwd)[ \t]{{1,8}}{FEW_OPTIONS}--(?:password-)?stdin\b)")
+PASSWORD_AT_THE_END_OF_A_CLAUSE = re.compile(r"\b(?:pass(?:word|code|phrase))\s{1,8}is\s{1,8}(?P<bare>[A-Za-z][^\s,;]{5,63}?)(?=[.,;!)]?(?:\s*$|\n)|[,;])",
+                                             re.IGNORECASE)
+ENDS_OF_A_DESCRIPTION = ("ed", "ing", "ble", "ful", "less", "ly", "en", "ent", "ant", "ary", "ory", "al", "ic", "ive", "ous", "que", "ure", "ate", "ple")
+OTHER_DESCRIPTIONS = frozenset(("better", "broken", "complex", "default", "easier", "harder", "longer", "random", "secret", "shorter", "stronger",
+                                "unknown", "weaker", "yours"))
+LISTED_VALUE = re.compile(rf"([\"'])(?P<name>{HEADER_NAMES}|{NAME_PREFIX}{FIELD_NAMES})\1\s{{0,8}},\s{{0,8}}b?([\"'])(?P<bare>{quoted_by(3)})\3(?!\s{{0,8}}:)",
+                          re.IGNORECASE)
+PERCENT_VALUE = re.compile(rf"(?:(?<=%[0-9A-Fa-f]{{2}})|(?<![A-Za-z0-9_%-]))(?P<name>{NAME_PREFIX}{ASSIGNED_NAMES})%3D(?P<bare>[A-Za-z0-9._~-]+)", re.IGNORECASE)
+PASSWORD_WITH_SLASHES = re.compile(r"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}://[^/\s:@]{0,128}:(?!\d{1,5}(?:[/?#]|$))(?P<bare>[^\s@\"'<>]{1,256})@", re.IGNORECASE)
+VALUE_OF_A_LINK = re.compile(r"(?:/arty-files/[^/\s\"?]{1,128}/|/shared/)(?P<bare>[A-Za-z0-9_-]{30,})")
+VALUE_OF_A_COOKIE = re.compile(r"(?<![A-Za-z0-9_-])(?:set-)?cookie\s+[A-Za-z0-9_.-]{1,64}=(?P<bare>[^\s;,\"']+)", re.IGNORECASE)
+BASE64_WORD = re.compile(r"(?<![A-Za-z0-9+/_=.-])[A-Za-z0-9+/_-]{8,}={0,2}(?![A-Za-z0-9+/_=-])")
+MOST_BASE64_CHARS = 8192
+ONLY_HEX = re.compile(r"[0-9a-f\s]+")
+KEY_IN_LINES = re.compile(r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----(?:\s{1,4}(?:Proc-Type|DEK-Info|Comment): [^\n]{0,200}){0,4}"
+                          r"(?P<body>(?:\s{1,4}[A-Za-z0-9+/=]{16,})+)(?:\s{1,4}[A-Za-z0-9+/=]{1,76}(?=\s{0,4}-----END ))?"
+                          r"(?:\s{0,4}-----END [A-Z ]{0,40}PRIVATE KEY-----)?")
+DECODES_IT = re.compile(r"[\"']?[ \t]{0,8}\|[ \t]{0,8}base64[ \t]{1,8}(?:-d|-D|--decode)\b")
+DECODES_THE_NEXT = re.compile(r"base64[ \t]{1,8}(?:-d|-D|--decode)[ \t]{0,8}<<<[ \t]{0,8}[\"']?\Z")
+NAMED_AS_A_PASSWORD = re.compile(rf"{PASSWORD_NAMES}[\"']?\s{{0,8}}[:=]\s{{0,8}}[\"']?\Z", re.IGNORECASE)
+CHARS_BEFORE_A_VALUE = 60
+USER_AND_PASSWORD = re.compile(r"[\w.@+-]{1,64}:(?P<password>\S{6,128})\s*")
+SIGN_IN_PARTS = ("pass", "pwd", "secret", "token", "key", "psk", "cookie", "auth", "-u", "--user", "requirepass", "identified by", "sudo", "sshpass",
+                 "mysql", "mariadb", "redis-cli", "login", "kennwort", "wachtwoord", "contrase", "mdp")
+
+BEFORE_A_LINK = r"(?P<before>(?<![^\s\"'`(<>\[])|://[\w.:/\[\]%~-]{1,255}?)"
+OWN_LINK = re.compile(BEFORE_A_LINK + r"(?P<link>/arty-files/[0-9a-f]{16,32}/[A-Za-z0-9_-]{32}(?=/)|/shared/[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-]))", re.ASCII)
+MOST_LINKS_CHECKED = 1000
+STAND_INS = range(0xE000, 0xF900)
+LETTERS_AND_DIGITS = "0aB"
+
 _known: set[str] = set()
 _folded: dict[str, str] = {}
 _known_lock = threading.Lock()
+_own_places: dict[str, Callable[..., bool]] = {}
 _owners_words: contextvars.ContextVar = contextvars.ContextVar("owners_words", default="")
 
 
@@ -294,6 +382,40 @@ def without_known_values(text: str) -> str:
     for value in known:
         text = text.replace(value, MASK)
     return text
+
+
+def know_own_links(place: str, opens: Callable[..., bool]) -> None:
+    _own_places[place] = opens
+
+
+def opens_something(link: str) -> bool:
+    place, *rest = link.removeprefix("/").split("/")
+    opens = _own_places.get(place)
+    try:
+        return opens is not None and opens(*rest)
+    except Exception as error:  # noqa: BLE001
+        logging.getLogger("brain").warning("couldn't check a link of Arty's own, so it stays hidden: %s", type(error).__name__)
+        return False
+
+
+def keeping_own_links(text, hide: Callable[[str], str]) -> str:
+    text = text if isinstance(text, str) else str(text)
+    hidden = hide(text)
+    if hidden == text:
+        return hidden
+    left = {match["link"] for match in OWN_LINK.finditer(hidden)}
+    cut = [link for link in dict.fromkeys(match["link"] for match in OWN_LINK.finditer(text)) if link not in left]
+    own = [link for link in cut[:MOST_LINKS_CHECKED] if opens_something(link)]
+    if not own:
+        return hidden
+    text = with_spans_replaced(text, merged(spans_of_stored_values(text)), MASK)
+    used = set(text)
+    marks = (chr(code) for code in STAND_INS if chr(code) not in used)
+    stand_ins = {link: f"{mark}{LETTERS_AND_DIGITS}{mark}" for mark, link in zip(marks, own)}
+    hidden = hide(OWN_LINK.sub(lambda match: f"{match['before']}/{stand_ins[match['link']]}" if match["link"] in stand_ins else match.group(), text))
+    for link, stand_in in stand_ins.items():
+        hidden = hidden.replace(stand_in, link.removeprefix("/"))
+    return hidden
 
 
 PLAIN_KEY = re.compile(r"[A-Za-z0-9_+/=:.-]+")
@@ -570,9 +692,182 @@ def start_of_an_open_secret(text: str) -> int:
     return min(starts)
 
 
+def value_of(match: re.Match) -> tuple[int, int, bool]:
+    kinds = [kind for kind in ("double", "single", "bare") if match.groupdict().get(kind) is not None]
+    start, end = match.span(kinds[0])
+    if kinds[0] == "bare":
+        text = match.string[start:end]
+        end = start + len(text[:1] + text[1:].rstrip(MARKS_AFTER_A_WORD + "}*`"))
+    return start, end, kinds[0] != "bare"
+
+
+def judged(patterns, text: str, is_secret: Callable[[re.Match, str, bool], bool]) -> list[tuple[int, int]]:
+    found = [(match, *value_of(match)) for pattern in patterns for match in pattern.finditer(text)]
+    return [(start, end) for match, start, end, is_quoted in found if is_secret(match, text[start:end], is_quoted)]
+
+
+def stands_for_another_value(value: str) -> bool:
+    return bool(STANDS_FOR_A_VALUE.match(value)) or is_a_filler(value) or is_a_placeholder(value)
+
+
+def is_a_joined_secret(match: re.Match, value: str, is_quoted: bool) -> bool:
+    is_a_setting = match["name"].isupper() and match["gap"] == "=" and not CALLS_OR_LOOKS_UP.match(value)
+    if ENDS_WITH_PASS.search(match["name"]):
+        is_set_like_a_password = is_a_setting and ONE_PASS_OF_TWO.search(match["name"]) is not None and any(map(str.isdigit, value))
+        is_a_step = STEP_NAMED_A_PASS.search(match["name"]) is not None and not is_set_like_a_password
+        return not is_a_step and not value.isdigit() and is_a_real_value("password", value, is_quoted or is_a_setting)
+    return is_a_real_value(LOWER_BEFORE_UPPER.sub("_", match["name"]), value, is_quoted or is_a_setting)
+
+
+def is_a_secret_entry(match: re.Match, value: str, is_quoted: bool) -> bool:
+    name = LOWER_BEFORE_UPPER.sub("_", match["name"]).replace("-", "_").replace(".", "_")
+    return is_secret_name(name) and is_a_real_value("key" if name.casefold() in ("key", "keys", "auth") else "password", value, True)
+
+
+def describes_a_password(value: str) -> bool:
+    word = value.casefold()
+    return word in WORDS_IN_A_SENTENCE or word in OTHER_DESCRIPTIONS or word.isalpha() and word.endswith(ENDS_OF_A_DESCRIPTION)
+
+
+def is_a_secret_setting(match: re.Match, value: str, is_quoted: bool) -> bool:
+    if CALLS_OR_LOOKS_UP.match(value) or describes_a_password(value):
+        return False
+    is_a_password = SETS_A_PASSWORD.search(match["name"]) is not None
+    if is_a_password and FEWEST_CHARS_OF_A_SET_WORD <= len(value) < FEWEST_CHARS_OF_A_PASSWORD:
+        return value.isalnum() and not value.isdigit() and not stands_for_another_value(value) and not names_something_in_code(value)
+    return not value.isdigit() and is_a_real_value("password", value, is_a_password)
+
+
+def is_an_ordinary_word(value: str) -> bool:
+    is_a_name = value.isupper() or LOWER_BEFORE_UPPER.search(value) is not None or names_something_in_code(value)
+    return value.isalpha() and len(value) >= FEWEST_CHARS_OF_A_TYPED_WORD and not is_a_name and not is_a_filler(value)
+
+
+def is_a_word_set_in_a_line(match: re.Match, value: str, is_quoted: bool) -> bool:
+    earliest = max(0, match.start() - MOST_CHARS_FROM_A_HEADING)
+    return is_an_ordinary_word(value) and (match["gap"] == "=" or SECTION_HEADING.search(match.string, earliest, match.start()) is not None)
+
+
+def is_a_word_set_after_a_colon(match: re.Match, value: str, is_quoted: bool) -> bool:
+    tells_about_it = value.casefold() in WORDS_IN_A_SENTENCE | OTHER_DESCRIPTIONS
+    return is_an_ordinary_word(value) and not tells_about_it and not STEP_NAMED_A_PASS.search(match["name"])
+
+
+def names_a_program(word: str) -> bool:
+    return NAME_OF_A_PROGRAM.fullmatch(word) is not None or "/" in word or "\\" in word
+
+
+def starts_a_command(words: list[str]) -> bool:
+    typed = [word for before, word in zip(["", *words], words) if not word.startswith("-") and not before.startswith("-")]
+    is_said = any(word[:1].isupper() and not names_a_program(word) or word.endswith((",", ":", ".")) or "'" in word for word in typed)
+    return names_a_program(words[0]) and not is_said and WORDS_IN_A_SENTENCE.isdisjoint(typed)
+
+
+def is_typed_in_a_command(text: str, start: int, end: int) -> bool:
+    earliest = max(0, start - MOST_CHARS_BESIDE_AN_OPTION)
+    line_start = text.rfind("\n", earliest, start) + 1
+    after = text[end:end + MOST_CHARS_BESIDE_AN_OPTION].partition("\n")[0].partition("`")[0]
+    if not line_start and earliest or GOES_ON_AS_A_SENTENCE.match(after) or after.rstrip().endswith(ENDS_OF_A_SENTENCE):
+        return False
+    before = text[line_start:start]
+    words = START_OF_A_COMMAND.split(before)[-1].removeprefix("- ")
+    words = SET_BEFORE_A_COMMAND.sub("", words).split()
+    is_alone = not before.strip() and (not after.strip("\"' \t\r") or text.endswith("\\\n", 0, line_start))
+    return starts_a_command(words) if words else is_alone
+
+
+def is_a_word_typed_in_a_command(match: re.Match, value: str, is_quoted: bool) -> bool:
+    is_a_word_of_help = value.casefold() in WORDS_IN_A_SENTENCE | WORDS_AFTER_AN_OPTION
+    is_secret = is_an_ordinary_word(value) and not is_a_word_of_help or not value.isalpha() and is_a_real_value("password", value, True)
+    return is_secret and is_typed_in_a_command(match.string, match.start(), value_of(match)[1])
+
+
+def is_a_secret_elsewhere(match: re.Match, value: str, is_quoted: bool) -> bool:
+    return is_a_real_value("password", value, is_quoted and match["gap"].strip() in ":=")
+
+
+def is_a_secret_option(match: re.Match, value: str, is_quoted: bool) -> bool:
+    is_a_word_of_help = describes_a_password(value) or value.casefold() in WORDS_AFTER_AN_OPTION
+    return not is_a_word_of_help and (is_a_real_value("password", value, True) or is_quoted and " " in value and is_typed_for_a_program(match, value, True))
+
+
+def is_a_sign_in(match: re.Match, value: str, is_quoted: bool) -> bool:
+    return value != match["user"] and not value.isdigit() and is_a_real_value("password", value, True)
+
+
+def is_typed_for_a_program(match: re.Match, value: str, is_quoted: bool) -> bool:
+    return not stands_for_another_value(value) and value.casefold() not in WORDS_IN_A_SENTENCE
+
+
+def is_a_password_that_was_said(match: re.Match, value: str, is_quoted: bool) -> bool:
+    return value.isalpha() and not describes_a_password(value) and is_a_real_value("password", value, True)
+
+
+def is_a_named_secret(match: re.Match, value: str, is_quoted: bool) -> bool:
+    return is_a_real_value(match["name"], value, False)
+
+
+def is_random(match: re.Match, value: str, is_quoted: bool) -> bool:
+    return looks_random(value) and not is_a_filler(value)
+
+
+JUDGED = (
+    ((JOINED_NAME,), is_a_joined_secret), (NAMED_ENTRIES, is_a_secret_entry), ((SETTING_LINE,), is_a_secret_setting),
+    ((SETTING_OF_A_WORD,), is_a_word_set_in_a_line), ((SETTING_AFTER_A_COLON,), is_a_word_set_after_a_colon), ((OPTION_IN_A_COMMAND,), is_a_word_typed_in_a_command), ((VALUE_ELSEWHERE,), is_a_secret_elsewhere),
+    ((OPTION_WITH_A_VALUE,), is_a_secret_option), ((SIGN_IN_WITH_A_PASSWORD,), is_a_sign_in),
+    ((*PASSWORD_FOR_A_PROGRAM, PRINTED_TO_A_SIGN_IN), is_typed_for_a_program),
+    ((PASSWORD_AT_THE_END_OF_A_CLAUSE,), is_a_password_that_was_said), ((LISTED_VALUE, PERCENT_VALUE), is_a_named_secret),
+    ((PASSWORD_WITH_SLASHES,), is_typed_for_a_program), ((VALUE_OF_A_LINK, VALUE_OF_A_COOKIE), is_random))
+
+
+def spans_in_commands_and_files(text: str) -> list[tuple[int, int]]:
+    keys = [match.span() for match in BARE_KEY_LINE.finditer(text) if is_a_real_key(match.group().rstrip("="))]
+    keys += [match.span() for match in KEY_IN_LINES.finditer(text) if not is_a_filler(match["body"]) and not ONLY_HEX.fullmatch(match["body"])]
+    folded = text.casefold()
+    if not any(part in folded for part in SIGN_IN_PARTS) and "://" not in text and "/shared/" not in text and "/arty-files/" not in text:
+        return keys
+    return keys + [span for patterns, is_secret in JUDGED for span in judged(patterns, text, is_secret)]
+
+
+def readable_base64(word: str) -> str:
+    plain = word.rstrip("=").replace("-", "+").replace("_", "/")
+    try:
+        text = base64.b64decode(plain + "=" * (-len(plain) % 4), validate=True).decode()
+    except (binascii.Error, UnicodeDecodeError):
+        return ""
+    return text if text.replace("\n", "").replace("\t", "").replace("\r", "").isprintable() else ""
+
+
+def holds_a_secret_in_base64(match: re.Match) -> bool:
+    decoded = readable_base64(match.group()[:MOST_BASE64_CHARS])
+    if not decoded:
+        return False
+    if real_secret_spans(decoded, and_said=True, and_inline=True) or spans_in_commands_and_files(decoded):
+        return True
+    if sign_in := USER_AND_PASSWORD.fullmatch(decoded):
+        return is_a_real_value("password", sign_in["password"], False)
+    word, before = decoded.strip(), match.string[max(0, match.start() - CHARS_BEFORE_A_VALUE):match.start()]
+    if NAMED_AS_A_PASSWORD.search(before):
+        return is_a_real_value("password", word, True)
+    is_meant_to_be_read = match.group().endswith("=") or DECODES_IT.match(match.string, match.end()) or DECODES_THE_NEXT.search(before)
+    return bool(is_meant_to_be_read) and is_a_real_value("password", word, False)
+
+
+def spans_of_base64(text: str) -> list[tuple[int, int]]:
+    return [match.span() for match in BASE64_WORD.finditer(text) if holds_a_secret_in_base64(match)]
+
+
+def owners_secret_spans(text: str) -> list[tuple[int, int]]:
+    return merged([*real_secret_spans(text, and_said=True, and_inline=True), *spans_in_commands_and_files(text), *spans_of_base64(text)])
+
+
 def scrubbed_for_the_owner(text) -> str:
+    return keeping_own_links(text, scrubbed_for_an_opened_step)
+
+
+def scrubbed_for_an_opened_step(text) -> str:
     text = text if isinstance(text, str) else str(text)
-    spans = [(start, end) for start, end in real_secret_spans(text, and_said=True) if not is_the_owners_to_see(text[start:end])]
+    spans = [(start, end) for start, end in owners_secret_spans(text) if not is_the_owners_to_see(text[start:end])]
     text = without_money_numbers(with_spans_replaced(text, spans, MASK), is_the_owners_to_see)
     return SAID_PIN.sub(masked_pin_for_the_owner, text)
 
@@ -700,8 +995,12 @@ def without_keys(text) -> str:
     return URL_TOKEN_USER.sub(lambda match: f"{match.group(1)}{MASK}@", text)
 
 
-def scrubbed(text) -> str:
+def without_keys_and_numbers(text) -> str:
     return without_money_numbers(without_keys(text))
+
+
+def scrubbed(text) -> str:
+    return keeping_own_links(text, without_keys_and_numbers)
 
 
 def masked_option_value(match: re.Match) -> str:
@@ -723,7 +1022,7 @@ def shortened_for_log(text: str) -> str:
 
 
 def scrubbed_for_log(text) -> str:
-    text = scrubbed(shortened_for_log(text if isinstance(text, str) else str(text)))
+    text = without_keys_and_numbers(shortened_for_log(text if isinstance(text, str) else str(text)))
     text = LISTED_FIELD.sub(lambda match: "{0}{1}{0}{2}{3}{4}".format(*match.groups(), MASK), text)
     text = ESCAPED_QUOTED_FIELD.sub(lambda match: "{0}{1}{0}{2}{0}{3}".format(*match.groups(), MASK), text)
     text = PERCENT_ASSIGNED_FIELD.sub(lambda match: f"{match.group(1)}{MASK}", text)
@@ -751,8 +1050,12 @@ def masked_prose_secret(match: re.Match) -> str:
     return f"{match.group(1)}{match.group(2)}{MASK}{marks}"
 
 
+def without_said_passwords(text) -> str:
+    return PROSE_SECRET.sub(masked_prose_secret, without_keys_and_numbers(text))
+
+
 def scrubbed_with_said_passwords(text) -> str:
-    return PROSE_SECRET.sub(masked_prose_secret, scrubbed(text))
+    return keeping_own_links(text, without_said_passwords)
 
 
 def masked_said_password(match: re.Match) -> str:
@@ -761,12 +1064,16 @@ def masked_said_password(match: re.Match) -> str:
 
 
 def scrubbed_for_saving(text) -> str:
-    text = PROSE_SECRET.sub(masked_said_password, scrubbed(text))
+    return keeping_own_links(text, without_what_may_not_be_saved)
+
+
+def without_what_may_not_be_saved(text) -> str:
+    text = PROSE_SECRET.sub(masked_said_password, without_keys_and_numbers(text))
     return SAID_PIN.sub(lambda match: f"{match.group(1)}{match.group(2)}{MASK}", text)
 
 
 def scrubbed_for_sharing(text) -> str:
-    text = scrubbed_with_said_passwords(text)
+    text = without_said_passwords(text)
     text = EMAIL_ADDRESS.sub(MASK, text)
     text = IPV4_ADDRESS.sub(masked_home_address, text)
     return IPV6_ADDRESS.sub(masked_home_address, text)

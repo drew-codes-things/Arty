@@ -3,7 +3,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FOLDERS = ("brain", "voice/assistant", "mcp", "arty-pc", "chat-bots/telegram", "chat-bots/discord", "apps/desktop/server", "install")
+FOLDERS = ("brain", "voice/assistant", "mcp", "arty-pc", "chat-bots/telegram", "chat-bots/discord", "chat-bots/whatsapp",
+           "apps/desktop/server", "install")
 READERS_OF_THE_VOICE = ("tests/voice_scores.py",)
 
 

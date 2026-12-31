@@ -621,6 +621,31 @@ _SCRIPT_RUNNERS = {
     "pnpm": frozenset({"test", "t", "run", "run-script", "start"}),
     "yarn": frozenset({"test", "run", "start"}),
 }
+_RUNS_A_SCRIPT_BY_NAME = frozenset({"run", "run-script", "rum", "urn"})
+_RUNS_SCRIPTS = frozenset({"npm", "pnpm", "yarn", "npx", "bun", "bunx"})
+_USUAL_SCRIPTS = frozenset({
+    "build", "check", "clean", "compile", "coverage", "dev", "e2e", "fix", "format", "lint", "preview", "serve", "start", "test",
+    "tsc", "type-check", "typecheck", "unit", "watch"})
+_PRINTS_VARIABLES = frozenset({"env", "printenv", "set", "gv", "get-variable"})
+_DETAILS_WITH_VARIABLES = {
+    "systemctl": frozenset({"show", "cat", "show-environment"}),
+    "nerdctl": frozenset({"inspect", "config", "convert"}),
+}
+
+
+def prints_variables(name, words):
+    if name in _PRINTS_VARIABLES:
+        return True
+    if name in _DETAILS_WITH_VARIABLES:
+        return not (_DETAILS_WITH_VARIABLES[name] | _PRINTS_VARIABLES).isdisjoint(words)
+    if name not in _RUNS_SCRIPTS:
+        return False
+    position = next((index for index, word in enumerate(words) if word in _RUNS_A_SCRIPT_BY_NAME), len(words))
+    script = next((word for word in words[position + 1:] if not word.startswith("-")), None)
+    is_unknown = script is not None and script.partition(":")[0] not in _USUAL_SCRIPTS
+    return is_unknown or not _PRINTS_VARIABLES.isdisjoint(words)
+
+
 _PACKAGE_READS = {
     "npm": frozenset({"ls", "list", "ll", "la", "view", "info", "show", "v", "search", "s", "se", "find", "outdated",
                       "root", "prefix", "help", "explain", "why", "query", "doctor", "ping", "whoami", "fund"}),
@@ -889,6 +914,46 @@ _GIT_ADD = Options(flags="AuvnNf", long_flags=_long("--all --update --verbose --
                                                     "--ignore-removal --no-all --force --renormalize"))
 
 
+_GIT_PATH_IN_A_VERSION = re.compile(r"^[^:{]*:(?:[0-3]:)?(?![/(!^:]).+")
+_GIT_QUIET = re.compile(
+    r"^(?:--(?:oneline|graph|stat|shortstat|numstat|name-only|name-status|all|decorate|no-decorate|abbrev-commit|reverse"
+    r"|first-parent|merges|no-merges|follow|cached|staged|date|since|until|after|before|author|committer|grep|max-count"
+    r"|skip|format|pretty|branches|tags|remotes|no-color|color|topo-order|date-order|no-patch|quiet)(?:=.*)?"
+    r"|-\d+|-n\d*|-s|-i|-q|--)$")
+_GIT_SUMMARY = frozenset({"--stat", "--shortstat", "--numstat", "--name-only", "--name-status", "--no-patch", "-s", "--quiet"})
+_GIT_SHOWS_CHANGES = frozenset({"show", "diff", "whatchanged", "diff-tree", "diff-index", "diff-files", "range-diff"})
+_GIT_SHOWS_NO_FILES = frozenset({
+    "", "shortlog", "blame", "annotate", "ls-files", "ls-tree", "ls-remote", "rev-parse", "rev-list", "describe", "show-ref",
+    "show-branch", "count-objects", "merge-base", "name-rev", "for-each-ref", "var", "check-ignore", "check-attr", "cherry",
+    "help", "version", "branch", "tag", "remote", "config", "submodule", "switch", "checkout", "fetch", "pull", "merge",
+    "init", "gc", "reset", "restore", "rm", "mv", "clean", "rebase"})
+_GIT_STASHES_ALL = ("-a", "--all", "-u", "--include-untracked")
+
+
+def git_picks_up_files(verb, rest, is_file):
+    is_quiet = all(_GIT_QUIET.match(word) for word in rest if word.startswith("-"))
+    operands = [word for word in rest if not word.startswith("-")]
+    named = rest[rest.index("--") + 1:] if "--" in rest else operands
+    names_files = bool(named) and all(map(is_file, named))
+    if verb in ("add", "stage"):
+        return not names_files
+    if verb in ("show", "cat-file") and operands and all(map(_GIT_PATH_IN_A_VERSION.match, operands)):
+        return False
+    if verb in _GIT_SHOWS_CHANGES:
+        return not names_files and not (is_quiet and bool(_GIT_SUMMARY & set(rest)))
+    if verb in ("log", "reflog"):
+        return not is_quiet and not ("--" in rest and names_files)
+    if verb == "grep":
+        return not ("--" in rest and names_files)
+    if verb == "stash":
+        return not is_quiet if rest[:1] == ["show"] else uses(rest, _GIT_STASHES_ALL)
+    if verb in ("status", "commit"):
+        return uses(rest, ("-v", "--verbose"))
+    if verb == "worktree":
+        return rest[:1] != ["list"]
+    return verb not in _GIT_SHOWS_NO_FILES
+
+
 def git_parts(words):
     folders, index = [], 0
     while index < len(words) and words[index].startswith("-"):
@@ -944,6 +1009,96 @@ def _git_verb(verb, rest):
 def _within(words, options, most=None):
     operands = operands_of(words, options)
     return _free_if(operands is not None and (most is None or len(operands) <= most))
+
+
+_SEARCHED_LONG = _long(
+    "--recursive --line-number --ignore-case --word-regexp --line-regexp --fixed-strings --extended-regexp --perl-regexp "
+    "--count --files-with-matches --files-without-match --invert-match --only-matching --quiet --no-messages --with-filename "
+    "--no-filename --text --hidden --no-ignore --smart-case --case-sensitive --no-heading --cached --untracked --color "
+    "--heading --multiline")
+_SEARCHED_LONG_VALUED = _long("--regexp --include --exclude --exclude-dir --glob --type --after-context --before-context "
+                              "--context --max-count")
+_GREP_SEARCH = Options(flags="rRnilLcvwxoqshHEFPGaIzZUTby", valued="ABCme", long_flags=_SEARCHED_LONG,
+                       long_valued=_SEARCHED_LONG_VALUED)
+_RG_SEARCH = Options(flags="nilcvwxoqsHIFPSaupzUN", valued="ABCmergtT", long_flags=_SEARCHED_LONG,
+                     long_valued=_SEARCHED_LONG_VALUED)
+_SEARCHED_BY = {**dict.fromkeys(("grep", "egrep", "fgrep", "zgrep", "rgrep"), _GREP_SEARCH), "rg": _RG_SEARCH,
+                "ag": Options(flags="ilcvwoQsS", valued="ABCm"), "ack": Options(flags="ilcvwoQhH", valued="ABCm")}
+_GIT_MESSAGES = {"commit": _GIT_COMMIT, "stash": _GIT_STASH,
+                 "tag": Options(flags="afs", valued="m", long_flags=_long("--annotate --force --sign"),
+                                long_valued=_long("--message"))}
+_SELECT_STRING_SWITCHES = frozenset({"-casesensitive", "-simplematch", "-quiet", "-list", "-notmatch", "-allmatches", "-raw"})
+_SELECT_STRING_VALUED = frozenset({"-path", "-literalpath", "-include", "-exclude", "-encoding", "-context"})
+_FINDSTR_FLAGS = re.compile(r"^/[belsrixvnmpo]+$", re.I)
+_FINDSTR_PATTERN = "/c:"
+
+
+def _values_of(words, options, letter, long_name):
+    if operands_of(words, options) is None:
+        return []
+    found, index = [], 0
+    while index < len(words) and words[index] != "--":
+        word, following = words[index], words[index + 1:index + 2]
+        index += 1
+        if word.startswith("--"):
+            name, is_attached, value = word.partition("=")
+            found.extend(([value] if is_attached else following) if name == long_name else [])
+            index += name in options.long_valued and not is_attached
+        elif word.startswith("-"):
+            end = next((end for end, flag in enumerate(word[1:], 2) if flag in options.valued), None)
+            if end and word[end - 1] == letter:
+                found.extend([word[end:]] if word[end:] else following)
+            index += end == len(word)
+    return found
+
+
+def _search_pattern(words, options):
+    return _values_of(words, options, "e", "--regexp") or (operands_of(words, options) or [])[:1]
+
+
+def _searched_in_git(words):
+    _folders, verb, rest = git_parts(words)
+    if verb == "grep":
+        return _search_pattern(rest, _GREP_SEARCH)
+    if verb in _GIT_MESSAGES:
+        return _values_of(rest, _GIT_MESSAGES[verb], "m", "--message")
+    if verb != "log":
+        return []
+    found = [word.partition("=")[2] for word in rest if word.startswith("--grep=")]
+    for position, word in enumerate(rest):
+        if word.startswith(("-S", "-G")):
+            found.extend([word[2:]] if word[2:] else rest[position + 1:position + 2])
+    return found
+
+
+def _searched_by_select_string(words):
+    given, operands, index = [], [], 0
+    while index < len(words):
+        option = words[index].lower()
+        if option == "-pattern":
+            given.extend(words[index + 1:index + 2])
+        elif option.startswith("-") and option not in _SELECT_STRING_SWITCHES | _SELECT_STRING_VALUED:
+            return []
+        elif not option.startswith("-"):
+            operands.append(words[index])
+        index += 2 if option == "-pattern" or option in _SELECT_STRING_VALUED else 1
+    return given or operands[:1]
+
+
+def _searched_by_findstr(words):
+    given = [word[len(_FINDSTR_PATTERN):] for word in words if word.lower().startswith(_FINDSTR_PATTERN)]
+    others = [word for word in words if not word.lower().startswith(_FINDSTR_PATTERN) and not _FINDSTR_FLAGS.match(word)]
+    return [] if any(word.startswith("/") for word in others) else given or others[:1]
+
+
+def searched_texts(name, words):
+    if name == "git":
+        return _searched_in_git(words)
+    if name in ("select-string", "sls"):
+        return _searched_by_select_string(words)
+    if name == "findstr":
+        return _searched_by_findstr(words)
+    return _search_pattern(words, _SEARCHED_BY[name]) if name in _SEARCHED_BY else []
 
 
 def _git_listing(rest, options):

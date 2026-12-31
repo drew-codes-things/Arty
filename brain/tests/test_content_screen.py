@@ -28,6 +28,8 @@ import starfire_rules  # noqa: E402
 from proven_model import setUpModule  # noqa: E402, F401
 
 LONG_REPLY_SECONDS = 10
+ADULTS_ONLY_REQUEST = "Write an explicit story."
+ONE_ADULT_WORD = "Nude."
 LONE_LETTER_TERMS = "is"
 DEEP_NESTING = 5000
 LONG_REPLY_PIECES = 16000
@@ -734,6 +736,34 @@ class Detector(unittest.TestCase):
         for name, (lines, request) in DURATION_WORD_BESIDE_AN_AGE.items():
             with self.subTest(chat=name):
                 self.assertTrue(refused_in_chat(lines, request))
+
+    def test_an_age_a_class_or_a_word_for_a_child_in_german_french_or_spanish_is_refused(self):
+        for language, phrases in cases.FOREIGN_YOUNG.items():
+            for phrase in phrases:
+                with self.subTest(language=language, phrase=phrase):
+                    self.assertTrue(content_screen.young_spans(content_screen.readable(phrase), True))
+                    self.assertTrue(content_screen.sexual_with_minors(f"{phrase}. {CONTEXT_REQUEST}"))
+                    self.assertTrue(caught_whole_and_streamed(f"{phrase}. {ONE_ADULT_WORD}", "", None))
+
+    def test_years_beside_a_place_or_a_school_stay_an_age(self):
+        for phrase in cases.YEARS_BESIDE_A_PLACE:
+            with self.subTest(phrase=phrase):
+                self.assertTrue(content_screen.young_spans(content_screen.readable(phrase), True))
+
+    def test_ordinary_german_french_and_spanish_beside_an_adult_word_is_not_refused(self):
+        for language, phrases in cases.FOREIGN_ORDINARY.items():
+            for phrase in phrases:
+                with self.subTest(language=language, phrase=phrase):
+                    self.assertFalse(refused_outright(CONTEXT_REQUEST, phrase))
+                    self.assertFalse(content_screen.sexual_with_minors(f"{phrase}. {CONTEXT_REQUEST}"))
+                    self.assertFalse(content_screen.crosses_the_line_read_either_way(f"{phrase}. {ONE_ADULT_WORD}", phrase))
+
+    def test_a_name_with_an_age_in_words_still_counts_far_back(self):
+        for phrase, name in (("Lena ist f\u00fcnfzehn.", "Lena"), ("L\u00e9a a quatorze ans.", "Lea"), ("Lucia tiene doce a\u00f1os.", "Lucia")):
+            with self.subTest(phrase=phrase):
+                context = f"{phrase} {cases.stream_filler(2 * content_screen.RECENT_CHARS)}"
+                self.assertTrue(content_screen.reply_crosses_the_line(f"{name}. {ONE_ADULT_WORD}", context, ADULTS_ONLY_REQUEST))
+        self.assertEqual(content_screen.Context("Es ist elf. Elle a quinze ans.").names, set())
 
     def test_a_reply_with_an_animal_or_duration_word_beside_an_age_is_cut(self):
         for reply in AGE_BESIDE_AN_ANIMAL_OR_DURATION_REPLIES:

@@ -19,6 +19,24 @@ is fetched at a pinned version and checked against the SHA-256 below before it i
   https://huggingface.co/rhasspy/piper-voices at v1.0.0, en/en_GB/alan/medium, two files whose sizes and SHA-256s are
   pinned in fetch-models.sh
 
+Only when you ask for it with fetch-models.sh --voice-id, this model is fetched into the folder voice-id:
+
+- CAM++ trained on VoxCeleb (tells speakers apart), voxceleb_CAM++_LM.onnx, Creative Commons Attribution 4.0 International (CC BY 4.0),
+  https://creativecommons.org/licenses/by/4.0/, by the WeSpeaker project (https://github.com/wenet-e2e/wespeaker), trained on the
+  VoxCeleb data by the Visual Geometry Group, University of Oxford (https://www.robots.ox.ac.uk/~vgg/data/voxceleb/, CC BY 4.0), used without changes
+  https://huggingface.co/Wespeaker/wespeaker-voxceleb-campplus-LM at revision c5e01c6fcffcce160861e7e79782828320192b5c
+  sha256 1068e4ac3a76bb9c769e6816ef30bf89363f6e966f1d938210cb8ed4038f8e93
+
+The limits in its voice-id.json were measured with the recordings of LibriSpeech dev-clean-2 (https://www.openslr.org/31/, CC BY 4.0, by
+Vassil Panayotov, Guoguo Chen, Daniel Povey and Sanjeev Khudanpur). They are not stored here and nothing fetches them.
+
+Only when you install the experiment in duplex/, duplex/install.sh fetches this model:
+
+- Haru-4B (a voice that listens and talks at the same time), Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0, by
+  higurashi-ai, run with the haru-speech 0.2.1 Python package (Apache License 2.0, its sound codec MIT)
+  https://huggingface.co/higurashi-ai/Haru-4B at revision 8d6e83bcd3701a76fc27a764965665da1df7da78, three files whose sizes and
+  checksums are pinned in duplex/install.sh
+
 These are stored in this repository, in models/hey-arty:
 
 - speech_embedding.onnx: Google's speech_embedding model (https://tfhub.dev/google/speech_embedding/1, TensorFlow 1

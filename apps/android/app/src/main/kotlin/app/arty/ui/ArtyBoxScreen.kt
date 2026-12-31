@@ -41,9 +41,10 @@ import app.arty.Connection
 import app.arty.core.ArtyBoxGate
 import app.arty.core.ArtyBoxLink
 import app.arty.core.ArtyBoxMic
-import app.arty.core.ArtyClient
 import app.arty.core.ArtyConfig
+import app.arty.core.ArtyException
 import app.arty.core.HeldBodies
+import app.arty.newArtyBoxGate
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -57,7 +58,6 @@ private const val LOG_TAG = "ArtyBox"
 private const val NOT_SET_UP = "Arty isn't set up on this phone yet, so there is nowhere to open ArtyBox from."
 private const val OPENING = "Opening ArtyBox..."
 private const val BRIDGE_NAME = "ArtyBoxNative"
-private const val PLAIN_HTTP = "http://"
 private const val REQUEST_TIMEOUT_MS = 30_000
 private const val CHAT_READ_TIMEOUT_MS = 120_000
 private const val DEFAULT_MIME = "application/octet-stream"
@@ -77,12 +77,7 @@ fun ArtyBoxScreen() {
     var ready by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf("") }
     if (config == null) return EmptyState(NOT_SET_UP)
-    val gate = remember(config) {
-        ArtyBoxGate(
-            needsProof = config.baseUrl.trim().startsWith(PLAIN_HTTP, ignoreCase = true),
-            prove = { ArtyClient(config).confirmBrainBeforeSharingKey() },
-        )
-    }
+    val gate = remember(config) { newArtyBoxGate(context, config) }
     val showGateProblem = { problem = gate.problem.orEmpty() }
     LaunchedEffect(gate) {
         val proven = withContext(Dispatchers.IO) { gate.confirm() }
@@ -250,7 +245,13 @@ private class ArtyBoxClient(
             else -> return null
         }
         return try {
-            fetchWithHeaders(target, request, extra, body)
+            gate.againIfOvertaken {
+                fetchWithHeaders(target, request, extra, body)
+            }
+        } catch (error: ArtyException) {
+            if (gate.problem != null) onGateClosed()
+            Log.w(LOG_TAG, "did not send ${ArtyBoxLink.logPath(target)}: not on the proven network")
+            errorResponse(error.message.orEmpty())
         } catch (error: Exception) {
             Log.w(LOG_TAG, "could not fetch ${ArtyBoxLink.logPath(target)}: ${error.javaClass.simpleName}")
             errorResponse(FETCH_FAILED)
@@ -268,8 +269,9 @@ private class ArtyBoxClient(
         connection.requestMethod = request.method
         val sent = request.requestHeaders.filterKeys { !it.equals(ArtyBoxLink.HELD_BODY_HEADER, ignoreCase = true) }
         (sent + extra).forEach { (name, value) -> connection.setRequestProperty(name, value) }
+        connection.doOutput = body != null
+        gate.connect(connection)
         if (body != null) {
-            connection.doOutput = true
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
         }
         val status = connection.responseCode

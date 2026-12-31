@@ -229,6 +229,24 @@ test("while changing is switched off the page reads but does not save", async ()
   assert.match(wordsOf(container), /Switched off here/);
 });
 
+test("the models page says the tier of the main model, starts its check-up and marks a chat only model in the list", async () => {
+  const models = [{ name: "tiny:1b", label: "Tiny", tier_label: "Chat only: too small for tools" }, { name: "big:27b", label: "big:27b", tier_label: "" }];
+  const view = { ...rulesView(), group: "models", models, settings: [setting("model", "model", "tiny:1b", { limits: { required: true } })],
+    main_model: { model: "tiny:1b", label: "Tiny", tier_words: "chat only, because it is too small for tools." } };
+  const arty = new FakeArty({ models: view });
+  const asked = [];
+  arty.startCheckUp = async (model) => { asked.push(model); if (asked.length > 1) throw await refusal(409, { error: { message: "The card is busy." } }); };
+  const { container } = await opened(arty, "Models");
+  assert.match(wordsOf(container), /Tiny: chat only, because it is too small for tools\./);
+  assert.match(wordsOf(container), /Tiny \(tiny:1b\)\. Chat only: too small for tools/);
+  assert.doesNotMatch(wordsOf(container), /big:27b\./);
+  await press(container, "Run the model check-up");
+  assert.deepEqual(asked, ["tiny:1b"]);
+  assert.match(wordsOf(container), /The check-up has started\. It takes up to three minutes, or just over six when a result is close/);
+  await press(container, "Run the model check-up");
+  assert.match(wordsOf(container), /The card is busy\./);
+});
+
 test("the models page keeps numbers it doesn't show and drops an emptied one", async () => {
   const models = [{ name: "home:14b", label: "Home" }, { name: "looker:7b", label: "looker:7b" }];
   const view = { ...rulesView(), group: "models", models, settings: [
@@ -332,7 +350,7 @@ test("More opens the settings and the worker caches the new scripts under the ne
   assert.match(app, /settings: renderSettingsHome/);
   assert.match(app, /page\("settings", "Arty's settings"\)/);
   for (const name of ["settingspages", "settingsfields", "connectionfields", "extraruntimes", "homedevices"]) assert.ok(worker.includes(`"js/${name}.js"`), name);
-  assert.match(worker, /const CACHE = "arty-ios-v44";/);
+  assert.match(worker, /const CACHE = "arty-ios-v55";/);
 });
 
 const TRUST = "Trusted online models";

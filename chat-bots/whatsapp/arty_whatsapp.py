@@ -15,8 +15,8 @@ sys.path.append(str(HERE.parent / "shared"))
 import arty_bot  # noqa: E402
 import whatsapp_routes  # noqa: E402
 import whatsapp_setup  # noqa: E402
-from arty_bot import (CARD_BUTTON, CARD_ID, GROUPS_PATH, NETWORK_ERRORS, OTHER_PERSON_NOTE, PENDING, TASK_CARD_KIND,  # noqa: E402
-                      as_asked, as_file_part, as_history, chunks, load_config, new_cards, trimmed, without_quotes)
+from arty_bot import (CARD_BUTTON, CARD_ID, GROUPS_PATH, NETWORK_ERRORS, NOT_SHOWN_YET, OTHER_PERSON_NOTE, PENDING,  # noqa: E402
+                      TASK_CARD_KIND, as_asked, as_file_part, as_history, chunks, load_config, new_cards, trimmed, without_quotes)
 from whatsapp_routes import DAY_SECONDS, Incoming, MessageRefused, OfficialRoute, Route, WindowClosed  # noqa: E402
 
 CLIENT_NAME = "whatsapp"
@@ -62,6 +62,8 @@ GUEST_REMOVED = "Removed, and I've deleted what I kept about them."
 GUEST_UNKNOWN = "That number is not on the list."
 GUESTS_FAILED = "I couldn't look after the guests just now. Try again in a moment."
 GUESTS_COMMAND = re.compile(r"/guests(?:\s+(?P<action>remove|code)\s+(?P<number>[0-9+() -]{6,30}))?", re.IGNORECASE)
+YES_TOO_EARLY = ("I didn't count that yes, because WhatsApp hadn't told me that my last message reached you before you wrote it. If that "
+                 "message asks you something, it is still open: say yes again, as a reply to that message.")
 NEW_COMMAND = re.compile(r"/new", re.IGNORECASE)
 TRUNK_ZERO = re.compile(r"\(\s*0\s*\)")
 INTERNATIONAL_NUMBER = re.compile(r"(?:\+|00)([1-9][0-9]{6,14})")
@@ -185,7 +187,8 @@ class Bot:
         self.route, self.owner, self.brain_url, self.api_key, self.clock = route, owner, brain_url, api_key, clock
         self.brain_base = brain_url.split("/v1/", 1)[0]
         self.history: list[dict] = []
-        self.last_answer_ids: list[str] = []
+        self.last_answer_ids: list[str | None] = []
+        self.is_lost_answer_told = False
         self.guest_histories: dict[str, list] = defaultdict(list)
         self.seen = SeenMessages(folder / "seen-messages.json", owner, clock)
         self.last_heard: dict[str, int] = {owner: self.seen.owner_wrote}
@@ -221,9 +224,8 @@ class Bot:
             self.last_heard[to] = 0
             raise
 
-    def say(self, to: str, text: str) -> list[str]:
-        sent = [self.send_within_window(to, self.route.send_text, part) for part in chunks(text, TEXT_LIMIT)]
-        return [message_id for message_id in sent if message_id]
+    def say(self, to: str, text: str) -> list[str | None]:
+        return [self.send_within_window(to, self.route.send_text, part) or None for part in chunks(text, TEXT_LIMIT)]
 
     def handle_owner(self, message: Incoming) -> None:
         self.cards.send_waiting()
@@ -245,10 +247,25 @@ class Bot:
         return [{"type": "text", "text": message.text or arty_bot.NO_WORDS},
                 as_file_part(file_id, message.attachment.name, message.attachment.is_recorded and message.is_typed_by_the_sender())]
 
+    def last_answer_shown_at(self) -> float:
+        times = [self.route.shown_at(message_id) if message_id else None for message_id in self.last_answer_ids]
+        return NOT_SHOWN_YET if None in times else max(times, default=NOT_SHOWN_YET)
+
+    def is_before_the_last_answer(self, message: Incoming) -> bool:
+        if not self.history or message.replies_to in self.last_answer_ids[-1:]:
+            return False
+        return message.sent_at <= self.last_answer_shown_at()
+
     def answer_owner(self, message: Incoming) -> None:
+        is_early = self.is_before_the_last_answer(message)
+        is_a_yes = message.is_typed_by_the_sender() and message.attachment is None and arty_bot.is_only_a_yes(message.text)
+        if is_early and is_a_yes and not self.is_lost_answer_told:
+            self.say(self.owner, YES_TOO_EARLY)
+            self.is_lost_answer_told = not any(self.last_answer_ids)
+            return None
         try:
             asked = as_asked(self.content_of(message), message.sent_at, message.is_typed_by_the_sender(),
-                             bool(message.replies_to) and message.replies_to not in self.last_answer_ids)
+                             is_early or bool(message.replies_to) and message.replies_to not in self.last_answer_ids)
         except (*NETWORK_ERRORS, KeyError) as error:
             log.error("couldn't pass a file on to Arty: %s", error)
             return self.say(self.owner, f"I couldn't open that file ({error}).")
@@ -263,7 +280,7 @@ class Bot:
         answer = arty_bot.send_made_files(self.brain_base, answer, self.send_file_to_owner)
         answered = {"role": "assistant", "content": answer, "time": int(self.clock())}
         self.history = trimmed([*self.history, as_history(asked, message.is_passed_on), answered])
-        self.last_answer_ids = []
+        self.last_answer_ids, self.is_lost_answer_told = [], False
         self.last_answer_ids = self.say(self.owner, answer)
         return None
 
@@ -434,6 +451,8 @@ def why_not_ready(settings: Mapping[str, str]) -> str:
         return "WhatsApp is not set up, so nothing was started. Run: python arty_whatsapp.py setup"
     if route == whatsapp_setup.LINKED and settings.get(whatsapp_setup.RISK_SETTING) != whatsapp_setup.YES:
         return "Linking your own number needs your yes to its warning first. Run: python arty_whatsapp.py setup"
+    if route == whatsapp_setup.LINKED and settings.get(whatsapp_setup.LINKED_NUMBER, "") == owner_number(settings) != "":
+        return "The linked number is your own. Link a spare one. Run: python arty_whatsapp.py setup"
     if missing := missing_settings(settings):
         return "Put these in config.env, then start again: " + ", ".join(missing)
     return ""
@@ -458,7 +477,7 @@ def main(arguments: list[str]) -> None:
         print(reason)
         return
     try:
-        route = chosen_route(os.environ)
+        route = chosen_route(os.environ, HERE)
     except whatsapp_routes.NoAdapter as error:
         print(f"The linked route can't start: {error}.")
         return

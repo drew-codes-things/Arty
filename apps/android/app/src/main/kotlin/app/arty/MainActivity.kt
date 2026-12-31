@@ -15,6 +15,7 @@ import app.arty.widget.ArtyWidget
 import android.net.Uri
 import androidx.core.content.IntentCompat
 import android.os.Bundle
+import android.view.ActionMode
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
@@ -32,9 +33,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -68,6 +72,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.vector.ImageVector
 import app.arty.ui.ArtyColors
 import app.arty.ui.ArtyIcons
+import app.arty.phone.LiveFront
 import app.arty.phone.PhoneActionHandler
 import app.arty.phone.ScreenCards
 import app.arty.ui.ArtyTheme
@@ -76,6 +81,13 @@ import app.arty.ui.CallScreen
 import app.arty.lectures.LectureRecorder
 import app.arty.ui.CalendarScreen
 import app.arty.ui.LaterScreen
+import app.arty.ui.LiveQuestion
+import app.arty.ui.LiveSign
+import app.arty.ui.InPageWindowsHost
+import app.arty.ui.UnderTheSign
+import app.arty.ui.menuBelowSign
+import app.arty.ui.topTakenBySign
+import app.arty.ui.quietUnderAWindow
 import app.arty.ui.LecturesScreen
 import app.arty.ui.ChatScreen
 import app.arty.ui.ArtyBoxScreen
@@ -115,13 +127,14 @@ internal enum class Tab(val label: String, val icon: ImageVector, val inBar: Boo
     Computers("Computers", ArtyIcons.Computer, inBar = false),
     OwnPc("Arty's PC", ArtyIcons.Computer, inBar = false),
     Settings("Arty's settings", ArtyIcons.Sliders, inBar = false),
-    ArtyBox("ArtyBox", ArtyIcons.Brain, inBar = false),
+    ArtyBox("ArtyBox", ArtyIcons.Person, inBar = false),
     Notifications("Notifications", ArtyIcons.Bell, inBar = false),
     WorkApps("Work other apps", ArtyIcons.Computer, inBar = false),
 }
 
 class MainActivity : ComponentActivity() {
     private val vm: ArtyViewModel by viewModels()
+    private var isPlacingMenu = false
 
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
     private val askMicForCall = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -142,6 +155,7 @@ class MainActivity : ComponentActivity() {
             finish()
             return
         }
+        lifecycle.addObserver(LiveFront(vm.live) { isChangingConfigurations })
         Announcements.ensureChannels(this)
         Announcements.scheduleBackgroundChecks(this)
         LiveConnection.start(this)
@@ -149,12 +163,28 @@ class MainActivity : ComponentActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         if (savedInstanceState == null) handleLaunch(intent)
-        setContent { ArtyTheme { CompositionLocalProvider(LocalArtyMedia provides vm.media) { ArtyApp(vm) } } }
+        setContent { ArtyTheme { CompositionLocalProvider(LocalArtyMedia provides vm.media) { UnderTheSign(vm) { ArtyApp(vm) } } } }
     }
 
     override fun onStart() {
         super.onStart()
         vm.setOnScreen(true)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        vm.live.focusChanged(hasFocus, isChangingConfigurations)
+    }
+
+    override fun onWindowStartingActionMode(callback: ActionMode.Callback, type: Int): ActionMode? {
+        if (isPlacingMenu || vm.liveState.sign == null || type != ActionMode.TYPE_FLOATING) return super.onWindowStartingActionMode(callback, type)
+        val page = window.decorView
+        isPlacingMenu = true
+        return try {
+            menuBelowSign(page, currentFocus ?: page, callback, signBottom = { vm.signRoom.signBottom }, onNoRoom = vm.live::leave)
+        } finally {
+            isPlacingMenu = false
+        }
     }
 
     override fun onStop() {
@@ -216,8 +246,21 @@ private fun ArtyApp(vm: ArtyViewModel) {
     PhoneActionHandler(vm.phoneRequest, onHandled = vm::phoneRequestHandled, onNotice = { vm.notice = it }, screenCards = screenCards)
     if (vm.inCall) {
         CallScreen(vm)
+        InPageWindowsHost()
         return
     }
+    LiveQuestion(vm)
+    Column(Modifier.fillMaxSize().artyBackground()) {
+        LiveSign(vm)
+        Box(Modifier.weight(1f).consumeWindowInsets(topTakenBySign(vm.isSignRoomTaken, WindowInsets.safeDrawing))) {
+            ArtyTabs(vm)
+            InPageWindowsHost()
+        }
+    }
+}
+
+@Composable
+private fun ArtyTabs(vm: ArtyViewModel) {
     var tab by rememberSaveable { mutableStateOf(Tab.Chat) }
     LaunchedEffect(vm.chatRequests) { if (vm.chatRequests > 0) tab = Tab.Chat }
     LaunchedEffect(vm.tasksRequests) { if (vm.tasksRequests > 0) tab = Tab.Tasks }
@@ -247,7 +290,7 @@ private fun ArtyApp(vm: ArtyViewModel) {
         }
     }
     Scaffold(
-        modifier = Modifier.artyBackground(),
+        modifier = Modifier.quietUnderAWindow().artyBackground(),
         containerColor = ComposeColor.Transparent,
         contentColor = ArtyColors.Text,
         snackbarHost = { SnackbarHost(snackbar) },

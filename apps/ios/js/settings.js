@@ -1,4 +1,4 @@
-import { CONVERSATIONS_KEY } from "./conversations.js";
+import { CONVERSATIONS_KEY, DELETED_KEY, waitingKeys } from "./conversations.js";
 import { DEFAULT_REPLY_MODE, storedReplyMode } from "./replymode.js";
 import { DEFAULT_PERCENT, storedPercent } from "./confidence.js";
 
@@ -44,7 +44,7 @@ export function forgetSettings(storage) {
 }
 
 export function forgetEverything(storage) {
-  for (const key of [SETTINGS_KEY, PREFERENCES_KEY, CONVERSATIONS_KEY]) storage.removeItem(key);
+  for (const key of [SETTINGS_KEY, PREFERENCES_KEY, CONVERSATIONS_KEY, DELETED_KEY, ...waitingKeys(storage)]) storage.removeItem(key);
 }
 
 export function loadPreferences(storage) {

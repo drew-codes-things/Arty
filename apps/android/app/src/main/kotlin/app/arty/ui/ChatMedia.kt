@@ -44,8 +44,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import app.arty.core.ArtyException
 import app.arty.core.DrawnPicture
 import app.arty.core.MediaKind
@@ -145,7 +143,7 @@ internal fun Picture(name: String, preview: ImageBitmap?) {
         modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).clip(MaterialTheme.shapes.small).clickable { fullScreen = true },
     )
     if (fullScreen) {
-        Dialog(onDismissRequest = { fullScreen = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        ArtyFullScreen(onDismissRequest = { fullScreen = false }) {
             Box(Modifier.fillMaxSize().background(Color.Black).clickable { fullScreen = false }, contentAlignment = Alignment.Center) {
                 Image(preview, contentDescription = name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
             }

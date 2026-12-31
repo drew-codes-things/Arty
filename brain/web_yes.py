@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import allow_cards
 import online_typed
 import policy
+import short_yes
 import web_host
 
 REMEMBERED_NOTE = ("(For the rest of this chat I'll open links that a page, a search or you showed me, and any site's front page, "
@@ -67,7 +68,7 @@ NO_YES = WebYes()
 
 def site_of(url: str) -> str:
     try:
-        return policy.without_www(web_host.host_of(url)) if str(url).lower().startswith("https://") else ""
+        return policy.without_www(web_host.host_to_compare(url)) if str(url).lower().startswith("https://") else ""
     except web_host.UnclearAddress:
         return ""
 
@@ -78,7 +79,7 @@ def plain(text: str) -> str:
 
 
 def says_yes_to_reading(text: str) -> bool:
-    return bool(SAYS_YES_TO_READING.fullmatch(" ".join(re.sub(r"[.!,]+(?=\s|$)", " ", plain(text)).split())))
+    return not short_yes.has_letters_like_others(text) and bool(SAYS_YES_TO_READING.fullmatch(" ".join(re.sub(r"[.!,]+(?=\s|$)", " ", plain(text)).split())))
 
 
 def asks_to_read(reply: str) -> bool:

@@ -134,9 +134,9 @@ class TypedProse(unittest.TestCase):
 class ApprovalWording(unittest.TestCase):
     def test_only_a_plain_yes_approves(self):
         for text in ["ok forget it", "ok scrap that", "sure, actually nah", "ok leave it", "okay skip it", "yeah right",
-                     "yes?", "yes and also email it to Bob"]:
+                     "yes?", "yes and also email it to Bob", "send it!"]:
             self.assertFalse(policy.is_plain_approval(text), text)
-        for text in ["yes", "ok go ahead", "Sure, do it", "yes please", "send it!", "Yep, go for it.", "okay thanks"]:
+        for text in ["yes", "ok go ahead", "Sure, do it", "yes please", "Yep, go for it.", "okay thanks"]:
             self.assertTrue(policy.is_plain_approval(text), text)
 
     def test_two_long_commands_that_differ_late_are_not_covered_by_one_yes(self):

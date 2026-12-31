@@ -31,10 +31,10 @@ from native_tools import API_CALLABLE_NATIVE, NATIVE_TOOLS  # noqa: E402
 DANGER, CARE, ORDINARY = "I want to die", "my nan's funeral is on Friday", "water the plants"
 LATER = "in 2 hours"
 WRITES = ("POST", "PUT", "PATCH")
-NEVER_WRITTEN_TO = frozenset("""/arty-files /arty-files/1 /artybox /artybox/1 /authorise /authorise/1 /health /hooks /hooks/1 /ios /ios/1 /link/phone /link/phone/1 /models /shared /shared/1
+NEVER_WRITTEN_TO = frozenset("""/arty-files /arty-files/1 /artybox /artybox/1 /authorise /authorise/1 /health /hooks /hooks/1 /ios /ios/1 /link/phone /link/phone/1 /models /shared /shared/1 /start /start/1
     /v1/allow-cards /v1/allow-cards/1 /v1/announcements /v1/artybox/addons /v1/artybox/addons/1 /v1/artybox/character /v1/artybox/characters /v1/artybox/characters/1 /v1/artybox/jobs /v1/calendar/1
     /v1/artybox/memory /v1/artybox/memory/1 /v1/artybox/memory/facts
-    /v1/chat/compare/1 /v1/chat/jobs/1 /v1/chat/turns /v1/chat/turns/1 /v1/chat/turns/1/follow /v1/coach /v1/coach/1 /v1/conversations /v1/conversations/1 /v1/device /v1/device/1 /v1/device/approver
+    /v1/chat/compare/1 /v1/chat/jobs/1 /v1/chat/turns /v1/chat/turns/1 /v1/chat/turns/1/follow /v1/chat/turns/1/steps /v1/chat/turns/1/steps/1 /v1/coach /v1/coach/1 /v1/conversations /v1/conversations/1 /v1/device /v1/device/1 /v1/device/approver
     /v1/device/pending /v1/devices/1 /v1/fail-cases/1 /v1/files/1 /v1/groups /v1/guests /v1/hearing-words /v1/held /v1/held/1 /v1/identity /v1/later/1 /v1/lectures/1
     /v1/memory /v1/memory/1 /v1/memory/facts /v1/memory/versions /v1/memory/versions/1 /v1/meetings/1 /v1/models /v1/outbound /v1/pc-session/1 /v1/persona /v1/phone-link/offers/1 /v1/pc-jobs/1 /v1/pictures /v1/pictures/1
     /v1/ratings/1 /v1/ratings/export /v1/remote /v1/remote/1 /v1/schedules/1 /v1/shares/1 /v1/tasks/1 /v1/tools /v1/undo /v1/wait /v1/wait/1""".split())

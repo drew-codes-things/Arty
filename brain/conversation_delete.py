@@ -10,6 +10,7 @@ import recall_left_out
 import reminder_replies
 import spoken_answer
 import turn_records
+import turns_taken
 import unread_time
 from api_support import ApiError
 
@@ -45,6 +46,7 @@ def delete(config: dict, chat_id: str, held_conversation: str) -> dict:
     except archive.ChatIsReplying:
         raise ApiError(409, STILL_REPLYING) from None
     replays = turn_records.records.drop_conversation(held_conversation)
+    turns_taken.forget_chat(key)
     spoken_answer.last_answers.forget(held_conversation)
     reminder_replies.forget(held_conversation)
     queued = sum(cancelled)

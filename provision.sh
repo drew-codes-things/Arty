@@ -423,7 +423,7 @@ mkdir -p /srv/ai/media/models /srv/ai/brain/files
 /srv/ai/media/venv/bin/pip install -q numpy
 # Fetch the speech model now, so the first voice note doesn't wait for a 500 MB download.
 /srv/ai/media/venv/bin/python -c "from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8', download_root='/srv/ai/media/models')"
-echo "   ffmpeg $(ffmpeg -version | head -1 | cut -d' ' -f3), $(magick -version | head -1 | cut -d' ' -f2-3), whisper small ready"
+echo "   ffmpeg $(ffmpeg -version | head -1 | cut -d' ' -f3), $("$(command -v magick || command -v convert)" -version | head -1 | cut -d' ' -f2-3), whisper small ready"
 INNER
 
 echo "== backups: add the brain and Arty's PC to the vzdump job named in BACKUP_JOB"

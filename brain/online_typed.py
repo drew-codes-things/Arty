@@ -9,7 +9,7 @@ CONTEXT_START = re.compile("<context>", re.IGNORECASE)
 CONTEXT_END = re.compile("</context>", re.IGNORECASE)
 CARRIED_TAGS = [(re.compile(rf"<{tag}\b", re.IGNORECASE), re.compile(rf"</{tag}>", re.IGNORECASE)) for tag in ("file", "context", "screen")]
 CARRIED_MARKS = ("<file", "</file", "<context", "</context", "<screen", "</screen", "(the user attached")
-BATTERY_NOTE = re.compile(r"\n\n<context>the phone is at \d{1,3}% battery(?: and charging|, not charging)</context>\Z")
+BATTERY_NOTE = re.compile(r"\n\n<context>the phone is at \d{1,3}% battery(?: and charging| and plugged in|, not charging)</context>\Z")
 LEADS_BEFORE_TYPED_WORDS = (
     "(Mid-job correction from me, sent while you were working. Act on it now, in this same job, then carry on:)",
     "(I sent this while you were working; take it into account from here:)")

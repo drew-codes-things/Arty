@@ -116,7 +116,7 @@ class AJob(Beside):
                 self.assertEqual((self.job(MILK)["status"], self.did()), ("waiting", []))
 
     def test_a_job_from_an_order_to_open_asks_before_each_change_and_names_no_source(self):
-        self.assertFalse(self.is_asked_about("open the report tomorrow at 8", REMINDED))
+        self.assertFalse(self.is_asked_about("open the report tomorrow at 8", (REMINDED[0], {**REMINDED[1], "when": "tomorrow at 8"})))
         self.assertEqual(turn_sources.job_context(INSTRUCTIONS), {turn_sources.STARTED_UNCLEARLY: True})
         self.assertEqual((self.job(MILK)["status"], self.did()), ("waiting", []))
 

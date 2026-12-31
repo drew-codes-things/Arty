@@ -3,6 +3,7 @@ import time
 from urllib.parse import urlsplit
 
 import requests
+import urllib3
 
 from process import identity
 from process.config import load_config
@@ -33,6 +34,13 @@ class UnprovenBrain(requests.ConnectionError):
 
 def refused_key(response):
     return response.status_code == REFUSED_KEY_STATUS
+
+
+def never_reached(error):
+    if isinstance(error, (UnprovenBrain, requests.ConnectTimeout)):
+        return True
+    reason = getattr(error.args[0] if error.args else None, "reason", None)
+    return isinstance(reason, urllib3.exceptions.NewConnectionError)
 
 
 def trouble(error):

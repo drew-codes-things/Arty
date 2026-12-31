@@ -63,6 +63,8 @@ object Announcements {
     /** Told about each announcement as it arrives, so an open Updates tab shows it straight away. */
     @Volatile var onFresh: ((List<Announcement>) -> Unit)? = null
 
+    @Volatile var isQuiet = false
+
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -109,7 +111,7 @@ object Announcements {
             if (notifiable.isNotEmpty()) ensureChannels(context)
             notifiable.forEach { if (it.kind == CheckIns.KIND && checkInsSeen != null) CheckInCalls.show(context, it, checkInsSeen) else show(context, it) }
             if (fresh.isNotEmpty()) onFresh?.invoke(fresh)
-            fresh.lastOrNull()?.let { ArtyWidget.setLatest(context, "${it.title}: ${it.message}") }
+            fresh.lastOrNull()?.let { ArtyWidget.setLatest(context, QuestionText.onOneLine(it)) }
             prefs.edit().putLong(LAST_SHOWN, maxOf(shown, feed.last)).apply()
         }
     }
@@ -129,11 +131,12 @@ object Announcements {
         val text = QuestionText.inNotification(item)
         val builder = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(item.title)
+            .setContentTitle(QuestionText.title(item))
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(open)
             .setAutoCancel(true)
+            .setSilent(isQuiet)
             .setPriority(if (urgent) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
         if (LockScreen.hidesText(item)) {
             builder.setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(

@@ -5,7 +5,7 @@ const path = require('node:path');
 
 const IPHONE = path.join(__dirname, '..', '..', '..', 'ios', 'js');
 const COPY = path.join(__dirname, '..', 'renderer', 'iphonepages.js');
-const MODULES = ['dom', 'ownpc', 'ownpcpage', 'settingsfields', 'connectionfields', 'extraruntimes', 'homedevices', 'settingspages', 'livecamera'];
+const MODULES = ['dom', 'ownpc', 'ownpcpage', 'settingsfields', 'connectionfields', 'extraruntimes', 'homedevices', 'modelshelf', 'settingspages', 'livecamera'];
 const FOR_THE_WINDOW = ['HolderFeed', 'handBack', 'holderLine', 'renderOwnPc', 'renderSettingsHome', 'LiveCamera', 'h', 'showToast', 'twoStepButton', 'withBusy', 'formatMoment', 'fromUnixSeconds'];
 const IMPORT = /^import (\{[^}]+\}) from "\.\/(\w+)\.js";$/gm;
 const EXPORT = /^export (?=(?:async )?(?:const|function|class) (\w+))/gm;

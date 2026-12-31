@@ -13,6 +13,7 @@ from pathlib import Path
 import digest_spec
 import home_assistant
 import hub_policies
+import kept_origin
 import memory_evidence
 import memory_versions
 import passed_on
@@ -74,9 +75,9 @@ PRIVATE_KINDS = (
                     "research__search_library", "research__read_document", "research__git", "computer_read_file",
                     "computer_search", "computer_find_files", "computer_list_files", "computer_run_command", "read_file",
                     "list_files", "glob", "grep", "search", "run_command", "command_output", ATTACHED)),
-    ("your calendar", ("calendar_events", "calendar_app_events")),
+    ("your calendar", ("calendar_events", "calendar_app_events", kept_origin.OWN_CALENDAR)),
     ("your notes and lists", ("note_search", "keep_search", "list_show", "list_add", "list_done", "deadlines_show",
-                              "deadline_done", "tasks_today", "tasks_done", "read_later_list")),
+                              "deadline_done", "tasks_today", "tasks_done", "read_later_list", kept_origin.OWN_LISTS)),
     ("what is on a screen", ("workspace__look_at_desktop", "workspace__read_screen_text", "workspace__find_on_screen",
                              "workspace__read_terminal", "workspace__get_clipboard", "workspace__list_windows",
                              "workspace__active_window", "computer_look", "computer_camera", "read_clipboard",
@@ -228,8 +229,8 @@ def names_for_read(name: str, arguments, context: dict | None = None, rules: dic
     return [name]
 
 
-def note_read(context: dict, name: str, arguments, rules: dict | None = None) -> None:
-    add(context, names_for_read(name, arguments, context, rules))
+def note_read(context: dict, name: str, arguments, rules: dict | None = None, is_the_owners: bool = False) -> None:
+    add(context, [kept_origin.SHOWS_WHAT_IS_KEPT[name]] if is_the_owners else names_for_read(name, arguments, context, rules))
     if matches(name, (MEMORY_READS,)) and persona_state.memory_may_hold_imports():
         note_imported_words(context)
 

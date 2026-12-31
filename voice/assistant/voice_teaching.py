@@ -1,9 +1,9 @@
 import time
 from typing import Callable
 
-from overlap import words_of
+from single_words import words_of
 from speaker_match import Heard, fits_with, is_clear_enough, is_long_enough
-from voice_id import VoiceModel
+from voice_model import VoiceModel
 
 SENTENCES = ("The kettle takes about three minutes to boil when it is full of cold water.",
              "I usually walk to the station along the river if the weather is dry.",
@@ -33,8 +33,8 @@ class Teaching:
         self.clock = clock
         self.samples: list[Heard] = []
         self.tries = 0
-        self.has_begun = False
-        self.last_step = clock()
+        self.has_begun = self.is_talked_over = self.begins_by_itself = False
+        self.began_at = self.last_step = clock()
 
     @property
     def is_done(self) -> bool:
@@ -47,6 +47,11 @@ class Teaching:
     @property
     def sentence(self) -> str:
         return SENTENCES[len(self.samples)]
+
+    def began_during(self, utterance: bytes) -> bool:
+        was_talked_over, self.is_talked_over = self.is_talked_over, False
+        speech_began = getattr(utterance, "speech_began", None)
+        return was_talked_over if speech_began is None else speech_began < self.began_at
 
     def ask(self, before: str = "") -> list[str]:
         self.has_begun = True

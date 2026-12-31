@@ -19,6 +19,7 @@ import pytest
 import arty_voice
 import headset
 from barge_in import BargeIn
+from jumping_clock import clock_without_load  # noqa: F401
 from listening import DOWNSAMPLE, FRAME_BYTES, UtteranceCollector
 
 LOUD = b"\x10\x20" * (FRAME_BYTES // 2)
@@ -35,6 +36,7 @@ STOP_PHRASES = (
     "Arty", "Arty stop", "no wait", "stop talking", "that's enough", "actually no", "yeah no", "not now", "")
 NOISES = ("mm-hm", "yeah", "right", "okay", "ha ha", "I see", "oh really", "lovely", "aye")
 YES_ANSWERS = ("yeah", "yes", "okay", "yep", "sure")
+pytestmark = pytest.mark.usefixtures("clock_without_load")
 
 
 class LoudSpeech:

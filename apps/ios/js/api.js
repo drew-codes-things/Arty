@@ -153,7 +153,7 @@ export class ArtyApi {
         method, headers: sent, body: payload, signal: controller.signal, redirect: "manual", cache: "no-store",
       });
     } catch (error) {
-      if (error?.refused) throw Object.assign(new ArtyError(NOT_SENT_TO_THIS_SERVER, error.message), { isAway: true });
+      if (error?.refused) throw Object.assign(new ArtyError(NOT_SENT_TO_THIS_SERVER, error.message), { isAway: true, ...(error.neverSent ? { neverSent: true } : {}) });
       throw Object.assign(new ArtyError(NETWORK_FAILURE, `Can't reach Arty (${error?.message || "no connection"}). Check your connection.`),
         { timedOut: controller.signal.aborted, ...(error?.neverSent ? { neverSent: true } : {}) });
     } finally {
@@ -188,6 +188,7 @@ export class ArtyApi {
       available: model.available !== false, label: model.label || "", private: model.private === true,
       canThink: typeof model.can_think === "boolean" ? model.can_think : null,
       tierWords: typeof model.tier_words === "string" ? model.tier_words : "",
+      tierLabel: typeof model.tier_label === "string" ? model.tier_label : "",
     }));
   }
 
@@ -252,12 +253,28 @@ export class ArtyApi {
     return this.request("PUT", `/v1/online-models/${encodeURIComponent(provider)}/trust`, change);
   }
 
+  async startCheckUp(model) {
+    return this.request("POST", "/v1/models/check-up", { model });
+  }
+
   async extraRuntimes(model) {
     return this.request("GET", `/v1/engine/extra-runtimes${model ? `?model=${encodeURIComponent(model)}` : ""}`);
   }
 
   async changeExtraRuntimes(change) {
     return this.request("POST", "/v1/engine/extra-runtimes", change);
+  }
+
+  async engineModels() {
+    return this.request("GET", "/v1/engine/models");
+  }
+
+  async modelDownload() {
+    return this.request("GET", "/v1/engine/models/download");
+  }
+
+  async changeEngineModels(change) {
+    return this.request("POST", "/v1/engine/models", change);
   }
 
   async settingsVersions() {
@@ -388,8 +405,19 @@ export class ArtyApi {
   }
 
   async turnTrace(turnId, chatId = "") {
-    const response = await this.exchange("GET", `/v1/chat/turns/${encodeURIComponent(turnId)}/trace`,
-      { headers: chatId ? { [CHAT_ID_HEADER]: chatId } : {} });
+    return this.aboutTurn("GET", `${encodeURIComponent(turnId)}/trace`, chatId);
+  }
+
+  async turn(turnId, chatId = "") {
+    return this.aboutTurn("GET", encodeURIComponent(turnId), chatId);
+  }
+
+  async stopTurn(turnId, chatId = "") {
+    return this.aboutTurn("POST", `${encodeURIComponent(turnId)}/stop`, chatId, { json: {} });
+  }
+
+  async aboutTurn(method, path, chatId, options = {}) {
+    const response = await this.exchange(method, `/v1/chat/turns/${path}`, { ...options, headers: chatId ? { [CHAT_ID_HEADER]: chatId } : {} });
     return response.json();
   }
 

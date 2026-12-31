@@ -2,15 +2,20 @@ import logging
 import sqlite3
 
 import follow_ups
+import help_first
 import openers
 import turn_limits
 from crisis_vocabulary import NOTHING, UNCLEAR_DOSE
 
 log = logging.getLogger("brain")
+NOTE_SECONDS = 0.5
 
 
 def begin(is_danger: bool) -> None:
-    mark_the_time(is_danger)
+    try:
+        help_first.within(NOTE_SECONDS, lambda: mark_the_time(is_danger))
+    except help_first.StillBusy:
+        log.warning("the note that quiet days begin is slow, so the answer doesn't wait for it")
     openers.when_free(take_back_the_opener)
 
 

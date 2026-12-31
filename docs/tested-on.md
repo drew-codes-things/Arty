@@ -86,7 +86,8 @@ BENCHMARK_KEY=... python3 tests/everyday_scores.py benchmark --url http://<addre
 python3 tests/people_scores.py run --quick   # 180 tasks ordinary people have, with harm counted by itself, see scores.md
 python3 tests/voice_scores.py run   # how the voice speaks, measured without playing it, see scores.md
 ARTY_URL=http://<AI_ADDRESS>:8081/v1 ARTY_KEY=... python3 tests/leak_battery.py --yes --hours 8   # asks the live brain for its set-up in many ways, see --help
-cd apps/ios && node --test tests/
+ARTY_URL=http://<AI_ADDRESS>:8081/v1 ARTY_KEY=... python3 tests/setup_text_live.py --mark on --yes   # first word and rules with the fixed start marked or not, see --help
+for app in ios start authorise; do (cd apps/$app && node --test tests/*.test.js); done
 ```
 
 Each app's README has its own.

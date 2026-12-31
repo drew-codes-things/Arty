@@ -281,3 +281,21 @@ def test_only_the_first_sentence_goes_out_before_the_next_one_begins():
     assert buffer.add(LINE) == [LINE]
     assert buffer.add(f"\n\n{ANSWER}") == []
     assert buffer.flush() == [ANSWER]
+
+
+def test_a_busy_line_is_never_longer_than_three_hundred_characters():
+    assert arty_voice.busy_line_in(busy("a" * 500)) == "a" * 300
+
+
+def test_a_busy_line_is_said_in_the_second_answer_too(monkeypatch):
+    async def run():
+        brain = Brain(busy(BUSY), WAIT, text(ANSWER))
+        assistant, speakers = assistant_with(brain, monkeypatch)
+        for answers in (1, 2):
+            answering = asyncio.create_task(assistant.answer("What's on today?"))
+            await until(lambda: spoken(speakers).count(BUSY) == answers)
+            brain.go_on.set()
+            await asyncio.wait_for(answering, 5)
+        return spoken(speakers)
+
+    assert asyncio.run(run()) == [BUSY, ANSWER] * 2

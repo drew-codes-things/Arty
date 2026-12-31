@@ -7,7 +7,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "assistant"))
 sys.path.insert(0, os.path.dirname(__file__))
 
-from echo_cancel import FRAME_SAMPLES, DelayTracker, EchoCanceller, LevelFollower
+from echo_cancel import FRAME_SAMPLES, DelayTracker, EchoCanceller, LevelFollower, SteadySound
 from sim_audio import RATE, frames_of, level_db, room_response, speaker_to_mic, synthetic_speech
 
 
@@ -219,3 +219,68 @@ def test_the_delay_is_not_moved_while_the_echo_is_being_removed(echo_is_removed,
     for reference, mic in zip(*map(frames_of, delayed_echo(0.3))):
         tracker.push(reference, mic, echo_is_removed)
     assert tracker.lag == pytest.approx(lag, abs=0.01 * RATE)
+
+
+def tone(frequency, frames, level=0.02):
+    return level * numpy.sin(2 * numpy.pi * frequency * numpy.arange(frames * FRAME_SAMPLES) / RATE)
+
+
+def after_listening_to(sound):
+    steady = SteadySound()
+    for frame in frames_of(sound):
+        steady.level_without_it(frame)
+    return steady
+
+
+def test_a_sound_that_never_pauses_is_left_out_of_the_level_and_the_rest_is_kept():
+    hum, voice = tone(100, 300), tone(1000, 1, level=0.01)
+    steady = after_listening_to(hum)
+    assert steady.level_without_it(hum[:FRAME_SAMPLES]) < level_db(hum) - 20
+    assert steady.level_without_it(hum[:FRAME_SAMPLES] + voice) == pytest.approx(level_db(voice), abs=1.0)
+
+
+def test_a_sound_that_pauses_now_and_then_is_not_steady():
+    song = tone(100, 300)
+    song[len(song) // 2:len(song) // 2 + 60 * FRAME_SAMPLES] = 0.0
+    assert after_listening_to(song).level_without_it(song[:FRAME_SAMPLES]) == pytest.approx(level_db(song[:FRAME_SAMPLES]), abs=0.5)
+
+
+def test_a_new_hum_is_not_steady_until_it_has_lasted_two_seconds():
+    hum = tone(100, 100)
+    assert after_listening_to(hum[:60 * FRAME_SAMPLES]).level_without_it(hum[:FRAME_SAMPLES]) == pytest.approx(level_db(hum), abs=0.5)
+    assert after_listening_to(hum[:72 * FRAME_SAMPLES]).level_without_it(hum[:FRAME_SAMPLES]) < level_db(hum) - 20
+
+
+def test_an_old_hum_is_forgotten_once_it_has_been_off_for_a_second():
+    hum = tone(100, 300)
+    steady = after_listening_to(numpy.concatenate((hum, numpy.zeros(40 * FRAME_SAMPLES))))
+    assert steady.level_without_it(hum[:FRAME_SAMPLES]) == pytest.approx(level_db(hum), abs=0.5)
+
+
+def test_a_new_level_is_taken_once_it_fills_most_of_the_last_four_frames():
+    echo = numpy.random.default_rng(9).standard_normal(FRAME_SAMPLES) * 0.1
+    follower = LevelFollower()
+    for _ in range(4):
+        follower.change(1.1 * echo, 1.1 * echo)
+    changes = [follower.change(2 * echo, echo) for _ in range(3)]
+    assert changes == pytest.approx([1.0, 1.0, 1 + 3 / (3 + 1.1 ** 2)])
+
+
+@pytest.mark.parametrize("change, taken", [(10.0, 5.0), (0.1, 0.2)])
+def test_a_level_never_changes_more_than_five_times_at_once(change, taken):
+    assert LevelFollower().change(*heard_frames(change)[0]) == pytest.approx(taken)
+
+
+def test_what_the_new_level_explains_is_not_learned_again():
+    reference = reply_audio(8.0)
+    canceller = EchoCanceller()
+    run_canceller(canceller, reference, speaker_to_mic(reference, numpy.random.default_rng(3), 0.03, 0.2, 0.5))
+    said = reference[2 * RATE:2 * RATE + FRAME_SAMPLES]
+    before = canceller.history()
+    echo = -canceller.cancel(numpy.zeros(FRAME_SAMPLES), said)
+    canceller.return_to(before)
+    canceller.cancel(2 * echo, said)
+    canceller.change_level(2.0)
+    learned = canceller._weights.copy()
+    canceller.learn()
+    assert numpy.allclose(canceller._weights, learned)

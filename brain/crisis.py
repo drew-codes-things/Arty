@@ -1,6 +1,5 @@
 import json
 import re
-import threading
 from datetime import datetime
 
 import connections
@@ -8,11 +7,15 @@ import crisis_known
 import crisis_replies
 import crisis_turn
 import crisis_words
+import help_first
+import quick_first
 import safety
 import turn_limits
 import turn_manner
 
 from archive import message_text
+from beside_files import said_or_shown
+from data_shape import FIELDS_FOR_TEXT
 from reply_rules import NOT_FOR_ME, user_words
 
 HEAVY_HOURS = 24
@@ -20,7 +23,6 @@ MOST_LINES_BEFORE = 3
 MOST_WORDS_OF_A_LINE = 12
 FEWEST_DIGITS_OF_A_HELP_LINE = 5
 HELP_FOR_YOU = "You don't have to carry this on your own: {help}"
-FIELDS_FOR_TEXT = ("reply", "answer", "message", "text", "response", "content", "output", "summary")
 JSON_REPLY = re.compile(r"(?P<before>\s*(?:```(?:json)?\s*\n)?)(?P<json>[\[{].*[\]}])(?P<after>\s*(?:\n```)?\s*)", re.DOTALL)
 JSON_STARTS = ("{", "[", "```")
 PHONE_NUMBER = re.compile(r"\d(?: ?\d)+")
@@ -35,12 +37,12 @@ def messages_answered(messages: list) -> int:
 
 
 def newest_words(messages: list, client: str = "") -> str:
-    said = [user_words(message_text(message), client) for message in messages[messages_answered(messages):] if message.get("role") == "user"]
+    said = [user_words(said_or_shown(message), client) for message in messages[messages_answered(messages):] if message.get("role") == "user"]
     return "\n".join(text for text in said if text)
 
 
 def earlier_words(messages: list) -> str:
-    return "\n".join(message_text(message) for message in messages[:messages_answered(messages)] if message.get("role") in ("user", "assistant"))
+    return "\n".join(said_or_shown(message) for message in messages[:messages_answered(messages)] if message.get("role") in ("user", "assistant"))
 
 
 def recent_words(messages: list, client: str = "") -> str:
@@ -50,7 +52,7 @@ def recent_words(messages: list, client: str = "") -> str:
         if not said or len(said) > MOST_LINES_BEFORE or len(said[0].split()) > MOST_WORDS_OF_A_LINE or safety.is_a_reply_to_danger(message_text(message)):
             break
         if message.get("role") == "user":
-            said.insert(0, user_words(message_text(message), client))
+            said.insert(0, user_words(said_or_shown(message), client))
     return "\n".join(text for text in said if text)
 
 
@@ -73,6 +75,11 @@ def was_named_before(messages: list, crisis_help: str) -> bool:
     return any(message.get("role") == "assistant" and names_the_help(message_text(message), crisis_help) for message in messages)
 
 
+def adds_the_help(level: str, messages: list, crisis_help: str | None) -> bool:
+    is_beside_an_answer = bool(level) and level not in safety.FIXED_REPLIES and not turn_limits.wants_data()
+    return is_beside_an_answer and not was_named_before(messages, crisis_help or safety.DEFAULT_CRISIS_HELP)
+
+
 def is_no_reply(answer: str) -> bool:
     return not answer.strip() or answer.strip() == NOT_FOR_ME
 
@@ -90,18 +97,30 @@ def is_json_nobody_asked_for(answer: str) -> bool:
 
 
 def with_the_line(answer: str, line: str) -> str:
+    return with_changed_text(answer, lambda text: f"{text.rstrip()}\n\n{line}")
+
+
+def with_words_first(answer: str, words: str) -> str:
+    return with_changed_text(answer, lambda text: f"{words}\n\n{text.lstrip()}")
+
+
+def with_changed_text(answer: str, changed) -> str:
     told = data_in(answer) if turn_limits.wants_data() else None
     if not isinstance(told, dict | list):
-        return f"{answer.rstrip()}\n\n{line}"
-    field = next((name for name in FIELDS_FOR_TEXT if isinstance(told.get(name), str)), None) if isinstance(told, dict) else None
-    if field is None:
+        return changed(answer)
+    if not isinstance(told, dict):
         return answer
-    told[field] = f"{told[field].rstrip()}\n\n{line}"
+    if (field := next((name for name in FIELDS_FOR_TEXT if isinstance(told.get(name), str)), None)) is not None:
+        told[field] = changed(told[field])
+    elif (field := next((name for name in turn_limits.fields_for_words() if told.get(name) is None), None)) is not None:
+        told[field] = changed("").strip()
+    else:
+        return answer
     found = JSON_REPLY.fullmatch(answer)
     try:
         return f"{found['before']}{json.dumps(told, ensure_ascii=False)}{found['after']}"
     except RecursionError:
-        return f"{answer.rstrip()}\n\n{line}"
+        return changed(answer)
 
 
 class HeldWhileJson:
@@ -122,28 +141,50 @@ class HelpFirst:
         self.on_text = on_text
         self.look = look
         self.help_text = help_text
-        self.lock = threading.RLock()
-        self.sent = ""
-        self.has_helped = False
+        self.line = help_first.LineFirst(self.send, help_text)
+        self.lock = self.line.lock
+        self.sent = self.opening = ""
+        self.has_helped = self.is_over = False
 
     def send(self, piece: str) -> None:
         self.sent += piece
-        if self.on_text:
+        if self.on_text and piece:
             self.on_text(piece)
 
     def __call__(self, piece: str) -> None:
+        self.look.hold_the_words()
         with self.lock:
-            self.look.hold_the_words()
             if self.look.needs_only_the_help():
                 self.whole()
-            else:
+            elif quick_first.is_speaking() and not self.sent:
+                self.line.before = piece
                 self.send(piece)
+            else:
+                self.line.settle()
+                self.send(self.after_the_line(piece) if self.sent and self.sent == self.line.said else piece)
+
+    def after_the_line(self, piece: str) -> str:
+        self.opening += piece
+        may_be_the_line_again = self.line.line.startswith(self.opening.strip())
+        rest = "" if may_be_the_line_again else self.line.rest_of(self.opening)
+        return rest and f"\n\n{rest}"
+
+    def help_at_once(self) -> None:
+        with self.lock:
+            if self.line.is_settled and not self.is_over:
+                self.whole()
+
+    def end(self) -> None:
+        with self.lock:
+            self.is_over = self.look.is_too_late = True
 
     def whole(self) -> str:
         with self.lock:
+            self.line.settle()
             if not self.has_helped:
-                self.has_helped = True
-                self.send(f"\n\n{self.help_text()}" if self.sent.strip() else self.help_text())
+                self.has_helped, help_text = True, self.help_text()
+                if self.line.line != help_text:
+                    self.send(f"\n\n{help_text}" if self.sent.strip() else help_text)
             return self.sent
 
 
@@ -155,7 +196,7 @@ def with_help(answer: str, level: str, messages: list, crisis_help: str | None =
     if level in safety.FIXED_REPLIES:
         return safety.reply_to_what_was_said(level, said, crisis_help, earlier)
     helped, beside = with_the_owners_help(answer, messages, crisis_help), safety.help_beside(level, said, crisis_help, earlier)
-    return with_the_line(helped, beside) if beside else helped
+    return with_the_line(helped, beside) if beside and beside not in helped else helped
 
 
 def with_the_owners_help(answer: str, messages: list, crisis_help: str) -> str:
@@ -177,7 +218,7 @@ def answered_a_danger(reply: str) -> bool:
 
 
 def is_a_heavy_message(message: dict) -> bool:
-    text = message_text(message)
+    text = said_or_shown(message)
     return is_heavy(text) if message.get("role") == "user" else message.get("role") == "assistant" and answered_a_danger(text)
 
 

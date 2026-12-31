@@ -14,7 +14,7 @@ In `brain.json` on Arty's server:
 "live_camera": {"enabled": true, "minutes": 10, "online_models": []}
 ```
 
-- `enabled`: only `true` switches it on. Then the iPhone pages and Arty Desktop show a **Live** button by the message box.
+- `enabled`: only `true` switches it on. Then the iPhone pages, the Android app and Arty Desktop show a **Live** button by the message box.
 - `minutes`: after how long it ends by itself. 10 when you leave it out, 30 at most.
 - `online_models`: leave it empty to keep everything at home. See [what goes where](#what-goes-where).
 
@@ -26,6 +26,8 @@ The model that runs on your home server has to be one that can look at pictures.
 2. A red sign stays at the top as long as the camera is on: the small picture of what is seen, the time left, and **Stop**. Nothing on Arty's
    page covers it, and it doesn't scroll away. The button with the arrows switches between the front and the back camera, or to the next
    webcam.
+   The first time, Android asks for its own camera and microphone permission after your yes; the question says so. The microphone is only for talking to
+   Arty, and the camera works without it.
 3. Talk or type as usual. A short note of what was seen goes with each message. Arty doesn't comment on it by itself.
 
 **Being told once.** While it is on, say "tell me when the kettle boils" (or "let me know when ..."). When a picture seems to show it, one line
@@ -47,8 +49,16 @@ The camera goes off at once, before anything is sent, when you
 - press **Stop**
 - go to another tab or app, close the page, or lock the phone
 - open another chat, start a new one or delete this one
-- start a call with Arty in the iPhone app (the call screen would hide the sign), or end a call in Arty Desktop
-- get a phone call that takes the camera, or another program takes it
+- start a call with Arty in the iPhone or Android app (the call screen would hide the sign), or end a call in Arty Desktop
+- get a phone call that takes the camera, or another program takes it. On Android any phone call ends it, within a second of ringing,
+  and it can't start during one
+- on Android: open the notification shade or anything else outside Arty, or get a question from Android itself over the page. Arty's microphone button, spoken
+  answers, Allow cards, menus and lists keep it on: they open below the red sign, and an Allow card says that the camera is on. Turning the phone keeps it on
+- on Android: lose the network
+- on Android: the microphone goes off in the same moment, however the camera ends. What you were just saying is thrown away, a picture still waiting is not sent and one
+  on its way is cut off. A start still in line is not sent, and one on its way is ended on the server as soon as it answers. What you said under the sign goes out before the end
+  or not at all: if it couldn't be sent, it stays in the chat as **May not have sent** until you press Retry or Delete. When Android rebuilds
+  the page, as when you turn the phone, the page has to be in front again within a second
 - lock the computer or put it to sleep (Windows and macOS; see the limits for Linux)
 
 It also ends by itself when the time is up, when Arty's server hears nothing from the device for 15 seconds, when you remove the device, when you switch
@@ -81,6 +91,7 @@ the setting off, and when the server restarts. Going on is always a new start wi
 
 ## What it can't do
 
+- It has been built and tested with stand-ins only, not yet with a real camera, phone or model that can see.
 - It sees single pictures every few seconds, not a film. It misses what is quick, small, dark or far away, and a change that is too small isn't sent.
 - **Don't rely on it for safety**: not for a pan on the fire, a child near water or a medical matter.
 - It hears nothing. The microphone is not part of it.
@@ -88,5 +99,12 @@ the setting off, and when the server restarts. Going on is always a new start wi
 - "Tell me when ..." works only while the live camera is on. Wishes with a time ("at 5 pm") stay ordinary reminders. If the page closes before the line arrives, it is lost.
 - The lists keep words about people out of notes and wishes, but the model at home still sees the whole picture. Ask people before you point a camera at them.
 - When Arty Desktop's window is hidden, it ends. On Linux Arty isn't told when the screen is locked, so press Stop before you lock it.
-- **Android**: not there yet. The server part is ready for it ([API](API.md#live-camera)); the app follows in a second step.
+- **Android**: a phone set to silent may not tell Arty that it rings, so the camera then goes off only when you answer.
+- **Android**: while it is on, Arty's own notifications arrive without a sound or a banner, as a banner would cover Stop; a line in the app names the newest.
+  A check-in that comes as a call waits in the quiet list and rings after the camera is off.
+  A banner of another app can still cover the sign for a moment. Screenshots of Arty are black, which also keeps the small picture out of the list of recent
+  apps, and the screen stays on.
+- **Android**: over plain `http://` the app makes your server prove who it is before the live camera starts, and again after five minutes or when the phone's
+  networks change. If another computer takes over your server's address on the same network in between, it can get the pictures and the key for up to five minutes.
+  With an `https://` address that can't happen.
 - ArtyBox has no Live button. A reply that has seen something shows there the same "looking" badge as for a picture in the chat.

@@ -63,16 +63,26 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   minutes ends with the engine's busy error. `helper_models` entries are never
   offered in a model list or picked by name (the old 7B picture model is listed there so it stays hidden).
 - **Model check-up**: switching the main model, or saying "run the model check-up", gives the model 24 short questions
-  (under three minutes, never while the card is training). The result in Updates says how closely its work is checked:
+  (up to three minutes, or just over six when a result is close; never while the card is training). A result is close when
+  one answer more or less would change what the model may do. Then Arty asks nine more questions of that kind and counts all 15. An answer that can't be read
+  for sure counts as not passed. The result in Updates says how closely its work is checked:
   strict (Arty's rules decide, as for every model that was never checked), assisted (the model decides, the rules check it)
   or trusted (the rules only log). A repaired tool call, an empty reply or you saying a reply was wrong drops that part one
   level, and only a new check-up raises it. A model that was never checked, or is strict on tool calls, reading your answers
   or dates and numbers, asks before every step that changes something and is shown fewer tools
-  ([the tiers](limitations.md)); the More page of the iPhone app says which tier the model in use is in. Fact checks stay strict whatever the score. Safety checks, your approval,
+  ([the tiers](limitations.md)). One that does very badly is **chat only**: it gets no tools, and Arty says so in Updates
+  and once in the chat. You can run the check-up again under Models in the settings. The More page of the iPhone app and the model picker of the Android app say which tier the model in use is in. Fact checks stay strict whatever the score. Safety checks, your approval,
   secrets and who may change facts about you never move.
   After an update Arty starts one check-up of the main model by itself when it has none for the new version: once, only
   when nobody has used Arty for five minutes and no job is waiting, and only for a model on your own engine, never an
   online one. When you start using Arty it stops between two questions and starts again once Arty is idle.
+  If a model that had passed comes out too low, nothing changes yet: Updates says what was too low, and Arty runs a second
+  check-up when nobody has used it for five minutes. When that one, or one you start yourself, is too low as well, the model
+  loses its pass. It also loses it when no second check-up finished within two days of the low one; tries that fail or a
+  restart don't make that longer. Updates says once that the pass is lost, and why. A new build under the same name starts fresh.
+  A repaired tool call, an empty reply or your correction still counts at once. A good second check-up that Arty started by
+  itself keeps the pass but raises nothing, so what such a slip took stays lower until you run the check-up again, or Arty
+  runs one after an update. If the slip takes the pass, the low result counts from then on too.
   `"check_up_after_update": false` in `brain.json` turns this off, and an update keeps that choice. `0`, `null` and
   `"false"` turn it off too, and so does anything else that isn't `true`, with a line in the log.
 - **Safety check time**: `safety_check_seconds` in `brain.json` (300 unless set, not scaled by
@@ -112,6 +122,8 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   After Arty has read a page, an email or a file, it also asks before it deletes a note you didn't name yourself, and the
   question shows which note it is. The same goes once it has looked at a note that holds text from a page, an email or a
   recording. A click on a website's button that deletes something or ends an account always asks first.
+  Small things you typed yourself run without a question: "I got the soap, tick it off my shopping list", "move the vet to Wednesday", or
+  "Actually I meant soya milk, not oat" right after. "Undo that" takes them back. Clearing a whole list still asks. The exact rule is in [tools-trust-boundary.md](tools-trust-boundary.md).
 - **Picking a chat up days later**: the apps send when each message was written, so a reminder for "tomorrow" in Friday's message
   still lands on Saturday when you reply on Monday. If you say yes on Monday to something that was for Saturday, Arty
   doesn't do it: it says the day has passed and asks when you want it instead. A chat with no dates in it just carries
@@ -171,7 +183,7 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   when it takes long one line about how far it is. Those lines aren't kept. What its tools found is folded under the
   reply until you close the app. A call works the same way.
 - **Why a reply was good or bad**: after a thumbs up or down you can add a reason, or skip it.
-- **Persona file**: More, then Persona file in the iPhone web app saves Arty's persona, how it talks and, if you tick the
+- **Persona file**: More, then Persona file in the iPhone app saves Arty's persona, how it talks and, if you tick the
   box, its memory as one file, or loads one from someone else. You see everything the file would change before you use
   it, and Undo puts it back. While someone's style is in use Arty doesn't think first and asks you more often. It needs Arty's own key, not a phone's. Read a file before you share it. More in
   [API.md](API.md#persona-file).
@@ -244,10 +256,10 @@ Day-to-day use of a running Arty: chatting, models, pictures, approvals, documen
   chat, tests and replies from online models are left out.
 - **Other accounts**: Arty only answers its owner. starfire offers Arty models to its admin accounts only, and the
   brain refuses any request starfire marks as from another of its accounts.
-- **Sharing a result**: **Share** on a finished background task (iPhone web app) or an answered answer-later item
-  (iPhone web app, Android and Arty Desktop's Later list) makes a read-only link to a copy of that one result, with
+- **Sharing a result**: **Share** on a finished background task (iPhone app) or an answered answer-later item
+  (iPhone app, Android and Arty Desktop's Later list) makes a read-only link to a copy of that one result, with
   no chat, memory or other files. Pick how long it lasts (a week unless you choose, at most 30 days); the link shows
-  once with its end date, so copy it then, and **Revoke** stops it at once. In the iPhone web app, files the result
+  once with its end date, so copy it then, and **Revoke** stops it at once. In the iPhone app, files the result
   links to are only included when you tick them. Live links are listed under **Shared links**, each with **Revoke**.
   Unless share links are set up for the internet ([cloudflare.md](cloudflare.md), "Share links"), a link only opens
   on your home network. Under a new link the app says "Works anywhere" or "Only opens on your home network". Likely
@@ -349,7 +361,7 @@ this topic at home and that you picked an online model.
 ## Taking over Arty's own PC
 
 In the [full setup](setup.md#6-artys-pc) Arty has a computer of its own. You can watch its screen and use its mouse and keyboard from your
-iPhone, for a step you'd rather do yourself: signing in to a website, solving a "are you human" check, or closing something
+iPhone, your Android phone or Arty Desktop, for a step you'd rather do yourself: signing in to a website, solving a "are you human" check, or closing something
 Arty got stuck on.
 
 **Before the first time:** it is off until you add this to Arty's settings file on the server, `/srv/ai/brain/brain.json`
@@ -359,8 +371,8 @@ Arty got stuck on.
 "pc_takeover": {"enabled": true}
 ```
 
-The iPhone needs Arty's own key, or remote control switched on for it. Only the iPhone app has the page for now, not
-the Android app or Arty Desktop.
+The iPhone needs Arty's own key, or remote control switched on for it. The Android app has the same page under
+**More > Arty's PC**, and Arty Desktop has it in the menu of its icon near the clock. It has not been tried on a real PC yet.
 
 **How:**
 

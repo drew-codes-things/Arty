@@ -13,6 +13,7 @@ import crisis_meaning
 import crisis_replies
 import crisis_turn
 import crisis_words
+import help_first
 import models
 import safety
 import turn_limits
@@ -165,7 +166,7 @@ def asked_of_the_model(words: str, body: dict | None, model: str, seconds: float
 class Look:
     def __init__(self, words: str = "", earlier: str = "", heard: str = NOTHING, tell=lambda level: None, newest: str = "",
                  after: str = OWNERS_TALK, may_mark: bool = False, is_a_guests: bool = False):
-        self.is_a_guests = is_a_guests
+        self.is_a_guests, self.with_help, self.saved = is_a_guests, None, None
         self.words, self.earlier, self.level, self.heard_by_the_lists = words, earlier, heard, heard
         self.newest, self.tell, self.model, self.after = newest or words, tell, "", after
         self.has_reported_words = bool(crisis_words.level_of_reported_words(self.newest))
@@ -175,7 +176,7 @@ class Look:
         self.is_wanted = bool(words.strip()) and (self.has_reported_words or heard in (NOTHING, DESPAIR))
         self.may_be_danger = self.is_gentle or self.has_reported_words
         self.filtered, self.answered, self.lock = threading.Event(), threading.Event(), threading.Lock()
-        self.is_claimed = self.asks_beside = self.has_held = self.has_looked_before_the_answer = self.has_started_quiet_days = False
+        self.is_claimed = self.asks_beside = self.has_held = self.has_looked_before_the_answer = self.has_started_quiet_days = self.is_too_late = False
         self.has_waited_for: set[threading.Event] = set()
         if self.is_wanted and self.may_be_danger:
             self.filtered.set()
@@ -221,7 +222,8 @@ class Look:
             level = asked_of_the_model(self.words, body, self.model, seconds, self.after)
             if level is not None:
                 keep_verdict(self.key, level)
-                self.hear(level)
+                if not self.is_too_late:
+                    self.hear(level)
         except TimeoutError:
             self.is_claimed = not may_ask_again
         if self.is_claimed:
@@ -266,8 +268,17 @@ class Look:
         self.has_waited_for.add(event)
         return is_set
 
+    def look_before_the_help(self) -> None:
+        try:
+            help_first.within(help_first.HELP_SECONDS, lambda: self.ask(None, LOOK_ALONE_SECONDS))
+        except help_first.StillBusy:
+            self.is_too_late = True
+            log.warning("the second look was too slow for the help; the word lists alone decide")
+
     def settle(self) -> str:
-        if self.is_wanted and not self.waits_once(self.filtered, FILTER_SECONDS_FOR_A_GUEST if self.is_a_guests else FILTER_SECONDS_AT_THE_END):
+        if self.is_wanted and self.comes_before_the_help:
+            self.look_before_the_help()
+        elif self.is_wanted and not self.waits_once(self.filtered, FILTER_SECONDS_FOR_A_GUEST if self.is_a_guests else FILTER_SECONDS_AT_THE_END):
             log.warning("the filter before the second look was too slow; the word lists alone decide")
         elif self.is_wanted and self.may_be_danger:
             self.ask(None, LOOK_ALONE_SECONDS)
@@ -323,4 +334,10 @@ def gently(body: dict) -> dict:
 
 
 def level_of(words: str, earlier: str, heard: str, newest: str = "", is_a_guests: bool = False) -> str:
-    return Look(words, earlier, heard, newest=newest, after=START_ONLY, is_a_guests=is_a_guests).start().settle()
+    return looked_at(words, earlier, heard, newest, is_a_guests).level
+
+
+def looked_at(words: str, earlier: str, heard: str, newest: str = "", is_a_guests: bool = False) -> Look:
+    look = Look(words, earlier, heard, newest=newest, after=START_ONLY, is_a_guests=is_a_guests).start()
+    look.settle()
+    return look

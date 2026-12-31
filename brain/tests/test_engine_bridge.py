@@ -25,6 +25,7 @@ from home_engine import EngineError  # noqa: E402
 
 BRIDGE_KEY = "made-up-bridge-key"
 TOOL = {"type": "function", "function": {"name": "opening_hours", "parameters": {"type": "object"}}}
+NEEDING = {"type": "function", "function": {"name": "opening_hours", "parameters": {"type": "object", "required": ["library"]}}}
 PNG = "iVBORw0KGgo="
 
 
@@ -44,6 +45,13 @@ class Request(unittest.TestCase):
         calls = {call["id"]: call["function"]["name"] for call in written[2]["tool_calls"]}
         self.assertEqual({calls[message["tool_call_id"]]: message["content"] for message in written[3:5]}, {"one": "first", "two": "second"})
         self.assertEqual([message["role"] for message in written], ["system", "user", "assistant", "tool", "tool", "user"])
+
+    def test_a_finished_call_without_arguments_goes_on_to_its_tool_with_none(self):
+        call = {"index": 0, "function": {"name": "opening_hours", "arguments": ""}}
+        whole = {"choices": [{"message": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]}
+        events = [json.dumps({"choices": [{"delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]}), "[DONE]"]
+        for answered in (engine_wire.whole_answer(whole, "m"), [*engine_wire.streamed_answer(events, "m", [NEEDING])][-1]):
+            self.assertEqual(answered["message"]["tool_calls"], [{"function": {"name": "opening_hours", "arguments": {}}}])
 
     def test_a_call_without_a_result_gets_a_placeholder(self):
         written = engine_wire.chat_messages([user("go"), {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "one"}}]}])
@@ -138,6 +146,27 @@ class Translated(BridgeCase):
             with self.subTest(streams=streams):
                 last = self.lines({"model": MODEL, "messages": [user("open?")], "tools": [TOOL], "stream": streams})[-1]
                 self.assertEqual(last["message"]["tool_calls"], [{"function": {"name": "opening_hours", "arguments": {"library": "Quillmere"}}}])
+
+    def test_a_call_without_what_its_tool_needs_comes_back_with_none_and_does_not_end_the_answer(self):
+        self.engine(chat_engine.ChatEngine(key=chat_engine.KEY))
+        call = {"index": 0, "id": "a", "function": {"name": "opening_hours", "arguments": ""}}
+        whole = {"choices": [{"message": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]}
+        events = [json.dumps({"choices": [{"delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]}), "[DONE]"]
+        with mock.patch.object(home_engine, "read_json", return_value=whole), mock.patch.object(home_engine, "events_in", return_value=events):
+            for streams in (False, True):
+                last = self.lines({"model": MODEL, "messages": [user("open?")], "tools": [NEEDING], "stream": streams})[-1]
+                self.assertEqual(last["message"]["tool_calls"], [{"function": {"name": "opening_hours", "arguments": {}}}])
+
+    def test_the_tools_of_the_request_tell_a_blank_first_piece_from_a_call(self):
+        self.engine(chat_engine.ChatEngine(key=chat_engine.KEY))
+        pieces = [{"index": 0, "id": id_, "function": {"name": "opening_hours", "arguments": written}}
+                  for id_, written in (("a", ""), ("b", '{"library": "Quillmere"}'))]
+        events = [*(json.dumps({"choices": [{"delta": {"tool_calls": [piece]}}]}) for piece in pieces), "[DONE]"]
+        real, blank = ({"function": {"name": "opening_hours", "arguments": given}} for given in ({"library": "Quillmere"}, {}))
+        for tool, came in ((NEEDING, [real]), (TOOL, [blank, real])):
+            with self.subTest(tool=tool), mock.patch.object(home_engine, "events_in", return_value=events):
+                last = self.lines({"model": MODEL, "messages": [user("open?")], "tools": [tool], "stream": True})[-1]
+                self.assertEqual(last["message"]["tool_calls"], came)
 
     def test_an_engine_that_refuses_the_extras_is_asked_once_more_without_them(self):
         engine = self.engine(chat_engine.ChatEngine(refuses_extras=True))

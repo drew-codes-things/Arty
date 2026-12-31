@@ -107,6 +107,8 @@ object TurnStatus {
     const val CHOOSE_TAB = "Choose a model"
     const val REMOTE_SECTION = "Remote"
     private val NAMED_BY_MODEL = listOf("arty/", "solo/")
+    const val TIER_UNKNOWN = "Model in use: Arty can't tell how well it was checked."
+    private const val AUTO_IN_USE = "Model in use: $AUTO_NAME picks one for each message."
     private const val OFFLINE_SUFFIX = " (offline)"
     private val REMOTE_PREFIXES = listOf("remote/", "arty/remote/")
     private val HELPER_MODELS = listOf("qwen2.5vl")
@@ -176,6 +178,14 @@ object TurnStatus {
         return if (id == MainModel.ID) MainModel.ID else ownLabel(found)
     }
 
+    fun tierLine(models: List<ModelOption>, id: String): String {
+        val withTier = models.filter { it.tierWords.isNotBlank() }
+        if (withTier.isEmpty()) return ""
+        if (id == AUTO_ID) return AUTO_IN_USE
+        val inUse = withTier.firstOrNull { it.id == id } ?: return TIER_UNKNOWN
+        return "Model in use: ${inUse.label.ifBlank { inUse.model }.ifBlank { inUse.name }}, ${inUse.tierWords}"
+    }
+
     fun savedModel(saved: String): String =
         MainModel.currentName(saved).ifBlank { MainModel.ID }
 
@@ -189,8 +199,8 @@ object TurnStatus {
     }
 
     private fun answeringModelName(id: String, models: List<ModelOption>): String {
-        val listed = models.firstOrNull { it.model == id || it.id == id || it.id == "arty/$id" }
-        val label = listed?.label?.takeIf { it.isNotBlank() && it != id }
+        val listed = models.filter { it.model == id || it.id == id || it.id == "arty/$id" }
+        val label = listed.map { it.label }.firstOrNull { it.isNotBlank() && it != id }
         return label ?: readableModelName(id)
     }
 

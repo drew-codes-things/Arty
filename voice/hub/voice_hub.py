@@ -10,12 +10,14 @@ import re
 import secrets
 import time
 import urllib.parse
+from collections.abc import AsyncIterable
 from pathlib import Path
 
 from aiohttp import WSCloseCode, WSMsgType, web
 
 import caller_bucket
 import caller_origin
+import live_voice
 import taught_voice
 from accounts import MAX_FIELD_CHARS, AccountError, AccountStore
 from devices import DeviceStore, write_private_json
@@ -40,6 +42,9 @@ MIC_RATE = 48000
 CHUNK_BYTES = MIC_RATE * 2 // 25
 SUBSCRIBER_QUEUE = 50
 MAX_SPEECH_BYTES = 20 * 1024 * 1024
+MAX_STREAM_SECONDS = 11 * 60
+STREAM_RATES = (16000, 22050, 24000, 48000)
+STREAM_BUFFER_MICROSECONDS = 200_000
 SESSION_COOKIE = "my_voice_session"
 SESSION_SECONDS = 30 * 24 * 3600
 MAX_FAILED_LOGINS = 5
@@ -272,6 +277,38 @@ class Speakers:
             return message
         return ""
 
+    async def play_stream(self, sounds: AsyncIterable[bytes], rate: int, generation: int) -> str:
+        async with self.lock:
+            if generation != self.generation:
+                return ""
+            self.stopped = False
+            process = self.process = await asyncio.create_subprocess_exec(
+                "aplay", "-q", "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", str(rate), f"--buffer-time={STREAM_BUFFER_MICROSECONDS}",
+                "-D", SPEAKER_DEVICE, "-", stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            feeding = asyncio.create_task(self.feed(process, sounds))
+            try:
+                async with asyncio.timeout(MAX_STREAM_SECONDS):
+                    await process.wait()
+            except TimeoutError:
+                return "the stream was longer than a talk may be"
+            finally:
+                feeding.cancel()
+                self.end_playback(process)
+                self.process = None
+                await asyncio.gather(feeding, process.wait(), return_exceptions=True)
+        return "" if self.stopped or not process.returncode else "the server speakers stopped"
+
+    @staticmethod
+    async def feed(process: asyncio.subprocess.Process, sounds: AsyncIterable[bytes]) -> None:
+        try:
+            async for sound in sounds:
+                process.stdin.write(sound)
+                await process.stdin.drain()
+        except ConnectionError as error:
+            log.info("a stream of sound ended early: %r", error)
+        finally:
+            process.stdin.close()
+
     def end_playback(self, process: asyncio.subprocess.Process) -> None:
         if process.returncode is None:
             process.terminate()
@@ -487,6 +524,7 @@ async def status(request: web.Request):
         "wake_enabled": request.app["wake"].enabled,
         "listen_mode": request.app["listen_mode"].mode,
         "voice_check": request.app["voice_check"],
+        "live_voice": request.app["live_voice"].state(),
         "devices": [d.public() for d in devices.list() if not d.revoked],
         "user": logged_in_email(request),
     })
@@ -575,6 +613,27 @@ async def assistant_voice_check(request: web.Request):
     return web.json_response({"ok": True})
 
 
+@require_login
+async def set_live_voice(request: web.Request):
+    require_same_origin(request)
+    enabled = await wanted_state(request)
+    switch: live_voice.LiveVoice = request.app["live_voice"]
+    switch.set(enabled)
+    log.info("live voice turned %s by %s", "on" if enabled else "off", logged_in_email(request) or "the website")
+    await tell_mic_sockets(request.app["wake"].sockets, {"live_voice": enabled})
+    return web.json_response({"live_voice": switch.state()})
+
+
+async def assistant_live_voice(request: web.Request):
+    if authenticated_device(request).role != "assistant":
+        raise web.HTTPForbidden(text="only the assistant can say how the live voice stands")
+    status = live_voice.checked_status(await json_body(request))
+    if status is None:
+        raise web.HTTPBadRequest(text="send available, ready and note")
+    request.app["live_voice"].told(status)
+    return web.json_response({"ok": True})
+
+
 async def assistant_set_wake(request: web.Request):
     device = authenticated_device(request)
     if device.role != "assistant":
@@ -608,10 +667,10 @@ async def close_open_sockets(app: web.Application) -> None:
     await asyncio.gather(*(ws.close(code=WSCloseCode.GOING_AWAY, message=b"the hub is stopping") for ws in open_sockets))
 
 
-async def forward_mic(ws: web.WebSocketResponse, queue: asyncio.Queue, wake_enabled: bool, listen_mode: str) -> None:
+async def forward_mic(ws: web.WebSocketResponse, queue: asyncio.Queue, wake_enabled: bool, listen_mode: str, talks_live: bool = False) -> None:
     try:
         await ws.send_json({"format": "s16le", "rate": MIC_RATE, "channels": 1, "wake_enabled": wake_enabled,
-                            "listen_mode": listen_mode})
+                            "listen_mode": listen_mode, "live_voice": talks_live})
         while not ws.closed:
             await ws.send_bytes(await queue.get())
     except ConnectionError:
@@ -626,7 +685,8 @@ async def mic_socket(request: web.Request):
     wake: WakeSwitch = request.app["wake"]
     wake.sockets.add(ws)
     log.info("%s is listening to the mic", device.name)
-    sender = asyncio.create_task(forward_mic(ws, queue, wake.enabled, request.app["listen_mode"].mode))
+    sender = asyncio.create_task(forward_mic(ws, queue, wake.enabled, request.app["listen_mode"].mode,
+                                             request.app["live_voice"].is_on))
     try:
         async for message in ws:
             if message.type == WSMsgType.ERROR:
@@ -667,6 +727,22 @@ async def speak(request: web.Request):
     problem = await speakers.play(wav, generation)
     return web.json_response({"ok": not problem, "server_speakers": problem or "played",
                               "devices": len(request.app["speakers"].listeners)})
+
+
+async def speak_stream(request: web.Request):
+    if authenticated_device(request).role != "assistant":
+        raise web.HTTPForbidden(text="only the assistant can speak through the hub")
+    speakers: Speakers = request.app["speakers"]
+    generation = speakers.generation
+    rate = request.query.get("rate", "")
+    if rate not in map(str, STREAM_RATES):
+        raise web.HTTPBadRequest(text=f"rate must be one of {', '.join(map(str, STREAM_RATES))}")
+    if speakers.listeners:
+        raise web.HTTPConflict(text="a linked PC plays Arty's voice, and a stream can't go there")
+    if problem := await speakers.play_stream(request.content.iter_any(), int(rate), generation):
+        log.error("couldn't play the live voice: %s", problem)
+        raise web.HTTPBadGateway(text=problem)
+    return web.json_response({"ok": True})
 
 
 async def assistant_stop(request: web.Request):
@@ -718,6 +794,7 @@ def build_app() -> web.Application:
     app["wake"] = WakeSwitch()
     app["listen_mode"] = ListenModeSwitch(app["wake"].sockets)
     app["voice_check"] = dict(taught_voice.NOTHING_KNOWN)
+    app["live_voice"] = live_voice.LiveVoice(DATA_DIR)
     app["failures"] = FailedLogins()
     app["connections"] = {}
     app.on_shutdown.append(close_open_sockets)
@@ -731,14 +808,17 @@ def build_app() -> web.Application:
     app.router.add_post("/api/wake", set_wake)
     app.router.add_post("/api/listen-mode", set_listen_mode)
     app.router.add_post("/api/voice-check", wish_for_voice_check)
+    app.router.add_post("/api/live-voice", set_live_voice)
     app.router.add_post("/download", download)
     app.router.add_post("/devices/{device_id}/revoke", revoke)
     app.router.add_get("/ws/mic", mic_socket)
     app.router.add_get("/ws/speaker", speaker_socket)
     app.router.add_post("/speak", speak)
+    app.router.add_post("/speak/stream", speak_stream)
     app.router.add_post("/assistant/stop", assistant_stop)
     app.router.add_post("/assistant/wake", assistant_set_wake)
     app.router.add_post("/assistant/voice-check", assistant_voice_check)
+    app.router.add_post("/assistant/live-voice", assistant_live_voice)
     app.router.add_post("/assistant/volume", assistant_volume)
     app.router.add_static("/static", HERE / "static")
     return app

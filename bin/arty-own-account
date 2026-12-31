@@ -82,6 +82,7 @@ SETTINGS_LINK = "srv/ai/brain/brain.json"
 SETTINGS_FILE = "srv/ai/brain/live-settings/brain.json"
 SETTINGS_LINK_TEXT = "live-settings/brain.json"
 SETTINGS_FOR_ROOT = f"{SETTINGS_LINK}.for-root"
+IN_APPS_SWITCH = "settings_in_apps"
 MOST_SETTINGS_BYTES = 4 * KIB * KIB
 HUB_CONFIG = "srv/ai/mcp/tool-hub.json"
 HUB_KEY_FILE = "srv/ai/secrets/mcpo.env"
@@ -103,7 +104,7 @@ FIXED_SETTINGS = {
 WRITTEN_FOLDERS_IN_CONFIG = ("conversations_dir",)
 MUST_BE_READABLE = (
     "srv/ai/brain/*.py", "srv/ai/brain/*.md", "srv/ai/brain/own-apps.json", "srv/ai/brain/local_addon/*.py", "srv/ai/hub/*.py", "srv/ai/mcp/*.py",
-    "srv/ai/mcp/tool-hub.json", "srv/ai/mcp/workspace_known_hosts", "srv/ai/doclib/*.py", "srv/ai/apps/ios/index.html", "srv/ai/apps/authorise/index.html",
+    "srv/ai/mcp/tool-hub.json", "srv/ai/mcp/workspace_known_hosts", "srv/ai/doclib/*.py", "srv/ai/apps/start/index.html", "srv/ai/apps/authorise/index.html",
     "srv/ai/media/venv/bin/python", "opt/ai-hub/bin/python", "opt/ai-mcp/bin/python", "usr/local/bin/mcp-server-*",
 )
 NOT_IN_THE_LIST = 2
@@ -672,7 +673,7 @@ def plan_drop_ins(plan: Plan) -> None:
     plan.is_add_on_drop_in_stale = add_on_drop_in_now() != layout().add_on_drop_in
     if plan.is_add_on_drop_in_stale and at(drop_in(BRAIN)).is_file():
         plan.problems.append(f"/{ADD_ON_DROP_IN} is not what /{ADD_ON_LIST} asks for, as only one of the two deploys has run: "
-                             "run deploy.sh and then the add-on's own deploy.sh first")
+                             "run both, the add-on's own deploy.sh first")
 
 
 def look_at_the_record(plan: Plan) -> None:
@@ -1533,8 +1534,28 @@ def show_set_aside(aside: Path, reasons: list[str]) -> None:
         log.debug("not taken back: %s", reason)
 
 
+def allows_the_apps(path: str) -> bool:
+    try:
+        return settings_from(path).get(IN_APPS_SWITCH) is True
+    except Failed:
+        return False
+
+
+def keep_the_apps_out_unless_both_allow_them(path: str) -> None:
+    if not allows_the_apps(path) or allows_the_apps(SETTINGS_FILE):
+        return
+    details = details_of(path)
+    write_whole(path, (json.dumps({**settings_from(path), IN_APPS_SWITCH: False}, indent=2, ensure_ascii=False) + "\n").encode(), RECORD_FILE_MODE)
+    give(at(path), *owner_of(details), stat.S_IMODE(details.st_mode))
+    log.info("changing settings from the apps stays off, as the account's own settings do not allow it")
+
+
 def put_settings_back(back: WayBack) -> None:
-    if not is_a_file(SETTINGS_LINK):
+    if is_a_file(SETTINGS_LINK):
+        if os.path.lexists(at(SETTINGS_FILE)):
+            keep_the_apps_out_unless_both_allow_them(SETTINGS_LINK)
+    else:
+        keep_the_apps_out_unless_both_allow_them(SETTINGS_FOR_ROOT)
         *owner, mode = back.first(SETTINGS_LINK) or (*ROOT_OWNER, 0o644)
         give(at(SETTINGS_FOR_ROOT), *owner, mode, back.record["access_lists"].get(SETTINGS_LINK, {}))
         os.replace(at(SETTINGS_FOR_ROOT), at(SETTINGS_LINK))
@@ -1719,9 +1740,10 @@ def go_back(record: dict) -> Path:
     look_before_going_back(back)
     take_out_drop_ins(record)
     must("systemctl", "daemon-reload")
-    for step in STEPS_BACK:
-        log.debug("back: %s", step.__name__)
-        step(back)
+    with nobody_changes_the_settings():
+        for step in STEPS_BACK:
+            log.debug("back: %s", step.__name__)
+            step(back)
     left = what_is_left_of_the_account(back)
     if left:
         raise Failed(left)
@@ -1780,20 +1802,34 @@ def report_going_back(record: dict) -> bool:
     return start_as_root_again(done)
 
 
+def wait_for_the_lock(handle, busy: str) -> None:
+    deadline = time.monotonic() + LOCK_SECONDS
+    while True:
+        try:
+            return fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if time.monotonic() > deadline:
+                raise Failed(busy) from None
+        time.sleep(SECONDS_BETWEEN_TRIES)
+
+
+@contextlib.contextmanager
+def nobody_changes_the_settings():
+    with contextlib.ExitStack() as opened:
+        for folder in {str(Path(path).parent) for path in (SETTINGS_LINK, SETTINGS_FILE)}:
+            if at(folder).is_dir():
+                handle = os.open(at(folder), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+                opened.callback(os.close, handle)
+                wait_for_the_lock(handle, f"another program is changing the settings file in /{folder}")
+        yield
+
+
 @contextlib.contextmanager
 def only_one_run():
     at(LOCK).parent.mkdir(parents=True, exist_ok=True)
-    deadline = time.monotonic() + LOCK_SECONDS
     with os.fdopen(os.open(at(LOCK), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, RECORD_FILE_MODE), "w") as handle:
         os.set_inheritable(handle.fileno(), True)
-        while True:
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() > deadline:
-                    raise Failed("another run of this script is busy, or one of arty-key-proxy") from None
-            time.sleep(SECONDS_BETWEEN_TRIES)
+        wait_for_the_lock(handle, "another run of this script is busy, or one of arty-key-proxy")
         yield
 
 
@@ -1803,10 +1839,11 @@ def change_everything(record: dict) -> None:
     plan = plan_with_everything_stopped()
     record.update(merged(record, {**what_was_there(plan), **({} if record["has_run"] else what_only_the_first_run_can_know(plan))}))
     save_record(at(NOW), record)
-    for step in (make_accounts, make_folders, move_files, change_owners, link_settings):
-        stop_if_asked()
-        log.debug("change: %s", step.__name__)
-        step(plan)
+    with nobody_changes_the_settings():
+        for step in (make_accounts, make_folders, move_files, change_owners, link_settings):
+            stop_if_asked()
+            log.debug("change: %s", step.__name__)
+            step(plan)
     stop_if_asked()
     record["has_run"] = True
     save_record(at(NOW), record)

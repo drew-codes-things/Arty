@@ -18,7 +18,7 @@ from test_interruptions import SENTENCE_SECONDS, FakeClock, FakeSenses, Speakers
 from test_wake_spotter import Spotter
 
 SOUNDS_LIKE_STOP = ("Arty, off.", "Arty of.", "Hey Arty, off", "Hearty off.", "Arty, stop.", "Arty, top.", "Artie stopped.")
-CLEARLY_OFF = ("Arty, turn off.", "Hey Arty, switch off.", "Arty, stop listening.")
+CLEARLY_OFF = ("Arty, turn off.", "Hey Arty, switch off.", "Arty, stop listening.", "Arty, turn off please.", "Arty, stop listening, thank you.")
 MAY_BE_OFF = ("Arty, off.", "Arty of.", "Hey Arty, off")
 STATEMENT = "It is ten past three."
 
@@ -43,6 +43,16 @@ class Hears(FakeSenses):
 
     def transcribe(self, model, audio, beam_size, primer=None, with_names=True):
         return self.words
+
+
+class HearsTheWholeSentence(FakeSenses):
+
+    def __init__(self, opening, whole):
+        super().__init__()
+        self.opening, self.whole = opening, whole
+
+    def transcribe(self, model, audio, beam_size, primer=None, with_names=True):
+        return self.opening if len(audio) <= arty_voice.WAKE_CHECK_BYTES else self.whole
 
 
 class Speaking(Speakers):
@@ -130,6 +140,38 @@ def test_a_clear_sentence_switches_off_at_any_time_and_says_how_to_come_back(mon
     assert "Say Arty on" in assistant.output.said()[-1]
 
 
+def said_slowly_after_an_answer(monkeypatch, opening, whole, seconds_later=1.0):
+    async def run():
+        assistant, asked = assistant_in_a_room(monkeypatch)
+        await assistant.answer("what time is it")
+        assistant.senses = HearsTheWholeSentence(opening, whole)
+        await hears(assistant, whole, seconds_later, seconds=4.0)
+        return assistant, [question for question, *_ in asked[1:]]
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("opening, whole, request_made", [
+    ("Hey Arty, switch off.", "Hey Arty, switch off the lights.", "switch off the lights."),
+    ("Hey Arty, stop.", "Hey Arty, stop the timer.", "stop the timer."),
+    ("Hey Arty, off.", "Hey Arty, off to bed, set an alarm.", "off to bed, set an alarm.")])
+def test_what_comes_after_the_first_seconds_is_part_of_the_request(monkeypatch, opening, whole, request_made):
+    assistant, asked = said_slowly_after_an_answer(monkeypatch, opening, whole)
+    assert assistant.wake_enabled and assistant.output.switched == []
+    assert asked == [request_made]
+
+
+@pytest.mark.parametrize("whole", ["Arty, switch off.", ""])
+def test_a_slow_switch_off_with_nothing_after_it_still_switches_off(monkeypatch, whole):
+    assistant, asked = said_slowly_after_an_answer(monkeypatch, "Arty, switch off.", whole)
+    assert assistant.output.switched == [False] and asked == []
+
+
+def test_a_slow_stop_with_nothing_after_it_still_only_stops(monkeypatch):
+    assistant, asked = said_slowly_after_an_answer(monkeypatch, "Arty, stop.", "Arty, stop.")
+    assert assistant.wake_enabled and asked == [] and assistant.conversation.messages == []
+
+
 @pytest.mark.parametrize("spotter", [None, Spotter(True)])
 @pytest.mark.parametrize("words", MAY_BE_OFF)
 def test_a_short_off_is_asked_about_once_arty_has_been_quiet(monkeypatch, words, spotter):
@@ -149,7 +191,8 @@ def replies_to_the_question(monkeypatch, *replies, overlapped=False, seconds_lat
     return asyncio.run(run())
 
 
-@pytest.mark.parametrize("reply", ["Yes.", "Yes please.", "Okay.", "Turn off.", "Yes, stop listening.", "Arty, turn off."])
+@pytest.mark.parametrize("reply", ["Yes.", "Yes please.", "Okay.", "Turn off.", "Yes, stop listening.", "Arty, turn off.",
+                                   "Yes, Arty.", "Arty, yes, please do it.", "Yeah, do it.", "Yes, yes."])
 def test_a_yes_or_a_clear_sentence_after_the_question_switches_off(monkeypatch, reply):
     assistant, asked = replies_to_the_question(monkeypatch, reply)
     assert assistant.output.switched == [False] and not assistant.wake_enabled and asked == 0
@@ -164,14 +207,36 @@ def test_anything_less_clear_after_the_question_leaves_it_on_and_is_not_asked_ag
     assert assistant.listening_until == 0.0
 
 
+@pytest.mark.parametrize("reply", ["Okay, cool.", "Oh yes, lovely.", "Yeah, right.", "Sure, thanks.", "Okay, great.", "Yes, good."])
+def test_a_reply_that_only_contains_a_yes_leaves_it_on(monkeypatch, reply):
+    assistant, asked = replies_to_the_question(monkeypatch, reply)
+    assert assistant.wake_enabled and assistant.output.switched == [] and asked == 0
+    assert assistant.output.said() == [arty_voice.SHALL_I_STOP_LISTENING]
+    assert assistant.listening_until == 0.0
+
+
+@pytest.mark.parametrize("reply", ["Yes, what time is it?", "Do it."])
+def test_a_reply_with_other_words_is_a_request_and_no_yes(monkeypatch, reply):
+    assistant, asked = replies_to_the_question(monkeypatch, reply)
+    assert assistant.wake_enabled and assistant.output.switched == [] and asked == 1
+
+
 def test_a_request_after_the_question_is_answered_as_usual(monkeypatch):
     assistant, asked = replies_to_the_question(monkeypatch, "What time is it?", "Yes.")
     assert assistant.wake_enabled and asked >= 1 and assistant.output.said()[1] == STATEMENT
 
 
 def test_a_yes_said_over_the_question_does_not_switch_off(monkeypatch):
-    assistant, _ = replies_to_the_question(monkeypatch, "Yes.", overlapped=True)
+    assistant, _ = replies_to_the_question(monkeypatch, "Yes.", overlapped=True, seconds_later=-0.1)
     assert assistant.wake_enabled and assistant.output.switched == []
+    assert assistant.output.said() == [arty_voice.SHALL_I_STOP_LISTENING] * 2
+
+
+def test_a_second_yes_said_over_the_question_leaves_it_on_and_is_not_asked_a_third_time(monkeypatch):
+    assistant, asked = replies_to_the_question(monkeypatch, "Yes.", "Yes.", overlapped=True, seconds_later=-0.1)
+    assert assistant.wake_enabled and assistant.output.switched == [] and asked == 0
+    assert assistant.output.said() == [arty_voice.SHALL_I_STOP_LISTENING] * 2
+    assert assistant.listening_until == 0.0
 
 
 def test_a_yes_that_comes_too_late_does_not_switch_off(monkeypatch):
@@ -256,3 +321,30 @@ def test_a_bare_off_answers_the_question_arty_just_asked(monkeypatch):
 @pytest.mark.parametrize("words", ["Arty, turn off the lights.", "Arty, stop the timer.", "Arty, on.", "Arty", "", "off", "the top"])
 def test_other_words_do_not_sound_like_stop(words):
     assert not wake.sounds_like_stop(words)
+
+
+def test_the_five_seconds_begin_after_all_sentences_a_headset_was_sent(monkeypatch):
+    async def run():
+        assistant, _ = assistant_in_a_room(monkeypatch, plays_through=False)
+        await assistant.say_all([STATEMENT, STATEMENT])
+        await hears(assistant, "Arty, off.", 2 * SENTENCE_SECONDS + 4.5)
+        return assistant.output.said()
+
+    assert asyncio.run(run()) == [STATEMENT, STATEMENT]
+
+
+@pytest.mark.parametrize("sound_ends_after_the_failure", [-9.0, 3.0])
+def test_the_five_seconds_begin_when_the_sound_of_a_failed_turn_is_over(monkeypatch, sound_ends_after_the_failure):
+    async def run():
+        assistant, _ = assistant_in_a_room(monkeypatch)
+
+        async def fails_while_speaking():
+            assistant.speaking = True
+            assistant.spoke_until = assistant.clock.now + sound_ends_after_the_failure
+            raise RuntimeError("the speakers went away")
+
+        await assistant.run_turn(fails_while_speaking())
+        await hears(assistant, "Arty, off.", max(0.0, sound_ends_after_the_failure) + 4.5)
+        return assistant.output.said()
+
+    assert asyncio.run(run()) == []

@@ -3,6 +3,8 @@ package app.arty.core
 import com.sun.net.httpserver.HttpServer
 import org.json.JSONObject
 import java.net.InetSocketAddress
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlin.test.AfterTest
@@ -27,6 +29,8 @@ class ArtyClientTest {
     private val identityHeaders = mutableListOf<Map<String, String>>()
     private var identityKeys = listOf("other-key", "test-key")
     private var identityStatus = 200
+    private var whileProving: () -> Unit = {}
+    private val hangUps = mutableSetOf<String>()
 
     private val client get() = ArtyClient(
         ArtyConfig("http://127.0.0.1:${server.address.port}/", "test-key", "access-id", "access-secret"),
@@ -37,11 +41,13 @@ class ArtyClientTest {
         server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/") { exchange ->
             val headers = exchange.requestHeaders.entries.associate { it.key.lowercase() to it.value.first() }
+            if (headers["connection"] == "close") exchange.responseHeaders.add("Connection", "close")
             if (exchange.requestURI.path == "/v1/identity") {
                 assertNull(headers["authorization"])
                 val nonce = exchange.requestURI.query.removePrefix("nonce=")
                 identityNonces += nonce
                 identityHeaders += headers
+                whileProving()
                 val proofs = identityKeys.joinToString(",") { "\"${proofFor(it, nonce)}\"" }
                 val bytes = """{"proofs":[$proofs]}""".toByteArray()
                 exchange.sendResponseHeaders(identityStatus, bytes.size.toLong())
@@ -57,6 +63,7 @@ class ArtyClientTest {
             val body = exchange.requestBody.readBytes().decodeToString()
             seen += Seen(exchange.requestMethod, exchange.requestURI.toString(), headers, body)
             slowRoutes["${exchange.requestMethod} ${exchange.requestURI}"]?.let { Thread.sleep(it) }
+            if ("${exchange.requestMethod} ${exchange.requestURI}" in hangUps) return@createContext exchange.close()
             val (status, reply) = routes["${exchange.requestMethod} ${exchange.requestURI}"] ?: (404 to """{"error":{"message":"not found"}}""")
             val bytes = reply.toByteArray()
             if (exchange.requestURI.path == "/v1/own-pc/frame") exchange.responseHeaders.add("X-Arty-Pc-Picture", "m1")
@@ -120,6 +127,15 @@ class ArtyClientTest {
         val models = client.models()
         assertEquals(ModelOption("Arty", "Arty", "qwen3:14b", "14.8B · all tools"), models[0])
         assertEquals(ModelOption("arty/qwen2.5:7b", "arty/qwen2.5:7b"), models[1])
+    }
+
+    @Test
+    fun `reads what the brain tells of a model's check-up, and nothing from a brain that tells none`() {
+        routes["GET /v1/models?remote=1"] = 200 to
+            """{"data":[{"id":"Arty","tier":"chat_only","tier_words":"chat only: it talks.","tier_label":"Chat only: too small for tools"},{"id":"a","tier_words":null},{"id":"b"}]}"""
+        assertEquals(
+            listOf("chat only: it talks." to "Chat only: too small for tools", "" to "", "" to ""), client.models().map { it.tierWords to it.tierLabel },
+        )
     }
 
     @Test
@@ -279,6 +295,166 @@ class ArtyClientTest {
     }
 
     @Test
+    fun `starts, feeds, keeps and stops the live camera`() {
+        routes["GET /v1/live-camera"] = 200 to """{"enabled":true,"minutes":10,"can_look":true,"goes_online":false,"sessions":[]}"""
+        routes["POST /v1/live-camera"] = 201 to """{"session":"s1","seconds_left":600}"""
+        routes["POST /v1/live-camera/frame"] = 200 to """{"taken":true,"seconds_left":590,"said":"It boils."}"""
+        routes["POST /v1/live-camera/alive"] = 200 to """{"seconds_left":580,"said":null}"""
+        routes["POST /v1/live-camera/stop"] = 200 to """{"stopped":true}"""
+        assertEquals(LiveCameraOffer(isEnabled = true, minutes = 10, canLook = true, goesOnline = false), client.liveCamera())
+        assertEquals(LiveCameraStart("s1", 600), client.startLiveCamera("chat-1"))
+        assertEquals(LiveCameraAnswer(590, "It boils.", isTaken = true), client.showLiveCamera("s1", "chat-1", byteArrayOf(-1, -40, -1)))
+        assertEquals(LiveCameraAnswer(580, null, isTaken = false), client.keepLiveCamera("s1", "chat-1"))
+        client.stopLiveCamera("s1", "chat-1")
+        val sent = seen.drop(1).map { JSONObject(it.body).toMap() }
+        val step = mapOf("session" to "s1", "chat_id" to "chat-1", "via" to "android")
+        assertEquals(listOf(mapOf("agreed" to true, "chat_id" to "chat-1", "via" to "android"), step + ("picture" to "/9j/"), step, step), sent)
+    }
+
+    @Test
+    fun `Stop hangs up the picture that is on its way, and none leaves after it`() {
+        val picture = "POST /v1/live-camera/frame"
+        routes[picture] = 200 to """{"taken":true,"seconds_left":590}"""
+        slowRoutes[picture] = 3_000
+        val sending = LiveSending()
+        val stopper = Thread {
+            while (seen.isEmpty()) Thread.sleep(5)
+            sending.end()
+        }.apply { start() }
+        val began = System.nanoTime()
+        val cut = assertFailsWith<ArtyException> { client.showLiveCamera("s1", "chat-1", byteArrayOf(-1), sending) }
+        stopper.join()
+        assertEquals(0, cut.status)
+        assertTrue(System.nanoTime() - began < 2_000_000_000L)
+        assertFailsWith<ArtyException> { client.showLiveCamera("s1", "chat-1", byteArrayOf(-1), sending) }
+        assertFailsWith<ArtyException> { client.keepLiveCamera("s1", "chat-1", sending) }
+        assertEquals(1, seen.size)
+    }
+
+    @Test
+    fun `a start whose end comes while the server proves itself does not leave`() {
+        routes["POST /v1/live-camera"] = 201 to """{"session":"s1","seconds_left":600}"""
+        val sending = LiveSending()
+        whileProving = sending::end
+        assertTrue(assertFailsWith<ArtyException> { client.startLiveCamera("chat-1", sending) }.neverSent)
+        assertEquals(1, identityNonces.size)
+        assertTrue(seen.isEmpty())
+    }
+
+    @Test
+    fun `a server that was swapped after the proof gets neither the key nor a start of the live camera`() {
+        routes["GET /v1/memory"] = 200 to "{\"entities\":[]}"
+        routes["GET /v1/live-camera"] = 200 to "{\"enabled\":true}"
+        routes["POST /v1/live-camera"] = 201 to "{\"session\":\"s1\",\"seconds_left\":600}"
+        for (first in listOf<(ArtyClient) -> Unit>({ it.liveCamera() }, { it.startLiveCamera("chat-1") })) {
+            identityKeys = listOf("test-key")
+            val sameClient = client
+            sameClient.memory()
+            seen.clear()
+            identityKeys = listOf("someone-elses-key")
+            assertEquals(ArtyClient.IDENTITY_NOT_PROVEN, assertFailsWith<ArtyException> { first(sameClient) }.status)
+            assertEquals(ArtyClient.IDENTITY_NOT_PROVEN, assertFailsWith<ArtyException> { sameClient.memory() }.status)
+            assertTrue(seen.isEmpty())
+        }
+    }
+
+    @Test
+    fun `on another network nothing leaves before a new proof, no picture and no key`() {
+        routes["POST /v1/live-camera/frame"] = 200 to "{\"taken\":true,\"seconds_left\":590}"
+        var network: Any? = "home"
+        val moving = ArtyClient(ArtyConfig("http://127.0.0.1:${server.address.port}/", "test-key"), networkNow = { network })
+        repeat(2) { moving.showLiveCamera("s1", "chat-1", byteArrayOf(-1)) }
+        assertEquals(1, identityNonces.size)
+        network = "cafe"
+        moving.showLiveCamera("s1", "chat-1", byteArrayOf(-1))
+        assertEquals(2, identityNonces.size)
+        seen.clear()
+        identityKeys = listOf("someone-elses-key")
+        for (next in listOf("street", null, "home")) {
+            network = next
+            assertEquals(ArtyClient.IDENTITY_NOT_PROVEN, assertFailsWith<ArtyException> { moving.showLiveCamera("s1", "chat-1", byteArrayOf(-1)) }.status)
+        }
+        assertTrue(seen.isEmpty())
+    }
+
+    @Test
+    fun `a network that changes while the server proves itself makes that proof worthless`() {
+        routes["GET /v1/memory"] = 200 to "{\"entities\":[]}"
+        var network = "home"
+        val moving = ArtyClient(ArtyConfig("http://127.0.0.1:${server.address.port}/", "test-key"), networkNow = { network })
+        whileProving = { network = "cafe" }
+        assertTrue(assertFailsWith<ArtyException> { moving.memory() }.neverSent)
+        assertTrue(seen.isEmpty())
+        whileProving = {}
+        moving.memory()
+        assertEquals(2, identityNonces.size)
+        assertEquals(1, seen.size)
+    }
+
+    @Test
+    fun `the typed key of its own needs a new proof on another network too`() {
+        routes["GET /v1/settings"] = 200 to "{}"
+        identityKeys = listOf("owner")
+        var network = "home"
+        val keyed = ArtyClient(ArtyConfig("http://127.0.0.1:${server.address.port}/", "test-key"), networkNow = { network }).withKey("owner")
+        keyed.settingsOverview()
+        seen.clear()
+        identityKeys = listOf("someone-elses-key")
+        network = "cafe"
+        assertEquals(ArtyClient.IDENTITY_NOT_PROVEN, assertFailsWith<ArtyException> { keyed.settingsOverview() }.status)
+        assertTrue(seen.isEmpty())
+    }
+
+    @Test
+    fun `a live request that the server cuts off is not sent a second time`() {
+        val steps = mapOf<String, (ArtyClient) -> Unit>(
+            "" to { it.startLiveCamera("chat-1") },
+            "/frame" to { it.showLiveCamera("s1", "chat-1", byteArrayOf(-1)) },
+            "/alive" to { it.keepLiveCamera("s1", "chat-1") },
+            "/stop" to { it.stopLiveCamera("s1", "chat-1") },
+        )
+        for ((step, ask) in steps) {
+            seen.clear()
+            hangUps += "POST /v1/live-camera$step"
+            assertFailsWith<ArtyException> { ask(client) }
+            assertEquals(1, seen.size, step)
+        }
+    }
+
+    @Test
+    fun `words heard under the sign do not leave once the camera ended, others do`() {
+        routes["POST /v1/chat/jobs"] = 202 to """{"id":"job1","status":"running"}"""
+        val words = listOf(ChatMessage("user", "what next?"))
+        val sending = LiveSending()
+        assertEquals("job1", client.startChat(words, "Arty", heardIn = sending))
+        whileProving = sending::end
+        assertTrue(assertFailsWith<ArtyException> { client.startChat(words, "Arty", heardIn = sending) }.neverSent)
+        assertEquals(1, seen.size)
+        assertEquals("job1", client.startChat(words, "Arty"))
+    }
+
+    @Test
+    fun `a live camera answer without its parts is an error, never a session`() {
+        routes["GET /v1/live-camera"] = 200 to "{}"
+        routes["POST /v1/live-camera"] = 201 to "{}"
+        routes["POST /v1/live-camera/alive"] = 200 to "{}"
+        assertFalse(client.liveCamera().isEnabled)
+        assertFailsWith<ArtyException> { client.startLiveCamera("chat-1") }
+        routes["POST /v1/live-camera"] = 201 to """{"seconds_left":600}"""
+        assertFailsWith<ArtyException> { client.startLiveCamera("chat-1") }
+        assertFailsWith<ArtyException> { client.keepLiveCamera("s1", "chat-1") }
+    }
+
+    @Test
+    fun `a chat names its live camera only when there is one`() {
+        routes["POST /v1/chat/jobs"] = 202 to """{"id":"job1","status":"running"}"""
+        client.startChat(listOf(ChatMessage("user", "what next?")), "Arty", chatId = "chat-1", liveCamera = "s1")
+        client.startChat(listOf(ChatMessage("user", "what next?")), "Arty", chatId = "chat-1")
+        assertEquals("s1", JSONObject(seen[0].body).getString("live_camera"))
+        assertFalse(JSONObject(seen[1].body).has("live_camera"))
+    }
+
+    @Test
     fun `follows, fetches, stops and deletes a picture`() {
         routes["GET /v1/pictures/p1"] = 200 to """{"id":"p1","state":"done","note":"","description":"a boat","made_by":"Drawn by Arty"}"""
         routes["GET /v1/pictures/p1/image"] = 200 to "shapes"
@@ -410,6 +586,18 @@ class ArtyClientTest {
         assertEquals("audio/wav", request.headers["content-type"])
         assertEquals("my+song.wav", request.headers["x-filename"])
         assertEquals("Bearer test-key", request.headers["authorization"])
+    }
+
+    @Test
+    fun `a very long file name is cut on a whole letter and keeps its ending`() {
+        routes["POST /v1/files"] = 201 to """{"id":"f1"}"""
+        val names = listOf("\uD83C\uDFB5".repeat(3_000) + ".wav", "a".repeat(9_000) + ".tar.gz", "." + "b".repeat(9_000), "c".repeat(9_000), "short.wav")
+        for (name in names) client.upload(name, "audio/wav", 4, "RIFF".byteInputStream())
+        val sent = seen.map { it.headers.getValue("x-filename") }
+        assertTrue(sent.all { it.length <= 1024 }, sent.map { it.length }.toString())
+        val read = sent.map { java.net.URLDecoder.decode(it, "UTF-8") }
+        assertEquals("\uD83C\uDFB5".repeat(85) + ".wav", read[0])
+        assertEquals(listOf("a".repeat(1_021) + ".gz", "." + "b".repeat(1_023), "c".repeat(1_024), "short.wav"), read.drop(1))
     }
 
     @Test
@@ -762,10 +950,51 @@ class ArtyClientTest {
     }
 
     @Test
+    fun `the brain's own words for the wait come along, with whether the computer is busy`() {
+        routes["GET /v1/wait"] = 200 to "{\"busy\":false,\"reason\":null,\"delayed\":true,\"words\":\"Arty is answering another chat first.\"}"
+        assertEquals(WaitInfo(true, "", null, "Arty is answering another chat first.", isBusy = false), client.wait())
+    }
+
+    @Test
+    fun `the later page brings the brain's words, the place in line and the jobs, and one can go first`() {
+        routes["GET /v1/later"] = 200 to "{\"items\":[{\"id\":5,\"message\":\"q\",\"status\":\"waiting\",\"state_words\":\"Waiting, number 2 in line\",\"place\":2,\"created\":1.0}]," +
+            "\"jobs\":[{\"id\":7,\"title\":\"Tidy up\",\"status\":\"running\",\"state_words\":\"Running\",\"answer\":null,\"created\":2.0}]}"
+        val page = client.later()
+        assertEquals(listOf(LaterItem("5", "q", "waiting", null, 1.0, "Waiting, number 2 in line", 2)), page.items)
+        assertEquals(listOf(LaterJob(7, "Tidy up", "running", "Running", null, 2.0)), page.jobs)
+        routes["POST /v1/later/5/front"] = 200 to "{\"id\":5}"
+        client.answerNext("5")
+        assertEquals("POST /v1/later/5/front", "${seen.last().method} ${seen.last().path}")
+        assertFailsWith<ArtyException> { client.answerNext("5/../6") }
+        assertEquals(2, seen.size)
+    }
+
+    @Test
+    fun `where each fact came from is read from every page`() {
+        routes["GET /v1/memory/facts?offset=0&limit=200"] = 200 to "{\"facts\":[{\"entity\":\"Robin\",\"fact\":\"likes tea\",\"came_from\":\"you said on 18 Dec 2026, sure\"},{\"entity\":\"Empty\",\"fact\":null,\"came_from\":null}],\"next_offset\":200}"
+        routes["GET /v1/memory/facts?offset=200&limit=200"] = 200 to "{\"facts\":[{\"entity\":\"Robin\",\"fact\":\"has a cat\",\"came_from\":null},{\"entity\":\"Robin\",\"fact\":\"old brain\"}],\"next_offset\":200}"
+        val origins = CompletableFuture.supplyAsync(client::memoryOrigins).get(LONGEST_WAIT_S, TimeUnit.SECONDS)
+        assertEquals("You said on 18 Dec 2026, sure", origins.of("Robin", "likes tea"))
+        assertEquals("No record of where this came from", origins.of("Robin", "has a cat"))
+        assertNull(origins.of("Robin", "old brain"))
+        assertNull(origins.of("Sam", "likes tea"))
+        assertEquals(2, seen.size)
+    }
+
+    @Test
+    fun `a reason goes along with the rating, and none is sent without one`() {
+        routes["POST /v1/ratings"] = 200 to "{\"id\":12}"
+        client.rate("It is Tuesday.", "down", "what day is it", "It is Monday")
+        client.rate("It is Tuesday.", "down", "what day is it")
+        assertEquals("It is Monday", JSONObject(seen[0].body).getString("note"))
+        assertFalse(JSONObject(seen[1].body).has("note"))
+    }
+
+    @Test
     fun `lists the later queue and cancels a waiting item`() {
         routes["GET /v1/later"] = 200 to """{"items":[{"id":5,"message":"why is the sky blue","status":"waiting","answer":null,"created":100.5},{"id":4,"message":"hi there you","status":"done","answer":"Hello","created":90.0}],"waiting":1}"""
         routes["DELETE /v1/later/5"] = 200 to """{"id":5,"status":"cancelled"}"""
-        val items = client.later()
+        val items = client.later().items
         assertEquals(listOf("5", "4"), items.map { it.id })
         assertNull(items[0].answer)
         assertEquals("Hello", items[1].answer)
@@ -1149,5 +1378,90 @@ class ArtyClientTest {
         assertEquals("Bearer owner", seen.last().headers["authorization"])
         val error = assertFailsWith<ArtyException> { client.withKey("ow\u00e9ner") }
         assertFalse(error.message.orEmpty().contains("ow"))
+    }
+
+    private fun lastSent() = JSONObject(seen.last().body).toMap()
+
+    @Test
+    fun `lists the online models and sends the trust with the code of the question and the typed key`() {
+        routes["GET /v1/online-models"] = 200 to """{"providers":[{"id":"mist","name":"Mist","models":[{"model":"big","label":"Big one","trusted":true},{"model":"small","label":"","trusted":false}]}]}"""
+        routes["PUT /v1/online-models/mist/trust"] = 200 to """{"providers":[]}"""
+        val (big, small) = client.onlineModels()
+        assertEquals(OnlineModel("mist", "Mist", "big", "Big one", true), big)
+        assertEquals("small" to false, small.label to small.isTrusted)
+        client.trustOnlineModel(big, false, null)
+        assertEquals(mapOf<String, Any>("model" to "big", "trusted" to false), lastSent())
+        client.trustOnlineModel(small, true, SettingsYes(listOf("Mist gets it."), "owner", "c0de"))
+        assertEquals(mapOf<String, Any>("model" to "small", "trusted" to true, "agreed" to "c0de", "owner_key" to "owner"), lastSent())
+    }
+
+    @Test
+    fun `asks the engine's extra runtimes by the brain's words, an install without a code first`() {
+        val path = "/v1/engine/extra-runtimes"
+        routes["GET $path"] = 200 to "{}"
+        routes["GET $path?model=big%2Fone"] = 200 to """{"switched_on":true}"""
+        routes["POST $path"] = 200 to "{}"
+        assertFalse(client.extraRuntimes("").isSwitchedOn)
+        assertTrue(client.extraRuntimes("big/one").isSwitchedOn)
+        val sent = listOf<(ArtyClient) -> Unit>(
+            { it.checkExtraRuntimes("") }, { it.checkExtraRuntimes("big") }, { it.installExtraRuntime("fast", null) }, { it.installExtraRuntime("fast", "c0de") },
+            { it.useExtraRuntime("fast", "big") }, { it.useNormalRuntime("big") },
+        ).map { ask ->
+            ask(client)
+            lastSent()
+        }
+        assertEquals(
+            listOf<Map<String, Any>>(
+                mapOf("action" to "check"), mapOf("action" to "check", "model" to "big"), mapOf("action" to "install", "id" to "fast"),
+                mapOf("action" to "install", "id" to "fast", "agreed" to "c0de"), mapOf("action" to "use", "id" to "fast", "model" to "big"),
+                mapOf("action" to "normal", "model" to "big"),
+            ),
+            sent,
+        )
+    }
+
+    private companion object {
+        const val LONGEST_WAIT_S = 10L
+    }
+
+    @Test
+    fun `lists the engine's models, follows a download and sends the code of the question only with a yes`() {
+        routes["GET /v1/engine/models"] = 200 to """{"can_change":true,"models":[{"name":"spare:7b"}]}"""
+        routes["GET /v1/engine/models/download"] = 200 to """{"downloading":{"name":"some:8b","total":5,"completed":1},"last_download":null}"""
+        routes["POST /v1/engine/models"] = 200 to """{"done":true}"""
+        assertEquals("spare:7b", client.engineModels().models.single().name)
+        assertEquals(ModelDownload("some:8b", 5, 1), client.modelDownload())
+        client.changeEngineModel("download", "some:8b", null)
+        client.changeEngineModel("remove", "spare:7b", "c0de")
+        val sent = seen.filter { it.method == "POST" }.map { JSONObject(it.body).toMap() }
+        assertEquals(listOf(mapOf("action" to "download", "model" to "some:8b"), mapOf("action" to "remove", "model" to "spare:7b", "agreed" to "c0de")), sent)
+        assertEquals("", client.changeEngineModel("choose_card", "spare:7b", null, "GPU-a"))
+        routes["POST /v1/engine/models"] = 200 to """{"done":true,"warning":"Not noted."}"""
+        assertEquals("Not noted.", client.changeEngineModel("choose_card", "spare:7b", "c0de", "auto"))
+        val chosen = mapOf("action" to "choose_card", "model" to "spare:7b", "via" to "android")
+        assertEquals(
+            listOf(chosen + ("card" to "GPU-a"), chosen + mapOf("card" to "auto", "agreed" to "c0de")),
+            seen.filter { it.method == "POST" }.drop(2).map { JSONObject(it.body).toMap() },
+        )
+        routes.remove("GET /v1/engine/models")
+        assertEquals(EngineModels.TOO_OLD, assertFailsWith<ArtyException> { client.engineModels() }.message)
+    }
+
+    private val turn = TurnAddress("chat-1", "t-81")
+
+    @Test
+    fun `a step is fetched with its turn and its chat`() {
+        routes["GET /v1/chat/turns/t-81/steps/3"] = 200 to """{"turn_id":"t-81","id":3,"kind":"code","state":"done","sentence":"Ran a command","calls":[{"sentence":"Ran a command","state":"done","input":{"type":"text/plain","text":"ls","cut":false,"lines_left_out":0},"output":null}]}"""
+        routes["GET /v1/chat/turns/t-81/steps"] = 200 to """{"turn_id":"t-81","steps":[{"id":3,"sentence":"Ran a command with ls"}]}"""
+        assertEquals(StepOpened.Shown(listOf(StepCall("Ran a command", StepState.DONE, StepText("ls", TextLook.COMMAND), null))), client.stepDetails(turn, 3))
+        assertEquals(mapOf(3L to "Ran a command with ls"), client.stepSentences(turn))
+        assertEquals(listOf("chat-1", "chat-1"), seen.map { it.headers["x-arty-chat-id"] })
+    }
+
+    @Test
+    fun `a step the brain forgot is no longer kept and any other trouble is not`() {
+        assertEquals(StepOpened.NotKept, client.stepDetails(turn, 3))
+        routes["GET /v1/chat/turns/t-81/steps/3"] = 500 to "{}"
+        assertEquals(500, assertFailsWith<ArtyException> { client.stepDetails(turn, 3) }.status)
     }
 }

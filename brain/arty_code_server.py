@@ -37,6 +37,7 @@ ACCEPTED = (http.client.OK, http.client.CREATED, http.client.ACCEPTED)
 ANSWER_SECONDS = 15
 START_SECONDS = 60
 END_SECONDS = 20
+OWN_END_SECONDS = 3
 LOOK_SECONDS = 0.5
 LEFTOVER_ROUNDS = 20
 LEFTOVER_PAUSE_SECONDS = 0.05
@@ -60,6 +61,14 @@ class NotStarted(Exception):
     pass
 
 
+class Stopped(Exception):
+    pass
+
+
+def never() -> bool:
+    return False
+
+
 def object_in(text: bytes) -> dict | None:
     try:
         found = json.loads(text)
@@ -69,28 +78,42 @@ def object_in(text: bytes) -> dict | None:
 
 
 @contextlib.contextmanager
-def cut_off_at(deadline: float, line: socket.socket):
-    is_late = threading.Event()
+def cut_off_at(deadline: float, line: socket.socket, is_stopped: Callable[[], bool] = never):
+    is_answered = threading.Event()
+    cut_for: list[Exception] = []
 
-    def cut_off() -> None:
-        is_late.set()
+    def cut_off(why: Exception) -> None:
+        cut_for.append(why)
         with contextlib.suppress(OSError):
             socket.socket.shutdown(line, socket.SHUT_RDWR)
-    timer = threading.Timer(max(0.0, deadline - time.monotonic()), cut_off)
-    timer.daemon = True
-    timer.start()
+
+    def watch() -> None:
+        while not is_answered.wait(LOOK_SECONDS):
+            try:
+                if is_stopped():
+                    return cut_off(Stopped())
+            except Exception as error:
+                log.warning("couldn't see whether the job was stopped: %s", secret_scrub.error_text(error))
+    timer = threading.Timer(max(0.0, deadline - time.monotonic()), cut_off, (TimeoutError(TOO_SLOW),))
+    watcher = threading.Thread(target=watch, name="arty-code-watch")
+    for thread in (timer, watcher):
+        thread.daemon = True
+        thread.start()
     try:
         yield
     finally:
         timer.cancel()
-        if is_late.is_set():
-            raise TimeoutError(TOO_SLOW)
+        is_answered.set()
+        watcher.join(LOOK_SECONDS)
+        if cut_for:
+            raise cut_for[0]
 
 
 @dataclass(frozen=True)
 class Api:
     address: str
     key: str = field(repr=False)
+    is_stopped: Callable[[], bool] = field(default=never, repr=False)
 
     def request(self, method: str, path: str, body: dict | None = None, seconds: float = ANSWER_SECONDS) -> tuple[http.client.HTTPConnection, Callable]:
         connection, root = arty_code.connection_to(self.address, seconds)
@@ -98,12 +121,13 @@ class Api:
         given = None if body is None else json.dumps(body).encode()
         return connection, lambda: connection.request(method, root.rstrip("/") + path, given, headers)
 
-    def asked(self, method: str, path: str, body: dict | None = None, seconds: float = ANSWER_SECONDS) -> dict:
+    def asked(self, method: str, path: str, body: dict | None = None, seconds: float = ANSWER_SECONDS,
+              is_stopped: Callable[[], bool] = never) -> dict:
         deadline = time.monotonic() + seconds
         connection, send = self.request(method, path, body, seconds)
         try:
             connection.connect()
-            with cut_off_at(deadline, connection.sock):
+            with cut_off_at(deadline, connection.sock, is_stopped):
                 send()
                 response = connection.getresponse()
                 reply = object_in(response.read(REPLY_BYTES)) or {}
@@ -122,24 +146,25 @@ class Session:
 
     @classmethod
     def begun(cls, api: Api) -> "Session":
-        made = api.asked("POST", arty_code.SESSIONS, {"mode": MODE}).get("id")
+        made = api.asked("POST", arty_code.SESSIONS, {"mode": MODE}, is_stopped=api.is_stopped).get("id")
         if not isinstance(made, str) or not SESSION_ID.fullmatch(made):
             raise ValueError("ArtyCode's address didn't name the session it made")
         return cls(api, made)
 
     def hand_over(self, text: str) -> None:
-        self.api.asked("POST", f"{self.path}/prompt", {"text": text})
+        self.api.asked("POST", f"{self.path}/prompt", {"text": text}, is_stopped=self.api.is_stopped)
 
     def answer(self, request_id: str, is_allowed: bool) -> None:
-        self.api.asked("POST", f"{self.path}/approvals", {"request_id": request_id, "allow": is_allowed})
+        self.api.asked("POST", f"{self.path}/approvals", {"request_id": request_id, "allow": is_allowed}, is_stopped=self.api.is_stopped)
 
     def has_ended(self, seconds: float) -> bool:
         return self.api.asked("GET", self.path, seconds=seconds).get("state") == ENDED
 
-    def end(self) -> bool:
-        deadline = time.monotonic() + END_SECONDS
+    def end(self, seconds: float | None = None) -> bool:
+        seconds = END_SECONDS if seconds is None else seconds
+        deadline = time.monotonic() + seconds
         try:
-            self.api.asked("DELETE", self.path, seconds=min(ANSWER_SECONDS, END_SECONDS))
+            self.api.asked("DELETE", self.path, seconds=min(ANSWER_SECONDS, seconds))
             while (left := deadline - time.monotonic()) > 0:
                 if self.has_ended(min(ANSWER_SECONDS, left)):
                     return True
@@ -211,7 +236,7 @@ class StartedServer:
         self.process = subprocess.Popen(
             [sys.executable, "-I", "-c", KEEPER.read_text(), *place.command,
              "serve", "--port", "0", "--max-sessions", "1", "--permission-mode", MODE, "--project", folder],
-            cwd=folder, env={**kept, **own}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            cwd=folder, env={**kept, **own}, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
             start_new_session=True, **self.rights())
         self.reader = threading.Thread(target=self.read_notes, name="arty-code-notes", daemon=True)
         self.reader.start()
@@ -241,7 +266,7 @@ class StartedServer:
                 return None
         if not self.port:
             raise NotStarted("\n".join(self.notes))
-        return Api(OWN_ADDRESS.format(port=self.port), key_of(self.account.pw_dir, self.account.pw_uid))
+        return Api(OWN_ADDRESS.format(port=self.port), key_of(self.account.pw_dir, self.account.pw_uid), is_stopped)
 
     def signal_all(self, number: int) -> None:
         try:
@@ -273,6 +298,7 @@ class StartedServer:
         left = self.end_what_it_started()
         self.signal_all(signal.SIGKILL)
         self.process.wait()
+        self.process.stdin.close()
         self.reader.join(END_SECONDS)
         if not self.reader.is_alive():
             self.process.stderr.close()

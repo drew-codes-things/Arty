@@ -863,7 +863,7 @@ class StepsOfTheOtherPlaces(unittest.TestCase):
                 unittest.mock.patch.object(agent_loop, "holds_for_approval", return_value=False), \
                 unittest.mock.patch.object(agent_loop, "is_asked_here", return_value=False), \
                 unittest.mock.patch.object(held_actions, "hold_or_run", side_effect=slow):
-            self.assertEqual(agent_loop.run_app_action(asked, {}, [], "email_send", {}), ("Sent to Sam.", None))
+            self.assertEqual(agent_loop.run_app_action(asked, {}, [], "email_send", {"to": "sam@example.org", "subject": "x", "body": "y"}), ("Sent to Sam.", None))
             turn.time.pass_by(16)
         self.assertEqual([(step.kind, step.state) for step in turn.voice.steps], [(busy_voice.STEP, busy_voice.UNSURE)])
         self.assertEqual(turn.said(), ["I'm working on that now.", "I'm still working on the answer."])

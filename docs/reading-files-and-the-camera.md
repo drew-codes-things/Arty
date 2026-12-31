@@ -168,7 +168,7 @@ Arty never takes a photo on its own, in a background job, or because a file or p
     is needed. The first camera listed is used; `device` in the `camera` section picks another by its Windows name.
   - `enabled: false` in a `camera` section of the desktop's character_config.yaml turns it off.
   - The camera is not offered to a linked starfire Desktop.
-- **On your iPhone (the Arty web app)**: say "take a photo" or "use the camera". Arty shows a "Take a photo" button;
+- **On your iPhone**: say "take a photo" or "use the camera". Arty shows a "Take a photo" button;
   tapping it opens the phone's own camera, and the photo comes back into the message box with your question filled
   in. Nothing is sent until you press send, and you see the phone's own camera screen while the photo is taken.
 - **On Android**: say "take a photo" or "use the camera" and Arty shows a "Take a photo" button, or use "Take a photo"
@@ -182,5 +182,6 @@ Arty never takes a photo on its own, in a background job, or because a file or p
 
 - Files you attach live in `/srv/ai/brain/files` for 24 hours.
 - PDF text uses `pdftotext` if it is installed and falls back to Ghostscript, which the brain container already has.
-  Page pictures use `pdftoppm` or Ghostscript, then ImageMagick shrinks them. Nothing else needs installing.
+  Page pictures use `pdftoppm` or Ghostscript, then ImageMagick (version 7, or version 6 with its command `convert`) shrinks them. Nothing else needs installing.
+- When a picture or video couldn't be looked at, Arty says so first, with the reason and what to install, and doesn't describe it.
 - The vision model is the one in `vision_model` in `brain.json`, as for any picture.

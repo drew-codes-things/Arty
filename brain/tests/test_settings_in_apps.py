@@ -104,11 +104,22 @@ class Reading(SettingsCase):
         for switch in ({}, {"settings_in_apps": False}, {"settings_in_apps": "yes"}, {"settings_in_apps": 1}):
             self.write_config({**config, **switch})
             view = self.view("rules")
-            self.assertEqual((view["can_change"], view["why_not"]), (False, settings_routes.SWITCHED_OFF))
+            self.assertEqual((view["can_change"], view["why_not"]), (False, settings_routes.why_not()))
             self.assertEqual(self.save("rules", {"max_tool_rounds": 20})[0], 403)
             for path in ("/rules/check", "/connections/test", "/versions/1/undo"):
                 self.assertEqual(self.ask("POST", path, {"values": {}})[0], 403)
             self.assertEqual(self.config(), {**config, **switch})
+
+    def test_the_way_to_switch_it_on_is_a_command_of_this_kind_of_arty(self):
+        self.write_config({**self.config(), "settings_in_apps": False})
+        cases = ((False, {}, "ai-app-settings on"), (True, {}, "sudo arty-install apps on"),
+                 (True, {"ARTY_INSTALL_COMMAND": "sudo /Library/Arty/arty-install"}, "sudo /Library/Arty/arty-install apps on"),
+                 (True, {"ARTY_IN_A_CONTAINER": "1"}, "docker compose exec arty python3 brain/setup_code.py apps on"))
+        for has_setup_pages, given, command in cases:
+            with self.subTest(command), unittest.mock.patch.dict(os.environ, given), \
+                    unittest.mock.patch.object(settings_routes.setup_state, "is_done", return_value=has_setup_pages):
+                told = [self.ask("GET", "")[1]["why_not"], self.view("rules")["why_not"], self.save("rules", {})[1]["error"]["message"]]
+                self.assertEqual(told, [settings_routes.SWITCHED_OFF.format(command=command)] * 3)
 
     def test_the_switch_itself_is_no_setting_of_a_page(self):
         status, answer = self.save("rules", {"settings_in_apps": False})

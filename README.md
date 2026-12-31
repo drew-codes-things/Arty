@@ -61,7 +61,7 @@ covering how to install it, how to use it, and what it's been run and tested on.
 | [Arty Desktop](apps/desktop/README.md) for Windows | The same app for Windows 10 and 11 | Released: installer |
 | [Arty Desktop](apps/desktop/README.md#macos) for Mac | The same app for Intel Macs and Apple Silicon, tried on an Intel Mac only | Built from source, on a Mac |
 | [Arty for Android](apps/android/README.md) | Chat, Updates, tasks, schedules and memory | Released: APK |
-| [Arty for iPhone](apps/ios/README.md) | A Home Screen web app, served by the brain at `/ios/` | Nothing to download |
+| [Arty for iPhone](apps/ios-native/README.md) | Chat, calls, Updates, tasks, schedules and memory, for iOS 16 and later. Not compiled or tried on an iPhone yet | Built from source, on a Mac |
 | [Arty for your browser](extensions/browser/README.md) | Lets Arty Desktop use your own browser (Chrome, Edge, Brave, Chromium, Firefox) | Released: 1.8 |
 | [Arty for Quest](apps/beta/quest/README.md) | **Beta.** Your own virtual reality AI, an orb and panels in passthrough | Built from source |
 | [Arty CLI](https://github.com/drew-codes-things/ArtyCode) | Arty in your terminal on Linux and Windows, its own repository (ArtyCode) | Own repository |
@@ -103,8 +103,8 @@ There is no Mac file in this release. `apps/desktop/build-app-mac.sh` builds `Ar
 the release folder. The app was tried on an Intel Mac, not on Apple Silicon, and it isn't notarised:
 [how to open it](apps/desktop/README.md#macos).
 
-The iPhone app needs no download: your own brain serves it at `/ios/`. The Quest app is built from source while it's
-in beta. The brain itself is installed from this repository (see the quick start).
+The [iPhone app](apps/ios-native/README.md) is built from source on a Mac. The Quest app is built from source while it's
+in beta. Your own brain serves a [start page](docs/easy-install.md#the-start-page) at `/start`: ask a test question there and see how to connect each app. The brain itself is installed from this repository (see the quick start).
 
 **New in 1.6.0:** Arty Desktop 1.6.0 and the browser extension 1.7 let Arty use a named browser ("open the BBC in
 Firefox"), add Opera and Vivaldi, connect browsers and starfire Desktop without a code, give Arty a browser of its own,
@@ -160,6 +160,18 @@ Once it runs, [using Arty](docs/using-arty.md) covers models, pictures, approval
 - **Your home** - reads and changes the [Home Assistant](docs/acting-in-your-apps.md#home-assistant) devices you tick in the
   app, after your yes; a lock, garage door, alarm or oven needs a second tick and still asks every time. Home Assistant's own voice
   devices can [talk to Arty](extensions/home-assistant/README.md) too.
+- **Digests** - a regular newsletter on topics you pick, each point with its link. Needs web search (full setup); none
+  comes until you [ask for one](docs/background-jobs.md#digests).
+- **Check-ins** - Arty starts a chat with one question at a time you pick; none until you
+  [ask](docs/background-jobs.md#check-ins).
+- **Voice notes** - a bedtime story, guided breathing or memo recorded in Arty's voice. Does nothing until a
+  [speaking voice](docs/API.md#voice-notes) is set up.
+- **Live camera** - Arty sees through your phone camera or webcam while you talk, with a Stop button. Needs a model that
+  can see; off until you switch it on, and [not yet tried with a real camera](docs/live-camera.md).
+- **Take over Arty's PC** - use its mouse and keyboard from the phone apps or Arty Desktop. Full setup only; off until
+  [switched on](docs/using-arty.md#taking-over-artys-own-pc), and not yet tried on a real PC.
+- **Plugins** - tools and skills somebody else made, added from a file after you see what they may do. Off until switched
+  on; their tools need the code runner, and only the iPhone has [the page](docs/plugins.md).
 - **Its own PC** (full setup only) - a Debian + XFCE virtual machine with a visible browser, a shared terminal you can watch and a
   searchable document library.
 - **Approvals** - an email, a message Arty worded itself, a buying or deleting click on a website, a change to the homelab
@@ -179,7 +191,7 @@ network for most things, and is built for a single owner. It sends an email only
 taken back. The details: [limitations](docs/limitations.md).
 
 **Model tiers:** a model that hasn't passed Arty's check-up on your server asks before every step that changes something and gets
-fewer tools, whatever its size ([the tiers](docs/limitations.md)). Arty now runs on
+fewer tools, whatever its size; one that does very badly only chats ([the tiers](docs/limitations.md)). Arty now runs on
 Bonsai 2.5 27B PTQ1 (`bonsai2.5-27b-ptq1:latest`, a ternary build and the main model for chat, code and pictures),
 with the Qwen3.8 27B Q2 (`qwen3.8-27b-q2:latest`) and the Qwen3.6 35B (`qwen3.6-35b-moe-a3b-iq4xs:latest`) run only
 when you pick them. It was first tested with `qwen3:14b` as the main model and `mimo-v2.6:9b` for code and pictures. No model is immune

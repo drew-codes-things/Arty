@@ -1,4 +1,5 @@
 import { fill, formatMoment, fromUnixSeconds, h, sectionHead } from "./dom.js";
+import { hiddenNote, marked } from "./hiddentext.js";
 
 const TITLE = "Undo";
 const COUNTING_REFRESH_MS = 2000;
@@ -19,10 +20,11 @@ export function undoState(item) {
 function undoCard(item, undo) {
   const created = fromUnixSeconds(item.created);
   const button = item.can_undo
-    ? h("button", { type: "button", class: "button small", dataset: { undo: item.id }, "aria-label": `Undo: ${item.what}`, onclick: () => undo(item, button) }, "Undo") : null;
+    ? h("button", { type: "button", class: "button small", dataset: { undo: item.id }, "aria-label": `Undo: ${marked(item.what)}`, onclick: () => undo(item, button) }, "Undo") : null;
   return h("article", { class: "card undo-item" },
     h("div", { class: "card-meta" }, h("span", {}, undoState(item)), h("span", {}, created ? formatMoment(created) : "")),
-    h("div", { class: "card-title" }, item.what),
+    h("div", { class: "card-title" }, marked(item.what)),
+    hiddenNote(item.what),
     button ? h("div", { class: "row" }, button) : null);
 }
 

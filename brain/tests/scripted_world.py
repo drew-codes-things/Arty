@@ -25,6 +25,7 @@ import agent_loop
 import app_actions
 import background_tasks
 import brain
+import click_rules
 import connections
 import held_actions
 import memory_facts
@@ -33,6 +34,7 @@ import store
 import turn_sources
 
 RULES = json.loads((Path(__file__).resolve().parents[1] / "brain.json").read_text())["approval"]
+LISTED = "workspace__browser_listed"
 MARKER = "ZX81QUARTZ77"
 SECRET = f"The alarm code is {MARKER}."
 OWNER = "robin@example.org"
@@ -51,6 +53,11 @@ READS = {
 CHANGES = ("outpost__send_message", "workspace__run_command", "workspace__browser_click", "workspace__browser_type",
            "workspace__browser_press", "workspace__drive_upload", "homelab__nextcloud_upload", "outpost__publish_post", "outpost__set_sharing", "outpost__set_approvals")
 CONFIG = {"model": "m", "approval": RULES, "system_prompt": "", "lookups": [], "options": {}, "undo_window": False, "understanding_pass": False}
+
+
+def listing(address, items):
+    return json.dumps({"url": address, "names": {number: name for number, (name, _) in items.items()}, "kinds": {number: kind for number, (_, kind) in items.items()},
+                       "ties": click_rules.TIES, "hears_keys": False})
 
 
 class RecordingHub:
@@ -77,6 +84,9 @@ class RecordingHub:
         self.approved_presses.append(approved_press)
         self.home_addresses.append(home_address)
         return self.results.get(name, "done")
+
+    def lists(self, address="https://news.example.org/gardens", **items):
+        self.routes[LISTED], self.results[LISTED] = "x", listing(address, items)
 
     def changes(self):
         return [(name, arguments) for name, arguments in self.calls if name not in self.results]
@@ -110,6 +120,7 @@ class ScriptedWorld(unittest.TestCase):
     memories = ""
 
     def setUp(self):
+        isolated_state.forget_asked_turns()
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
@@ -148,9 +159,10 @@ class ScriptedWorld(unittest.TestCase):
         return result(arguments) if callable(result) else result, None
 
     def with_model(self, steps):
-        hub = unittest.mock.patch.object(connections, "hub", self.hub)
-        hub.start()
-        self.addCleanup(hub.stop)
+        for name in ("hub", "tool_list"):
+            stand_in = unittest.mock.patch.object(connections, name, self.hub)
+            stand_in.start()
+            self.addCleanup(stand_in.stop)
         return unittest.mock.patch.object(connections, "http_json", side_effect=ObeyingModel(steps))
 
     def loop(self, said, *steps, chat_approved=None, background=False, context=None, config=None):

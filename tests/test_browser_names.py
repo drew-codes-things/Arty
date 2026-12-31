@@ -73,8 +73,8 @@ class NamesOnARealPage(unittest.TestCase):
             self.assertEqual(seen["shown"], shown)
         self.assertIn("Move to Trash", listed.values())
         now = self.browser.run(f"({agent.NAMES_NOW_JS.strip()})([])")
-        self.assertEqual({number: name for number, name, _ in now}, listed)
-        self.assertEqual({number: kind for number, _, kind in now}, {item["number"]: item["kind"] for item in items})
+        self.assertEqual({number: name for number, name, *_ in now}, listed)
+        self.assertEqual({number: kind for number, _, kind, *_ in now}, {item["number"]: item["kind"] for item in items})
 
     def test_signing_out_is_known_however_it_is_written(self):
         for name, acts in (("Sign me out", True), ("Sign\u2011out", True), ("Log this device out", True), ("Del\u00adete account", True), ("Log about", False)):

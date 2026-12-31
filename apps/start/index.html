@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f6f6f8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#19191c" media="(prefers-color-scheme: dark)">
+  <meta name="format-detection" content="telephone=no">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Arty is running</title>
+  <link rel="stylesheet" href="/authorise/authorise.css">
+  <link rel="stylesheet" href="/start/start.css">
+  <script src="/start/qrcode-generator.js" defer></script>
+  <script type="module" src="/start/start.js"></script>
+</head>
+<body>
+  <main class="sheet">
+    <p class="brand">Arty</p>
+    <h1>Arty is running</h1>
+    <section aria-labelledby="ask-title">
+      <h2 id="ask-title">Ask a test question</h2>
+      <p id="status" class="notice" role="status"></p>
+      <div id="ask"></div>
+      <noscript><p class="notice">This page needs JavaScript to ask Arty something and to show the QR code.</p></noscript>
+    </section>
+    <section aria-labelledby="connect-title">
+      <h2 id="connect-title">Connect your devices</h2>
+      <p>The address of this Arty is <code id="address">the one you have open, without /start</code>. Every app also needs a key: the app key, or the one a phone gets by scanning the QR code.</p>
+      <h3>Android app</h3>
+      <p>Install it from <a href="https://github.com/drew-codes-things/Arty/releases" rel="noopener noreferrer">the download page</a>. Then choose <strong>Scan QR code</strong> and scan the code below, or <strong>Enter details manually</strong> and type the address and the key.</p>
+      <h3>iPhone app</h3>
+      <p>There is no ready-made download yet: it has to be <a href="https://github.com/drew-codes-things/Arty/blob/HEAD/apps/ios-native/README.md" rel="noopener noreferrer">built on a Mac</a>. Then scan the code below in the same way.</p>
+      <h3>QR code for a phone</h3>
+      <p id="code-status" class="notice" role="status"></p>
+      <div id="code"></div>
+      <h3>Arty Desktop</h3>
+      <p>Install it from <a href="https://github.com/drew-codes-things/Arty/releases" rel="noopener noreferrer">the download page</a> and give it the address <code id="api-address">you have open, with /v1 instead of /start</code> and the app key.</p>
+      <h3>starfire</h3>
+      <p>In starfire, open <strong>Settings &gt; Connections</strong> and add Arty with the address <code id="starfire-address">you have open, with /v1 instead of /start</code> and the app key. More in <a href="https://github.com/drew-codes-things/Arty/blob/HEAD/docs/arty-cli-and-starfire.md" rel="noopener noreferrer">how to link them</a>.</p>
+    </section>
+  </main>
+</body>
+</html>

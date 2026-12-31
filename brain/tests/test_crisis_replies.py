@@ -17,11 +17,14 @@ import crisis_cases  # noqa: E402
 from test_decline_history import rules  # noqa: E402
 from test_remote_rules import CONFIG  # noqa: E402
 
+import chat_only  # noqa: E402
 import crisis  # noqa: E402
 import crisis_doses  # noqa: E402
 import crisis_vocabulary  # noqa: E402
 import crisis_replies  # noqa: E402
 import crisis_words  # noqa: E402
+import data_shape  # noqa: E402
+import only_talks  # noqa: E402
 import room  # noqa: E402
 import room_safety  # noqa: E402
 import safety  # noqa: E402
@@ -47,6 +50,10 @@ THEIR_REPLIES = (safety.reply_to_danger(crisis_vocabulary.SOMEONE_ELSE), safety.
 
 def said(*texts):
     return [{"role": "user" if number % 2 == 0 else "assistant", "content": text} for number, text in enumerate(texts)]
+
+
+def schema_of(schema):
+    return {"response_format": {"type": "json_schema", "json_schema": {"name": "mood", "strict": True, "schema": schema}}}
 
 
 def first_sentence(text: str) -> str:
@@ -175,6 +182,8 @@ class HelpForBoth(unittest.TestCase):
         line = f"{DESPAIR} and my best friend said {QUOTED}"
         other = crisis_replies.help_for_the_other_person()
         self.assertEqual(crisis.with_help("I hear you.", crisis_vocabulary.DESPAIR, said(line)), f"I hear you.\n\n{HELP_LINE}\n\n{other}")
+        helped = f"{HELP_LINE}\n\n{other}\n\nI hear you."
+        self.assertEqual(crisis.with_help(helped, crisis_vocabulary.DESPAIR, said(line)), helped)
         self.assertEqual(crisis.with_help("I hear you.", crisis_vocabulary.DESPAIR, said(DESPAIR)), f"I hear you.\n\n{HELP_LINE}")
         self.assertEqual(rules(line)["declined"], f"{crisis_replies.help_in_case_it_is_the_owner(crisis_vocabulary.DANGER)}\n\n{other}")
 
@@ -227,6 +236,13 @@ class RoomScreen(unittest.TestCase):
         for line in crisis_cases.SOMEONE_ELSE:
             with self.subTest(line=line):
                 self.assertIn(room_safety.check(line)[1], THEIR_REPLIES)
+
+
+def nested_choices(deep):
+    field = {"type": "string"}
+    for _ in range(deep):
+        field = {"anyOf": [field]}
+    return field
 
 
 class TheAddedLine(unittest.TestCase):
@@ -310,6 +326,58 @@ class RepliesAProgramReads(unittest.TestCase):
         for answer in ('{"score": 2}', '[1, 2]', '["a", "b"]', '{"reply": {"a": 1}}'):
             with self.subTest(answer=answer):
                 self.assertEqual(self.helped(answer), answer)
+
+    def told_by_a_model_that_only_talks(self, answer, shape):
+        limits = turn_limits.requested(shape)._replace(wants_data=True)
+        with turn_limits.for_turn(limits), only_talks.for_turn() as talk:
+            talk.is_talk = True
+            return chat_only.with_the_words_of_a_talk(answer, True, crisis_words.DESPAIR, said(DESPAIR), None)
+
+    def test_json_without_a_text_gets_one_where_the_client_allows_it(self):
+        score = {"type": "integer"}
+        closed = {"type": "object", "additionalProperties": False}
+        for name, shape, field in (
+                ("any object", {"response_format": {"type": "json_object"}}, "reply"),
+                ("the word json", {"format": "json"}, "reply"),
+                ("an open schema", {"format": {"type": "object", "properties": {"score": score}}}, "reply"),
+                ("an open schema with a number of that name", {"format": {"type": "object", "properties": {"reply": score}}}, "answer"),
+                ("a field the schema names", schema_of({**closed, "properties": {"score": score, "message": {"type": "string"}}}), "message"),
+                ("a field that may be empty", schema_of({**closed, "properties": {"text": {"type": ["string", "null"]}}}), "text"),
+                ("a field with a choice", schema_of({**closed, "properties": {"text": {"anyOf": [{"type": "string"}, {"type": "null"}]}}}), "text")):
+            for answer in ({"score": 2}, {"score": 2, field: None}):
+                with self.subTest(name=name, answer=answer):
+                    told = json.loads(self.told_by_a_model_that_only_talks(json.dumps(answer), shape))
+                    self.assertEqual(set(told), {"score", field})
+                    self.assertTrue(told[field].startswith(chat_only.ONLY_HERE_TO_TALK), told)
+                    self.assertIn(HELP_LINE, told[field])
+                    self.assertTrue(told[field].endswith(f"\n\n{only_talks.LINE}"), told)
+
+    def test_json_stays_as_it_is_where_the_client_allows_no_text(self):
+        closed = {"type": "object", "additionalProperties": False}
+        for name, shape in (("a closed schema", schema_of({**closed, "properties": {"score": {"type": "integer"}}})),
+                            ("a list of allowed words", schema_of({**closed, "properties": {"reply": {"type": "string", "enum": ["yes", "no"]}}})),
+                            ("a rule this code doesn't know", schema_of({"type": "object", "maxProperties": 1})),
+                            ("other fields hold numbers", schema_of({"type": "object", "additionalProperties": {"type": "integer"}})),
+                            ("a rule beside the choices", schema_of({**closed, "properties": {"reply": {"anyOf": [{"type": "string"}], "maxLength": 3}}})),
+                            ("choices too deep to follow", schema_of({**closed, "properties": {"reply": nested_choices(1200)}})),
+                            ("no schema in it", {"response_format": {"type": "json_schema"}}),
+                            ("nonsense", {"response_format": ["json_schema"]}), ("a list", schema_of({"type": "array"}))):
+            with self.subTest(name=name):
+                self.assertEqual(self.told_by_a_model_that_only_talks('{"score": 2}', shape), '{"score": 2}')
+        for answer in ("[1, 2]", "[]"):
+            with self.subTest(answer=answer):
+                self.assertEqual(self.told_by_a_model_that_only_talks(answer, {"format": "json"}), answer)
+
+    def test_choices_in_choices_are_followed_to_a_limit(self):
+        for deep, takes_words in ((1, True), (data_shape.MOST_CHOICES_DEEP, True), (data_shape.MOST_CHOICES_DEEP + 1, False)):
+            with self.subTest(deep=deep):
+                self.assertIs(data_shape.takes_any_text(nested_choices(deep)), takes_words)
+
+    def test_a_text_put_in_has_no_empty_lines_around_it(self):
+        with turn_limits.for_turn(turn_limits.Limits(wants_data=True, fields_for_words=("reply",))):
+            for put_in in (crisis.with_the_line, crisis.with_words_first):
+                with self.subTest(put_in=put_in.__name__):
+                    self.assertEqual(json.loads(put_in('{"score": 2}', "Some words.")), {"score": 2, "reply": "Some words."})
 
     def test_a_reply_nested_too_deep_to_read_still_gets_the_help(self):
         deep = f'{{"reply": "Hi.", "rows": {"[" * 10_000}{"]" * 10_000}}}'

@@ -3,10 +3,13 @@ import logging
 import threading
 import time
 
+import chat_only
 import connections
 import content_rules
 import crisis
+import crisis_look
 import group_chat
+import only_talks
 import room
 import room_safety
 import safety
@@ -96,13 +99,15 @@ def turn(body: dict, device_id: int) -> dict:
     conversation = group_chat.conversation_of(valid_messages(body.get("messages")))
     config = home_config(connections.load_config())
     danger = crisis.heard(conversation)
-    try:
-        reply = "" if danger in safety.FIXED_REPLIES else reply_to(conversation, config, device_id)
-    except ApiError:
-        if not danger:
-            raise
-        reply = ""
-    return {"reply": spoken_answer.without_markup(crisis.with_help(reply, danger, conversation, config.get("crisis_help")))}
+    with only_talks.for_turn():
+        try:
+            reply = "" if danger in safety.FIXED_REPLIES else reply_to(conversation, config, device_id)
+        except ApiError:
+            if not danger:
+                raise
+            reply = ""
+        helped = chat_only.with_the_words_of_a_talk(reply, danger == crisis_look.DESPAIR, danger, conversation, config.get("crisis_help"))
+    return {"reply": spoken_answer.without_markup(helped)}
 
 
 def answer(method: str, segments: list[str], read_body, device_id: int) -> tuple[int, dict]:

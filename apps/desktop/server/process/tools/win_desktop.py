@@ -232,9 +232,17 @@ def _virtual_key_press(code):
     return [_key(vk=code, flags=extended), _key(vk=code, flags=extended | KEYEVENTF_KEYUP)]
 
 
-def click(x, y, right=False, double=False):
+def move_to(x, y):
     if not _user().SetCursorPos(int(x), int(y)):
         raise RuntimeError("couldn't move the mouse there")
+
+
+def left_button(is_down):
+    _send([_mouse(MOUSEEVENTF_LEFTDOWN if is_down else MOUSEEVENTF_LEFTUP)])
+
+
+def click(x, y, right=False, double=False):
+    move_to(x, y)
     down, up = (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) if right else (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
     for index in range(2 if double else 1):
         if index:

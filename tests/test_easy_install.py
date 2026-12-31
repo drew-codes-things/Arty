@@ -61,7 +61,7 @@ class InATemporaryRoot(unittest.TestCase):
     def a_newer_source(self, brain: str):
         folder = self.folder()
         ignored = shutil.ignore_patterns("__pycache__", "local_addon", ".venv")
-        for name in ("brain", "mcp", "services", "install", "apps/ios", "apps/authorise"):
+        for name in ("brain", "mcp", "services", "install", "apps/start", "apps/authorise"):
             shutil.copytree(ROOT / name, folder / name, ignore=ignored)
         for name in ("LICENSE", "NOTICE"):
             shutil.copy(ROOT / name, folder / name)
@@ -322,7 +322,7 @@ class Parts(InATemporaryRoot):
 
     def test_an_unknown_size_is_told_before_the_question(self):
         self.install()
-        self.patch(installer.setup_parts, "missing_programs", lambda _: ["ffmpeg"])
+        self.patch(installer.setup_parts, "missing_programs", lambda *_: ["ffmpeg"])
         self.said.clear()
         installer.parts(self.machine, options(names=["sound"]))
         self.assertIn(f"size: {installer.SIZE_NOT_KNOWN}", self.said[0])

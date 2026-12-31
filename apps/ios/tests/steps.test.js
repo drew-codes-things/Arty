@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ArtyApi } from "../js/api.js";
 import { CONVERSATIONS_KEY, ConversationStore, historyToSend } from "../js/conversations.js";
-import { MAX_STORED_CHARS, durationLabel, hasSteps, readTimeline, storedTimeline, thoughtLine, timelineRows } from "../js/steps.js";
+import { MAX_STORED_CHARS, durationLabel, hasSteps, nextLine, plainLine, readTimeline, storedTimeline, thoughtLine, timelineRows } from "../js/steps.js";
 
 const SEARCH = { id: 2, kind: "search", label: "Searched the web", detail: "tallest lighthouse", state: "done", start_ms: 40, ms: 1200, results: 2,
   pages: [{ title: "The tallest", site: "sea.example", url: "https://sea.example/tall" }, { title: "Bad", site: "x.example", url: "javascript:alert(1)" }] };
@@ -59,6 +59,40 @@ test("a step that lost its words shows only its kind and time", () => {
   const emptied = { id: 2, kind: "search", state: "done", start_ms: 40, ms: 1200 };
   const read = readTimeline({ steps: [emptied, { ...emptied, id: 3, kind: "constructor" }], ms: 5 });
   assert.deepEqual(read.steps, [{ id: 2, kind: "search", label: "Search", state: "done", ms: 1200 }, { id: 3, kind: "constructor", label: "Step", state: "done", ms: 1200 }]);
+});
+
+const going = (id, label, more = {}) => ({ id, kind: "search", label, state: "running", start_ms: 0, ms: null, ...more });
+const timelineOf = (...steps) => readTimeline({ steps, ms: 5 });
+const labelsAt = (line, ...moments) => moments.map(([timeline, now]) => { line = nextLine(line, timeline, now); return line.label; });
+
+test("the line says the newest step that is going on, and Thinking when none is", () => {
+  const now = 10_000;
+  const labelOf = (...steps) => nextLine(plainLine(0), timelineOf(...steps), now).label;
+  assert.equal(nextLine(plainLine(0), null, now).label, "Thinking");
+  assert.equal(labelOf(going(1, "Searched the web", { state: "done" })), "Thinking");
+  assert.equal(labelOf(going(1, "Searching the web"), going(2, "Reading a page"), going(3, "Checked", { state: "done" })), "Reading a page");
+  assert.equal(labelOf(going(1, "Searching the web", { detail: "tallest lighthouse" })), "Searching the web");
+  assert.equal(labelOf(going(1, "Reading a page"), going(2, "Waiting for your OK", { state: "waiting" })), "Waiting for your OK");
+  assert.equal(labelOf(going(1, "Waiting for your OK", { state: "waiting" }), going(2, "Writing the answer")), "Writing the answer");
+  assert.equal(labelOf(going(1, "Waiting for your OK", { state: "waiting" }), going(2, "Wrote the answer", { state: "done" })), "Thinking");
+});
+
+test("a label stays for 0.7 seconds, and then the newest one comes, not each one between", () => {
+  const search = timelineOf(going(1, "Searching the web"));
+  const read = timelineOf(going(1, "Searched the web", { state: "done" }), going(2, "Reading a page"));
+  const check = timelineOf(going(1, "Searched the web", { state: "done" }), going(3, "Checking the answer"));
+  assert.deepEqual(labelsAt(plainLine(0), [search, 1000], [read, 1100], [check, 1699], [check, 1700]),
+    ["Searching the web", "Searching the web", "Searching the web", "Checking the answer"]);
+  assert.deepEqual(labelsAt(plainLine(0), [timelineOf(going(1, "Thinking")), 1000], [search, 1100]), ["Thinking", "Searching the web"]);
+  assert.deepEqual(labelsAt(plainLine(1000), [timelineOf(going(1, "Thinking", { kind: "thinking" })), 1100], [timelineOf(going(1, "Thinking", { kind: "thinking" }), going(2, "Reading a page")), 1200]), ["Thinking", "Thinking"]);
+  assert.deepEqual(labelsAt(plainLine(0), [search, 1000], [read, 500]), ["Searching the web", "Reading a page"]);
+});
+
+test("words that were taken back leave the line at once", () => {
+  const search = timelineOf(going(1, "Searching the web"));
+  const emptied = { id: 1, kind: "search", state: "running", start_ms: 0, ms: null };
+  assert.deepEqual(labelsAt(plainLine(0), [search, 1000], [timelineOf(emptied), 1001]), ["Searching the web", "Search"]);
+  assert.deepEqual(labelsAt(plainLine(0), [search, 1000], [timelineOf({ ...emptied, state: "done", ms: 1 }, going(2, "Reading a page")), 1001]), ["Searching the web", "Reading a page"]);
 });
 
 test("durations read as seconds, then minutes", () => {
@@ -139,4 +173,23 @@ test("without any steps left to drop a full storage still says so", () => {
   const store = new ConversationStore(storageWithRoomFor(40));
   assert.throws(() => store.save({ ...store.create(), messages: answered("x") }), { name: "QuotaExceededError" });
   assert.equal(store.list().length, 0);
+});
+
+test("a label nobody can see counts as no label", () => {
+  for (const label of ["\u200b\u200b", "\u202e\u2066", "\u200f", "\u3164", "\u2800", "\ufe0f", "\u0007"]) {
+    assert.deepEqual(timelineOf(going(1, label)).steps, [], escape(label));
+  }
+  assert.equal(timelineOf(going(1, "Read\u202e a\u200b page")).steps[0].label, "Read a page");
+});
+
+test("steps out of order are shown in the order of their ids, those without one last", () => {
+  const read = timelineOf({ label: "No id" }, going(3, "Third"), going(1, "First"), going(2, "Second"));
+  assert.deepEqual(read.steps.map(({ label }) => label), ["First", "Second", "Third", "No id"]);
+});
+
+test("a step that goes on under a new id with the same words is the one the line follows", () => {
+  const done = going(1, "Searching the web", { state: "done" });
+  const emptied = { id: 2, kind: "search", state: "done" };
+  assert.deepEqual(labelsAt(plainLine(0), [timelineOf(going(1, "Searching the web")), 1000], [timelineOf(done, going(2, "Searching the web")), 1100],
+    [timelineOf(done, emptied, going(3, "Reading a page")), 1200]), ["Searching the web", "Searching the web", "Reading a page"]);
 });

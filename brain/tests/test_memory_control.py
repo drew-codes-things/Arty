@@ -635,7 +635,7 @@ class ForgottenFactsStayOutOfRetrieval(MemoryWorld):
                    recall_left_out.ADD_TOOL: f"{connections.TOOL_ERROR}the memory store refused it"}
         turn = types.SimpleNamespace(config={"undo_window": False}, run=types.SimpleNamespace(background=False, task=None),
                                      context={}, recent_tools=(), allowed_sends=[], rules={}, approvals=False,
-                                     chat_approved=None, is_unproven=False, memory_changes=memory_facts.ModelChanges())
+                                     chat_approved=None, messages=[], agreed_addresses=[], is_unproven=False, memory_changes=memory_facts.ModelChanges())
         with unittest.mock.patch.object(connections.hub, "call", side_effect=lambda name, arguments: results[name]):
             for call in calls:
                 name = call["function"]["name"]

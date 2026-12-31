@@ -7,6 +7,16 @@ by default. Without it, or when ArtyCode doesn't answer, Arty answers coding que
 
 ## Turning it on
 
+In short, on Arty's computer:
+
+1. In an account of its own, install [ArtyCode](https://github.com/drew-codes-things/ArtyCode) 1.6.0 or newer and log in with `arty-cli login`.
+2. As that account, start it and leave it running: `arty-cli serve --project /srv/projects/webshop --permission-mode auto-edit`.
+3. Copy its key (`arty-cli serve key` says where it is) to a file only the brain can read, such as `/srv/ai/secrets/artycode.key`.
+4. In `brain.json`: `"arty_code": {"address": "http://127.0.0.1:7787/v1", "key_file": "/srv/ai/secrets/artycode.key", "folders": ["/srv/projects/webshop"]}`
+5. Say "Have ArtyCode fix the login bug in webshop" and answer the Allow card. If something is missing, Arty says what.
+
+The rest of this page explains each part, and a way in which the brain starts ArtyCode itself.
+
 Add one setting to the live `brain.json`: how to start ArtyCode, the account it runs as, and the folders it may work in.
 
 ```json
@@ -144,6 +154,12 @@ For an `arty-cli serve` that you started yourself, or from a service you wrote, 
   questions come to you as a card while it waits. Your yes or no goes straight back to it, and a yes counts for that one question.
   Words you add to the answer follow as its next request, because ArtyCode itself only takes a yes or a no.
 - Each question has a card of its own, and an answer counts for that card only. A button or link from an earlier question is refused.
+- The report says "finished" only when ArtyCode does. When its own verdict is anything but a plain "done", when steps of its plan are
+  open or when its own checks had not all passed, the report says that first. The job then isn't shown as done, unless it changed no files and
+  only its checks failed.
+- Arty reads that verdict only from a line, heading or table column called outcome, status, result or verdict (outcome goes first), or from DONE, PARTIAL, BLOCKED, UNVERIFIED or NOT DONE alone
+  at the start of a line, never from running text. When it is anything but "done" without a remark such as "not", "but" or "failed", the job isn't called done and the report shows you that line in ArtyCode's own words.
+- The report names the tests, builds and lints in ArtyCode's own record and how each ended, or says that there were none.
 - The report keeps apart what ArtyCode said and what Arty saw: which files changed while it worked, and any changed test file
   that Arty ran on its own in the [code runner](setup.md). Arty never runs the project's whole test suite.
 - When a job changed something git can run by itself, the report starts with a warning that names each difference. Read those before you
@@ -169,7 +185,7 @@ It works in your ordinary chats only, not in private, group, shared or test chat
 
 - One job at a time, also while it waits for your answer. A question waits one hour, then the job ends and the next one starts. What it
   had changed stays in the folder.
-- A job ends after 15 minutes of silence, after 2 hours of work, after 40 questions, or when it sends more than 128 MB.
+- A job ends after 35 minutes of silence (ArtyCode lets one command run for 30), after 2 hours of work, after 40 questions, or when it sends more than 128 MB.
 - When a job ends, everything started for it is ended too, also a program that wiped its environment and left its group. Arty names what
   it couldn't end, and says so when the job ended the program that keeps track. Out of reach is work handed to another service, such as
   `cron`, `at`, a container or another computer.
@@ -177,9 +193,10 @@ It works in your ordinary chats only, not in private, group, shared or test chat
   environment and left its group keeps running until that server's service is restarted. Arty can't see it.
 - With ArtyCode's own setting that works in a copy of the project (`sandbox`, unless `sandboxReview` is `false`), no job is handed over,
   because the changes would stay in the copy and its local API can't bring them back. Arty says so and names the setting.
-- When ArtyCode's own last checks failed, the report says that instead of "finished".
-- A stop or a restart of the brain ends a running job, also one that waits for an answer. At an address the brain asks the server to end
+- A stop, a restart or a crash of the brain ends a running job, also one that waits for an answer. At an address the brain asks the server to end
   the session, once when it stops and again when it starts, in case it was cut off. If the server doesn't confirm that, or the address
   in the settings has changed since, Arty tells you: ArtyCode may then still be working, and the next job may be turned down until you
   end the session there or restart that server. A job that hasn't started yet is kept.
-- One answer from the server's API may take 15 seconds, and ending a session 20, also when the reply trickles in.
+- Go back to an older version of the brain and a coding job in line stays there untouched: that version neither starts nor ends it. It goes on
+  once the newer version is back.
+- One answer from the server's API may take 15 seconds, and ending a session 20 (3 when the brain started ArtyCode itself), also when the reply trickles in. A stop cuts short a wait for an ArtyCode the brain started.

@@ -82,7 +82,7 @@ class PassedOnWordsAreUntrustedFromTheStart(Memory):
         context = {}
         agent_loop.mark_passed_on_words(config, context)
         turn = types.SimpleNamespace(memory_changes=memory_facts.ModelChanges(), config=config, context=context, messages=None,
-                                     state=None, last_request="", tool_log=[], read_outside_content=False)
+                                     state=None, last_request="", asked="", tool_log=[], read_outside_content=False)
         return config, context, agent_loop.paired(turn)
 
     def test_the_owners_memory_tools_are_hidden_and_the_turn_starts_untrusted(self):
@@ -414,7 +414,7 @@ class PassedOnTurnsStayQuotedInTheChat(Memory):
         context = {}
         agent_loop.mark_passed_on_words({}, context, messages)
         turn = types.SimpleNamespace(memory_changes=memory_facts.ModelChanges(), config={}, context=context, messages=messages,
-                                     state={}, last_request="", tool_log=[], read_outside_content=False)
+                                     state={}, last_request="", asked="", tool_log=[], read_outside_content=False)
         changes = agent_loop.paired(turn)
         self.assertIsNotNone(policy.approval_reason("memory__delete_entities", {"entityNames": [OWNER]}, context, {}))
         self.assertIn("Not deleted", self.tool(memory_guard.DELETE_NAMES_TOOL, {"entityNames": [OWNER]}, changes))
