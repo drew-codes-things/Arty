@@ -1,6 +1,8 @@
+import contextlib
 import io
 import json
 import socket
+import threading
 import time
 import wave
 
@@ -15,13 +17,66 @@ MAX_EVENT_BYTES = 8 * 1024 * 1024
 MAX_AUDIO_BYTES = 64 * 1024 * 1024
 SAMPLE_WIDTH_BYTES = 2
 MAX_CHANNELS = 2
+VOICE_NAME_START = "arty-"
+PIPER = "piper"
+LOCAL = "local"
+FIRST_SOUND_SECONDS = 5.0
 
 _clock = time.monotonic
 _down_until = 0.0
+_wish = ""
+_speaking = threading.local()
 
 
 class ServerVoiceError(RuntimeError):
     pass
+
+
+class AnswerVoice:
+    def __init__(self):
+        self.wanted = _wish
+        self.speaker = None
+        self.has_begun = False
+        self.is_over = False
+        self.has_help = False
+        self.connection = None
+
+    def give_help(self):
+        self.wanted, self.has_help = PIPER, True
+
+    def is_local(self):
+        return self.speaker == LOCAL
+
+    def hang_up(self):
+        self.is_over = True
+        if (connection := self.connection) is not None:
+            with contextlib.suppress(OSError):
+                connection.shutdown(socket.SHUT_RDWR)
+
+    def spoke(self, speaker):
+        self.speaker = speaker
+        if speaker == PIPER:
+            self.wanted = PIPER
+
+
+@contextlib.contextmanager
+def one_voice(answer):
+    _speaking.answer = answer
+    try:
+        yield
+    finally:
+        _speaking.answer = None
+
+
+def nobody_listens():
+    answer = getattr(_speaking, "answer", None)
+    return answer is not None and answer.is_over
+
+
+def wish_for(state):
+    global _wish
+    choices = state.get("choices") if isinstance(state, dict) else None
+    _wish = str(state.get("voice") or "") if choices else ""
 
 
 def _server_cfg():
@@ -91,15 +146,27 @@ def _wav(pcm, rate, channels):
     return buffer.getvalue()
 
 
-def _request(text, settings):
+def _speaker_in(data):
+    voice = data.get("voice")
+    return str(voice.get("name") or "").removeprefix(VOICE_NAME_START) if isinstance(voice, dict) else ""
+
+
+def _request(text, settings, answer):
     host = str(settings["host"]).strip()
     port = int(settings.get("port") or DEFAULT_PORT)
     timeout = float(settings.get("timeout_seconds") or DEFAULT_TIMEOUT_SECONDS)
+    if not answer.has_begun:
+        timeout = min(timeout, FIRST_SOUND_SECONDS)
     pcm = bytearray()
     audio_format = None
+    wanted = {"voice": {"name": f"{VOICE_NAME_START}{answer.wanted}"}} if answer.wanted else {}
+    asked = {"text": text, **wanted, "in_pieces": answer.has_begun, "goes_on": answer.has_begun, "is_help": answer.has_help} if wanted else {"text": text}
     with socket.create_connection((host, port), timeout=timeout) as connection:
+        answer.connection = connection
+        if answer.is_over:
+            raise ServerVoiceError("Nobody is listening any more.")
         connection.settimeout(timeout)
-        connection.sendall(_encode("synthesize", {"text": text}))
+        connection.sendall(_encode("synthesize", asked))
         stream = connection.makefile("rb")
         while True:
             kind, data, payload = _read_event(stream)
@@ -114,6 +181,7 @@ def _request(text, settings):
                 if len(pcm) > MAX_AUDIO_BYTES:
                     raise ServerVoiceError("The voice server sent more audio than is accepted.")
             elif kind == "audio-stop":
+                answer.spoke(_speaker_in(data))
                 break
     if not pcm or audio_format is None:
         raise ServerVoiceError("The voice server sent no audio.")
@@ -124,13 +192,16 @@ def speak_or_raise(text):
     settings = _server_cfg()
     if not str(settings.get("host") or "").strip():
         raise ServerVoiceError("No voice server is set in tts.server.host.")
-    return _request(text, settings)
+    return _request(text, settings, getattr(_speaking, "answer", None) or AnswerVoice())
 
 
 def speak(text):
     global _down_until
-    if not configured() or _clock() < _down_until:
+    answer = getattr(_speaking, "answer", None) or AnswerVoice()
+    if not configured() or answer.is_local():
         return None
+    if _clock() < _down_until:
+        return answer.spoke(LOCAL)
     try:
         return speak_or_raise(text)
     except ServerVoiceError as error:
@@ -139,4 +210,4 @@ def speak(text):
         _down_until = _clock() + RETRY_AFTER_SECONDS
         print(f"[tts] the voice server isn't reachable ({error.__class__.__name__}), using the local voice for "
               f"{int(RETRY_AFTER_SECONDS)} s", flush=True)
-    return None
+    return answer.spoke(LOCAL)

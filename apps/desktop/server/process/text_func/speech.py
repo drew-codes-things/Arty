@@ -46,6 +46,8 @@ _EMOJI = re.compile(
     flags=re.UNICODE,
 )
 
+SHORTEST_OPENING_CHARS = 12
+LONGEST_OPENING_CHARS = 60
 _FENCE = re.compile(r"```.*?```", re.S)
 _INLINE_CODE = re.compile(r"`([^`]*)`")
 _LINK = re.compile(r"\[((?:[^\[\]\n]|\[[^\[\]\n]*\])+)\]\(<?(?:https?://|mailto:|/|#)[^)\n]*\)")
@@ -244,6 +246,16 @@ def _decimal_point(text, index):
     before = text[index - 1] if index else ""
     after = text[index + 1] if index + 1 < len(text) else ""
     return before.isdigit() and after.isdigit()
+
+
+def short_opening(segment):
+    if len(segment) <= LONGEST_OPENING_CHARS:
+        return [segment]
+    place = segment.rfind(", ", SHORTEST_OPENING_CHARS, LONGEST_OPENING_CHARS) + 1 or segment.rfind(" ", SHORTEST_OPENING_CHARS, LONGEST_OPENING_CHARS)
+    opening = segment[:max(0, place)]
+    if not opening or "\n" in opening or opening.count("**") % 2 or _open_spans(opening) or _in_quote(opening, len(opening)):
+        return [segment]
+    return [opening, segment[place:].lstrip()]
 
 
 class SentenceSplitter:

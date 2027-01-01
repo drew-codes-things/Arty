@@ -52,6 +52,7 @@ import tryout_tools  # noqa: E402
 import tryouts  # noqa: E402
 import turn_limits  # noqa: E402
 import turn_records  # noqa: E402
+import voice_choice  # noqa: E402
 import voice_notes  # noqa: E402
 import voice_script  # noqa: E402
 import voice_sound  # noqa: E402
@@ -886,6 +887,42 @@ class Routes(Server, Recording):
         task_id = store.list_tasks()[0]["id"]
         self.assertEqual(self.request("POST", f"/v1/tasks/{task_id}/cancel", body={"via": "web"})[0], 200)
         self.assertFalse(voice_notes.worker_step(self.announce))
+
+
+class InTheChosenVoice(Recording):
+    BOTH = ("british", "american")
+
+    def setUp(self):
+        super().setUp()
+        voice_choice.init()
+        voice_choice.choose(voice_choice.OWNER, "american")
+
+    def names(self, voice: FakeVoice) -> list[str]:
+        return [asked["voice"]["name"] for asked in voice.asked]
+
+    def test_a_note_is_recorded_in_the_voice_of_the_person_and_behind_live_speech(self):
+        voice = self.voice(FakeVoice(audio=TONE, choices=self.BOTH))
+        self.make(text="Hello there. [pause 1s] Good night.")
+        self.assertEqual(set(self.names(voice)), {"arty-american"})
+        self.assertTrue(all(asked["in_no_hurry"] for asked in voice.asked))
+
+    def test_a_note_asked_for_in_a_shared_chat_has_the_default_voice(self):
+        voice = self.voice(FakeVoice(audio=TONE, choices=self.BOTH))
+        with voice_notes.asked_in([{"role": "system", "content": person_memory.SHARED_PLACE_NOTE}]):
+            self.make(text="Hello there.")
+        self.assertEqual(self.names(voice), ["arty-british"])
+
+    def test_someone_else_gets_the_default_voice(self):
+        voice = self.voice(FakeVoice(audio=TONE, choices=self.BOTH))
+        with voice_choice.asked_by("a guest"):
+            self.make(text="Hello there.")
+        self.assertEqual(self.names(voice), ["arty-british"])
+
+    def test_an_engine_that_breaks_in_the_middle_gives_a_whole_note_by_piper(self):
+        voice = self.voice(FakeVoice(audio=TONE, choices=self.BOTH, breaks_at=1))
+        task = self.make(text="Hello there. [pause 1s] Good night.")
+        self.assertEqual(task["status"], "done")
+        self.assertEqual(self.names(voice), ["arty-american"] * 2 + ["arty-piper"] * 2)
 
 
 if __name__ == "__main__":

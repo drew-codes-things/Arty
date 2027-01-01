@@ -71,7 +71,7 @@ NOT_HEARD = {
     "heard by the chat itself, which knows whether the turn is private or a test": (
         "/v1/chat/completions", "/chat/completions", "/v1/chat/jobs"),
     "only a choice, a number, a key or the name of a device or a model": (
-        "/v1/openers", "/v1/openers/*", "/v1/openers/*/*", "/v1/skills", "/v1/skills/*/check", "/v1/quiet-hours", "/v1/wake-words", "/v1/pc-session",
+        "/v1/openers", "/v1/openers/*", "/v1/openers/*/*", "/v1/skills", "/v1/skills/*/check", "/v1/quiet-hours", "/v1/wake-words", "/v1/speaking-voice", "/v1/pc-session",
         "/v1/held/undo", "/v1/held/*/undo", "/v1/warm", "/v1/devices", "/v1/devices/*/remote-control", "/v1/device/approve", "/v1/device/start",
         "/v1/device/token", "/v1/device/in-use", "/v1/live-camera", "/v1/live-camera/*", "/v1/coach/*/*", "/v1/meetings/*/*", "/v1/pictures/*/*", "/v1/models/check-up", "/v1/models/check-up/*",
         "/link/phone/begin", "/link/phone/finish", "/v1/phone-link/offers", "/v1/chat/turns/*/trace", "/v1/digests/*/*",

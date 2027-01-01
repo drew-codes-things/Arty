@@ -55,6 +55,9 @@ itself and [Arty for your browser](../../extensions/browser/README.md).
   uses the built-in names (Arty, Artie, Arti, Ardy, Hearty, Harty). On the first start with no saved list, a `wake.words`
   entry in an older `arty_config.yaml` is copied to the shared list once, but only while the brain still has the
   built-in list (the log says which happened); after that it is no longer read.
+- **Voice: British / American** - shown in the window where the brain's voice server has Kokoro
+  ([the chosen voice](../../voice/README.md#the-chosen-voice)): replies are then spoken by the server in your voice, and by this
+  computer when the server can't.
 - **Only my voice** (off unless asked for) - under **Wake words...** in the tray menu you can teach Arty Desktop your voice with five
   sentences read from the window. With **Follow only my voice** on, the wake word, the microphone button, calls and talking over
   Arty then count only in that voice. Another voice gets "Sorry, I only follow the voice I was taught.", at most once every 10

@@ -78,7 +78,7 @@ class HeadsetSession:
         self.output = HeadsetOutput(ws)
         self.http = http
         self.assistant = Assistant(senses, self.output, http, bare_wake=True, act=self.act, wake_list=wake_list,
-                                   thought=senses.thought_pause, timings=senses.timings,
+                                   thought=senses.thought_pause, timings=senses.timings, chosen_voice=senses.chosen_voice,
                                    voice_gate=VoiceGate(senses.voice_guard, ask_for_help) if ask_for_help else None)
         self.assistant.cue_seconds = None
         self.collector = senses.new_collector()

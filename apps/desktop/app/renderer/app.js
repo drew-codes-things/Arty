@@ -9,6 +9,7 @@ const MS_PER_SECOND = 1000;
 const STAMP_REFRESH_MS = 60000;
 const SCROLL_SLACK_PX = 40;
 const SERVICE_AWAY = 'Can’t reach the local Arty service. It restarts by itself; try again in a moment.';
+const VOICE_NAMES = { british: 'British', american: 'American' };
 const MESSAGE_KEPT = 'Can’t reach the local Arty service, so your message wasn’t sent. It is still in the box: send it again in a moment.';
 
 const $ = (id) => document.getElementById(id);
@@ -2571,6 +2572,41 @@ async function syncFinishedSpeaking(options = undefined) {
   picker.disabled = !picker.dataset.saved;
 }
 
+function showSpeakingVoice(state) {
+  const picker = $('speaking-voice');
+  picker.replaceChildren(...state.choices.map((voice) => {
+    const option = document.createElement('option');
+    option.value = voice;
+    option.textContent = VOICE_NAMES[voice] || voice;
+    return option;
+  }));
+  picker.value = state.voice;
+  $('speaking-voice-part').hidden = !state.choices.length;
+}
+
+async function syncSpeakingVoice(options = undefined) {
+  const picker = $('speaking-voice');
+  const status = $('speaking-voice-status');
+  picker.disabled = true;
+  try {
+    const state = await answerOf(await api('/speaking-voice', options));
+    showSpeakingVoice(state);
+    status.textContent = options ? 'Saved. Arty uses it from the next answer on.' : '';
+    status.classList.toggle('problem', false);
+  } catch (error) {
+    if (!options) $('speaking-voice-part').hidden = true;
+    status.textContent = `Couldn't reach that setting: ${error.message}`;
+    status.classList.toggle('problem', true);
+  }
+  picker.disabled = false;
+}
+
+function saveSpeakingVoice() {
+  return syncSpeakingVoice({
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ voice: $('speaking-voice').value }),
+  });
+}
+
 function saveFinishedSpeaking() {
   return syncFinishedSpeaking({
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ choice: $('finished-speaking').value }),
@@ -2640,6 +2676,7 @@ async function showWakeWords() {
   $('wake-words-save').disabled = true;
   wakeWordsStatus('Loading…');
   syncFinishedSpeaking();
+  syncSpeakingVoice();
   if (current?.kind !== 'teach') syncMyVoice();
   try {
     wakeWordsStatus(wakeWordsSourceLine(await loadWakeWords()));
@@ -2679,6 +2716,7 @@ async function saveWakeWords(event) {
 
 $('wake-words-form').addEventListener('submit', saveWakeWords);
 $('finished-speaking').addEventListener('change', saveFinishedSpeaking);
+$('speaking-voice').addEventListener('change', saveSpeakingVoice);
 $('my-voice-only').addEventListener('change', () => syncMyVoice($('my-voice-only').checked ? 'on' : 'off'));
 $('my-voice-teach').addEventListener('click', teachMyVoice);
 $('my-voice-forget').addEventListener('click', () => syncMyVoice('forget'));

@@ -54,6 +54,7 @@ class FakeSenses:
         self.collectors = []
         self.thought_pause = ThoughtPause()
         self.timings = VoiceTimings()
+        self.chosen_voice = None
 
     def wav(self, text):
         return b"RIFF" + text.encode()

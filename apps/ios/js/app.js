@@ -6,6 +6,7 @@ import { renderLater } from "./laterpage.js";
 import { renderUndo } from "./undopage.js";
 import { renderNotificationSwitches } from "./notifications.js";
 import { renderConfidenceSetting } from "./confidencesetting.js";
+import { renderVoiceChoice } from "./voicechoice.js";
 import { renderWakeWords } from "./wakewords.js";
 import { renderModelTier } from "./modeltier.js";
 import { renderPictureStatus } from "./pictures.js";
@@ -83,6 +84,7 @@ function renderMore(container) {
         : h("a", { href: ARTYBOX_PATH, class: "menu-link" }, "ArtyBox"))),
     h("h3", { class: "kicker" }, "This iPhone"),
     h("label", { class: "toggle" }, h("span", {}, "Read Arty's replies aloud"), readAloud),
+    renderVoiceChoice(state.api),
     native ? "" : h("label", { class: "toggle" }, h("span", {}, "Tell me about new versions"), updateCheck),
     ...renderConfidenceSetting(storage),
     ...renderNotificationSwitches(storage),

@@ -147,6 +147,19 @@ class ArtyClientTest {
     }
 
     @Test
+    fun `the voice is read and saved, and a sentence comes as sound`() {
+        routes["GET /v1/speaking-voice"] = 200 to """{"voice":"british","default":"british","choices":["british","american"]}"""
+        routes["PUT /v1/speaking-voice"] = 200 to """{"voice":"american","default":"british","choices":["british","american"]}"""
+        routes["POST /v1/speech"] = 200 to "RIFF"
+        assertEquals("british", client.speakingVoice().voice)
+        assertEquals("american", client.saveSpeakingVoice("american").voice)
+        val sound = client.speech("It is nine.", "a1")
+        assertEquals("RIFF", sound.decodeToString())
+        val sent = seen.filter { it.body.isNotEmpty() }.map { "${it.method} ${it.path}" to JSONObject(it.body).toMap() }
+        assertEquals(listOf("PUT /v1/speaking-voice" to mapOf("voice" to "american"), "POST /v1/speech" to mapOf("text" to "It is nine.", "answer" to "a1")), sent)
+    }
+
+    @Test
     fun `memory facts are added, edited and deleted through the brain's memory routes`() {
         routes["POST /v1/memory/add"] = 201 to """{"entity":"Rowan","fact":"Likes tea"}"""
         routes["POST /v1/memory/edit"] = 200 to """{"entity":"Rowan","fact":"Likes coffee"}"""

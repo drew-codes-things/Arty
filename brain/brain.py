@@ -93,6 +93,7 @@ import later_queue
 import leak_guard
 import held_actions
 import help_first
+import help_lines
 import helper_jobs
 import group_chat
 import group_memory
@@ -225,6 +226,7 @@ import turn_sources
 import turn_trace
 import turns_taken
 import voice_check
+import voice_choice
 import voice_help
 import voice_notes
 import unknowable
@@ -378,7 +380,7 @@ MAIN_KEY_BODIES = (
 TEST_TASK_SEGMENTS = 6
 TURN_ID_HEADER = "X-Arty-Turn-Id"
 RESUMABLE_HEADER = "X-Arty-Resumable"
-TURN_OWNER = "owner"
+TURN_OWNER = voice_choice.OWNER
 NO_SUCH_TURN = "no such turn (it finished long ago or the brain restarted)"
 NO_SUCH_STEP = "that step has nothing to open (nothing was kept, or it is gone)"
 HEARD_NOT_TEXT = "heard must be the text that was spoken before the stop"
@@ -452,7 +454,7 @@ def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on
     messages, label = practice.without_labels(messages), practice.Labelled(on_text)
     on_text = on_text and label
     with archive.in_chat(caller.chat), live_camera.for_turn(caller), made_things.made_for(caller.key), pc_job_chat.asked_by(lambda: pc_job_asker(caller), turn_key), \
-            tryout_tools.noting_held() as noted, only_talks.for_turn() as talk, \
+            tryout_tools.noting_held() as noted, only_talks.for_turn() as talk, voice_choice.asked_by(caller.owner), \
             leak_guard.watching(leak_guard.words_given_here(messages), shared_config_of(messages), who_typed.in_each(messages),
                                 tools_of_the_app(client_tools, client)) as guard, \
             archive.saving_after_the_help() as helped, crisis_own_help.for_turn() as own_help:
@@ -632,7 +634,10 @@ def with_what_was_set(help_text: str, answer: str, tools_used: list) -> str:
 def with_crisis_help(answer: str, danger: str, messages: list, tools_used: list) -> str:
     if danger in safety.FIXED_REPLIES and SELF_HARM_TOOL in tools_used:
         return answer
-    return crisis.with_help(answer, danger, messages, crisis_own_help.now())
+    helped = crisis.with_help(answer, danger, messages, crisis_own_help.now())
+    if danger:
+        help_lines.lines.remember(helped.replace(answer, "") if answer else helped)
+    return helped
 
 
 def help_if_it_fails(messages, client: str) -> str:
@@ -2916,6 +2921,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"schedules": [check_ins.without_what_is_private(row) for row in store.list_schedules("all" in query)]})
         if segments == ["v1", "wake-words"]:
             return self.send_json(*wake_words.answer_get(query))
+        if segments == ["v1", "speaking-voice"]:
+            return self.send_voice_choice()
         if segments == ["v1", "watchers"]:
             return self.send_json(200, owner_watchers.listing(connections.load_config()))
         if segments == ["v1", "quiet-hours"]:
@@ -3039,6 +3046,9 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if segments == ["v1", "wake-words"]:
             return self.send_json(*wake_words.answer_put(request))
+        if segments == ["v1", "speaking-voice"]:
+            voice_choice.choose(self.person(), request.get("voice"))
+            return self.send_voice_choice()
         if segments == MEMORY_TEXT_ROUTE:
             return self.send_answer(*memory_text.answer("PUT", segments[2:], request, memory_hub))
         if segments == ["v1", "quiet-hours"]:
@@ -3547,6 +3557,8 @@ class Handler(BaseHTTPRequestHandler):
                 # "client": "phone" from the Arty phone app, which can open calls and texts (phone.py).
                 caller = self.caller(request)
                 spoken = result_cards.is_spoken_turn(client, system_text_of(messages), request)
+                if spoken:
+                    speaking_voice.get_ready()
                 job_id = chat_jobs.start(messages, str(request.get("model") or ""), client,
                                          names_a_model=request.get("arty_named_model") is True, caller=caller,
                                          turn_key=self.turn_key(request, caller),
@@ -3669,9 +3681,16 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.send_the_rest(sent.handle)
 
+    def person(self) -> str:
+        return turn_owner(self.headers.get("Authorization", ""))
+
+    def send_voice_choice(self):
+        return self.send_json(200, voice_choice.state(self.person(), speaking_voice.choices_offered()))
+
     def send_speech(self, request):
         try:
-            audio = speaking_voice.speak(request, worded=spoken_answer.for_the_voice)
+            audio = speaking_voice.speak(request, worded=spoken_answer.for_the_voice, caller=held_actions.key_caller(self.headers.get("Authorization", "")),
+                                         voice_wanted=lambda: voice_choice.of(self.person()), is_gone=lambda: has_hung_up(self.connection))
         except ApiError as error:
             if error.__cause__ is not None:
                 log.warning("the speaking voice failed: %s", error.__cause__)
@@ -3679,6 +3698,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", speaking_voice.CONTENT_TYPE)
         self.send_header("Content-Length", str(len(audio)))
+        if audio.has_a_choice:
+            self.send_header(speaking_voice.VOICE_HEADER, audio.voice)
         for name, value in speaking_voice.AUDIO_HEADERS.items():
             self.send_header(name, value)
         self.end_headers()
@@ -3871,7 +3892,7 @@ class Handler(BaseHTTPRequestHandler):
         self.answered_request_id = record.trace.request_id
         if resumed:
             return self.replay_turn(record, bool(request.get("stream")), reply_tags.offered(request) is not None,
-                                    reply_steps.are_requested(self.headers, request))
+                                    reply_steps.are_requested(self.headers, request), help_lines.are_marked(request))
         record.test = limits.test
         with turn_limits.for_turn(limits):
             return self.chat_in_a_slot(request, record, client, caller)
@@ -3885,7 +3906,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not record.help_text:
                     raise
                 log.warning("a chat that needed help named was refused, so only the help is sent: %s", error)
-                return self.send_only_the_help(record, bool(request.get("stream")))
+                return self.send_only_the_help(record, bool(request.get("stream")), help_lines.are_marked(request))
 
     def answer_in_the_slot(self, request, record, client, caller):
         if not direct_chat_slots.acquire(blocking=False):
@@ -3897,10 +3918,10 @@ class Handler(BaseHTTPRequestHandler):
             direct_chat_slots.release()
             record.trace.mark(turn_trace.SLOT_RELEASED)
 
-    def send_only_the_help(self, record, streaming):
+    def send_only_the_help(self, record, streaming, marks_help=False):
         turn_records.records.finish(record, record.help_text, [SELF_HARM_TOOL], [], "stop", dict(NO_TOKENS_USED), {},
                                     f"chatcmpl-{uuid.uuid4().hex}", int(time.time()))
-        return self.replay_turn(record, True) if streaming else self.send_json(200, completion_body(record))
+        return self.replay_turn(record, True, marks_help=marks_help) if streaming else self.send_json(200, completion_body(record))
 
     def waited_for(self, record) -> bool | None:
         deadline = time.monotonic() + turn_records.REPLAY_WAIT_SECONDS
@@ -3911,7 +3932,7 @@ class Handler(BaseHTTPRequestHandler):
                 return None
         return False
 
-    def replay_turn(self, record, streaming, shows_cues=False, shows_steps=False):
+    def replay_turn(self, record, streaming, shows_cues=False, shows_steps=False, marks_help=False):
         turn_records.records.attach(record)
         if not streaming:
             waited = self.waited_for(record)
@@ -3931,6 +3952,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         sent, stream = [], keepalive.Stream(self.wfile, STREAM_WORKING_EVERY_SECONDS, self.may_still_send)
         send_chunk = chunk_sender(stream, record.completion_id, record.completed_at)
+        if marks_help:
+            send_chunk = help_lines.marked(send_chunk, record.needs_help)
         steps = reply_steps.News(lambda: record.timeline if shows_steps and not record.stopped else None)
         with stream:
             finished = False
@@ -3988,6 +4011,8 @@ class Handler(BaseHTTPRequestHandler):
         turn_key = record.key
         chosen = {}
         spoken = result_cards.is_spoken_turn(client, system_text_of(messages), request)
+        if spoken:
+            speaking_voice.get_ready()
         shows_steps = reply_steps.are_requested(self.headers, request)
         if shows_steps:
             limits = turn_limits.current()
@@ -4012,6 +4037,8 @@ class Handler(BaseHTTPRequestHandler):
             sent, stream = [], keepalive.Stream(self.wfile, STREAM_WORKING_EVERY_SECONDS, self.may_still_send)
 
             send_chunk = chunk_sender(stream, completion_id, created)
+            if help_lines.are_marked(request):
+                send_chunk = help_lines.marked(send_chunk, record.needs_help)
 
             def send_early(text):
                 # The answer's first sentences, while the model writes the rest (drafts.py). An app that hangs
@@ -4249,6 +4276,7 @@ def init_storage(config):
     guest_pairing.init()
     media.init()
     wake_words.init()
+    voice_choice.init()
     tryouts.at_start()
 
 

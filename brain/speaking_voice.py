@@ -2,6 +2,7 @@ import collections
 import functools
 import io
 import json
+import logging
 import os
 import re
 import socket
@@ -9,7 +10,11 @@ import threading
 import time
 import unicodedata
 import wave
+from typing import NamedTuple
 
+import answer_voice
+import help_lines
+import voice_choice
 from api_support import ApiError
 
 SEGMENTS = ["v1", "speech"]
@@ -22,9 +27,19 @@ MAX_EVENTS = 4096
 SENTENCES_PER_MINUTE = 90
 MINUTE_SECONDS = 60.0
 CALL_SECONDS = 12.0
-LANGUAGES_KEPT_SECONDS = 300.0
+FIRST_SOUND_SECONDS = 5.0
+LATER_SOUND_SECONDS = 7.0
+SHORT_CHARS = 80
+HANG_UP_CHECK_SECONDS = 0.25
+LOOK_SECONDS = 2.0
+CHARS_A_SECOND_BY_PIPER = 50
+LANGUAGES_KEPT_SECONDS = 10.0
 WYOMING_VERSION = "1.0.0"
 AUDIO_CHUNK = "audio-chunk"
+VOICE_NAME_START = "arty-"
+PLAIN = "piper"
+GET_READY = "get-ready"
+VOICE_HEADER = "X-Arty-Voice"
 SAMPLE_WIDTH = 2
 LOWEST_RATE = 8000
 HIGHEST_RATE = 48000
@@ -78,8 +93,21 @@ LATIN_WORDS = {
 LANGUAGES_OF_WORD = {word: [language for language, listed in LATIN_WORDS.items() if word in listed] for word in frozenset().union(*LATIN_WORDS.values())}
 
 
+log = logging.getLogger("brain")
+
+
 class VoiceError(Exception):
     pass
+
+
+class Described(NamedTuple):
+    languages: list[str]
+    choices: list[str]
+
+
+class Spoken(bytes):
+    voice = PLAIN
+    has_a_choice = False
 
 
 def is_route(segments: list[str]) -> bool:
@@ -224,6 +252,12 @@ def hang_up(connection) -> None:
         return
 
 
+def hang_up_when_gone(connection: socket.socket, is_over: threading.Event, is_gone) -> None:
+    while not is_over.wait(HANG_UP_CHECK_SECONDS):
+        if is_gone():
+            return hang_up(connection)
+
+
 class VoiceLink:
     def __init__(self, address: tuple[str, int], seconds: float | None = None, connect=socket.create_connection,
                  clock=time.monotonic):
@@ -232,6 +266,7 @@ class VoiceLink:
         self.connect = connect
         self.clock = clock
         self.deadline = clock() + self.seconds
+        self.is_gone = None
 
     def exchange(self, request: bytes, handle):
         remaining = self.deadline - self.clock()
@@ -242,29 +277,37 @@ class VoiceLink:
                 watchdog = threading.Timer(remaining, hang_up, (connection,))
                 watchdog.daemon = True
                 watchdog.start()
+                is_over = threading.Event()
+                if self.is_gone:
+                    threading.Thread(target=hang_up_when_gone, args=(connection, is_over, self.is_gone), daemon=True).start()
                 try:
                     connection.sendall(request)
                     with connection.makefile("rb") as stream:
                         return handle(EventReader(stream))
                 finally:
                     watchdog.cancel()
+                    is_over.set()
         except (OSError, ValueError, VoiceError) as error:
             if self.clock() >= self.deadline:
                 raise VoiceError(f"the voice took longer than {self.seconds:g} seconds") from None
             raise VoiceError(str(error) or type(error).__name__) from None
 
-    def languages(self) -> list[str]:
-        return self.exchange(encode_event("describe"), read_languages)
+    def described(self) -> Described:
+        return self.exchange(encode_event("describe"), read_description)
 
-    def wav(self, text: str) -> bytes:
-        return self.exchange(encode_event("synthesize", {"text": text}), read_spoken_audio)
+    def wav(self, text: str, voice: str = "", **more) -> Spoken:
+        named = {"voice": {"name": f"{VOICE_NAME_START}{voice}"}} if voice else {}
+        return self.exchange(encode_event("synthesize", {"text": text, **named, **more}), read_spoken_audio)
+
+    def get_ready(self) -> None:
+        self.exchange(encode_event(GET_READY), lambda reader: None)
 
 
-def read_languages(reader: EventReader) -> list[str]:
+def read_description(reader: EventReader) -> Described:
     for _ in range(MAX_EVENTS):
         kind, data, _ = reader.next(0)
         if kind == "info":
-            return info_languages(data)
+            return Described(info_languages(data), info_choices(data))
     raise VoiceError("the voice never described itself")
 
 
@@ -273,12 +316,26 @@ def listed(container, key: str) -> list:
     return value if isinstance(value, list) else []
 
 
+def info_voices(info: dict) -> list:
+    return [voice for program in listed(info, "tts") for voice in listed(program, "voices")]
+
+
 def info_languages(info: dict) -> list[str]:
-    voices = [voice for program in listed(info, "tts") for voice in listed(program, "voices")]
-    return [code for voice in voices for code in listed(voice, "languages") if isinstance(code, str)]
+    return [code for voice in info_voices(info) for code in listed(voice, "languages") if isinstance(code, str)]
 
 
-def read_spoken_audio(reader: EventReader) -> bytes:
+def info_choices(info: dict) -> list[str]:
+    names = {str(voice.get("name")) for voice in info_voices(info) if isinstance(voice, dict)}
+    return [voice for voice in voice_choice.VOICES if f"{VOICE_NAME_START}{voice}" in names]
+
+
+def voice_that_spoke(data: dict) -> str:
+    voice = data.get("voice")
+    name = str(voice.get("name") or "") if isinstance(voice, dict) else ""
+    return name.removeprefix(VOICE_NAME_START) or PLAIN
+
+
+def read_spoken_audio(reader: EventReader) -> Spoken:
     audio_format, pcm = None, bytearray()
     for _ in range(MAX_EVENTS):
         kind, data, payload = reader.next(MAX_AUDIO_BYTES - len(pcm))
@@ -292,7 +349,9 @@ def read_spoken_audio(reader: EventReader) -> bytes:
         elif kind == "audio-stop":
             if audio_format is None or not pcm:
                 raise VoiceError("the voice sent no audio")
-            return as_wav(bytes(pcm), *audio_format)
+            spoken = Spoken(as_wav(bytes(pcm), *audio_format))
+            spoken.voice = voice_that_spoke(data)
+            return spoken
     raise VoiceError("the voice never finished the sentence")
 
 
@@ -315,26 +374,30 @@ class SentencePacing:
             return True
 
 
-class KnownLanguages:
+class KnownVoices:
     def __init__(self, kept_seconds: float = LANGUAGES_KEPT_SECONDS, clock=time.monotonic):
         self.kept_seconds = kept_seconds
         self.clock = clock
         self.lock = threading.Lock()
-        self.cached: tuple[tuple[str, int], float, list[str]] | None = None
+        self.cached: tuple[tuple[str, int], float, Described] | None = None
 
-    def of(self, link: VoiceLink) -> list[str]:
+    def last_heard_of(self, address: tuple[str, int]) -> Described | None:
+        cached = self.cached
+        return cached[2] if cached and cached[0] == address else None
+
+    def of(self, link: VoiceLink) -> Described:
         with self.lock:
             cached = self.cached
             if cached and cached[0] == link.address and self.clock() - cached[1] < self.kept_seconds:
                 return cached[2]
-        languages = link.languages()
+        described = link.described()
         with self.lock:
-            self.cached = (link.address, self.clock(), languages)
-        return languages
+            self.cached = (link.address, self.clock(), described)
+        return described
 
 
 pacing = SentencePacing()
-known_languages = KnownLanguages()
+known_voices = KnownVoices()
 
 
 def sentence_from(request) -> str:
@@ -347,17 +410,74 @@ def sentence_from(request) -> str:
     return text
 
 
-def speak(request, make_link=VoiceLink, worded=str) -> bytes:
+def choices_offered() -> list[str]:
+    if (address := configured_address()) is None:
+        return []
+    try:
+        return known_voices.of(VoiceLink(address, LOOK_SECONDS)).choices
+    except VoiceError as error:
+        log.info("couldn't ask the speaking voice for its choices: %s", error)
+        return []
+
+
+def get_ready() -> None:
+    if (address := configured_address()) is not None:
+        threading.Thread(target=get_the_engine_ready, args=(address,), name=GET_READY, daemon=True).start()
+
+
+def get_the_engine_ready(address: tuple[str, int]) -> None:
+    try:
+        link = VoiceLink(address, LOOK_SECONDS)
+        if known_voices.of(link).choices:
+            link.get_ready()
+    except VoiceError as error:
+        log.info("couldn't get the speaking voice ready: %s", error)
+
+
+def seconds_to_say(text: str, goes_on: bool = False) -> float:
+    more = max(0, len(text) - SHORT_CHARS) / CHARS_A_SECOND_BY_PIPER
+    return (LATER_SOUND_SECONDS if goes_on else FIRST_SOUND_SECONDS) + more
+
+
+def in_one_voice(address: tuple[str, int], make_link, words: str, voice: str, answer: answer_voice.Answer) -> Spoken:
+    with answer.one_at_a_time:
+        link = make_link(address, seconds_to_say(words, answer.has_begun))
+        spoken = link.wav(words, PLAIN if answer.is_plain else voice, goes_on=answer.has_begun)
+        answer.settle(spoken.voice == PLAIN)
+        spoken.has_a_choice = True
+        return spoken
+
+
+def help_at_once(address: tuple[str, int], make_link, words: str, answer: answer_voice.Answer) -> Spoken:
+    answer.settle(is_plain=True)
+    spoken = make_link(address, seconds_to_say(words)).wav(words, PLAIN, is_help=True)
+    spoken.has_a_choice = True
+    return spoken
+
+
+def speak(request, make_link=VoiceLink, worded=str, caller: str = "", voice_wanted=lambda: voice_choice.DEFAULT,
+          is_gone=None) -> Spoken:
+    def link_for(address, seconds):
+        link = make_link(address, seconds)
+        link.is_gone = is_gone
+        return link
+
     text = sentence_from(request)
     address = configured_address()
     if address is None:
         raise ApiError(501, NOT_SET_UP)
-    if not pacing.take():
+    last_heard = known_voices.last_heard_of(address)
+    is_help = help_lines.lines.has(text) and (last_heard is None or voice_speaks(text, last_heard.languages))
+    if not is_help and not pacing.take():
         raise ApiError(429, TOO_MANY)
-    link = make_link(address)
     try:
-        if not voice_speaks(text, known_languages.of(link)):
+        if is_help:
+            return help_at_once(address, link_for, worded(text), answer_voice.answers.of(caller, request.get("answer")))
+        described = known_voices.of(link_for(address, LOOK_SECONDS))
+        if not voice_speaks(text, described.languages):
             raise ApiError(422, OTHER_LANGUAGE)
-        return link.wav(worded(text))
+        if not described.choices:
+            return link_for(address, seconds_to_say(text)).wav(worded(text))
+        return in_one_voice(address, link_for, worded(text), voice_wanted(), answer_voice.answers.of(caller, request.get("answer")))
     except VoiceError as error:
         raise ApiError(502, NOT_ANSWERING) from error

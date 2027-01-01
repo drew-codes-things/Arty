@@ -22,6 +22,7 @@ def clock_without_load(monkeypatch):
 
     monkeypatch.setattr(asyncio.events, "new_event_loop", new_loop)
     monkeypatch.setattr(asyncio, "to_thread", at_once)
+    monkeypatch.setattr(JumpingLoop, "run_in_executor", lambda loop, _executor, work, *details: loop.create_task(at_once(work, *details)), raising=False)
     monkeypatch.setattr(time, "monotonic", lambda: loops[-1].time())
     monkeypatch.setattr(time, "time", lambda: loops[-1].time())
     yield

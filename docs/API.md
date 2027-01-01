@@ -60,6 +60,7 @@ Any OpenAI client library works: set `base_url` to `http://192.0.2.13:8081/v1` a
   - Only when the last six messages are all ordinary, by the same rule as `arty_quick_first`, is progress told. After any other message there is at most one line, "I'm still here, give me a moment.", once 15 seconds have passed in silence. In a shared or group chat, or when the message passes on someone else's words, your own things (calendar, email, files and so on) are only called "one step".
   - The lines are not part of the reply. In a stream each comes as its own chunk, `{"choices": [], "arty": {"busy_line": {"text": "..."}}}`. `GET /v1/chat/jobs/{id}` has the newest one as `busy_line` (`id` counts up from 1, `text`) for 5 seconds, so poll at least that often and speak each `id` once. The iPhone app sends both fields in calls and for replies it reads aloud, and speaks a line only while neither `speech` nor `partial` has begun. They are never in `content`, `partial`, `answer`, the saved history or a replayed turn, and `heard` doesn't count them.
   - Once reply text arrives, throw away any line that has not been spoken yet. None is sent after the reply has started, unless another tool starts later in the same reply, and none after a stop.
+- `arty_plain_voice` (optional, `true`, on streamed chats): for an app that speaks with the [chosen voice](#the-voice-of-a-person) by itself. An event `{"choices": [], "arty": {"plain_voice": true}}` comes as soon as fixed help for someone in danger belongs to the answer, and from there on the plain voice says it. Apps that speak through `POST /v1/speech` don't need it.
 - `client` (optional, on chats and chat jobs): your app's name, such as `desktop`, `voice`, `telegram`, `discord` or `whatsapp`. Lowercase letters, digits, `_` and `-`, up to 32 characters.
 - `features` (optional, on chats and chat jobs, a list of strings): what the calling app can show. The Android app sends `client` `phone` with `features` `["device_actions", "camera"]` and then gets alarm, timer, app and camera actions (`<phone-action>` lines with kind `alarm`, `timer`, `app` or `camera`). A `phone` client without both (Android 1.5.8 and older) gets only `call` and `text` actions, as before.
   - `screen_steps` in `features`, together with `work_apps` (the names and package names of the apps the owner ticked on the phone, up to 400 entries of up to 200 characters; it may be empty), says this phone lets Arty work those apps through the screen. A plan or a note for an app that is not in it is refused. Only then can a reply carry `{"kind": "screen", "screen": {"app": "...", "steps": [{"do": "tap", "label": "...", "place": 0, "text": ""}], "reading": 41}}`, with `do` one of `tap`, `type`, `scroll_down`, `scroll_up` or `back`, and at most 12 steps (none means only read, and then there is no `reading`). `reading` is the number of the list the steps were made for, which the phone puts under the `App:` line of its note as `Reading: 41`, a new number each time. Steps are refused when the newest list of that app is older than five minutes or a newer note came after it, and the phone has to refuse such a card too. A note with a line that isn't in the expected form is refused whole. The app must show its own card, on the phone, before it does anything. It sends what the screen shows as a user message with `not_typed: true` and a `<screen>` note; Arty checks that note again and counts this turn and the later ones of the chat as having read outside content.
@@ -1751,7 +1752,7 @@ history and forgetting as the memory page (`GET /v1/memory/facts`, `POST /v1/mem
 
 `POST /v1/speech` (key) with `{"text": "<one sentence>"}` answers that sentence spoken by Arty's own voice as
 `audio/wav`. It is for clients that speak a reply sentence by sentence, such as ArtyBox. The brain passes the sentence
-to the voice assistant's Wyoming speech server named by `ARTY_SPEECH_ADDRESS` (`host:port`, the same Piper voice the
+to the voice assistant's Wyoming speech server named by `ARTY_SPEECH_ADDRESS` (`host:port`, the same voice the
 assistant speaks with) and wraps the audio it sends back. Markdown signs and emoji are left out and numbers, dates and
 money are put in words first; nothing else is dropped. Room keys are refused like every other owner route.
 
@@ -1762,12 +1763,29 @@ money are put in words first; nothing else is dropped. Room keys are refused lik
 | 422 | the voice does not speak the sentence's language (the client shows it as captions only) |
 | 429 | more than 90 sentences in the last minute |
 | 501 | `ARTY_SPEECH_ADDRESS` is not set, so there is no speaking voice |
-| 502 | the voice did not answer within 12 seconds or sent something unusable (the reason goes to the brain's log only) |
+| 502 | the voice did not answer within 12 seconds, or a longer limit for a long text where there is a [chosen voice](#the-voice-of-a-person), or sent something unusable (the reason goes to the brain's log only) |
 
 The languages come from the voice's own Wyoming description and are asked again every five minutes. The brain guesses a
 sentence's language from its letters and common words, over the whole sentence: one that opens with a short foreign
 phrase and goes on in a language the voice speaks is spoken, and when it cannot tell, the sentence is spoken too. The voice
 assistant only lets in the addresses in its `SATELLITE_ALLOW`, so the brain's address has to be listed there.
+
+### The voice of a person
+
+Where the voice server has the [chosen voice](../voice/README.md#the-chosen-voice), each person picks British or American. Devices with the owner's keys share one choice.
+
+| | |
+|---|---|
+| `GET /v1/speaking-voice` | `{"voice": "british", "default": "british", "choices": ["british", "american"]}`. `choices` is empty where the voice server has no choice or isn't there: then show no setting |
+| `PUT /v1/speaking-voice` | `{"voice": "american"}` saves it and returns the same answer. An unknown value saves the default, `british` |
+
+`POST /v1/speech` then uses that voice, and a second field names the answer a sentence belongs to: `"answer"`, a name of your own for the whole answer (up to 64 characters),
+sent with each of its sentences, one after the other. The reply has the header `X-Arty-Voice`: who spoke last, `british`, `american` or `piper`.
+Once Piper had to take over, it says the rest of that answer too; nothing is said again. When the voice server doesn't answer, the reply is a 502
+within a few seconds: say the rest on the device.
+
+Without `answer` the sentences of one key stay with Piper until it has been quiet for 30 seconds. Fixed help for someone in danger is always Piper's and waits for no other sentence.
+Send at most about 80 characters at a time, and 60 first: the sound comes as one file, and Piper says all of a text the engine can't make in 4 to 5 seconds.
 
 ## Arty for iPhone
 

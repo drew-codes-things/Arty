@@ -526,7 +526,7 @@ def test_the_gates_and_the_live_voice_are_both_set_up(monkeypatch):
     monkeypatch.setitem(sys.modules, "headset", types.SimpleNamespace())
     monkeypatch.setitem(sys.modules, "satellite", types.SimpleNamespace())
     monkeypatch.setattr(arty_voice, "Senses", lambda: types.SimpleNamespace(
-        voice_guard=None, wake_spotter=None, barge_in=None, thought_pause=None, timings=None, listening=types.SimpleNamespace(live=None)))
+        voice_guard=None, wake_spotter=None, barge_in=None, thought_pause=None, timings=None, chosen_voice=None, listening=types.SimpleNamespace(live=None)))
     monkeypatch.setattr(arty_voice.aiohttp, "ClientSession", Session)
     monkeypatch.setattr(arty_voice, "hearing_setting", lambda environment: False)
     monkeypatch.setattr(arty_voice, "WakeList", lambda *rest: types.SimpleNamespace(rules="rules"))

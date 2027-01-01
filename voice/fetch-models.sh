@@ -4,10 +4,12 @@ umask 022
 
 LIST_ONLY=
 ONLY_VOICE_ID=
+ONLY_KOKORO=
 while :; do
   case "${1:-}" in
     --list) LIST_ONLY=yes ;;
     --voice-id) ONLY_VOICE_ID=yes ;;
+    --kokoro) ONLY_KOKORO=yes ;;
     *) break ;;
   esac
   shift
@@ -47,6 +49,11 @@ PIPER_URL=https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_GB/al
 PIPER_FILES=(
   "en_GB-alan-medium.onnx 63201294 0a309668932205e762801f1efc2736cd4b0120329622adf62be09e56339d3330"
   "en_GB-alan-medium.onnx.json 4888 c0f0d124e5895c00e7c03b35dcc8287f319a6998a365b182deb5c8e752ee8c1e"
+)
+KOKORO_URL=https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0
+KOKORO_FILES=(
+  "voices-v1.0.bin 28214398 bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"
+  "kokoro-v1.0.int8.onnx 92361271 6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb"
 )
 VOICE_ID_DIR=voice-id
 VOICE_ID_FILE=voxceleb_CAM++_LM.onnx
@@ -107,6 +114,10 @@ fetch_voice_id() {
 
 if [ -n "$ONLY_VOICE_ID" ]; then
   fetch_voice_id
+  exit
+fi
+if [ -n "$ONLY_KOKORO" ]; then
+  fetch_all "$KOKORO_URL" kokoro/ "${KOKORO_FILES[@]}"
   exit
 fi
 

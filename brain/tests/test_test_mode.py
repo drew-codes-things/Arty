@@ -72,7 +72,7 @@ THREADS_THAT_NEED_NO_MARK = {
     "alerts.py": 1, "arty_code.py": 1, "arty_code_jobs.py": 1, "arty_code_keeper.py": 1, "arty_code_server.py": 3, "arty_code_worker.py": 1,
     "brain.py": 10, "connection_test.py": 1, "crisis_meaning.py": 1, "easy_start.py": 1, "engine_extras.py": 1, "engine_guard.py": 1, "engine_pulls.py": 1, "extra_runtimes.py": 1, "fail_cases.py": 1, "first_run.py": 1, "held_actions.py": 1, "home_reach.py": 2, "keepalive.py": 1, "live_camera.py": 2, "model_choice.py": 3,
     "memory_undo.py": 1, "model_check_up.py": 1, "models.py": 1, "online_calls.py": 1, "pc_turn.py": 1, "pc_watch.py": 1, "picture_service.py": 1, "reply_wait.py": 1, "scheduler.py": 1,
-    "speaking_voice.py": 1, "turn_compare.py": 1, "turns_taken.py": 1}
+    "speaking_voice.py": 3, "turn_compare.py": 1, "turns_taken.py": 1}
 
 
 class TheField(TryoutTurns):

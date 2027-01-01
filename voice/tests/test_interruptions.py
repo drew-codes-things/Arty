@@ -930,6 +930,7 @@ def test_the_headset_assistant_uses_the_same_waits_and_timings_as_the_room():
     senses = FakeSenses()
     senses.thought_pause = ThoughtPause(0.4, 0.0)
     senses.timings = VoiceTimings()
+    senses.chosen_voice = None
     session = headset.HeadsetSession(senses, None, types.SimpleNamespace(closed=True))
     assert session.assistant.thought is senses.thought_pause
     assert session.assistant.timings is senses.timings

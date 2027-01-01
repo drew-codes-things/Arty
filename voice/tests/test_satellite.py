@@ -21,6 +21,7 @@ class FakeSenses:
     command_model = "small.en"
 
     def __init__(self):
+        self.chosen_voice = None
         self.heard = []
         self.said = []
 

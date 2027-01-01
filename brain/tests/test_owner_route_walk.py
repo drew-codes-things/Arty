@@ -64,7 +64,7 @@ OWNER_ROUTES_THE_WALK_MUST_FIND = ("/v1/chat/completions", "/v1/devices", "/v1/m
                                    "/v1/ratings/export", "/v1/device/approve", "/v1/device/in-use", "/v1/remote/1", "/v1/devices/1",
                                    "/v1/artybox/character", "/v1/artybox/addons", "/v1/artybox/addons/1", "/v1/artybox/jobs", "/v1/artybox/memory", "/v1/artybox/memory/1", "/v1/devices/1/remote-control", "/v1/chat/turns/1/stop", "/v1/chat/turns/1/trace", "/v1/chat/turns", "/v1/chat/turns/1/follow",
                                    "/v1/pc-jobs", "/v1/pc-jobs/1",
-                                   "/v1/wake-words", "/v1/memory/text", "/v1/memory/versions",
+                                   "/v1/wake-words", "/v1/speaking-voice", "/v1/memory/text", "/v1/memory/versions",
                                    "/v1/memory/versions/1/rollback", "/v1/watchers", "/v1/watchers/1", "/v1/digests", "/v1/digests/1", "/v1/check-ins",
                                    "/v1/check-ins/1", "/v1/coach", "/v1/coach/1", "/v1/quiet-hours", "/v1/shares", "/v1/shares/1",
                                    "/v1/fail-cases", "/v1/fail-cases/1", "/v1/chat/compare", "/v1/chat/compare/1",

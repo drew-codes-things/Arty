@@ -325,7 +325,7 @@ def test_without_barge_in_a_yes_that_runs_on_from_over_the_question_does_not_swi
 def test_a_headset_does_not_take_the_end_of_a_word_said_over_the_question_as_a_clear_one():
     async def run():
         senses = Senses(types.SimpleNamespace(start=lambda: TimedLive(Clock())))
-        senses.thought_pause = senses.timings = None
+        senses.thought_pause = senses.timings = senses.chosen_voice = None
         session = headset.HeadsetSession(senses, None, types.SimpleNamespace(closed=True))
         heard = []
         session.assistant.hear = heard.append

@@ -304,6 +304,12 @@ private fun ChatTopBar(vm: ArtyViewModel, onMenu: () -> Unit) {
                     trailingIcon = { Switch(checked = vm.autoSpeak, onCheckedChange = { vm.toggleAutoSpeak() }) },
                     onClick = { vm.toggleAutoSpeak() },
                 )
+                vm.voiceChoice?.takeIf { it.isOffered }?.let { choice ->
+                    DropdownMenuItem(
+                        text = { Text(choice.label, style = MaterialTheme.typography.bodyMedium) },
+                        onClick = { vm.chooseVoice(choice.other) },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("Snooze this chat", style = MaterialTheme.typography.bodyMedium) },
                     enabled = vm.current.messages.isNotEmpty(),

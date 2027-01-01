@@ -302,6 +302,7 @@ class Writer:
 
 
 class Voice:
+    chosen_voice = None
 
     def __init__(self):
         self.said, self.fails, self.command_model, self.heard = [], False, None, ""

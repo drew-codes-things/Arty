@@ -4,10 +4,15 @@ import json
 import logging
 import os
 import wave
+from dataclasses import dataclass
+from typing import AsyncIterator, Coroutine
 
 import numpy
 
+from chosen_voice import PIPER, AnswerVoice, known_voice
+from kokoro_voice import VOICES
 from listening import WHISPER_RATE
+from piper_workers import has_a_help_number, said_by_piper
 from speaking import plain_speech
 
 SATELLITE_HOST = os.environ.get("SATELLITE_HOST", "0.0.0.0")
@@ -22,6 +27,9 @@ MOST_CHANNELS = 2
 MAX_SPEAK_CHARS = 12000
 COMMAND_BEAM_SIZE = 2
 WYOMING_VERSION = "1.0.0"
+VOICE_NAME_START = "arty-"
+GET_READY = "get-ready"
+NO_SOUND = (bytes(SAMPLE_WIDTH * WHISPER_RATE // 10), WHISPER_RATE)
 ABOUT = {"name": "Arty", "url": "https://github.com/drew-codes-things/Arty"}
 
 log = logging.getLogger("arty-satellite")
@@ -31,18 +39,42 @@ class HungUp(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class Wanted:
+    voice: str = ""
+    in_pieces: bool = False
+    in_no_hurry: bool = False
+    goes_on: bool = False
+    is_help: bool = False
+
+
 def parse_allow(text: str) -> set[str]:
     return {address.strip() for address in text.split(",") if address.strip()}
 
 
-def describe() -> dict:
+def voices_listed(has_a_choice: bool) -> list[dict]:
+    names = ["arty", *(f"{VOICE_NAME_START}{name}" for name in VOICES)] if has_a_choice else ["arty"]
+    return [{"name": name, "description": name.replace("-", " ").title()} for name in names]
+
+
+def describe(has_a_choice: bool = False) -> dict:
     listed = {"attribution": ABOUT, "installed": True, "version": "1"}
     return {
         "asr": [{"name": "arty-whisper", "description": "Arty speech recognition (Faster-Whisper)", **listed,
                  "models": [{"name": "arty", "description": "Faster-Whisper", **listed, "languages": ["en"]}]}],
         "tts": [{"name": "arty-piper", "description": "Arty text to speech (Piper)", **listed,
-                 "voices": [{"name": "arty", "description": "Arty", **listed, "languages": ["en"]}]}],
+                 "voices": [{**voice, **listed, "languages": ["en"]} for voice in voices_listed(has_a_choice)]}],
     }
+
+
+def wanted_voice(data: dict) -> str:
+    voice = data.get("voice")
+    name = str(voice.get("name") or "").removeprefix(VOICE_NAME_START) if isinstance(voice, dict) else ""
+    return PIPER if name == PIPER else known_voice(name)
+
+
+def wanted_from(data: dict) -> Wanted:
+    return Wanted(wanted_voice(data), *(data.get(name) is True for name in ("in_pieces", "in_no_hurry", "goes_on", "is_help")))
 
 
 def encode_event(kind: str, data: dict | None = None, payload: bytes = b"") -> bytes:
@@ -106,9 +138,12 @@ def to_whisper_pcm(pcm: bytes, rate: int, width: int, channels: int) -> bytes:
         return b""
     frame_bytes = SAMPLE_WIDTH * channels
     samples = numpy.frombuffer(pcm[:len(pcm) - len(pcm) % frame_bytes], dtype="<i2").astype(numpy.float32)
-    mono = samples.reshape(-1, channels).mean(axis=1)
-    if rate != WHISPER_RATE and len(mono):
-        wanted = int(len(mono) * WHISPER_RATE / rate)
+    return at_rate(samples.reshape(-1, channels).mean(axis=1), rate, WHISPER_RATE)
+
+
+def at_rate(mono: numpy.ndarray, rate: int, wanted_rate: int) -> bytes:
+    if rate != wanted_rate and len(mono):
+        wanted = int(len(mono) * wanted_rate / rate)
         mono = numpy.interp(numpy.linspace(0, len(mono) - 1, wanted), numpy.arange(len(mono)), mono)
     return mono.astype("<i2").tobytes()
 
@@ -123,6 +158,10 @@ def wav_to_pcm(wav_bytes: bytes) -> tuple[bytes, int]:
         samples = numpy.frombuffer(frames, dtype="<i2").reshape(-1, channels).mean(axis=1)
         frames = samples.astype("<i2").tobytes()
     return frames, rate
+
+
+def with_rate(pcm: bytes, rate: int, wanted_rate: int) -> bytes:
+    return pcm if rate == wanted_rate else at_rate(numpy.frombuffer(pcm, dtype="<i2"), rate, wanted_rate)
 
 
 def whole_number(value, default: int) -> int:
@@ -155,6 +194,7 @@ class Session:
         self.writer = writer
         self.client = client
         self.heard = bytearray()
+        self.reading: asyncio.Future | None = None
         self.audio_format = {"rate": WHISPER_RATE, "width": SAMPLE_WIDTH, "channels": 1}
 
     async def send(self, kind: str, data: dict | None = None, payload: bytes = b"") -> None:
@@ -166,9 +206,9 @@ class Session:
 
     async def run(self) -> None:
         while True:
-            kind, data, payload = await read_event(self.reader)
+            kind, data, payload = await self.next_event()
             if kind == "describe":
-                await self.send("info", describe())
+                await self.send("info", describe(self.senses.chosen_voice is not None))
             elif kind in ("transcribe", "audio-start"):
                 self.start_listening(kind, data)
             elif kind == "audio-chunk" and len(self.heard) + len(payload) <= self.listen_limit():
@@ -176,7 +216,29 @@ class Session:
             elif kind == "audio-stop":
                 await self.transcribe()
             elif kind == "synthesize":
-                await self.speak(str(data.get("text") or ""))
+                await self.until_they_hang_up(self.speak(str(data.get("text") or ""), wanted_from(data)))
+            elif kind == GET_READY and self.senses.chosen_voice:
+                self.senses.chosen_voice.prepare()
+
+    async def next_event(self) -> tuple[str, dict, bytes]:
+        reading, self.reading = self.reading or asyncio.ensure_future(read_event(self.reader)), None
+        return await reading
+
+    async def until_they_hang_up(self, work: Coroutine) -> None:
+        self.reading = asyncio.ensure_future(read_event(self.reader))
+        working = asyncio.ensure_future(work)
+        try:
+            await asyncio.wait({self.reading, working}, return_when=asyncio.FIRST_COMPLETED)
+            if not working.done() and isinstance(self.reading.exception(), (HungUp, ConnectionError)):
+                raise HungUp()
+            await working
+        finally:
+            working.cancel()
+            await asyncio.wait({working})
+
+    def close(self) -> None:
+        if self.reading:
+            self.reading.cancel()
 
     def start_listening(self, kind: str, data: dict) -> None:
         if kind == "audio-start":
@@ -197,52 +259,99 @@ class Session:
         log.info("satellite %s heard something (%d chars)", self.client, len(text))
         await self.send("transcript", {"text": text})
 
-    async def speak(self, raw_text: str) -> None:
+    async def speak(self, raw_text: str, wanted: Wanted = Wanted()) -> None:
         if len(raw_text) > MAX_SPEAK_CHARS:
             await self.send("error", {"text": f"That's too much to speak at once (over {MAX_SPEAK_CHARS} characters)."})
             return
         if self.voice_gate is None:
-            await self.say(raw_text)
+            await self.say(raw_text, wanted)
             return
         is_said = False
         try:
-            is_said = await self.say(self.voice_gate.with_late_help(self.client, raw_text))
+            text = self.voice_gate.with_late_help(self.client, raw_text)
+            is_help = bool(self.voice_gate.being_said.get(self.client))
+            is_said = await self.say(text, wanted, is_help)
         finally:
             self.voice_gate.settle_late_help(self.client, raw_text, is_said)
 
-    async def say(self, raw_text: str) -> bool:
+    def voice_for(self, wanted: Wanted, is_help: bool) -> AnswerVoice:
+        voice = AnswerVoice(self.senses.chosen_voice, wanted.voice, wanted.in_no_hurry)
+        voice.is_language_known = voice.has_begun = wanted.goes_on
+        if is_help:
+            voice.give_help()
+        return voice
+
+    async def say(self, raw_text: str, wanted: Wanted, has_help: bool = False) -> bool:
         text = plain_speech(raw_text)
         if not text:
             await self.send("error", {"text": "There was no text to speak."})
             return False
+        is_help = has_help or wanted.is_help or has_a_help_number(text)
+        voice = self.voice_for(wanted, is_help)
         try:
-            pcm, rate = wav_to_pcm(await asyncio.to_thread(self.senses.wav, text))
+            pieces = voice.pieces(text)
+            if wanted.in_pieces:
+                await self.send_as_they_come(voice, pieces)
+            else:
+                if not wanted.in_no_hurry:
+                    voice.finish_in_time(pieces)
+                await self.send_as_one(voice, pieces)
+        except (ConnectionError, HungUp):
+            raise
         except Exception as error:
             log.error("speaking for %s failed: %s", self.client, error)
             await self.send("error", {"text": "Arty couldn't speak that text."})
             return False
+        await self.send("audio-stop", {"voice": {"name": f"{VOICE_NAME_START}{voice.name}"}, "is_help": is_help})
+        return True
+
+    async def sounds_of(self, voice: AnswerVoice, pieces: list[str]) -> AsyncIterator[tuple[str, tuple[bytes, int]]]:
+        if not pieces:
+            yield "", NO_SOUND
+        for place, piece in enumerate(pieces):
+            wav = None if voice.is_piper else await voice.sound(piece)
+            if wav is None:
+                rest = " ".join(pieces[place:])
+                yield rest, wav_to_pcm(await said_by_piper(self.senses.wav, rest, voice.is_help))
+                return
+            yield piece, wav_to_pcm(wav)
+
+    async def send_as_they_come(self, voice: AnswerVoice, pieces: list[str]) -> None:
+        rate = None
+        async for piece, (pcm, its_rate) in self.sounds_of(voice, pieces):
+            is_the_start, rate = rate is None, rate or its_rate
+            await self.send_sound(with_rate(pcm, its_rate, rate), rate, is_the_start, {"characters": len(piece)})
+
+    async def send_as_one(self, voice: AnswerVoice, pieces: list[str]) -> None:
+        sounds = [sound async for _, sound in self.sounds_of(voice, pieces)]
+        rate = sounds[0][1]
+        await self.send_sound(b"".join(with_rate(pcm, its_rate, rate) for pcm, its_rate in sounds), rate)
+
+    async def send_sound(self, pcm: bytes, rate: int, is_the_start: bool = True, at_the_end: dict | None = None) -> None:
         audio_format = {"rate": rate, "width": SAMPLE_WIDTH, "channels": 1}
-        await self.send("audio-start", audio_format)
+        if is_the_start:
+            await self.send("audio-start", audio_format)
         one_second = rate * SAMPLE_WIDTH
         for start in range(0, len(pcm), one_second):
-            await self.send("audio-chunk", audio_format, pcm[start:start + one_second])
-        await self.send("audio-stop")
-        return True
+            is_the_end = start + one_second >= len(pcm)
+            await self.send("audio-chunk", {**audio_format, **(at_the_end or {} if is_the_end else {})}, pcm[start:start + one_second])
 
 
 def connection_handler(senses, allowed: set[str], voice_gate=None):
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         client = (writer.get_extra_info("peername") or ("?",))[0]
+        session = Session(senses, reader, writer, client, voice_gate)
         try:
             if client not in allowed:
                 log.warning("satellite refused %s: not in SATELLITE_ALLOW", client)
                 return
-            await Session(senses, reader, writer, client, voice_gate).run()
+            await session.run()
         except HungUp:
             pass
         except (ValueError, ConnectionError) as error:
             log.warning("satellite %s: %s", client, error)
         finally:
+            session.close()
             writer.close()
     return handle
 

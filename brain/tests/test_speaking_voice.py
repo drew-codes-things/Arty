@@ -41,12 +41,15 @@ class FakeVoice(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, languages=("en",), audio=ONE_SECOND, error="", trickle=False):
+    def __init__(self, languages=("en",), audio=ONE_SECOND, error="", trickle=False, choices=(), breaks_at=None, knows_help=False):
         self.languages = list(languages)
         self.audio = audio
         self.error = error
         self.trickle = trickle
+        self.choices, self.breaks_at, self.knows_help = choices, breaks_at, knows_help
         self.spoken: list[str] = []
+        self.asked: list[dict] = []
+        self.kinds: list[str] = []
         super().__init__(("127.0.0.1", 0), FakeVoiceHandler)
 
 
@@ -55,11 +58,16 @@ class FakeVoiceHandler(socketserver.StreamRequestHandler):
         header = json.loads(self.rfile.readline())
         data = json.loads(self.rfile.read(header["data_length"])) if header.get("data_length") else {}
         voice: FakeVoice = self.server
+        voice.kinds.append(header["type"])
         if header["type"] == "describe":
-            info = {"tts": [{"name": "voice", "voices": [{"name": "arty", "languages": voice.languages}]}]}
+            names = ["arty", *(f"arty-{choice}" for choice in voice.choices)]
+            info = {"tts": [{"name": "voice", "voices": [{"name": name, "languages": voice.languages} for name in names]}]}
             self.wfile.write(event("info", info))
             return
+        if header["type"] == "get-ready":
+            return
         voice.spoken.append(data["text"])
+        voice.asked.append(data)
         if voice.trickle:
             self.trickle_forever(event("audio-start", {"rate": RATE, "width": 2, "channels": 1}))
             return
@@ -70,7 +78,9 @@ class FakeVoiceHandler(socketserver.StreamRequestHandler):
         self.wfile.write(event("audio-start", audio_format))
         for start in range(0, len(voice.audio), len(ONE_SECOND)):
             self.wfile.write(event("audio-chunk", audio_format, voice.audio[start:start + len(ONE_SECOND)]))
-        self.wfile.write(event("audio-stop"))
+        is_broken = voice.breaks_at is not None and len(voice.spoken) > voice.breaks_at
+        says = {"name": "arty-piper"} if is_broken else data.get("voice")
+        self.wfile.write(event("audio-stop", {"voice": says, "is_help": voice.knows_help} if voice.choices else None))
 
     def trickle_forever(self, data: bytes):
         for byte in data * TRICKLE_REPEATS:
@@ -94,7 +104,7 @@ def started(voice: FakeVoice, test: unittest.TestCase) -> FakeVoice:
 
 
 def fresh_limits(test: unittest.TestCase, most: int = speaking_voice.SENTENCES_PER_MINUTE) -> None:
-    for name, value in (("pacing", speaking_voice.SentencePacing(most)), ("known_languages", speaking_voice.KnownLanguages())):
+    for name, value in (("pacing", speaking_voice.SentencePacing(most)), ("known_voices", speaking_voice.KnownVoices())):
         patcher = unittest.mock.patch.object(speaking_voice, name, value)
         patcher.start()
         test.addCleanup(patcher.stop)
@@ -235,7 +245,7 @@ class SpeechRoute(Server):
 
     def test_a_voice_that_trickles_is_cut_off_at_the_call_deadline(self):
         started(FakeVoice(trickle=True), self)
-        with unittest.mock.patch.object(speaking_voice, "CALL_SECONDS", 0.5), self.assertLogs("brain", "WARNING") as logged:
+        with unittest.mock.patch.object(speaking_voice, "FIRST_SOUND_SECONDS", 0.5), self.assertLogs("brain", "WARNING") as logged:
             began = time.monotonic()
             status, _ = self.speak({"text": ENGLISH})
             took = time.monotonic() - began

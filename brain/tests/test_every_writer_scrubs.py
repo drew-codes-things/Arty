@@ -90,7 +90,7 @@ LEFT_ALONE = {
         "store.claim_arty_code_task", "store.expire_allow_cards", "store.init", "store.keep_asked_calls", "store.keep_asked_turns", "store.keep_reminder_reply",
         "store.move_task_to_front", "store.note_arty_code_session", "store.note_job_time", "store.remove_arty_code_tasks", "store.revoke_device",
         "store.set_device_remote_control", "store.swap_jobs", "store.take_back_arty_code_task", "train_add_on.reserved_card", "tryouts.write_record",
-        "turn_sources.keep", "unread_time._keep", "wake_words.replace"},
+        "turn_sources.keep", "unread_time._keep", "voice_choice.choose", "wake_words.replace"},
     "not a way to disk: the name of a model call, or a helper run by hand": {
         "module_catalogue.main", "pattern_check.main", "working.work_out"}}
 

@@ -255,6 +255,8 @@ def test_the_speech_server_says_the_late_help_first(home):
     said = []
 
     class Voice:
+        chosen_voice = None
+
         def wav(self, text):
             said.append(text)
             raise ValueError("no sound here")

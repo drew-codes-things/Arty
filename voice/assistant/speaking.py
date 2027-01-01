@@ -1,9 +1,11 @@
 import importlib
 import io
 import re
+import threading
 import wave
 from dataclasses import dataclass
 from types import ModuleType
+from typing import Callable
 
 from prosody import sentence_prosody, split_sentences
 
@@ -175,11 +177,23 @@ def piper_package() -> ModuleType:
         return importlib.import_module(PIPER_PACKAGE_BEFORE_1_9)
 
 
+def one_at_a_time(work: Callable) -> Callable:
+    lock = threading.Lock()
+
+    def locked(*details, **named):
+        with lock:
+            return work(*details, **named)
+
+    return locked
+
+
 class Voice:
 
     def __init__(self, model_path: str, expressive: bool = True):
         piper = piper_package()
         self.voice = piper.PiperVoice.load(model_path)
+        if make_phonemes := getattr(self.voice, "phonemize", None):
+            self.voice.phonemize = one_at_a_time(make_phonemes)
         self.make_config = piper.SynthesisConfig
         self.expressive = expressive
 

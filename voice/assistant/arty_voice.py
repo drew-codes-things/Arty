@@ -1,9 +1,9 @@
 import asyncio
+import contextlib
 import json
 import logging
 import math
 import os
-import threading
 import time
 import uuid
 from collections import deque
@@ -14,6 +14,7 @@ import aiohttp
 from faster_whisper import WhisperModel
 
 from barge_in import BargeInDetector, barge_in_from_settings
+from chosen_voice import AnswerVoice, ChosenVoice, brain_voice_fetch, chosen_voice_from_settings
 from duplex_talk import SERVICE_PORT, DuplexTalk, ServiceLine, brain_talk_routes, secret_from
 from headset_commands import parse_volume
 from hearing import HearingPrimer, brain_fetch, hearing_setting
@@ -22,6 +23,7 @@ from lazy_model import LazyModel
 from live_text import LiveTextFailed
 from overlap import (GO_ON, LISTENING_WORDS, OVERLAPPED_YES, POLITE_WORDS, STOP, UNDECIDED, YES_WORDS, Overlap, is_only_listening_noise, may_be_a_yes,
                      limit_frames_from, words_of)
+from piper_workers import said_by_piper
 from prosody import split_sentences
 from speaking import (NOT_FOR_ME, SentenceBuffer, SpokenPosition, SpokenTurn, Voice, expressive_setting, might_be_ignored,
                       plain_speech, wav_seconds)
@@ -74,8 +76,10 @@ CLIENT_NAME = "voice"
 REQUEST_ID_HEADER = "X-Arty-Request-Id"
 QUICK_FIRST_FIELD = "arty_quick_first"
 BUSY_VOICE_FIELD = "arty_busy_voice"
+PLAIN_VOICE_FIELD = "arty_plain_voice"
 ANSWERS_ONLY = {"tool_choice": "none"}
 BUSY_LINE = "busy_line"
+PLAIN_VOICE = "plain_voice"
 BUSY_LINE_CHARS = 300
 FIRST_AUDIO = "first_audio"
 NO_SPEECH_LIMIT = 0.6
@@ -133,7 +137,7 @@ class Senses:
         if COMMAND_IDLE_UNLOAD_SECONDS > 0:
             self.command_model.unload_if_idle(force=True)
         self.voice = Voice(VOICE_MODEL, expressive_setting(os.environ))
-        self.voice_lock = threading.Lock()
+        self.chosen_voice = chosen_voice_from_settings(os.environ)
         self.listening = load_listening(os.environ)
         self.wake_spotter = wake_spotter_from_settings(os.environ)
         self.barge_in = barge_in_from_settings(os.environ)
@@ -156,8 +160,7 @@ class Senses:
         return model.use(run)
 
     def wav(self, text: str) -> bytes:
-        with self.voice_lock:
-            return self.voice.wav(text)
+        return self.voice.wav(text)
 
 
 def said_at(role: str, content: str, sent: float) -> dict:
@@ -241,6 +244,11 @@ def busy_line_in(event: dict) -> BusyLine | None:
     return BusyLine(words.strip()[:BUSY_LINE_CHARS]) if isinstance(words, str) and words.strip() else None
 
 
+def needs_the_plain_voice(event: dict) -> bool:
+    arty = event.get("arty")
+    return isinstance(arty, dict) and arty.get(PLAIN_VOICE) is True
+
+
 def release(utterance: bytes) -> None:
     if is_live(utterance):
         utterance.live.cancel()
@@ -313,8 +321,13 @@ class Assistant:
                  act: Callable[[str], Awaitable[bool]] | None = None, wake_spotter: WakeSpotter | None = None,
                  barge: BargeInDetector | None = None, wake_list: WakeList | None = None,
                  thought: ThoughtPause | None = None, timings: VoiceTimings | None = None,
-                 live: LiveEar | None = None, voice_gate: VoiceGate | None = None, duplex: DuplexTalk | None = None):
+                 live: LiveEar | None = None, voice_gate: VoiceGate | None = None, duplex: DuplexTalk | None = None,
+                 chosen_voice: ChosenVoice | None = None):
         self.senses = senses
+        self.chosen_voice = chosen_voice
+        self.answer_voice = AnswerVoice(chosen_voice)
+        self.pieces_ahead: deque[tuple[str, asyncio.Task]] = deque()
+        self.help_came = asyncio.Event()
         self.voice_gate = voice_gate
         self.duplex = duplex
         self.thought = thought or ThoughtPause()
@@ -554,6 +567,7 @@ class Assistant:
             self.duplex.give_way_to_help(text, self.conversation.chat_id)
         sentence = utterance if isinstance(utterance, Utterance) else Utterance(b"")
         self.late_help.append(LateHelp(reply, sentence, self.clock(), text, note))
+        self.help_came.set()
 
     async def give_help(self, text: str, replies: list[str], note: Callable[[str, str], None], utterance: bytes) -> None:
         for reply in replies:
@@ -581,7 +595,10 @@ class Assistant:
             self.utterances.put_nowait(NUDGE)
 
     async def say_late_help(self) -> None:
-        if not self.late_help or self.giving_help:
+        if self.giving_help:
+            return
+        self.help_came.clear()
+        if not self.late_help:
             return
         self.giving_help = True
         try:
@@ -620,7 +637,7 @@ class Assistant:
         late.note = no_note
         words_before, self.last_said = self.last_said, ""
         try:
-            if self.ready is None:
+            if self.ready is None and self.turn is None:
                 return await self.say_all([late.reply], follow_up=True)
             return await self.say(HelpInFront(late.reply))
         except Exception:
@@ -1303,6 +1320,7 @@ class Assistant:
         self.first_sound_pending = True
         self.answer_has_begun = False
         self.ready = asyncio.Queue()
+        self.begin_in_the_wanted_voice()
         speaker = asyncio.create_task(self.speak_queue(spoken, self.ready))
         answer, ignored = "", False
         self.speaking = True
@@ -1421,6 +1439,7 @@ class Assistant:
         style = self.voice_gate.style(SPOKEN_STYLE) if self.voice_gate else SPOKEN_STYLE
         body = {"model": "Arty", "stream": True, "client": CLIENT_NAME, "turn_id": self.turn_id,
                 "chat_id": self.conversation.chat_id, QUICK_FIRST_FIELD: True, BUSY_VOICE_FIELD: True,
+                **({PLAIN_VOICE_FIELD: True} if self.chosen_voice else {}),
                 "messages": [{"role": "system", "content": style}, *history, self.conversation.ask(question)],
                 **(ANSWERS_ONLY if self.only_helps else {})}
         headers = {"Authorization": f"Bearer {BRAIN_KEY}", REQUEST_ID_HEADER: self.request_id}
@@ -1434,6 +1453,8 @@ class Assistant:
                 if not line.startswith("data:") or line == "data: [DONE]":
                     continue
                 event = json.loads(line[5:])
+                if needs_the_plain_voice(event):
+                    self.say_the_rest_in_the_plain_voice()
                 if busy := busy_line_in(event):
                     yield busy
                 choices = event.get("choices") or [{}]
@@ -1476,29 +1497,91 @@ class Assistant:
             if text is None:
                 return
 
+    def begin_in_the_wanted_voice(self) -> None:
+        self.answer_voice, self.help_came = AnswerVoice(self.chosen_voice), asyncio.Event()
+        if self.late_help:
+            self.help_came.set()
+        if self.chosen_voice:
+            self.chosen_voice.prepare()
+
+    def say_the_rest_in_the_plain_voice(self) -> None:
+        self.answer_voice.give_help()
+
     def start_synthesis(self, text: str) -> None:
         words = plain_speech(text)
-        if words:
-            self.prepared.append((words, asyncio.create_task(asyncio.to_thread(self.senses.wav, words))))
+        if not words:
+            return
+        pieces = self.answer_voice.pieces(words, is_answer=not isinstance(text, Filler))
+        if self.answer_voice.is_piper:
+            self.prepared.append((words, asyncio.create_task(self.sound_of_piper(words))))
+        else:
+            self.pieces_ahead.extend((piece, asyncio.create_task(self.answer_voice.sound(piece))) for piece in pieces)
 
     def drop_prepared(self) -> None:
+        self.drop_pieces_ahead()
         while self.prepared:
             self.prepared.popleft()[1].cancel()
+
+    def drop_pieces_ahead(self) -> None:
+        while self.pieces_ahead:
+            self.pieces_ahead.popleft()[1].cancel()
 
     async def synthesis_of(self, words: str) -> bytes:
         for index, (prepared_words, task) in enumerate(self.prepared):
             if prepared_words == words:
                 del self.prepared[index]
                 return await task
-        return await asyncio.to_thread(self.senses.wav, words)
+        return await self.sound_of_piper(words)
+
+    async def sound_of_piper(self, words: str) -> bytes:
+        return await said_by_piper(self.senses.wav, words, self.giving_help or self.answer_voice.is_help)
+
+    async def sound_in_the_chosen_voice(self, piece: str) -> bytes | None:
+        making = next((making for prepared_piece, making in self.pieces_ahead if prepared_piece == piece), None)
+        while making and self.pieces_ahead and (ahead := self.pieces_ahead.popleft()[1]) is not making:
+            ahead.cancel()
+        return await self.after_help(making or asyncio.create_task(self.answer_voice.sound(piece)))
+
+    async def after_help(self, making: asyncio.Task) -> bytes | None:
+        try:
+            await self.give_help_that_comes_before(making)
+            return await making
+        finally:
+            making.cancel()
+
+    async def give_help_that_comes_before(self, making: asyncio.Task) -> None:
+        while not self.giving_help and (self.help_came.is_set() or not making.done()):
+            coming = asyncio.create_task(self.help_came.wait())
+            try:
+                await asyncio.wait({making, coming}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                coming.cancel()
+            if self.help_came.is_set():
+                await self.say_late_help()
+
+    async def sounds_of(self, text: str, words: str) -> AsyncIterator[tuple[str, bytes]]:
+        if isinstance(text, HelpInFront) or self.giving_help:
+            yield words, await self.synthesis_of(words)
+            return
+        pieces = self.answer_voice.pieces(words, is_answer=not isinstance(text, Filler))
+        for place, piece in enumerate(pieces):
+            wav = None if self.answer_voice.is_piper and not self.pieces_ahead else await self.sound_in_the_chosen_voice(piece)
+            if wav is None:
+                self.drop_pieces_ahead()
+                rest = " ".join(pieces[place:])
+                yield rest, await self.after_help(asyncio.create_task(self.synthesis_of(rest)))
+                return
+            yield piece, wav
 
     async def say_all(self, texts: list[str], follow_up: bool = False) -> bool:
         await self.say_late_help()
         self.speaking = True
         self.turn, self.turn_id = SpokenTurn(), ""
+        self.begin_in_the_wanted_voice()
         try:
             return all([await self.say(text) for text in texts])
         finally:
+            self.drop_pieces_ahead()
             self.turn = None
             if not self.interrupted:
                 await self.finish_speaking(follow_up)
@@ -1507,17 +1590,22 @@ class Assistant:
         words = plain_speech(text)
         if not words:
             return True
-        wav = await self.synthesis_of(words)
-        is_busy_line = isinstance(text, BusyLine)
-        if is_busy_line and (self.answer_has_begun or self.interrupted):
-            return True
+        has_played = True
+        async with contextlib.aclosing(self.sounds_of(text, words)) as sounds:
+            async for spoken, wav in sounds:
+                if isinstance(text, BusyLine) and (self.answer_has_begun or self.interrupted):
+                    return True
+                has_played = await self.say_sound(text, words, spoken, wav) and has_played
+        return has_played
+
+    async def say_sound(self, text: str, words: str, spoken: str, wav: bytes) -> bool:
         self.last_said = words
         self.heard_overlapped_yes = False
         await self.output.state("speaking", words)
-        seconds, now = wav_seconds(wav, words), self.clock()
+        seconds, now = wav_seconds(wav, spoken), self.clock()
         self.spoke_until = max(now, self.spoke_until) + seconds
         if self.turn and not isinstance(text, (BusyLine, HelpInFront)):
-            self.turn.begin(words, seconds, now)
+            self.turn.begin(spoken, seconds, now)
         if self.barge:
             self.barge.play(wav)
         self.note_first_word()
@@ -1860,10 +1948,13 @@ async def main() -> None:
                             *brain_talk_routes(http, BRAIN_URL, BRAIN_KEY), output.duplex_changed)
         server_room = Assistant(senses, output, http, wake_spotter=senses.wake_spotter, barge=senses.barge_in,
                                 wake_list=wake_list, thought=senses.thought_pause, timings=senses.timings,
-                                live=senses.listening.live, duplex=duplex,
+                                live=senses.listening.live, duplex=duplex, chosen_voice=senses.chosen_voice,
                                 voice_gate=VoiceGate(senses.voice_guard, ask_for_help, output.voice_check_changed))
         server_room.act = lambda command: room_command(server_room, output, command)
-        await asyncio.gather(keep_running("the server mic", HubLink(server_room).keep_listening),
+        chosen_voice = senses.chosen_voice
+        following_the_choice = [keep_running("the chosen voice", lambda: chosen_voice.keep_fresh(brain_voice_fetch(http, BRAIN_URL, BRAIN_KEY)))]
+        await asyncio.gather(*(following_the_choice if chosen_voice else ()),
+                             keep_running("the server mic", HubLink(server_room).keep_listening),
                              keep_running("the room assistant", server_room.handle_utterances),
                              keep_running("the hearing words", senses.hearing.keep_fresh),
                              keep_running("the wake words", wake_list.keep_fresh),

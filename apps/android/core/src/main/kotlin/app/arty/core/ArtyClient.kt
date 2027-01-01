@@ -3,6 +3,7 @@ package app.arty.core
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -47,6 +48,24 @@ class ArtyClient(
                 it.optBoolean("can_watch", true),
             )
         }
+    }
+
+    fun speakingVoice(): VoiceChoice = VoiceChoice.fromJson(request("GET", SPEAKING_VOICE_PATH))
+
+    fun saveSpeakingVoice(voice: String): VoiceChoice = VoiceChoice.fromJson(request("PUT", SPEAKING_VOICE_PATH, JSONObject().put("voice", voice)))
+
+    fun speech(text: String, answer: String, onOpen: (close: () -> Unit) -> Unit = { }): ByteArray {
+        val sound = ByteArrayOutputStream()
+        val bytes = JSONObject().put("text", text).put("answer", answer).toString().toByteArray()
+        val prepare = { connection: HttpURLConnection ->
+            onOpen(connection::disconnect)
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json")
+        }
+        exchange("POST", SPEECH_PATH, SPEECH_TIMEOUT_MS, into = sound, prepare = prepare) { connection ->
+            connection.outputStream.use { it.write(bytes) }
+        }
+        return sound.toByteArray()
     }
 
     /** Starts a chat turn and returns its job id; poll it with [chatJob]. */
@@ -946,6 +965,9 @@ class ArtyClient(
         private val SPOKEN_FIELDS = listOf("arty_spoken", "arty_quick_first", "arty_busy_voice")
         private const val STEPS_FIELD = "arty_steps"
         private const val LIVE_CAMERA_FIELD = "live_camera"
+        private const val SPEAKING_VOICE_PATH = "/v1/speaking-voice"
+        private const val SPEECH_PATH = "/v1/speech"
+        private const val SPEECH_TIMEOUT_MS = 10_000
         private const val SPEAKER_MODEL_PATH = "/v1/voice/speaker-model"
         private const val SPEAKER_MODEL_SETTING = "VOICE_ID_MODEL"
         private const val LIVE_CAMERA_PATH = "/v1/live-camera"

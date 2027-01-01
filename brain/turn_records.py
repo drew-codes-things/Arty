@@ -97,6 +97,9 @@ class TurnRecord:
     def shown_texts(self) -> list[str]:
         return self.partial[:self.texts_before_stop] if self.stopped else self.partial
 
+    def needs_help(self) -> bool:
+        return bool(self.help_text or self.trace.help_text)
+
     def stopped_text(self) -> str:
         with self.changed:
             said, help_text = "".join(self.partial[:self.texts_before_stop]), self.help_text or self.trace.help_text

@@ -102,6 +102,7 @@ import app.arty.core.MemoryWarning
 import app.arty.core.ModelOption
 import app.arty.core.Schedule
 import app.arty.core.SpeechQueue
+import app.arty.core.VoiceChoice
 import app.arty.core.Spoken
 import app.arty.core.SpokenTurn
 import app.arty.core.TurnReport
@@ -187,6 +188,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         const val TALKING_IN_THE_CHAT = "chat"
         const val UNDO_KEY = "undo"
         const val CHECK_IN_CHAT_TITLE = "Check-in"
+        private const val TAG_VOICE = "ArtyVoice"
         const val NO_READ_ALOUD = "Read-aloud isn't available: install or enable a text-to-speech engine in Android settings."
         const val NOT_FOUND = 404
         const val PREFS = "arty"
@@ -457,6 +459,9 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     private var ttsAnswered = false
     private var sayOnceReady: Spoken? = null
     private val speech = SpeechQueue()
+    private var isNewAnswer = true
+    private val serverVoice = ServerVoice(viewModelScope, ::soundOf, SoundPlayer::play, ::sayInstead, { ttsReady && tts.isSpeaking }, ::finishedSpeaking)
+    var voiceChoice by mutableStateOf<VoiceChoice?>(null); private set
     private var utterances = 0
     @Volatile private var lastUtterance = ""
     private lateinit var tts: TextToSpeech
@@ -483,6 +488,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         val last = prefs.getString(PREF_LAST_CHAT, null)?.let(store::load) ?: conversations.firstOrNull()
         if (last != null) open(last)
         refreshModels()
+        refreshVoiceChoice()
         watchNetwork()
         Connection.takeHeldDroppedNotice(application)?.let { notice = it }
     }
@@ -728,6 +734,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         val conversationId = current.id
         val turnId = current.messages.lastOrNull()?.turnId
         val isSpoken = speakNextReply || inCall
+        isNewAnswer = true
         val workApps = if (mayTellApps) ScreenSwitch.tickedNames(getApplication()) else null
         val liveSession = ChatIds.plain(conversationId)?.let(live::sessionFor)
         waitJob = viewModelScope.launch {
@@ -1237,6 +1244,49 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun say(spoken: Spoken, queueMode: Int) {
         val utterance = "arty-${++utterances}"
+        if (voiceChoice?.isOffered != true) return sayOnThePhone(utterance, spoken, queueMode)
+        if (queueMode == TextToSpeech.QUEUE_FLUSH) silence()
+        lastUtterance = utterance
+        speech.add(utterance, spoken)
+        speaking = true
+        serverVoice.say(utterance, spoken, speakableText(spoken.text), isNewAnswer || queueMode == TextToSpeech.QUEUE_FLUSH)
+        isNewAnswer = false
+    }
+
+    private fun sayInstead(utterance: String, spoken: Spoken) {
+        val newest = lastUtterance
+        sayOnThePhone(utterance, spoken, TextToSpeech.QUEUE_ADD)
+        lastUtterance = newest
+    }
+
+    private suspend fun soundOf(text: String, answer: String): ByteArray? = untilStopped { onOpen ->
+        try {
+            client.speech(text, answer, onOpen)
+        } catch (error: ArtyException) {
+            Log.w(TAG_VOICE, "the server didn't speak, so the phone does: ${error.message}")
+            null
+        }
+    }
+
+    private fun refreshVoiceChoice() = viewModelScope.launch {
+        voiceChoice = try {
+            withContext(Dispatchers.IO) { client.speakingVoice() }
+        } catch (error: ArtyException) {
+            Log.i(TAG_VOICE, "the server offers no choice of a voice: ${error.message}")
+            null
+        }
+    }
+
+    fun chooseVoice(voice: String) = viewModelScope.launch {
+        notice = try {
+            voiceChoice = withContext(Dispatchers.IO) { client.saveSpeakingVoice(voice) }
+            VoiceChoice.SAVED
+        } catch (error: ArtyException) {
+            error.message
+        }
+    }
+
+    private fun sayOnThePhone(utterance: String, spoken: Spoken, queueMode: Int) {
         if (queueMode == TextToSpeech.QUEUE_FLUSH || !ttsAnswered) speech.startOver()
         if (!ttsAnswered) {
             speech.add(utterance, spoken)
@@ -1269,6 +1319,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     private fun silence() {
         speech.startOver()
         sayOnceReady = null
+        serverVoice.stop()
         tts.stop()
         speaking = false
     }

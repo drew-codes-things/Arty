@@ -642,7 +642,7 @@ def test_the_room_assistant_gets_the_ear_that_reads_overlaps(monkeypatch):
             given.update(named)
             raise Wired
 
-    senses = types.SimpleNamespace(wake_spotter=None, barge_in=None, thought_pause=None, timings=None,
+    senses = types.SimpleNamespace(wake_spotter=None, barge_in=None, thought_pause=None, timings=None, chosen_voice=None,
                                    listening=types.SimpleNamespace(live=ear), voice_guard=object())
     monkeypatch.setenv("VOICE_HEARING", "off")
     monkeypatch.setattr(arty_voice, "hearing_setting", lambda environment: False)
@@ -657,7 +657,7 @@ def test_the_room_assistant_gets_the_ear_that_reads_overlaps(monkeypatch):
 def test_a_headset_knows_when_you_are_still_talking():
     async def run():
         senses = Senses(Ear())
-        senses.thought_pause = senses.timings = None
+        senses.thought_pause = senses.timings = senses.chosen_voice = None
         session = headset.HeadsetSession(senses, None, types.SimpleNamespace(closed=True))
         before = session.assistant.still_talking()
         session.collector.feed(LOUD * 5)

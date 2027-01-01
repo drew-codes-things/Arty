@@ -231,6 +231,16 @@ class SpokenAndStreamed(test_quick_first.QuickTurns):
     def test_danger_said_aloud_gets_only_the_fixed_reply(self):
         self.assertEqual(text_of(self.spoken(TAKEN)), safety.check(TAKEN, self.config.get("crisis_help"))[1])
 
+    def test_an_app_with_two_voices_is_told_to_use_the_plain_one_before_the_first_words(self):
+        mark = {"plain_voice": True}
+        for said, is_marked in ((DESPAIR, True), (TAKEN, True), (test_quick_first.ASK, False)):
+            self.engine.replies = [KIND_REPLY]
+            chunks = self.spoken(said, arty_plain_voice=True)
+            self.assertIs(chunks[0].get("arty") == mark, is_marked, said)
+            self.assertEqual([chunk.get("arty") for chunk in chunks].count(mark), int(is_marked), said)
+        self.engine.replies = [KIND_REPLY]
+        self.assertNotIn(mark, [chunk.get("arty") for chunk in self.spoken(DESPAIR)])
+
 
 class ModelsOnTheirOwn(unittest.TestCase):
     def test_a_model_without_arty_gets_both_too(self):

@@ -17,6 +17,7 @@ os.environ.setdefault("ARTY_API_KEY", "brain-test")
 sys.modules.setdefault("faster_whisper", types.SimpleNamespace(WhisperModel=object))
 
 import arty_voice
+import kokoro_voice
 import whisper_files
 from speaker_match import Levels
 
@@ -33,6 +34,11 @@ WHISPER_PINS = {
     "faster-whisper-small.en/vocabulary.txt": "ff77588746d3a2595d32ab5b69ffd7b95ce2441ac57533cb66fc3eb575a115cf",
     "faster-whisper-small.en/model.bin": "62b2a45b05ee59acb4a5341b33ee35e041395d378d418a18acfe4c9e768ee37a",
 }
+KOKORO_PINS = {
+    "kokoro/kokoro-v1.0.int8.onnx": ("92361271", "6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb"),
+    "kokoro/voices-v1.0.bin": ("28214398", "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d"),
+}
+KOKORO_ADDRESS = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
 SHA = hashlib.sha256(CONTENT).hexdigest()
 NAME = "voice.bin"
 
@@ -119,6 +125,24 @@ def test_the_model_that_tells_voices_apart_comes_with_the_limits_measured_with_t
     levels = Levels(card["same"], card["different"], card["speech_seconds"])
     assert levels.different < 0.5 <= levels.same
     assert os.listdir(tmp_path / "voice-id") == ["voice-id.json"]
+
+
+def test_the_chosen_voice_is_only_fetched_when_asked_for():
+    assert not [name for name in fetched_files() if name.startswith("kokoro/")]
+    files = fetched_files("--kokoro")
+    assert {name: (size, sha) for name, (size, sha, _) in files.items()} == KOKORO_PINS
+    assert {url for _, _, url in files.values()} == {f"{KOKORO_ADDRESS}/{name.split('/')[1]}" for name in KOKORO_PINS}
+
+
+def test_the_chosen_voice_lands_where_the_service_looks_for_it():
+    assert Path(DEFAULT_FOLDER) / "kokoro" == Path(kokoro_voice.DEFAULT_FOLDER)
+    assert list(fetched_files("--kokoro"))[-1].endswith(".onnx")
+
+
+def test_the_chosen_voice_has_its_packages_pinned_in_a_file_of_its_own():
+    written = (SCRIPT.parent / "requirements-kokoro.txt").read_text(encoding="utf-8").split()
+    assert {row.split("==")[0] for row in written} == {"espeakng-loader", "kokoro-onnx", "phonemizer"}
+    assert "kokoro" not in (SCRIPT.parent / "requirements.txt").read_text(encoding="utf-8")
 
 
 def test_the_script_and_the_service_share_one_default_folder():

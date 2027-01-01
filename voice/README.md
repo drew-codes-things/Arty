@@ -650,6 +650,28 @@ The brain uses the same port for `POST /v1/speech` (ArtyBox's spoken replies): s
 On the satellite: speech to text and text to speech are both `<ai-arty address>:10300` (leave the voice empty); the
 chat model endpoint is the brain's `http://<brain address>:8081/v1` with model `Arty` and the brain's API key.
 
+## The chosen voice
+
+With Kokoro set up, Arty speaks every English answer with one of two voices, and each person picks British (the default) or
+American. Piper speaks where Kokoro isn't set up, other languages, and the help lines in a crisis, which wait for nothing. When Kokoro
+breaks or is late, Piper says the rest of the answer; nothing is said twice. The first sound comes within 5 s: how long Kokoro needs is measured
+from its last pieces, and a text it can't make in time is Piper's from the start.
+
+Setting it up on ai-arty:
+
+1. `voice/fetch-models.sh --kokoro /opt/ai-arty/models` fetches both files (checked against size and SHA-256) into `kokoro/`.
+2. `pip install -r requirements.txt -r requirements-kokoro.txt` in the venv.
+3. Restart `arty-voice`.
+
+| Setting | Default | |
+|---|---|---|
+| `VOICE_ENGINE` | (empty) | `piper` keeps Piper for everything |
+| `KOKORO_MODEL` | `/opt/ai-arty/models/kokoro` | folder with the two files |
+
+On the port for other speakers (above), `synthesize` takes the voice names `arty-british`, `arty-american` and `arty-piper`. The
+brain keeps the choice and its clients use `GET`/`PUT /v1/speaking-voice` and `POST /v1/speech`
+([API](../docs/API.md)).
+
 ## PCs
 
 - Debian: run the downloaded `my-voice-setup.sh` as your normal user. It adds the input "Server mic (my-voice)"

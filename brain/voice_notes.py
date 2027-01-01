@@ -17,6 +17,7 @@ from pathlib import Path
 
 import content_screen
 import media
+import person_memory
 import notify
 import reply_rules
 import safety
@@ -24,6 +25,7 @@ import speaking_voice
 import store
 import turn_limits
 import turn_records
+import voice_choice
 import voice_script
 import voice_sound
 
@@ -44,6 +46,7 @@ SPOKEN_CHARS_PER_SECOND = 15
 LEAD_SECONDS = 1.5
 TAIL_SECONDS = 2.5
 WAIT_SECONDS = 40.0
+SPEAK_SECONDS = 120.0
 IDLE_SECONDS = 30.0
 PROGRESS_SECONDS = 1.0
 REMEMBERED_CUE_CHARS = 40
@@ -79,6 +82,10 @@ class CannotRecord(Exception):
     pass
 
 
+class AnotherVoice(Exception):
+    pass
+
+
 @dataclasses.dataclass(eq=False)
 class Waiter:
     done: threading.Event = dataclasses.field(default_factory=threading.Event)
@@ -91,6 +98,11 @@ class Asking:
     client_system: str = ""
     client: str = ""
     turn_key: str = ""
+
+    def voice(self) -> str:
+        if not speaking_voice.choices_offered():
+            return speaking_voice.PLAIN
+        return voice_choice.DEFAULT if person_memory.is_shared_place(self.messages) else voice_choice.of_this_turn()
 
     def screened(self) -> tuple[str, str | None]:
         talked = [message for message in self.messages if message.get("role") in ("user", "assistant")]
@@ -178,7 +190,7 @@ def voice_problem(words: str) -> str | None:
     if address is None:
         return NOT_SET_UP
     try:
-        languages = speaking_voice.known_languages.of(speaking_voice.VoiceLink(address))
+        languages = speaking_voice.known_voices.of(speaking_voice.VoiceLink(address)).languages
     except speaking_voice.VoiceError as error:
         log.warning("the speaking voice failed: %s", error)
         return NOT_ANSWERING
@@ -206,7 +218,7 @@ def queued(title: str, segments: list, background: str) -> dict:
     ref = secrets.token_hex(8)
     folder = folder_of(ref)
     folder.mkdir(mode=media.PRIVATE_FOLDER_MODE, parents=True)
-    spec = {"title": title, "background": background, "segments": [dataclasses.asdict(segment) for segment in segments]}
+    spec = {"title": title, "background": background, "voice": _asking.get().voice(), "segments": [dataclasses.asdict(segment) for segment in segments]}
     (folder / "spec.json").write_text(json.dumps(spec))
     source = store.PRIVATE_VOICE_NOTE if private else store.VOICE_NOTE
     return store.create_task(title, f"{INSTRUCTIONS_START}{ref}", source)
@@ -273,12 +285,14 @@ def spec_segments(spec: dict) -> list:
             for segment in spec["segments"]]
 
 
-def spoken(address: tuple, text: str) -> tuple[array.array, int]:
+def spoken(address: tuple, text: str, voice: str) -> tuple[array.array, int]:
     try:
-        data = speaking_voice.VoiceLink(address).wav(text)
+        data = speaking_voice.VoiceLink(address, SPEAK_SECONDS).wav(text, voice, in_no_hurry=True)
     except speaking_voice.VoiceError as error:
         log.warning("the speaking voice failed during a voice note: %s", error)
         raise CannotRecord(SPEECH_FAILED) from None
+    if data.voice != voice:
+        raise AnotherVoice()
     with wave.open(io.BytesIO(data)) as reader:
         rate, channels = reader.getframerate(), reader.getnchannels()
         samples = array.array("h", reader.readframes(reader.getnframes()))
@@ -288,8 +302,9 @@ def spoken(address: tuple, text: str) -> tuple[array.array, int]:
 
 
 class Take:
-    def __init__(self, out, address: tuple, check_wanted):
+    def __init__(self, out, address: tuple, check_wanted, voice: str):
         self.out = out
+        self.voice = voice
         self.address = address
         self.check_wanted = check_wanted
         self.rate = 0
@@ -311,7 +326,7 @@ class Take:
     def samples_of(self, text: str) -> array.array:
         if text in self.cues:
             return self.cues[text]
-        samples, rate = spoken(self.address, text)
+        samples, rate = spoken(self.address, text, self.voice)
         if self.rate and rate != self.rate:
             raise CannotRecord(SPEECH_FAILED)
         if not self.rate:
@@ -353,6 +368,22 @@ def encoded(wav_path: Path) -> Path:
     return mp3_path
 
 
+def taken(path: Path, address: tuple, segments: list, check_wanted, progress, voice: str) -> Take:
+    with open(path, "wb") as out:
+        take = Take(out, address, check_wanted, voice)
+        for index, segment in enumerate(segments):
+            take.add(segment)
+            progress(index + 1, len(segments))
+    return take
+
+
+def in_one_voice(path: Path, address: tuple, segments: list, check_wanted, progress, voice: str) -> Take:
+    try:
+        return taken(path, address, segments, check_wanted, progress, voice)
+    except AnotherVoice:
+        return taken(path, address, segments, check_wanted, progress, speaking_voice.PLAIN)
+
+
 def record(folder: Path, check_wanted, progress) -> tuple[dict, float]:
     try:
         spec = json.loads((folder / "spec.json").read_text())
@@ -365,11 +396,7 @@ def record(folder: Path, check_wanted, progress) -> tuple[dict, float]:
     if background != voice_sound.NONE:
         segments = [voice_script.Silence(LEAD_SECONDS), *segments, voice_script.Silence(TAIL_SECONDS)]
     voice_path = folder / "voice.pcm"
-    with open(voice_path, "wb") as out:
-        take = Take(out, address, check_wanted)
-        for index, segment in enumerate(segments):
-            take.add(segment)
-            progress(index + 1, len(segments))
+    take = in_one_voice(voice_path, address, segments, check_wanted, progress, spec.get("voice", speaking_voice.PLAIN))
     loop = None
     if background != voice_sound.NONE:
         seed = zlib.crc32(words_of(segments).encode())

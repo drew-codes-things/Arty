@@ -23,6 +23,7 @@ import { CANT_THINK_NOTE, REPLY_MODES, THINKING_NOT_USED_NOTE, nextReplyMode, sh
 import { copyText, saveFile } from "./savefile.js";
 import { withoutChatOnlyLine } from "./modeltier.js";
 import { loadPreferences, savePreferences } from "./settings.js";
+import { ServerVoice } from "./servervoice.js";
 import { SpokenReply } from "./spokenreply.js";
 import { LABEL_STAYS_MS, hasSteps, nextLine, plainLine, readTimeline, storedTimeline, thoughtLine } from "./steps.js";
 import { StepSheet, chevron } from "./stepsheet.js";
@@ -79,6 +80,7 @@ export class ChatView {
   constructor({ api, native = null, storage, container, titleElement, onConversationsChanged }) {
     this.api = api;
     this.native = native;
+    this.serverVoice = new ServerVoice({ api, speakOnDevice: (text, continues) => this.speakOnDevice(text, continues) });
     this.listening = false;
     this.draft = "";
     this.answerAloud = false;
@@ -620,7 +622,10 @@ export class ChatView {
   hush() {
     if (!this.isAloud()) return;
     if (this.native) this.tellNative({ kind: "speak", text: "" });
-    else globalThis.speechSynthesis?.cancel();
+    else {
+      this.serverVoice.stop();
+      globalThis.speechSynthesis?.cancel();
+    }
   }
 
   renderQueued() {
@@ -1640,14 +1645,19 @@ export class ChatView {
   }
 
   unlockSpeech() {
-    if (this.native || !loadPreferences(this.storage).readAloud || !("speechSynthesis" in window)) return;
-    window.speechSynthesis.speak(new SpeechSynthesisUtterance(""));
+    if (this.native || !loadPreferences(this.storage).readAloud) return;
+    if ("Audio" in window) this.serverVoice.unlock();
+    if ("speechSynthesis" in window) window.speechSynthesis.speak(new SpeechSynthesisUtterance(""));
   }
 
   speak(markdown, continues = false) {
     if (this.native) return this.tellNative({ kind: "speak", text: speakableText(markdown), ...(continues ? { continues } : {}) });
+    return this.serverVoice.say(speakableText(markdown), continues);
+  }
+
+  speakOnDevice(text, continues) {
     if (!("speechSynthesis" in window)) return showToast("This browser can't read aloud.");
-    const utterance = new SpeechSynthesisUtterance(speakableText(markdown));
+    const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = SPEECH_LANGUAGE;
     utterance.voice = window.speechSynthesis.getVoices().find((voice) => voice.lang === SPEECH_LANGUAGE) ?? null;
     if (!continues) window.speechSynthesis.cancel();

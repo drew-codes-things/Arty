@@ -12,6 +12,7 @@ const ANSWER_KEPT_MS = 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 45000;
 const HELD_TIMEOUT_MS = 3000;
 const UPLOAD_TIMEOUT_MS = 300000;
+const SPEECH_TIMEOUT_MS = 10000;
 const ANNOUNCEMENT_GRACE_SECONDS = 15;
 const MAX_ANNOUNCEMENT_WAIT_SECONDS = 55;
 const MAX_REMOTE_WAIT_SECONDS = 20;
@@ -138,8 +139,9 @@ export class ArtyApi {
     return headers;
   }
 
-  async exchange(method, path, { json, body, headers = {}, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+  async exchange(method, path, { json, body, headers = {}, timeoutMs = REQUEST_TIMEOUT_MS, stopped = null } = {}) {
     const controller = new AbortController();
+    stopped?.addEventListener("abort", () => controller.abort());
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     const sent = { ...this.authHeaders(), Accept: "application/json", ...headers };
     let payload = body;
@@ -216,6 +218,19 @@ export class ArtyApi {
 
   async saveWakeWords(words, version) {
     return this.request("PUT", "/v1/wake-words", { words, version });
+  }
+
+  async speakingVoice() {
+    return this.request("GET", "/v1/speaking-voice");
+  }
+
+  async saveSpeakingVoice(voice) {
+    return this.request("PUT", "/v1/speaking-voice", { voice });
+  }
+
+  async speech(text, answer, stopped) {
+    const response = await this.exchange("POST", "/v1/speech", { json: { text, answer }, headers: { Accept: "audio/wav" }, timeoutMs: SPEECH_TIMEOUT_MS, stopped });
+    return response.blob();
   }
 
   async quietHours() {

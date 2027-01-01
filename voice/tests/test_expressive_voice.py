@@ -1,5 +1,7 @@
+import concurrent.futures
 import os
 import sys
+import time
 import types
 import wave
 from pathlib import Path
@@ -177,3 +179,22 @@ def test_a_piper_that_lacks_one_of_its_own_parts_is_not_taken_for_a_missing_one(
 def test_the_versions_the_service_is_known_to_work_with_are_pinned():
     pinned = (Path(__file__).parents[1] / "requirements.txt").read_text(encoding="utf-8").split()
     assert {"piper-tts==1.8.0", "faster-whisper==1.2.1", "onnxruntime==1.31.1"} <= set(pinned)
+
+
+def test_two_texts_at_once_never_share_the_part_of_piper_that_makes_the_phonemes(monkeypatch):
+    inside, most = [], []
+
+    def phonemize(text):
+        inside.append(text)
+        most.append(len(inside))
+        time.sleep(0.02)
+        inside.remove(text)
+        return [list(text)]
+
+    piper = types.SimpleNamespace(phonemize=phonemize)
+    package = types.SimpleNamespace(PiperVoice=types.SimpleNamespace(load=lambda path: piper), SynthesisConfig=None)
+    monkeypatch.setitem(sys.modules, "piper_tts", package)
+    spoken = Voice("alan.onnx")
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        assert list(pool.map(spoken.voice.phonemize, "abcd")) == [[[letter]] for letter in "abcd"]
+    assert set(most) == {1}

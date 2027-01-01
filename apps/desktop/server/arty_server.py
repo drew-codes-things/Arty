@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import itertools
 import json
+import math
 import os
 import re
 import secrets
@@ -63,13 +64,14 @@ from process.asr_func.vad import VAD
 from process.asr_func.voice_check import STOPPED_TEACHING, WISHES as VOICE_WISHES, VoiceCheck
 from process.asr_func.voice_teaching import NOT_THAT_SENTENCE, SENTENCES, has_read
 from process.config import load_config
-from process.text_func.speech import TOOLS_NOTE_ECHO, SentenceSplitter, WrittenText, split_reply, without_tools_note
+from process.text_func.speech import TOOLS_NOTE_ECHO, SentenceSplitter, WrittenText, short_opening, split_reply, without_tools_note
 from process.wake_words import SharedWakeWords, WakeWordsRefused
 from process.tools import computer
 from process.tools import context
 from process.tools import idle
 from process.tools import registry as tools
 from process.tools import trusted_projects
+from process.tts_func import server_voice
 from process.tts_func.engine import TTSError, describe as describe_tts, synthesize
 from process.tts_func.engine import warmup as warmup_tts
 from process.vision import look_times
@@ -247,6 +249,25 @@ class ChatIn(BaseModel):
     copied: StrictBool = False
 
 
+VOICE_KEPT_SECONDS = 60
+_voice_asked = {"at": -math.inf}
+
+
+def _ask_which_voice():
+    try:
+        status, state = brain.speaking_voice()
+        if status == 200:
+            server_voice.wish_for(state)
+    except brain.BrainError as error:
+        print(f"[tts] couldn't ask which voice is wanted: {error}", flush=True)
+
+
+def _keep_the_voice_fresh():
+    if server_voice.configured() and time.monotonic() - _voice_asked["at"] >= VOICE_KEPT_SECONDS:
+        _voice_asked["at"] = time.monotonic()
+        threading.Thread(target=_ask_which_voice, name="which-voice", daemon=True).start()
+
+
 def _speak_segment(segment, index, speak):
     parts = split_reply(segment)
     event = {"type": "chunk", "index": index, "reply": parts["display"], "speech": parts["speech"], "audio": None,
@@ -364,6 +385,8 @@ def _reply_events(user_text, speak=True, look=False, note="", arty_started=False
     asked_at = int(time.time())
     look_times.forget()
     steps = reply_steps.ReplySteps()
+    if speak:
+        _keep_the_voice_fresh()
 
     def stop_at():
         with _stream_lock:
@@ -376,6 +399,7 @@ def _reply_events(user_text, speak=True, look=False, note="", arty_started=False
     splitter = SentenceSplitter()
     written = WrittenText()
     spoken = []
+    voice = server_voice.AnswerVoice()
     shown = []  # everything shown, spoken or not (a draft to copy is only shown)
     actions = []
     numbers = None
@@ -388,9 +412,22 @@ def _reply_events(user_text, speak=True, look=False, note="", arty_started=False
     has_begun = False
     split = splitter.feed_whole_sentence if speak else splitter.feed
 
+    def in_one_voice(make):
+        def made():
+            with server_voice.one_voice(voice):
+                return make()
+        try:
+            return work.do(made)
+        except stoppable.Stopped:
+            voice.hang_up()
+            raise
+
+    def cut_short(segments):
+        return [*short_opening(segments[0]), *segments[1:]] if voice.wanted and speak and segments and not index else segments
+
     def emit(segment):
         nonlocal index
-        event = work.do(lambda: _speak_segment(TOOLS_NOTE_ECHO.sub("", without_tools_note(segment)), index, speak))
+        event = in_one_voice(lambda: _speak_segment(TOOLS_NOTE_ECHO.sub("", without_tools_note(segment)), index, speak))
         written.reach(segment)
         if not event["reply"]:
             return None
@@ -399,6 +436,7 @@ def _reply_events(user_text, speak=True, look=False, note="", arty_started=False
         if not event["speech"]:
             return _ndjson(event)  # text only: not a spoken chunk, so not counted for interruptions
         spoken.append(event["text"])
+        voice.has_begun = True
         index += 1
         return _ndjson(event)
 
@@ -418,8 +456,11 @@ def _reply_events(user_text, speak=True, look=False, note="", arty_started=False
                     yield _ndjson({"type": "result_card", "card": delta.card})
                     continue
                 if isinstance(delta, brain.BusyLine):
-                    if speak and not has_begun and (event := work.do(lambda line=delta.text: _busy_event(line))) and stop_at() is None:
+                    if speak and not has_begun and (event := in_one_voice(lambda line=delta.text: _busy_event(line))) and stop_at() is None:
                         yield _ndjson(event)
+                    continue
+                if isinstance(delta, brain.PlainVoice):
+                    voice.give_help()
                     continue
                 if isinstance(delta, brain.StepNews):
                     if step := steps.take(delta.step):
@@ -442,14 +483,14 @@ def _reply_events(user_text, speak=True, look=False, note="", arty_started=False
                     continue
                 has_begun = has_begun or bool(delta.strip())
                 written.feed(delta)
-                for segment in split(delta):
-                    event = emit(segment)
-                    if event:
+                for segment in cut_short(split(delta)):
+                    if event := emit(segment):
                         yield event
             if not interrupted:
                 tail = splitter.flush()
-                if tail and (event := emit(tail)):
-                    yield event
+                for segment in cut_short([tail] if tail else []):
+                    if event := emit(segment):
+                        yield event
                 if rest := written.take():
                     shown.append(rest)
                     yield _ndjson({**_speak_segment("", index, speak), "reply": rest, "text": rest})
@@ -829,6 +870,36 @@ class WakeWordsIn(BaseModel):
 @app.get("/wake/words")
 def wake_words():
     return WAKE_LIST.checked_state()
+
+
+class SpeakingVoiceIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    voice: str
+
+
+def _voice_answer(status, state):
+    if status == 404:
+        return {"voice": "", "default": "", "choices": []}
+    if status != 200:
+        return JSONResponse({"error": f"Arty's server answered {status}"}, status_code=502)
+    server_voice.wish_for(state)
+    return state if server_voice.configured() else {**state, "choices": []}
+
+
+@app.get("/speaking-voice")
+def speaking_voice():
+    try:
+        return _voice_answer(*brain.speaking_voice())
+    except brain.BrainError as error:
+        return JSONResponse({"error": str(error)}, status_code=502)
+
+
+@app.put("/speaking-voice")
+def save_speaking_voice(body: SpeakingVoiceIn):
+    try:
+        return _voice_answer(*brain.save_speaking_voice(body.voice))
+    except brain.BrainError as error:
+        return JSONResponse({"error": str(error)}, status_code=502)
 
 
 @app.put("/wake/words")

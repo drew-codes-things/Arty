@@ -23,6 +23,8 @@ A_SCRIPT = "python3 make.py"
 
 @pytest.fixture
 def tools(repo, monkeypatch):
+    for name in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "XDG_CONFIG_HOME"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("PATH", os.defpath)
     files_in(repo, IGNORES_OUTPUT)
     files_in(repo.parent, {**TOOLS_OF_THE_OWNER, f"{PYENV_LIBRARY}/os.py": "", NVM_NPM: ""})

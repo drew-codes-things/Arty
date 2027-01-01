@@ -152,7 +152,7 @@ def in_the_whole_assistant(monkeypatch, tmp_path, guard, steps):
         address, ports = str(server.make_url("")).rstrip("/"), {"headset": free_port(), "speaker": free_port()}
         senses = Senses(Words())
         senses.new_collector = lambda: UtteranceCollector(speech=LoudSpeech())
-        for name, value in {"wake_spotter": None, "barge_in": None, "thought_pause": ThoughtPause(), "timings": None, "hearing": Quiet(),
+        for name, value in {"wake_spotter": None, "barge_in": None, "thought_pause": ThoughtPause(), "timings": None, "chosen_voice": None, "hearing": Quiet(),
                             "listening": types.SimpleNamespace(live=None), "voice_guard": guard}.items():
             setattr(senses, name, value)
         monkeypatch.setenv("VOICE_THINKING_CUE", "off")

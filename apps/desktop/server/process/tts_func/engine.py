@@ -306,6 +306,8 @@ def synthesize(text):
 
     if PROVIDER == "kokoro":
         spoken = server_voice.speak(text)
+        if server_voice.nobody_listens():
+            raise TTSError("Nobody is listening any more.")
         return (spoken, []) if spoken is not None else _kokoro_gen(text)
 
     if PROVIDER == "sovits":

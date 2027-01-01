@@ -64,6 +64,8 @@ QUICK_FIRST_FIELD = "arty_quick_first"
 BUSY_VOICE_FIELD = "arty_busy_voice"
 BUSY_LINE = "busy_line"
 BUSY_LINE_CHARS = 300
+PLAIN_VOICE_FIELD = "arty_plain_voice"
+PLAIN_VOICE = "plain_voice"
 RESULT_CARD_FIELD = "arty_result_card"
 PICTURES_FEATURE = "pictures"
 PICTURE_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -188,6 +190,10 @@ class BusyLine(str):
         piece = super().__new__(cls, "")
         piece.text = text
         return piece
+
+
+class PlainVoice(str):
+    pass
 
 
 class StepNews(str):
@@ -478,7 +484,7 @@ def _stream_turn(turn, chat, messages, offer_tools, lead, thinking, spoken):
     if thinking is not None:
         body[THINKING_FIELD] = thinking
     if spoken:
-        body.update({SPOKEN_FIELD: True, QUICK_FIRST_FIELD: True, BUSY_VOICE_FIELD: True})
+        body.update({SPOKEN_FIELD: True, QUICK_FIRST_FIELD: True, BUSY_VOICE_FIELD: True, PLAIN_VOICE_FIELD: True})
     if STANDARD_FIELDS_ONLY:
         body = _with_standard_fields_only(body)
     try:
@@ -525,6 +531,8 @@ def _stream_turn(turn, chat, messages, offer_tools, lead, thinking, spoken):
                 elif isinstance(arty, dict) and BUSY_LINE in arty:
                     if line := _busy_words(arty[BUSY_LINE]):
                         yield BusyLine(line)
+                elif isinstance(arty, dict) and PLAIN_VOICE in arty:
+                    yield PlainVoice()
                 elif isinstance(arty, dict):
                     timeline = arty.get("timeline", timeline)
                     rest = {name: value for name, value in arty.items() if name != "timeline"}
@@ -1037,6 +1045,14 @@ def wake_words(since):
 def save_wake_words(words, version):
     body = {"words": words, **({} if version is None else {"version": version})}
     return _brain_call("PUT", "/wake-words", "save the wake words", body=body)
+
+
+def speaking_voice():
+    return _brain_call("GET", "/speaking-voice", "read the choice of the voice")
+
+
+def save_speaking_voice(voice):
+    return _brain_call("PUT", "/speaking-voice", "save the choice of the voice", body={"voice": voice})
 
 
 def quiet_hours():

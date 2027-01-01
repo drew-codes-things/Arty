@@ -120,6 +120,13 @@ class LiveSettingsSurviveADeploy(unittest.TestCase):
         self.assertEqual(self.deployed({"model": BIG}, {"model": BIG, "site_grading": {"enabled": False}})["site_grading"], {"enabled": False})
         self.assertNotIn("site_grading", self.deployed({"model": BIG}, {"model": BIG}))
 
+    def test_the_address_of_the_owners_pc_is_kept(self):
+        shipped = {**SHIPPED, "wake_pc": {"name": "your PC", "mac": "", "broadcast": "255.255.255.255"}}
+        pc = {"name": "my PC", "mac": "02:00:00:00:00:01"}
+        path, done = self.run_block({**LIVE, "wake_pc": pc}, shipped)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(path.read_text())["wake_pc"], {**pc, "broadcast": "255.255.255.255"})
+
     def test_the_home_devices_ticked_in_the_app_stay_ticked(self):
         shipped = json.loads((DEPLOY.parent / "brain" / "brain.json").read_text())
         for ticked in ({"light.desk": "allowed", "lock.front": "risky"}, {}):

@@ -23,7 +23,7 @@ ALSO_WITH_A_BODY = (("PUT", "/v1/plugins/1"), ("POST", "/v1/persona/1"), ("PUT",
                     ("PUT", "/v1/online-models"), ("PUT", "/v1/online-models/1/trust"), ("DELETE", "/v1/online-models/1"),
                     ("POST", "/v1/fail-cases/1/check"), ("POST", "/v1/groups/1"))
 REFUSED_ROUTES = (*((method, path) for method, path in MAIN_KEY_ONLY_ROUTES if method in WITH_A_BODY), *ALSO_WITH_A_BODY)
-OPEN_TO_DEVICES = (("PUT", "/v1/wake-words"), ("POST", "/v1/device/in-use"), ("POST", "/v1/chat/jobs"), ("POST", "/v1/models/other"))
+OPEN_TO_DEVICES = (("PUT", "/v1/wake-words"), ("PUT", "/v1/speaking-voice"), ("POST", "/v1/device/in-use"), ("POST", "/v1/chat/jobs"), ("POST", "/v1/models/other"))
 SOON_SECONDS = 5
 LARGEST_BODY_TAKEN_FIRST = 65_536
 STRANGER_VIA = {"X-Arty-Via": "someone-else"}

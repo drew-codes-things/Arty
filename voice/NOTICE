@@ -30,6 +30,16 @@ Only when you ask for it with fetch-models.sh --voice-id, this model is fetched 
 The limits in its voice-id.json were measured with the recordings of LibriSpeech dev-clean-2 (https://www.openslr.org/31/, CC BY 4.0, by
 Vassil Panayotov, Guoguo Chen, Daniel Povey and Sanjeev Khudanpur). They are not stored here and nothing fetches them.
 
+Only when you ask for it with fetch-models.sh --kokoro, these two files are fetched into the folder kokoro:
+
+- Kokoro-82M v1.0 (Arty's voice, British bm_fable and American am_michael), kokoro-v1.0.int8.onnx and voices-v1.0.bin, model and voices
+  Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0, by hexgrad (https://huggingface.co/hexgrad/Kokoro-82M), made smaller and
+  converted to ONNX by the kokoro-onnx project, used without changes
+  https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0, sizes and SHA-256s are pinned in fetch-models.sh
+- The packages of requirements-kokoro.txt that run it: kokoro-onnx 0.6.1 (MIT, Copyright (c) 2025 github.com/thewh1teagle), phonemizer 3.4.0
+  (GNU General Public License v3 or later) and espeakng-loader 0.2.4, which brings eSpeak NG (GNU General Public License v3 or later,
+  https://github.com/espeak-ng/espeak-ng)
+
 Only when you install the experiment in duplex/, duplex/install.sh fetches this model:
 
 - Haru-4B (a voice that listens and talks at the same time), Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0, by

@@ -698,7 +698,7 @@ def test_a_disk_that_cannot_be_written_is_told_on_the_page(monkeypatch, tmp_path
 
 def test_a_headset_follows_the_same_taught_voice(tmp_path):
     guard = taught_guard(tmp_path)
-    senses = types.SimpleNamespace(voice_guard=guard, thought_pause=ThoughtPause(), timings=None, new_collector=lambda: types.SimpleNamespace(is_collecting=None))
+    senses = types.SimpleNamespace(voice_guard=guard, thought_pause=ThoughtPause(), timings=None, chosen_voice=None, new_collector=lambda: types.SimpleNamespace(is_collecting=None))
 
     async def nobody(messages):
         return ""
@@ -804,7 +804,7 @@ def test_the_speech_server_knows_the_names_the_owner_chose(monkeypatch, tmp_path
         return None
 
     async def run():
-        senses = types.SimpleNamespace(voice_guard=taught_guard(tmp_path), wake_spotter=None, barge_in=None, thought_pause=ThoughtPause(), timings=None,
+        senses = types.SimpleNamespace(voice_guard=taught_guard(tmp_path), wake_spotter=None, barge_in=None, thought_pause=ThoughtPause(), timings=None, chosen_voice=None,
                                        listening=types.SimpleNamespace(live=None), hearing=types.SimpleNamespace(keep_fresh=nothing), new_collector=lambda: None)
         for place, name, value in ((arty_voice, "Senses", lambda: senses), (arty_voice, "hearing_setting", lambda settings: False),
                                    (arty_voice, "keep_running", lambda name, run: run() if name == "the speech server" else nothing()),

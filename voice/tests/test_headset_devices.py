@@ -157,6 +157,7 @@ class QuietSenses:
     def __init__(self):
         self.thought_pause = ThoughtPause()
         self.timings = VoiceTimings()
+        self.chosen_voice = None
 
     def new_collector(self):
         from listening import UtteranceCollector

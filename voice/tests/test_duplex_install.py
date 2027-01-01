@@ -12,6 +12,7 @@ DUPLEX = Path(__file__).resolve().parents[1] / "duplex"
 TRIAL = DUPLEX / "trial"
 OWN_FOLDERS = (TRIAL, DUPLEX, DUPLEX.parent / "assistant", DUPLEX.parent / "tests", DUPLEX.parents[1] / "brain")
 PACKAGE_OF = {"haru": "haru-speech", "piper": "piper-tts", "webrtcvad": "webrtcvad-wheels"}
+ONLY_WHEN_ASKED_FOR = {"kokoro-onnx"}
 sys.path.insert(0, str(DUPLEX))
 
 import pins
@@ -91,7 +92,7 @@ def test_every_package_the_trial_imports_is_in_one_of_its_requirement_files():
     named = set(re.findall(r"^[a-z][a-z0-9-]*", written, re.M))
     needed = packages_the_trial_needs()
     assert {"aiohttp", "faster-whisper", "moonshine-voice", "piper-tts", "webrtcvad-wheels"} <= needed
-    assert needed - named == set()
+    assert needed - named <= ONLY_WHEN_ASKED_FOR
 
 
 def stand_in_tools(folder, model, uv_lock):
