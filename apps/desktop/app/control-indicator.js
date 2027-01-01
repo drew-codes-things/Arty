@@ -4,8 +4,9 @@ const CONTROL_HOTKEY = 'CommandOrControl+Alt+End';
 const POLL_SECONDS = 25;
 const RETRY_MS = 3000;
 
-async function followControl({ fetchState, postShown, showIndicator, hideIndicator, onEnabled, sleep, keepGoing }) {
+async function followControl({ fetchState, postShown, postAside, showIndicator, hideIndicator, stepAside, comeBack, onEnabled, sleep, keepGoing }) {
   let after = 0;
+  let asideFor = 0;
   let shownSession = 0;
   let enabled = null;
   while (keepGoing()) {
@@ -16,6 +17,10 @@ async function followControl({ fetchState, postShown, showIndicator, hideIndicat
       if (shownSession) {
         hideIndicator();
         shownSession = 0;
+      }
+      if (asideFor) {
+        comeBack();
+        asideFor = 0;
       }
       await sleep(RETRY_MS);
       continue;
@@ -32,6 +37,13 @@ async function followControl({ fetchState, postShown, showIndicator, hideIndicat
     } else if (!state.active && shownSession) {
       hideIndicator();
       shownSession = 0;
+    }
+    if (state.aside && state.aside !== asideFor) {
+      asideFor = state.aside;
+      await postAside(state.aside, stepAside());
+    } else if (!state.aside && asideFor) {
+      comeBack();
+      asideFor = 0;
     }
   }
 }

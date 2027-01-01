@@ -1,1 +1,1 @@
-# No reflection-based libraries; the defaults are enough.
+-keep class ai.onnxruntime.** { *; }

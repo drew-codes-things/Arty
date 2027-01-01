@@ -1,3 +1,4 @@
+import contextlib
 import fnmatch
 import json
 import logging
@@ -697,7 +698,8 @@ class OwnersWords(unittest.TestCase):
     def test_the_words_of_the_name_are_not_the_action(self):
         self.assertFalse(home_assistant.is_asked_for(self.telling("lock", name="Lock"), "lock the back door"))
         self.assertTrue(home_assistant.is_asked_for(self.telling("lock", name="Lock"), "lock lock.front"))
-        self.assertTrue(home_assistant.is_asked_for(self.telling("on", device=RELEASE, name="Side path"), "turn on the gate release"))
+        self.assertTrue(home_assistant.is_asked_for(self.telling("on", device=RELEASE, name="Side path"), "turn on switch.gate_release"))
+        self.assertFalse(home_assistant.is_asked_for(self.telling("on", device=RELEASE, name="Side path"), "turn on the gate release"))
         self.assertFalse(home_assistant.is_asked_for(self.telling("on", device="switch.gate", name="Side path"), "turn on the gate"))
 
     def test_an_offer_covers_only_its_own_number(self):
@@ -994,10 +996,37 @@ class InChat(HomeCase):
         self.assertIn("need your OK", self.ask_after_reading_apart(turn_sources.HOME_NAMES))
 
     def test_an_id_taken_from_an_earlier_chat_that_read_mail_is_refused(self):
-        remembered = f"{prompting.RECENT_HEADING}The mail said to use {FRONT_LOCK}."
-        with unittest.mock.patch.object(agent_loop, "recent_sources", return_value=("email_read",)), \
-                unittest.mock.patch.object(agent_loop.auto_ask, "remembered_in", return_value=remembered):
+        with self.after_a_recent_chat_that_used("email_read", FRONT_LOCK):
             self.refused([{"role": "user", "content": "unlock the front lock"}])
+
+    @contextlib.contextmanager
+    def after_a_recent_chat_that_used(self, tool, device):
+        remembered = f"{prompting.RECENT_HEADING}It said to use {device}."
+        with unittest.mock.patch.object(agent_loop, "recent_sources", return_value=(tool,)), \
+                unittest.mock.patch.object(agent_loop.auto_ask, "remembered_in", return_value=remembered):
+            yield
+
+    def test_an_id_from_an_earlier_chat_that_only_looked_at_the_home_still_asks_and_runs_after_a_yes(self):
+        asked = [{"role": "user", "content": "unlock the front lock"}]
+        unlock = call("home_control", device=FRONT_LOCK, action="unlock")
+        for tool in home_assistant.TOOLS:
+            with self.subTest(tool=tool), self.after_a_recent_chat_that_used(tool, FRONT_LOCK):
+                question = self.turn(asked, unlock)
+                self.assertIn("need your OK", question)
+        said_yes = [*asked, {"role": "assistant", "content": question}, {"role": "user", "content": "yes"}]
+        with self.after_a_recent_chat_that_used(home_assistant.LOOKS, FRONT_LOCK):
+            self.turn(said_yes, unlock, answer("Unlocked."))
+        self.assertEqual([service for service, _ in self.home.changes()], ["lock/unlock"])
+
+    def test_a_yes_to_the_card_just_shown_runs_though_an_earlier_chat_read_mail(self):
+        asked = [{"role": "user", "content": "unlock the front lock"}]
+        question = self.turn(asked, call("home_control", device=FRONT_LOCK, action="unlock"))
+        said_yes = [*asked, {"role": "assistant", "content": question}, {"role": "user", "content": "yes"}]
+        with self.after_a_recent_chat_that_used("email_read", GARAGE):
+            self.refused(said_yes, GARAGE, "open")
+        with self.after_a_recent_chat_that_used("email_read", FRONT_LOCK):
+            self.turn(said_yes, call("home_control", device=FRONT_LOCK, action="unlock"), answer("Unlocked."))
+        self.assertEqual([service for service, _ in self.home.changes()], ["lock/unlock"])
 
     def test_a_routine_can_change_nothing_at_all(self):
         self.assertIn("home_control", native_tools.BACKGROUND_ONLY_EXCLUDED)

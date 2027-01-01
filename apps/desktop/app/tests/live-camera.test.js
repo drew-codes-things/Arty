@@ -57,6 +57,60 @@ test('the window asks in words for a computer, then watches with a sign', async 
   assert.match(world.document.body.textContent, /Arty is watching10:00 left/);
 });
 
+const CANT_SEE = "This model can't see, so the live camera doesn't work with it.";
+const MODELS = [{ id: 'Arty', name: 'Arty', group: 'arty' }, { id: 'solo/side', name: 'Side', group: 'choose', can_watch: false }];
+
+function choosable() {
+  let current = 'Arty';
+  return { 'GET /models': async () => ({ status: 200, body: { models: MODELS, current } }), 'POST /model': async (body) => { current = body?.id ?? 'solo/side'; return { status: 200, body: {} }; } };
+}
+
+test('with a model that cannot see Live is greyed out and one sentence says why', async () => {
+  const { world } = await openWindow({ routes: choosable() });
+  assert.equal(Boolean(world.element('live').disabled), false);
+  assert.equal(world.element('live-note').hidden, true);
+  await world.run("chooseModel({ id: 'solo/side', name: 'Side' })");
+  await settleAll();
+  assert.equal(world.element('live').disabled, true);
+  assert.equal(world.element('live-note').hidden, false);
+  assert.equal(world.element('live-note').textContent, CANT_SEE);
+});
+
+test('a press on Live that ends after such a model was chosen leaves the button grey', async () => {
+  const { world } = await openWindow({ routes: choosable() });
+  void world.element('live').click();
+  await settleAll();
+  await world.run("chooseModel({ id: 'solo/side', name: 'Side' })");
+  await settleAll();
+  assert.equal(world.element('live').disabled, true);
+});
+
+test('a server that answers after such a model was chosen shows the sentence at once', async () => {
+  const { world } = await openWindow({ routes: choosable() });
+  await world.run("chooseModel({ id: 'solo/side', name: 'Side' })");
+  await settleAll();
+  world.element('live-note').hidden = true;
+  await world.run('offerLiveCamera()');
+  assert.equal(world.element('live-note').hidden, false);
+});
+
+test('without a Live button there is no sentence about it', async () => {
+  const { world } = await openWindow({ view: { ...VIEW, enabled: false }, routes: choosable() });
+  await world.run("chooseModel({ id: 'solo/side', name: 'Side' })");
+  await settleAll();
+  assert.equal(world.element('live-note').hidden, true);
+  assert.match(read('renderer', 'index.html'), /<p id="live-note"[^>]* role="status" aria-live="polite" hidden>/);
+});
+
+test('choosing such a model ends a running camera with the sentence', async () => {
+  const { world, track } = await watching({ routes: choosable() });
+  await world.run("chooseModel({ id: 'solo/side', name: 'Side' })");
+  await settleAll();
+  assert.equal(track.isLit, false);
+  assert.equal(world.calls.filter((call) => call.path === '/live-camera/stop').length, 1);
+  assert.equal(world.element('toast').textContent, CANT_SEE);
+});
+
 test('Stop, a new conversation, the end of a call and a hidden window turn the camera off', async () => {
   for (const leave of [(world) => press(world, 'Stop'), (world) => world.run('clearConversation()'),
     (world) => world.run('callState.on = true; void hangUp()'), (world) => { world.document.visibilityState = 'hidden'; world.document.fire('visibilitychange'); }]) {

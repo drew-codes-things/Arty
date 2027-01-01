@@ -412,3 +412,28 @@ test("Stop shows while Arty works, and after the end the composer stays but is s
   assert.match(allText(page), /ended/);
   assert.match(allText(page), /can't take messages/);
 });
+
+test("a text too long for one message is not cut in the box: it is refused, said and put back whole", async () => {
+  fakePage();
+  const { followComputer } = await import("../js/computers.js");
+  const page = new FakeElement("div");
+  const sent = [];
+  const long = "x".repeat(8_001);
+  let kept = "";
+  let limit = "not looked at";
+  const api = {
+    remoteMessage: async (_session, text) => { sent.push(text); throw new Error("keep messages under 8000 characters"); },
+    remoteEvents: async () => {
+      const box = allElements(page).find((element) => element.tag === "textarea");
+      limit = box.attributes.maxlength;
+      box.value = long;
+      await findButton(page, "Send").listeners.click();
+      kept = box.value;
+      return sessionRead({ events: [], next: 0, ended: true });
+    },
+  };
+  await followComputer(page, api, SESSION, () => {});
+  assert.equal(limit, undefined);
+  assert.deepEqual(sent, [long]);
+  assert.equal(kept, long);
+});

@@ -45,7 +45,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -178,8 +180,19 @@ fun PhotoPermission(onAnswer: (isAllowed: Boolean) -> Unit, onDismiss: () -> Uni
 @Composable
 fun LiveButton(vm: ArtyViewModel) {
     if (!vm.isLiveOffered) return
-    ArtyOutlinedButton(onClick = vm::startLive, enabled = vm.liveState.sign == null, modifier = Modifier.heightIn(min = TouchTarget).padding(horizontal = 8.dp)) {
+    ArtyOutlinedButton(onClick = vm::startLive, enabled = vm.canWatch && vm.liveState.sign == null, modifier = Modifier.heightIn(min = TouchTarget).padding(horizontal = 8.dp)) {
         Box(Modifier.size(8.dp).background(ArtyColors.Signal, CircleShape))
         Text("Live", Modifier.padding(start = 6.dp), maxLines = 1, softWrap = false)
     }
+}
+
+@Composable
+fun LiveNote(vm: ArtyViewModel) {
+    if (!vm.isLiveOffered || vm.canWatch) return
+    Text(
+        LiveCameraWords.MODEL_CANT_SEE,
+        style = MaterialTheme.typography.labelMedium,
+        color = ArtyColors.TextDim,
+        modifier = Modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite },
+    )
 }

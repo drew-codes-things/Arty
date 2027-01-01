@@ -41,7 +41,7 @@ class TaskHistoryLeavesOutWhatTheRunRebuilds(unittest.TestCase):
                 mock.patch.object(brain.models, "find", return_value=None), \
                 mock.patch.object(agent_loop, "system_prompt", return_value=PERSONA_MARKER), \
                 mock.patch.object(agent_loop, "current_context", return_value=""), \
-                mock.patch.object(brain.policy, "select_tools", side_effect=lambda tools, *args, **kwargs: tools), \
+                mock.patch.object(brain.policy, "tools_of_groups", side_effect=lambda tools, *args, **kwargs: tools), \
                 mock.patch.object(brain.notify, "send"):
             background_tasks.process_task(store.get_task(task["id"]))
         return store.get_task(task["id"])

@@ -427,12 +427,17 @@ class APageUsesTheWideYes(WebYesWorld):
 
     def test_sending_and_forms_still_ask_after_a_wide_yes(self):
         self.hub.lists(**{"4": ("Submit", "button:submit")})
-        for call in (("outpost__send_message", {"to": "a@b.example", "body": "hi"}), ("workspace__browser_type", {"text": "x y", "submit": True}),
+        for call in (("outpost__send_message", {"to": "a@b.example", "body": "hi"}), ("workspace__browser_type", {"target": "Search", "text": "x y", "submit": True}),
                      ("workspace__browser_click", {"target": "Submit"})):
             with self.subTest(tool=call[0]):
                 answer = self.say(self.asked(), ANY_SITE, SEARCH, self.notes, call, "Done.")[0]
                 self.assertIn(QUESTION, answer)
                 self.assertEqual(self.hub.changes(), [])
+
+    def test_typing_without_a_field_is_refused_and_types_nothing(self):
+        answer = self.say(self.asked(), ANY_SITE, SEARCH, self.notes, ("workspace__browser_type", {"text": "x y", "submit": True}), "Done.")[0]
+        self.assertNotIn(QUESTION, answer)
+        self.assertEqual(self.hub.changes(), [])
 
 
 class AddressesThatMayAct(WebYesWorld):

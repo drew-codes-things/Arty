@@ -4,7 +4,7 @@ data class LiveCameraOffer(val isEnabled: Boolean, val minutes: Int, val canLook
 
 data class LiveCameraStart(val session: String, val secondsLeft: Int)
 
-data class LiveCameraAnswer(val secondsLeft: Int, val said: String?, val isTaken: Boolean = false)
+data class LiveCameraAnswer(val secondsLeft: Int, val said: String?, val isTaken: Boolean = false, val isWantedAgain: Boolean = false)
 
 interface LiveCameraBrain {
     fun liveCamera(): LiveCameraOffer
@@ -74,6 +74,7 @@ object LiveCameraWords {
     const val CALL = "The live camera ended because of a call."
     const val IN_CALL = "The live camera can't start during a call."
     const val LEFT = "The live camera ended because you left Arty or something covered the red sign."
+    const val MODEL_CANT_SEE = "This model can't see, so the live camera doesn't work with it."
     const val CANT_LOOK = "The AI model on Arty's server can't look at pictures, so the live camera can't start."
     private const val MS_PER_SECOND = 1000L
     private const val SECONDS_PER_MINUTE = 60
@@ -182,6 +183,12 @@ class LiveCamera(
     fun keepTo(chat: String?) {
         if (asking != null && asking?.chat != chat) refuse()
         if (run != null && run?.chat != chat) stop()
+    }
+
+    fun keepToModel(canWatch: Boolean) {
+        if (canWatch) return
+        if (asking != null) refuse()
+        end(LiveCameraWords.MODEL_CANT_SEE)
     }
 
     fun stop() = end(LiveCameraWords.OFF)
@@ -333,7 +340,7 @@ class LiveCamera(
         if (greys != null && LivePicture.hasChangedEnough(current.seen, greys)) {
             send(current, { brain.showLiveCamera(current.session, current.chat, phone.jpegOf(frame), current.sending) }) { if (it.isTaken) current.seen = greys }
         } else if (waited >= ALIVE_EVERY_MS) {
-            send(current, { brain.keepLiveCamera(current.session, current.chat, current.sending) })
+            send(current, { brain.keepLiveCamera(current.session, current.chat, current.sending) }) { if (it.isWantedAgain) current.seen = null }
         }
     }
 

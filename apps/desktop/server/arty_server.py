@@ -69,6 +69,7 @@ from process.tools import computer
 from process.tools import context
 from process.tools import idle
 from process.tools import registry as tools
+from process.tools import trusted_projects
 from process.tts_func.engine import TTSError, describe as describe_tts, synthesize
 from process.tts_func.engine import warmup as warmup_tts
 from process.vision import look_times
@@ -1070,6 +1071,12 @@ class ControlShownIn(BaseModel):
     session: int
 
 
+class ControlAsideIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    aside: int
+    is_aside: StrictBool
+
+
 def _control_state(state):
     return {**state, "enabled": screen_control.enabled()}
 
@@ -1099,6 +1106,11 @@ def control_stop():
 @app.post("/control/shown")
 def control_shown(body: ControlShownIn):
     return {"ok": screen_control.control.indicator_shown(body.session)}
+
+
+@app.post("/control/aside")
+def control_aside(body: ControlAsideIn):
+    return {"ok": screen_control.control.stepped_aside(body.aside, body.is_aside)}
 
 
 @app.get("/events")
@@ -1273,6 +1285,26 @@ def browser_sites():
 def browser_forget_site(body: SiteIn):
     browser.forget_site(body.site)
     return {"sites": browser.allowed_sites()}
+
+
+class ProjectIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    folder: str
+
+
+def _projects_with_a_yes():
+    return {"projects": sorted(trusted_projects.folders())}
+
+
+@app.get("/projects/allowed")
+def projects_allowed():
+    return _projects_with_a_yes()
+
+
+@app.post("/projects/allowed/forget")
+def projects_forget(body: ProjectIn):
+    trusted_projects.withdraw({body.folder})
+    return _projects_with_a_yes()
 
 
 class BrowserResultIn(BaseModel):
@@ -1698,7 +1730,7 @@ class ConnectionIn(BaseModel):
 
 
 def restart_service():
-    os.kill(os.getpid(), signal.SIGTERM)
+    signal.raise_signal(signal.SIGTERM)
 
 
 def _from_arty_window(request):
@@ -2174,9 +2206,16 @@ def bind_service_socket(host, port):
     return service_socket
 
 
+def write_the_log_in_utf8():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 def serve():
     import uvicorn
 
+    write_the_log_in_utf8()
     bridge = config.get("bridge") or {}
     host = bridge.get("host", "127.0.0.1")
     port = int(bridge.get("port", 8765))

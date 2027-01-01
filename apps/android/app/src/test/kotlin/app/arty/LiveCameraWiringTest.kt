@@ -36,6 +36,19 @@ class LiveCameraWiringTest {
     }
 
     @Test
+    fun `a model that can't see ends it and greys Live out with a sentence`() {
+        for (chosen in listOf("fun chooseModel(model: String) {", "fun refreshModels() = viewModelScope.launch {", "private fun finishTurn(conversationId: String, reply: StoredMessage) {")) {
+            assertTrue("live.keepToModel(canWatch)" in body(model, chosen), chosen)
+        }
+        assertTrue("enabled = vm.canWatch && vm.liveState.sign == null" in composable("LiveButton"))
+        assertTrue("if (!vm.isLiveOffered || vm.canWatch) return" in composable("LiveNote"))
+        assertTrue("LiveCameraWords.MODEL_CANT_SEE" in composable("LiveNote"))
+        assertTrue("semantics { liveRegion = LiveRegionMode.Polite }" in composable("LiveNote"))
+        assertTrue("\n    val canWatch: Boolean get() = models.firstOrNull { it.id == current.model }?.canWatch != false\n" in model)
+        assertTrue("\n        LiveNote(vm)\n" in source("ui/ChatScreen.kt"))
+    }
+
+    @Test
     fun `the sign lies above every tab`() {
         val screen = activity.substringAfter("    Column(Modifier.fillMaxSize().artyBackground()) {\n").substringBefore("\n    }\n")
         assertEquals(listOf("LiveSign", "Box", "ArtyTabs"), Regex("(LiveSign|Box|ArtyTabs)\\(").findAll(screen).map { it.groupValues[1] }.toList())
@@ -216,7 +229,9 @@ class LiveCameraWiringTest {
 
     @Test
     fun `an Allow card for a text comes without Android's question for the contacts while the camera is on`() {
-        assertTrue("action.kind == PhoneAction.TEXT && !allowed && !isCameraOn -> {" in source("phone/PhoneActions.kt"))
+        assertTrue("action.kind == PhoneAction.TEXT && !isAllowed && !ways.isCameraOn() -> askOnceForContacts()\n            action.needsAllowCard -> requests.showCard(action)" in source("phone/PhoneDesk.kt"))
+        val handler = source("phone/PhoneActions.kt").substringAfter("fun PhoneActionHandler(")
+        assertTrue("val isCameraOn by rememberUpdatedState(LocalIsCameraOn.current)\n" in handler && "override fun isCameraOn() = isCameraOn\n" in handler)
     }
 
     @Test

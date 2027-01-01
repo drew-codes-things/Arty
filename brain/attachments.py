@@ -186,8 +186,9 @@ def why_not(error: Exception) -> str:
     return "the model that looks at pictures didn't answer" if isinstance(error, urllib.error.URLError) else str(error)
 
 
-def note_that_only_words_are_read(messages: list[dict]) -> None:
-    unseen.note([unseen.ONLY_WORDS] if messages[-1].get("role") == "user" and has_new_picture(messages) else [])
+def note_that_only_words_are_read(messages: list[dict], asks_about_an_earlier_photo: bool = False) -> None:
+    is_about_a_photo = has_new_picture(messages) or asks_about_an_earlier_photo
+    unseen.note([unseen.ONLY_WORDS] if messages[-1].get("role") == "user" and is_about_a_photo else [])
 
 
 def expand_attachments(messages: list[dict], look_keep_alive=0) -> tuple[list[dict], bool]:

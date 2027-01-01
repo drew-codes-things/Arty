@@ -562,7 +562,7 @@ class PcReplies(LeaseFixture):
                    unittest.mock.patch.object(main_calls, "read_main", return_value=None),
                    unittest.mock.patch.object(agent_loop, "current_context", return_value=""),
                    unittest.mock.patch.object(agent_loop, "system_prompt", return_value=""),
-                   unittest.mock.patch.object(policy, "select_tools", side_effect=lambda tools, *args, **kwargs: tools),
+                   unittest.mock.patch.object(policy, "tools_of_groups", side_effect=lambda tools, *args, **kwargs: tools),
                    unittest.mock.patch.object(pc_turn, "RENEW_EVERY_SECONDS", 0.05),
                    unittest.mock.patch.object(background_tasks.store, "claim_next_task", self.claim)]
         for patch in patches:

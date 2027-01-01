@@ -39,6 +39,7 @@ MAX_EVENT_MINUTES = MAX_DAYS * 24 * 60
 SUB_DAILY_REPEAT = ("calendar events repeat daily, weekly, monthly or yearly; for every few minutes or hours, "
                     "set a reminder instead")
 WHICH_REPEAT = "it repeats more than once a day, so I can't tell which of its times becomes {clock}. Ask the user on which days and at what time it should repeat"
+WHICH_DAY_MOVES = "it repeats on more than one day of the week, so I can't tell which of them becomes {day}. Ask the user on which days and at what time it should repeat"
 
 MONTHS = {name: number for number, names in enumerate(
     [("jan", "january"), ("feb", "february"), ("mar", "march"), ("apr", "april"), ("may",), ("jun", "june"),
@@ -53,6 +54,8 @@ ROUND_THE_CLOCK = "24/7"
 LEAP_YEAR_SEARCH = 8
 DAY_OF_MONTH = re.compile(r"\bthe (\d{1,2})(?:st|nd|rd|th)\b", re.I)  # "the 25th": the next one
 ISO_DATE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+ON_WEEKDAYS = re.compile(r"\d+ \d+ \* \* (?P<days>\d(?:[,-]\d)*)")
+ALL_DAY = re.compile(r"\b(?:all|whole|full)[ -]day\b", re.I)
 TWO_DAYS_AHEAD = re.compile(r"\bday after (?:tomorrow|tmrw)\b", re.I)
 REPEATING = re.compile(r"\b(every|daily|weekdays|weekends|yearly|annually|(?:mon|tues|wednes|thurs|fri|satur|sun)days)\b", re.I)
 
@@ -268,6 +271,14 @@ def repeated_at(clock: datetime, event: dict, now: datetime) -> tuple[datetime, 
     return timing.next_run(repeat, max(now, first_day - timedelta(minutes=1))), False, repeat
 
 
+def on_another_weekday(start: datetime, all_day: bool, event: dict, now: datetime) -> tuple[datetime, bool, str]:
+    if not ON_WEEKDAYS.fullmatch(event["repeat"])["days"].isdigit():
+        raise ValueError(WHICH_DAY_MOVES.format(day=f"{start:%A}"))
+    on_that_day = {**event, "repeat": f"{start.minute} {start.hour} * * {start.isoweekday() % timing.DAYS_IN_WEEK}"}
+    first, _, repeat = repeated_at(start, on_that_day, now)
+    return first, all_day, repeat
+
+
 def on_the_events_day(clock: datetime, starts: datetime, now: datetime) -> datetime:
     is_the_midnight_after_it = clock.hour == MIDNIGHT_HOUR and starts.hour != MIDNIGHT_HOUR
     moved = datetime.combine(starts.date() + timedelta(days=is_the_midnight_after_it), clock.time().replace(second=0, microsecond=0))
@@ -278,7 +289,11 @@ def on_the_events_day(clock: datetime, starts: datetime, now: datetime) -> datet
 
 def moved_to(when: str, event: dict, now: datetime) -> tuple[datetime, bool, str | None]:
     start, all_day, repeat = parse_when(when, now)
+    if all_day and not event["all_day"] and not ALL_DAY.search(when):
+        start, all_day, repeat = parse_when(f"{when} at {datetime.fromtimestamp(event['starts']):%H:%M}", now)
     spoken = spoken_time.read(timing.in_plain_words(when.strip()))
+    if repeat is None and ON_WEEKDAYS.fullmatch(event["repeat"] or "") and is_a_bare_weekday(timing.in_plain_words(when.strip()), now.date()):
+        return on_another_weekday(start, all_day, event, now)
     if spoken is None or not spoken.names_only_a_clock():
         return start, all_day, repeat
     if event["repeat"]:

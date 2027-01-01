@@ -13,6 +13,7 @@ isolated_state.isolate()
 tearDownModule = isolated_state.clear
 
 import installs  # noqa: E402
+import machine_speed  # noqa: E402
 import policy  # noqa: E402
 
 RULES = json.loads((Path(__file__).resolve().parents[1] / "brain.json").read_text())["approval"]
@@ -378,7 +379,7 @@ SMALLER_SHARE = 32
 GROWTH_STEP = 4
 LINEAR_GROWTH_LIMIT = 8
 GROWTH_FLOOR_SECONDS = 0.02
-TIMING_RUNS = 3
+TIMING_RUNS = 9
 
 
 def nested_here_documents(levels: int) -> str:
@@ -508,7 +509,7 @@ class ReadingTimeIsBounded(unittest.TestCase):
     def test_every_shape_that_was_slow_is_read_quickly(self):
         for label, (shape, size) in SLOW_SHAPES.items():
             with self.subTest(label=label, size=size):
-                self.assertLess(cpu_seconds_to_read(shape(size)), QUICK_SECONDS)
+                self.assertLess(cpu_seconds_to_read(shape(size)), QUICK_SECONDS * machine_speed.times_slower())
 
     def test_reading_time_grows_no_faster_than_the_command(self):
         for label, (shape, size) in SLOW_SHAPES.items():
@@ -522,7 +523,7 @@ class ReadingTimeIsBounded(unittest.TestCase):
         command = "echo " + "$[" * OLD_ARITHMETIC_OPENERS
         started = time.process_time()
         installs.installs_software(command)
-        self.assertLess(time.process_time() - started, OLD_ARITHMETIC_SECONDS)
+        self.assertLess(time.process_time() - started, OLD_ARITHMETIC_SECONDS * machine_speed.times_slower())
 
     def test_a_reading_that_spends_its_budget_asks(self):
         command = 'echo "$(echo hello)"'

@@ -12,6 +12,7 @@ import address_check
 import app_actions
 import command_addresses
 import file_loss
+import home_assistant
 import known_tools
 import memory_control
 import memory_recall
@@ -42,7 +43,8 @@ WHY_START = " (I always ask here, because this chat has read "
 WHY_MIDDLE = " and also holds "
 WHY_END = ", so someone else's words could be steering where your private things go)"
 WHY_END_ALONE = ", so someone else's words could be behind this)"
-WHY = re.compile(re.escape(WHY_START) + r"[A-Za-z',\- ]+(?:" + re.escape(WHY_END) + "|" + re.escape(WHY_END_ALONE) + ")$")
+AT_HOME = " (I always ask before changing your home)"
+WHY = re.compile("(?:" + re.escape(WHY_START) + r"[A-Za-z',\- ]+(?:" + re.escape(WHY_END) + "|" + re.escape(WHY_END_ALONE) + ")|" + re.escape(AT_HOME) + ")$")
 SOURCES_START = " (where this comes from: "
 SOURCES = re.compile(re.escape(SOURCES_START) + r"(?P<listed>[^()]*)\)$")
 SOMETHING_READ = "something from outside"
@@ -784,6 +786,10 @@ def is_auto_ask(card: str | None) -> bool:
 
 def without_why(card: str | None) -> str | None:
     return SOURCES.sub("", WHY.sub("", card)) if is_auto_ask(card) else card
+
+
+def in_the_words_for(name: str, card: str | None) -> str | None:
+    return WHY.sub(AT_HOME, card) if card and name in home_assistant.ASKS_FIRST else card
 
 
 def with_what_was_seen(card: str | None, seen: str, first: str = "") -> str | None:

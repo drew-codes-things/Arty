@@ -130,13 +130,14 @@ def names_a_day(when: str) -> bool:
 
 
 def clock_kept(first: spoken_time.Spoken, part: str, wakes: bool) -> str:
-    if first.clock is None or first.is_open() and (wakes or not part):
+    if first.clock is None or first.is_open() and not part:
         return clock_as_said(first.clock) if first.clock else ""
     hours = spoken_time.PART_HOURS.get(part, range(24))
     offered, read_anew = first.at(), first.clock.in_part(part)
     if offered[0] in hours:
         return "{:02d}:{:02d}".format(*offered)
-    return "{:02d}:{:02d}".format(*read_anew) if read_anew[0] in hours and read_anew[0] >= FIRST_WAKING_HOUR else ""
+    may_be_at_night = first.is_open() and wakes or first.clock.hour == timing.NOON_HOUR and not first.part
+    return "{:02d}:{:02d}".format(*read_anew) if read_anew[0] in hours and (may_be_at_night or read_anew[0] >= FIRST_WAKING_HOUR) else ""
 
 
 def day_with(day: str, part: str) -> str:

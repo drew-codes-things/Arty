@@ -120,6 +120,42 @@ class AnAppointmentIsMovedToTheTimeSaid(Beside):
             with self.subTest(day=day, repeat=repeat):
                 self.assertEqual(calendar_feed.moved_to("4pm", {"starts": day.timestamp(), "repeat": repeat}, now), (moved, False, goes_on))
 
+    def test_a_weekly_event_moved_to_another_weekday_goes_on_there(self):
+        now = datetime(2026, 12, 30, 9, 0)
+        for day, when, moved, is_all_day, goes_on in (
+                (datetime(2026, 12, 7, 15, 0), "Friday at 4pm", datetime(2027, 1, 1, 16, 0), False, "0 16 * * 5"),
+                (datetime(2026, 12, 7, 15, 0), "sunday 9:30", datetime(2027, 1, 3, 9, 30), False, "30 9 * * 0"),
+                (datetime(2026, 12, 7, 15, 0), "friday night at 1", datetime(2027, 1, 2, 1, 0), False, "0 1 * * 6"),
+                (datetime(2027, 3, 1, 15, 0), "on Friday at 4pm", datetime(2027, 3, 5, 16, 0), False, "0 16 * * 5"),
+                (datetime(2026, 12, 7, 0, 0), "Friday", datetime(2027, 1, 1, 0, 0), True, "0 0 * * 5")):
+            with self.subTest(day=day, when=when):
+                event = {"starts": day.timestamp(), "repeat": f"0 {day.hour} * * 1", "all_day": is_all_day}
+                self.assertEqual(calendar_feed.moved_to(when, event, now), (moved, is_all_day, goes_on))
+
+    def test_only_a_weekly_event_goes_on_on_the_weekday_named(self):
+        now, day = datetime(2026, 12, 30, 9, 0), datetime(2027, 3, 1, 15, 0)
+        friday = datetime(2027, 1, 1, 16, 0)
+        for repeat, when, moved, goes_on in (
+                ("0 15 * * 1", "Friday at 4pm", datetime(2027, 3, 5, 16, 0), "0 16 * * 5"), ("0 15 * * 1", "every Friday at 4pm", friday, "0 16 * * 5"),
+                ("0 15 * * 1,3", "every Friday at 4pm", friday, "0 16 * * 5"), ("0 15 * * *", "Friday at 4pm", friday, None), ("0 15 1 * *", "Friday at 4pm", friday, None),
+                ("0 15 1 3 *", "Friday at 4pm", friday, None), ("0 8,20 * * 1", "Friday at 4pm", friday, None)):
+            with self.subTest(repeat=repeat, when=when):
+                self.assertEqual(calendar_feed.moved_to(when, {"starts": day.timestamp(), "repeat": repeat, "all_day": False}, now), (moved, False, goes_on))
+
+    def test_an_event_lasts_all_day_only_when_that_is_said(self):
+        now, day, friday = datetime(2026, 12, 30, 9, 0), datetime(2027, 3, 1, 15, 0), datetime(2027, 1, 1)
+        for when, moved, is_all_day in (("Friday all day", friday, True), ("the whole day on Friday", friday, True), ("Friday, full day", friday, True), ("Friday ALL-DAY", friday, True), ("Friday", friday.replace(hour=15), False)):
+            with self.subTest(when=when):
+                self.assertEqual(calendar_feed.moved_to(when, {"starts": day.timestamp(), "repeat": None, "all_day": False}, now), (moved, is_all_day, None))
+
+    def test_an_event_on_several_weekdays_is_left_when_one_day_is_named(self):
+        starts = datetime.now().timestamp() + 3600
+        for repeat in ("0 10 * * 1,3", "0 10 * * 1-5"):
+            event = store.add_event("Gym", starts, starts + 600, False, repeat)
+            with self.subTest(repeat=repeat):
+                self.assertIn("Ask the user on which days and at what time", calendar_feed.change(event["id"], when="Friday at 4pm"))
+                self.assertEqual(store.get_event(event["id"]), event)
+
     def test_a_weekly_event_is_still_weekly_after_the_tool(self):
         starts = (datetime.now() + timedelta(days=3)).replace(hour=10, minute=0, second=0, microsecond=0)
         event = store.add_event("Choir", starts.timestamp(), starts.timestamp() + 5400, False, f"0 10 * * {starts.isoweekday() % 7}")
@@ -127,6 +163,29 @@ class AnAppointmentIsMovedToTheTimeSaid(Beside):
         kept = store.get_event(event["id"])
         self.assertEqual((kept["starts"], kept["ends"] - kept["starts"], kept["repeat"]),
                          (starts.replace(hour=16).timestamp(), 5400, f"0 16 * * {starts.isoweekday() % 7}"))
+
+    def test_a_move_that_names_only_a_day_keeps_the_time_and_the_length(self):
+        starts = (datetime.now() + timedelta(days=3)).replace(hour=15, minute=20, second=0, microsecond=0)
+        weekly = f"20 15 * * {starts.isoweekday() % 7}"
+        later = starts + timedelta(days=2)
+        day, goes_on_there = f"{later:%A}", f"20 15 * * {later.isoweekday() % 7}"
+        in_ten_days = starts + timedelta(days=7)
+        for repeat, when, moved, goes_on in (
+                (None, day, later, None), (weekly, day, later, goes_on_there), (weekly, f"every {day}", later, goes_on_there),
+                (None, f"{in_ten_days:%Y-%m-%d}", in_ten_days, None), (None, f"{in_ten_days:%d %b}", in_ten_days, None),
+                (None, "tomorrow", starts - timedelta(days=2), None), (None, "tomorrow at 9am", (starts - timedelta(days=2)).replace(hour=9, minute=0), None)):
+            with self.subTest(repeat=repeat, when=when):
+                event = store.add_event("Choir", starts.timestamp(), starts.timestamp() + 5400, False, repeat)
+                calendar_feed.change(event["id"], when=when)
+                kept = store.get_event(event["id"])
+                self.assertEqual((datetime.fromtimestamp(kept["starts"]), kept["ends"] - kept["starts"], kept["all_day"], kept["repeat"]), (moved, 5400, 0, goes_on))
+
+    def test_an_all_day_event_moved_to_a_day_stays_all_day(self):
+        starts = (datetime.now() + timedelta(days=3)).replace(hour=0, minute=0, second=0, microsecond=0)
+        event = store.add_event("Fair", starts.timestamp(), starts.timestamp() + 86400, True, None)
+        calendar_feed.change(event["id"], when="tomorrow")
+        kept = store.get_event(event["id"])
+        self.assertEqual((datetime.fromtimestamp(kept["starts"]), kept["ends"] - kept["starts"], kept["all_day"]), (starts - timedelta(days=2), 86400, 1))
 
     def test_an_event_of_several_times_a_day_is_left_and_the_answer_says_what_to_ask(self):
         starts = datetime.now().timestamp() + 3600

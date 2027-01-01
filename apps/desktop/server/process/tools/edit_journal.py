@@ -564,7 +564,8 @@ def apply_plan(task, plans):
             changed = _carried_out(plan)
         except OSError as error:
             problems += 1
-            lines.append(f"- {plan.path}: not undone, nothing was changed in it ({_reason(error)})")
+            state = "" if isinstance(error, restore_points.StoppedPartway) else ", nothing was changed in it"
+            lines.append(f"- {plan.path}: not undone{state} ({_reason(error)})")
             continue
         if changed:
             _mark(task["id"], plan.steps, UNDONE)

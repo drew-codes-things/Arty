@@ -602,6 +602,25 @@ class SecondLooks(CheckUps):
         self.check(slips_late)
         self.assertEqual((self.level(MAIN), self.level(MAIN, model_levels.ANSWER_READING)), (model_levels.TRUSTED, model_levels.ASSISTED))
 
+    def test_a_slip_elsewhere_during_the_check_up_leaves_a_perfect_result_alone(self):
+        self.check(self.weak)
+        self.assertEqual(model_levels.models_in_doubt(), {model_levels.plain_name(MAIN)})
+
+        def slips_elsewhere(model, messages, **rest):
+            if NEXT_MONDAY in messages[-1]["content"] and self.level(MAIN, model_levels.TOOL_REPAIR) != model_levels.STRICT:
+                model_levels.drop(MAIN, model_levels.TOOL_REPAIR, model_levels.REPAIRED_A_CALL)
+            return perfect(model, messages, **rest)
+        self.check(slips_elsewhere)
+        self.assertEqual((self.level(MAIN), self.level(MAIN, model_levels.TOOL_REPAIR)), (model_levels.TRUSTED, model_levels.STRICT))
+
+    def test_a_drop_nobody_counted_holds_a_perfect_result_when_no_time_had_run_out(self):
+        feature = model_levels.DATES_AND_NUMBERS
+        self.check(perfect)
+        earlier, before = model_levels.entry_of(MAIN), model_levels.saved_levels(MAIN)
+        model_levels.drop(MAIN, feature, model_levels.CORRECTED_BY_THE_OWNER)
+        model_levels.save_check_up(MAIN, earlier["digest"], earlier["scores"], time.time(), levels_before=before)
+        self.assertEqual((before[feature], self.level(MAIN, feature)), (model_levels.TRUSTED, model_levels.ASSISTED))
+
     def test_a_second_look_the_owner_asked_for_raises_what_a_slip_took(self):
         feature = model_levels.DATES_AND_NUMBERS
         self.check(perfect)

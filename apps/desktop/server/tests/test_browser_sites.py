@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 import arty_server
 from process import browser, brain, config, confirm
-from process.tools import registry
+from process.tools import registry, trusted_projects
 
 TABS = {"tabs": [{"id": 3, "active": False, "title": "Bank of Example: balance", "url": "https://bank.example/account?id=991"},
                  {"id": 7, "active": True, "title": "Shop", "url": "https://shop.example/basket"}]}
@@ -142,3 +142,14 @@ def test_the_app_can_list_and_forget_allowed_sites(sites):
     forgot = client.post("/browser/sites/forget", headers=token, json={"site": "bank.example"})
     assert forgot.json() == {"sites": ["shop.example"]}
     assert client.get("/browser/sites").status_code == 403
+
+
+def test_the_app_can_list_and_forget_projects_with_a_yes(tmp_path):
+    trusted_projects.allow({"/made/up/app": {}, "/made/up/other": {}})
+    client = TestClient(arty_server.app, base_url="http://127.0.0.1:8765")
+    token = {"X-Arty-Token": arty_server.TOKEN}
+    assert client.get("/projects/allowed", headers=token).json() == {"projects": ["/made/up/app", "/made/up/other"]}
+    forgot = client.post("/projects/allowed/forget", headers=token, json={"folder": "/made/up/app"})
+    assert forgot.json() == {"projects": ["/made/up/other"]}
+    assert set(trusted_projects.folders()) == {"/made/up/other"}
+    assert client.get("/projects/allowed").status_code == 403

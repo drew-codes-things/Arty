@@ -12,8 +12,12 @@ data class ScreenReport(val app: AppFacts, val stepsDone: Int, val steps: Int, v
                         val shown: ScreenSeen? = null) {
     val isFinished: Boolean get() = whyItEnded == null
 
-    fun inTheChat(): String =
-        if (isFinished) "The steps in ${app.shownLabel} are done." else "The steps in ${app.shownLabel} stopped after $stepsDone of $steps. $whyItEnded"
+    fun inTheChat(): String = when {
+        steps == 0 && isFinished -> "I read the screen in ${app.shownLabel}."
+        steps == 0 -> "I didn't finish reading the screen in ${app.shownLabel}, and I pressed nothing. ${if (whyItEnded == ScreenWatch.SECRET) ScreenWatch.LOOKS_SECRET else whyItEnded}"
+        isFinished -> "The steps in ${app.shownLabel} are done."
+        else -> "The steps in ${app.shownLabel} stopped after $stepsDone of $steps. $whyItEnded"
+    }
 
     fun note(reading: Long? = null): String = (listOfNotNull(NOTE_HEADING, "App: ${app.shownLabel} (${app.packageName})", reading?.let { "Reading: $it" }) + lines).joinToString("\n", "<screen>\n", "\n</screen>")
 

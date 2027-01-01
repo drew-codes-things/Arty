@@ -29,6 +29,7 @@ const NO_CAMERA = "Arty can't use the camera here. Allow camera access for Arty 
 const OVER_BY_ITSELF = "The live camera ended by itself. Press Live to start it again.";
 const LOST = "The live camera ended because Arty couldn't be reached.";
 const TAKEN_AWAY = "The live camera ended because something else took the camera.";
+export const MODEL_CANT_SEE = "This model can't see, so the live camera doesn't work with it.";
 const CANT_LOOK = "The AI model on Arty's server can't look at pictures, so the live camera can't start.";
 
 export function questionLines(view) {
@@ -285,6 +286,7 @@ export class LiveCamera {
       if (this.run !== run) return null;
       run.heardAt = this.now();
       run.endsAt = Math.min(run.endsAt, this.now() + answer.seconds_left * MS_PER_SECOND);
+      if (answer.send_again) run.seen = null;
       if (answer.said) this.onSaid(answer.said, run.chat);
       return answer;
     } catch (error) {
@@ -299,6 +301,10 @@ export class LiveCamera {
     if (this.wanted?.chat !== chat) this.wanted = null;
     if (this.isOn() && this.run.chat !== chat) this.stop();
     if (this.asking) this.dismiss();
+  }
+
+  keepToModel(canWatch) {
+    if (!canWatch) this.stop(MODEL_CANT_SEE);
   }
 
   async tellStopped(run) {

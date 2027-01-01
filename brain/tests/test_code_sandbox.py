@@ -271,7 +271,7 @@ def run_coding_turn(replies, verdicts, question=QUESTION, draft=None, runner=RUN
             unittest.mock.patch.object(brain.models, "find", return_value=None), \
             unittest.mock.patch("agent_loop.system_prompt", return_value=""), \
             unittest.mock.patch("agent_loop.current_context", return_value=""), \
-            unittest.mock.patch.object(brain.policy, "select_tools", side_effect=lambda tools, *args, **kwargs: tools), \
+            unittest.mock.patch.object(brain.policy, "tools_of_groups", side_effect=lambda tools, *args, **kwargs: tools), \
             unittest.mock.patch.object(settings, "CODE_RUNNER_URL", runner), \
             unittest.mock.patch.object(code_sandbox, "post_check", side_effect=checked):
         outcome = brain.run_agent({"model": "m"}, state, run=brain.AgentRun(draft=draft))
@@ -290,7 +290,7 @@ def client_tool_round(reply, agent):
             unittest.mock.patch.object(brain.models, "find", return_value=None), \
             unittest.mock.patch("agent_loop.system_prompt", return_value=""), \
             unittest.mock.patch("agent_loop.current_context", return_value=""), \
-            unittest.mock.patch.object(brain.policy, "select_tools", side_effect=lambda tools, *args, **kwargs: tools):
+            unittest.mock.patch.object(brain.policy, "tools_of_groups", side_effect=lambda tools, *args, **kwargs: tools):
         outcome = brain.run_agent({"model": "m"}, state, run=brain.AgentRun(client_tools=[client_tool("computer_read_file")],
                                                                             agent=agent))
     return outcome["status"], outcome.get("content") or ""

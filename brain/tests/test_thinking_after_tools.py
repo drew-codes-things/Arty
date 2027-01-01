@@ -72,7 +72,7 @@ def hub_turn(case, tool, arguments, thinking, request="tell me what's in it"):
             unittest.mock.patch.object(connections, "http_json", side_effect=engine), \
             unittest.mock.patch.object(auto_ask, "is_a_plain_order", return_value=True), \
             unittest.mock.patch.object(owner_named, "names_the_tool_and_its_inputs", return_value=True), \
-            unittest.mock.patch.object(brain.policy, "select_tools", side_effect=lambda tools, *a, **k: tools):
+            unittest.mock.patch.object(brain.policy, "tools_of_groups", side_effect=lambda tools, *a, **k: tools):
         brain.run_turn(asked(request), "Arty", thinking=thinking)
     case.assertEqual([name for name, _ in hub.calls], [tool])
     return thinking_asked(engine.bodies)
@@ -124,7 +124,7 @@ def email_turn(case, emails, *replies, tool=EMAIL_TOOL):
     with with_config(lookups=[{**EMAIL_LOOKUP, "tool": tool}]), \
             unittest.mock.patch.object(brain, "look_up_first", native_calls.look_up_first), \
             unittest.mock.patch.object(connections, "hub", hub), \
-            unittest.mock.patch.object(brain.policy, "select_tools", side_effect=lambda tools, *a, **k: tools), \
+            unittest.mock.patch.object(brain.policy, "tools_of_groups", side_effect=lambda tools, *a, **k: tools), \
             unittest.mock.patch.object(connections, "http_json", side_effect=engine):
         brain.run_turn(asked(CHECK_EMAIL), "Arty", thinking=True)
     case.assertEqual(hub.calls[:1], [tool])

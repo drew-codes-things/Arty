@@ -147,9 +147,11 @@ can do, Arty can work another app through its screen: read it, tap, type, scroll
 - No app is ticked at first. In an app that isn't ticked, Arty reads nothing and presses nothing.
 - Only you can tick an app, on the phone. No chat message, card or server setting can do it.
 - Banks, wallets, payment, password and sign-in code apps, app stores, Android's settings and Arty itself can't be
-  ticked, so they aren't on the list. Arty finds them by name, and by asking Android which apps offer tap-to-pay, fill in
-  passwords, open payment or sign-in code links, or act as a store. A bank with an unusual name can still show up:
-  don't tick it.
+  ticked, so they aren't on the list. Nor can apps for government, tax, identity, credit scores, insurance, pensions or
+  investing, private vaults, terminals, remote control, VPN or device management. Arty finds them by name, and by asking
+  Android which apps offer tap-to-pay or a VPN, fill in passwords, open payment, sign-in code, identity or remote computer
+  links, manage the phone, or act as a store. An app that is blocked later loses its tick. One with an unusual name can
+  still show up: don't tick it.
 - A browser can be ticked only after a warning, because it can show any website, your bank's too.
 - While the switch is on, the names of the ticked apps go to your Arty with each message, so it knows what it may ask for.
 

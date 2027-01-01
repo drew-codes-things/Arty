@@ -52,7 +52,7 @@ def run_chat(replies, names=(WEB_SEARCH, WEB_FETCH, FILE_READ, CLOCK), looked_up
             unittest.mock.patch.object(brain.models, "find", return_value=None), \
             unittest.mock.patch.object(agent_loop, "system_prompt", return_value=""), \
             unittest.mock.patch.object(agent_loop, "current_context", return_value=""), \
-            unittest.mock.patch.object(brain.policy, "select_tools", side_effect=lambda tools, *args, **kwargs: tools):
+            unittest.mock.patch.object(brain.policy, "tools_of_groups", side_effect=lambda tools, *args, **kwargs: tools):
         brain.run_agent({"model": "m", "approval": RULES, "think": True}, state, run=brain.AgentRun(looked_up=looked_up))
     return thinking_asked(engine)
 

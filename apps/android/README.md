@@ -31,6 +31,9 @@ It comes in two builds from the same code:
 
 Both can be installed side by side.
 
+Each APK is for one type of processor. The ones above are for `arm64-v8a`, nearly every phone since about 2017. An older 32 bit phone refuses them and needs
+the `armeabi-v7a` build of the same version, `release/Arty-<version>-armeabi-v7a.apk`.
+
 ---
 
 ## How It Works
@@ -169,6 +172,8 @@ internet, a fake server on another Wi-Fi could pass the challenge on to the real
   exact words. A card works only the screen it was made from, once and for five minutes. Screens with an amount of money are
   only read; screens about paying, ordering, sending money, passwords or codes are always refused
   ([docs/connecting-a-phone.md](../../docs/connecting-a-phone.md#letting-arty-work-other-apps-android)).
+- **Hey Arty** (under More) - off by default, never tried on a real phone. The phone listens by itself for "Hey Arty" and then starts the same
+  voice request as the microphone button. See [Hey Arty](#hey-arty).
 - **Take a photo** - in the paperclip menu, or the **Take a photo** button Arty shows when you ask it to use the
   camera. The phone's own camera app opens. Android asks once whether Arty may use the camera, because the live camera
   needs that permission and Android then wants it for this too; the photo comes back into the message
@@ -179,6 +184,39 @@ internet, a fake server on another Wi-Fi could pass the challenge on to the real
   something outside Arty comes over the page. Pictures stay in memory.
 - **Share to Arty** - send text or files to Arty from any other app.
 - **Widget and quick tile** - talk to or call Arty without opening the app.
+
+---
+
+## Hey Arty
+
+With the switch on, a microphone service listens for the name. All of that happens on the phone, and no sound is stored or logged.
+
+- **What it hears with** - the room assistant's own model ([voice/models/hey-arty](../../voice/README.md#the-hey-arty-spotter)), copied into the app
+  when it is built, with the same sums in Kotlin (`WakeSpotter` in `core/`). A cheap check of loudness and voice (`SpeechGate`) runs all the time, the
+  model only while somebody speaks. The room assistant checks the words again with whisper; the phone can't, so the name counts only when two
+  windows in a row agree. It can still wake by mistake, for example at "Hey Archie".
+- **What happens then** - with Arty on the screen the voice window opens. Otherwise Android doesn't let an app open itself, so a notification with a
+  sound comes, and a tap on it opens the voice window. Help in danger and stop words work as after a tap on the microphone, as it is the same request.
+- **When it pauses** - during calls, while another app records, while Arty speaks or is in a call with you, while ArtyBox is open, and on battery saver.
+- **Never without a visible sign** - it listens only while Android lets Arty show the notification for it. With Arty's notifications or its kind for listening
+  off, it doesn't start, says why and has a button to the setting. Turned off while it listens, it stops within seconds. Android 14 and later let you swipe the
+  notification away; Arty then posts it again at once. To end the listening, use **Stop listening** or the switch.
+- **When it doesn't listen** - Android 14 and later let a microphone service start only while the app is open. After a restart of the phone, an update of the app or when
+  Android ended the service, a notification says that it doesn't listen until you open Arty once.
+- **Only my voice** - optional, off until you taught it five sentences, the same check and limits as in [Arty Desktop](../desktop/README.md). The name alone is too short
+  to tell a voice, so say it in a sentence of two seconds or more. If it isn't sure or can't check, it says so and doesn't start. The microphone
+  button isn't checked. The phone can't check that you read the right words while you teach it.
+- **The voice model** (29 MB) isn't in the app. A tap on the page fetches it from your own Arty, if the brain has one ([setting and route](../../docs/API.md#voice-model-for-the-phone)).
+  The page shows the size and whether the phone is on Wi-Fi first. The app keeps the file only if size and SHA-256 are right, goes on where a broken
+  download stopped, and can delete it again. You can also pick the file by hand: `bash voice/fetch-models.sh --voice-id <folder>` fetches it on a computer.
+- **What it costs** - battery on a phone hasn't been measured; the microphone stays open and keeps the phone from sleeping deeply. On a laptop an hour of
+  quiet takes about 0.1 seconds of processor time and an hour of unbroken talk about 40 seconds. A phone needs more: an estimate, not a measurement.
+- **Size** - each app holds the library for one type of processor. For `arm64-v8a` the download is 21.2 MB (5.3 MB without this feature) and takes 57.6 MB on the
+  phone, because Android unpacks the library; about 52 MB of that is for "Hey Arty". Storing the library unpacked in the app would make both 43.8 MB, which is more in
+  sum. For `armeabi-v7a` it is 19.9 and 45.8 MB. Measured on the built files, not on a phone. Android adds some of its own for every app.
+- **The library** - ONNX Runtime for Android. As delivered it loads itself at every start of an app and reports usage to its maker. The app's manifest takes that
+  part out and the code switches it off as well, so the library is loaded only once the switch is on and sends nothing.
+- **Licences** - [NOTICE](NOTICE) and the [notices of the library's parts](licences/onnxruntime-1.32.0-ThirdPartyNotices.txt), both also at the end of the page in the app.
 
 ---
 
@@ -202,8 +240,9 @@ Android 9 (API 28) or newer.
 ./gradlew :app:assemblePersonalDebug      # app.arty.debug, installs alongside the release build
 ```
 
-The APKs land in `app/build/outputs/apk/<build>/release/`; copy them to `release/` (which isn't committed), naming the
-shareable one after its version, e.g. `Arty-1.9.0.apk`.
+Each release build makes two APKs in `app/build/outputs/apk/<build>/release/`: `app-<build>-release.apk` for `arm64-v8a`, and
+`app-<build>-armeabi-v7a-release.apk` for older 32 bit phones. Copy them to `release/` (which isn't committed), naming the
+shareable ones after their version, e.g. `Arty-1.9.0.apk` and `Arty-1.9.0-armeabi-v7a.apk`. A debug build is one APK for every processor.
 
 The personal build reads its details from `~/.arty-android.properties` (mode 600), never from this repo:
 

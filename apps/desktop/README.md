@@ -116,7 +116,62 @@ itself and [Arty for your browser](../../extensions/browser/README.md).
   `$SHELL` as whole words, `My\ Files` and `[ -f x ]` (or `-d`, `-e`) are plain too. On Windows `\` separates
   folders, and `%`, `^`, `$`, `[ ]` and .NET calls aren't plain. A line shows the card if it isn't plain, reads a
   whole folder with a private file in it (`grep -r`, `rg`, `diff a b`, `gci | gc`), or runs something that may print
-  variables or keys (`npm run` with an unusual script name, `systemctl show`, `gci env:`). Names are judged first
+  variables or keys (`npm run` with an unusual script name, `systemctl show`, `gci env:`). `npm`, `yarn` and `pnpm`
+  run alone only as the name, a verb and flags from a short list (`npm run build`, `npm ls --depth=0`); `npx`, `bun`,
+  `corepack` and every other flag ask. `npm run build`, `npm test` and the like also need every step in `package.json`,
+  `pre` and `post` steps included, to be a line that would run alone when typed. A project's own tools (`npm test`,
+  `vite`, `jest`, `eslint`, `tsc`, `pytest`, `make`, `cargo test`, `go test`, `dotnet build` and a few more, the list is in `project_tools.py`)
+  run code out of the project, so the first such line in a project asks **Run this project's own tools?** Only a yes to that very question is
+  remembered; every other yes, also one on a linked app's card, covers its one line. It counts for that project (the folder with `.git`, or else the nearest one with a `package.json`, `pyproject.toml`, `Makefile` or the like, never the home
+  folder itself). After it they run alone, but only when every word of the line is known: the tool, words and flags from its short list,
+  numbers, and plainly written names inside the project. A wildcard, a link that leads out, a flag that names a settings file (except `tsc -p`), a plugin, a
+  reporter or a place to write, or any other word asks. Once Arty has written a file in the project, or in a folder above it where
+  such tools look (`~/prettier.config.js`, `~/node_modules`), or undone a change there, it asks again. The same goes for the folders the tools themselves are in:
+  `~/.pyenv`, `~/.nvm`, `~/.local/share/pnpm`, `~/.local/bin` and `~/.local/lib`, those of uv, pipx, mise, asdf, Volta, cargo and rustup, every folder on the `PATH`, and the Python behind a
+  virtual environment at the top of the project. Arty compares those in the home folder, and that Python, before and after each command you allowed, and asks again if anything in
+  them changed, whatever folder the command ran in. What a command leaves running and changes later goes unnoticed, as does what a line that needed no question changes there. With the yes Arty keeps where git
+  stood and which folder it was. It asks again once a pull, switch, merge, rebase, reset, stash or `npm install` brought other
+  files, also one you typed yourself, or once another folder lies in its place. A commit changes no file and keeps the yes. So do a line
+  that only lists or reads and a `git push` that starts no hook. Some changes of your own go unnoticed, and the yes stays: files you edit, add or
+  delete yourself, `git checkout` or `git restore` of single files, `git clean`, a `git merge --squash` you commit before Arty looks again, a pull or
+  switch in a repository inside the project, an install by anything but `npm`, `yarn` or `pnpm` (such as `pip`), and any change to files outside that
+  a link in the project leads to (`npm link`), Arty's included. If such files aren't yours, take the yes back first. A folder inside the project with
+  a `package.json` or the like of its own is another project. So is one outside the folder that a project file points to: a path dependency, `replace`
+  in `go.mod`, `use` in `go.work`, `file:` and `link:` in `package.json`, or a workspace, also one that lies in a folder above. A project file that can't be read or
+  understood counts as if it did. The card lists up to five of those the project holds, each name in quotes and cut at 80 characters. The yes for the outer project
+  then covers only lines that name nothing: `pytest`, `cargo test`, `npm test`, `go test ./...`, also with options that take no value or whose value is a
+  number or one of the tool's own words (`pytest --tb=short`, `make -j 8`). A file or folder in the project runs alone too (`pytest tests`, `python -m unittest mypkg` with
+  the package there or under `src`, a link by where it leads); one inside another project needs that project's yes as well, and a folder around one
+  is covered. Any other name, filter or value asks each time (`cargo test -p x`, `pytest -k x`). Tools don't always read a name as a
+  path: `cargo test -p x` runs alone when a folder `x` lies there, also if another project is called `x`, so `cargo test -p tests` runs alone in most projects.
+  A script in `package.json` may name what it likes. What a build tool wrote is no other project: a folder called `.next`, `target`, `build`, `dist`, `out`, `node_modules`,
+  `.tox`, `.nox`, `.venv`, `venv`, `env`, `__pycache__` or `coverage` that git ignores, with no `.git` in it and no link in it to a folder of another
+  repository, and that isn't part of a clone inside the project. `~/.pyenv`, `~/.nvm` and `~/.local/share/pnpm` are no other repository, but a clone in them is, and so is
+  a folder link to a place in them with a clone below it.
+  Elsewhere in the project a folder link into another repository counts as another project too, unless the link itself has one of those names. The Python of a
+  virtual environment in the project (`.venv/bin/python -m pytest`) may lie outside it, but not in another project and not if Arty wrote it. It must be in one of the folders of tools above or in one Arty can't change. The line also asks when
+  the environment holds an editable install of anything outside the project, other than from those folders. A `.gitignore`
+  below the top counts only if git tracks it. Git commands ask once Arty wrote one of your git settings files: your own, one that `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` or
+  `XDG_CONFIG_HOME` names, or one they include. Your own git settings count, also those `GIT_CONFIG_GLOBAL` named before Arty started, if that is a file of yours
+  outside the project. Without git, or when git fails or the search takes too long, no folder is output. Output counts too once git
+  tracks something in it or a project file points into it, and a line that names one with a project file in it asks. A workspace pattern that crosses a link
+  counts as leading outside. Without another project inside, names and
+  filters run alone. `python -m unittest` with a module that isn't in the folder or its `src` always asks, as it comes from elsewhere. You can take a yes back
+  under **Chrome sites…** in the tray menu. Package commands also ask when an `.npmrc`, `.yarnrc`,
+  `.yarnrc.yml`, `pnpm-workspace.yaml`, `bunfig.toml` or `package.json` of the project holds anything but ordinary settings
+  (`script-shell`, `yarnPath` or a `packageManager` from an address starts a program), or when there is a `.pnpmfile.cjs`,
+  `package.yaml` or `package.json5`; the person's own files in the home folder don't count. In a line with several commands, whatever shows content or runs a script asks
+  once something before it can change files or the branch (`git pull && git show`, `git pull && pytest`),
+  but `npm run build && npm test` runs alone when each half would. `cd` to one plainly written folder
+  inside the home folder changes nothing: what follows is judged as if typed there (`cd app && cat x`). After a
+  folder that can't be told for certain (`cd $X`, `cd a*`, `cd -`) it asks, and so does a line that goes through a folder that
+  doesn't exist or can't be read (`cd nowhere/..`), or by a bare name while `CDPATH` is set. A line is looked at again right
+  before it runs, and asked about if `package.json` or the branch changed. Git asks when the repository's own settings
+  hold anything but ordinary ones, as `diff.external`, a textconv or a pager starts a program. `git show`, `git diff`,
+  `git log -p` and `git grep` without a file ask in a repository that holds a private file, for older versions also one
+  that was removed since, or when that can't be looked up within the second. Private files are known by their name in any folder and any case (`.env`,
+  `.npmrc`, `.netrc`, `*.key`, `*.pem`, `id_rsa`, `id_work`, `credentials`, `secrets.yml`, `service-account*.json`, everything in `.ssh`
+  or `.aws` and the like, the list is in `private_names.py`; `id_map.py`, `secrets.ts` or a Keynote file such as `slides.key` is none): reading, copying or searching one asks. Names are judged first
   and without a time limit; if looking up wildcards and folders then takes over a second, the card is shown.
   Everything else asks first, and so does any line Arty can't follow: a `$(...)` or backtick, arithmetic, a variable
   or wildcard in a command's name, a quoted or escaped command name, a here-document, `xargs`, `shopt` or `set -o`,
@@ -127,11 +182,9 @@ itself and [Arty for your browser](../../extensions/browser/README.md).
   user, folder, path, shell, language, terminal, display, host name and the line's own loop names), list `git config`
   or `pip config`, read credential keys, remote addresses or `core.sshCommand` from git settings or `git remote -v`,
   read a repository's `.git/config`, `gsettings` password or login keys or `~/.gitconfig`, or reach another program's
-  `/proc` files, even after a `cd`, through a wildcard or through a link, ask first too. Test runners, build tools
-  and `python -m` modules (`pytest`, `npm test`, `make`, `cargo`, `go test` and the like) run without a card only
-  when the folder they run in, and any project folder named on the line, holds no file Arty wrote or changed and no
-  line you allowed there in the last 7 days; after an allowed line Arty notes the files and folders it added or
-  changed in the folders it ran in or named, and after lines that unpack, copy, sync or update from git (`tar`,
+  `/proc` files, even after a `cd`, through a wildcard or through a link, ask first too. `python -m` modules such as
+  `json.tool` ask like a project's tools when the folder holds a file Python would take instead (`json.py`). After an allowed line Arty notes the
+  files and folders it added or changed in the folders it ran in or named, and after lines that unpack, copy, sync or update from git (`tar`,
   `unzip`, `rsync`, `cp`, `patch`, `git pull` and the like, or a script piped into a shell) it also looks four levels
   down and counts a whole top folder as changed when anything inside it changed, or when it has too many entries to
   check. `git` asks inside a folder Arty recorded that way and inside a repository whose git folder isn't a `.git`
@@ -139,10 +192,13 @@ itself and [Arty for your browser](../../extensions/browser/README.md).
   follows git's own search for the repository, skipping a `.git` folder that isn't a real one as git does, but does
   not apply `GIT_CEILING_DIRECTORIES` or `safe.directory`; both only make git stop earlier, and neither has been
   tested with this check. `go` aimed at a package from the internet asks first. After Arty writes your global git
-  settings or the `less` key file, `git`, `less` and `man` ask first. Arty keeps that list in a private file next to
-  its restore points; if the list can't be read or goes missing, they ask. Commands that read or change that file or
+  settings or the `less` key file, `git`, `less` and `man` ask first. Arty keeps that list and the projects with a yes in private files
+  next to its restore points; if one can't be read or goes missing, they ask. Commands that read or change these files or
   the restore points ask first, and Arty's own file tools refuse them. On Windows, PowerShell commands are checked
-  against a list of risky patterns instead, and must be plainly readable too. The card shows the whole command, keeps its line breaks and
+  against a list of risky patterns, must be plainly readable too, and run without a card only when every program is a known reader, a
+  plain listing by `gh`, `kubectl` or `terraform` (never of secrets) or one of a project's own tools, with the same yes. A program typed with its path counts as known only in the system's program folders, never in
+  a temp folder. A place on another machine (`\\server\share`), a device such as `CON`, a stream behind a file's name
+  (`notes.txt:hidden`, `-Stream`), a drive that holds no files (`HKCU:`) and any drive letter but the system's, your home's and those of projects you said yes to ask first, and Arty doesn't look at the other machine before your yes. The card shows the whole command, keeps its line breaks and
   spells out invisible characters. A new card flashes **New question** and ignores clicks, Enter and Space for its
   first second on screen, so keys or a click meant for something else cannot answer it. Commands that name a known
   mouse or keyboard tool (`xdotool`, `ydotool`, `wtype` and the like) or an input device are refused, so typing goes
@@ -170,14 +226,16 @@ itself and [Arty for your browser](../../extensions/browser/README.md).
   through a link inside the folder; a folder with too many entries to check for such links asks first. Known gaps:
   listings that only show names (`ls -lR`, `tree -l`, `du -L`) still follow links, so a name inside an off-limits
   place can show; network lookups such as `ping` and `host` run without a card and can carry a short name out; files
-  under `/sys` read without a card; a `GIT_DIR` set in your own environment before Arty starts is not followed;
+  under `/sys` read without a card; a `GIT_DIR` set in your own environment before Arty starts is not followed,
+  though `git show`, `git diff` and the like without a file then ask;
   `XDG_*` variables count as harmless; `grep -r` or `rg --hidden` inside a repository can read its `.git/config`;
   folders more than four levels down can change unnoticed, and so can files written by a script whose contents Arty
   can't follow; and an allowed line can delete Arty's list of written files and its mark together, after which the
   list starts again empty.
   Before clicking, typing, pressing keys or scrolling, Arty checks that a password manager isn't the window in
-  front. That check needs to know which window is in front: Windows and X11 always say, KDE on Wayland only with
-  `kdotool` installed, and other Wayland desktops (GNOME and the rest) don't say at all. Without it, input goes to
+  front. That check needs to know which window is in front: Windows, X11 and KDE on Wayland say, GNOME on Wayland only with
+  accessibility on ([how](../../docs/desktop-control.md#which-window-is-in-front-by-desktop)), and other Wayland desktops
+  don't say at all. Without it, input goes to
   whichever window has focus, so keep password managers closed while Arty is using the computer.
 - **Models** - the menu next to Arty's name lists **Arty Auto** first (the default: it picks the model for each
   message, and each reply says which model and role it used), then every model Arty offers, once each. The bar

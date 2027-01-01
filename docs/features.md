@@ -84,7 +84,7 @@
   and new software on Arty's PC wait for your Approve / Deny. A message goes without a question only when it is exactly what you typed.
   Your own notes and lists change when you ask, without a card ([the rules](using-arty.md)).
 - **Home Assistant** (off until you set it up) - reads and changes the devices you tick, after your yes. It needs your own
-  Home Assistant and a token from it, and has not been tried with a real one yet
+  Home Assistant and a token from it, and has been tried with a real one that had only demo devices
   ([how it works](acting-in-your-apps.md#home-assistant)). Its voice devices can also
   [talk to Arty](../extensions/home-assistant/README.md), with a key that can only chat.
 - **Trusted online models** (off by default) - an [online model](online-models.md) you trust, one at a time, works with the
@@ -138,6 +138,8 @@
   ("I've read two of the pages and I'm on the third.") instead of going silent. It says when a step failed or is slow,
   never guesses how long is left, and after a message that may need care it only says it is still there. See
   `arty_busy_voice` in the [API](API.md).
+- **"Hey Arty" on the phone** - off by default, Android only. The phone listens for the name by itself, on the phone, and then starts the same voice
+  request as the microphone button. A notification with **Stop listening** shows while it listens; without it Arty doesn't listen ([details](../apps/android/README.md#hey-arty)).
 - **Only my voice** - off by default. Teach the room assistant or Arty Desktop your voice with five sentences and it follows only that
   voice, for the wake word, requests and talking over it. When it is not sure it asks again. A plain "stop" works for
   everyone, and someone in danger still gets the help reply. It needs an optional speaker model that you fetch: the one that ships with Arty can't tell people apart, so

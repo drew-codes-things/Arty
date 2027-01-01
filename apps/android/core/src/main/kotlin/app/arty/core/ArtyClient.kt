@@ -44,6 +44,7 @@ class ArtyClient(
                 it.optBoolean("available", true), it.optString("label"), it.optBoolean("private"),
                 if (it.has("can_think") && !it.isNull("can_think")) it.optBoolean("can_think") else null,
                 it.optStringOrNull("tier_words").orEmpty(), it.optStringOrNull("tier_label").orEmpty(),
+                it.optBoolean("can_watch", true),
             )
         }
     }
@@ -92,6 +93,28 @@ class ArtyClient(
         exchange("GET", withEncodedName(path), uploadTimeoutMs, into = target) { }
     }
 
+    fun speakerModel(target: VoiceModelDownload) {
+        val mark = "\"${target.sha256}\""
+        val prepare = { asking: HttpURLConnection ->
+            asking.setRequestProperty("Accept-Encoding", "identity")
+            if (target.kept > 0) {
+                asking.setRequestProperty("Range", "bytes=${target.kept}-")
+                asking.setRequestProperty("If-Range", mark)
+            }
+        }
+        try {
+            exchange("GET", SPEAKER_MODEL_PATH, readTimeoutMs, into = target, prepare = prepare, onAnswer = { answer ->
+                val kept = if (answer.responseCode == HttpURLConnection.HTTP_PARTIAL) target.kept else 0
+                val isTheModel = answer.getHeaderField("ETag")?.removePrefix("W/") == mark && answer.contentLengthLong == target.size - kept
+                if (!isTheModel) throw ArtyException(-1, OwnVoiceWords.ANOTHER_MODEL_THERE)
+                if (kept == 0L) target.startOver()
+            }) { }
+        } catch (error: ArtyException) {
+            if (error.status != HttpURLConnection.HTTP_NOT_FOUND) throw error
+            throw ArtyException(error.status, if (SPEAKER_MODEL_SETTING in error.body) OwnVoiceWords.NONE_THERE else OwnVoiceWords.OLDER_ARTY)
+        }
+    }
+
     override fun liveCamera(): LiveCameraOffer {
         brainProof = null
         return exchangeJson("GET", LIVE_CAMERA_PATH, LIVE_CAMERA_TIMEOUT_MS).let {
@@ -120,7 +143,7 @@ class ArtyClient(
     private fun liveCameraStep(step: String, body: JSONObject, chat: String, beforeSending: (HttpURLConnection) -> Unit = {}): JSONObject =
         exchangeJson("POST", LIVE_CAMERA_PATH + step, LIVE_CAMERA_TIMEOUT_MS, body.put("chat_id", chat).put("via", TaskNotifications.ANSWERED_VIA), beforeSending = beforeSending)
 
-    private fun JSONObject.toLiveCameraAnswer() = LiveCameraAnswer(secondsLeft(), optStringOrNull("said"), optBoolean("taken"))
+    private fun JSONObject.toLiveCameraAnswer() = LiveCameraAnswer(secondsLeft(), optStringOrNull("said"), optBoolean("taken"), optBoolean("send_again"))
 
     private fun JSONObject.secondsLeft(): Int = (opt("seconds_left") as? Number)?.toInt() ?: throw ArtyException(-1, NOT_UNDERSTOOD)
 
@@ -923,6 +946,8 @@ class ArtyClient(
         private val SPOKEN_FIELDS = listOf("arty_spoken", "arty_quick_first", "arty_busy_voice")
         private const val STEPS_FIELD = "arty_steps"
         private const val LIVE_CAMERA_FIELD = "live_camera"
+        private const val SPEAKER_MODEL_PATH = "/v1/voice/speaker-model"
+        private const val SPEAKER_MODEL_SETTING = "VOICE_ID_MODEL"
         private const val LIVE_CAMERA_PATH = "/v1/live-camera"
         private const val LIVE_CAMERA_TIMEOUT_MS = 10_000
         private const val NOT_UNDERSTOOD = "Arty sent a reply this app doesn't understand."

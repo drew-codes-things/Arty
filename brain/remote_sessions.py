@@ -5,6 +5,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+import cut_text
+
 MAX_WAIT_SECONDS = 25
 IDLE_EXPIRY_SECONDS = 600
 ENDED_KEPT_SECONDS = 300
@@ -21,6 +23,10 @@ MAX_LABEL_CHARS = 120
 EVENT_TYPES = frozenset({"user", "assistant", "tool_call", "tool_result", "permission", "permission_answered",
                          "status", "error", "compacted", "end"})
 TEXT_FIELDS = ("text", "tool", "request_id", "by", "mode")
+MOST_BYTES_PER_CHARACTER = 6
+BYTES_AROUND_THE_TEXTS = 64 * 1024
+MAX_BODY_BYTES = MAX_EVENTS_PER_POST * len(TEXT_FIELDS) * MAX_TEXT_CHARS * MOST_BYTES_PER_CHARACTER + BYTES_AROUND_THE_TEXTS
+FROM_THE_COMPUTER, FROM_A_CONTROLLER = ("events", "title"), ("messages", "answers", "interrupt")
 COMPUTER = "the computer"
 MAIN_KEY_ID = "main"
 NOT_PRINTABLE = re.compile(r"[\x00-\x1f\x7f]+")
@@ -79,7 +85,8 @@ def cleaned_event(raw) -> dict | None:
     event = {"type": raw["type"]}
     for name in TEXT_FIELDS:
         if raw.get(name) is not None:
-            event[name] = str(raw[name])[:MAX_TEXT_CHARS]
+            said = str(raw[name])
+            event[name] = cut_text.within(said, MAX_TEXT_CHARS) if name == "text" else said[:MAX_TEXT_CHARS]
     if isinstance(raw.get("allow"), bool):
         event["allow"] = raw["allow"]
     if raw.get("history") is True:
@@ -298,6 +305,15 @@ class Sessions:
         with self.changed:
             session = self.controlled(caller, session_id)
             self.queue(session, {"type": "interrupt", "by": caller.name})
+
+
+def refuse_a_wrong_key(sessions: Sessions, caller: Caller, parts: list[str]) -> None:
+    action = parts[2] if len(parts) == 3 and parts[0] == "sessions" else ""
+    with sessions.changed:
+        if action in FROM_THE_COMPUTER:
+            sessions.owned(caller, parts[1])
+        if action in FROM_A_CONTROLLER:
+            sessions.controlled(caller, parts[1])
 
 
 def handle(sessions: Sessions, caller: Caller, method: str, parts: list[str], query: dict, body: dict) -> tuple[int, dict]:

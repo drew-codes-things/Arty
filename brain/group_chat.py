@@ -65,6 +65,7 @@ CAME_WITH_A_PICTURE = ("A picture or a video came with the last message. You hav
 MOST_NAME_CHARS = 40
 MOST_MESSAGES = 12
 MOST_MESSAGE_CHARS = 4096
+READ_ONLY_A_PART = "(Your message was too long for me here: I read its first {most:,} characters of {length:,}.)"
 TURNS_PER_HOUR = 60
 TURN_WAIT_SECONDS = 300
 SOMEONE = "this person"
@@ -165,12 +166,27 @@ def refuse_a_speaker(body: dict) -> None:
         raise ApiError(400, SPEAKER_NOT_HERE)
 
 
-def conversation_of(messages: list) -> list[dict]:
-    said = [{"role": message["role"], "content": message_text(message)[:MOST_MESSAGE_CHARS]} for message in only_talks.without_lines(messages)
+def conversation_of(messages: list, most_chars: int | None = MOST_MESSAGE_CHARS) -> list[dict]:
+    said = [{"role": message["role"], "content": message_text(message).lstrip()[:most_chars]} for message in only_talks.without_lines(messages)
             if message["role"] in ("user", "assistant")][-MOST_MESSAGES:]
     if not said or said[-1]["role"] != "user" or not said[-1]["content"].strip():
         raise ApiError(400, NOTHING_ASKED)
     return said
+
+
+def uncut(messages: list) -> list[dict]:
+    return conversation_of(messages, most_chars=None)
+
+
+def declined_request(said: str, all_said: str, config: dict) -> tuple[str, str] | None:
+    crisis_help = config.get("crisis_help")
+    return room_safety.check(said, crisis_help, content_rules.safety_checks(config, config["model"])) or \
+        room_safety.check(all_said, crisis_help, kinds=("self_harm",))
+
+
+def note_on_what_was_not_read(messages: list) -> str:
+    length = len(message_text(messages[-1]))
+    return READ_ONLY_A_PART.format(most=MOST_MESSAGE_CHARS, length=length) if length > MOST_MESSAGE_CHARS else ""
 
 
 def shows_something(messages: list) -> bool:
@@ -288,25 +304,26 @@ def turn(body: dict) -> dict:
     group, speaker = group_of(body), speaker_of(body)
     messages = valid_messages(body.get("messages"))
     refuse_unless_open(group, speaker["id"], told_words.is_from_the_owner(body))
-    conversation = conversation_of(messages)
+    conversation, all_said = conversation_of(messages), uncut(messages)
     if group_memory.is_on(group) and own_words_say_under_18(body, conversation):
         group_memory.choose(group, speaker["id"], group_memory.NEVER)
-    look = crisis_look.looked_at(crisis.recent_words(conversation), crisis.earlier_words(conversation), crisis.heard(conversation),
-                                 crisis.newest_words(conversation))
+    look = crisis_look.looked_at(crisis.recent_words(all_said), crisis.earlier_words(all_said), crisis.heard(all_said),
+                                 crisis.newest_words(all_said))
     danger = look.level
     if told_words.are_own_words_of_the_owner(body):
         quiet_days.begin_for_level(danger, body)
     if danger in safety.FIXED_REPLIES:
-        return with_help(answered(group, speaker["id"], ""), danger, conversation)
+        return with_help(answered(group, speaker["id"], ""), danger, all_said)
     with only_talks.for_turn():
         try:
-            reply = usual_turn(body, group, speaker, messages, conversation)
+            reply = usual_turn(body, group, speaker, messages, conversation, all_said[-1]["content"])
+            reply["reply"] = "\n\n".join(filter(None, (reply["reply"], note_on_what_was_not_read(messages))))
         except ApiError as error:
             if not danger:
                 raise
             log.warning("a group turn that needed help named failed, so only the help is sent: %s", error)
             reply = answered(group, speaker["id"], "")
-        return with_help(reply, danger, conversation, look.is_gentle)
+        return with_help(reply, danger, all_said, look.is_gentle)
 
 
 def own_words_say_under_18(body: dict, conversation: list[dict]) -> bool:
@@ -314,11 +331,10 @@ def own_words_say_under_18(body: dict, conversation: list[dict]) -> bool:
 
 
 def with_help(reply: dict, danger: str, conversation: list[dict], is_gentle: bool = False) -> dict:
-    crisis_help = room.room_config(connections.load_config()).get("crisis_help") if danger or is_gentle else None
-    return {**reply, "reply": chat_only.with_the_words_of_a_talk(reply["reply"], is_gentle, danger, conversation, crisis_help)}
+    return {**reply, "reply": chat_only.with_the_words_of_a_talk(reply["reply"], is_gentle, danger, conversation, room.ROOM_CRISIS_HELP)}
 
 
-def usual_turn(body: dict, group: str, speaker: dict, messages: list, conversation: list[dict]) -> dict:
+def usual_turn(body: dict, group: str, speaker: dict, messages: list, conversation: list[dict], all_said: str = "") -> dict:
     said, person = conversation[-1]["content"], speaker["id"]
     own = who_typed.split_text(said).typed if body.get("own_words") is True else ""
     in_private = body.get("private", False) is not False
@@ -329,7 +345,7 @@ def usual_turn(body: dict, group: str, speaker: dict, messages: list, conversati
     if own and (done := asked_answer(group, person, own, in_private)) is not None:
         return done
     config = room.room_config(connections.load_config())
-    if declined := room_safety.check(said, config.get("crisis_help"), content_rules.safety_checks(config, config["model"])):
+    if declined := declined_request(said, all_said, config):
         log.info("declined a %s request from a group", declined[0])
         return answered(group, person, declined[1])
     if not has_turns_left(group):

@@ -35,6 +35,92 @@ class ScreenRulesTest {
         assertNotNull(rules.refusalOfApp(AppFacts("org.example.unknown", "Plain", keepsPasswords = true)))
     }
 
+    private fun mayBeTicked(name: String, label: String) = rules.whyItCannotBeTicked(AppFacts(name, label)) == null
+
+    @Test
+    fun `government, credit, insurance, investing, vault, terminal, remote control, VPN and device management apps can't be ticked`() {
+        val byLabel = listOf(
+            "HMRC", "GOV.UK One Login", "TurboTax", "Tax Return", "Mein ELSTER Steuer", "AusweisApp", "Digital ID", "ID.me", "ClearScore", "Experian", "Credit Score", "Aviva", "Car Insurance",
+            "Versicherung", "PensionBee", "My Pension", "Trading 212", "Trade Republic", "Invest", "Stocks and Shares", "Ledger Live", "Vault", "Photo Vault", "AppLock", "Private Photos",
+            "Hidden Gallery", "Terminal", "Termux", "SSH Client", "AnyDesk", "TeamViewer", "Remote Desktop", "NordVPN", "WireGuard", "Intune Company Portal", "Secure Folder",
+        )
+        assertEquals(emptyList(), byLabel.filter { mayBeTicked("org.example.unknown", it) })
+        val byPackage = listOf(
+            "uk.gov.hmrc.ptcalc", "gov.irs", "es.gob.example", "fr.gouv.example", "com.clearscore.mobile", "com.experian.example", "com.aviva.example", "com.example.insurance", "com.example.pension",
+            "com.example.invest", "com.example.trading", "com.ledger.live", "com.example.galleryvault", "com.example.applock", "com.termux", "com.example.terminal", "org.connectbot",
+            "com.teamviewer.teamviewer.market.mobile", "com.anydesk.anydeskandroid", "com.microsoft.rdc.androidx", "com.google.chromeremotedesktop", "com.example.vpn", "com.wireguard.android",
+            "com.microsoft.windowsintune.companyportal", "com.samsung.knox.securefolder", "com.example.taxreturn", "moe.shizuku.privileged.api",
+        )
+        assertEquals(emptyList(), byPackage.filter { mayBeTicked(it, "Something") })
+    }
+
+    @Test
+    fun `health and identity services, insurers, brokers and banks without the word bank can't be ticked`() {
+        assertEquals(emptyList(), listOf("NHS App", "Yoti", "H&R Block", "GEICO Mobile", "State Farm", "Schwab Mobile", "eID", "Seguro", "Freja eID", "My eID", "eID Austria", "FrejaeID", "EID Reader", "eid", "Seguro Social", "Lugar Seguro").filter { mayBeTicked("org.example.unknown", it) })
+        val packages = listOf(
+            "com.nhs.online.nhsonline", "com.yoti.mobile.android.live", "com.hrblock.blockmobile", "com.geico.mobile", "com.statefarm.pocketagent", "com.schwab.mobile", "com.infonow.bofa",
+            "com.wf.wellsfargomobile", "com.citi.citimobile", "com.konylabs.capitalone", "com.pnc.ecommerce.mobile", "com.usaa.mobile.android.usaa", "com.truist.mobile", "com.bunq.android",
+        )
+        assertEquals(emptyList(), packages.filter { mayBeTicked(it, "Something") })
+    }
+
+    @Test
+    fun `a vault that looks like a calculator can't be ticked, and a calculator can`() {
+        val vaults = listOf("com.hld.anzenbokusucal", "com.flatfish.cal.privacy", "com.hideitpro", "com.kii.safe", "com.netqin.ps", "com.example.calculator.hide", "org.example.calculatorlock", "org.example.secret.calculator")
+        assertEquals(emptyList(), vaults.filter { mayBeTicked(it, "Calculator") })
+        assertEquals(emptyList(), listOf("Calculator - Hide Photos", "Calculator Lock", "Secret Calculator").filter { mayBeTicked("org.example.unknown", it) })
+        val calculators = listOf("com.miui.calculator", "com.google.android.calculator", "com.sec.android.app.popupcalculator", "com.example.photo.calculator", "com.example.calculator.block", "com.example.clock.calculator", "com.example.blockcalculator")
+        assertEquals(emptyList(), calculators.filterNot { mayBeTicked(it, "Calculator") })
+    }
+
+    @Test
+    fun `each word that hides something blocks a calculator, before and after the word and in the package`() {
+        val words = listOf("hide", "hidden", "lock", "secret", "private", "privacy", "safe")
+        val names = words.flatMap { listOf("Calculator $it", "$it Calculator") } + listOf("hide", "hidden", "lock", "secret").map { "Calculator for photos $it" }
+        assertEquals(emptyList(), names.filter { mayBeTicked("org.example.unknown", it) })
+        val packages = words.flatMap { listOf("com.example.calculator$it", "com.example.calculator.$it", "com.example.calculator_$it", "com.example.${it}calculator", "com.example.$it.calculator", "com.example.${it}_calculator") }
+        assertEquals(emptyList(), packages.filter { mayBeTicked(it, "Something") })
+    }
+
+    @Test
+    fun `an identity card is blocked however its three letters are written, except as the feast`() {
+        val written = listOf("eID", "EID", "eid", "eId", "eiD", "EId", "EiD")
+        assertEquals(emptyList(), written.filter { mayBeTicked("org.example.unknown", "$it Reader") })
+        assertTrue(mayBeTicked("org.example.unknown", "Eid Reader"))
+    }
+
+    @Test
+    fun `a bank or broker is known by its whole name at the end of a package too`() {
+        assertEquals(emptyList(), listOf("com.truist", "truist.mobile", "com.schwab", "schwab.mobile").filter { mayBeTicked(it, "Something") })
+    }
+
+    @Test
+    fun `what Android reports of an app blocks it whatever its name is, but a browser with a VPN in it stays a browser`() {
+        val plain = AppFacts("org.example.unknown", "Plain")
+        for (app in listOf(plain.copy(offersAVpn = true), plain.copy(opensOtherComputers = true), plain.copy(managesTheDevice = true), plain.copy(provesIdentity = true))) {
+            assertTrue(assertNotNull(rules.whyItCannotBeTicked(app)).contains("never work those"), app.toString())
+        }
+        assertNull(rules.whyItCannotBeTicked(plain.copy(offersAVpn = true, isABrowser = true)))
+        assertNotNull(rules.whyItCannotBeTicked(plain.copy(managesTheDevice = true, isABrowser = true)))
+    }
+
+    @Test
+    fun `sixty everyday apps can be ticked`() {
+        val everyday = checkNotNull(javaClass.getResource("/everyday-apps.txt")).readText().lines().filter { it.isNotBlank() }.map { it.split(" ", limit = 2) }
+        assertEquals(60, everyday.map { it.first() }.distinct().size)
+        assertEquals(emptyList(), everyday.filterNot { (name, label) -> mayBeTicked(name, label) })
+    }
+
+    @Test
+    fun `names that only look like a blocked kind can be ticked`() {
+        val lookalikes = listOf(
+            "Taxi", "Steuerung", "Shell", "Syntax", "Investigation Games", "TV Remote", "Governor", "Identify Plants", "Airport", "Progressive Overload", "Space Admiral", "Consoles", "Trading Cards",
+            "Chip Tuning", "Stockholm", "Woodstock", "Hidden Pictures", "Hidden Pictures Puzzle", "Eid Mubarak Cards", "Happy Eid", "CHIP", "Clockwork Calculator", "Calculator - no ads, privacy", "Altruist",
+        )
+        assertEquals(emptyList(), lookalikes.filterNot { mayBeTicked("org.example.unknown", it) })
+        assertEquals(emptyList(), listOf("taxi.android.client", "com.example.syntax", "com.example.investigation", "com.example.steuerung", "com.example.suspension", "com.altruist.app", "com.truistic.app", "com.schwabing.guide", "com.oberschwab.guide").filterNot { mayBeTicked(it, "Something") })
+    }
+
     @Test
     fun `settings, permission and install screens, the store and Arty itself are refused`() {
         for (name in listOf(

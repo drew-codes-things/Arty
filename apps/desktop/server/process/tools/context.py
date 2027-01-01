@@ -1,4 +1,5 @@
 """Time, frontmost app name and battery, for the prompt."""
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -13,6 +14,7 @@ SHOW_TIME = bool(_ctx.get("time", True))
 SHOW_APP = bool(_ctx.get("frontmost_app", True))
 SHOW_BATTERY = bool(_ctx.get("battery", True))
 
+ONE_PLAIN_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+-]*")
 POWER_SUPPLY = Path("/sys/class/power_supply")
 
 
@@ -31,6 +33,8 @@ def time_of_day(now=None):
 def frontmost_app():
     """The app in front, or "" where the desktop won't say (Wayland, mostly)."""
     front = session.front_window()
+    if front and session.gnome_names_the_front() and not ONE_PLAIN_WORD.fullmatch(front[0]):
+        return ""
     return front[0] if front else ""
 
 

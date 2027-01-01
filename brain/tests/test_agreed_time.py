@@ -23,6 +23,7 @@ import native_calls  # noqa: E402
 import reminder_dialogues as dialogues  # noqa: E402
 import reminder_replies  # noqa: E402
 import schedules  # noqa: E402
+import small_steps  # noqa: E402
 import store  # noqa: E402
 import timing  # noqa: E402
 import turn_sources  # noqa: E402
@@ -50,7 +51,7 @@ class AnAnswerToAnOffer(ScriptedWorld):
             def now(cls, tz=None):
                 return cls.fromtimestamp(now, tz or ZONE).replace(tzinfo=tz)
 
-        for module in (schedules, timing):
+        for module in (schedules, small_steps, timing):
             self.enterContext(unittest.mock.patch.object(module, "datetime", FrozenClock))
         self.enterContext(unittest.mock.patch.object(date_gap, "time", types.SimpleNamespace(time=lambda: now)))
 
@@ -99,6 +100,24 @@ class AnAnswerToAnOffer(ScriptedWorld):
             again = dialogues.reminder("Wake up!", when)
             with self.subTest(said=said):
                 self.assertEqual(len(self.set_after(dialogues.said_to_wake(said, when), again)), 1)
+
+    def test_an_offered_twelve_answered_with_tonight_is_the_midnight_ahead(self):
+        for offer, said, called, due in (
+                ("Shall I wake you at 12?", "tonight", "tonight", f"{dialogues.TOMORROW} 00:00"), ("Shall I wake you at 12:30?", "yes, tonight", "tonight", f"{dialogues.TOMORROW} 00:30"),
+                ("Shall I wake you at 12?", "tomorrow night", "tomorrow night", f"{dialogues.THURSDAY} 00:00"), ("Shall I wake you at midnight?", "tonight", "tonight", f"{dialogues.TOMORROW} 00:00"),
+                ("Shall I wake you at 12?", "in the evening", "in the evening", f"{dialogues.TODAY} 18:00"), ("Shall I wake you at noon?", "tonight", "tonight", f"{dialogues.TODAY} 20:00"),
+                ("Shall I wake you this afternoon at 12?", "tonight", "tonight", f"{dialogues.TODAY} 20:00")):
+            with self.subTest(offer=offer, said=said):
+                self.assertEqual(self.set_after(dialogues.said_to_wake(said, called, offer=offer)), [(dialogues.UP, due, None)])
+        after_midnight = dialogues.said_to_wake("tonight", "tonight", offer="Shall I wake you at 12?", now="00:30")
+        self.assertEqual(self.set_after(after_midnight), [(dialogues.UP, f"{dialogues.TOMORROW} 00:00", None)])
+
+    def test_an_offered_hour_stays_only_where_it_fits_the_part_of_the_day(self):
+        for offer, said, due in (("Shall I wake you tomorrow at 2?", "in the evening", f"{dialogues.TOMORROW} 18:00"), ("Shall I wake you tomorrow at 9?", "tomorrow afternoon", f"{dialogues.TOMORROW} 14:00"),
+                                 ("Shall I wake you tomorrow at 5?", "in the morning", f"{dialogues.TOMORROW} 05:00"), ("Shall I wake you tomorrow at 7?", "in the evening", f"{dialogues.TOMORROW} 19:00"),
+                                 ("Shall I wake you at 1?", "tonight", f"{dialogues.TOMORROW} 01:00")):
+            with self.subTest(offer=offer, said=said):
+                self.assertEqual(self.set_after(dialogues.said_to_wake(said, said, offer=offer)), [(dialogues.UP, due, None)])
 
     def test_an_offer_to_repeat_repeats(self):
         for offer, when, said in (("Shall I wake you every day at 6?", "every day at 6", "yes"), ("Soll ich dich jeden Tag um 6 wecken?", "jeden Tag um 6", "ja")):

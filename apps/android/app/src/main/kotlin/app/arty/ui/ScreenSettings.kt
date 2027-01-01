@@ -43,7 +43,7 @@ private val WHAT_IT_CAN_DO = listOf(
     "Where: only in the apps you tick below. None is ticked at first, and only you can tick one, here on this phone. In any other app Arty reads nothing and presses nothing.",
     "Never, also in a ticked app: a screen that asks for a password, PIN, code, card number or recovery phrase, or that is about paying, ordering, booking, subscribing or sending money. " +
         "Arty then stops and asks you to do that step. It goes by the words on the screen, so it stops too often rather than too seldom, but it can still miss one. On a screen that shows an amount of money it only reads and scrolls.",
-    "Banks, wallets, password and code apps, app stores, Android's settings and Arty itself can't be ticked, so they aren't on the list.",
+    "Left out, as they can't be ticked: apps for money, insurance, government, identity, passwords and codes, private vaults, terminals, remote control, VPN, device management, app stores, Android's settings and Arty itself.",
     "Android can't tell Arty that an app protects its screen from screenshots, so that alone doesn't stop it.",
 )
 

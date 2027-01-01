@@ -87,8 +87,13 @@ Know these before relying on it:
   runs, or a file that was copied, renamed or committed after your OK, gets past it, on Windows more easily than elsewhere. Windows
   and macOS spellings were tested only on Linux ([details](../apps/desktop/README.md)).
 - **A voice is not a password** - "Only my voice" can be fooled by a recording or an imitation, never counts as your OK for
-  a risky step, and can't be switched on until you add a speaker model. The phone apps and the voice parts for starfire Desktop don't check voices yet
-  ([details](../voice/README.md#only-the-taught-voice-off-unless-asked-for)).
+  a risky step, and can't be switched on until you add a speaker model. On Android it covers only "Hey Arty", not the
+  microphone button. The iPhone app and the voice parts for starfire Desktop don't check voices yet ([details](../voice/README.md#only-the-taught-voice-off-unless-asked-for)).
+- **"Hey Arty" on an Android phone was never tried on a phone** - it was tested with synthetic and made-up sounds on a computer only. How well it hears a
+  real voice across a room, how often it wakes by mistake and what it costs in battery are unknown. Unlike the room assistant it has no second check of
+  the words behind the small model, so "Hey Archie" or a television can wake it ([details](../apps/android/README.md#hey-arty)).
+- **The phone can't start listening by itself** - Android 14 and later let the microphone start only while the app is open, so after a restart of the phone
+  or an update of the app "Hey Arty" waits until you open Arty once. A notification says so.
 - **The brain on a Mac is UNVERIFIED on a real Mac** - its install, the way to open it to one home network, the optional parts from Homebrew,
   the status and the removal were tested only against a made-up Mac. It knows your home network by its router, so after a new router you agree again
   ([details](easy-install.md#who-can-reach-it), [the list to try](../tests/mac_try.md)).

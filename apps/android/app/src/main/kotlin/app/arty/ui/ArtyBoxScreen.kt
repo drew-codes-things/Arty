@@ -36,6 +36,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.arty.Connection
 import app.arty.core.ArtyBoxGate
@@ -45,6 +46,7 @@ import app.arty.core.ArtyConfig
 import app.arty.core.ArtyException
 import app.arty.core.HeldBodies
 import app.arty.newArtyBoxGate
+import app.arty.wake.HeyArty
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -55,6 +57,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val LOG_TAG = "ArtyBox"
+private const val TALKING_IN_ARTYBOX = "artybox"
 private const val NOT_SET_UP = "Arty isn't set up on this phone yet, so there is nowhere to open ArtyBox from."
 private const val OPENING = "Opening ArtyBox..."
 private const val BRIDGE_NAME = "ArtyBoxNative"
@@ -162,6 +165,10 @@ private fun ArtyBoxWebView(config: ArtyConfig, gate: ArtyBoxGate, onGateClosed: 
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) voice.halt() }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LifecycleStartEffect(Unit) {
+        HeyArty.setTalking(TALKING_IN_ARTYBOX, true)
+        onStopOrDispose { HeyArty.setTalking(TALKING_IN_ARTYBOX, false) }
     }
     AndroidView(
         modifier = Modifier.fillMaxSize().imePadding(),

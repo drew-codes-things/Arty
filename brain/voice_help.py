@@ -1,8 +1,8 @@
 import re
 
-import connections
 import crisis
 import crisis_look
+import crisis_own_help
 import crisis_vocabulary
 
 from api_support import ApiError, valid_messages
@@ -27,7 +27,7 @@ def level_heard(messages: list[dict]) -> str:
 
 
 def help_text(level: str, messages: list[dict]) -> str:
-    return crisis.with_help("", level, messages, connections.load_config().get("crisis_help"))
+    return crisis.with_help("", level, messages, crisis_own_help.now())
 
 
 def reply_to_a_speaker(messages: list[dict]) -> str:

@@ -26,6 +26,7 @@ import new_asking
 import own_calendar
 import own_drive
 import own_web_apps
+import person_memory
 import reply_steps
 import tryout_places
 import tryout_tools
@@ -852,8 +853,24 @@ def prepare_undo(config: dict) -> Prepared:
     return Prepared(_undo_card_for(action), lambda: _undo(action, config), acts_on=action)
 
 
-def prepare_home_control(arguments: dict) -> Prepared:
-    change = home_assistant.prepare_home_control(arguments)
+def others_take_part(config: dict) -> bool:
+    return person_memory.is_shared(config) or person_memory.passes_on_words(config)
+
+
+def home_devices(arguments: dict, config: dict) -> str:
+    if others_take_part(config):
+        raise Refused(home_assistant.NOT_NAMED_TO_OTHERS)
+    return home_assistant.home_devices(arguments)
+
+
+def prepare_home_control(arguments: dict, config: dict) -> Prepared:
+    try:
+        change = home_assistant.prepare_home_control(arguments)
+    except APP_ERRORS as error:
+        if not others_take_part(config):
+            raise
+        log.info("a change at home was refused in a chat others take part in: %s", type(error).__name__)
+        raise Refused(home_assistant.NOT_NAMED_TO_OTHERS) from None
     return Prepared(change.card, change.carry_out, change.needs_own_words)
 
 
@@ -867,14 +884,15 @@ PREPARERS = {
     "drive_share": lambda arguments, words, config: prepare_drive_share(arguments),
     "undo_app_action": lambda arguments, words, config: prepare_undo(config),
     "tasks_done": lambda arguments, words, config: Prepared(*web_app_tools.prepare_tasks_done(arguments)),
-    "home_control": lambda arguments, words, config: prepare_home_control(arguments),
+    "home_control": lambda arguments, words, config: prepare_home_control(arguments, config),
 }
 QUIET_RUNNERS = {
     "email_inbox": lambda arguments, config: email_inbox(arguments),
     "email_read": lambda arguments, config: email_read(arguments),
     "email_draft": lambda arguments, config: email_draft(arguments),
     "calendar_app_events": calendar_app_events,
-    **{name: (lambda arguments, config, run=run: run(arguments)) for name, run in {**web_app_tools.RUNNERS, **home_assistant.RUNNERS}.items()},
+    **{name: (lambda arguments, config, run=run: run(arguments)) for name, run in web_app_tools.RUNNERS.items()},
+    home_assistant.LOOKS: home_devices,
 }
 APP_ERRORS = (Refused, WebAppError, mail_box.MailError, own_calendar.CalendarAppError, own_drive.DriveAppError,
               browser_apps.BrowserAppError, OSError, ValueError, KeyError, TypeError)

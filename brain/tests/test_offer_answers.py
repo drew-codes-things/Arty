@@ -1,7 +1,10 @@
 import sys
+import types
 import unittest
 import unittest.mock
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -365,6 +368,38 @@ class OneYesOneRun(AnOffer):
         self.native_results[name] = "Tool error: timed out"
         self.chat([*self.offered(OFFERS[LIST]), user("yes")], (name, arguments), (name, {**arguments, "items": arguments["items"].title()}), "Done.")
         self.assertEqual(len(self.did()), 1)
+
+    def test_a_time_written_another_way_is_the_same_step(self):
+        name = STEPS[CALENDAR][0]
+        self.native_results[name] = "Tool error: timed out"
+        for offered, first, second in (("at 7pm", "7pm", "19:00"), ("at 7pm", "19:00", "at 7 pm"), ("in 10 minutes", "in 10 minutes", "in 10 minutes"), ("every day at 7pm", "every day at 7pm", "every day at 19:00")):
+            self.native.clear()
+            with self.subTest(offered=offered, first=first, second=second):
+                self.chat([*self.offered(f"Shall I add dinner {offered} to your calendar?"), user("yes")], *((name, {"title": "dinner", "when": when}) for when in (first, second)), "Done.")
+                self.assertEqual(self.did(), ((name, {"title": "dinner", "when": first}),))
+
+    def test_a_german_time_and_one_nobody_can_read_are_told_apart(self):
+        turn = types.SimpleNamespace(offer_used_at=datetime(2026, 12, 11, 14, 0))
+        for when, same, is_same in (("um 19 Uhr", "19:00", True), ("morgen um 9 Uhr", "tomorrow at 9am", True), ("um 19 Uhr", "20:00", False), ("at some point", "at some time", False)):
+            with self.subTest(when=when, same=same):
+                self.assertEqual(agent_loop.when_it_is(turn, when) == agent_loop.when_it_is(turn, same), is_same)
+        self.assertEqual(agent_loop.when_it_is(turn, "at some point"), "at some point")
+
+    def test_a_time_is_read_on_the_owners_clock(self):
+        read, as_read = [], agent_loop.when_it_is
+        for zone in ("Pacific/Kiritimati", "Pacific/Pago_Pago"):
+            read.clear()
+            self.config["time_zone"] = zone
+            with self.subTest(zone=zone), unittest.mock.patch.object(agent_loop, "when_it_is", side_effect=lambda turn, when: read.append(turn.offer_used_at) or as_read(turn, when)):
+                self.say([*self.offered("Shall I add dinner at 7pm to your calendar?"), user("yes")], (STEPS[CALENDAR][0], {"title": "dinner", "when": "7pm"}))
+                there = datetime.now(ZoneInfo(zone)).replace(tzinfo=None)
+                self.assertTrue(read)
+                self.assertTrue(all(timedelta() <= there - at < timedelta(minutes=5) for at in filter(None, read)) and any(read), read)
+
+    def test_the_same_event_at_two_offered_times_is_two_steps(self):
+        name, (first, second) = STEPS[CALENDAR][0], [{"title": "dinner", "when": when} for when in ("7pm", "20:00")]
+        self.chat([*self.offered("Shall I add dinner at 7pm and dinner at 8pm to your calendar?"), user("yes")], (name, first), (name, second), "Done.")
+        self.assertEqual(self.did(), ((name, first), (name, second)))
 
     def test_two_offered_lines_that_differ_in_an_option_both_run_once(self):
         name, (first, second) = STEPS[COMMAND][0], [{"command": f"pytest {option}"} for option in ("-x", "-v")]

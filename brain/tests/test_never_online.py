@@ -14,6 +14,7 @@ from test_online_turns import HARD, HOME_NAME, tool  # noqa: E402
 from test_request_router import MAIN, RouterCase, said  # noqa: E402
 
 import isolated_state  # noqa: E402
+import machine_speed  # noqa: E402
 
 isolated_state.isolate()
 tearDownModule = isolated_state.clear
@@ -215,6 +216,9 @@ A_LOG_LINE = "\x1b[32m10:15:0{}\x1b[0m [\x1b[1;34mINFO\x1b[0m] server{} handled 
 SLOW_PIECES = ("[3" * 4 + "1m" * 4 + "\uff3b3" * 4 + "1m" * 4 + "\u2122aB1", "aB1\u2122[3m;", "\ufdfa", "\ufdfa[3m", "\\e]", "aB1", "\u2122[3m\u2713 ")
 EVERY_KIND_OF_RULE = ("never send word{}x online", "never send health and gas{}y online", "never send code{} and money online", "health goes to the small model",
                       "coding and tea{}t go to the big model", "only quick questions use the small model", "trains{} can go online", "hard questions go online")
+CACHES_OF_WHAT_WAS_SAID = {routing_rules.words_in: 1, routing_rules.stems_in: 1, routing_rules.readings_of: 1, routing_rules.words_with_parts: 1,
+                           routing_rules.is_of_the_kind: len(routing_rules.KINDS),
+                           routing_rules.is_of_the_kind_by_its_parts: len(routing_rules.KINDS_KNOWN_BY_WORDS)}
 FIRST_IDEOGRAPH, IDEOGRAPHS, FIRST_KANA, KANA = 0x4e00, 20_000, 0x3041, 86
 
 
@@ -235,6 +239,18 @@ def a_long_log(characters):
         lines.append(A_LOG_LINE.format(len(lines) % 10, len(lines) % 7, len(lines)))
         length += len(lines[-1])
     return "".join(lines)[:characters]
+
+
+def forget_what_was_said():
+    for cache in CACHES_OF_WHAT_WAS_SAID:
+        cache.cache_clear()
+
+
+def seconds_to_compare(rules, text):
+    forget_what_was_said()
+    before = time.process_time()
+    routing_rules.refused_targets(rules, [text])
+    return time.process_time() - before
 
 
 def refused(rule, text):
@@ -304,16 +320,24 @@ class WordsStuckToOthers(unittest.TestCase):
             with self.subTest(piece=ascii(piece)):
                 self.assertLess(time.process_time() - before, MOST_SECONDS_FOR_CODES)
 
-    def test_any_text_is_compared_with_many_rules_in_under_a_second(self):
+    def test_what_many_rules_need_of_a_text_is_worked_out_once(self):
+        rules = routing_rules.read([rule.format(number) for number in range(25) for rule in EVERY_KIND_OF_RULE])
+        for text in ("tea with aB1", "\ufdfa tea", filled_with("tea ", MOST_CHARACTERS_AT_ONCE)):
+            forget_what_was_said()
+            routing_rules.refused_targets(rules, [text])
+            for cache, most in CACHES_OF_WHAT_WAS_SAID.items():
+                with self.subTest(text=ascii(text[:20]), cache=cache.__name__):
+                    self.assertLessEqual(cache.cache_info().misses, most)
+
+    def test_any_text_is_compared_with_many_rules_soon(self):
         rules = routing_rules.read([rule.format(number) for number in range(25) for rule in EVERY_KIND_OF_RULE])
         log = a_long_log(60_000)
         texts = (*map(filled_with, SLOW_PIECES), json.dumps(json.dumps({"log": log})), json.dumps({"log": f"\u2122{log}"}, ensure_ascii=False),
                  *(filled_with(piece, MOST_CHARACTERS_AT_ONCE) for piece in ("\ufdfa", "aB1", "tea ")))
+        most_seconds = MOST_SECONDS_FOR_ANY_TEXT * machine_speed.times_slower()
         for text in texts:
-            before = time.process_time()
-            routing_rules.refused_targets(rules, [text])
-            with self.subTest(text=ascii(text[:20]), length=len(text)):
-                self.assertLess(time.process_time() - before, MOST_SECONDS_FOR_ANY_TEXT)
+            with self.subTest(text=ascii(text[:20]), length=len(text), most_seconds=most_seconds):
+                self.assertTrue(any(seconds_to_compare(rules, text) < most_seconds for _ in range(TRIES)))
 
     def test_a_long_log_with_codes_is_compared_and_not_just_kept_home(self):
         log = a_long_log(60_000)

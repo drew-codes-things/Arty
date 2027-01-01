@@ -8,6 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from conftest import HAS_POSIX_MODES
 from process import link, shown_text
 from process.tools import computer, edit_journal, registry, restore_points, three_way
 
@@ -211,7 +212,7 @@ def test_a_write_goes_through_a_temporary_file_and_a_rename(home, monkeypatch):
     computer.computer_write_file(str(target), "new")
     assert any(restore_points.WRITING_INFIX in source and destination == target for source, destination in renamed)
     assert target.read_text() == "new"
-    assert target.stat().st_mode & 0o777 == 0o640
+    assert not HAS_POSIX_MODES or target.stat().st_mode & 0o777 == 0o640
 
 
 def test_a_file_arty_created_is_removed_only_while_unchanged(home):
@@ -429,6 +430,7 @@ def test_a_read_only_file_is_not_overwritten(home):
         os.chmod(target, 0o644)
 
 
+@pytest.mark.skipif(not HAS_POSIX_MODES, reason="Windows has no file modes or owners like these")
 def test_a_file_owned_by_someone_else_is_not_replaced(home, monkeypatch):
     target = home / "theirs.txt"
     target.write_text("keep me\n")
@@ -441,6 +443,7 @@ def test_a_file_owned_by_someone_else_is_not_replaced(home, monkeypatch):
     assert target.read_text() == "keep me\n"
 
 
+@pytest.mark.skipif(not HAS_POSIX_MODES, reason="Windows has no file modes or owners like these")
 def test_the_temporary_file_is_private_while_it_holds_the_text(home, monkeypatch):
     target = home / "notes.txt"
     target.write_text("old")
@@ -462,6 +465,8 @@ def test_the_temporary_file_is_private_while_it_holds_the_text(home, monkeypatch
 
 
 def a_second_group_of_mine():
+    if not HAS_POSIX_MODES:
+        return None
     primary = os.getgid()
     return next((group for group in os.getgroups() if group != primary), None)
 
@@ -575,3 +580,12 @@ def test_a_failed_step_whose_change_the_user_made_by_hand_is_neither_retried_nor
     asked_and_run(UNDO_TASK)
     assert second.read_text() == "alpha\nbeta by arty\ngamma\n"
     assert first.read_text() == FIRST_TEXT
+
+
+def test_a_step_that_stopped_partway_is_not_called_unchanged(home, monkeypatch):
+    first, second = two_files(home)
+    two_file_edit(first, second)
+    stopped = restore_points.StoppedPartway("The file may hold part of both versions now.")
+    monkeypatch.setattr(edit_journal, "_carried_out", lambda plan: (_ for _ in ()).throw(stopped))
+    _, answer = asked_and_run(UNDO_TASK)
+    assert "part of both" in answer and "nothing was changed in it" not in answer

@@ -763,6 +763,11 @@ def is_set_for_another_day(words: DatedWords) -> bool:
     return is_set and RELATIVE_DAY.search(words.words) is None
 
 
+def is_late_in_the_night_named(words: DatedWords, first: datetime) -> bool:
+    is_a_night = timing.NIGHT_PARTS.search(words.words.lower()) is not None
+    return is_a_night and (first.hour, first.minute) < SMALL_HOURS_END and first.date() in (words.meant, words.meant + timedelta(days=1))
+
+
 def day_asked_for(text: str, sent: datetime, first: datetime) -> date | None:
     clock = first.hour, first.minute
     if COUNTED_FROM_ANOTHER_DAY.search(text):
@@ -783,6 +788,8 @@ def day_asked_for(text: str, sent: datetime, first: datetime) -> date | None:
     if len(acted) != 1 or not is_a_relative_day(acted[0]):
         return None
     if is_tomorrow_said_before_dawn(acted[0]) and is_the_send_day_or_the_next(acted[0], first):
+        return None
+    if not says_a_time(scan, clocks) and is_late_in_the_night_named(acted[0], first):
         return None
     return day_of(acted[0])
 

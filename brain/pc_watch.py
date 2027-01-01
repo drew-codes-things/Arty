@@ -34,6 +34,7 @@ LINK_SECONDS = 6
 SWEEP_SECONDS = 1
 LONGEST_RETRY_SECONDS = 60
 MOST_SESSIONS = 4
+MAX_BODY_BYTES = 512 * 1024
 STEP_WAIT_SECONDS, SERVER_WAIT_SECONDS = 20, 10
 LONGEST_STEP_SECONDS = 60
 FRAME_GAP_SECONDS = 1 / pc_screen.FRAMES_PER_SECOND
@@ -368,9 +369,13 @@ def follow(config: dict, device: device_presence.Device | None, query: dict) -> 
     return view(config, device)
 
 
-def known_device(caller: remote_sessions.Caller, via) -> device_presence.Device:
+def refuse_without_control(caller: remote_sessions.Caller) -> None:
     if not caller.may_control:
         raise ApiError(403, MAY_NOT)
+
+
+def known_device(caller: remote_sessions.Caller, via) -> device_presence.Device:
+    refuse_without_control(caller)
     device = device_presence.device_of(caller, via)
     if device is None:
         raise ApiError(400, device_presence.WHICH_DEVICE)
@@ -393,8 +398,7 @@ def answer_action(method: str, parts: list[str], query: dict, body: dict, header
         device = known_device(caller, body.get("via"))
         watch.hand_back(device)
         return 200, view(config, device)
-    if not caller.may_control:
-        raise ApiError(403, MAY_NOT)
+    refuse_without_control(caller)
     if not pc_takeover.is_switched_on(config):
         raise ApiError(403, SWITCHED_OFF)
     if (method, parts) == ("POST", ["tickets"]):

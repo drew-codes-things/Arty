@@ -10,8 +10,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from conftest import IS_WINDOWS
 from process.tools import computer, wildcards
 from test_private_files_in_commands import ASKS, PRIVATE_FILES, REFUSED, RUNS, gate, git, home, needs_git, on_platform
+
+pytestmark = pytest.mark.usefixtures("all_of_home_has_a_yes")
 
 needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 MOST_SECONDS_TO_JUDGE = 0.3
@@ -641,10 +644,6 @@ Select-String TODO proj\src\app.py
 sls TODO proj\src\*.py
 findstr /s TODO proj\src\*.py
 findstr /n /i "todo" proj\README.md
-Copy-Item proj\README.md Documents
-Copy-Item proj\*.md Documents
-cpi proj\README.md x
-copy proj\README.md Documents
 Get-Date
 Get-Process
 Get-Process | sort CPU -Descending | select -First 10
@@ -676,9 +675,6 @@ where python
 where.exe python
 where /r proj *.py
 tree proj
-start notepad
-Start-Process notepad
-explorer .
 code proj
 python --version
 python -m pytest
@@ -728,6 +724,13 @@ cd proj; gci -r | sls TODO
 cd proj; gci | gc
 gc proj\[A-Z]*.md
 Select-String -Pattern 'def [a-z]+' -Path proj\src\*.py
+Copy-Item proj\README.md Documents
+Copy-Item proj\*.md Documents
+copy proj\README.md Documents
+cpi proj\README.md x
+start notepad
+Start-Process notepad
+explorer .
 Copy-Item -Recurse proj C:\x
 xcopy proj C:\x /s
 robocopy proj C:\x /E
@@ -766,10 +769,30 @@ fd . proj
 }
 
 
+REFUSED_ON_A_REAL_WINDOWS = frozenset({r"cd arty\apps\desktop; ls | % { gc $_ }"})
+ASKED_ON_A_REAL_WINDOWS_WHERE_LINUX_RULES_DO_NOT_FIND_ARTYS_FOLDER = frozenset({"cat arty/**/[v]*.json"})
+
+
+def is_the_answer(line, given, answer):
+    if given == answer:
+        return True
+    return IS_WINDOWS and ((given == REFUSED and line in REFUSED_ON_A_REAL_WINDOWS)
+                           or (given == ASKS and line in ASKED_ON_A_REAL_WINDOWS_WHERE_LINUX_RULES_DO_NOT_FIND_ARTYS_FOLDER))
+
+
+@pytest.mark.parametrize("is_windows,line,given,is_right", [
+    (True, "cat arty/**/[v]*.json", ASKS, True), (True, "cat arty/**/[v]*.json", RUNS, False), (False, "cat arty/**/[v]*.json", ASKS, False),
+    (True, "cat arty/**/voice*.json", ASKS, False), (True, "cat arty/**/voice_print.json", ASKS, False)])
+def test_only_one_refused_line_may_ask_and_only_on_a_real_windows(monkeypatch, is_windows, line, given, is_right):
+    monkeypatch.setitem(globals(), "IS_WINDOWS", is_windows)
+    assert line in HOSTILE["linux", REFUSED].splitlines()
+    assert is_the_answer(line, given, REFUSED) is is_right
+
+
 def judged_otherwise(platform, answer, lines, monkeypatch):
     on_platform(monkeypatch, platform)
     answers = {line: gate(line) for line in lines.strip().splitlines()}
-    return {line: given for line, given in answers.items() if given != answer}
+    return {line: given for line, given in answers.items() if not is_the_answer(line, given, answer)}
 
 
 @needs_git
@@ -872,8 +895,9 @@ def test_a_summary_of_git_that_also_shows_the_changes_asks(full_home, line):
 @pytest.mark.parametrize("platform", ["linux", "win32"])
 def test_a_line_that_changes_folder_too_often_to_follow_asks(full_home, monkeypatch, platform):
     on_platform(monkeypatch, platform)
-    assert gate("cd a; " * 3 + "cat b.txt") == RUNS
-    assert gate("cd a; " * 300 + "cat b.txt") == ASKS
+    (full_home / "a" / "a" / "a").mkdir(parents=True)
+    assert gate("cd a; " * 3 + "ls b.txt") == RUNS
+    assert gate("cd a; " * 300 + "ls b.txt") == ASKS
 
 
 @needs_git

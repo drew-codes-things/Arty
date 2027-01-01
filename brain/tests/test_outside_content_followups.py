@@ -184,7 +184,7 @@ def resumed_task(previous):
             unittest.mock.patch.object(agent_loop, "current_context", return_value=""), \
             unittest.mock.patch.object(agent_loop.store, "update_task", return_value=None), \
             unittest.mock.patch.object(agent_loop.store, "get_task", return_value={"status": "running"}), \
-            unittest.mock.patch.object(brain.policy, "select_tools", side_effect=lambda tools, *args, **kwargs: tools):
+            unittest.mock.patch.object(brain.policy, "tools_of_groups", side_effect=lambda tools, *args, **kwargs: tools):
         brain.run_agent({"model": "m", "approval": RULES, "think": True}, state,
                         run=brain.AgentRun(background=True, task={"id": 1}))
     return [body.get("think") for body in engine.chat_bodies]

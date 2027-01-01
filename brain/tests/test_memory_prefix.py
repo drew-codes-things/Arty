@@ -68,7 +68,7 @@ class ExtractionKeepsTheChatCached(unittest.TestCase):
                 mock.patch.object(brain.models, "find", return_value=None), \
                 mock.patch.object(agent_loop, "system_prompt", return_value="You are Arty."), \
                 mock.patch.object(agent_loop, "current_context", return_value=""), \
-                mock.patch.object(brain.policy, "select_tools", side_effect=lambda tools, *args, **kwargs: tools):
+                mock.patch.object(brain.policy, "tools_of_groups", side_effect=lambda tools, *args, **kwargs: tools):
             brain.run_agent({"model": "m", "approval": {}}, state)
         sent = engine.chat_bodies[-1]
         self.assertEqual(state["prefix"]["messages"], sent["messages"][:1])

@@ -323,6 +323,11 @@ class TurnHolds(list):
         return undo_note(self, answer)
 
 
+def conversation() -> str:
+    holds = _turn_holds.get()
+    return holds.owner if holds is not None else ""
+
+
 @contextlib.contextmanager
 def noting_holds():
     made: list[str] = []

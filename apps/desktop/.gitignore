@@ -9,6 +9,7 @@ chat_history.chat-id
 node_modules/
 portal_token
 restore_points/
+projects_allowed.json
 __pycache__/
 .pytest_cache/
 .venv/

@@ -288,7 +288,8 @@ def test_a_parent_that_never_reads_cannot_keep_it(folder):
     parent = Parent(folder)
     parent.send(HELLO)
     with pytest.raises(BrokenPipeError):
-        for _ in range(200_000):
+        until = time.monotonic() + 60
+        while time.monotonic() < until:
             parent.send({"type": "ping"})
     assert parent.program.wait(20) == 2
     with pytest.raises(BrokenPipeError):

@@ -8,6 +8,7 @@ SMALL_NUMBER = re.compile(r"[1-9][0-9]?")
 WRITTEN_BIG = {"tv": "TV", "pc": "PC", "3d": "3D", "cnc": "CNC", "led": "LED"}
 BIG_WORD = re.compile(rf"\b(?:{'|'.join(WRITTEN_BIG)})\b")
 LIST_JOINT = re.compile(r" , | and ")
+MOST_WORDS = 60
 SAID_ANOTHER_WAY = {
     r"n['’]t\b": " not", r"\b(there|it)['’]s\b": r"\1 is", r"['’]s (?=\w+ing\b)": " is ", r"^(?:you|we) (?:can )?(?:see|spot|notice)\b": "there is", r"\bno one\b": "nobody",
     r"\benter(s?) (?=the\b)": r"come\1 into ", r"\benter(s?)$": r"come\1 in", r"\bwalk(s?) (?=(?:in|into|past|through|to|up|down|out of)\b)": r"come\1 ",
@@ -236,18 +237,24 @@ def parts_of(words: list[str]) -> list[list[str]]:
     return [part.split() for part in LIST_JOINT.split(" ".join(words))]
 
 
-def what_they_do(words: list[str]) -> frozenset[str]:
-    return frozenset.intersection(*(what_it_does(part) for part in parts_of(words)))
+def what_they_do(words: list[str], known: dict[str, frozenset[str]]) -> frozenset[str]:
+    said = " ".join(words)
+    if said not in known:
+        joint = next((at for at in range(len(words) - 2, 0, -1) if words[at] in AND), 0)
+        before = what_they_do(words[:joint], known) if joint else None
+        last = what_it_does(words[joint + 1:] if joint else words) if before is None or before else frozenset()
+        known[said] = last if before is None else before & last
+    return known[said]
 
 
-def thing_seen(words: list[str]) -> Seen | None:
+def thing_seen(words: list[str], known: dict[str, frozenset[str]]) -> Seen | None:
     if " ".join(words[:2]) in THERE_IS:
         for end in range(len(words), 2, -1):
-            if what_they_do(words[2:end]) & IS and (end == len(words) or is_where(words[end:])):
+            if (end == len(words) or is_where(words[end:])) and what_they_do(words[2:end], known) & IS:
                 return Seen(" ".join(words[2:end]), " ".join(words[:2]), " ".join(words[end:]))
         return None
     for start in range(len(words) - 1, 0, -1):
-        for happens, where in rest_after(words[start:], what_they_do(words[:start]), most=6):
+        for happens, where in rest_after(words[start:], what_they_do(words[:start], known), most=6):
             if is_where(where) or (not where and happens not in IS):
                 return Seen(" ".join(words[:start]), happens, " ".join(where))
     return None
@@ -282,7 +289,7 @@ def read_wish(wish: str) -> Seen | None:
     if not PLAIN_WISH.fullmatch(wish):
         return None
     words = small_letters([word for word in said_plainly(wish.replace(",", " ").replace("-", " ")).split() if word not in FILLERS])
-    return somebody_seen(words) or thing_seen(words)
+    return (somebody_seen(words) or thing_seen(words, {})) if len(words) <= MOST_WORDS else None
 
 
 def people_in(words: list[str]) -> str:
@@ -303,45 +310,48 @@ def people_in(words: list[str]) -> str:
 def people_told(words: list[str], may_leave_out: bool) -> str:
     if " ".join(words[:2]) in THERE_IS:
         return next((f"{who} {' '.join(words[end:]) or 'there'}" for end in range(len(words), 2, -1)
-                     if (who := people_in(words[2:end])) and (end == len(words) or is_where_people_are(words[end:]))), "")
+                     if (end == len(words) or is_where_people_are(words[end:])) and (who := people_in(words[2:end]))), "")
     for start in range(len(words) - 1, 0, -1):
-        who = people_in(words[:start])
-        if who and words[start] in ("is", "are") and is_where_people_are(words[start + 1:]):
+        is_there = words[start] in ("is", "are") and is_where_people_are(words[start + 1:])
+        done = list(rest_after(words[start:], PEOPLE_DO))
+        who = people_in(words[:start]) if is_there or done else ""
+        if who and is_there:
             return " ".join([who, *words[start + 1:]])
-        for does, rest in rest_after(words[start:], PEOPLE_DO if who else ()):
+        for does, rest in done if who else ():
             where = next((rest[:end] for end in range(len(rest), 0, -1) if is_where_people_are(rest[:end])), [])
             if where == rest or may_leave_out:
                 return " ".join([who, PEOPLE_DO[does], *where])
     return ""
 
 
-def clause_told(words: list[str]) -> str:
-    seen = thing_seen(words)
+def clause_told(words: list[str], known: dict[str, frozenset[str]]) -> str:
+    seen = thing_seen(words, known)
     return seen.sentence() if seen else people_told(words, may_leave_out=False)
 
 
-def clauses_told(words: list[str]) -> str:
-    if whole := clause_told(words):
+def clauses_told(words: list[str], known: dict[str, frozenset[str]]) -> str:
+    if whole := clause_told(words, known):
         return whole
     for place, word in enumerate(words):
-        if word in AND and (first := clause_told(words[:place])):
-            more = clauses_told(words[place + 1:])
+        if word in AND and (first := clause_told(words[:place], known)):
+            more = clauses_told(words[place + 1:], known)
             return f"{first} and {more}" if more else ""
     return ""
 
 
 def sentence_told(sentence: str) -> str:
     words = small_letters(SCENE_WORD.findall(said_plainly(sentence.rstrip(".!? ")).replace(", and ", " and ")))
-    if not words or words[0].lower() in DOES and plural(words[0].lower()) in DOES:
+    spoken = sum(word != "," for word in words)
+    if not 0 < spoken <= MOST_WORDS or len(words) > 2 * spoken or words[0].lower() in DOES and plural(words[0].lower()) in DOES:
         return ""
     words[0] = words[0].lower()
-    line = clauses_told(words) or people_told(words, may_leave_out=True)
+    line = clauses_told(words, {}) or people_told(words, may_leave_out=True)
     return f"{line[0].upper()}{line[1:]}." if line else ""
 
 
 def plainly(text: str, most_chars: int) -> str:
     told = ""
-    for line in dict.fromkeys(map(sentence_told, SENTENCE_END.split(text.strip()))):
+    for line in dict.fromkeys(map(sentence_told, dict.fromkeys(SENTENCE_END.split(text.strip())))):
         longer = f"{told} {line}".strip()
         if len(longer) <= most_chars:
             told = longer

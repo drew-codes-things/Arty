@@ -22,6 +22,7 @@ class FakeNode(
     private val kind: String = "android.view.View",
     private val rows: IntRange = 900..960,
     private val belongsTo: String = "org.example.notes",
+    private val id: String? = null,
 ) : AccessibilityNodeInfo() {
     var isStillThere = true
     var hasBeenRead = false
@@ -48,7 +49,7 @@ class FakeNode(
     override fun getInputType(): Int = kindOfInput
     override fun getMaxTextLength(): Int = longest
     override fun getPackageName(): CharSequence = belongsTo
-    override fun getViewIdResourceName(): String? = null
+    override fun getViewIdResourceName(): String? = id
     override fun getLabeledBy(): AccessibilityNodeInfo? = null
     override fun getBoundsInScreen(outBounds: Rect) {
         outBounds.top = rows.first

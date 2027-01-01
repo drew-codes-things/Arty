@@ -10,6 +10,7 @@ import kotlin.io.path.createTempDirectory
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -44,6 +45,16 @@ class ConversationStoreStepsTest {
         assertEquals(listOf(true, false), ConversationStore(root).load("c3")!!.messages.map { it.isTyped })
         assertTrue(ConversationStore(root).apply { File(root, "conversations/c4.json").writeText("""{"id":"c4","messages":[{"role":"user","content":"old"}]}""") }
             .load("c4")!!.messages.single().isTyped)
+    }
+
+    @Test
+    fun `a reply waits for an OK by its steps, and one that failed has no question to go to`() {
+        fun reply(state: StepState, failed: Boolean = false) =
+            StoredMessage("assistant", "Shall I go ahead?", 1L, failed = failed, timeline = Timeline(listOf(ReplyStep(1, "mail", "Wrote an email", state)), 900))
+        assertTrue(reply(StepState.WAITING).waitsForAnOk)
+        assertFalse(reply(StepState.DONE).waitsForAnOk)
+        assertFalse(reply(StepState.WAITING, failed = true).waitsForAnOk)
+        assertFalse(StoredMessage("user", "yes", 2L).waitsForAnOk)
     }
 
     private fun loadedSteps(id: String, steps: String): Timeline {

@@ -33,7 +33,9 @@ data class StoredMessage(
     val mayBeTaken: Boolean = false,
     val timeline: Timeline? = null,
     val isTyped: Boolean = true,
-)
+) {
+    val waitsForAnOk: Boolean get() = !failed && ReplySteps.waitsForAnOk(timeline)
+}
 
 /** One chat. [pendingJobId] is set while Arty is still answering, so the reply survives the app closing. */
 data class Conversation(

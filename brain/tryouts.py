@@ -43,6 +43,7 @@ LEFTOVER_SECONDS = 600
 OWNER_ONLY_FILE = 0o600
 KEPT_TABLES = ("schedules", "digest_issues", "events", "list_items", "notes", "deadlines", "cards")
 CHAT_ROUTES = (["v1", "chat", "completions"], ["chat", "completions"], ["v1", "chat", "jobs"])
+BROKEN_LINES = "{count} broken {lines} of a chat"
 TITLE_CHARS = 200
 MOST_NAMED = 20
 ITEMS = (("note", "notes", "text"), ("list item", "list_items", "list || ': ' || item"), ("deadline", "deadlines", "title"),
@@ -254,20 +255,33 @@ def saved_rows() -> list[dict]:
     return found
 
 
+def object_in(text: str) -> dict | None:
+    try:
+        found = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    return found if isinstance(found, dict) else None
+
+
 def archived_turns(folder: Path) -> list[dict]:
     lines = [line for path in sorted((folder / tryout_places.CONVERSATIONS).glob("*.jsonl"))
-             for line in path.read_text(encoding="utf-8", errors="replace").splitlines()]
-    return [{"kind": "chat message", "title": str(json.loads(line).get("user") or "")[:TITLE_CHARS]} for line in lines]
+             for line in path.read_text(encoding="utf-8", errors="replace").split("\n") if line.strip()]
+    records = [record for record in map(object_in, lines) if record is not None]
+    broken = len(lines) - len(records)
+    left_out = [{"kind": "left out", "title": BROKEN_LINES.format(count=broken, lines="line" if broken == 1 else "lines")}] if broken else []
+    return [*({"kind": "chat message", "title": str(record.get("user") or "")[:TITLE_CHARS]} for record in records), *left_out]
+
+
+def file_name(path: Path) -> str:
+    try:
+        record = object_in(path.read_text(encoding="utf-8", errors="replace")) or {}
+    except OSError:
+        record = {}
+    return str(record.get("name") or path.parent.name)
 
 
 def made_files(folder: Path) -> list[dict]:
-    names = []
-    for path in sorted((folder / tryout_places.FILES).glob("*/meta.json")):
-        try:
-            names.append(str(json.loads(path.read_text(encoding="utf-8")).get("name") or path.parent.name))
-        except (OSError, ValueError):
-            names.append(path.parent.name)
-    return [{"kind": "file", "title": name} for name in names]
+    return [{"kind": "file", "title": file_name(path)} for path in sorted((folder / tryout_places.FILES).glob("*/meta.json"))]
 
 
 def items_of(mark: str) -> list[dict]:

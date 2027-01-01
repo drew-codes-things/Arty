@@ -340,7 +340,7 @@ Arty watches through a device's camera during a chat. Off by default; switch it 
 | `GET /v1/live-camera` | `{"enabled", "minutes", "can_look", "goes_online", "sessions"}`. `goes_online` is true when an online model was allowed for the camera. `sessions` are the last 20: `{"started", "seconds", "ended"}`. |
 | `POST /v1/live-camera` `{"agreed": true, "chat_id", "via"}` | `201` with `{"session", "seconds_left"}`. `agreed` must be `true`, after a yes on this device. `403` when switched off, `409` when the home model can't look at pictures. A new start ends the one before on that device. |
 | `POST /v1/live-camera/frame` `{"session", "chat_id", "via", "picture"}` | `{"taken", "seconds_left", "said"}`. `picture` is a JPEG in base64, at most 768 pixels on its long side; the whole body at most 512 kB. Send one only when the picture changed enough. `taken` is false when it came within 4 s of the one before or the server is busy: it was dropped, so offer a newer one later. |
-| `POST /v1/live-camera/alive` `{"session", "chat_id", "via"}` | `{"seconds_left", "said"}`. Send it every 5 s or so when there is no picture to send. |
+| `POST /v1/live-camera/alive` `{"session", "chat_id", "via"}` | `{"seconds_left", "said"}`. Send it every 5 s or so when there is no picture to send because the view stayed the same. With `"send_again": true` the last picture wasn't looked at, or one look at it made nothing out: send the next one even if nothing changed. |
 | `POST /v1/live-camera/stop` `{"session", "chat_id", "via"}` | ends it |
 
 - `said` is one short line for the chat when something the person asked to be told about seems to have happened, else `null`. It is sent once.
@@ -348,6 +348,9 @@ Arty watches through a device's camera during a chat. Off by default; switch it 
   Nothing prolongs it.
 - Send the session as `"live_camera": "<session>"` in the body of a chat or chat job in the same chat, with the same key. The notes of what was seen go with that message. A session of
   another chat or key is ignored.
+- Entries of `GET /v1/models` with `"can_watch": false` are models with their own chat (`solo_models` and those of the add-on). Grey the button out while one is chosen and stop a
+  running session. When such a model gets a message with a session, the next call answers `410` with the sentence to show. Treat an absent field as true.
+- When there is no look yet, or it is too old, a plain question about what the camera sees is answered by code and names the tool `live_camera`, unless one of the last six messages holds a photo. With any other message the model is told that it has no picture.
 - A reply that got notes names the tool `look_at_attachment` in the tool-name events, as for a picture in the chat.
 
 ## Jobs on your PC
@@ -690,7 +693,7 @@ test, nothing leaves Arty, and everything is cleared afterwards.
 | Call | Effect |
 |---|---|
 | `GET /v1/tests` | the open tests, with when each clears itself (`clears_at`) |
-| `GET /v1/tests/{id}` | its `items`, `tasks` and `announcements` |
+| `GET /v1/tests/{id}` | its `items`, `tasks` and `announcements`; an item of the kind `left out` says how many broken lines of a chat are missing |
 | `POST /v1/tests/{id}/tasks/{n}/approve` (`deny`, `done`, `cancel`) | answer a waiting task of the test, with `via` as for [Allow cards](#allow-cards) |
 | `DELETE /v1/tests/{id}` | clear it; `cleared` lists what was removed, 404 when there is no such test |
 
@@ -1187,6 +1190,20 @@ Arty can check what it writes in the owner's name against the owner's own writin
 
 An email, message, letter or post Arty writes in the owner's name that is far from those habits is reworded once by the model; the rewording is used only when every name, number, date and link is still there to the letter, nothing was swapped or added, it is nearer, and the model then says with a plain yes that both texts say the same. Any other answer, or none, means the original words stay. Only a draft Arty wrote itself in that turn is reworded, and only when it holds nothing that could be someone else's words. Nothing in a draft is reworded when it shares three words in a row with text shown in the chat (messages, the request itself, earlier answers, files, tool results) or found by a lookup, or when it holds reported speech ("Sam says", "Jo said", "wrote:"), quotation marks, a `>` line, a forwarded or headed mail, or a second letter. Capitals, accents, look-alike letters, unseen characters, JSON escapes and HTML entities make no difference, and in scripts written without spaces each character counts as a word. The owner's newest message counts like any other text, since words pasted into it can't be told from the owner's, so a draft that repeats three words in a row of the request stays as the model wrote it. In doubt, the draft stays as the model wrote it. Code, links and addresses are taken out before the model sees the text and put back unchanged. When the text is still far off, one line says so. A text the owner said how to write ("keep it formal") is left alone, and nothing is reworded in a chat with a hard talk in it, or anywhere for a day after one. English only.
 
+### Voice model for the phone
+
+`GET /v1/voice/speaker-model` hands the model for "Only my voice" to the owner's own app. It takes the main key, the app key or the key of a phone
+linked with a code. Any other device key, the room key and a home voice key get 403. The file is the one named in `voice-id.json` in the folder
+`VOICE_ID_MODEL` (in `/srv/ai/secrets/brain.env`), the same folder the voice assistant uses.
+
+| Answer | When |
+|---|---|
+| 200, the file | `Content-Length` is its size, `ETag` the SHA-256 from `voice-id.json` in quotes |
+| 206, the rest of the file | asked with `Range: bytes=<start>-` and `If-Range` with that same `ETag`. Any other range gets the whole file |
+| 404 | the folder isn't set, or its card or file is missing or doesn't fit. The message names the setting |
+
+The app takes only the exact file it was measured with: it compares size and `ETag` first and the SHA-256 of what arrived last.
+
 ### Your own checker
 
 `ARTY_VOICE_CHECKER_URL` in `/srv/ai/secrets/brain.env` names an optional service of your own that points out differences too. It is empty by default, and everything works the same without it. Arty sends each draft it compares, and each text you ask "does this sound like me?" about, to that address and nowhere else; private chats and test mode are never sent. It must be an `https://` address, or `http://` on this machine or your home network; any other is not used.
@@ -1490,7 +1507,7 @@ Who may do what:
 The computer's side:
 
 - `POST /v1/remote/sessions` with `{"name", "folder", "model", "mode"}` (and optionally `"title"`) returns the session (`id` is 16 hex characters, `title` is the name it is listed under: the title asked for, else the folder, else the computer's name, with a number added when another live session already has it, such as `greeter 2`). A key may share 5 sessions at once, 20 in all (429 after that).
-- `POST /v1/remote/sessions/{id}/events` with `{"events": [...]}` (at most 50) adds to the transcript. Types: `user`, `assistant`, `tool_call`, `tool_result`, `permission` (with `request_id`), `permission_answered` (`request_id`, `allow`, `by`), `status` (`mode`, `text`), `error`, `compacted` (`text` is the summary the conversation was swapped for), `end`. Fields kept: `type`, `text`, `tool`, `request_id`, `by`, `mode`, `allow`, and `history` when it is `true` (the event is from before sharing began; a computer sends its conversation so far this way when it starts sharing); text is cut to 8000 characters and other fields are dropped.
+- `POST /v1/remote/sessions/{id}/events` with `{"events": [...]}` (at most 50) adds to the transcript. Types: `user`, `assistant`, `tool_call`, `tool_result`, `permission` (with `request_id`), `permission_answered` (`request_id`, `allow`, `by`), `status` (`mode`, `text`), `error`, `compacted` (`text` is the summary the conversation was swapped for), `end`. Fields kept: `type`, `text`, `tool`, `request_id`, `by`, `mode`, `allow`, and `history` when it is `true` (the event is from before sharing began; a computer sends its conversation so far this way when it starts sharing); `text` is cut to 8000 characters, with how much is left out in its last line, and other fields are dropped.
 - `GET /v1/remote/sessions/{id}/inbox?wait=` returns `{"inbox": [...]}` and empties it: `{"type": "message", "text", "by"}`, `{"type": "answer", "request_id", "allow", "by"}` and `{"type": "interrupt", "by"}`. `wait` (at most 25 s) holds the request until something arrives. A session whose computer hasn't called in for 10 minutes ends.
 - `POST /v1/remote/sessions/{id}/title` with `{"title"}` renames it; the answer's `title` is the name it ended up with (numbered if taken). Readers get a `status` event.
 - `DELETE /v1/remote/sessions/{id}` ends it.

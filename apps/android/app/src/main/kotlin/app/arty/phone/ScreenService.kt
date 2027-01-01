@@ -23,6 +23,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import app.arty.core.AppFacts
 import app.arty.core.PhoneState
 import app.arty.core.ScreenMove
 import app.arty.core.ScreenPlan
@@ -30,6 +31,7 @@ import app.arty.core.ScreenReport
 import app.arty.core.ScreenRun
 import app.arty.core.ScreenSeen
 import app.arty.core.ScreenStep
+import kotlin.concurrent.thread
 
 private enum class Tried { WORKED, FAILED, NOT_PRESSED }
 
@@ -52,6 +54,7 @@ class ScreenService : AccessibilityService() {
     override fun onServiceConnected() {
         connected = this
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        thread(name = "ticks") { ScreenSwitch.untickTheBlocked(applicationContext) }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) = Unit
@@ -66,12 +69,12 @@ class ScreenService : AccessibilityService() {
         return false
     }
 
-    private fun begin(plan: ScreenPlan, app: InstalledApp, shownBefore: ScreenSeen?, whenItEnds: (ScreenReport) -> Unit): String? {
+    private fun begin(plan: ScreenPlan, app: AppFacts, shownBefore: ScreenSeen?, whenItEnds: (ScreenReport) -> Unit): String? {
         if (run != null) return "Arty is still working another app."
         ScreenSwitch.whyNot(this, app)?.let { return it }
         val launch = packageManager.getLaunchIntentForPackage(app.packageName) ?: return "${app.label} couldn't be opened."
         if (!showNotice()) return "The notice with Stop couldn't be shown, so nothing was started."
-        run = ScreenRun(plan, ScreenSwitch.factsOf(this, app), ScreenSwitch.rules(this), SystemClock.elapsedRealtime(), shownBefore)
+        run = ScreenRun(plan, app, ScreenSwitch.rules(this), SystemClock.elapsedRealtime(), shownBefore)
         workedPackage = app.packageName
         onEnd = whenItEnds
         try {
@@ -183,7 +186,7 @@ class ScreenService : AccessibilityService() {
 
         val isConnected: Boolean get() = connected != null
 
-        fun start(plan: ScreenPlan, app: InstalledApp, shownBefore: ScreenSeen?, whenItEnds: (ScreenReport) -> Unit): String? =
+        fun start(plan: ScreenPlan, app: AppFacts, shownBefore: ScreenSeen?, whenItEnds: (ScreenReport) -> Unit): String? =
             connected.let { if (it == null) "Working other apps is off in Android's accessibility settings." else it.begin(plan, app, shownBefore, whenItEnds) }
     }
 }

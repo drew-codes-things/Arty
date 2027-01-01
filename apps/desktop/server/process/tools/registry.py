@@ -574,7 +574,8 @@ def run_step(name, arguments, card=None):
                 "them. Make one tool call at a time, with only the plain value in each "
                 "argument.")
     try:
-        result = str(computer.run_with_card(name, args, card) if name in computer.CARD_TOOLS else fn(**args))
+        with computer.allowed_on(card):
+            result = str(computer.run_with_card(name, args, card) if name in computer.CARD_TOOLS else fn(**args))
     except TypeError as e:
         return f"Wrong arguments for {name}: {e}"
     except Exception as e:

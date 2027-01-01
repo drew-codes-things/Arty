@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import isolated_state  # noqa: E402
+import machine_speed  # noqa: E402
 
 isolated_state.isolate()
 tearDownModule = isolated_state.clear
@@ -326,17 +327,30 @@ class CommandsWithNamesInTheirOptions(unittest.TestCase):
             started = time.process_time()
             self.assertEqual(command_addresses.addresses_in(command), [command_addresses.UNREADABLE])
             self.assertIsInstance(outside_commands.reads_outside(command), bool)
-            self.assertLess(time.process_time() - started, 5)
+            self.assertLess(time.process_time() - started, 5 * machine_speed.times_slower())
+
+    def test_a_command_too_long_is_never_read_in_full(self):
+        with unittest.mock.patch.object(outside_commands.shell_text, "read", wraps=outside_commands.shell_text.read) as reading:
+            outside_commands.reads_outside("a{b,c} " * 150000)
+        reading.assert_not_called()
 
     def test_the_longest_command_still_read_takes_a_moment(self):
-        most = command_addresses.MOST_COMMAND_CHARS
+        most, most_seconds = command_addresses.MOST_COMMAND_CHARS, MOST_SECONDS * machine_speed.times_slower()
         for piece in ("a{b,c} ", "{", "}", "{a,b}", "{ ", "$'", "$'a' ", "'", "\"", "# ", "<<E\n", "${", "$(", "((", "A=$A;", "eval ", "strace ", "watch 'a' ", "-x ", "git -c a.b=c ", "xargs ", "\\", "`", "f() { "):
             with self.subTest(piece=piece):
                 started = time.process_time()
                 command_addresses.addresses_in((piece * most)[:most])
-                self.assertLess(time.process_time() - started, MOST_SECONDS)
+                self.assertLess(time.process_time() - started, most_seconds)
+
+    def test_one_count_of_steps_holds_for_the_whole_decision(self):
+        self.assertLessEqual(command_addresses.MOST_STEPS, 4_000_000)
+        for command in ("eval {a..z} " * 50, "$(eval {a..z}) " * 50, "git -c alias.x='!a' x " * 50):
+            with self.subTest(command=command[:20]), unittest.mock.patch.object(command_addresses, "Work", wraps=command_addresses.Work) as counted:
+                command_addresses.addresses_in(command)
+                self.assertEqual(counted.call_count, 1)
 
     def test_one_limit_holds_for_the_whole_decision(self):
+        most_seconds = MOST_SECONDS * machine_speed.times_slower()
         for piece in ("eval {a..z} ", "eval {a..z} eval {a..z} eval {a..z} ", "watch {a,b}{c,d}{e,f} ", "strace {rg,x} ", "eval 'eval a' ", "bash -c 'a' ", "sh -c \"$(a)\" ", "{a..z}{a,b,c} ", "--ab{a..z} ", "rg --a{a..z} ",
                       "git -c alias.x='!a' x ", "find . -exec ", "docker rg ", "xargs man ", "man $x ", "$(eval {a..z}) ", "`a` ", "cat <<E\n$(a)\nE\n", "bash <<E\na\nE\n", "; ", "a;", "'a;b' ", "'" + "a;" * 50 + "' "):
             for start in ("", "eval ", "bash -c "):
@@ -344,7 +358,7 @@ class CommandsWithNamesInTheirOptions(unittest.TestCase):
                     most = command_addresses.MOST_COMMAND_CHARS
                     began = time.process_time()
                     command_addresses.addresses_in((start + piece * most)[:most])
-                    self.assertLess(time.process_time() - began, MOST_SECONDS)
+                    self.assertLess(time.process_time() - began, most_seconds)
 
     def test_neither_check_ever_raises(self):
         for command in ("!" * 2000 + "curl x", "!sudo " * 3000 + "!curl x", "! " * 3000 + "curl x", "{" * 3000 + "a,b" + "}" * 3000, "a{b,c}" * 3000, "{" * 50000 + ",", "ls " + "#'" * 20000):

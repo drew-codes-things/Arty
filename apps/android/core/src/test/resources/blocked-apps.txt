@@ -1,0 +1,247 @@
+BANKS_WITHOUT_THE_WORD: com.infonow.bofa
+BANKS_WITHOUT_THE_WORD: com.wf.wellsfargomobile
+BANKS_WITHOUT_THE_WORD: com.citi.citimobile
+BANKS_WITHOUT_THE_WORD: com.konylabs.capitalone
+BANKS_WITHOUT_THE_WORD: com.pnc.ecommerce.mobile
+BANKS_WITHOUT_THE_WORD: com.usaa.mobile.android
+BANKS_WITHOUT_THE_WORD: com.navyfederal.android
+BANKS_WITHOUT_THE_WORD: com.truist.mobile
+BANKS_WITHOUT_THE_WORD: com.rbs.mobile.android
+BANKS_WITHOUT_THE_WORD: com.ing.mobile
+BANKS_WITHOUT_THE_WORD: nl.rabomobiel
+BANKS_WITHOUT_THE_WORD: de.comdirect.app
+BANKS_WITHOUT_THE_WORD: de.dkb.portalapp
+BANKS_WITHOUT_THE_WORD: com.bbva.contigo
+BANKS_WITHOUT_THE_WORD: es.lacaixa.mobile
+BANKS_WITHOUT_THE_WORD: com.bunq.android
+BANKS_WITHOUT_THE_WORD: com.onedebit.chime
+BANKS_WITHOUT_THE_WORD: com.discoverfinancial.mobile
+BANKS_WITHOUT_THE_WORD: com.sofi.mobile
+BANKS_WITHOUT_THE_WORD: com.nordea.mobile
+BANKS_WITHOUT_THE_WORD: eu.unicredit.app
+BANKS_WITHOUT_THE_WORD: com.intesasanpaolo.app
+BANKS_WITHOUT_THE_WORD: pl.pkobp.iko
+NEVER_WORKED: uk.gov.example
+NEVER_WORKED: uk.hmrc.example
+NEVER_WORKED: com.example.taxreturn
+NEVER_WORKED: com.example.steuer
+NEVER_WORKED: nl.belastingdienst.app
+NEVER_WORKED: fr.impots.app
+NEVER_WORKED: nl.digid.pub
+NEVER_WORKED: dk.mitid.app
+NEVER_WORKED: com.governikus.ausweisapp2
+NEVER_WORKED: pl.mobywatel.app
+NEVER_WORKED: com.example.onelogin
+NEVER_WORKED: com.nhs.online.nhsonline
+NEVER_WORKED: com.yoti.mobile
+NEVER_WORKED: com.hrblock.blockmobile
+NEVER_WORKED: com.clearscore.mobile
+NEVER_WORKED: com.example.creditscore
+NEVER_WORKED: com.experian.example
+NEVER_WORKED: com.equifax.mobile
+NEVER_WORKED: com.transunion.app
+NEVER_WORKED: de.schufa.app
+NEVER_WORKED: com.example.insure
+NEVER_WORKED: de.example.versicherung
+NEVER_WORKED: nl.example.verzekeren
+NEVER_WORKED: fr.example.assurance
+NEVER_WORKED: it.example.assicura
+NEVER_WORKED: es.example.seguros
+NEVER_WORKED: com.aviva.example
+NEVER_WORKED: com.allianz.example
+NEVER_WORKED: com.geico.mobile
+NEVER_WORKED: com.statefarm.pocketagent
+NEVER_WORKED: com.example.pension
+NEVER_WORKED: com.example.retirement
+NEVER_WORKED: com.example.invest
+NEVER_WORKED: com.example.trading
+NEVER_WORKED: de.traderepublic.app
+NEVER_WORKED: com.freetrade.app
+NEVER_WORKED: com.degiro.app
+NEVER_WORKED: com.vanguard.app
+NEVER_WORKED: com.webull.app
+NEVER_WORKED: com.schwab.mobile
+NEVER_WORKED: com.ledger.live
+NEVER_WORKED: io.trezor.suite
+NEVER_WORKED: com.blockchain.app
+NEVER_WORKED: com.bitpanda.app
+NEVER_WORKED: com.example.galleryvault
+NEVER_WORKED: com.example.applock
+NEVER_WORKED: com.example.keepsafe
+NEVER_WORKED: com.fourchars.lockmypix
+NEVER_WORKED: com.samsung.securefolder
+NEVER_WORKED: com.example.hidephoto
+NEVER_WORKED: com.example.privatephoto
+NEVER_WORKED: com.hld.anzenbokusu
+NEVER_WORKED: com.flatfish.cal.privacy
+NEVER_WORKED: com.hideitpro
+NEVER_WORKED: com.kii.safe
+NEVER_WORKED: com.netqin.ps
+NEVER_WORKED: com.example.calculatorhide
+NEVER_WORKED: com.example.secretcalculator
+NEVER_WORKED: com.termux
+NEVER_WORKED: com.example.terminal
+NEVER_WORKED: org.connectbot
+NEVER_WORKED: com.sonelli.juicessh
+NEVER_WORKED: com.server.auditor.termius
+NEVER_WORKED: com.example.ssh.client
+NEVER_WORKED: moe.shizuku.privileged
+NEVER_WORKED: com.topjohnwu.magisk
+NEVER_WORKED: tech.userland
+NEVER_WORKED: com.teamviewer.host
+NEVER_WORKED: com.anydesk.android
+NEVER_WORKED: com.carriez.rustdesk
+NEVER_WORKED: com.google.chromeremotedesktop
+NEVER_WORKED: com.microsoft.rdc.androidx
+NEVER_WORKED: com.example.vnc
+NEVER_WORKED: com.splashtop.remote
+NEVER_WORKED: com.sand.airdroid
+NEVER_WORKED: com.limelight
+NEVER_WORKED: com.valvesoftware.steamlink
+NEVER_WORKED: com.example.vpn
+NEVER_WORKED: com.wireguard.android
+NEVER_WORKED: com.tailscale.ipn
+NEVER_WORKED: com.zerotier.one
+NEVER_WORKED: com.psiphon3
+NEVER_WORKED: org.torproject.android
+NEVER_WORKED: com.microsoft.companyportal
+NEVER_WORKED: com.google.clouddpc
+NEVER_WORKED: com.airwatch.agent
+NEVER_WORKED: com.mobileiron
+NEVER_WORKED: com.fiberlink.maas360
+NEVER_WORKED: com.hexnode.mdm
+NEVER_WORKED_NAMES: HMRC
+NEVER_WORKED_NAMES: GOV.UK
+NEVER_WORKED_NAMES: IRS2Go
+NEVER_WORKED_NAMES: TurboTax
+NEVER_WORKED_NAMES: ELSTER
+NEVER_WORKED_NAMES: Lohnsteuer
+NEVER_WORKED_NAMES: Belastingdienst
+NEVER_WORKED_NAMES: Impots
+NEVER_WORKED_NAMES: Impôts
+NEVER_WORKED_NAMES: DigiD
+NEVER_WORKED_NAMES: MitID
+NEVER_WORKED_NAMES: AusweisApp
+NEVER_WORKED_NAMES: mObywatel
+NEVER_WORKED_NAMES: Digital ID
+NEVER_WORKED_NAMES: e-ID
+NEVER_WORKED_NAMES: ID.me
+NEVER_WORKED_NAMES: One Login
+NEVER_WORKED_NAMES: NHS App
+NEVER_WORKED_NAMES: Yoti
+NEVER_WORKED_NAMES: H&R Block
+NEVER_WORKED_NAMES: ClearScore
+NEVER_WORKED_NAMES: Experian
+NEVER_WORKED_NAMES: Equifax
+NEVER_WORKED_NAMES: TransUnion
+NEVER_WORKED_NAMES: Schufa
+NEVER_WORKED_NAMES: Car Insurance
+NEVER_WORKED_NAMES: Versicherungen
+NEVER_WORKED_NAMES: Verzekering
+NEVER_WORKED_NAMES: Assurances
+NEVER_WORKED_NAMES: Assicurazioni
+NEVER_WORKED_NAMES: Seguros
+NEVER_WORKED_NAMES: Aviva
+NEVER_WORKED_NAMES: Allianz
+NEVER_WORKED_NAMES: GEICO
+NEVER_WORKED_NAMES: State Farm
+NEVER_WORKED_NAMES: Pensions
+NEVER_WORKED_NAMES: Retirement
+NEVER_WORKED_NAMES: Investing
+NEVER_WORKED_NAMES: Stocks
+NEVER_WORKED_NAMES: Trading 212
+NEVER_WORKED_NAMES: Trade Republic
+NEVER_WORKED_NAMES: Freetrade
+NEVER_WORKED_NAMES: DEGIRO
+NEVER_WORKED_NAMES: Vanguard
+NEVER_WORKED_NAMES: Webull
+NEVER_WORKED_NAMES: Schwab
+NEVER_WORKED_NAMES: Bitcoin
+NEVER_WORKED_NAMES: Ledger Live
+NEVER_WORKED_NAMES: Trezor
+NEVER_WORKED_NAMES: Photo Vault
+NEVER_WORKED_NAMES: AppLock
+NEVER_WORKED_NAMES: KeepSafe
+NEVER_WORKED_NAMES: Secure Folder
+NEVER_WORKED_NAMES: Private Photos
+NEVER_WORKED_NAMES: Hidden Gallery
+NEVER_WORKED_NAMES: Calculator - Hide
+NEVER_WORKED_NAMES: Secret Calculator
+NEVER_WORKED_NAMES: Terminal
+NEVER_WORKED_NAMES: Termux
+NEVER_WORKED_NAMES: SSH
+NEVER_WORKED_NAMES: Shizuku
+NEVER_WORKED_NAMES: Magisk
+NEVER_WORKED_NAMES: TeamViewer
+NEVER_WORKED_NAMES: AnyDesk
+NEVER_WORKED_NAMES: RustDesk
+NEVER_WORKED_NAMES: Remote Desktop
+NEVER_WORKED_NAMES: VNC
+NEVER_WORKED_NAMES: Splashtop
+NEVER_WORKED_NAMES: AirDroid
+NEVER_WORKED_NAMES: Steam Link
+NEVER_WORKED_NAMES: NordVPN
+NEVER_WORKED_NAMES: WireGuard
+NEVER_WORKED_NAMES: Tailscale
+NEVER_WORKED_NAMES: ZeroTier
+NEVER_WORKED_NAMES: Company Portal
+NEVER_WORKED_NAMES: Device Policy
+NEVER_WORKED_WHOLE_NAMES: Admiral
+NEVER_WORKED_WHOLE_NAMES: Progressive
+NEVER_WORKED_WHOLE_NAMES: Plum
+NEVER_WORKED_WHOLE_NAMES: Shares
+NEVER_WORKED_WHOLE_NAMES: eID
+NEVER_WORKED: es.gob.app
+NEVER_WORKED: fr.gouv.app
+NEVER_WORKED: nz.govt.app
+NEVER_WORKED: de.bund.app
+NEVER_WORKED: com.example.ssh_client
+NEVER_WORKED: com.example.calculator.hidden
+NEVER_WORKED: com.example.calculatorlock
+NEVER_WORKED: com.example.calculator_secret
+NEVER_WORKED: com.example.calculatorprivate
+NEVER_WORKED: com.example.calculator.privacy
+NEVER_WORKED: com.example.calculatorsafe
+NEVER_WORKED: com.example.hidecalculator
+NEVER_WORKED: com.example.hiddencalculator
+NEVER_WORKED: com.example.lockcalculator
+NEVER_WORKED: com.example.privatecalculator
+NEVER_WORKED: com.example.privacycalculator
+NEVER_WORKED: com.example.safecalculator
+NEVER_WORKED_NAMES: Taxes
+NEVER_WORKED_NAMES: Steuererklärung
+NEVER_WORKED_NAMES: Verzekeringen
+NEVER_WORKED_NAMES: Assurance
+NEVER_WORKED_NAMES: Assicurazione
+NEVER_WORKED_NAMES: Invest
+NEVER_WORKED_NAMES: Investment
+NEVER_WORKED_NAMES: Investor
+NEVER_WORKED_NAMES: App Lock
+NEVER_WORKED_NAMES: Private Pictures
+NEVER_WORKED_NAMES: Secret Videos
+NEVER_WORKED_NAMES: Hide Files
+NEVER_WORKED_NAMES: Private Space
+NEVER_WORKED_NAMES: Secret Album
+NEVER_WORKED_NAMES: Hide Gallery
+NEVER_WORKED_NAMES: Hidden Photo
+NEVER_WORKED_NAMES: Hidden Videos
+NEVER_WORKED_NAMES: Hidden Files
+NEVER_WORKED_NAMES: Hidden Space
+NEVER_WORKED_NAMES: Hidden Album
+NEVER_WORKED_NAMES: Calculator Lock
+NEVER_WORKED_NAMES: Calculator Secret
+NEVER_WORKED_NAMES: Calculator (Private)
+NEVER_WORKED_NAMES: Calculator Privacy
+NEVER_WORKED_NAMES: Calculator Safe
+NEVER_WORKED_NAMES: Hide Calculator
+NEVER_WORKED_NAMES: Hidden Calculator
+NEVER_WORKED_NAMES: Lock Calculator
+NEVER_WORKED_NAMES: Private Calculator
+NEVER_WORKED_NAMES: Privacy Calculator
+NEVER_WORKED_NAMES: Safe Calculator
+NEVER_WORKED_NAMES: Remote Support
+NEVER_WORKED_NAMES: Remote Access
+NEVER_WORKED_NAMES: Remote PC
+NEVER_WORKED_NAMES: Freja eID
+NEVER_WORKED_NAMES: EID Reader
+NEVER_WORKED_NAMES: Seguro Social

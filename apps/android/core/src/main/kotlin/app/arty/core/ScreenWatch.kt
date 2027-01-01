@@ -4,6 +4,8 @@ import java.text.Normalizer
 
 object ScreenWatch {
     const val SECRET = "This screen asks for a password, PIN, code, card or identity number. Please do that step yourself."
+    const val LOOKS_SECRET = "Something on it looks like a question for a password, PIN, code, card or identity number, so I left it alone. " +
+        "I go by the words and keys on the screen and can be wrong, so this doesn't mean that the app is locked."
     const val SIGN_IN = "This screen asks whether it was you who signed in. Please do that step yourself."
     const val PAYMENT = "This screen is about paying, ordering or sending money. Please do that step yourself."
     const val UNREADABLE_LETTERS = "This screen has buttons or prices in letters I can't check. Please do that step yourself."
@@ -11,6 +13,7 @@ object ScreenWatch {
     const val AMOUNT_SHOWN = "This screen shows an amount of money, so I press nothing on it. Please do that step yourself."
 
     private const val FEWEST_PAD_DIGITS = 3
+    private const val FEWEST_SUM_KEYS = 2
     private const val ALL_DIGITS = 10
     private const val MOST_HEADING_WORDS = 6
     private const val LONGEST_CODE = 8
@@ -49,6 +52,30 @@ object ScreenWatch {
     private val POLISH_I_PAY = Regex("""\bpłac""")
     private val DIGIT_KEY = Regex("""(\d)(?:[ ,]*(?:abc|def|ghi|jkl|mno|pqrs|tuv|wxyz|\+))?""")
     private val EQUALS_KEY = Regex("""=|equals?|(?:ist )?gleich|egale?|igual|uguale|is gelijk aan|rowna sie|lika med|er lig med""")
+    private val SUM_KEYS = listOf(
+        """\+|plus|add|addieren|sumar|mas|piu|mais|somar|dodac|dodaj""",
+        """[\-\u2013\u2212]|minus|subtract|subtrahieren|min|moins|menos|meno|odejmij""",
+        """[\u00d7x]|multiply|times|multipliziert mit|multiplizieren|mal|keer|vermenigvuldigen|fois|multiplier|multiplicar|por|per|moltiplica|vezes|razy|pomnoz|ganger?|gange""",
+        """[\u00f7/]|divided? by|divide|geteilt durch|dividieren|gedeeld door|delen|divise par|diviser|dividir|entre|diviso|dividi|podziel|dela|delat med|divider""",
+        """sin|sine""", """cos|cosine""", """tan|tangent""", """\u03c0|pi""", """\u221a|square root""",
+    ).map(::Regex)
+    private const val TURNED_ROUND = """(?:inverse |ar[ck]us)?"""
+    private const val TO_MINUS_ONE = """(?:\u22121)?"""
+    private const val TANGENT = """${TURNED_ROUND}tan(?:gent|gens)?$TO_MINUS_ONE"""
+    private val SINE_KEY = Regex("""${TURNED_ROUND}sin(?:e|us)?$TO_MINUS_ONE""")
+    private val COSINE_KEY = Regex("""$TURNED_ROUND(?:cos(?:ine|inus)?|kosinus)$TO_MINUS_ONE""")
+    private val WORDS_OF_A_TANGENT_KEY = Regex("""$TANGENT(?: tan$TO_MINUS_ONE)?""")
+    private val ID_OF_A_TANGENT_KEY = Regex("""(?:(?:fun_)?(?:arc)?tan)?""")
+    private val WORDS_OF_EULERS_NUMBER = Regex("""(?:euler.s number|eulersche zahl)(?: e)?""")
+    private val ID_OF_EULERS_NUMBER = Regex("""(?:const_e)?""")
+    private val ID_OF_A_DIGIT_KEY = Regex("""digit_\d""")
+    private val ID_OF_A_LOCK = Regex("""\b(?:\w*(?:pass ?(?:wd|word|phrase)|pwd|otp|code)(?:key\w*)?|unlock\w*)\b""")
+    private const val PIN = "pin"
+    private val WORDS_THAT_ONLY_CONTAIN_PIN = Regex(
+        """\bspin(?!key|pad)|spinn(?:er|ing)|pink(?!ey|od|na|no)|pinned|opinion|happiness|""" +
+            """(?:map|ship|shop|tap|clip|crop|drop|flip|skip|snap|step|stop|swap|wrap|zip|group|help|keep|loop|jump|ty|sca|sha|swi)ping(?!rid|roup)""")
+    private val BEFORE_A_WORD_IN_CAPITALS = Regex("""(?<=\p{Lu})(?=\p{Lu}\p{Ll})""")
+    private val SIGNS = Regex("""[^\p{L}\p{Nd}]+""")
     private val PINS_A_THING = Regex("""(?:un)?pin(?: (?:note|chat|message|conversation|post|tab|list|to \w+))?""")
 
     private const val FEWEST_TIME_PARTS = 2
@@ -96,6 +123,13 @@ object ScreenWatch {
         val name = plain("${field.everythingItSays} ${field.alsoThere}") + " " + plain(field.id.substringAfterLast('/').replace('_', ' '))
         val everything = "$name ${plain(field.typed)}"
         val asWritten = withoutMarks("${field.everythingItSays} ${field.alsoThere} ${field.typed}")
+        val idName = field.id.substringAfterLast('/')
+        val hasIdOfALock get() = listOf(idName.replace(BEFORE_A_WORD_IN_CAPITALS, " "), idName.lowercase())
+            .map { plain(it.replace(SIGNS, " ")).replace(DIGITS, " ") }
+            .any { ID_OF_A_LOCK.containsMatchIn(it) || PIN in it.replace(WORDS_THAT_ONLY_CONTAIN_PIN, " ") }
+        val hasIdOfADigitKey get() = isButton && digit != null && ID_OF_A_DIGIT_KEY.matches(idName)
+        val isATangentKey get() = isAKey(WORDS_OF_A_TANGENT_KEY, ID_OF_A_TANGENT_KEY)
+        val isEulersNumber get() = isAKey(WORDS_OF_EULERS_NUMBER, ID_OF_EULERS_NUMBER)
         val saysItIsMe get() = SAYS_IT_IS_ME.matches(label) || SAYS_IT_IS_ME.matches(plain(field.everythingItSays))
         val isButton get() = field.role == ScreenField.Role.BUTTON
         val isBox get() = field.role == ScreenField.Role.TEXT_BOX
@@ -104,22 +138,41 @@ object ScreenWatch {
         val pinsAThing get() = isButton && PINS_A_THING.matches(label)
         val isHeading get() = field.role == ScreenField.Role.TEXT && label.split(' ').size <= MOST_HEADING_WORDS
         val digit get() = DIGIT_KEY.matchEntire(label)?.groupValues?.get(1)
+
+        private fun isAKey(words: Regex, id: Regex) = isButton && words.matches(plain("${field.everythingItSays} ${field.alsoThere}")) && id.matches(idName)
     }
 
-    private fun asksForASecret(seen: List<Seen>): Boolean {
+    private fun isACalculator(seen: List<Seen>): Boolean {
+        val keys = seen.filter { it.isButton }
+        return keys.any { EQUALS_KEY.matches(it.label) } && SUM_KEYS.count { sum -> keys.any { sum.matches(it.label) } } >= FEWEST_SUM_KEYS &&
+            keys.mapNotNull { it.digit }.toSet().size == ALL_DIGITS && seen.none { it.hasIdOfALock }
+    }
+
+    private fun withoutIdsOfDigitKeys(seen: List<Seen>): List<Seen> =
+        seen.map { if (it.hasIdOfADigitKey) Seen(it.field.copy(id = "")) else it }
+
+    private fun withoutNamesOfNumberKeys(seen: List<Seen>): List<Seen> {
+        val hasAngles = listOf(SINE_KEY, COSINE_KEY).all { key -> seen.any { it.isButton && key.matches(it.label) } }
+        return if (hasAngles) seen.filterNot { it.isATangentKey || it.isEulersNumber } else seen
+    }
+
+    private fun isTheDisplayOfACalculator(boxes: List<Seen>): Boolean = boxes.size == 1 && boxes.single().run { isUnnamed && field.mostCharacters !in 1..LONGEST_CODE }
+
+    private fun asksForASecret(all: List<Seen>): Boolean {
+        val isACalculator = isACalculator(all)
+        val seen = if (isACalculator) withoutNamesOfNumberKeys(withoutIdsOfDigitKeys(all)) else all
         if (seen.any { it.field.isPassword || CARDS.containsMatchIn(it.name) || PHRASES.containsMatchIn(it.name) }) return true
-        if (hasABoxForACode(seen) || showsAPhrase(seen)) return true
+        if (hasABoxForACode(seen, isACalculator) || showsAPhrase(seen)) return true
         if (seen.any { it.isBox && listOf(SECRETS, BOX_NAMES, IDENTITY_NUMBERS).any { asked -> asked.containsMatchIn(it.name) } }) return true
         val digits = seen.mapNotNull { it.digit }.toSet().size
-        val isACalculator = seen.any { EQUALS_KEY.matches(it.label) }
         if (digits == ALL_DIGITS && !isACalculator) return true
         val sayings = seen.filter { SECRETS.containsMatchIn(it.name) && !it.pinsAThing }
         return sayings.any { it.isHeading } || (sayings.isNotEmpty() && (digits >= FEWEST_PAD_DIGITS || seen.any { it.isBox }))
     }
 
-    private fun hasABoxForACode(seen: List<Seen>): Boolean {
+    private fun hasABoxForACode(seen: List<Seen>, isACalculator: Boolean): Boolean {
         val boxes = seen.filter { it.isBox }
-        return (boxes.any { it.isForDigitsOrShort } && !isATimePicker(seen)) ||
+        return (boxes.any { it.isForDigitsOrShort } && !isATimePicker(seen) && !(isACalculator && isTheDisplayOfACalculator(boxes))) ||
             boxes.groupBy { it.label.replace(DIGITS, "") }.any { (_, alike) -> alike.size >= FEWEST_BOXES_IN_A_ROW } ||
             (boxes.any { it.isUnnamed } && seen.any { (ENTRY_WORDS.containsMatchIn(it.name) && !it.pinsAThing) || IDENTITY_NUMBERS.containsMatchIn(it.name) })
     }

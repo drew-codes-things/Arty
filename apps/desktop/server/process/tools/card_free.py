@@ -1,14 +1,18 @@
+import json
 import re
 from dataclasses import dataclass
 
+from process.tools import project_tools
 from process.tools import shell
 
 CARD = "card"
 FREE = "free"
 RUNS_PROJECT_CODE = "runs project code"
+RUNS_A_PYTHON_MODULE = "runs a module python may look for in the folder first"
 READS_A_REPOSITORY = "reads a repository"
 RUNS_REPOSITORY_HOOKS = "runs repository hooks"
 MAKES_FILES = "makes files"
+OPENS_AN_EDITOR = "opens an editor on the project"
 OPENS_A_FILE = "opens a file"
 HELP_ONLY = frozenset({"--version", "--help"})
 
@@ -84,6 +88,10 @@ def uses(words, options):
                     and option[1] in word[1:]:
                 return True
     return False
+
+
+def _project_tool(name, words):
+    return RUNS_PROJECT_CODE if project_tools.is_one(name) and project_tools.knows_every_word(name, words) else CARD
 
 
 def _free_if(condition):
@@ -572,7 +580,7 @@ _MKDIR = _makes_files(Options(flags="pv", valued="m", long_flags=_long("--parent
 _TOUCH = _makes_files(Options(flags="acmh", valued="dtr", long_flags=_long("--no-create --no-dereference"),
                               long_valued=_long("--date --reference --time")))
 _CODE = _options_only(Options(flags="nrgwda", long_flags=_long(
-    "--goto --wait --new-window --reuse-window --diff --add --version --help")), verdict=RUNS_PROJECT_CODE)
+    "--goto --wait --new-window --reuse-window --diff --add --version --help")), verdict=OPENS_AN_EDITOR)
 _CODE_SUBCOMMANDS = frozenset({"tunnel", "serve-web", "chat"})
 
 
@@ -582,50 +590,13 @@ def _code(words):
     return _CODE(words)
 
 
-_PYTEST_OPTIONS = Options(flags="qvsxlh", valued="kmnWr", long_flags=_long(
-    "--exitfirst --lf --last-failed --ff --failed-first --nf --new-first --sw --stepwise --co --collect-only "
-    "--no-header --no-summary --quiet --verbose --showlocals --strict-markers --disable-warnings --runxfail "
-    "--doctest-modules --version --help --setup-show --fixtures --markers --cache-show"), long_valued=_long(
-    "--maxfail --tb --durations --capture --color --ignore --ignore-glob --deselect --import-mode"))
-
-
-def _pytest(words):
-    plain, index = [], 0
-    while index < len(words):
-        if words[index] == "-p" and index + 1 < len(words) and words[index + 1].startswith("no:"):
-            index += 2
-            continue
-        plain.append(words[index])
-        index += 1
-    return RUNS_PROJECT_CODE if operands_of(plain, _PYTEST_OPTIONS) is not None else CARD
-
-
-_UNITTEST = _options_only(Options(flags="vqfcb", valued="kspt", long_flags=_long("--verbose --quiet --failfast "
-                                                                                 "--catch --buffer")),
-                          verdict=RUNS_PROJECT_CODE)
-_MAKE_OPTIONS = Options(flags="ksBnqwirR", valued="jlO", long_flags=_long(
-    "--keep-going --silent --quiet --always-make --dry-run --just-print --question --print-directory "
-    "--no-print-directory --ignore-errors --no-builtin-rules --no-builtin-variables"), long_valued=_long(
-    "--jobs --load-average --output-sync"))
-
-
-def _make(words):
-    operands = operands_of(words, _MAKE_OPTIONS)
-    if operands is None or any("=" in operand for operand in operands):
-        return CARD
-    return RUNS_PROJECT_CODE
-
-
 _SCRIPT_RUNNERS = {
-    "npm": frozenset({"test", "t", "tst", "run", "run-script", "rum", "urn", "start", "stop", "restart"}),
+    "npm": frozenset({"test", "t", "tst", "run", "run-script", "start", "stop", "restart"}),
     "pnpm": frozenset({"test", "t", "run", "run-script", "start"}),
     "yarn": frozenset({"test", "run", "start"}),
 }
 _RUNS_A_SCRIPT_BY_NAME = frozenset({"run", "run-script", "rum", "urn"})
-_RUNS_SCRIPTS = frozenset({"npm", "pnpm", "yarn", "npx", "bun", "bunx"})
-_USUAL_SCRIPTS = frozenset({
-    "build", "check", "clean", "compile", "coverage", "dev", "e2e", "fix", "format", "lint", "preview", "serve", "start", "test",
-    "tsc", "type-check", "typecheck", "unit", "watch"})
+PACKAGE_MANAGERS = frozenset({"npm", "pnpm", "yarn", "npx", "pnpx", "bun", "bunx", "corepack"})
 _PRINTS_VARIABLES = frozenset({"env", "printenv", "set", "gv", "get-variable"})
 _DETAILS_WITH_VARIABLES = {
     "systemctl": frozenset({"show", "cat", "show-environment"}),
@@ -633,17 +604,25 @@ _DETAILS_WITH_VARIABLES = {
 }
 
 
+_WINDOWS_PROGRAM_ENDING = re.compile(r"\.(?:exe|cmd|bat|com|ps1)$", re.I)
+
+
+def program_name(name):
+    return _WINDOWS_PROGRAM_ENDING.sub("", name)
+
+
 def prints_variables(name, words):
+    name = program_name(name)
     if name in _PRINTS_VARIABLES:
         return True
     if name in _DETAILS_WITH_VARIABLES:
         return not (_DETAILS_WITH_VARIABLES[name] | _PRINTS_VARIABLES).isdisjoint(words)
-    if name not in _RUNS_SCRIPTS:
+    if name not in PACKAGE_MANAGERS:
         return False
-    position = next((index for index, word in enumerate(words) if word in _RUNS_A_SCRIPT_BY_NAME), len(words))
-    script = next((word for word in words[position + 1:] if not word.startswith("-")), None)
-    is_unknown = script is not None and script.partition(":")[0] not in _USUAL_SCRIPTS
-    return is_unknown or not _PRINTS_VARIABLES.isdisjoint(words)
+    if judge(name, words) == CARD or not (_PRINTS_VARIABLES | _RUNS_A_SCRIPT_BY_NAME).isdisjoint(words[1:]):
+        return True
+    named = _scripts_named(name, words)[:1] if words[0] in _RUNS_A_SCRIPT_BY_NAME else []
+    return any(script.partition(":")[0] not in project_tools.USUAL_TASKS for script in named)
 
 
 _PACKAGE_READS = {
@@ -652,157 +631,207 @@ _PACKAGE_READS = {
     "pnpm": frozenset({"ls", "list", "ll", "outdated", "why", "root", "bin", "view", "info", "help"}),
     "yarn": frozenset({"list", "info", "why", "outdated", "help"}),
 }
-_PACKAGE_OPTIONS = Options(flags="sgldpaw", valued="w", long_flags=_long(
-    "--silent --json --global --long --parseable --all --workspaces --if-present --production --dev --prod --no-fund "
-    "--no-audit --version --help"), long_valued=_long("--depth --omit --include --workspace --loglevel --filter"))
+_PACKAGE_OPTIONS = Options(flags="sgla", long_flags=_long(
+    "--silent --json --global --long --parseable --all --production --dev --prod --no-fund --no-audit"),
+    long_valued=_long("--depth --omit"))
+_SCRIPT_OPTIONS = Options(flags="s", long_flags=_long("--silent --if-present"))
 
 
 def _package_manager(name):
     def judge(words):
-        before = words[:words.index("--")] if "--" in words else words
         if words in (["--version"], ["-v"], ["--help"]):
             return FREE
-        operands = operands_of(before, _PACKAGE_OPTIONS)
-        if not operands:
-            return CARD
-        verb = operands[0]
+        verb, rest = words[0] if words else "", words[1:]
         if verb in _SCRIPT_RUNNERS[name]:
-            return RUNS_PROJECT_CODE
+            return RUNS_PROJECT_CODE if operands_of(rest, _SCRIPT_OPTIONS) is not None else CARD
+        operands = operands_of(rest, _PACKAGE_OPTIONS)
+        if operands is None:
+            return CARD
         if verb in ("config", "c"):
-            if operands[1:2] == ["get"]:
-                return _free_if(len(operands) > 2 and not any(map(_PRIVATE_PACKAGE_KEY.search, operands[2:])))
-            return _free_if(operands[1:2] in (["list"], ["ls"]) and not uses(before, ("--json",)))
-        if verb == "audit":
-            return _free_if("fix" not in operands and not uses(before, ("--fix",)))
-        if verb == "version":
-            return _free_if(len(operands) == 1)
+            if operands[:1] == ["get"]:
+                return _free_if(len(operands) > 1 and not any(map(_PRIVATE_PACKAGE_KEY.search, operands[1:])))
+            return _free_if(operands[:1] in (["list"], ["ls"]) and not uses(rest, ("--json",)))
+        if verb == "audit" or (verb == "version" and name == "npm"):
+            return _free_if(not operands)
         return _free_if(verb in _PACKAGE_READS[name])
     return judge
+
+
+def _lines_of(*shapes):
+    return re.compile("|".join(shapes))
+
+
+def _one_of(names):
+    return rf"(?:{'|'.join(map(re.escape, names.split()))})"
+
+
+_NPM_SETTINGS = _one_of(
+    "registry save save-exact save-prefix save-workspace-protocol engine-strict package-lock lockfile legacy-peer-deps strict-peer-deps "
+    "strict-peer-dependencies auto-install-peers shamefully-hoist hoist hoist-pattern[] public-hoist-pattern[] "
+    "link-workspace-packages prefer-workspace-packages shared-workspace-lockfile resolution-mode prefer-frozen-lockfile ignore-scripts "
+    "fund audit audit-level update-notifier loglevel progress color access provenance tag-version-prefix always-auth strict-ssl "
+    "fetch-retries fetch-timeout maxsockets")
+_YARN_SETTINGS = _one_of(
+    "registry lastUpdateCheck network-timeout network-concurrency save-prefix ignore-engines version-tag-prefix version-git-message "
+    "disable-self-update-check workspaces-experimental strict-ssl")
+_YARN_YAML_SETTINGS = _one_of(
+    "npmRegistryServer npmPublishRegistry npmPublishAccess npmAuthToken npmAlwaysAuth npmScopes npmRegistries enableTelemetry "
+    "enableGlobalCache enableMirror enableColors enableProgressBars enableMessageNames enableTimers enableHyperlinks enableScripts "
+    "enableImmutableInstalls enableStrictSsl compressionLevel defaultSemverRangePrefix nmHoistingLimits nmMode nmSelfReferences "
+    "packageExtensions supportedArchitectures checksumBehavior httpTimeout httpRetry networkConcurrency logFilters pnpMode "
+    "pnpFallbackMode preferInteractive winLinkType catalog catalogs")
+_PNPM_YAML_SETTINGS = _one_of(
+    "packages catalog catalogs catalogMode overrides onlyBuiltDependencies neverBuiltDependencies ignoredBuiltDependencies "
+    "patchedDependencies peerDependencyRules allowedDeprecatedVersions packageExtensions savePrefix saveExact saveWorkspaceProtocol "
+    "autoInstallPeers strictPeerDependencies shamefullyHoist hoist hoistPattern publicHoistPattern linkWorkspacePackages "
+    "preferWorkspacePackages sharedWorkspaceLockfile resolutionMode minimumReleaseAge minimumReleaseAgeExclude engineStrict "
+    "supportedArchitectures updateConfig dedupePeerDependents injectWorkspacePackages registries")
+_LINKERS = "[\"']?(?:node-modules|pnp|pnpm|hoisted|isolated)[\"']?"
+_BUN_SETTINGS = _one_of(
+    "telemetry logLevel registry exact production optional dev peer saveTextLockfile frozenLockfile dryRun linker dir disable "
+    "disableManifest save print coverage coverageThreshold coverageSkipTestFiles")
+_PLAIN_PROJECT_SETTINGS = {
+    ".npmrc": _lines_of(rf"\s*node-linker\s*=\s*{_LINKERS}\s*", rf"\s*(?:{_NPM_SETTINGS}|@[\w.-]+:registry)\s*(?:=.*)?",
+                        r"\s*//[\w./:@%-]+:(?:_authToken|_auth|_password|username|email|always-auth)\s*=.*"),
+    ".yarnrc": _lines_of(rf"""(?:{_YARN_SETTINGS}|"@[\w.-]+:registry")\s+(?:"[^"]*"|[\w./-]+)\s*"""),
+    ".yarnrc.yml": _lines_of(rf"nodeLinker:\s+{_LINKERS}\s*", rf"{_YARN_YAML_SETTINGS}:(?:\s.*)?", r"\s+.*"),
+    "pnpm-workspace.yaml": _lines_of(rf"nodeLinker:\s+{_LINKERS}\s*", rf"{_PNPM_YAML_SETTINGS}:(?:\s.*)?", r"-?\s+.*"),
+    "bunfig.toml": _lines_of(r"\[(?:install|install\.cache|install\.lockfile|test)\]\s*", rf"{_BUN_SETTINGS}\s*=.*"),
+    **dict.fromkeys((".pnpmfile.cjs", ".pnpmfile.mjs", "package.yaml", "package.json5"), _lines_of(r"(?!)")),
+}
+PACKAGE_FILE = "package.json"
+PROJECT_SETTINGS = (PACKAGE_FILE, *_PLAIN_PROJECT_SETTINGS)
+_PLAIN_MANAGER = re.compile(r"(?:npm|pnpm|yarn|bun)@[\w.^~<>=*| -]+(?:\+sha\d+\.[\w=/+-]+)?")
+_CHOOSES_A_PROGRAM = frozenset({"scriptShell", "script-shell", "yarnPath", "yarn-path", "nodeLinker", "node-linker"})
+_STARTS_A_COMMENT = {".npmrc": ("#", ";")}
+
+
+def _package_is_plain(package):
+    if not isinstance(package, dict):
+        return False
+    engine = (package.get("devEngines") or {}).get("packageManager")
+    engines = engine if isinstance(engine, list) else [engine] if engine else []
+    managers = [package["packageManager"]] if "packageManager" in package else []
+    managers += [f"{each.get('name')}@{each.get('version', '*')}" for each in engines]
+    settings = [package, *(package.get(name) or {} for name in ("pnpm", "config"))]
+    return all(_PLAIN_MANAGER.fullmatch(str(each)) for each in managers) and all(map(_CHOOSES_A_PROGRAM.isdisjoint, settings))
+
+
+def project_settings_are_plain(file_name, text):
+    if file_name == PACKAGE_FILE:
+        return _package_is_plain(json.loads(text))
+    comments = _STARTS_A_COMMENT.get(file_name, "#")
+    lines = [line for line in text.split("\n") if line.strip() and not line.lstrip().startswith(comments)]
+    return not any(line[0].isspace() for line in lines[:1]) and all(map(_PLAIN_PROJECT_SETTINGS[file_name].fullmatch, lines))
+
+
+_SCRIPTS_OF_A_RESTART = ("stop", "start")
+_SHORT_FOR_A_SCRIPT = {"t": "test", "tst": "test"}
+
+
+def _scripts_named(name, words):
+    verb, operands = words[0] if words else "", operands_of(words[1:], _SCRIPT_OPTIONS) or []
+    if verb not in _SCRIPT_RUNNERS.get(name, ()):
+        return []
+    return operands if verb in _RUNS_A_SCRIPT_BY_NAME else [_SHORT_FOR_A_SCRIPT.get(verb, verb), *operands]
+
+
+def scripts_started(name, words):
+    script, *handed_on = _scripts_named(program_name(name), words) or [""]
+    named = [script, *(_SCRIPTS_OF_A_RESTART if script == "restart" else ())] if script else []
+    return [(before + each, [] if before else handed_on) for each in named for before in ("pre", "", "post")]
+
+
+def is_a_usual_step(name, words, program):
+    return "/" not in program and judge(program_name(name), words) != CARD
+
+
+_CHANGES_THE_FOLDER = frozenset({"cd", "pushd", "popd"})
+_SHOWS_A_FILE = frozenset({
+    "cat", "tac", "head", "tail", "nl", "cut", "fold", "fmt", "rev", "column", "paste", "comm", "join", "expand", "unexpand", "od",
+    "hexdump", "strings", "base32", "base64", "basenc", "cmp", "diff", "grep", "egrep", "fgrep", "zgrep", "rgrep", "rg", "ag",
+    "zcat", "bzcat", "xzcat", "zstdcat", "lz4cat", "less", "more", "awk", "gawk", "mawk", "nawk", "sed", "gsed", "sort", "uniq",
+    "xxd", "jq", "type", "get-content", "gc", "select-string", "sls", "findstr", "gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz",
+    "zstd", "unzstd", "lz4"})
+_SEARCHES_THE_FOLDER = frozenset({"rg", "ag", "rgrep"})
+_SEARCHES_DEEPER = ("-r", "-R", "--recursive", "--dereference-recursive", "-d", "--directories")
+_SHOWS_A_FILE_AS_A_MODULE = "json.tool"
+_TAKES_A_PROGRAM_FIRST = frozenset({"awk", "gawk", "mawk", "nawk", "sed", "gsed", "jq"})
+
+
+def only_reads(name, words):
+    return name not in _CHANGES_THE_FOLDER and judge(name, words) in (FREE, READS_A_REPOSITORY)
+
+
+def shows_a_named_file(name, words):
+    if name not in _SHOWS_A_FILE:
+        return bool(_PYTHON.match(name)) and _SHOWS_A_FILE_AS_A_MODULE in words
+    if name in _SEARCHES_THE_FOLDER or (name in _SEARCHED_BY and uses(words, _SEARCHES_DEEPER)):
+        return True
+    named = [word for word in words if not word.startswith("-") and not word.isdigit()]
+    texts = [*searched_texts(name, words), *(named[:1] if name in _TAKES_A_PROGRAM_FIRST else ())]
+    return any(word not in texts for word in named)
 
 
 _PRIVATE_PACKAGE_KEY = re.compile(r"auth|token|pass|secret|cert|key|//", re.I)
 
 
-_CARGO_OPTIONS = Options(flags="qvrjF", valued="pjF", long_flags=_long(
-    "--quiet --verbose --release --workspace --all --lib --bins --tests --examples --benches --all-targets "
-    "--all-features --no-default-features --offline --locked --frozen --no-run --no-fail-fast --doc --keep-going "
-    "--no-deps --document-private-items --timings"), long_valued=_long(
-    "--package --bin --test --example --bench --features --jobs --message-format --color --target --profile"))
-_CARGO_RUNNERS = frozenset({"build", "b", "test", "t", "run", "r", "check", "c", "bench", "clippy", "doc", "d"})
+_CARGO_OPTIONS = Options(flags="qvr", valued="pj", long_flags=_long(
+    "--quiet --verbose --release --workspace --all --all-targets --all-features --no-default-features --offline --locked --frozen --no-deps"),
+    long_valued=_long("--package --features --color --target --format-version --depth --edges --limit"))
 _CARGO_READS = frozenset({"metadata", "tree", "version", "search", "locate-project", "pkgid", "verify-project",
                           "read-manifest", "help"})
 
 
 def _cargo(words):
-    before = words[:words.index("--")] if "--" in words else words
-    if before in (["--version"], ["-V"], ["--help"]):
+    if words in (["--version"], ["-V"], ["--help"]):
         return FREE
-    operands = operands_of(before, _CARGO_OPTIONS)
-    if not operands:
-        return CARD
-    if operands[0] in _CARGO_RUNNERS:
-        return RUNS_PROJECT_CODE
-    return _free_if(operands[0] in _CARGO_READS)
+    if words[:1] and words[0] in _CARGO_READS:
+        return _free_if(operands_of(words[1:], _CARGO_OPTIONS) is not None)
+    return _project_tool("cargo", words)
 
 
-_GO_FLAGS = frozenset({"-v", "-race", "-cover", "-short", "-x", "-benchmem", "-failfast", "-json", "-trimpath", "-n",
-                       "-a", "-m", "-deps", "-e", "-test", "-find", "-compiled", "-u", "-versions", "-retracted"})
-_GO_VALUED = frozenset({"-run", "-count", "-coverprofile", "-covermode", "-coverpkg", "-timeout", "-tags", "-bench",
-                        "-p", "-mod", "-ldflags", "-gcflags", "-list", "-shuffle", "-cpu", "-benchtime", "-parallel",
-                        "-vet", "-f", "-skip"})
-_GO_RUNNERS = frozenset({"test", "run", "generate", "build", "vet"})
-_GO_READS = frozenset({"version", "list", "doc", "help"})
-_GO_LOCAL_STARTS = ("./", "../", "/")
-_GO_LOCAL_NAMES = frozenset({".", ".."})
-_GO_SOURCE_SUFFIX = ".go"
-_GO_VERSION_MARK = "@"
-
-
-def _go_option_name(word):
-    return "-" + word.lstrip("-").split("=", 1)[0]
+_GO_READS = {
+    "version": Options(), "help": Options(), "env": Options(long_flags=_long("-json")),
+    "list": Options(long_flags=_long("-m -json -deps -e -test -find -compiled -u -versions -retracted"), long_valued=_long("-f")),
+    "doc": Options(flags="u", long_flags=_long("-all -src -short"))}
 
 
 def _go(words):
-    if words in (["version"], ["--version"], ["help"]):
+    if words in (["--version"], ["version"], ["help"]):
         return FREE
-    if not words:
-        return CARD
-    verb, rest = words[0], words[1:]
-    if verb == "env":
-        return _free_if(not uses(rest, ("-w", "-u")))
-    if verb not in _GO_RUNNERS and verb not in _GO_READS:
-        return CARD
-    index = 0
-    while index < len(rest) and rest[index].startswith("-") and rest[index] != "--":
-        name = _go_option_name(rest[index])
-        if name in _GO_VALUED:
-            index += 1 if "=" in rest[index] else 2
-        elif name in _GO_FLAGS:
-            index += 1
-        else:
-            return CARD
-    if verb not in _GO_RUNNERS:
-        return FREE
-    return RUNS_PROJECT_CODE if all(map(_is_local_go_code, _go_packages(verb, rest[index:]))) else CARD
+    if words[:1] and words[0] in _GO_READS:
+        return _free_if(operands_of(words[1:], _GO_READS[words[0]]) is not None)
+    return _project_tool("go", words)
 
 
-def _go_packages(verb, words):
-    if words[:1] == ["--"]:
-        words = words[1:]
-    packages = []
-    for word in words:
-        if word.startswith("-"):
-            break
-        packages.append(word)
-        if verb == "run" and not word.endswith(_GO_SOURCE_SUFFIX):
-            break
-    return packages
+_LISTINGS = {
+    "gh": (("pr list", "pr view", "pr status", "pr checks", "pr diff", "issue list", "issue view", "issue status", "repo view", "repo list",
+            "run list", "run view", "release list", "release view", "workflow list", "workflow view", "label list", "auth status"),
+           Options(valued="LsRlAB", long_flags=_long("--comments --log --log-failed --name-only"),
+                   long_valued=_long("--limit --state --repo --label --author --assignee --base --branch --json --search --workflow --job"))),
+    "kubectl": (("get", "describe", "logs", "top", "version", "cluster-info", "api-resources", "api-versions", "explain",
+                 "config get-contexts", "config current-context", "rollout status", "rollout history"),
+                Options(flags="Aw", valued="nloc", long_flags=_long("--all-namespaces --watch --show-labels --client --previous --all-containers"),
+                        long_valued=_long("--namespace --selector --output --container --tail --since --context --sort-by"))),
+    "terraform": (("version", "state list", "workspace list", "workspace show"), Options()),
+    "docker": (("ps", "images", "logs", "version", "info", "stats", "top", "port", "history", "container ls", "image ls", "volume ls", "network ls",
+                "system df", "context ls", "compose ps", "compose logs", "compose ls", "compose images", "compose version"),
+               Options(flags="aqst", valued="n", long_flags=_long("--all --quiet --size --no-trunc --timestamps --no-stream"),
+                       long_valued=_long("--tail --since --until --last"))),
+}
+_PLAIN_LISTED = re.compile(r"[\w.:/@#-]+(?:,[\w.:/@#-]+)*")
+_PRIVATE_LISTED = re.compile(r"secret|configmap|\bcm\b|token", re.I)
 
 
-def _is_local_go_code(package):
-    if _GO_VERSION_MARK in package:
+def lists_or_reads(name, words):
+    verbs, options = _LISTINGS.get(name, ((), Options()))
+    operands = operands_of(words, options)
+    if not operands or not all(map(_PLAIN_LISTED.fullmatch, operands)) or any(map(_PRIVATE_LISTED.search, words)):
         return False
-    return package in _GO_LOCAL_NAMES or package.startswith(_GO_LOCAL_STARTS) or package.endswith(_GO_SOURCE_SUFFIX)
+    return operands[0] in verbs or " ".join(operands[:2]) in verbs
 
 
-_TOX = _options_only(Options(flags="rqvp", valued="em", long_flags=_long("--recreate --quiet --verbose")),
-                     verdict=RUNS_PROJECT_CODE)
-_NOX = _options_only(Options(flags="rRl", valued="sk", long_flags=_long("--reuse-existing-virtualenvs --list"),
-                             long_valued=_long("--session --keywords")), verdict=RUNS_PROJECT_CODE)
-
-
-def _plain_tasks(options):
-    def judge(words):
-        operands = operands_of(words, options)
-        if operands is None or any("=" in operand or ":" in operand for operand in operands):
-            return CARD
-        return RUNS_PROJECT_CODE
-    return judge
-
-
-_GRADLE = _plain_tasks(Options(flags="qis", long_flags=_long("--quiet --info --stacktrace --offline --parallel "
-                                                              "--no-daemon --warning-mode"),
-                               long_valued=_long("--console")))
-_MVN = _plain_tasks(Options(flags="qBoUeX", valued="T", long_flags=_long("--quiet --batch-mode --offline "
-                                                                         "--update-snapshots --errors --debug"),
-                            long_valued=_long("--threads")))
-_CTEST = _options_only(Options(flags="VN", valued="jRELC", long_flags=_long(
-    "--output-on-failure --rerun-failed --stop-on-failure --verbose --extra-verbose"), long_valued=_long("--timeout")),
-    verdict=RUNS_PROJECT_CODE)
-_MYPY = _options_only(Options(flags="q", valued="mp", long_flags=_long(
-    "--strict --ignore-missing-imports --no-error-summary --pretty --show-error-codes --show-column-numbers "
-    "--check-untyped-defs --disallow-untyped-defs --no-incremental --warn-unused-ignores --explicit-package-bases "
-    "--namespace-packages --version --help"), long_valued=_long("--python-version --follow-imports --exclude")),
-    verdict=RUNS_PROJECT_CODE)
-_FLAKE8 = _options_only(Options(flags="q", long_flags=_long("--count --statistics --show-source --version --help"),
-                                long_valued=_long("--max-line-length --select --ignore --extend-ignore --exclude "
-                                                  "--max-complexity --extend-select")), verdict=RUNS_PROJECT_CODE)
-_PYLINT = _options_only(Options(flags="E", valued="dej", long_flags=_long("--errors-only --version --help"),
-                                long_valued=_long("--disable --enable --max-line-length --reports --jobs --score")),
-                        verdict=RUNS_PROJECT_CODE)
-_ESLINT = _options_only(Options(long_flags=_long(
-    "--quiet --cache --no-eslintrc --fix-dry-run --color --no-color --report-unused-disable-directives --version "
-    "--help"), long_valued=_long("--ext --max-warnings")), verdict=RUNS_PROJECT_CODE)
 _RUFF_CHECK = Options(flags="qe", long_flags=_long(
     "--quiet --diff --show-fixes --statistics --no-cache --exit-zero --preview --no-fix --show-files --show-settings"),
     long_valued=_long("--select --ignore --extend-select --extend-ignore --output-format --line-length "
@@ -833,22 +862,12 @@ def _black(words):
     return _free_if(operands_of(words, _BLACK) is not None and uses(words, ("--check", "--diff")))
 
 
-_TSC = Options(flags="pv", valued="p", long_flags=_long(
-    "--noEmit --pretty --strict --skipLibCheck --listFiles --traceResolution --showConfig --extendedDiagnostics "
-    "--version --help --noEmitOnError"), long_valued=_long("--project --target --module --lib --jsx"))
-
-
-def _tsc(words):
-    if words in (["--version"], ["-v"], ["--help"]):
-        return FREE
-    return _free_if("--noEmit" in words and operands_of(words, _TSC) is not None)
+_PYTHON_PROJECT_TOOLS = frozenset({"pytest", "unittest", "mypy", "flake8", "pylint"})
 
 
 def _python_module(module, rest):
-    if module in ("pytest", "py.test"):
-        return _pytest(rest)
-    if module == "unittest":
-        return _UNITTEST(rest)
+    if module in _PYTHON_PROJECT_TOOLS:
+        return _project_tool(module, rest)
     if module == "pip":
         return _pip(rest)
     if module == "json.tool":
@@ -857,12 +876,10 @@ def _python_module(module, rest):
         return _free_if(operands is not None and len(operands) <= 1)
     if module in ("platform", "sysconfig", "site", "py_compile", "compileall", "pyflakes"):
         return FREE
-    if module in ("mypy", "flake8", "pylint"):
-        return _RULES[module](rest)
     return CARD
 
 
-_PYTHON = re.compile(r"^(?:python\d*(?:\.\d+)?|pypy\d*)$")
+_PYTHON = re.compile(r"^(?:py|python\d*(?:\.\d+)?|pypy\d*)$")
 
 
 def _python(words):
@@ -870,8 +887,32 @@ def _python(words):
         return FREE
     if len(words) >= 2 and words[0] == "-m":
         verdict = _python_module(words[1], words[2:])
-        return RUNS_PROJECT_CODE if verdict == FREE else verdict
+        return RUNS_A_PYTHON_MODULE if verdict == FREE else verdict
     return CARD
+
+
+def unittest_modules(name, words):
+    if not _PYTHON.match(name) or words[:2] != ["-m", "unittest"]:
+        return []
+    named = words[2:]
+    return [word for before, word in zip(["", *named], named) if not word.startswith("-") and before != "-k" and word != "discover"]
+
+
+def _names_handed_to_a_script(words):
+    operands = operands_of(words[1:], _SCRIPT_OPTIONS) or []
+    handed_on = operands[1:] if words[0] in _RUNS_A_SCRIPT_BY_NAME else operands
+    return project_tools.names_in("", handed_on)
+
+
+def names_in(name, words):
+    if words[:1] and words[0] in _SCRIPT_RUNNERS.get(name, ()):
+        return _names_handed_to_a_script(words)
+    if not _PYTHON.match(name) or words[:1] != ["-m"]:
+        return project_tools.names_in(name, words)
+    tool, rest = words[1], words[2:]
+    if tool == "unittest" and rest[:1] == ["discover"]:
+        return project_tools.names_in(tool, rest[1:])
+    return project_tools.names_in(tool, rest)
 
 
 _GIT_GLOBAL_FLAGS = frozenset({"--no-pager", "-P", "-p", "--paginate", "--no-replace-objects", "--literal-pathspecs",
@@ -914,6 +955,22 @@ _GIT_ADD = Options(flags="AuvnNf", long_flags=_long("--all --update --verbose --
                                                     "--ignore-removal --no-all --force --renormalize"))
 
 
+_GIT_PUSH = Options(flags="ufdnqv", long_flags=_long(
+    "--set-upstream --force --force-with-lease --delete --dry-run --quiet --verbose --tags --follow-tags --all --porcelain --progress"))
+_GIT_PUSHED_PLAINLY = re.compile(r"(?:[\w-][\w.-]*(?: \+?[\w-][\w./:-]*)*)?")
+_GIT_HOOKS_OF_A_PUSH = frozenset({"pre-push", "reference-transaction"})
+_GIT_HOOKS_OF_A_COMMIT = frozenset({"pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "post-rewrite", "post-index-change",
+                                    "pre-auto-gc", "reference-transaction"})
+
+
+def git_hooks_started(words):
+    _folders, verb, rest = git_parts(words)
+    if verb == "push":
+        pushed = operands_of(rest, _GIT_PUSH)
+        return _GIT_HOOKS_OF_A_PUSH if pushed is not None and _GIT_PUSHED_PLAINLY.fullmatch(" ".join(pushed)) else None
+    return _GIT_HOOKS_OF_A_COMMIT if verb in ("add", "commit", "fetch") and _git(words) != CARD else None
+
+
 _GIT_PATH_IN_A_VERSION = re.compile(r"^[^:{]*:(?:[0-3]:)?(?![/(!^:]).+")
 _GIT_QUIET = re.compile(
     r"^(?:--(?:oneline|graph|stat|shortstat|numstat|name-only|name-status|all|decorate|no-decorate|abbrev-commit|reverse"
@@ -946,12 +1003,75 @@ def git_picks_up_files(verb, rest, is_file):
     if verb == "grep":
         return not ("--" in rest and names_files)
     if verb == "stash":
-        return not is_quiet if rest[:1] == ["show"] else uses(rest, _GIT_STASHES_ALL)
+        return not is_quiet if rest[:1] in (["show"], ["list"]) else uses(rest, _GIT_STASHES_ALL)
     if verb in ("status", "commit"):
         return uses(rest, ("-v", "--verbose"))
     if verb == "worktree":
         return rest[:1] != ["list"]
     return verb not in _GIT_SHOWS_NO_FILES
+
+
+_GIT_ADDS = frozenset({"add", "stage"})
+_GIT_ASKS_PER_CHANGE = _GIT_ADDS | {"commit", "stash", "checkout", "restore", "reset"}
+_GIT_PER_CHANGE = ("-p", "--patch", "-i", "--interactive", "-e", "--edit")
+_GIT_ENTERS_SUBMODULES = ("--recurse-submodules", "--submodule")
+_GIT_LAST_VERSIONS = {"show": frozenset({"HEAD"}), "diff": frozenset({"HEAD", "HEAD~1", "HEAD^"}), "grep": frozenset({"HEAD"}),
+                      "status": frozenset(), "commit": frozenset()}
+_GIT_PATTERN_OPTIONS = ("-e", "-f")
+
+
+def git_shows_unnamed_files(verb, rest, is_file):
+    if verb in _GIT_ASKS_PER_CHANGE and uses(rest, _GIT_PER_CHANGE):
+        return True
+    return verb not in _GIT_ADDS and git_picks_up_files(verb, rest, is_file)
+
+
+_GIT_NAMES_ONE_FILE = frozenset({"blame", "annotate"})
+
+
+def git_shows_content(verb, rest):
+    if verb == "stash" and rest[:1] not in (["show"], ["list"]):
+        return False
+    return (verb in _GIT_NAMES_ONE_FILE or any(map(_GIT_PATH_IN_A_VERSION.match, rest))
+            or git_shows_unnamed_files(verb, rest, lambda name: False))
+
+
+_GIT_PLAIN_SETTINGS = _long(
+    "core.repositoryformatversion core.filemode core.bare core.logallrefupdates core.ignorecase core.precomposeunicode "
+    "core.symlinks core.autocrlf core.eol core.safecrlf core.longpaths core.quotepath core.untrackedcache core.abbrev "
+    "user.name user.email user.signingkey commit.gpgsign tag.gpgsign init.defaultbranch pull.rebase pull.ff push.default "
+    "push.autosetupremote push.followtags fetch.prune merge.conflictstyle rebase.autostash rerere.enabled color.ui diff.algorithm "
+    "diff.renames diff.colormoved gc.auto maintenance.auto maintenance.strategy lfs.repositoryformatversion")
+_GIT_PLAIN_SETTINGS_BY_NAME = _long(
+    "remote.url remote.pushurl remote.fetch remote.push remote.prune remote.tagopt remote.gh-resolved branch.remote branch.merge "
+    "branch.rebase branch.pushremote branch.description branch.vscode-merge-base branch.gh-merge-base "
+    "branch.github-pr-owner-number submodule.url submodule.active submodule.branch submodule.ignore")
+_GIT_SETTINGS_LINE = re.compile(
+    r"""\s*(?:[#;].*|\[(?P<section>[A-Za-z0-9.-]+)(?P<name>\s+"(?:[^"\\]|\\.)*")?\]\s*|(?P<key>[A-Za-z][A-Za-z0-9-]*)\s*(?:=.*(?<!\\))?)?""")
+
+
+def git_settings_are_plain(text):
+    section, plain = "", frozenset()
+    for line in text.split("\n"):
+        found = _GIT_SETTINGS_LINE.fullmatch(line)
+        if not found:
+            return False
+        if found["section"]:
+            section, plain = found["section"].lower(), _GIT_PLAIN_SETTINGS_BY_NAME if found["name"] else _GIT_PLAIN_SETTINGS
+        elif found["key"] and f"{section}.{found['key'].lower()}" not in plain:
+            return False
+    return True
+
+
+def git_enters_submodules(rest):
+    return uses(rest, _GIT_ENTERS_SUBMODULES)
+
+
+def git_reaches_past_versions(verb, rest, is_file):
+    if verb not in _GIT_LAST_VERSIONS or (verb == "grep" and uses(rest, _GIT_PATTERN_OPTIONS)):
+        return True
+    operands = [word for word in rest if not word.startswith("-")]
+    return not all(word in _GIT_LAST_VERSIONS[verb] or is_file(word) for word in operands[verb == "grep":])
 
 
 def git_parts(words):
@@ -970,14 +1090,17 @@ def git_parts(words):
     return folders, words[index], words[index + 1:]
 
 
-def _git(words):
+def git_is_told_a_program_or_place(words):
     folders, verb, rest = git_parts(words)
-    if folders is None:
+    return folders is None or uses(rest, _GIT_DENIED) or (verb == "grep" and uses(rest, ("-O",)))
+
+
+def _git(words):
+    _folders, verb, rest = git_parts(words)
+    if git_is_told_a_program_or_place(words):
         return CARD
     if not verb:
         return _free_if(bool(words) and words[-1] in HELP_ONLY)
-    if uses(rest, _GIT_DENIED) or (verb == "grep" and uses(rest, ("-O",))):
-        return CARD
     verdict = _git_verb(verb, rest)
     if verdict == CARD:
         return CARD
@@ -1147,11 +1270,9 @@ _RULES = {
     "flatpak": _FLATPAK, "snap": _SNAP, "apt": _APT, "apt-cache": _APT_CACHE, "dpkg": _dpkg,
     "dpkg-query": _any_arguments, "dnf": _DNF, "yum": _DNF, "brew": _BREW, "pipx": _PIPX, "pip": _pip, "pip3": _pip,
     "pactl": _PACTL, "gsettings": _gsettings, "xdg-mime": _XDG_MIME, "ip": _ip, "nmcli": _nmcli, "ps": _ps,
-    "xdg-open": _xdg_open, "mkdir": _MKDIR, "touch": _TOUCH, "code": _code, "pytest": _pytest, "py.test": _pytest,
-    "make": _make, "npm": _package_manager("npm"), "pnpm": _package_manager("pnpm"), "yarn": _package_manager("yarn"),
-    "cargo": _cargo, "go": _go, "tox": _TOX, "nox": _NOX, "gradle": _GRADLE, "mvn": _MVN, "ctest": _CTEST,
-    "mypy": _MYPY, "flake8": _FLAKE8, "pylint": _PYLINT, "eslint": _ESLINT, "ruff": _ruff, "black": _black,
-    "tsc": _tsc, "git": _git,
+    "xdg-open": _xdg_open, "mkdir": _MKDIR, "touch": _TOUCH, "code": _code,
+    "npm": _package_manager("npm"), "pnpm": _package_manager("pnpm"), "yarn": _package_manager("yarn"),
+    "cargo": _cargo, "go": _go, "ruff": _ruff, "black": _black, "git": _git,
     **{name: _compressor for name in ("gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz", "zstd", "unzstd", "lz4")},
 }
 
@@ -1236,6 +1357,12 @@ def _judge_on_macos(name, words):
     return FREE if name in _MAC_READERS else None
 
 
+_SAYS_ITS_VERSION = frozenset({
+    *(f"{name} -v" for name in ("node", "ruby", "php", "perl", "docker", "tsc", "deno", "gradle", "mvn", "nginx")),
+    *(f"{name} -V" for name in ("rustc", "ruby", "deno")), "java -version", "javac -version", "dotnet --info", "dotnet --list-sdks",
+    "dotnet --list-runtimes", "rustup show", "docker version", "rustc -vV"})
+
+
 def judge(name, words, program=""):
     if shell.is_macos():
         verdict = _judge_on_macos(name, words)
@@ -1247,6 +1374,6 @@ def judge(name, words, program=""):
         return _RULES[name](words)
     if _PYTHON.match(name):
         return _python(words)
-    if len(words) == 1 and words[0] in HELP_ONLY and "/" not in program:
+    if "/" not in program and ((len(words) == 1 and words[0] in HELP_ONLY) or " ".join([name, *words]) in _SAYS_ITS_VERSION):
         return FREE
-    return CARD
+    return _project_tool(name, words)

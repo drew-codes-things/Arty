@@ -7,6 +7,7 @@ import json
 import re
 import unicodedata
 
+import german_reminders
 import phone_readings
 import phone_screens
 import policy
@@ -234,6 +235,7 @@ def device_request(text: str, client: str) -> dict | None:
     text = (text or "").strip()
     if len(text) > LONGEST_DEVICE_REQUEST:
         return None
+    text = german_reminders.alarm_in_english(text)
     found = alarm_from(text) or timer_from(text)
     if found or client == IPHONE_CLIENT:
         return found

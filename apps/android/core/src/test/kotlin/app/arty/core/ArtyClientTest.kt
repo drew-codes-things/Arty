@@ -312,6 +312,14 @@ class ArtyClientTest {
     }
 
     @Test
+    fun `the brain says which models have no live camera and when it wants a picture again`() {
+        routes["GET /v1/models?remote=1"] = 200 to """{"data":[{"id":"Arty"},{"id":"solo/side","can_watch":false}]}"""
+        assertEquals(listOf(true, false), client.models().map { it.canWatch })
+        routes["POST /v1/live-camera/alive"] = 200 to """{"seconds_left":580,"said":null,"send_again":true}"""
+        assertTrue(client.keepLiveCamera("s1", "chat-1").isWantedAgain)
+    }
+
+    @Test
     fun `Stop hangs up the picture that is on its way, and none leaves after it`() {
         val picture = "POST /v1/live-camera/frame"
         routes[picture] = 200 to """{"taken":true,"seconds_left":590}"""

@@ -29,7 +29,7 @@ def test_risky_commands_ask(command):
     "npm test", "grep -r TODO src", "systemctl status sshd",
     "python3 -m unittest", "python3 -m pytest", "pip list", "npm run build",
 ])
-def test_ordinary_commands_just_run(command):
+def test_ordinary_commands_just_run(all_of_home_has_a_yes, command):
     assert computer.needs_ok("computer_run_command", {"command": command}, set()) is None
 
 

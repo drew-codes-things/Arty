@@ -1,3 +1,4 @@
+import os
 import re
 from pathlib import Path
 
@@ -186,6 +187,52 @@ def shapes_by_pattern(words):
     return bool(words) and program(words[0].text) in _SHAPES_A_LISTING and any(sign in word.text for word in words[1:] for sign in "*?")
 
 
+_LEAVES_THE_DRIVES = re.compile(r"(?:^|[^\w.:/\\~*?)\]}%$-]|(?<!http)(?<!https):)(?:[\\/]{2,}(?=[^\\/])|[\\/]\?\?[\\/])", re.I)
+_DRIVE_IN_A_PATH = re.compile(r"(?<![\w.])([a-z]:)(?=[\\/])", re.I)
+_USUAL_SYSTEM_DRIVE = "C:"
+_READS_STREAMS = frozenset({"get-content", "gc", "type", "cat", "get-item", "gi"})
+_NAMES_A_STREAM = re.compile(r"-s(?:t(?:r(?:e(?:am?)?)?)?)?(?::.*)?", re.I)
+_STREAM = re.compile(r":[^/\\]*")
+_DRIVE_LETTER = re.compile(r"^[a-z]:", re.I)
+_DEVICE = re.compile(r"(?:^|[/:])(?:con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)(?:[.:][^/]*)?$", re.I)
+
+
+def _is_another_drive(drive, known_places):
+    known = filter(None, map(_DRIVE_LETTER.match, map(str, known_places)))
+    return drive.casefold() not in {each.casefold() for each in (os.environ.get("SystemDrive", _USUAL_SYSTEM_DRIVE), *(own[0] for own in known))}
+
+
+def leaves_the_drives(text, *known_places):
+    return bool(_LEAVES_THE_DRIVES.search(text)) or any(_is_another_drive(drive, known_places) for drive in _DRIVE_IN_A_PATH.findall(text))
+
+
+_SAYS_PLAIN_WORDS = re.compile(r"(?:^|(?<=[;\n&]))[ \t]*(?:echo|write-output|write-host)[ \t][\w \t.,:/\\-]*(?=[;\n]|&&|\|\||$)", re.I)
+_MAY_HOLD_A_LINE = re.compile(r"[\"'`(){}$@#<>]")
+
+
+def _without_drives(said):
+    return _DRIVE_IN_A_PATH.sub("", said[0])
+
+
+def without_drives_only_said(command):
+    return command if _MAY_HOLD_A_LINE.search(command) else _SAYS_PLAIN_WORDS.sub(_without_drives, command)
+
+
+def is_off_the_drives(path):
+    return path[:2].replace("\\", "/") == "//"
+
+
+def without_parameter(word):
+    named = _NAMED_OPERAND.match(word)
+    return named.group(1) if named else word
+
+
+def without_streams(path):
+    drive = _DRIVE_LETTER.match(path)
+    start = drive.end() if drive else 0
+    return path[:start] + _STREAM.sub("", path[start:])
+
+
 _VARIABLE_DRIVE = re.compile(r"(?:^|:)(?:env|variable):", re.I)
 _SETTINGS_WITH_KEYS = {"git": {"config", "remote"}, "npm": {"config", "c"}, "pnpm": {"config", "c"}, "yarn": {"config"},
                        "pip": {"config"}, "pip3": {"config"}}
@@ -194,8 +241,84 @@ _SETTINGS_WITH_KEYS = {"git": {"config", "remote"}, "npm": {"config", "c"}, "pnp
 def shows_keys_or_variables(each):
     if any(_VARIABLE_DRIVE.search(word.text) for word in each.words):
         return True
-    words = [word.text for word in each.run[1:]]
-    return bool(_SETTINGS_WITH_KEYS.get(each.name, set()) & set(words)) and card_free.judge(each.name, words) == card_free.CARD
+    name, words = card_free.program_name(each.name), [word.text for word in each.run[1:]]
+    return bool(_SETTINGS_WITH_KEYS.get(name, set()) & set(words)) and card_free.judge(name, words) == card_free.CARD
+
+
+_READS_FILES = frozenset({"get-content", "gc", "select-string", "sls", "findstr", "get-process", "gps", "get-service", "gsv",
+                          "convertfrom-json", "convertfrom-csv"})
+_CHANGES_THE_FOLDER = frozenset({"cd", "chdir", "sl", "set-location", "pushd", "push-location", "popd", "pop-location"})
+_ONLY_READS = (_LISTS | _SHAPES_A_LISTING | _ASKS_NOTHING_OF_A_LISTING | _READS_FILES) - _CHANGES_THE_FOLDER - {"git"}
+
+
+_READS_THE_SYSTEM = frozenset({
+    "get-process", "gps", "get-service", "gsv", "get-host", "get-computerinfo", "get-hotfix", "get-volume", "get-disk", "get-physicaldisk",
+    "get-partition", "get-psdrive", "gdr", "get-netipaddress", "get-netipconfiguration", "get-netadapter", "get-nettcpconnection", "get-module",
+    "gmo", "get-culture", "get-uiculture", "get-timezone", "get-random", "get-uptime", "get-winevent", "get-eventlog", "get-filehash", "get-acl",
+    "get-package", "get-appxpackage", "get-executionpolicy", "get-member", "gm", "get-verb", "test-connection", "test-netconnection",
+    "resolve-dnsname", "split-path", "join-path", "compare-object", "compare", "format-hex", "fhx", "start-sleep", "systeminfo", "tasklist",
+    "tracert", "driverquery", "getmac", "clear-host", "import-csv", "ipcsv", "ver", "fc", "comp", "get-itemproperty", "gp"})
+_OPENS_PLACES = _LISTS | frozenset({
+    "get-content", "gc", "type", "more", "sort", "fc", "comp", "compare-object", "compare", "format-hex", "fhx", "get-filehash", "get-acl", "test-path",
+    "import-csv", "ipcsv", "get-itemproperty", "gp"})
+_READS_THE_REGISTRY = re.compile(r"(?:^|[/ ])hk\w+:", re.I)
+_ASKS_PLAINLY = {
+    "ipconfig": re.compile(r"(?:/all|/displaydns)?", re.I), "arp": re.compile(r"-a", re.I), "sort": re.compile(r"[^/]*"),
+    "md": re.compile(r"[^\s-]\S*"),
+    **dict.fromkeys(("get-ciminstance", "gcim"), re.compile(r"(?:-classname )?(?:win32|cim)_(?!environment)\w+(?: -property [\w,]+)?", re.I)),
+    **dict.fromkeys(("invoke-webrequest", "iwr", "invoke-restmethod", "irm"),
+                    re.compile(r"(?:-uri )?https?://[^\s?]+(?: -usebasicparsing| -method (?:get|head))*", re.I)),
+    "new-item": re.compile(r"(?:-itemtype (?:directory|file) )?[^\s-]\S*", re.I),
+    **dict.fromkeys(("winget", "choco", "scoop"), re.compile(r"(?:list|search|show|info|status)(?: [\w.-]+)*", re.I))}
+_KNOWN = ((_ONLY_READS | _ONLY_TALKS | _READS_THE_SYSTEM | _ASKS_NOTHING_OF_A_LISTING | _CHANGES_THE_FOLDER) - {"git", "npm", "fd"})
+_SYSTEM_PROGRAM = re.compile(r"c:/(?:(?:nodejs|windows|windows/system32|windows/system32/windowspowershell/v1\.0)/[^/]+"
+                             r"|program files(?: \(x86\))?/(?!(?:.*/)?(?:\.\.|te?mp)/).+)", re.I)
+
+
+def reads_plainly(name, words, folders):
+    if name in ("get-itemproperty", "gp") and any(map(_READS_THE_REGISTRY.search, [*folders, *words])):
+        return False
+    if name in _ASKS_PLAINLY:
+        return bool(_ASKS_PLAINLY[name].fullmatch(" ".join(words)))
+    return True if name in _KNOWN else None
+
+
+_FINDSTR_READS = re.compile(r"[-/][a-z]*([fgd]):(.*)", re.I)
+_LIST_OF_FILES = "f"
+
+
+def _is_no_plain_place(place, known_places):
+    drive = _DRIVE_LETTER.match(place)
+    return ":" in _DRIVE_LETTER.sub("", place) or bool(_DEVICE.search(place)) or (drive is not None and _is_another_drive(drive[0], known_places))
+
+
+def _findstr_reads_unseen_files(words, known_places):
+    read = filter(None, map(_FINDSTR_READS.fullmatch, words))
+    return any(each[1].lower() == _LIST_OF_FILES or any(_is_no_plain_place(place, known_places) for place in each[2].split(";")) for each in read)
+
+
+def names_more_than_a_file(name, words, *known_places):
+    if name == "findstr" and _findstr_reads_unseen_files(words, known_places):
+        return True
+    if name in _READS_STREAMS and any(map(_NAMES_A_STREAM.fullmatch, words)):
+        return True
+    if name not in _OPENS_PLACES | _CHANGES_THE_FOLDER and not card_free.shows_a_named_file(name, words):
+        return False
+    texts = card_free.searched_texts(name, words)
+    places = operands([word for word in words if word not in texts])
+    return any(_is_no_plain_place(place, known_places) for place in places)
+
+
+def is_in_a_system_folder(program):
+    return bool(_SYSTEM_PROGRAM.fullmatch(program))
+
+
+def only_reads(name, words):
+    return name in _ONLY_READS or card_free.only_reads(name, words)
+
+
+def _hands_on_a_package_manager(names):
+    return not card_free.PACKAGE_MANAGERS.isdisjoint(names[1:]) and names[0] not in _ONLY_READS | _ONLY_TALKS
 
 
 _RUNS_OTHER_TEXT = command_line.SHELLS | {"cmd", "powershell", "pwsh", "wsl", "forfiles", "for", "foreach", "foreach-object"}
@@ -203,7 +326,8 @@ _RUNS_A_FILE_HERE = frozenset({".", "source"})
 
 
 def hands_on_code(each):
-    names = [program(word.text) for word in each.words]
-    if _RUNS_OTHER_TEXT & set(names) or _RUNS_A_FILE_HERE & set(names[:1]):
+    names = [card_free.program_name(program(word.text)) for word in each.words]
+    if _RUNS_OTHER_TEXT & set(names) or _RUNS_A_FILE_HERE & set(names[:1]) or _hands_on_a_package_manager(names):
         return True
-    return not command_line.runs_only_a_named_script(each.run)
+    run = [command_line.plain_word(card_free.program_name(each.name)), *each.run[1:]] if each.run else []
+    return not command_line.runs_only_a_named_script(run)

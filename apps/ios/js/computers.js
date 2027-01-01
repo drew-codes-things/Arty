@@ -246,7 +246,7 @@ function composerDock(api, sessionId) {
   const activity = h("div", { class: "remote-activity", role: "status" }, dots, activityText);
   const reason = h("p", { class: "notice remote-reason" });
   reason.hidden = true;
-  const box = h("textarea", { rows: "1", maxlength: "8000", placeholder: "Message Arty CLI", "aria-label": "Message Arty CLI", enterkeyhint: "send" });
+  const box = h("textarea", { rows: "1", placeholder: "Message Arty CLI", "aria-label": "Message Arty CLI", enterkeyhint: "send" });
   const send = sender((text) => api.remoteMessage(sessionId, text), box, showToast);
   box.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;

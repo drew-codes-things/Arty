@@ -9,6 +9,7 @@ import calendar_feed
 import connections
 import crisis
 import date_gap
+import german_reminders
 import model_levels
 import notify
 import personal
@@ -53,10 +54,10 @@ def create_schedule(arguments, crisis_help: str | None = None, shown_title: str 
         log.info("declined a %s request in a schedule", declined[0])
         return None, declined[1]
     zone = zone or owners_zone()
-    now = datetime.now(zone)
+    now, when = datetime.now(zone), german_reminders.when_in_english(str(arguments.get("when", "")))
     try:
-        cron, first, description = timing.parse_when(str(arguments.get("when", "")), now.replace(tzinfo=None), zone)
-        if cron is None and not timing.counts_from_now(str(arguments.get("when", ""))):
+        cron, first, description = timing.parse_when(when, now.replace(tzinfo=None), zone)
+        if cron is None and not timing.counts_from_now(when):
             first, description = on_the_day_asked_for(first, description, now, model)
     except ValueError as error:
         return None, f"Couldn't schedule it: {error}"
@@ -136,7 +137,7 @@ def is_every_one_cancelled(reminders: list[ReminderAsk]) -> bool:
     return bool(reminders) and all(found.is_cancelled for found in reminders)
 
 
-AFTER_NOON_WORDS = re.compile(r"\b(?:bed|bedtime|dinner|supper|sunset|tonight|evening)\b", re.IGNORECASE)
+AFTER_NOON_WORDS = re.compile(r"\b(?:bed|bedtime|dinner|supper|sunset|tonight|evening|bett|schlafen\w*|abend\w*|sonnenuntergang)\b", re.IGNORECASE)
 WHICH_HALF = "Do you mean {clock} in the morning or {clock} in the {later}?"
 
 

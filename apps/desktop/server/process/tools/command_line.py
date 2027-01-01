@@ -20,6 +20,7 @@ _WRITING_REDIRECTS = frozenset({"&>>", "&>", ">>", ">|", ">&", "<>", ">"})
 _CERTAIN_BEFORE = frozenset({None, ";", "("})
 _CERTAIN_AFTER = frozenset({None, ";", "&&", ")"})
 _LEADING_RESERVED = frozenset({"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until"})
+BLOCK_WORDS = _LEADING_RESERVED | {"for"}
 _OPENS_A_BLOCK = frozenset({"{", "if", "while", "until", "for"})
 _CLOSES_A_BLOCK = frozenset({"}", "fi", "done"})
 _STACK_POSITION = re.compile(r"^(?:-|[+-]\d+)$")
@@ -508,7 +509,7 @@ class _Reader:
         self.reading.commands.append(command)
         self.understand(command)
         self.folders = folders
-        if command.name in (_WINDOWS_FOLDER_CHANGES if self.is_windows else _FOLDER_CHANGES) or command.name == "popd":
+        if goes_to_a_folder(command.name, self.is_windows) or command.name == "popd":
             certain = not self.blocks and before in _CERTAIN_BEFORE and after in _CERTAIN_AFTER
             self._change_folder(command, certain)
 
@@ -687,6 +688,10 @@ class _Reader:
         self.folders = list(dict.fromkeys(places)) if certain else list(dict.fromkeys(self.folders + places))
 
 
+def goes_to_a_folder(name, is_windows):
+    return name in (_WINDOWS_FOLDER_CHANGES if is_windows else _FOLDER_CHANGES)
+
+
 def _name_problem(word):
     if word.raw in ("[", "[["):
         return None
@@ -697,14 +702,18 @@ def _name_problem(word):
     name = word.text
     if name in _NOT_UNDERSTOOD_NAMES:
         return _NOT_UNDERSTOOD_NAMES[name]
-    if "/" in name and os.path.dirname(name) not in _SYSTEM_FOLDERS and not _is_environment_python(name):
+    if "/" in name and not is_in_a_system_folder(name) and not is_environment_python(name):
         return "it runs a program from a file"
     return None
 
 
-def _is_environment_python(name):
-    folder, program = os.path.split(name)
-    return os.path.basename(folder) == "bin" and bool(_PYTHON.match(program))
+def is_in_a_system_folder(program):
+    return os.path.dirname(program) in _SYSTEM_FOLDERS
+
+
+def is_environment_python(name):
+    folder, program = os.path.split(name.lower().removesuffix(".exe"))
+    return os.path.basename(folder) in ("bin", "scripts") and bool(_PYTHON.match(program))
 
 
 def _is_interpreter(name):

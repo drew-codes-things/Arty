@@ -109,6 +109,27 @@ test('an empty list says so', () => {
   assert.match(list.children[0].textContent, /No sites/);
 });
 
+test('the same screen lists each project with a yes, and Forget asks the service to take it back', async () => {
+  const context = { document: { createElement: (tag) => new FakeElement(tag) } };
+  vm.createContext(context);
+  vm.runInContext(read('renderer/sites.js'), context);
+  const list = new FakeElement('div');
+  const asked = [];
+  Object.assign(context, {
+    $: () => list, chromeSitesStatus: (text) => asked.push(text), answerOf: async (answer) => answer,
+    api: async (route, options) => { asked.push([route, JSON.parse(options.body)]); return { projects: [] }; },
+  });
+  const renderer = read('renderer/app.js');
+  vm.runInContext(renderer.match(/async function forgetProject[\s\S]*?\n}\n/)[0], context);
+  vm.runInContext("fillSiteList($('project-list'), ['/made/up/app'], forgetProject, NO_PROJECTS)", context);
+  assert.equal(list.children[0].children[0].textContent, '/made/up/app');
+  await vm.runInContext("forgetProject('/made/up/app')", context);
+  assert.deepEqual(JSON.parse(JSON.stringify(asked)), [['/projects/allowed/forget', { folder: '/made/up/app' }], 'Forgot /made/up/app.']);
+  assert.match(list.children[0].textContent, /No projects/);
+  assert.match(read('renderer/index.html'), /<section id="chrome-sites"[\s\S]*id="project-list"[\s\S]*<\/section>/);
+  assert.match(renderer, /fillSiteList\(\$\('project-list'\), projects, forgetProject, NO_PROJECTS\);\n\s*showBrowsers/);
+});
+
 test('the tray opens the Chrome sites screen, which uses the service routes', () => {
   assert.match(read('main.js'), /label: 'Chrome sites…'.*send\('chrome-sites'\)/);
   assert.match(read('preload.js'), /onChromeSites: \(callback\) => ipcRenderer\.on\('chrome-sites'/);

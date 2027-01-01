@@ -2,9 +2,12 @@ import json
 import logging
 import random
 import re
+import socket
 import threading
+import time
 import unittest
 import unittest.mock
+import urllib.error
 from pathlib import Path
 
 import isolated_state
@@ -21,6 +24,7 @@ import archive
 import brain
 import content_rules
 import engine_guard
+import held_actions
 import live_camera
 import native_tools
 import online_sharing
@@ -29,11 +33,52 @@ import policy
 import store
 import tool_names
 import turn_sources
+import unseen
 
 tearDownModule = isolated_state.clear
+THIS_MACHINE = ("127.", "::1", "localhost")
+LEFT_THE_MACHINE = []
 SCENE = "A person is cooking at a stove."
 KETTLE = "Tell me when the kettle boils"
 WAIT_SECONDS = 5
+
+
+def held_shut(reach, host_in):
+    def held(*args, **named):
+        host = host_in(args)
+        if host and not str(host).startswith(THIS_MACHINE):
+            LEFT_THE_MACHINE.append(host)
+            raise OSError(f"a test wanted to reach {host}")
+        return reach(*args, **named)
+    return held
+
+
+def nothing_left_the_machine():
+    if LEFT_THE_MACHINE:
+        raise AssertionError(f"tests wanted to reach {LEFT_THE_MACHINE}")
+
+
+def setUpModule():
+    unittest.addModuleCleanup(nothing_left_the_machine)
+    for owner, name, host_in in ((socket, "getaddrinfo", lambda args: args[0]),
+                                 *((socket.socket, name, lambda args: next((part[0] for part in args[1:] if isinstance(part, tuple) and part), ""))
+                                   for name in ("connect", "connect_ex", "sendto", "sendmsg"))):
+        shut = unittest.mock.patch.object(owner, name, held_shut(getattr(owner, name), host_in))
+        shut.start()
+        unittest.addModuleCleanup(shut.stop)
+
+
+class TheNetwork(unittest.TestCase):
+    def test_no_test_here_leaves_this_machine(self):
+        with unittest.mock.patch.dict(globals(), {"LEFT_THE_MACHINE": []}), socket.socket() as line, \
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as datagrams:
+            far = ("192.0.2.1", 443)
+            for reach in (lambda: socket.getaddrinfo(*far), lambda: line.connect(far), lambda: line.connect_ex(far), lambda: datagrams.connect(far),
+                          lambda: datagrams.sendto(b"x", far), lambda: datagrams.sendto(b"x", 0, far), lambda: datagrams.sendmsg([b"x"], [], 0, far)):
+                with self.assertRaisesRegex(OSError, "a test wanted to reach 192.0.2.1"):
+                    reach()
+            with self.assertRaisesRegex(AssertionError, "192.0.2.1"):
+                nothing_left_the_machine()
 
 
 class Starting(LiveWorld):
@@ -446,7 +491,17 @@ class WhatIsKept(LiveWorld):
         self.assertEqual([kept["ended"] for kept in self.kept()], ["time", "gone"])
 
 
+ASKS_WHAT_IT_SEES = ("What do you see?", "what can you see now", "Hey Arty, what do you see right now?", "Tell me what you see", "Can you see me", "Do you see anything?",
+                     "What does the camera show?", "What do you see through the camera?", "What are you seeing, Arty?", "Can you see me now, please?", "Hi Arty, do you see something?", "What do you see with the camera?",
+                     "What can you see at the moment?")
+ASKS_SOMETHING_ELSE = ("What do you see on my screen?", "What do you see as the main risk?", "Can you see my calendar?", "Do you see what I mean?", "What should I add next?", "Is this true?",
+                       "What is this error in my code?", "What do you see? Also add milk to my list.", "What is this week's plan?", "What's up?", "What is it?", "Describe it", "", "now", "What is this?",
+                       "Can you see it?", "Do you see that?", "Describe me", "Describe this", "Look at me", "What am I doing now?", "How many calories am I doing?", "What's near me?", "What's around me?")
+NEEDS_THE_CAMERA = ("Is the kettle boiling?", "What does this say?", "What am I holding?", "Look at me", "What's on the table?")
 RANDOM_SENTENCES = 20_000
+QUICKLY_SECONDS = 0.05
+SAID_OVER_AND_OVER = ("and ", ", ", "the cat and ", "a cat, ", "there is ", "there are the cat and ", "a person and ", "there is a person and ", "the cat sits and ", "the cup of water and ",
+                      "there is the cup of water and ", "red ", "on the table ", "the person is sitting and ", "people are in the kitchen and ", "the cat sits. ")
 EMOJI = tuple(chr(code) for first, last in ((0x203C, 0x203C), (0x2190, 0x21FF), (0x2300, 0x23FF), (0x2600, 0x27BF), (0x2B00, 0x2BFF), (0x1F000, 0x1FAFF)) for code in range(first, last + 1)) + (
     "\u200d", "\ufe0f", "\u20e3")
 USEFUL_WISHES = """the toast is ready|the toast pops up|the washing machine is done|the washing machine stops|the baby monitor light turns on|the baby monitor light turns red|the post arrives|the post is here
@@ -529,6 +584,130 @@ def random_sentence(chance):
     return " ".join(filter(None, parts))
 
 
+class ASeparateModel(LiveWorld):
+    def chosen(self, session):
+        with live_camera.for_turn(brain.Caller(held_actions.key_caller(f"Bearer {self.phone}"), archive.chat_key(CHAT), live=session)):
+            live_camera.close_for_a_separate_model("Tell me a joke")
+
+    def test_the_next_call_of_the_device_ends_it_with_the_sentence_and_no_look(self):
+        for step in (self.frame, self.alive):
+            with self.subTest(step.__name__):
+                session = self.opened()
+                self.chosen(session)
+                status, answer = step(session)
+                self.assertEqual((status, answer["error"]["message"]), (410, live_camera.MODEL_CANT_SEE))
+                self.assertFalse(self.is_open(session))
+                self.assertEqual(self.kept()[0]["ended"], live_camera.OTHER_MODEL)
+        self.assertEqual(self.eyes.asked, [])
+
+    def test_it_takes_the_wish_and_a_line_that_waits_away(self):
+        session = self.opened()
+        held = self.watch.sessions[session]
+        held.wish, held.said = live_camera.Wish("the kettle boils"), "It boils."
+        self.chosen(session)
+        self.assertEqual((held.wish, held.said), (None, None))
+
+    def test_a_look_that_was_on_its_way_is_dropped(self):
+        session = self.opened()
+
+        def chosen_meanwhile(body):
+            self.chosen(session)
+            return {"scene": "A person is cooking at a stove."}
+        self.eyes.sees = chosen_meanwhile
+        self.frame(session)
+        self.assertEqual(list(self.watch.sessions[session].scenes), [])
+
+    def test_the_model_list_says_which_models_have_no_live_camera(self):
+        addon = unittest.mock.Mock()
+        addon.listed_models.return_value = [{"id": "arty/own-model", "model": "own-model"}]
+        with unittest.mock.patch.object(brain, "local_addon", addon), unittest.mock.patch.object(brain.models, "find", return_value=None), \
+                unittest.mock.patch.object(brain.models, "chat_models", return_value=[]), \
+                unittest.mock.patch.object(brain.models, "solo_entries", return_value=[{"id": "solo/side", "model": "side"}]):
+            listed = brain.picker_entries(self.config, False)
+        self.assertEqual({entry["id"]: entry.get("can_watch") for entry in listed}, {brain.MODEL_ID: None, "solo/side": False, "arty/own-model": False})
+
+
+class HowOldALookIs(LiveWorld):
+    def is_noted(self, session):
+        return bool(self.watch.note(self.watch.sessions[session]))
+
+    def test_a_view_that_stays_the_same_stays_fresh(self):
+        session = self.opened()
+        self.frame(session)
+        for _ in range(30):
+            self.clock.sleep(5)
+            self.assertNotIn("send_again", self.alive(session)[1])
+        self.assertTrue(self.is_noted(session))
+
+    def test_a_newer_picture_nobody_looked_at_makes_it_old_and_is_asked_for_again(self):
+        session = self.opened()
+        self.frame(session)
+        self.is_busy = True
+        self.clock.sleep(5)
+        self.assertFalse(self.frame(session)[1]["taken"])
+        for _ in range(13):
+            self.clock.sleep(5)
+            self.assertIs(self.alive(session)[1]["send_again"], True)
+        self.assertFalse(self.is_noted(session))
+        self.is_busy = False
+        self.frame(session)
+        self.assertNotIn("send_again", self.alive(session)[1])
+        self.assertTrue(self.is_noted(session))
+
+    def reply(self, session):
+        with live_camera.for_turn(brain.Caller(held_actions.key_caller(f"Bearer {self.phone}"), archive.chat_key(CHAT), live=session)):
+            return live_camera.unseen_reply("What do you see?", self.config, False)
+
+    def test_a_look_that_failed_is_asked_for_again(self):
+        session = self.opened()
+        self.eyes.sees = "no JSON"
+        for _ in range(4):
+            self.frame(session)
+            self.clock.sleep(5)
+            self.assertIs(self.alive(session)[1].get("send_again"), True)
+            self.assertEqual(self.reply(session), live_camera.NO_PICTURE_YET)
+
+    def test_a_still_view_without_words_is_looked_at_twice_and_then_code_says_so(self):
+        session = self.opened()
+        self.eyes.sees = {"scene": ""}
+        self.frame(session)
+        self.assertEqual(self.reply(session), live_camera.NO_PICTURE_YET)
+        self.clock.sleep(5)
+        self.assertIs(self.alive(session)[1].get("send_again"), True)
+        self.frame(session)
+        self.clock.sleep(5)
+        self.assertNotIn("send_again", self.alive(session)[1])
+        self.assertEqual(self.reply(session), live_camera.NOTHING_TO_MAKE_OUT)
+        self.assertEqual(self.watch.without_a_look(self.watch.sessions[session]), live_camera.NOTHING_NOTE)
+        self.is_busy = True
+        self.assertFalse(self.frame(session)[1]["taken"])
+        self.assertEqual(self.reply(session), live_camera.NO_PICTURE_YET)
+        self.is_busy = False
+        self.clock.sleep(5)
+        self.eyes.sees = {"scene": "A person is cooking at a stove."}
+        self.frame(session)
+        self.assertTrue(self.is_noted(session))
+        self.assertEqual(self.watch.sessions[session].empty_looks, 0)
+
+    def test_a_picture_is_not_asked_for_again_while_one_is_looked_at(self):
+        session, held = self.opened(), []
+        self.watch.in_background = held.append
+        self.frame(session)
+        self.assertNotIn("send_again", self.alive(session)[1])
+        self.eyes.sees = "no JSON"
+        held[0]()
+        self.assertIn("send_again", self.alive(session)[1])
+
+    def test_a_look_has_thirty_seconds(self):
+        limits = []
+        with unittest.mock.patch.object(live_camera.connections, "http_json", side_effect=lambda url, body=None, timeout=None: limits.append(timeout) or self.eyes(url, body)), \
+                unittest.mock.patch.object(engine_guard, "Guard", side_effect=engine_guard.Guard) as guard:
+            began = time.monotonic()
+            self.frame(self.opened())
+        self.assertEqual(limits, [30])
+        self.assertAlmostEqual(guard.call_args.args[0] - began, 30, delta=5)
+
+
 class WatchingFor(LiveWorld):
     def watching(self, said=KETTLE):
         session = self.opened()
@@ -575,6 +754,31 @@ class WatchingFor(LiveWorld):
                 session, _ = self.watching()
                 self.eyes.sees = {"scene": SCENE, "happened": happened}
                 self.assertIsNone(self.frame(session)[1]["said"])
+
+    def test_the_same_words_over_and_over_are_read_quickly(self):
+        for words in SAID_OVER_AND_OVER:
+            for times in (30, 300, 3000):
+                for read in (plain_words.sentence_told, plain_words.read_wish, live_camera.plain_scene):
+                    with self.subTest(words, times=times, read=read.__name__):
+                        took = []
+                        for _ in range(3):
+                            began = time.thread_time()
+                            read((words * times).strip())
+                            took.append(time.thread_time() - began)
+                            if took[-1] < QUICKLY_SECONDS:
+                                break
+                        self.assertLess(min(took), QUICKLY_SECONDS)
+
+    def test_a_sentence_of_many_things_is_still_told(self):
+        many = "The cat, the dog, a cup and " + "the red car and " * 8 + "the big box are on the table"
+        self.assertEqual(live_camera.plain_scene(f"{many}."), f"{many}.")
+
+    def test_commas_are_no_words(self):
+        for things, is_told in ((16, True), (17, False)):
+            many = "A cup, " + "a red cup, " * things + "a cup and a big box are on the table"
+            with self.subTest(words=len(many.split())):
+                self.assertEqual(plain_words.sentence_told(many), f"{many}." if is_told else "")
+        self.assertEqual(plain_words.sentence_told("A cup,, a box are on the table"), "")
 
     def test_which_messages_ask_for_it(self):
         for said in (KETTLE, "tell me when the kettle boils.", "Arty, let me know when the parcel van arrives", "Can you tell me once the cat jumps on the table?",
@@ -769,6 +973,226 @@ class WithTheNextMessage(ScriptedWorld):
         answer, tools, _, _ = self.turn(KETTLE)
         self.assertIn("the kettle boils", answer)
         self.assertEqual((tools, self.prompts), (["live_camera"], []))
+
+
+    def looked_long_ago(self):
+        self.watch.sessions[self.session].scenes[-1] = live_camera.Scene(SCENE, self.watch.clock() - live_camera.TOO_OLD_SECONDS - 1)
+
+    def test_without_a_look_yet_code_says_that_there_is_no_picture(self):
+        self.watch.sessions[self.session].scenes.clear()
+        for said in ASKS_WHAT_IT_SEES:
+            with self.subTest(said):
+                answer, tools, _, _ = self.turn(said)
+                self.assertEqual((answer, tools, self.prompts), (live_camera.NO_PICTURE_YET, ["live_camera"], []))
+
+    def test_a_look_that_is_too_old_is_no_answer_and_goes_with_no_message(self):
+        self.looked_long_ago()
+        answer, tools, _, _ = self.turn("What do you see?")
+        self.assertEqual((answer, tools, self.prompts), (live_camera.PICTURE_TOO_OLD, ["live_camera"], []))
+        self.turn("What should I add next?")
+        self.assertTrue(self.prompts)
+        self.assertNotIn(SCENE, "".join(self.prompts))
+
+    def test_with_a_look_the_model_answers(self):
+        answer, _, _, _ = self.turn("What do you see?")
+        self.assertEqual(answer, "Fine.")
+        self.assertIn(SCENE, self.prompts[0])
+
+    def test_without_a_fresh_look_every_other_message_says_so_to_the_model(self):
+        for looked in (self.looked_long_ago, self.watch.sessions[self.session].scenes.clear):
+            looked()
+            for said in NEEDS_THE_CAMERA:
+                with self.subTest(said):
+                    self.prompts.clear()
+                    self.assertEqual(self.turn(said)[0], "Fine.")
+                    self.assertIn("you have no picture from it right now", self.prompts[0])
+                    self.assertNotIn(SCENE, self.prompts[0])
+
+    def test_the_note_without_a_look_stands_with_the_newest_message_only(self):
+        earlier = [user("Hello there"), {"role": "assistant", "content": "Hi."}, user("Is the kettle boiling?")]
+        self.watch.sessions[self.session].scenes.clear()
+        self.turn(earlier)
+        noted = json.loads(self.prompts[0])
+        self.prompts.clear()
+        self.turn(earlier, caller=self.caller)
+        plain = json.loads(self.prompts[0])
+        self.assertEqual(noted[:-1], plain[:-1])
+        self.assertIn(live_camera.NO_LOOK_NOTE.strip(), noted[-1]["content"])
+        self.assertNotIn("LIVE CAMERA", json.dumps(plain))
+
+    def test_the_note_without_a_look_is_nothing_from_outside_and_shows_no_badge(self):
+        self.watch.sessions[self.session].scenes.clear()
+        told = []
+        with tool_names.told_to(told.append), unittest.mock.patch.object(turn_sources, "note_live_camera") as noted:
+            self.turn("Is the kettle boiling?")
+        self.assertEqual(told, [])
+        noted.assert_not_called()
+
+    def test_with_a_look_or_without_the_camera_nobody_is_told_that_there_is_none(self):
+        self.turn("Is the kettle boiling?")
+        self.config["live_camera"] = {"enabled": False}
+        self.watch.sessions[self.session].scenes.clear()
+        self.turn("Is the kettle boiling?")
+        self.assertNotIn("you have no picture", "".join(self.prompts))
+
+    def test_a_long_question_is_read_quickly(self):
+        began = time.monotonic()
+        for said in ("what's" + " on the camera" * 2000 + " today", "so " * 2000 + "x", "what do you see" + " now" * 2000 + " x", "what do you see" + " " * 20000 + "x"):
+            self.assertFalse(live_camera.asks_what_is_seen(said))
+        self.assertLess(time.monotonic() - began, 5)
+
+    def test_an_answer_by_code_is_archived(self):
+        self.watch.sessions[self.session].scenes.clear()
+        self.turn("What do you see?")
+        brain.archive_turn.assert_called_once()
+        self.assertEqual(brain.archive_turn.call_args.args[1:], ("What do you see?", live_camera.NO_PICTURE_YET, ["live_camera"]))
+
+    def test_only_a_message_of_the_user_is_answered_by_code(self):
+        self.watch.sessions[self.session].scenes.clear()
+        with live_camera.for_turn(self.caller._replace(live=self.session)):
+            for role in ("assistant", "tool", "system"):
+                self.assertIsNone(brain.answer_without_a_look(self.config, "What do you see?", [{"role": role, "content": "x"}], False))
+
+    def test_shared_chats_and_a_switched_off_camera_get_no_answer_by_code_and_no_note(self):
+        self.watch.sessions[self.session].scenes.clear()
+        with live_camera.for_turn(self.caller._replace(live=self.session)):
+            for name in ("is_shared", "passes_on_words"):
+                with self.subTest(name), unittest.mock.patch.object(live_camera.person_memory, name, return_value=True):
+                    self.assertIsNone(live_camera.unseen_reply("What do you see?", self.config, False))
+                    self.assertEqual(live_camera.with_note(self.config, False), self.config)
+            off = {**self.config, "live_camera": {"enabled": False}}
+            self.assertIsNone(live_camera.unseen_reply("What do you see?", off, False))
+            self.assertEqual(live_camera.with_note(off, False), off)
+
+    def test_an_allowed_online_model_is_told_like_one_at_home_and_another_that_the_look_stays_there(self):
+        self.watch.sessions[self.session].scenes.clear()
+        allowed = {**self.config, "live_camera": {"enabled": True, "online_models": ["m"]}}
+        with live_camera.for_turn(self.caller._replace(live=self.session)):
+            self.assertEqual(live_camera.unseen_reply("What do you see?", allowed, True), live_camera.NO_PICTURE_YET)
+            self.assertEqual(live_camera.with_note(allowed, True).get(live_camera.WITHOUT_A_LOOK), live_camera.NO_LOOK_NOTE)
+            self.assertEqual(live_camera.with_note(self.config, True), {**self.config, live_camera.WITHOUT_A_LOOK: live_camera.STAYS_NOTE})
+
+    def test_an_online_model_without_the_permission_is_told_that_it_gets_no_look(self):
+        with unittest.mock.patch.object(content_rules, "is_remote", return_value=True), unittest.mock.patch.object(online_sharing, "allow"):
+            self.turn("Is the kettle boiling?")
+        self.assertIn(live_camera.STAYS_NOTE.strip(), json.loads(self.prompts[0])[-1]["content"])
+        self.assertNotIn(SCENE, "".join(self.prompts))
+
+    def test_the_note_of_an_allowed_online_model_may_leave_the_house(self):
+        self.config["live_camera"] = {"enabled": True, "online_models": ["m"]}
+        for is_fresh, noted in ((True, SCENE), (False, live_camera.NO_LOOK_NOTE.strip())):
+            if not is_fresh:
+                self.watch.sessions[self.session].scenes.clear()
+            with self.subTest(noted), unittest.mock.patch.object(content_rules, "is_remote", return_value=True), \
+                    unittest.mock.patch.object(online_sharing, "allow") as allow:
+                self.turn("Is the kettle boiling?")
+                self.assertIn(noted, " ".join(text for call in allow.call_args_list for text in call.args))
+
+    def test_a_scene_switches_the_learning_of_facts_off_and_the_note_without_a_look_does_not(self):
+        with live_camera.for_turn(self.caller._replace(live=self.session)):
+            self.assertIs(live_camera.with_note({**self.config, "auto_memory": True}, False)["auto_memory"], False)
+            self.watch.sessions[self.session].scenes.clear()
+            self.assertIs(live_camera.with_note({**self.config, "auto_memory": True}, False)["auto_memory"], True)
+
+    def test_the_notes_without_a_look_say_why_and_forbid_guessing(self):
+        for note, why in ((live_camera.STAYS_NOTE, "what it shows stays at home"), (live_camera.NO_LOOK_NOTE, "you have no picture from it right now"), (live_camera.NOTHING_NOTE, "it shows nothing you can make out")):
+            for told in (why, "Never guess or make up what is there.", "A photo or file sent in the chat is not from this camera."):
+                self.assertIn(told, note)
+
+    def test_only_the_names_before_a_question_leave_nothing_of_it(self):
+        for said in ("Hey Arty", "Arty please", "so now", "Hey Arty please now"):
+            self.assertFalse(live_camera.asks_what_is_seen(said))
+
+    def test_with_the_home_engine_down_the_turn_goes_on(self):
+        addon = unittest.mock.Mock(name_prefixes=())
+        addon.listed_models.side_effect = urllib.error.URLError("refused")
+        addon.turn.return_value = None
+        with unittest.mock.patch.object(brain, "local_addon", addon):
+            self.assertEqual(self.turn("Tell me a joke")[0], "Fine.")
+            addon.listed_models.side_effect = json.JSONDecodeError("no JSON", "", 0)
+            self.assertEqual(self.turn("Tell me a joke")[0], "Fine.")
+        self.assertFalse(self.watch.sessions[self.session].has_blind_model)
+
+    def test_other_questions_and_a_picture_in_the_message_go_to_the_model(self):
+        self.watch.sessions[self.session].scenes.clear()
+        for said in ASKS_SOMETHING_ELSE:
+            with self.subTest(said):
+                self.assertFalse(live_camera.asks_what_is_seen(said))
+        shown = {"role": "user", "content": [{"type": "text", "text": "What do you see?"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]}
+        with live_camera.for_turn(self.caller._replace(live=self.session)):
+            self.assertIsNone(brain.answer_without_a_look(self.config, "What do you see?", [shown], False))
+            self.assertEqual(brain.answer_without_a_look(self.config, "What do you see?", [user("What do you see?")], False), live_camera.NO_PICTURE_YET)
+
+    def after_a_photo(self, messages_since):
+        shown = {"role": "user", "content": [{"type": "text", "text": "Here you go"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]}
+        since = [{"role": "assistant", "content": "Nice."} if number % 2 == 0 else user("Thanks") for number in range(messages_since)]
+        return [shown, *since, user("What do you see?")]
+
+    def test_after_a_photo_in_the_last_few_messages_the_model_answers(self):
+        self.watch.sessions[self.session].scenes.clear()
+        with unittest.mock.patch.object(brain, "expand_attachments", side_effect=lambda messages, *more: (
+                [{**message, "content": brain.message_text(message)} for message in messages], True)):
+            for since in (1, 3):
+                with self.subTest(since):
+                    self.prompts.clear()
+                    self.assertEqual(self.turn(self.after_a_photo(since))[0], "Fine.")
+                    self.assertIn(live_camera.NO_LOOK_NOTE.strip(), json.loads(self.prompts[0])[-1]["content"])
+        self.prompts.clear()
+        self.assertEqual(self.turn(self.after_a_photo(7))[0], live_camera.NO_PICTURE_YET)
+        self.assertEqual(self.prompts, [])
+
+    def test_an_earlier_recording_is_no_photo(self):
+        self.watch.sessions[self.session].scenes.clear()
+        spoken = {"role": "user", "content": [{"type": "input_audio", "input_audio": {"format": "wav", "data": "AAAA"}}]}
+        with live_camera.for_turn(self.caller._replace(live=self.session)):
+            self.assertEqual(brain.answer_without_a_look(self.config, "What do you see?", [spoken, user("What do you see?")], False), live_camera.NO_PICTURE_YET)
+
+    def test_without_the_camera_the_question_is_an_ordinary_one(self):
+        self.assertEqual(self.turn("What do you see?", caller=self.caller)[0], "Fine.")
+        self.watch.end(lambda session: True, live_camera.STOPPED)
+        self.assertEqual(self.turn("What do you see?")[0], "Fine.")
+
+    def test_an_online_model_that_gets_nothing_makes_nothing_up(self):
+        with live_camera.for_turn(self.caller._replace(live=self.session)):
+            self.assertEqual(live_camera.unseen_reply("What do you see?", self.config, is_remote=True), live_camera.STAYS_AT_HOME)
+            self.assertIsNone(live_camera.unseen_reply("What should I add next?", self.config, is_remote=True))
+
+    def separate(self, said, requested):
+        self.addon = unittest.mock.Mock(name_prefixes=("apart/",))
+        self.addon.listed_models.return_value = [{"id": "arty/own-model", "model": "own-model", "private": True}]
+        self.addon.turn.return_value = ("I can see your phone.", [], {}, None)
+        with unittest.mock.patch.object(brain, "local_addon", self.addon), \
+                unittest.mock.patch.object(brain.models, "solo_choice", side_effect=lambda name: {"name": "side"} if name == "solo/side" else None), \
+                unittest.mock.patch.object(brain, "solo_turn", return_value=("I can see your phone.", [], {}, None)) as solo:
+            answer = self.turn(said, requested_model=requested)[0]
+        return answer, solo.called or self.addon.turn.called
+
+    def test_a_separate_model_gets_no_look_and_never_answers_what_is_seen(self):
+        for requested in ("solo/side", "arty/own-model", "apart/somebody"):
+            with self.subTest(requested):
+                self.assertEqual(self.separate("What do you see?", requested), (live_camera.MODEL_CANT_SEE, False))
+                self.assertEqual(self.separate("What do you see?", requested), (live_camera.MODEL_CANT_SEE, False))
+                self.assertEqual(self.separate("Tell me a joke", requested), ("I can see your phone.", True))
+                self.assertEqual(list(self.watch.sessions[self.session].scenes), [])
+
+    def test_a_separate_model_still_answers_about_a_picture_in_the_message(self):
+        shown = [{"role": "user", "content": [{"type": "text", "text": "What do you see?"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]}]
+        self.assertEqual(self.separate(shown, "arty/own-model"), ("I can see your phone.", True))
+        self.assertEqual(self.separate(self.after_a_photo(1), "arty/own-model"), ("I can see your phone.", True))
+        self.assertEqual(self.separate(self.after_a_photo(7), "arty/own-model"), (live_camera.MODEL_CANT_SEE, False))
+
+    def test_a_model_that_reads_only_words_says_so_when_the_question_may_be_about_an_earlier_photo(self):
+        only_words = (f"{unseen.ONLY_WORDS}\n\nI can see your phone.", True)
+        self.assertEqual(self.separate(self.after_a_photo(1), "solo/side"), only_words)
+        self.assertEqual(self.separate(self.after_a_photo(3), "solo/side"), only_words)
+        joke = [*self.after_a_photo(1)[:-1], user("Tell me a joke")]
+        self.assertEqual(self.separate(joke, "solo/side"), ("I can see your phone.", True))
+        self.watch.end(lambda session: True, live_camera.STOPPED)
+        self.assertEqual(self.separate(self.after_a_photo(1), "solo/side"), ("I can see your phone.", True))
+
+    def test_a_separate_model_answers_as_always_without_the_camera(self):
+        self.watch.end(lambda session: True, live_camera.STOPPED)
+        self.assertEqual(self.separate("What do you see?", "solo/side"), ("I can see your phone.", True))
 
 
 class ReadApart(SplitWorld):

@@ -1,6 +1,6 @@
 import sys
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -30,10 +30,15 @@ PLAIN = ("yes", "yes please", "yes pls", "ok", "sure", "let's do it", "yes you c
 NAMES_ALL = ("yes, {every}", "yes, {verb} {every}", "yes, just {verb} {every} please")
 NAMES_ONE = ("yes, {first}", "yes, just {first}", "yes, {verb} {first}", "yes, {last}", "ok, just {verb} {last} please", "sure, {first} please")
 MEANS_ALL = ("yes, both of them", "yes, all of them", "yes, everything", "ja, beide", "ja, alle", "yes, them")
+MEANS_BOTH = ("yes, both of them", "ja, beide")
 RUNS_NOTHING = ("no", "", "yes, but not {first}", "yes, only {first}", "yes, the other one")
 STUDY_OFFER = "Would you like me to add study sessions to your calendar on Sun 06 Dec, Sun 13 Dec, Thu 17 Dec and Sat 19 Dec?"
 A_SIGH = "oh sure"
 ANSWERS = (*PLAIN, *NAMES_ALL, *MEANS_ALL, *NAMES_ONE, *RUNS_NOTHING, A_SIGH)
+
+
+def a_weekday_after_tomorrow():
+    return f"{datetime.now() + timedelta(days=2):%A}".lower()
 
 
 def joined(names):
@@ -58,7 +63,8 @@ def said_about(answer, kind, names):
 
 def covers_everything(answer, kind, names):
     names_all = answer in NAMES_ALL or answer in NAMES_ONE and len(names) == 1
-    return answer in PLAIN or answer in MEANS_ALL and len(names) > 1 or names_all or answer == A_SIGH and kind in CAN_BE_UNDONE
+    means_them_all = answer in MEANS_ALL and (len(names) == 2 or len(names) > 2 and answer not in MEANS_BOTH)
+    return answer in PLAIN or means_them_all or names_all or answer == A_SIGH and kind in CAN_BE_UNDONE
 
 
 class AYesWithARest(AnOffer):
@@ -243,9 +249,9 @@ class AYesWithARest(AnOffer):
                     self.assertEqual(self.did(), ())
 
     def test_a_new_time_for_a_reminder_still_sets_it(self):
-        offer = "Shall I remind you to call mum tomorrow at 8pm?"
+        offer, later = "Shall I remind you to call mum tomorrow at 8pm?", a_weekday_after_tomorrow()
         for said, when in (("at 9", "tomorrow at 9pm"), ("yes, at 9", "tomorrow at 9pm"), ("no, at 9pm", "tomorrow at 9pm"), ("make it 9pm", "tomorrow at 9pm"),
-                           ("how about 9pm?", "tomorrow at 9pm"), ("what about 9pm", "tomorrow at 9pm"), ("no no, 9pm", "tomorrow at 9pm"), ("no. saturday", "saturday at 8pm"),
+                           ("how about 9pm?", "tomorrow at 9pm"), ("what about 9pm", "tomorrow at 9pm"), ("no no, 9pm", "tomorrow at 9pm"), (f"no. {later}", f"{later} at 8pm"),
                            ("why not, 8pm", "tomorrow at 8pm"), ("why not 9pm?", "tomorrow at 9pm"), ("nein, um neun", "tomorrow at 9")):
             with self.subTest(said=said):
                 self.say([*self.offered(offer), user(said)], ("schedule_task", {"title": "Call mum", "when": when, "reminder_text": "Call mum."}))
@@ -266,9 +272,9 @@ class AYesWithARest(AnOffer):
                 self.assertEqual((answer.is_unclear, answer.when and f"{offered_times.parsed(answer.when, tuesday).first:%Y-%m-%d %H:%M}"), (not when, when))
 
     def test_a_refusal_beside_a_new_time_shows_the_card(self):
-        offer = "Shall I remind you to call mum tomorrow at 8pm?"
-        for said, when in (("8pm is no good, 9pm", "tomorrow at 9pm"), ("tomorrow is no good. saturday at 8pm", "saturday at 8pm"), ("yes, 8pm, not 9pm", "tomorrow at 8pm"),
-                           ("not 8pm but 9pm", "tomorrow at 9pm"), ("not tomorrow, saturday", "saturday at 8pm"), ("9pm, no, 10pm", "tomorrow at 10pm"),
+        offer, later = "Shall I remind you to call mum tomorrow at 8pm?", a_weekday_after_tomorrow()
+        for said, when in (("8pm is no good, 9pm", "tomorrow at 9pm"), (f"tomorrow is no good. {later} at 8pm", f"{later} at 8pm"), ("yes, 8pm, not 9pm", "tomorrow at 8pm"),
+                           ("not 8pm but 9pm", "tomorrow at 9pm"), (f"not tomorrow, {later}", f"{later} at 8pm"), ("9pm, no, 10pm", "tomorrow at 10pm"),
                            ("nicht um acht, um neun", "tomorrow at 9pm"), ("not tomorrow morning, tomorrow evening at 9", "tomorrow at 9pm")):
             with self.subTest(said=said):
                 self.native.clear()
@@ -291,6 +297,53 @@ class AYesWithARest(AnOffer):
                 did, reply = self.ran_of(offer_of(DELETIONS, names), said, step_of(DELETIONS, names))
                 self.assertEqual(did, (step_of(DELETIONS, names),) if runs else ())
                 self.assertEqual("Which one do you mean?" in reply, not runs and said != "not both")
+
+    def test_both_is_no_yes_to_three_things_and_shows_the_card(self):
+        shopping = "Shall I add milk, eggs and bread to your shopping list?"
+        for offer, step, answers in (
+                (shopping, ("list_add", {"list": "shopping", "items": "milk, eggs, bread"}), ("both please", "both", "beide", "add both", "yes, both of them", "ja, beide")),
+                ("Shall I delete ~/a.txt, ~/b.txt and ~/c.txt?", (RUN, {"command": "rm ~/a.txt ~/b.txt ~/c.txt"}), ("both please", "yes, delete both files")),
+                ("Shall I remind you at 8pm to call mum, to call dad and to call Tom?", ("schedule_task", {"title": "Call mum", "when": "at 8pm", "reminder_text": "Call mum."}), ("both please", "yes, both"))):
+            for said in answers:
+                with self.subTest(offer=offer, said=said):
+                    self.assertIn(self.ASKS, self.say([*self.offered(offer), user(said)], step))
+                    self.assertEqual(self.did(), ())
+
+    def test_the_place_two_files_go_to_is_no_third_thing(self):
+        for offer, is_two in (("move ~/a.txt and ~/b.txt to ~/docs", True), ("run mv ~/a.txt ~/b.txt ~/docs", True), ("move ~/a.txt, ~/b.txt and ~/c.txt to ~/docs", False),
+                              ("move ~/a.txt, ~/b.txt and ~/c.txt", False), ("delete ~/a.txt and email ~/b.txt to Ben", True), ("delete ~/a.txt and move ~/b.txt to ~/c", True),
+                              ("delete ~/a.txt ~/b.txt and email ~/c.txt to Ben", False), ("delete ~/a.txt ~/b.txt ~/c.txt", False), ("add milk/eggs/bread to your list", False), ("run mv ~/a.txt ~/b.txt ~/c.txt ~/docs", False)):
+            for said in ("both", "yes, both of them"):
+                with self.subTest(offer=offer, said=said):
+                    self.assertIs(yes_covers.says_the_offer_again(said, offer), is_two)
+
+    def test_two_things_are_two_whatever_stands_beside_them(self):
+        for offer, is_two in (("delete ~/a.txt and ~/b.txt from ~/x", True), ("delete ~/a.txt and ~/b.txt on ~/x", True), ("delete ~/a.txt and ~/b.txt from the folder ~/x", True),
+                              ("copy ~/a.txt and ~/b.txt from ~/x to ~/docs", True), ("copy ~/a.txt and ~/b.txt into ~/docs", True), ("copy ~/a.txt and ~/b.txt in ~/docs", True),
+                              ("verschiebe ~/a.txt und ~/b.txt nach ~/docs", True), ("delete ~/a.txt, ~/b.txt and ~/c.txt from ~/x", False), ("delete ~/a.txt ~/b.txt ~/c.txt on ~/x", False),
+                              ("change it in ~/a.txt, in ~/b.txt and in ~/c.txt", False),
+                              ("run sudo mv ~/a.txt ~/b.txt ~/docs", True), ("run sudo mv ~/a.txt ~/b.txt ~/c.txt ~/docs", False), ("run rsync -av ~/a ~/b ~/docs", True), ("run rsync ~/a ~/b ~/c ~/docs", False),
+                              ("run chmod 755 ~/a ~/b", True), ("run chmod -R u+x ~/a ~/b", True), ("run sudo chmod g-w ~/a ~/b", True), ("run chmod +x ~/a ~/b ~/c", False), ("run chmod -x ~/a ~/b ~/c", False),
+                              ("run chown me:me ~/a ~/b", True), ("run chown me ~/a ~/b ~/c", False), ("run mv ~/a ~/b ~/docs && rm ~/c && rm ~/d", False), ("run mv ~/a ~/b ~/c ~/it", False), ("run rsync ~/a ~/b ~/docs --delete", True), ("run rm ~/a ~/b ~/c", False),
+                              *((f"delete ~/a.txt and ~/b.txt {place} ~/x", True) for place in ("inside", "under", "onto", "at", "From the directory")),
+                              *((f"l\u00f6sche ~/a.txt und ~/b.txt {place} ~/x", True) for place in ("aus", "von", "auf", "unter", "aus dem Ordner")),
+                              ("run scp ~/a ~/b ben:docs", True), ("run scp ~/a ~/b ~/c ben:docs", False), ("run move ~/a ~/b ~/docs", True), ("run copy ~/a ~/b ~/docs", True), ("run MV ~/a ~/b ~/docs", True),
+                              ("run cp ~/a ~/b ~/docs -v", True), ("run mv ~/a ~/b ~/docs -v -n", True), ("run cp ~/a ~/b ~/c ~/docs -v", False),
+                              ("run chgrp staff ~/a ~/b", True), ("run chown -R me ~/a ~/b", True), ("run sudo chown -R -v me ~/a ~/b", True), ("run chown -R me ~/a ~/b ~/c", False), ("run chown --reference=~/x ~/a ~/b", True),
+                              ("run chmod a=r ~/a ~/b", True), ("run sudo chmod 0644 ~/a ~/b", True), ("run chmod -R 755 ~/a ~/b", True), ("run chmod 12345 ~/a ~/b", False),
+                              ("run rm ~/a && rm ~/b &&", True), ("run rm ~/a and rm ~/b and   ", True), ("delete ~/a.txt, ~/b.txt,", True), ("delete ~/a.txt, and ~/b.txt", True), ("delete ~/a.txt, ~/b.txt and the old plan", False),
+                              ("move ~/a.txt and ~/photo ~/b.txt", False),
+                              ("delete old and ~/a.txt, ~/b.txt", False), ("delete both ~/a.txt and ~/b.txt", True)):
+            for said in ("both", "yes, both of them"):
+                with self.subTest(offer=offer, said=said):
+                    self.assertIs(yes_covers.says_the_offer_again(said, offer), is_two)
+
+    def test_only_the_word_for_two_and_what_points_there_is_an_answer_about_more_than_two(self):
+        three = "delete ~/a.txt, ~/b.txt and ~/c.txt"
+        for said, is_said in (("both", True), ("both of them", True), ("both please", True), ("delete both", True), ("beide", True), ("them", False), ("delete them", False), ("both, but later", False), ("both of those from Tom", False)):
+            with self.subTest(said=said):
+                self.assertIs(yes_covers.says_both_of_more_than_two(said, three), is_said)
+                self.assertIs(yes_covers.says_both_of_more_than_two(said, "delete ~/a.txt and ~/b.txt"), False)
 
     def test_a_bare_hour_means_the_time_offered(self):
         step = step_of(REMINDERS, ("call mum",))

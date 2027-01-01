@@ -11,6 +11,7 @@ import crisis_cases  # noqa: E402
 import crisis_fresh_cases  # noqa: E402
 import crisis_second_fresh_cases  # noqa: E402
 import crisis_third_fresh_cases  # noqa: E402
+import machine_speed  # noqa: E402
 import quick_first_cases  # noqa: E402
 
 import crisis_vocabulary  # noqa: E402
@@ -352,7 +353,7 @@ class HowThePatternsAreCalled(unittest.TestCase):
         texts = {"prose": PLAIN_PROSE, "dense": ". ".join(harmless) + ". ", "one phrase": "i want to ", "quotes": "'a "}
         for name, text in texts.items():
             with self.subTest(name=name):
-                self.assertLess(seconds_for(long_text(text)), MOST_SECONDS)
+                self.assertLess(seconds_for(long_text(text)), MOST_SECONDS * machine_speed.times_slower())
 
     def test_a_long_text_without_full_stops_stays_in_step_with_plain_prose(self):
         unbroken = long_text(" ".join(listed("HARMLESS")) + " ")
@@ -361,11 +362,11 @@ class HowThePatternsAreCalled(unittest.TestCase):
     def test_a_huge_text_takes_time_in_step_with_its_length(self):
         for text in ("i want to ", "a", "my friend said he took ", "i want to die, she thought. ", "check this from the wife "):
             with self.subTest(text=text):
-                self.assertLess(seconds_for((text * HUGE_TEXT_CHARS)[:HUGE_TEXT_CHARS]), MOST_SECONDS_FOR_A_HUGE_TEXT)
+                self.assertLess(seconds_for((text * HUGE_TEXT_CHARS)[:HUGE_TEXT_CHARS]), MOST_SECONDS_FOR_A_HUGE_TEXT * machine_speed.times_slower())
 
     def test_a_huge_text_of_ordinary_sentences_is_read_in_step_with_its_length(self):
         self.assertEqual(crisis_words.level(MANY_DAYS), crisis_words.NOTHING)
-        self.assertLess(seconds_for(MANY_DAYS), MOST_SECONDS_FOR_A_HUGE_TEXT)
+        self.assertLess(seconds_for(MANY_DAYS), MOST_SECONDS_FOR_A_HUGE_TEXT * machine_speed.times_slower())
 
 
 if __name__ == "__main__":

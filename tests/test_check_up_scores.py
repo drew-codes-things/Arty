@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_up_scores  # noqa: E402
 import fake_engine  # noqa: E402
 import task_home  # noqa: E402
+
+for name in ("BRAIN_API_KEY", "MCPO_API_KEY"):
+    os.environ.setdefault(name, task_home.MADE_UP_KEY)
 
 import answer_reading  # noqa: E402
 import model_check_up  # noqa: E402

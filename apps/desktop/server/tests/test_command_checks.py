@@ -1,6 +1,7 @@
 import getpass
 import json
 import os
+import shlex
 import shutil
 import sys
 import time
@@ -10,6 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from conftest import HAS_POSIX_MODES, say_yes_to
 from process.tools import computer, registry, restore_points
 
 pytestmark = pytest.mark.usefixtures("linux")
@@ -31,17 +33,19 @@ class ShellNeverStarted:
 
 
 @pytest.fixture
-def home(tmp_path, monkeypatch):
+def home(tmp_path, monkeypatch, projects_count_as_unchanged):
     monkeypatch.setattr(computer, "HOME", tmp_path)
     monkeypatch.setattr(computer, "_SECRET_PATHS", computer.secret_paths(tmp_path))
     monkeypatch.setattr(computer.os.path, "expanduser", lambda path: str(tmp_path) + path[1:] if path.startswith("~") else path)
     monkeypatch.setattr(computer.subprocess, "Popen", ShellNeverStarted)
+    monkeypatch.setattr(computer, "_names_git_lists", lambda top, listing: set())
     for relative, text in [(".ssh/id_rsa", FAKE_KEY), ("proj/.env", "FAKE_SECRET=1\n"), ("proj/src/app.py", "TODO = 1\n"),
                            (".config/Arty/arty_config.yaml", "api_key: hunter2\n"), ("Documents/notes.txt", "milk\n"),
-                           ("Documents/b.txt", "eggs\n")]:
+                           ("Documents/b.txt", "eggs\n"), ("proj/package.json", "{}\n")]:
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text)
+    say_yes_to(*(tmp_path / name for name in ("proj", "other", "Documents", "Documents/sub", "fresh", "evil", "old")))
     return tmp_path
 
 
@@ -232,6 +236,7 @@ EVERYDAY_COMMANDS = [
 ]
 
 
+@pytest.mark.usefixtures("all_of_home_has_a_yes")
 @pytest.mark.parametrize("command", EVERYDAY_COMMANDS)
 def test_everyday_commands_still_run_without_a_card(home, command):
     assert gate(command) == answer_if_harmless(command)
@@ -414,12 +419,35 @@ LONG_LINES = {
 }
 
 
-@pytest.mark.parametrize("name", LONG_LINES)
-def test_long_lines_are_checked_within_a_second_and_ask_first(home, name):
+MOST_TIMES_THE_YARDSTICK, MOST_YARDSTICK_SECONDS, TRIES = 32, 0.12, 3
+
+
+def seconds_for_the_yardstick():
     started = time.process_time()
-    verdict = gate(LONG_LINES[name])
-    assert time.process_time() - started < 1.0
-    assert verdict != RUNS
+    list(shlex.shlex("cd word; " * (64 * KILOBYTES // 9), posix=True, punctuation_chars=True))
+    return time.process_time() - started
+
+
+def seconds_to_ask_first(line):
+    started = time.process_time()
+    assert gate(line) != RUNS
+    return time.process_time() - started
+
+
+@pytest.mark.parametrize("name", LONG_LINES)
+def test_long_lines_are_checked_in_a_few_times_the_least_work_and_ask_first(home, name):
+    most_seconds = MOST_TIMES_THE_YARDSTICK * min(MOST_YARDSTICK_SECONDS, *(seconds_for_the_yardstick() for _ in range(TRIES)))
+    assert any(seconds_to_ask_first(LONG_LINES[name]) < most_seconds for _ in range(TRIES))
+
+
+def test_a_line_longer_than_the_followed_limit_is_not_read_to_find_it_harmless(home, monkeypatch):
+    read = []
+    read_line = computer._read_line
+    monkeypatch.setattr(computer, "_read_line", lambda *line: read.append(line) or read_line(*line))
+    for length, is_read in ((8000, True), (8300, False)):
+        read.clear()
+        assert computer._is_not_surely_harmless("echo " + "a" * length, "~") is not is_read
+        assert bool(read) is is_read
 
 
 def test_lines_longer_than_the_followed_limit_ask_first(home):
@@ -510,6 +538,7 @@ EVERYDAY_EXTRAS = [
 ]
 
 
+@pytest.mark.usefixtures("all_of_home_has_a_yes")
 @pytest.mark.parametrize("command", EVERYDAY_EXTRAS)
 def test_more_everyday_commands_stay_card_free(home, command):
     assert gate(command) == answer_if_harmless(command)
@@ -689,6 +718,7 @@ def test_a_list_of_bad_bytes_is_set_aside_and_runners_keep_asking(home, monkeypa
     records = written_list().LIST_PATH
     records.write_bytes(b"\xff\xfe not text")
     assert gate("npm test", "~/proj") == ASKS
+    written_by_arty(home, "Documents/x.txt")
     assert list(records.parent.glob(records.name + ".unreadable-*"))
     assert written_list().load().complete is False
     forget_this_session(monkeypatch)
@@ -703,23 +733,26 @@ def test_a_trimmed_written_list_makes_runners_ask(home, monkeypatch):
     assert gate("npm test", "~/proj") == ASKS
 
 
-def test_writes_older_than_the_keep_time_are_forgotten(home, monkeypatch):
+def test_a_write_takes_the_yes_back_for_good(home, monkeypatch):
     written_by_arty(home, "proj/src/app.py")
     forget_this_session(monkeypatch)
     later = time.time() + written_list().KEEP_SECONDS + 60
     monkeypatch.setattr(time, "time", lambda: later)
+    assert gate("npm test", "~/proj") == ASKS
+    say_yes_to(home / "proj")
     assert gate("npm test", "~/proj") == RUNS
 
 
-@pytest.mark.parametrize("days_later, expected", [(6, ASKS), (8, RUNS)])
-def test_runners_ask_for_a_week_after_arty_writes(home, monkeypatch, days_later, expected):
+@pytest.mark.parametrize("days_later", [6, 8])
+def test_runners_ask_however_long_ago_arty_wrote(home, monkeypatch, days_later):
     written_by_arty(home, "proj/src/app.py")
     forget_this_session(monkeypatch)
     later = time.time() + days_later * written_list().SECONDS_PER_DAY
     monkeypatch.setattr(time, "time", lambda: later)
-    assert gate("npm test", "~/proj") == expected
+    assert gate("npm test", "~/proj") == ASKS
 
 
+@pytest.mark.skipif(not HAS_POSIX_MODES, reason="Windows has no file modes or owners like these")
 def test_the_written_list_is_private(home):
     written_by_arty(home, "Documents/x.txt")
     assert written_list().LIST_PATH.stat().st_mode & 0o777 == 0o600
@@ -812,7 +845,8 @@ def test_process_links_reached_through_a_folder_ask_first(home, command):
 def test_a_link_in_home_that_leads_to_process_links_asks_first(home):
     (home / "Documents" / "p").symlink_to("/proc")
     assert gate("cat Documents/p/1/environ") != RUNS
-    assert gate("cd /proc && cat cpuinfo") == RUNS
+    assert gate("cd /proc && cat cpuinfo") == ASKS
+    assert gate("cat /proc/cpuinfo") == RUNS
     assert gate("cat /proc/self/cwd/Documents/notes.txt") == RUNS
 
 
@@ -820,7 +854,7 @@ REMOTE_GO_CODE = [
     "go run example.com/x@latest", "go run example.com/x@v1.0.0 arg", "go test example.com/x/...",
     "go build example.com/x", "go vet golang.org/x/tools/...", "go run -v example.com/x@latest",
     "go generate example.com/x", "go test ./a example.com/x", "go run example.com/x", "go test -- example.com/x",
-    "go test ...",
+    "go test ...", "go build ../proj", "go run . example.com/x@latest",
 ]
 
 
@@ -831,10 +865,11 @@ def test_go_aimed_at_code_from_the_internet_asks_first(home, command):
 
 LOCAL_GO_CODE = [
     "go run .", "go run ./cmd/x", "go test ./...", "go test ./... -run TestX", "go vet ./...", "go run main.go",
-    "go test", "go generate ./...", "go build ../proj", "go test -v .", "go run . example.com/x@latest",
+    "go test", "go generate ./...", "go test -v .",
 ]
 
 
+@pytest.mark.usefixtures("all_of_home_has_a_yes")
 @pytest.mark.parametrize("command", LOCAL_GO_CODE)
 def test_go_aimed_at_the_project_stays_card_free(home, command):
     assert gate(command, "~/proj") == RUNS
@@ -923,6 +958,7 @@ def test_an_unpacked_folder_with_old_times_still_marks_that_project(home, monkey
 def test_a_folder_an_approved_line_made_outside_home_marks_that_project(home, monkeypatch, tmp_path_factory):
     outside = tmp_path_factory.mktemp("outside")
     (outside / "other").mkdir()
+    say_yes_to(outside / "other", outside / "tool")
     made = [(outside / "tool" / "setup.py", False)]
     assert run_making(monkeypatch, f"cd {outside} && git clone https://example.invalid/tool.git", made) == ASKS
     assert gate(f"cd {outside}/tool && python3 -m pytest") == ASKS
@@ -1187,11 +1223,14 @@ def test_a_card_free_git_pull_leaves_git_itself_card_free(home, monkeypatch):
     assert gate("python3 -m pytest", "~/proj/a") == ASKS
 
 
-def make_bare_repository(folder):
+A_TEXTCONV, ORDINARY_SETTINGS = "[diff \"x\"]\n\ttextconv = id\n", "[core]\n\tbare = false\n"
+
+
+def make_bare_repository(folder, settings=A_TEXTCONV):
     (folder / "objects").mkdir(parents=True)
     (folder / "refs").mkdir()
     (folder / "HEAD").write_text("ref: refs/heads/main\n")
-    (folder / "config").write_text("[diff \"x\"]\n\ttextconv = id\n")
+    (folder / "config").write_text(settings)
 
 
 GIT_INSIDE_A_CLONED_BARE_REPOSITORY = [
@@ -1233,8 +1272,8 @@ def test_a_git_file_pointing_at_a_bare_repository_asks_first(home):
 
 
 def test_ordinary_repositories_worktrees_and_git_folders_stay_card_free(home):
-    make_bare_repository(home / "proj" / ".git")
-    make_bare_repository(home / "proj" / ".git" / "worktrees" / "w")
+    make_bare_repository(home / "proj" / ".git", ORDINARY_SETTINGS)
+    make_bare_repository(home / "proj" / ".git" / "worktrees" / "w", ORDINARY_SETTINGS)
     (home / "proj" / ".git" / "worktrees" / "w" / "commondir").write_text("../..\n")
     (home / "wt").mkdir()
     (home / "wt" / ".git").write_text(f"gitdir: {home}/proj/.git/worktrees/w\n")
@@ -1283,7 +1322,7 @@ def test_a_bare_repository_holding_an_empty_git_folder_asks_first(home):
 
 
 def make_worktree(home, commondir):
-    make_bare_repository(home / "main" / ".git")
+    make_bare_repository(home / "main" / ".git", ORDINARY_SETTINGS)
     linked = home / "main" / ".git" / "worktrees" / "w"
     linked.mkdir(parents=True)
     (linked / "HEAD").write_text("ref: refs/heads/main\n")
@@ -1330,10 +1369,10 @@ def test_a_bare_repository_holding_a_git_folder_with_a_broken_head_asks_first(ho
 
 
 def test_repositories_with_a_detached_or_linked_head_stay_card_free(home):
-    make_bare_repository(home / "proj" / ".git")
+    make_bare_repository(home / "proj" / ".git", ORDINARY_SETTINGS)
     (home / "proj" / ".git" / "HEAD").write_text("0123456789abcdef0123456789abcdef01234567\n")
     assert gate("git log -p", "~/proj") == RUNS
-    make_bare_repository(home / "Documents" / ".git")
+    make_bare_repository(home / "Documents" / ".git", ORDINARY_SETTINGS)
     (home / "Documents" / ".git" / "refs" / "heads").mkdir()
     (home / "Documents" / ".git" / "refs" / "heads" / "main").write_text("0" * 64 + "\n")
     (home / "Documents" / ".git" / "HEAD").unlink()

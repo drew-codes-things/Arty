@@ -139,6 +139,96 @@ used; Arty works the real app the way you would.
 
 Tested with unit tests only; real Discord on your own computer has not been tried.
 
+## Which window is in front, by desktop
+
+The name of the app and the title of the window in front are used on Allow cards, to check that a step goes to the window
+that was looked at, and to keep out of password managers.
+
+| Desktop | Names the window in front | Lists open windows | Brings a window to the front | Says where windows are (one window alone, dragging) |
+|---|---|---|---|---|
+| X11 | yes, with `xprop` | yes, with `xprop` | with `xdotool` or `wmctrl` | yes, with `xwininfo` |
+| KDE Plasma, Wayland | yes | yes, with `qdbus6` | yes, with `qdbus6` or `kdotool` | yes, with `qdbus6` |
+| GNOME, Wayland | only with accessibility on | only with accessibility on, and only programs that take part in it | no | no |
+| Other Wayland desktops (sway and the rest) | only where `kdotool` works | no | only where `kdotool` works | no |
+| Windows | yes | yes | yes | yes, on the main screen |
+| macOS | yes, with its permissions | yes, with Screen Recording | yes, with its permissions | yes, on the main screen |
+
+**GNOME on Wayland.** GNOME tells programs nothing about other windows, but its accessibility service (AT-SPI, the one screen
+readers use) does. Arty asks it over D-Bus: no extension and no extra package. It only reads.
+
+- **It is usually off.** Then Arty says so, doesn't know the window in front and works as it did before: a password manager in
+  front isn't noticed, so keep those closed. Programs promise nothing while it is off: Qt programs, for one, don't show
+  themselves then.
+- **Arty never switches it on.** The switch counts for the whole session and every program in it, some look at it only when
+  they start, and it could stay on if Arty were killed. So switching it on just while Arty controls the screen would neither
+  work well nor be sure to be undone. You can do it yourself, and off again with `false`:
+
+  ```
+  busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true
+  ```
+
+  Depending on the version of GNOME it may be off again after you log in anew. Programs that were open already may have to
+  be restarted before they show up. With it on, programs do a little more work, and every program you run can read what
+  other programs show.
+- **Unknown is as with accessibility off.** All of it may take 0.5 seconds. If the service is slower, a program doesn't
+  answer, or no window or more than one says it is active, Arty doesn't guess and doesn't refuse: the step goes to whatever
+  has the focus. Only a window Arty knows to be another one refuses a step, and so does a menu or prompt of GNOME itself.
+  What Arty knew stays known during a step until the service says something newer: if another window was in front and the
+  next answer is late, clicking and typing stop. That also holds for Arty's own window and password managers, so while the
+  service hangs a step can be refused although the right window is in front by now. After 10 seconds without any answer the
+  window is unknown again, and Arty says so once. Only a password manager known last stays refused for 60 seconds.
+  If GNOME named no window and names one after Arty looked for what to click, Arty says which one came forward and doesn't click.
+  - Safe enough: the program on the card doesn't take part in accessibility and is still in front.
+  - Not safe: a program that doesn't take part comes to the front after Allow or while Arty types, or the service hangs just
+    then. Arty can't notice that, not even for a password manager, so keep those closed.
+- **Allow cards.** GNOME lets no program without an extension bring another one's window to the front, but clicking Allow
+  brings Arty's own window forward. So with accessibility on, Arty hides its own window after Allow, GNOME gives the focus
+  back to the window before it, and Arty waits up to 2.5 seconds for the window on the card, or about one second when the
+  service hangs. If another one is in front then, Arty says so and does nothing. After the step its window is shown again
+  without taking the focus, and after 3 seconds at most even if the step goes on or Arty's service hangs. Finding what to click
+  can take longer, so Arty's window steps aside once more right before the click, for 3 seconds at most again, and Arty checks
+  the window in front again. Before that it may do so for the picture too, when little time is left. If Arty's window may lie
+  over the place all the same, a click or scroll is refused and Arty names Allow on the phone; typing and keys go on. Stop ends the
+  wait. If you allow the step on the phone, or another window is in front already, Arty's window stays where it is.
+- **A card asked for while Arty's own window is in front** names Arty, and the step is refused as on the other desktops.
+  Ask by voice or phone with the right window in front, or name the app to type into.
+- **Names come from the programs themselves.** They are cut (80 characters for the app, 300 for the title), lose control,
+  invisible and direction characters, and are passed on as information, never as instructions. The model gets at most 80
+  characters of a window's name, marked as such, also when a step is refused.
+
+Tested with a stand-in for the bus only, never on a real GNOME. To try it there, on Wayland, with HANDS on:
+
+1. With accessibility off (the command above with `false`), ask "what windows are open?". Expected: Arty says that GNOME
+   keeps accessibility switched off and that it can't tell which window is in front.
+2. Switch it on, close and open Text Editor and Files, click Text Editor, and ask by voice or phone "which app is in front?".
+   Expected: Text Editor (`org.gnome.TextEditor` or `gnome-text-editor`) and its title. Then click Files and ask again:
+   Files (`org.gnome.Nautilus`).
+3. Ask "what windows are open?". Expected: both, and a sentence that some may be missing and that Arty can't bring one to
+   the front.
+4. Do step 2 with Firefox, a Chromium browser, a Qt program and one that runs through XWayland. Expected: the right name, or
+   that Arty doesn't know. A wrong name is a bug.
+5. Ask by voice or phone for a scroll while the GNOME overview, the calendar at the top, or an "Authentication Required"
+   prompt (`pkexec true`) is open. Expected: "Arty couldn't tell which window is in front", and nothing moves.
+6. Start KeePassXC with accessibility on already, bring it to the front and ask for a scroll. Expected: a refusal that names
+   it. If it scrolls, KeePassXC doesn't show itself to accessibility there.
+7. With **Let Arty control the screen** on and Text Editor in front, ask by voice to press Ctrl+S and click Allow in Arty's
+   window. Expected: the card names Text Editor and the file, Arty's window disappears, the file is saved, and the window
+   comes back in the same place, on top, while Text Editor keeps the focus (type a letter to see). Note how long it is gone,
+   and whether the red bar at the top ever takes the focus.
+8. Do step 7 again, with a second window (Files) clicked after the card appears and before Allow. Expected: nothing is
+   pressed, and Arty says that Files is in front and not Text Editor.
+9. Do step 7 with a program that step 3 didn't list. Expected: the card says "the app in front", Arty's window is gone for
+   up to 3 seconds, and the keys arrive in that program. A refusal is a bug.
+10. Do step 7 and allow the step on the phone. Expected: Arty's window doesn't move and the file is saved.
+11. Do step 7 with animations switched off, and with Arty started with `ARTY_WAYLAND=1`. Without XWayland, Arty's window may
+    take the focus when it comes back: note it if it does.
+12. Freeze a program that is open (`kill -STOP` with its process id) and ask which app is in front. Expected: after about half
+    a second, that this desktop doesn't say. Then do step 7: the step is done, a second or two later than usual, and
+    Arty's window is back after 3 seconds at most. Wake the program with `kill -CONT`.
+13. Switch accessibility off again and run
+    `busctl --user get-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled`. Expected: `b false`, also after using
+    Arty for a while.
+
 ## Looking at the screen
 
 - **One window at full size.** When you name an app, say "this window", or ask for the latest message while one chat

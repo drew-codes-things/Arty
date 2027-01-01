@@ -50,6 +50,7 @@ MOST_STEPS = 60
 STEP_CHARS = 200
 TASK_CHARS = 4000
 RESULT_CHARS = 20_000
+MAX_BODY_BYTES = 1024 * 1024
 QUESTION_CHARS = 2000
 WAITING_FOR_PC, RUNNING, NEEDS_YES, DONE, FAILED, CANCELLED = "waiting_for_pc", "running", "needs_yes", "done", "failed", "cancelled"
 STEP_STATES = ("running", "done", "failed")

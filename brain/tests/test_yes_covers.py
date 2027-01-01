@@ -578,5 +578,17 @@ class AYes(Beside):
                 self.assertFalse(self.after([user("add something to my list")], "What shall I add?", said, step))
 
 
+class TheTimeOfAWakeUp(unittest.TestCase):
+    def test_only_an_answer_with_a_clear_time_gives_one(self):
+        for said, gives in (("at 8", True), ("in the morning", True), ("yes, but later", False), ("not at 7", False), ("hello", False)):
+            with self.subTest(said=said):
+                self.assertIs(yes_covers.gives_the_reminder_a_time(said, "Shall I wake you at 7?"), gives)
+
+    def test_an_early_hour_said_before_the_offer_stays_for_a_wake_up_alone(self):
+        for offer, when in (("Shall I wake you for that in the morning?", "tomorrow morning at 05:00"), ("Shall I remind you about that in the morning?", "tomorrow morning")):
+            with self.subTest(offer=offer):
+                self.assertEqual(yes_covers.reminder_in(offer, "my train goes tomorrow at 5").when, when)
+
+
 if __name__ == "__main__":
     unittest.main()

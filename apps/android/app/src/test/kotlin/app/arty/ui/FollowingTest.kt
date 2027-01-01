@@ -130,7 +130,7 @@ class FollowingTest {
     @Test
     fun `the chat announces a question that waits off screen with the same button, and the tap goes to its end`() {
         val list = functionOf("ChatScreen.kt", "MessageList")
-        assertTrue("val isAsking = vm.thinkingSince == null && ReplySteps.waitsForAnOk(messages.lastOrNull()?.timeline)" in list)
+        assertTrue("val isAsking = vm.thinkingSince == null && messages.lastOrNull()?.waitsForAnOk == true" in list)
         assertTrue("val onEndSeen = { isSeen: Boolean -> isQuestionSeen = isSeen }.takeIf { isAsking && index == messages.lastIndex }" in list)
         assertTrue(Regex("""QuestionAway\(isAsking && !isQuestionSeen, [^\n]+\) \{\s+following\.resume\(\)\s+scope\.launch \{ listState\.goToTheEnd\(itemCount\) }""").containsMatchIn(list))
         assertTrue("MarkdownText(message.content, if (onEndSeen == null) Modifier else Modifier.endWatched(onEndSeen))" in functionOf("ChatScreen.kt", "ArtyMessage"))
@@ -140,9 +140,15 @@ class FollowingTest {
     @Test
     fun `a message for a computer is never cut, and one that is too long can't be sent`() {
         assertFalse(".take(" in session)
-        assertTrue("onValueChange = { draft = it }" in session && "val tooLong = RemoteView.tooLongNote(draft)" in session)
+        assertTrue("onValueChange = box::edit," in session && "val tooLong = RemoteView.tooLongNote(draft)" in session)
         assertTrue("if (text.isEmpty() || ended || tooLong != null) return" in session)
-        assertTrue("ArtyButton(onClick = ::send, enabled = !ended && tooLong == null)" in session && "if (tooLong != null) Text(tooLong" in session)
+        assertTrue("ArtyButton(onClick = ::send, enabled = !ended && tooLong == null && !box.isSending)" in session && "if (tooLong != null) Text(tooLong" in session)
+    }
+
+    @Test
+    fun `a session that has ended asks nobody to shorten a message that can't be sent any more`() {
+        assertTrue("val tooLong = RemoteView.tooLongNote(draft).takeUnless { ended }" in session)
+        assertTrue(session.indexOf("var ended by") in 0 until session.indexOf("val tooLong ="))
     }
 
     @Test
@@ -175,5 +181,12 @@ class FollowingTest {
         val list = functionOf("ChatScreen.kt", "MessageList")
         assertTrue("if (itemCount > 0 && following.isOn) listState.animateScrollToItem(itemCount - 1)" in list)
         assertEquals(1, Regex("following\\.isOn").findAll(list).count())
+    }
+
+    @Test
+    fun `an empty chat can be scrolled and keeps its last suggestion whole when the keyboard takes the room`() {
+        val empty = functionOf("ChatScreen.kt", "EmptyChat")
+        assertTrue("Modifier.fillMaxSize().verticalScroll(rememberScrollState(), reverseScrolling = true).padding(24.dp)," in empty)
+        assertTrue("verticalArrangement = Arrangement.Center," in empty)
     }
 }

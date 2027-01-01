@@ -30,6 +30,17 @@ The model that runs on your home server has to be one that can look at pictures.
    Arty, and the camera works without it.
 3. Talk or type as usual. A short note of what was seen goes with each message. Arty doesn't comment on it by itself.
 
+**Before there is a picture.** Ask what Arty sees before the first look, or when the last one is over a minute out of date, and it says that it has no
+picture yet. The server's code answers that, not the model. It does so for plain questions about the camera itself, such as "what do you see?".
+After a photo in the last few messages the model answers, as the question may be about that photo. A model from `solo_models` gets words only, so
+its answer starts with that.
+With every other message the model is told that it has no picture and must not guess; that is up to the model. An online model without the permission
+for the camera is told that what it shows stays at home. When two looks in a row at a still view made nothing out, Arty says that.
+
+**Models with their own chat.** With a model from `solo_models` or an add-on model with its own persona or memory, **Live** is greyed out and one sentence
+says that this model can't see. Choosing one while the camera is on ends it with the same sentence. The looks are done by the main model: when only one of the two
+fits on the graphics card, each look would push the chosen model out, and its next answer would push the main one out again.
+
 **Being told once.** While it is on, say "tell me when the kettle boils" (or "let me know when ..."). When a picture seems to show it, one line
 appears in the chat, once. A new wish replaces the one before.
 Arty reads your wish into a small form: what, what happens and where, each from a fixed list. The model at home gets a sentence made from that form, never your own words.
@@ -66,7 +77,7 @@ the setting off, and when the server restarts. Going on is always a new start wi
 
 ## What goes where
 
-- **Pictures** are made small on your device (768 pixels on the long side at most) and sent every few seconds at most, and only when the picture changed enough.
+- **Pictures** are made small on your device (768 pixels on the long side at most) and sent every few seconds at most, and only when the picture changed enough or a look at the last one gave nothing.
   They go to your own server, and there only to the model that runs at home. An online model never gets one, also not one you trust.
 - **Nothing you see is saved.** A picture is held in memory while it is looked at. The last three short notes are held in memory until the live camera ends.
   Neither goes to a disk, a log, the chat history, Arty's memory, a share link, an export or training data. What you and Arty write in the chat is kept as always, so
@@ -96,6 +107,7 @@ the setting off, and when the server restarts. Going on is always a new start wi
 - **Don't rely on it for safety**: not for a pan on the fire, a child near water or a medical matter.
 - It hears nothing. The microphone is not part of it.
 - While Arty answers someone, runs a task or its graphics card is reserved, pictures are skipped. The notes can then be older; each says how old it is.
+  When a newer picture was skipped and the last look is over a minute old, the model is told that it has no picture until the next look.
 - "Tell me when ..." works only while the live camera is on. Wishes with a time ("at 5 pm") stay ordinary reminders. If the page closes before the line arrives, it is lost.
 - The lists keep words about people out of notes and wishes, but the model at home still sees the whole picture. Ask people before you point a camera at them.
 - When Arty Desktop's window is hidden, it ends. On Linux Arty isn't told when the screen is locked, so press Stop before you lock it.

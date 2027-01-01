@@ -15,11 +15,14 @@ function siteRow(site, onForget) {
   return row;
 }
 
-function fillSiteList(list, sites, onForget) {
+const NO_SITES = 'No sites yet. Arty asks the first time it reads or uses a site in Chrome.';
+const NO_PROJECTS = "No projects yet. Arty asks the first time it runs a project's own tools.";
+
+function fillSiteList(list, sites, onForget, whenEmpty = NO_SITES) {
   if (!sites.length) {
     const empty = document.createElement('p');
     empty.className = 'connect-help';
-    empty.textContent = 'No sites yet. Arty asks the first time it reads or uses a site in Chrome.';
+    empty.textContent = whenEmpty;
     list.replaceChildren(empty);
     return;
   }

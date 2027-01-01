@@ -167,6 +167,10 @@ To retrain: `wake-training/make_clips.py clips.npz` (needs the desktop app's Kok
 (needs numpy, scipy, scikit-learn, onnxruntime). `wake-training/convert_embedding.py` rebuilt
 `speech_embedding.onnx` from the TensorFlow module (needs tensorflow, tf2onnx).
 
+The Android app copies both model files from here when it is built and does the same sums in Kotlin. After a change to the model or to
+`wake_spotter.py`, make its test samples again: `wake-training/phone_fixture.py clip.wav ...` (16 kHz, mono; needs numpy and onnxruntime).
+`tests/test_phone_samples.py` fails when they no longer fit.
+
 ## Talking over Arty (barge-in)
 
 You can talk while Arty is speaking. It stops within about a fifth of a second of you starting, keeps in its
@@ -396,6 +400,9 @@ however well a lesson goes. You need to add the optional speaker model first.
 [NOTICE](NOTICE)) into `/opt/ai-arty/models/voice-id` and writes the `voice-id.json` with the measured limits beside it. Without
 `--voice-id` it is never fetched. Then set `VOICE_ID_MODEL` to that folder, restart the assistant, teach it your voice and switch on
 **Only my voice**.
+
+To let the Android app fetch the same file, give the brain the same setting: `VOICE_ID_MODEL` in `/srv/ai/secrets/brain.env`, with a copy of the folder
+when the brain runs on another machine ([API](../docs/API.md#voice-model-for-the-phone)).
 
 You can use another ONNX model made for telling people apart, if you check its licence. It takes 16 kHz samples shaped `[1, N]` or, with
 `"features": "fbank-80"`, 80 Kaldi mel energies every 10 ms shaped `[1, frames, 80]`. Put it in its own folder with a `voice-id.json`

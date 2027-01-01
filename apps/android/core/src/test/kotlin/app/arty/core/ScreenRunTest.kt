@@ -365,4 +365,21 @@ class ScreenRunTest {
         opens.stepWorked(1500)
         assertIs<ScreenMove.Act>(opens.nextMove(notes(button("Search"), ScreenField(Role.TEXT_BOX, "Find")), fine, 3000))
     }
+
+    @Test
+    fun `a reading that is refused counts no steps and doesn't say that the app is locked`() {
+        val pad = notes(ScreenField(Role.TEXT, "Enter your PIN"), ScreenField(Role.TEXT_BOX, "", isPassword = true))
+        val refused = ending(run().nextMove(pad, fine, 1500))
+        assertEquals("I didn't finish reading the screen in Notes, and I pressed nothing. ${ScreenWatch.LOOKS_SECRET}", refused.inTheChat())
+        assertTrue("doesn't mean that the app is locked" in refused.inTheChat())
+        val payment = ending(run().nextMove(notes(button("Pay now", "Buy now")), fine, 1500))
+        assertEquals("I didn't finish reading the screen in Notes, and I pressed nothing. ${ScreenWatch.PAYMENT}", payment.inTheChat())
+        assertEquals("I didn't finish reading the screen in Notes, and I pressed nothing. You pressed Stop.", run().stop("You pressed Stop.").inTheChat())
+        assertEquals("The steps in Notes stopped after 0 of 1. ${ScreenWatch.SECRET}", ending(run(tapSearch).nextMove(pad, fine, 1500)).inTheChat())
+    }
+
+    @Test
+    fun `a finished reading says that it read, not that steps are done`() {
+        assertEquals("I read the screen in Notes.", ending(run().nextMove(notes(button("Search")), fine, 1500)).inTheChat())
+    }
 }

@@ -24,6 +24,9 @@ function scripted(states) {
         return next;
       },
       postShown: async (session) => seen.push(['shown', session]),
+      postAside: async (aside, isAside) => seen.push(['postAside', aside, isAside]),
+      stepAside: () => { seen.push(['stepAside']); return true; },
+      comeBack: () => seen.push(['comeBack']),
       showIndicator: async (state) => seen.push(['show', state.session]),
       hideIndicator: () => seen.push(['hide']),
       onEnabled: (enabled) => seen.push(['enabled', enabled]),
@@ -56,6 +59,27 @@ test('losing the service hides the bar, and a new session shows it again', async
   await followControl(run.deps);
   assert.deepEqual(run.seen.filter(([what]) => ['show', 'hide', 'shown'].includes(what)),
     [['show', 1], ['shown', 1], ['hide'], ['show', 2], ['shown', 2]]);
+});
+
+const ASIDE_STEPS = ['shown', 'stepAside', 'postAside', 'comeBack', 'hide'];
+
+test('Arty steps aside once the bar is up, once for each card, and comes back when told or when control ends', async () => {
+  const on = { active: true, session: 1, enabled: true };
+  const run = scripted([
+    { ...on, version: 1, aside: 0 }, { ...on, version: 2, aside: 1 }, { ...on, version: 3, aside: 1 }, { ...on, version: 4, aside: 0 },
+    { ...on, version: 5, aside: 2 }, { ...on, version: 6, aside: 3 }, { version: 7, active: false, session: 1, enabled: true, aside: 0 },
+  ]);
+  await followControl(run.deps);
+  assert.deepEqual(run.seen.filter(([what]) => ASIDE_STEPS.includes(what)), [
+    ['shown', 1], ['stepAside'], ['postAside', 1, true], ['comeBack'],
+    ['stepAside'], ['postAside', 2, true], ['stepAside'], ['postAside', 3, true], ['hide'], ['comeBack'],
+  ]);
+});
+
+test('losing the service brings Arty back', async () => {
+  const run = scripted([{ version: 1, active: true, session: 1, enabled: true, aside: 4 }, new Error('gone'), new Error('gone')]);
+  await followControl(run.deps);
+  assert.deepEqual(run.seen.filter(([what]) => what === 'comeBack'), [['comeBack']]);
 });
 
 test('the tray switch follows the setting', async () => {

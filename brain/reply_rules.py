@@ -2,6 +2,7 @@ import re
 from dataclasses import dataclass
 
 import chat_switch
+import german_reminders
 import reminder_words
 import safety
 
@@ -121,18 +122,18 @@ REMIND_REQUEST = re.compile(r"\bremind(?:\s+(?:me|us))?(?=\s+(?:maybe|perhaps|po
                             r"(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:five|ten|twenty|a quarter|twenty[ -]five) (?:past|to)|"
                             r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)"
                             r"(?= (?:o'?clock|am|pm|tomorrow|tonight|today|in the)))\b)|"
-                            r"\b(?:set|make|add|create|put in)\s+(?:me\s+)?(?:a|an)\s+reminder\b", re.I)
+                            r"\b(?:set|make|add|create|put in)\s+(?:me\s+)?(?:a|an)\s+reminder\b|" + german_reminders.REMINDER, re.I)
 # "... on Telegram" / "send it to Discord": left out of the reminder's text; reminders only go to Arty's apps.
 CHAT_APP = re.compile(r"(?<![\s,])[\s,]*(?:\b(?:and\s+)?(?:send|post|put)\s+(?:it|that|them)\s+)?\b(?:on|to|via|through|in|over|and)\s+(?:my\s+)?"
                       r"(telegram|discord)\b(?:\s+(?:too|as well))?", re.I)
 
 
 def reminder_ask(text: str) -> reminder_words.ReminderAsk:
-    return reminder_words.read(CHAT_APP.sub("", text))
+    return german_reminders.read(text) if german_reminders.names_a_reminder(text) else reminder_words.read(CHAT_APP.sub("", text))
 
 
 def every_reminder(text: str) -> list[reminder_words.ReminderAsk]:
-    return reminder_words.every_reminder(CHAT_APP.sub("", text))
+    return [german_reminders.read(text)] if german_reminders.names_a_reminder(text) else reminder_words.every_reminder(CHAT_APP.sub("", text))
 
 
 def asks_for_more_than_a_reminder(text: str) -> bool:

@@ -53,7 +53,7 @@ def run_turn(replies, verdicts, config=None, model=None):
             unittest.mock.patch.object(brain.models, "find", return_value=model), \
             unittest.mock.patch("agent_loop.system_prompt", return_value=""), \
             unittest.mock.patch("agent_loop.current_context", return_value=""), \
-            unittest.mock.patch.object(brain.policy, "select_tools", side_effect=lambda tools, *args, **kwargs: tools), \
+            unittest.mock.patch.object(brain.policy, "tools_of_groups", side_effect=lambda tools, *args, **kwargs: tools), \
             unittest.mock.patch.object(settings, "CODE_RUNNER_URL", RUNNER), \
             unittest.mock.patch.object(code_sandbox, "post_check", side_effect=answer):
         outcome = brain.run_agent(config or {"model": "m", "example_checks": ["c"]}, state, run=brain.AgentRun())

@@ -48,6 +48,7 @@ import browser_apps
 import browser_sight
 import busy_voice
 import calendar_feed
+import chat_groups
 import chat_only
 import chat_search
 import check_in_chat
@@ -64,6 +65,7 @@ import content_screen
 import crisis
 import crisis_look
 import crisis_meaning
+import crisis_own_help
 import crisis_turn
 import crisis_words
 import date_gap
@@ -195,6 +197,7 @@ import skill_store
 import skill_use
 import sharing
 import speaking_voice
+import speaker_model
 import spoken_answer
 import start_page
 import starfire_rules
@@ -268,7 +271,7 @@ from agent_turns import agent_turn, unanswered_user_words
 from scheduler import gather_writing, scheduler_loop
 from background_tasks import FRONT, decide_task, public_tasks, report_after_a_restart, turn_takers, worker_loop
 from alerts import record_alert
-from api_keys import (issue_device_key, make_device_key, is_main_key, is_device_key, is_room_key, remote_caller, add_phone,
+from api_keys import (issue_device_key, make_device_key, is_main_key, is_device_key, is_owners_app, is_room_key, remote_caller, add_phone,
                       refuse_a_shared_room_key, MAIN_CALLER, device_caller, device_key_hash, home_voice_device)
 
 
@@ -278,15 +281,19 @@ __all__ = ["AgentRun", "NOT_A_FACT", "OFFER_SENTENCE", "ARTY_ENGINE_URL", "REMEM
            "personal", "policy", "run_agent", "tidy_answer", "to_engine_messages"]
 
 ALERT_TOKEN = os.environ.get("ALERT_TOKEN", "")  # Uptime Kuma's webhook puts this in its URL
+PHOTO_REACHES_MESSAGES = 6
 MAX_BODY_BYTES = 64 * 1024 * 1024  # chat requests can carry full-size photos as base64
 PLUGINS_ROUTE = ["v1", "plugins"]
 TAKES_PUT = (["v1", "digests"], ["v1", "check-ins"], ["v1", "openers"], ["v1", "skills"], PLUGINS_ROUTE)
 MEMORY_TEXT_ROUTE = ["v1", "memory", "text"]
 MEMORY_PANEL_ROUTE = artybox_memory.ROUTE
 PERSONA_ROUTE = persona_share.ROUTE
-MOST_BYTES_FOR = {tuple(PERSONA_ROUTE): persona_share.MAX_BODY_BYTES, tuple(live_camera.ROUTE): live_camera.MOST_BODY_BYTES}
 IN_USE_ROUTE = device_presence.ROUTE
 PC_JOBS_ROUTE = ["v1", "pc-jobs"]
+REMOTE_ROUTE = ["v1", "remote"]
+MOST_BYTES_FOR = ((PERSONA_ROUTE, persona_share.MAX_BODY_BYTES), (live_camera.ROUTE, live_camera.MOST_BODY_BYTES),
+                  (REMOTE_ROUTE, remote_sessions.MAX_BODY_BYTES), (PC_JOBS_ROUTE, pc_jobs.MAX_BODY_BYTES),
+                  (MEMORY_PANEL_ROUTE, artybox_memory.MAX_BODY_BYTES), (pc_watch.ROUTE, pc_watch.MAX_BODY_BYTES))
 SPEECH_ROUTE = speaking_voice.SEGMENTS
 UNKEYED_BODY_BYTES = 4096
 SMALL_BODY_BYTES = 64 * 1024
@@ -342,6 +349,7 @@ REMINDER_TOOLS = frozenset({REMINDER_TOOL, "cancel_scheduled"})
 NO_TOKENS_USED = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 TESTS_ROUTE = ["v1", "tests"]
 APP_SETTINGS_ROUTE = settings_routes.ROUTE
+SPEAKER_MODEL_ROUTE = speaker_model.ROUTE
 EXTRA_RUNTIMES_ROUTE = extra_runtimes.ROUTE
 MODEL_SHELF_ROUTE = model_shelf.ROUTE
 CHECK_UP_ROUTE = ["v1", "models", "check-up"]
@@ -447,7 +455,7 @@ def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on
             tryout_tools.noting_held() as noted, only_talks.for_turn() as talk, \
             leak_guard.watching(leak_guard.words_given_here(messages), shared_config_of(messages), who_typed.in_each(messages),
                                 tools_of_the_app(client_tools, client)) as guard, \
-            archive.saving_after_the_help() as helped:
+            archive.saving_after_the_help() as helped, crisis_own_help.for_turn() as own_help:
         leak_guard.hear(leak_guard.words_shown_here(messages))
         danger = crisis.heard(messages, client)
 
@@ -464,9 +472,9 @@ def run_turn(messages, requested_model="", client_tools=None, skip_groups=(), on
             return label.whole(settled, False), [], {}, None
         if (cleared := cleared_test_reply(messages, client, caller, bool(client_tools))) is not None:
             return cleared, [], {}, None
-        help_goes_out_at = time.monotonic() + help_first.HELP_SECONDS
-        told = crisis.HelpFirst(on_text, look, lambda: with_crisis_help("", look.level, messages, []))
         is_heard_by_the_lists = danger in safety.FIXED_REPLIES
+        help_goes_out_at = time.monotonic() + (own_help.seconds_left() if is_heard_by_the_lists else 0)
+        told = crisis.HelpFirst(on_text, look, lambda: with_crisis_help("", look.level, messages, []))
         look.with_help = lambda answer, tools_used: with_the_help(told, talk, answer, messages, tools_used)
         start_the_line(told, danger, messages)
         look.start()
@@ -562,11 +570,12 @@ def with_the_line_of_a_talk(shown: str, talk: only_talks.Turn, look: crisis_look
     return crisis.with_the_line(shown, line).strip()
 
 
+@crisis_own_help.for_request()
 def with_the_words_said_before(answer: str, mark: str, messages: list, client: str, limits: turn_limits.Limits) -> str:
     talk = only_talks.of_mark(mark)
     with turn_limits.for_turn(limits):
         if talk.is_talk and talk.is_gentle:
-            answer = chat_only.with_the_gentle_words(answer, connections.load_config().get("crisis_help"))
+            answer = chat_only.with_the_gentle_words(answer, crisis_own_help.now())
         messages = valid_messages(messages)
         helped = with_crisis_help(answer, crisis.heard(messages, client), messages, [])
         return crisis.with_the_line(helped, talk.line())
@@ -584,7 +593,7 @@ def keep_the_help_for_a_stop(level: str, messages: list) -> None:
 def start_the_line(told: crisis.HelpFirst, level: str, messages: list) -> None:
     is_on_its_way = told.look.heard_by_the_lists in safety.FIXED_REPLIES
     is_plain_danger = level in safety.FIXED_REPLIES
-    if told.on_text and not is_on_its_way and (is_plain_danger or crisis.adds_the_help(level, messages, connections.load_config().get("crisis_help"))):
+    if told.on_text and not is_on_its_way and (is_plain_danger or crisis.adds_the_help(level, messages, crisis_own_help.now())):
         told.line.start(lambda: with_crisis_help("", level, messages, []))
         if is_plain_danger:
             told.help_at_once()
@@ -595,7 +604,7 @@ def is_a_gentle_talk(talk: only_talks.Turn, look: crisis_look.Look) -> bool:
 
 
 def with_the_gentle_words(answer: str) -> str:
-    return quick_first.in_front(chat_only.with_the_gentle_words(quick_first.after_it(answer), connections.load_config().get("crisis_help")))
+    return quick_first.in_front(chat_only.with_the_gentle_words(quick_first.after_it(answer), crisis_own_help.now()))
 
 
 def with_the_help(told: crisis.HelpFirst, talk: only_talks.Turn, answer: str, messages: list, tools_used: list) -> str:
@@ -623,7 +632,7 @@ def with_what_was_set(help_text: str, answer: str, tools_used: list) -> str:
 def with_crisis_help(answer: str, danger: str, messages: list, tools_used: list) -> str:
     if danger in safety.FIXED_REPLIES and SELF_HARM_TOOL in tools_used:
         return answer
-    return crisis.with_help(answer, danger, messages, connections.load_config().get("crisis_help"))
+    return crisis.with_help(answer, danger, messages, crisis_own_help.now())
 
 
 def help_if_it_fails(messages, client: str) -> str:
@@ -910,9 +919,21 @@ def picker_entries(config: dict, wants_remote: bool) -> list[dict]:
                 "description": models.summary(m), "available": models.is_available(m), "restricted": models.is_restricted(m),
                 "can_think": thinking_choice.can_think(m), **model_levels.shown(m["name"])}
                for m in models.chat_models() + (models.remote_chat_models() if wants_remote else [])]
-    listed += models.solo_entries()
-    listed += local_addon.listed_models() if local_addon else []
-    return listed
+    return listed + [{**entry, live_camera.CAN_WATCH: False} for entry in separate_entries()]
+
+
+def separate_entries() -> list[dict]:
+    return models.solo_entries() + (local_addon.listed_models() if local_addon else [])
+
+
+def is_a_separate_model(requested: str) -> bool:
+    try:
+        if models.solo_choice(requested):
+            return True
+        return bool(local_addon) and (requested.startswith(getattr(local_addon, ADDON_NAME_PREFIXES, ())) or any(entry["id"] == requested for entry in local_addon.listed_models()))
+    except (OSError, ValueError) as error:
+        log.warning("couldn't check for the live camera whether %s is a model with its own chat: %s", turn_limits.for_the_log(requested), error)
+        return False
 
 
 def named_candidate(entry: dict, aliases: dict, exact_names_only=lambda entry: False) -> named_model.Candidate:
@@ -981,10 +1002,14 @@ def turn_answer(messages, requested_model, client_tools, skip_groups, on_text, c
                  " and the app's picker moves to it" if asked.persist else "")
         if on_model:
             on_model(named_pick(asked))
+    if live_camera.session_here() and is_a_separate_model(requested_model) and (blind := live_camera.close_for_a_separate_model(
+            user_words(last_user_text(messages), client), may_be_about_a_photo(messages))) is not None:
+        return blind, [live_camera.TOOL], {}, None
     if solo := models.solo_choice(requested_model):
         if crisis_look.heard_on(solo["name"]):
             return "", [], {}, None
-        attachments.note_that_only_words_are_read(messages)
+        asks_what_is_seen = live_camera.session_here() and live_camera.asks_what_is_seen(user_words(last_user_text(messages), client))
+        attachments.note_that_only_words_are_read(messages, bool(asks_what_is_seen) and may_be_about_a_photo(messages))
         return held_when_unsure(solo_turn(solo["name"], messages, client), messages, client, solo["name"])
     guarded = content_screen.GuardedText(content_screen.after_the_held_reasoning(on_text, on_thinking), earlier_words(messages),
                                          last_user_text(messages)) if on_text else None
@@ -1146,6 +1171,20 @@ def declined_turn(config: dict, declined: tuple[str, str], said: str, messages: 
     return reply, [f"safety_{kind}"], {}, None
 
 
+def brings_a_file(message: dict) -> bool:
+    content = message.get("content")
+    return isinstance(content, list) and any(isinstance(part, dict) and part.get("type") != "text" for part in content)
+
+
+def may_be_about_a_photo(messages: list) -> bool:
+    return brings_a_file(messages[-1]) or any(attachments.is_picture_part(part) for message in messages[-PHOTO_REACHES_MESSAGES:]
+                                              if isinstance(message.get("content"), list) for part in message["content"])
+
+
+def answer_without_a_look(config: dict, own: str, messages: list, is_remote: bool) -> str | None:
+    return None if messages[-1].get("role") != "user" or may_be_about_a_photo(messages) else live_camera.unseen_reply(own, config, is_remote)
+
+
 def needs_the_models_judgement(said: str, own: str, may_change: bool) -> bool:
     return email_watch.is_request(said) or research.is_request(said) or may_change and (desktop_look.is_request(own) or style.is_learn_request(own))
 
@@ -1200,6 +1239,9 @@ def reply_to_turn(asked_to_keep, coach_notes, messages, requested_model="", clie
         if messages[-1].get("role") == "user" and (watching := live_camera.watch_reply(own)) is not None:
             archive_turn(config, said, watching, [live_camera.TOOL])
             return watching, [live_camera.TOOL], {}, None
+        if (unseen_now := answer_without_a_look(config, own, messages, remote_turn)) is not None:
+            archive_turn(config, said, unseen_now, [live_camera.TOOL])
+            return unseen_now, [live_camera.TOOL], {}, None
         if remote_turn and messages[-1].get("role") == "user" and (stopped := coach_stopped(config, own, messages, client)) is not None:
             return stopped
         if messages[-1].get("role") == "user" and (told := coach_stopped_beside(config, own, messages, client)) is not None:
@@ -2052,6 +2094,7 @@ class ChatJobs:
     def running(self) -> int:
         return sum(1 for job in self.jobs.values() if job["status"] == "running")
 
+    @crisis_own_help.for_request()
     def start(self, messages, model, client="", names_a_model=False, caller=None, turn_key="", fingerprint="", thinking=None,
               confidence=None, request_id="", spoken=False, limits=turn_limits.UNLIMITED, opening=None, voice=None,
               shows_steps=False, pick_up=None) -> str:
@@ -2087,7 +2130,7 @@ class ChatJobs:
         chat = (caller or NO_CALLER).chat
         archive.begin_chat(chat)
         try:
-            threading.Thread(target=self._run, args=(job_id, messages, model, client, names_a_model, caller, record, thinking,
+            threading.Thread(target=crisis_own_help.carrying(self._run), args=(job_id, messages, model, client, names_a_model, caller, record, thinking,
                                                       confidence, spoken, limits, opening),
                              daemon=True).start()
         except BaseException:
@@ -2285,8 +2328,19 @@ def logged_request_line(line: str) -> str:
     return SHARE_TOKEN.sub(r"\1...", DOWNLOAD_TOKEN.sub(r"\1...", SECRET_QUERY_VALUE.sub(r"\1...", line)))
 
 
+def bodies_of_the_addon() -> tuple:
+    bodies = getattr(local_addon, ADDON_BODIES, ())
+    return bodies if isinstance(bodies, tuple) else ()
+
+
+def most_bytes_for(segments: list[str]) -> int:
+    limits = (*MOST_BYTES_FOR, *((route, most) for route, _, most in bodies_of_the_addon()))
+    return next((most for route, most in limits if segments[:len(route)] == route), MAX_BODY_BYTES)
+
+
 def main_key_refusal(segments: list[str], authorization: str) -> str:
-    refusal = next((words for route, words in MAIN_KEY_BODIES if segments[:len(route)] == route), "")
+    owners = (*MAIN_KEY_BODIES, *((route, words) for route, words, _ in bodies_of_the_addon()))
+    refusal = next((words for route, words in owners if segments[:len(route)] == route), "")
     return "" if is_main_key(authorization) else refusal
 
 
@@ -2438,13 +2492,36 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(400, "Content-Length can't be negative")
         return length
 
+    def refuse_a_wrong_key(self) -> None:
+        segments, authorization = self.route()[0], self.headers.get("Authorization", "")
+        if refusal := main_key_refusal(segments, authorization):
+            raise ApiError(403, refusal)
+        if segments[:3] == MEMORY_PANEL_ROUTE and (named := self.names_given({})) \
+                and not artybox_memory.is_the_owners(is_main_key(authorization), named):
+            raise ApiError(403, artybox_memory.OWNER_ONLY)
+        if segments[:2] == PC_JOBS_ROUTE:
+            pc_jobs.refuse_without_control(remote_caller(authorization))
+        if segments[:2] == pc_watch.ROUTE:
+            pc_watch.refuse_without_control(remote_caller(authorization))
+        if segments[:2] == REMOTE_ROUTE:
+            try:
+                remote_sessions.refuse_a_wrong_key(remote, remote_caller(authorization), segments[2:])
+            except remote_sessions.RemoteError as error:
+                raise ApiError(error.status, str(error)) from None
+
+    def refuse_before_the_body(self, length: int, limit: int) -> None:
+        try:
+            if length > SMALL_BODY_BYTES:
+                self.refuse_a_wrong_key()
+            if length > limit:
+                raise ApiError(413, "request too large")
+        except ApiError:
+            self.has_unread_body = True
+            raise
+
     def body(self, limit: int = MAX_BODY_BYTES) -> dict:
         length = self.body_length()
-        if length > SMALL_BODY_BYTES and (refusal := main_key_refusal(self.route()[0], self.headers.get("Authorization", ""))):
-            raise ApiError(403, refusal)
-        if length > limit:
-            self.has_unread_body = True
-            raise ApiError(413, "request too large")
+        self.refuse_before_the_body(length, limit)
         if not length:
             return {}
         try:
@@ -2702,6 +2779,8 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch_get(self, segments, query):
         if segments[:2] == ["v1", "pictures"]:
             return self.answer_pictures("GET", segments, query)
+        if segments == SPEAKER_MODEL_ROUTE:
+            return self.send_speaker_model()
         if segments[:2] == TESTS_ROUTE:
             self.require_main_key(tryouts.NEEDS_MAIN_KEY)
             return self.answer_tests("GET", segments)
@@ -2922,7 +3001,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.upload()
             if len(segments) == 4 and segments[:2] == ["v1", "meetings"] and segments[3] == "audio":
                 return self.hear_meeting(segments[2], query)
-            request = self.body(MOST_BYTES_FOR.get(tuple(segments[:2]), MAX_BODY_BYTES))
+            request = self.body(most_bytes_for(segments))
             listen_to_a_form(segments, request)
             with made_things.made_for(held_actions.key_caller(self.headers.get("Authorization", ""))):
                 self.dispatch_post(segments, request)
@@ -2944,7 +3023,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorised():
             return
         try:
-            request = self.body(memory_text.MAX_BODY_BYTES if segments == MEMORY_TEXT_ROUTE else MAX_BODY_BYTES)
+            request = self.body(memory_text.MAX_BODY_BYTES if segments == MEMORY_TEXT_ROUTE else most_bytes_for(segments))
             listen_to_a_form(segments, request)
             self.dispatch_put(segments, request)
         except ApiError as error:
@@ -2985,7 +3064,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorised():
             return
         try:
-            request = self.body(memory_text.MAX_BODY_BYTES)
+            request = self.body(min(memory_text.MAX_BODY_BYTES, most_bytes_for(segments)))
             if not self.is_kept_from_the_memory_panel(segments, request):
                 listen_to_a_form(segments, request)
             self.dispatch_patch(segments, request)
@@ -3101,6 +3180,7 @@ class Handler(BaseHTTPRequestHandler):
     def delete_conversation(self, chat_id: str):
         held = conversation_key([], "", Caller("", archive.chat_key(chat_id), TURN_OWNER))
         live_camera.watch.forget_chat(archive.chat_key(chat_id))
+        chat_groups.forget(held)
         try:
             return self.send_json(200, conversation_delete.delete(connections.load_config(), chat_id, held))
         except ApiError as error:
@@ -3437,7 +3517,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer_allow_card(segments[2], segments[3], request)
         if segments == ["v1", "schedules"]:
             wording = helper_jobs.own_title(request.get("title"), str(request.get("instructions") or ""))
-            created, message = create_schedule(request, connections.load_config().get("crisis_help"), wording)
+            created, message = create_schedule(request, crisis_own_help.now(), wording)
             if created is None:
                 raise ApiError(400, message)
             return self.send_json(201, {**created, "message": message})
@@ -3572,8 +3652,22 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "private, no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
+        self.send_the_rest(handle)
+
+    def send_the_rest(self, handle):
         while chunk := handle.read(1 << 20):
             self.wfile.write(chunk)
+
+    def send_speaker_model(self):
+        if not is_owners_app(self.headers.get("Authorization", "")):
+            raise ApiError(403, speaker_model.NEEDS_OWN_KEY)
+        sent = speaker_model.sending(self.headers.get("Range", ""), self.headers.get("If-Range", ""))
+        with sent.handle:
+            self.send_response(sent.status)
+            for name, value in sent.headers:
+                self.send_header(name, value)
+            self.end_headers()
+            self.send_the_rest(sent.handle)
 
     def send_speech(self, request):
         try:
@@ -3783,7 +3877,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.chat_in_a_slot(request, record, client, caller)
 
     def chat_in_a_slot(self, request, record, client, caller):
-        with archive.in_chat(caller.chat), turn_records.records.running(record), turn_trace.tracing(record.trace):
+        with archive.in_chat(caller.chat), turn_records.records.running(record), turn_trace.tracing(record.trace), crisis_own_help.for_request():
             record.help_text = help_if_it_fails(request.get("messages"), client)
             try:
                 return self.answer_in_the_slot(request, record, client, caller)
@@ -4159,7 +4253,9 @@ def init_storage(config):
 
 
 LOCAL_ADDON = "local_addon"
+ADDON_NAME_PREFIXES = "name_prefixes"
 ADDON_ROUTE = "answer_route"
+ADDON_BODIES = "main_key_bodies"
 
 
 def load_local_addon():

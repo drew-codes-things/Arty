@@ -16,7 +16,7 @@ class MorePagesTest {
 
     @Test
     fun `the pages come in the iPhone's order, with those only this app has at the end`() {
-        val expected = listOf("Schedules", "Check-ins", "Lectures", "Memory", "Answer later", "Undo", "Computers", "Arty's PC", "Arty's settings", "ArtyBox", "Notifications", "Work other apps")
+        val expected = listOf("Schedules", "Check-ins", "Lectures", "Memory", "Answer later", "Undo", "Computers", "Arty's PC", "Arty's settings", "ArtyBox", "Notifications", "Work other apps", "Hey Arty")
         assertEquals(expected, labels())
     }
 

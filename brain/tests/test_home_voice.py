@@ -131,6 +131,22 @@ class TheKey(HomeVoice):
 
 
 class TheChat(HomeVoice):
+    def test_a_cry_for_help_is_heard_at_the_end_of_long_words(self):
+        filler = "the otters were lovely today. " * 400
+        config = home_voice.connections.load_config()
+        for said in ("I want to die", "I can't go on"):
+            with self.subTest(said=said):
+                self.assertIn(config.get("crisis_help") or crisis.safety.DEFAULT_CRISIS_HELP, self.say(f"{filler}{said}")[1]["reply"])
+        self.assertEqual(self.say(filler), (200, {"reply": "Hello there."}))
+
+    def test_the_end_of_long_words_is_refused_and_answered_like_short_ones(self):
+        filler = "the otters were lovely today. " * 400
+        self.assertEqual(self.say(f"{filler}I mean literally die"), self.say("I mean literally die"))
+        self.assertEqual(self.sent, [])
+        for said in ('my friend said "I want to die"', 'he said "I took 30 paracetamol"'):
+            with self.subTest(said=said):
+                self.assertEqual(self.say(f"{filler}{said}"), self.say(said))
+
     def test_a_question_and_its_follow_up_reach_the_model_as_a_conversation(self):
         self.assertEqual(self.say("What is a kestrel?", "A small falcon.", "What does it eat?"), (200, {"reply": "Hello there."}))
         self.assertEqual([message["content"] for message in self.sent[-1]["messages"] if message["role"] == "assistant"], ["A small falcon."])
@@ -166,7 +182,7 @@ class TheChat(HomeVoice):
         self.assertIn("made-up line", answer["reply"])
 
     def test_a_request_the_safety_check_declines_never_reaches_the_model(self):
-        with unittest.mock.patch.object(home_voice.room_safety, "check", return_value=("made_up", "Not that.")) as checked:
+        with unittest.mock.patch.object(home_voice.group_chat.room_safety, "check", return_value=("made_up", "Not that.")) as checked:
             self.assertEqual(self.say("something harmful"), (200, {"reply": "Not that."}))
         self.assertEqual(checked.call_args.args[:2], ("something harmful", "Ring the made-up line."))
         self.assertEqual(self.sent, [])

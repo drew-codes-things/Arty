@@ -1,3 +1,4 @@
+import functools
 import http.client
 import http.server
 import json
@@ -22,6 +23,7 @@ from test_review_brain import CLIENT_SECONDS, KEY, Server  # noqa: E402
 from test_round_timings import offline_turns  # noqa: E402
 
 import agent_loop  # noqa: E402
+import api_keys  # noqa: E402
 import brain  # noqa: E402
 import connections  # noqa: E402
 import devices  # noqa: E402
@@ -36,6 +38,7 @@ UNAVAILABLE = "unavailable"
 CHAT = "chat-trace-0001"
 REQUEST_ID = "client-request-0001"
 QUESTION = "what happened at the match?"
+LONG_KEY = "sk-own-0123456789-abcdefghij"
 REPLY = "The home side won by two goals. The second came late in the game."
 LOAD_NS, PROMPT_NS, EVAL_NS = 1_500_000_000, 250_000_000, 400_000_000
 TIMINGS = {"load_duration": LOAD_NS, "prompt_eval_duration": PROMPT_NS, "eval_duration": EVAL_NS}
@@ -182,8 +185,8 @@ class TracedEngine(Server):
         outcome["thread"] = worker
         return outcome
 
-    def trace(self, turn: str, key: str = KEY, extra: dict | None = None) -> tuple[int, dict]:
-        status, body = self.request("GET", f"/v1/chat/turns/{turn}/trace", headers={**self.turn_headers(turn, key), **(extra or {})})
+    def trace(self, turn: str, extra: dict | None = None, **named) -> tuple[int, dict]:
+        status, body = self.request("GET", f"/v1/chat/turns/{turn}/trace", headers={**self.turn_headers(turn, **named), **(extra or {})})
         return status, json.loads(body or b"{}")
 
     def mark(self, turn: str, mark) -> tuple[int, dict]:
@@ -274,9 +277,11 @@ class WhereTheTimeWent(TracedEngine):
         self.assertIsInstance(stages["writing"], int)
 
     def test_the_trace_holds_no_words_of_the_question_or_the_reply(self):
-        self.ask("turn-no-words")
+        self.enterContext(unittest.mock.patch.object(api_keys, "BRAIN_KEY", LONG_KEY))
+        self.enterContext(unittest.mock.patch.object(self, "turn_headers", functools.partial(self.turn_headers, key=LONG_KEY)))
+        self.assertEqual(self.ask("turn-no-words")[0], 200)
         written = json.dumps(self.finished_trace("turn-no-words"))
-        for words in (QUESTION, REPLY, "home side", "match", KEY):
+        for words in (QUESTION, REPLY, "home side", "match", LONG_KEY):
             self.assertNotIn(words, written)
 
     def test_the_first_sound_is_marked_by_the_client_once(self):

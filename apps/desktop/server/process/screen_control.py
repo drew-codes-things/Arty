@@ -14,6 +14,7 @@ SETTING_SECTION = "screen_control"
 IDLE_LIMIT_SECONDS = 45.0
 SESSION_LIMIT_SECONDS = 300.0
 INDICATOR_SECONDS = 4.0
+SURELY_ASIDE_SECONDS = 2.8
 SETTLE_SECONDS = 0.8
 SETTLE_LIMIT_SECONDS = 6.0
 WATCH_EVERY_SECONDS = 0.2
@@ -114,6 +115,10 @@ class Control:
         self._shown = False
         self._injecting = False
         self._watch = None
+        self._asides = itertools.count(1)
+        self._aside = 0
+        self._has_stepped_aside = None
+        self._aside_since = 0.0
         self._started_at = 0.0
         self._last_action_at = 0.0
         self._last_injection_end = 0.0
@@ -124,6 +129,7 @@ class Control:
     def state(self):
         with self._state:
             return {"active": self._active, "session": self._session, "version": self._version, "reason": self._reason,
+                    "aside": self._aside,
                     "hotkey": HOTKEY, "hotkey_shown": HOTKEY_SHOWN}
 
     def wait_for_change(self, after, timeout):
@@ -149,12 +155,63 @@ class Control:
                 return True
             return False
 
+    def step_aside(self, seconds):
+        with self._state:
+            if not self._active:
+                raise ControlStopped(self._why_it_stopped())
+            return self._start_an_aside(seconds)
+
+    def step_aside_again(self, number, seconds):
+        with self._state:
+            self._refuse_an_ended_aside(number)
+            return self._start_an_aside(seconds)
+
+    def _start_an_aside(self, seconds):
+        self._aside = number = next(self._asides)
+        self._has_stepped_aside = None
+        self._publish()
+        self._state.wait_for(lambda: self._has_stepped_aside is not None or self._aside != number, seconds)
+        self._refuse_an_ended_aside(number)
+        return number
+
+    def wait_while_aside(self, number, seconds):
+        with self._state:
+            self._state.wait_for(lambda: self._aside != number, seconds)
+            self._refuse_an_ended_aside(number)
+
+    def _refuse_an_ended_aside(self, number):
+        if self._aside != number:
+            raise ControlStopped(self._why_it_stopped())
+
+    def _why_it_stopped(self):
+        return STOP_MESSAGES.get(self._stopped_this_reply or self._reason, STOP_MESSAGES[FINISHED])
+
+    def is_aside(self, number, seconds_more=0.0):
+        with self._state:
+            return (self._aside == number and self._has_stepped_aside is True
+                    and self._clock() - self._aside_since < SURELY_ASIDE_SECONDS - seconds_more)
+
+    def stepped_aside(self, number, is_aside):
+        with self._state:
+            if not number or number != self._aside:
+                return False
+            self._has_stepped_aside, self._aside_since = is_aside, self._clock()
+            self._state.notify_all()
+            return True
+
+    def come_back(self, number):
+        with self._state:
+            if self._aside == number:
+                self._aside = 0
+                self._publish()
+
     def stop(self, reason):
         with self._state:
             if not self._active:
                 return False
             self._active = False
             self._shown = False
+            self._aside = 0
             self._reason = reason
             if reason in (STOPPED_BY_INPUT, STOPPED_BY_BUTTON):
                 self._stopped_this_reply = reason
@@ -254,7 +311,7 @@ class Control:
         self._end_if_the_reply_was_stopped()
         with self._state:
             if not self._active:
-                raise ControlStopped(STOP_MESSAGES.get(self._stopped_this_reply or self._reason, STOP_MESSAGES[FINISHED]))
+                raise ControlStopped(self._why_it_stopped())
             if self._timed_out():
                 timed_out = True
             else:

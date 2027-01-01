@@ -12,7 +12,7 @@ import { reasonForm } from "./ratingreason.js";
 import { canRateReply, chatIdFor, heldLine, heldSummary, ratingRequest, undoFailure, undoneMessage, usesArtyBrain, waitNote } from "./live.js";
 import { fileNameFromPath, mediaKind } from "./links.js";
 import { askedLast, questionId, questionsUnderWay, recovered, turnOf, withAcknowledged, withReply, withoutReply } from "./jobanswers.js";
-import { LiveCamera } from "./livecamera.js";
+import { LiveCamera, MODEL_CANT_SEE } from "./livecamera.js";
 import { renderMarkdown, speakableText } from "./markdown.js";
 import { RETRY_NOTE, UNSURE, WAITING, blocksSending, classifyFailure, deliveryLabel, dueForRetry, isBeingAnswered, isDue, isInLine, markSending, markUnsure, queueAfterFailure, replyNeverCame, retryWarning, expireIfStale, mayHaveBeenTaken, placeBeforeOpenMessage, markWaiting, AUTO_RETRY_LIMIT_MS } from "./outbox.js";
 import { stampLabel } from "./messagestamp.js";
@@ -143,12 +143,13 @@ export class ChatView {
     const attachButton = h("button", { type: "button", class: "icon-button", "aria-label": "Attach files", onclick: () => this.fileInput.click() },
       h("span", { "aria-hidden": "true" }, "+"));
     this.replyModeSwitch = this.buildReplyModeSwitch();
-    this.liveButton = h("button", { type: "button", class: "live-open", hidden: true, onclick: () => withBusy(this.liveButton, () => this.startLive()) }, h("span", {}, "Live"));
+    this.liveButton = h("button", { type: "button", class: "live-open", hidden: true, onclick: () => withBusy(this.liveButton, () => this.startLive()).then(() => this.showLiveOffer()) }, h("span", {}, "Live"));
+    this.liveNote = h("p", { class: "reply-mode-note", role: "status", "aria-live": "polite", hidden: true }, MODEL_CANT_SEE);
     this.talkButtons = this.native ? [this.voiceButton("Talk to Arty", MICROPHONE_SHAPE, () => this.listen()),
       this.voiceButton("Call Arty", CALL_SHAPE, () => this.startCall())] : [];
     this.statusBar = h("div", { class: "status-bar", "aria-label": "Chat status" });
     this.composerNote = h("p", { class: "composer-note", role: "status", hidden: true });
-    this.composer = h("form", { class: "composer" }, this.pendingList, h("div", { class: "composer-top" }, this.replyModeSwitch, this.liveButton, this.statusBar), this.replyModeNote, this.composerNote,
+    this.composer = h("form", { class: "composer" }, this.pendingList, h("div", { class: "composer-top" }, this.replyModeSwitch, this.liveButton, this.statusBar), this.replyModeNote, this.liveNote, this.composerNote,
       h("div", { class: "composer-row" }, attachButton, this.textInput, this.talkButtons, this.stopButton, this.sendButton), this.fileInput, this.cameraInput);
     this.composer.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -373,6 +374,14 @@ export class ChatView {
   async offerLive() {
     const view = this.live.devices ? await this.live.view().catch(() => null) : null;
     this.liveButton.hidden = view?.enabled !== true;
+    this.showLiveOffer();
+  }
+
+  showLiveOffer() {
+    const canWatch = this.models.find((model) => model.id === this.current.model)?.canWatch !== false;
+    this.liveButton.disabled = !canWatch;
+    this.liveNote.hidden = canWatch || this.liveButton.hidden;
+    this.live.keepToModel(canWatch);
   }
 
   async startLive() {
@@ -404,6 +413,7 @@ export class ChatView {
       this.current = { ...this.current, model: defaultModel(this.models) };
     }
     this.showReplyMode(loadPreferences(this.storage).replyMode);
+    this.showLiveOffer();
     this.modelName.textContent = this.currentModelName();
     const { tabs, remote } = pickerTabs(this.models);
     const shown = this.modelTab ?? pickerTab(this.models, this.current.model);

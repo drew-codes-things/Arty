@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { ArtyApi } from "../js/api.js";
-import { LiveCamera, TITLE, greysOf, hasChangedEnough, questionLines, smallSize, timeLeft } from "../js/livecamera.js";
+import { LiveCamera, MODEL_CANT_SEE, TITLE, greysOf, hasChangedEnough, questionLines, smallSize, timeLeft } from "../js/livecamera.js";
 import { FakeElement, button, installPage, settle } from "./fake-page.js";
 
 const VIEW = { enabled: true, minutes: 10, can_look: true, goes_online: false };
@@ -475,6 +475,81 @@ test("a new chat and a call end it, and a line lands in the chat it was asked in
     assert.equal(streams[0].track.isLit, false);
     assert.equal(chat.live.isOn(), false);
   }
+});
+
+test("a picture the server asks for again is sent although the view stayed the same", async () => {
+  let wants = false;
+  const made = await watching({ answer: (call) => ({ seconds_left: 500, said: null, ...(call.path.endsWith("/frame") ? { taken: true } : wants ? { send_again: true } : {}) }) });
+  await made.pass(12);
+  assert.equal(steps(made.asked, "frame").length, 1);
+  wants = true;
+  await made.pass(12);
+  assert.ok(steps(made.asked, "frame").length >= 2);
+});
+
+const SEPARATE = [{ id: "Arty", canWatch: true }, { id: "solo/side", canWatch: false }];
+
+test("the models list carries can_watch through, and true when the brain doesn't say", async () => {
+  const api = new ArtyApi({ apiKey: "made-up" }, { fetchImpl: async () => new Response(JSON.stringify({ data: [{ id: "solo/side", can_watch: false }, { id: "Arty" }] })) });
+  assert.deepEqual((await api.models()).map((model) => model.canWatch), [false, true]);
+});
+
+test("with a model that can't see Live is greyed out and one sentence says why", async () => {
+  const { chat } = await chatWith(VIEW);
+  chat.models = SEPARATE;
+  chat.chooseModel("solo/side");
+  assert.equal(chat.liveButton.disabled, true);
+  assert.equal(chat.liveNote.hidden, false);
+  assert.equal(chat.liveNote.textContent, MODEL_CANT_SEE);
+  chat.chooseModel("Arty");
+  assert.equal(chat.liveButton.disabled, false);
+  assert.equal(chat.liveNote.hidden, true);
+  const off = (await chatWith({ ...VIEW, enabled: false })).chat;
+  off.models = SEPARATE;
+  off.chooseModel("solo/side");
+  assert.equal(off.liveNote.hidden, true);
+});
+
+test("a server that answers after such a model was chosen shows the sentence at once, for a screen reader too", async () => {
+  const { chat } = await chatWith(VIEW);
+  chat.liveButton.hidden = true;
+  chat.models = SEPARATE;
+  chat.chooseModel("solo/side");
+  assert.equal(chat.liveNote.hidden, true);
+  await chat.offerLive();
+  assert.equal(chat.liveNote.hidden, false);
+  assert.equal(chat.liveNote.attributes.role, "status");
+  assert.equal(chat.liveNote.attributes["aria-live"], "polite");
+});
+
+test("choosing a model that can't see ends a running camera with the sentence, by hand and by a message", async () => {
+  for (const choose of [(chat) => chat.chooseModel("solo/side"), (chat) => { chat.current = { ...chat.current, model: "solo/side" }; chat.render(); }]) {
+    const { asked, chat, body, streams, toast } = await chatWith(VIEW);
+    chat.models = SEPARATE;
+    const asking = chat.startLive();
+    await settle();
+    button(body, "Yes, start watching").click();
+    await asking;
+    clearInterval(chat.live.run.timer);
+    choose(chat);
+    await settle();
+    assert.equal(chat.live.isOn(), false);
+    assert.equal(streams[0].track.isLit, false);
+    assert.equal(toast.textContent, MODEL_CANT_SEE);
+    assert.equal(steps(asked, "stop").length, 1);
+  }
+});
+
+test("a press on Live that ends after such a model was chosen leaves the button grey", async () => {
+  const { chat } = await chatWith(VIEW);
+  chat.models = SEPARATE;
+  const pressed = chat.liveButton.click();
+  await settle();
+  chat.chooseModel("solo/side");
+  await pressed;
+  await settle();
+  assert.equal(chat.live.isOn(), false);
+  assert.equal(chat.liveButton.disabled, true);
 });
 
 test("the worker keeps the new file", () => {

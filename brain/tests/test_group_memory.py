@@ -592,6 +592,14 @@ class Limits(Groups):
         self.say(CLIMBERS, SAM, "Remember that I live in York")
         self.assertEqual(self.known(CLIMBERS, SAM), ["I live in York"])
 
+    def test_whoever_writes_too_much_is_told_what_was_not_read(self):
+        long = "otters " * 2_000
+        told = f"(Your message was too long for me here: I read its first {group_chat.MOST_MESSAGE_CHARS:,} characters of {len(long):,}.)"
+        self.assertEqual(self.say(CLIMBERS, SAM, long)["reply"], f"{self.written}\n\n{told}")
+        self.assertEqual(self.say(CLIMBERS, SAM, "x" * group_chat.MOST_MESSAGE_CHARS)["reply"], self.written)
+        said = [{"role": "user", "content": long}, {"role": "assistant", "content": "Yes."}, {"role": "user", "content": "and now?"}]
+        self.assertEqual(self.say(CLIMBERS, SAM, "", messages=said)["reply"], self.written)
+
     def test_a_busy_group_is_told_to_wait_without_a_model_call(self):
         with unittest.mock.patch.object(group_chat, "TURNS_PER_HOUR", 1):
             self.say(CLIMBERS, SAM, "hello")

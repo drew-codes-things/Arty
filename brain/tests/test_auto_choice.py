@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import unittest.mock
@@ -243,6 +244,9 @@ class AutoTurns(unittest.TestCase):
         self.assertEqual(tools_used, ["web_search"])
 
 
+LONGEST_WAIT_SECONDS = 10
+
+
 def fake_turn(*args, on_model=None, on_text=None, **kwargs):
     if on_model:
         on_model({"model": "coder:9b", "role": "code", "auto": True, "context_window": 16384})
@@ -257,6 +261,7 @@ class Api(Server):
         patcher = unittest.mock.patch.object(brain, "run_turn", side_effect=fake_turn)
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.enterContext(unittest.mock.patch.object(connections, "load_config", return_value={}))
 
     def chat(self, stream):
         body = {"model": "auto", "stream": stream, "messages": user("write a python function")}
@@ -281,10 +286,18 @@ class Api(Server):
         self.assertEqual(chunks[-1]["usage"]["total_tokens"], 1260)
 
     def test_a_chat_job_reports_the_pick_and_the_numbers(self):
+        was_seen_running = threading.Event()
+
+        def turn_after_the_first_look(*args, **kwargs):
+            was_seen_running.wait(LONGEST_WAIT_SECONDS)
+            return fake_turn(*args, **kwargs)
+
+        brain.run_turn.side_effect = turn_after_the_first_look
         status, body = self.request("POST", "/v1/chat/jobs", body={"model": "auto", "messages": user("write a python function")})
         job_id = json.loads(body)["id"]
         for _ in range(100):
             job = json.loads(self.request("GET", f"/v1/chat/jobs/{job_id}")[1])
+            was_seen_running.set()
             if job["status"] != "running":
                 break
             time.sleep(0.05)

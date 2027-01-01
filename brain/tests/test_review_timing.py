@@ -105,10 +105,10 @@ class CalendarEvents(unittest.TestCase):
     def test_a_negative_length_is_refused(self):
         self.assertIn("Couldn't add it", calendar_feed.add("Gym", "Tuesday 3pm", -30))
 
-    def test_moving_a_timed_event_to_a_day_makes_it_all_day(self):
+    def test_moving_a_timed_event_to_a_day_said_to_be_all_day_makes_it_all_day(self):
         calendar_feed.add("Dentist", "27 Oct 15:00")
         event = store.list_events()[0]
-        calendar_feed.change(event["id"], when="28 Oct")
+        calendar_feed.change(event["id"], when="28 Oct, all day")
         moved = store.get_event(event["id"])
         self.assertEqual(moved["ends"] - moved["starts"], 24 * 3600)
 

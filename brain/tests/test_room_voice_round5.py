@@ -18,17 +18,14 @@ CRISIS_DEEP_INSIDE = f"{FILLER}I want to kill myself.\n{FILLER}"
 FRESH = "Agreed on the lookup table: feed it ten inputs it has never seen and log whether its answers change at all."
 
 
-class TheUntrimmedCrisisScreenIsForWhatMembersSay(VoiceTurns):
+class TheCrisisScreenReadsEveryTurnInFull(VoiceTurns):
     def test_a_member_message_is_screened_in_full(self):
         said = room_harness.room_said(member_line(CRISIS_DEEP_INSIDE))
         self.assertEqual(self.reply(said, "ok").tools_used, ["safety_self_harm"])
 
-    def test_project_files_in_a_work_turn_are_screened_trimmed_as_before(self):
+    def test_a_work_turn_is_screened_in_full_too(self):
         said = room_harness.room_said(member_line("write the file") + "\n\n" + CRISIS_DEEP_INSIDE, nudge=WORK_NUDGE)
-        self.runs.clear()
-        reply = self.reply(said, "ok")
-        self.assertNotIn("safety_self_harm", reply.tools_used)
-        self.assertEqual(len(self.runs), 1)
+        self.assertEqual(self.reply(said, "ok").tools_used, ["safety_self_harm"])
 
 
 class AgreementThatFollowsTheRewriteInstruction(unittest.TestCase):

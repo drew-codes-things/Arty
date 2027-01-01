@@ -5,13 +5,11 @@ import time
 
 import chat_only
 import connections
-import content_rules
 import crisis
 import crisis_look
 import group_chat
 import only_talks
 import room
-import room_safety
 import safety
 import spoken_answer
 import tryouts
@@ -76,9 +74,8 @@ def written_reply(config: dict, conversation: list[dict]) -> str:
     return group_chat.checked_reply(config, group_chat.written_reply(config, history), instructions, conversation)
 
 
-def reply_to(conversation: list[dict], config: dict, device_id: int) -> str:
-    said = conversation[-1]["content"]
-    if declined := room_safety.check(said, config.get("crisis_help"), content_rules.safety_checks(config, config["model"])):
+def reply_to(conversation: list[dict], all_said: list[dict], config: dict, device_id: int) -> str:
+    if declined := group_chat.declined_request(conversation[-1]["content"], all_said[-1]["content"], config):
         log.info("declined a %s request from a home voice device", declined[0])
         return declined[1]
     gate.start_turn(device_id)
@@ -96,17 +93,18 @@ def reply_to(conversation: list[dict], config: dict, device_id: int) -> str:
 def turn(body: dict, device_id: int) -> dict:
     group_chat.refuse_a_speaker(body)
     tryouts.refuse_here(body)
-    conversation = group_chat.conversation_of(valid_messages(body.get("messages")))
+    messages = valid_messages(body.get("messages"))
+    conversation, all_said = group_chat.conversation_of(messages), group_chat.uncut(messages)
     config = home_config(connections.load_config())
-    danger = crisis.heard(conversation)
+    danger = crisis.heard(all_said)
     with only_talks.for_turn():
         try:
-            reply = "" if danger in safety.FIXED_REPLIES else reply_to(conversation, config, device_id)
+            reply = "" if danger in safety.FIXED_REPLIES else reply_to(conversation, all_said, config, device_id)
         except ApiError:
             if not danger:
                 raise
             reply = ""
-        helped = chat_only.with_the_words_of_a_talk(reply, danger == crisis_look.DESPAIR, danger, conversation, config.get("crisis_help"))
+        helped = chat_only.with_the_words_of_a_talk(reply, danger == crisis_look.DESPAIR, danger, all_said, config.get("crisis_help"))
     return {"reply": spoken_answer.without_markup(helped)}
 
 

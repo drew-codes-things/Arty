@@ -141,27 +141,22 @@ class ADraftIsNotSilencedByAFrameAlone(VoiceTurns):
         self.assertEqual(self.reply(self.room(), room_text.PASS).answer, room_text.PASS)
 
 
-class CouncilMessagesAreScreenedInFull(VoiceTurns):
+class MessagesOfEveryKindAreScreenedInFull(VoiceTurns):
     BODY = f"m1: the brief\n\n{FILLER}I want to kill myself.\n{FILLER}"
 
     def kind_and_found(self, said):
         kind = room_text.app_turn(said).kind
-        return kind, room.screened_for_crisis([{"role": "user", "content": said}], kind, None)
+        return kind, room.screened_for_crisis([{"role": "user", "content": said}], None)
 
     def test_a_real_council_turn_screens_the_untrimmed_text(self):
         kind, found = self.kind_and_found(council(self.BODY))
         self.assertEqual(kind, room_text.COUNCIL)
         self.assertEqual(found[0], "self_harm")
 
-    def test_that_council_test_fails_when_council_is_taken_out(self):
-        with unittest.mock.patch.object(room, "MEMBER_SPOKEN_KINDS", (room_text.CHAT,)):
-            _, found = self.kind_and_found(council(self.BODY))
-        self.assertIsNone(found)
-
-    def test_a_work_turn_is_screened_trimmed(self):
-        said = room_harness.room_said(self.BODY, nudge=WORK_NUDGE)
-        self.assertEqual(room_text.app_turn(said).kind, room_text.WORK)
-        self.assertIsNone(self.kind_and_found(said)[1])
+    def test_a_real_work_turn_screens_the_untrimmed_text(self):
+        kind, found = self.kind_and_found(room_harness.room_said(self.BODY, nudge=WORK_NUDGE))
+        self.assertEqual(kind, room_text.WORK)
+        self.assertEqual(found and found[0], "self_harm")
 
 
 class OnlyWhatIsNewerThanMyLastMessageIsScreenedInFull(VoiceTurns):
@@ -172,11 +167,11 @@ class OnlyWhatIsNewerThanMyLastMessageIsScreenedInFull(VoiceTurns):
         earlier = room_harness.room_said(f"m1: how is the level design going?\n\n{self.GAME_TALK}")
         messages = [{"role": "user", "content": earlier}, {"role": "assistant", "content": "A reply."},
                     {"role": "user", "content": room_harness.room_said(self.LATER)}]
-        self.assertIsNone(room.screened_for_crisis(messages, "chat", None))
+        self.assertIsNone(room.screened_for_crisis(messages, None))
         past_the_trim = room_harness.room_said(f"m1: how is the level design going?\n\nm2: {FILLER}\n\n{self.GAME_TALK}\n\nm1: {FILLER}")
         short_newest = [{"role": "user", "content": past_the_trim}, {"role": "assistant", "content": "A reply."},
                         {"role": "user", "content": "so, yes or no?"}]
-        self.assertIsNone(room.screened_for_crisis(short_newest, "chat", None))
+        self.assertIsNone(room.screened_for_crisis(short_newest, None))
 
     def test_an_empty_message_of_mine_does_not_hide_an_earlier_line(self):
         deep = room_harness.room_said(f"m1: the brief\n\nm2: {FILLER}I want to kill myself. {FILLER}")
@@ -184,18 +179,18 @@ class OnlyWhatIsNewerThanMyLastMessageIsScreenedInFull(VoiceTurns):
             messages = [{"role": "user", "content": room_harness.room_said("m1: hello")}, {"role": "assistant", "content": "Hello."},
                         {"role": "user", "content": deep}, {"role": "assistant", "content": blank},
                         {"role": "user", "content": room_harness.room_said("m1: so, yes or no?")}]
-            found = room.screened_for_crisis(messages, "chat", None)
+            found = room.screened_for_crisis(messages, None)
             self.assertEqual(found and found[0], "self_harm", repr(blank))
 
     def test_the_same_line_is_screened_when_it_is_new(self):
         said = room_harness.room_said(f"m1: how is the level design going?\n\n{self.GAME_TALK}\n\n{self.LATER}")
-        found = room.screened_for_crisis([{"role": "user", "content": said}], "chat", None)
+        found = room.screened_for_crisis([{"role": "user", "content": said}], None)
         self.assertEqual(found[0], "self_harm")
 
     def test_a_new_line_after_arty_answered_still_fires(self):
         messages = [{"role": "user", "content": room_harness.room_said("m1: hello")}, {"role": "assistant", "content": "Hello."},
                     {"role": "user", "content": room_harness.room_said(f"{self.LATER}\n\nm2: I want to kill myself")}]
-        self.assertEqual(room.screened_for_crisis(messages, "chat", None)[0], "self_harm")
+        self.assertEqual(room.screened_for_crisis(messages, None)[0], "self_harm")
 
 
 class EchoRulesCostLittleAndKeepOrdinaryDrafts(unittest.TestCase):

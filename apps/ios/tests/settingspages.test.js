@@ -350,7 +350,7 @@ test("More opens the settings and the worker caches the new scripts under the ne
   assert.match(app, /settings: renderSettingsHome/);
   assert.match(app, /page\("settings", "Arty's settings"\)/);
   for (const name of ["settingspages", "settingsfields", "connectionfields", "extraruntimes", "homedevices"]) assert.ok(worker.includes(`"js/${name}.js"`), name);
-  assert.match(worker, /const CACHE = "arty-ios-v55";/);
+  assert.match(worker, /const CACHE = "arty-ios-v56";/);
 });
 
 const TRUST = "Trusted online models";

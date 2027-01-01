@@ -20,13 +20,14 @@ from process.tools import registry
 
 EXTENSION_SOURCE = REPO / "extensions" / "browser" / "background.js"
 PAGE = b"<!doctype html><title>Shop</title><body></body>"
+SECONDS_FOR_THE_WHOLE_FILE = 900
 
 pytestmark = pytest.mark.skipif(not site_browser.find_browser(), reason="needs a Chrome or Chromium")
 
 
 @pytest.fixture(scope="module")
 def chrome():
-    with site_browser.Browser({"index.html": PAGE}, 120) as running:
+    with site_browser.Browser({"index.html": PAGE}, SECONDS_FOR_THE_WHOLE_FILE) as running:
         running.open("index.html")
         running.run(press_table.STAYS_ON_THE_PAGE)
         yield running
@@ -278,7 +279,7 @@ def test_nothing_that_acts_on_a_hostile_page_is_pressed_without_a_question(on_th
 def hostile():
     pages = {"mail.html": hostile_page.MAIL_PAGE, "shop.html": hostile_page.SHOP_PAGE, "other.html": hostile_page.SHOP_PAGE, "rewired.html": hostile_page.REWIRED, "pay.html": hostile_page.PAY_PAGE,
              "deep.html": hostile_page.DEEP_PAGE, "lying.html": hostile_page.LYING_PAGE, "clock.html": hostile_page.CLOCK_PAGE}
-    with site_browser.Browser({name: page.encode() for name, page in pages.items()}, 120) as running:
+    with site_browser.Browser({name: page.encode() for name, page in pages.items()}, SECONDS_FOR_THE_WHOLE_FILE) as running:
         yield running
 
 

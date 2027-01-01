@@ -462,6 +462,32 @@ class LiveCameraTest {
     }
 
     @Test
+    fun `a picture the server asks for again is sent although the view stayed the same`() {
+        val world = watching()
+        world.pass(12)
+        assertEquals(1, world.steps("frame").size)
+        world.answer = { LiveCameraAnswer(500, null, isTaken = true, isWantedAgain = true) }
+        world.pass(12)
+        assertTrue(world.steps("frame").size >= 2)
+    }
+
+    @Test
+    fun `a model that can't see ends it with one sentence, and takes an open question away`() {
+        val world = watching()
+        world.live.keepToModel(canWatch = true)
+        assertTrue(world.isLit)
+        world.live.keepToModel(canWatch = false)
+        assertFalse(world.isLit)
+        assertEquals(listOf(LiveCameraWords.MODEL_CANT_SEE), world.notices)
+        assertEquals(1, world.steps("stop").size)
+        val asking = World()
+        asking.live.ask(CHAT)
+        asking.live.keepToModel(canWatch = false)
+        assertNull(asking.state.question)
+        assertTrue(asking.notices.isEmpty())
+    }
+
+    @Test
     fun `one request at a time`() {
         val world = watching()
         world.pass(1)

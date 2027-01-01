@@ -2,6 +2,7 @@ package app.arty
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import app.arty.core.ArtyBoxGate
 import app.arty.core.ArtyClient
 import app.arty.core.ArtyConfig
@@ -19,6 +20,13 @@ fun newArtyBoxGate(context: Context, config: ArtyConfig): ArtyBoxGate = ArtyBoxG
     prove = { newArtyClient(context, config).confirmBrainBeforeSharingKey() },
     networkNow = networksOf(context),
 )
+
+fun isOnWifi(context: Context): Boolean = try {
+    val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+} catch (_: RuntimeException) {
+    false
+}
 
 private const val PLAIN_HTTP = "http://"
 

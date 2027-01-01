@@ -1,3 +1,5 @@
+import io
+import os
 import signal
 import socket
 import subprocess
@@ -20,6 +22,12 @@ LONG_POLL_SECONDS = 40
 STOP_TIMEOUT_SECONDS = 15
 
 
+def bare_environment(data_folder):
+    needed_by_windows = {"SYSTEMROOT": os.environ["SYSTEMROOT"], "USERPROFILE": str(data_folder)} if os.name == "nt" else {}
+    return {"PATH": "", "HOME": str(data_folder), "ARTY_ROOT": str(DESKTOP_FOLDER), "ARTY_DATA": str(data_folder), "PYTHONUNBUFFERED": "1",
+            **needed_by_windows}
+
+
 def free_port():
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -39,7 +47,7 @@ def test_a_second_service_on_a_taken_port_exits_and_leaves_the_saved_key_alone(t
     write_config(tmp_path, holder.getsockname()[1])
     token_file = tmp_path / ".arty_token"
     token_file.write_text(OLD_TOKEN)
-    environment = {"PATH": "", "ARTY_ROOT": str(DESKTOP_FOLDER), "ARTY_DATA": str(tmp_path), "PYTHONUNBUFFERED": "1"}
+    environment = bare_environment(tmp_path)
     try:
         finished = subprocess.run([sys.executable, str(SERVER_SCRIPT)], cwd=DESKTOP_FOLDER, env=environment,
                                   capture_output=True, text=True, timeout=START_TIMEOUT_SECONDS)
@@ -88,6 +96,38 @@ def test_the_saved_key_is_written_only_after_the_port_is_bound(tmp_path, monkeyp
     assert events[1][1] == port
 
 
+def test_a_command_in_any_language_can_be_written_to_the_log(tmp_path, monkeypatch):
+    logs = {name: io.BytesIO() for name in ("stdout", "stderr")}
+
+    class FakeServer:
+        def __init__(self, _config):
+            pass
+
+        def run(self, sockets):
+            sockets[0].close()
+            for name in logs:
+                print("[computer] $ echo \u65e5\u672c \ud800", file=getattr(sys, name), flush=True)
+
+    for name, log in logs.items():
+        monkeypatch.setattr(sys, name, io.TextIOWrapper(log, encoding="cp1252", errors="strict"))
+    monkeypatch.setattr(arty_server, "TOKEN_FILE", tmp_path / ".arty_token")
+    monkeypatch.setattr(arty_server, "config", {"bridge": {"host": "127.0.0.1", "port": free_port()}})
+    for name in ("_write_token", "pairing_code", "offer_link_if_wanted", "start_noticing"):
+        monkeypatch.setattr(arty_server, name, lambda: None)
+    monkeypatch.setattr(arty_server.browser_connection, "refresh_in_background", lambda: None)
+    monkeypatch.setattr(arty_server.notifications, "start", lambda: None)
+    monkeypatch.setattr(arty_server.brain, "watch_announcements", lambda handler: None)
+    monkeypatch.setattr("uvicorn.Server", FakeServer)
+    arty_server.serve()
+    assert ["\u65e5\u672c \\ud800" in log.getvalue().decode("utf-8") for log in logs.values()] == [True, True]
+
+
+def test_the_service_starts_without_a_place_for_its_log(monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stdout", None)
+        arty_server.write_the_log_in_utf8()
+
+
 def test_nothing_else_can_take_a_port_the_service_has_bound():
     port = free_port()
     first = arty_server.bind_service_socket("127.0.0.1", port)
@@ -115,7 +155,7 @@ def test_the_service_stops_soon_while_the_window_waits_for_news(tmp_path):
     port = free_port()
     write_config(tmp_path, port)
     token_file = tmp_path / ".arty_token"
-    environment = {"PATH": "", "HOME": str(tmp_path), "ARTY_ROOT": str(DESKTOP_FOLDER), "ARTY_DATA": str(tmp_path), "PYTHONUNBUFFERED": "1"}
+    environment = bare_environment(tmp_path)
     service = subprocess.Popen([sys.executable, str(SERVER_SCRIPT)], cwd=DESKTOP_FOLDER, env=environment,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:

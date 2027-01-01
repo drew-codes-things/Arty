@@ -77,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import app.arty.core.Activity
 import app.arty.core.ArtyClient
 import app.arty.core.ArtyException
@@ -126,9 +127,10 @@ private const val ENDED_REASON = "This session has ended on the computer, so it 
 fun ComputersScreen() {
     val context = LocalContext.current
     val client = remember { newArtyClient(context.applicationContext) }
+    val boxes: MessageBoxes = viewModel()
     var open by remember { mutableStateOf<RemoteSession?>(null) }
     val chosen = open
-    if (chosen == null) SessionList(client, onOpen = { open = it }) else SessionView(client, chosen, onBack = { open = null })
+    if (chosen == null) SessionList(client, onOpen = { open = it }) else SessionView(client, chosen, boxes, onBack = { open = null })
 }
 
 @Composable
@@ -173,7 +175,7 @@ private fun SessionList(client: ArtyClient, onOpen: (RemoteSession) -> Unit) {
 }
 
 @Composable
-private fun SessionView(client: ArtyClient, session: RemoteSession, onBack: () -> Unit) {
+private fun SessionView(client: ArtyClient, session: RemoteSession, boxes: MessageBoxes, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     val scope = rememberCoroutineScope()
     var transcript by remember(session.id) { mutableStateOf(RemoteTranscript()) }
@@ -183,7 +185,8 @@ private fun SessionView(client: ArtyClient, session: RemoteSession, onBack: () -
     var connected by remember(session.id) { mutableStateOf(false) }
     var ended by remember(session.id) { mutableStateOf(false) }
     var notice by remember(session.id) { mutableStateOf("") }
-    var draft by remember(session.id) { mutableStateOf("") }
+    val box = boxes.of(session.id)
+    val draft = box.draft
     var answers by remember(session.id) { mutableStateOf(PermissionAnswers()) }
     var pager by remember(session.id) { mutableStateOf(CardPager()) }
     var typing by remember(session.id) { mutableStateOf(false) }
@@ -247,6 +250,7 @@ private fun SessionView(client: ArtyClient, session: RemoteSession, onBack: () -
             val seenAt = if (poll == RemoteView.firstPoll || read.missed) null else SystemClock.elapsedRealtime()
             read.events.forEach { next = next.added(it, seenAt) }
             transcript = next
+            if (seenAt != null) box.seen(read.events)
             if (read.events.isNotEmpty()) lastEventAt = System.currentTimeMillis()
             val seed = if (poll == RemoteView.firstPoll || read.missed) read.session?.waitingFor.orEmpty() else open
             val asked = open.map { it.requestId }.toSet()
@@ -287,12 +291,12 @@ private fun SessionView(client: ArtyClient, session: RemoteSession, onBack: () -
             }
         }
     }
-    val tooLong = RemoteView.tooLongNote(draft)
+    val tooLong = RemoteView.tooLongNote(draft).takeUnless { ended }
     fun send() {
         val text = draft.trim()
         if (text.isEmpty() || ended || tooLong != null) return
-        draft = ""
-        act("") { client.remoteMessage(session.id, text) }
+        notice = ""
+        boxes.send(box) { client.remoteMessage(session.id, it) }
     }
     val asking = if (ended) emptyList() else answers.shown(open)
     val askingIds = asking.map { it.requestId }
@@ -357,12 +361,14 @@ private fun SessionView(client: ArtyClient, session: RemoteSession, onBack: () -
         Column(Modifier.background(ArtyColors.Surface).then(shortened).padding(horizontal = 12.dp, vertical = 10.dp)) {
             ActivityLine(activity, onShowQuestion = goToTheQuestion.takeIf { asking.isNotEmpty() })
             if (notice.isNotBlank()) Text(notice, style = MaterialTheme.typography.bodySmall, color = ArtyColors.Caution, modifier = Modifier.padding(top = 4.dp))
+            if (box.problem.isNotBlank()) Text(box.problem, style = MaterialTheme.typography.bodySmall, color = ArtyColors.Caution,
+                modifier = Modifier.padding(top = 4.dp).semantics { liveRegion = LiveRegionMode.Polite })
             if (tooLong != null) Text(tooLong, style = MaterialTheme.typography.bodySmall, color = ArtyColors.Caution,
                 modifier = Modifier.padding(top = 4.dp).semantics { liveRegion = LiveRegionMode.Polite })
             if (ended) Text(ENDED_REASON, style = MaterialTheme.typography.bodySmall, color = ArtyColors.TextDim, modifier = Modifier.padding(top = 4.dp))
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    value = draft, onValueChange = { draft = it }, enabled = !ended,
+                    value = draft, onValueChange = box::edit, enabled = !ended, readOnly = box.isSending,
                     placeholder = { Text(if (ended) "Session ended" else "Message Arty CLI", maxLines = 1, overflow = TextOverflow.Ellipsis) }, maxLines = DRAFT_LINES,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { send() }),
@@ -370,7 +376,7 @@ private fun SessionView(client: ArtyClient, session: RemoteSession, onBack: () -
                     colors = artyFieldColors(),
                     modifier = Modifier.weight(1f).onFocusChanged { typing = it.isFocused },
                 )
-                ArtyButton(onClick = ::send, enabled = !ended && tooLong == null) { Text("Send") }
+                ArtyButton(onClick = ::send, enabled = !ended && tooLong == null && !box.isSending) { Text(if (box.isSending) "Sending..." else "Send") }
                 if (activity.phase.isBusy) {
                     ArtyOutlinedButton(onClick = { act("Asked the computer to stop") { client.remoteInterrupt(session.id) } }) { Text("Stop") }
                 }

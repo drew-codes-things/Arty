@@ -71,7 +71,7 @@ OWNER_ROUTES_THE_WALK_MUST_FIND = ("/v1/chat/completions", "/v1/devices", "/v1/m
                                    "/v1/speech", "/v1/persona", "/v1/persona/1", "/v1/skills", "/v1/skills/1", "/v1/plugins", "/v1/plugins/1",
                                    "/v1/pictures", "/v1/pictures/1", "/v1/pictures/look", "/v1/pictures/wish",
                                    "/v1/meetings", "/v1/meetings/1", "/v1/meetings/1/audio", "/v1/settings", "/v1/settings/1",
-                                   "/v1/engine/extra-runtimes", "/v1/engine/models", "/v1/engine/models/1")
+                                   "/v1/engine/extra-runtimes", "/v1/engine/models", "/v1/engine/models/1", "/v1/voice/speaker-model")
 REFUSED_BODY = {"name": 5, "device_code": 5, "offer": 5, "session": 5, "proof": 5}
 FORBIDDEN = 403
 HANDLER = "Handler"

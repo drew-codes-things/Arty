@@ -122,6 +122,22 @@ class PickedUpInTheMiddleOfAReply(Following):
                          {"turn_id": TURN, "chat_id": CHAT, "began_on": "Pixel 9", "asked": QUESTION, "state": "running",
                           "needs_yes": False})
 
+    def asked_with(self, question):
+        self.start_stream(messages=[{"role": "user", "content": question}])
+        found, = self.listed()
+        self.assertEqual(self.follow()[1]["asked"], found["asked"])
+        return found["asked"]
+
+    def test_a_long_question_is_handed_over_whole(self):
+        question = "word " * 6_000 + "and the point comes last"
+        self.assertEqual(self.asked_with(question), question)
+
+    def test_a_question_far_too_long_says_what_is_left_out(self):
+        question = "x" * (turn_follow.ASKED_CHARS + 1_234)
+        kept, _, said = self.asked_with(question).rpartition("\n")
+        self.assertEqual(said, f"({len(question) - len(kept):,} more characters are left out here.)")
+        self.assertEqual(len(kept) + 1 + len(said), turn_follow.ASKED_CHARS)
+
     def test_it_gets_the_words_so_far_then_the_rest_and_nothing_twice(self):
         self.start_stream()
         first = self.follow()[1]

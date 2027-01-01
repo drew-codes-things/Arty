@@ -6,7 +6,9 @@ import tempfile
 import time
 import unittest
 import unittest.mock
+from datetime import datetime, timedelta
 from pathlib import Path
+from types import MappingProxyType
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -288,6 +290,92 @@ class Guards(Kept):
         self.assertTrue(self.asks("Cancel the garage reminder.", end(GARAGE)))
         store.add_event("The vet again", moment("Friday").timestamp(), moment("Friday").timestamp() + 60, False, None)
         self.assertTrue(self.asks("Cancel the vet appointment.", ("calendar_remove", {"event_id": VET})))
+
+
+ADDS_A_CALL = "add call with Tom {} to my calendar"
+AFTERNOON, LATE, PAST_MIDNIGHT, BEFORE_DAWN = "14:00", "23:30", "00:10", "05:00"
+EVERY_HOUR = (AFTERNOON, LATE, PAST_MIDNIGHT, BEFORE_DAWN)
+NIGHTS = (("tonight at 12", EVERY_HOUR, "2026-10-08 00:00"), ("tonight at midnight", EVERY_HOUR, "2026-10-08 00:00"), ("at midnight", EVERY_HOUR, "2026-10-08 00:00"),
+          ("tonight at 0:30", (AFTERNOON, LATE, BEFORE_DAWN), "2026-10-08 00:30"), ("tonight at 0:30", (PAST_MIDNIGHT,), "2026-10-07 00:30"),
+          ("at 0:30", (AFTERNOON, LATE, BEFORE_DAWN), "2026-10-08 00:30"), ("at 0:30", (PAST_MIDNIGHT,), "2026-10-07 00:30"),
+          ("tonight at 1", (AFTERNOON, LATE, BEFORE_DAWN), "2026-10-08 01:00"), ("tonight at 1", (PAST_MIDNIGHT,), "2026-10-07 01:00"),
+          ("tomorrow night at 12", EVERY_HOUR, "2026-10-09 00:00"), ("tomorrow night at 1am", EVERY_HOUR, "2026-10-09 01:00"),
+          ("tonight at 5:59", (AFTERNOON, PAST_MIDNIGHT, BEFORE_DAWN), "2026-10-07 17:59"), ("tonight at 6", (AFTERNOON, PAST_MIDNIGHT, BEFORE_DAWN), "2026-10-07 18:00"),
+          ("tomorrow night at 6", EVERY_HOUR, "2026-10-08 18:00"),
+          ("tonight", (AFTERNOON, PAST_MIDNIGHT, BEFORE_DAWN), "2026-10-07 21:00"), ("tonight", (AFTERNOON, LATE, BEFORE_DAWN), "2026-10-08 01:00"),
+          ("tonight", (PAST_MIDNIGHT,), "2026-10-07 01:00"), ("tomorrow night", EVERY_HOUR, "2026-10-08 21:00"), ("tomorrow night", EVERY_HOUR, "2026-10-09 01:00"))
+
+THIS_DAY, NEXT_DAY, MIDDAY, EARLY_EVENING = "2026-10-07", "2026-10-08", "12:10", "18:40"
+INSIDE_THE_PART = (
+    ("This Evening", EARLY_EVENING, [f"{THIS_DAY} 20:00"]), ("Tonight", AFTERNOON, [f"{NEXT_DAY} 01:00"]), ("in the evening", EARLY_EVENING, [f"{THIS_DAY} 20:00"]),
+    ("at 5am", AFTERNOON, [f"{NEXT_DAY} 06:00"]), ("in 12 hours", "14:00:37", [f"{NEXT_DAY} 02:00"]),
+    ("this evening", AFTERNOON, [f"{THIS_DAY} {clock}" for clock in ("17:00", "18:00", "19:00", "19:30", "20:00", "22:30")]), ("this evening", EARLY_EVENING, [f"{THIS_DAY} 20:00"]),
+    ("this evening", PAST_MIDNIGHT, [f"{THIS_DAY} 19:00"]), ("this afternoon", MIDDAY, [f"{THIS_DAY} {clock}" for clock in ("12:30", "14:00", "15:00", "17:30")]),
+    ("this morning", BEFORE_DAWN, [f"{THIS_DAY} {clock}" for clock in ("06:00", "09:00", "11:30")]), ("tomorrow morning", AFTERNOON, [f"{NEXT_DAY} {clock}" for clock in ("05:00", "06:00", "08:30", "11:30")]),
+    ("tomorrow afternoon", AFTERNOON, [f"{NEXT_DAY} 12:00", f"{NEXT_DAY} 16:30"]), ("tomorrow evening", AFTERNOON, [f"{NEXT_DAY} 17:00", f"{NEXT_DAY} 20:00", f"{NEXT_DAY} 19:15", "tomorrow"]),
+    ("on Friday evening", AFTERNOON, ["2026-10-09 19:30"]), ("heute Nachmittag", AFTERNOON, [f"{THIS_DAY} 16:00"]), ("morgen Abend", AFTERNOON, [f"{NEXT_DAY} 20:00"]), ("morgen fr\u00fch", AFTERNOON, [f"{NEXT_DAY} 07:30"]))
+OUTSIDE_THE_PART = (
+    ("this evening at 8", AFTERNOON, [f"{THIS_DAY} 19:00"]), ("This Evening", EARLY_EVENING, [f"{NEXT_DAY} 18:00"]), ("this afternoon", BEFORE_DAWN, [f"{THIS_DAY} 11:30"]),
+    ("this evening", AFTERNOON, [f"{THIS_DAY} 16:30", f"{THIS_DAY} 23:00", f"{THIS_DAY} 19:15", f"{NEXT_DAY} 19:00", f"{NEXT_DAY} 01:00", f"{NEXT_DAY} 00:00", "today"]),
+    ("this evening", EARLY_EVENING, [f"{NEXT_DAY} 18:00", f"{NEXT_DAY} 03:00"]), ("this afternoon", MIDDAY, [f"{THIS_DAY} 18:00", f"{NEXT_DAY} 14:00"]),
+    ("this morning", BEFORE_DAWN, [f"{THIS_DAY} 05:30", f"{THIS_DAY} 12:00", f"{NEXT_DAY} 09:00"]), ("tomorrow morning", AFTERNOON, [f"{NEXT_DAY} 03:00", f"{NEXT_DAY} 04:30", f"{THIS_DAY} 20:00"]),
+    ("tomorrow afternoon", AFTERNOON, [f"{NEXT_DAY} 02:00", "2026-10-09 14:00"]), ("tomorrow evening", AFTERNOON, [f"{NEXT_DAY} 00:00", "2026-10-09 01:00", f"{THIS_DAY} 19:00"]),
+    ("on Friday evening", AFTERNOON, [f"{NEXT_DAY} 19:30"]), ("heute Nachmittag", AFTERNOON, [f"{NEXT_DAY} 15:00", f"{NEXT_DAY} 01:00"]))
+THE_OTHER_HALF = (
+    ("today at 8", AFTERNOON, [f"{THIS_DAY} 20:00"]), ("today at half 8", AFTERNOON, [f"{THIS_DAY} 20:30"]), ("today at 8", BEFORE_DAWN, [f"{THIS_DAY} 08:00"]), ("heute um 8 Uhr", AFTERNOON, [f"{THIS_DAY} 20:00"]),
+    ("tomorrow evening at 8", AFTERNOON, [f"{NEXT_DAY} 20:00"]), ("tomorrow at 8 for the evening class", AFTERNOON, [f"{NEXT_DAY} 20:00"]), ("tomorrow at 6 for my morning run", AFTERNOON, [f"{NEXT_DAY} 06:00"]),
+    ("tomorrow at 6 to wake me", AFTERNOON, [f"{NEXT_DAY} 06:00"]), ("tomorrow at 5 to wake me", AFTERNOON, [f"{NEXT_DAY} 05:00"]), ("today at 8", "08:00", [f"{THIS_DAY} 20:00"]))
+NOT_THE_OTHER_HALF = (
+    ("tomorrow at 6 to wake me", AFTERNOON, ["2026-10-09 06:00"]), ("today at 6", EARLY_EVENING, [f"{NEXT_DAY} 06:00"]), ("today at 8am", AFTERNOON, [f"{THIS_DAY} 20:00"]), ("today at 8", AFTERNOON, [f"{THIS_DAY} 21:00"]),
+    ("today at 8", BEFORE_DAWN, [f"{THIS_DAY} 20:00"]), ("today at 3", PAST_MIDNIGHT, [f"{THIS_DAY} 03:00"]), ("tomorrow at 3", AFTERNOON, [f"{NEXT_DAY} 03:00"]), ("tomorrow at 8", LATE, [f"{NEXT_DAY} 20:00"]),
+    ("tomorrow at half 8", AFTERNOON, [f"{NEXT_DAY} 19:30"]), ("tomorrow at 8 for the morning run", AFTERNOON, [f"{NEXT_DAY} 20:00"]), ("tomorrow at 1 for the night shift", AFTERNOON, [f"{NEXT_DAY} 01:00"]),
+    ("tomorrow at 4 to wake me", AFTERNOON, [f"{NEXT_DAY} 04:00"]))
+
+
+class TheNightOfAnAddition(unittest.TestCase):
+    def outcome(self, phrase, clock, when, order=ADDS_A_CALL, step="calendar_add", fields=MappingProxyType({"title": "call with Tom"})):
+        now, said = datetime.fromisoformat(f"2026-10-07 {clock}"), order.format(phrase)
+        with unittest.mock.patch.object(small_steps, "datetime", unittest.mock.Mock(wraps=datetime, now=lambda: now, combine=datetime.combine)):
+            asks = small_steps.adds_more_than_said(step, {**fields, "when": when}, said, (said,))
+        try:
+            added = calendar_feed.parse_when(when, now)[0]
+        except ValueError:
+            return "refused"
+        return "asks" if asks else added
+
+    def test_only_the_night_that_was_said_is_added_without_a_question(self):
+        for phrase, clocks, right in NIGHTS:
+            moment = datetime.fromisoformat(right)
+            for clock in clocks:
+                for nights, expected in ((-1, ("asks", "refused", moment)), (0, (moment,)), (1, ("asks",))):
+                    when = f"{moment + timedelta(days=nights):%Y-%m-%d %H:%M}"
+                    with self.subTest(phrase=phrase, said_at=clock, when=when):
+                        self.assertIn(self.outcome(phrase, clock, when), expected)
+
+    def test_another_hour_than_the_one_said_asks(self):
+        for phrase, when, expected in (("tonight at 1", "2026-10-08 02:00", "asks"), ("tonight at 1", "2026-10-08 13:00", "asks"), ("tomorrow at 3pm", "2026-10-08", "asks"),
+                                       ("tomorrow at 8", "2026-10-08 20:00", "asks"), ("tomorrow at 8", "2026-10-08 08:00", "runs"), ("tomorrow at 8am", "2026-10-08 20:00", "asks"),
+                                       ("tomorrow", "2026-10-08 09:00", "runs"), ("tonight", "tonight", "runs"), ("today", "2026-10-08 09:00", "asks"), ("at 3pm", "2026-10-08 15:00", "runs")):
+            with self.subTest(phrase=phrase, when=when):
+                self.assertEqual("asks" if self.outcome(phrase, AFTERNOON, when) == "asks" else "runs", expected)
+
+    def assert_runs_or_asks(self, rows, expected):
+        orders = ((ADDS_A_CALL, "calendar_add", {"title": "call with Tom"}), ("remind me {} to call Tom", "schedule_task", {"reminder_text": "Call Tom"}))
+        for phrase, clock, moments in rows:
+            for order, step, fields in orders:
+                for when in moments:
+                    with self.subTest(phrase=phrase, said_at=clock, when=when, step=step):
+                        self.assertEqual("asks" if self.outcome(phrase, clock, when, order, step, fields) == "asks" else "runs", expected)
+
+    def test_any_half_hour_inside_the_part_of_the_day_runs(self):
+        self.assert_runs_or_asks(INSIDE_THE_PART, "runs")
+
+    def test_another_moment_than_the_part_of_the_day_asks(self):
+        self.assert_runs_or_asks(OUTSIDE_THE_PART, "asks")
+
+    def test_the_other_half_of_the_day_runs_only_when_the_first_has_passed_or_the_part_is_named(self):
+        self.assert_runs_or_asks(THE_OTHER_HALF, "runs")
+        self.assert_runs_or_asks(NOT_THE_OTHER_HALF, "asks")
 
 
 class WordsOfOthers(Kept):

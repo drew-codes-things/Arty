@@ -1295,7 +1295,7 @@ def test_a_stop_in_a_group_is_never_asked_of_the_owners_own_brain(group, monkeyp
     group.going_out[group.group_of(77, 901)].append(transfer)
 
     async def stopped_just_before_the_sending_ends():
-        group.asyncio.get_running_loop().call_soon(group.going_out[group.group_of(77, 901)].clear)
+        group.asyncio.get_running_loop().call_soon(group.going_out[group.group_of(77, 901)].remove, transfer)
         await group.on_message(message)
 
     to_the_end(group, stopped_just_before_the_sending_ends())

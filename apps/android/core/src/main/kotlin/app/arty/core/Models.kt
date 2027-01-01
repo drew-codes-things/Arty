@@ -82,6 +82,7 @@ data class ModelOption(
     val canThink: Boolean? = null,
     val tierWords: String = "",
     val tierLabel: String = "",
+    val canWatch: Boolean = true,
 )
 
 /** A background task. When [status] is "waiting", [waitingKind] is "approval" or "user". */

@@ -896,6 +896,7 @@ async function loadModels() {
     listedModels = models;
     pickedModelId = current;
     replyMode.setAvailable(thinkingAvailable(models, current));
+    showLiveOffer();
     showModel(models.find((model) => model.id === current), current);
     const shown = modelsForAudience(models, presentation.on);
     if (!shown.length) return;
@@ -2135,7 +2136,7 @@ $('reply-instant').addEventListener('click', () => replyMode.set('instant'));
 $('reply-thinking').addEventListener('click', () => replyMode.set('thinking'));
 $('reply-mode').addEventListener('keydown', moveReplyMode);
 $('look').addEventListener('click', askAboutScreen);
-$('live').addEventListener('click', () => withBusy($('live'), () => liveCamera.ask(THIS_CHAT)));
+$('live').addEventListener('click', () => withBusy($('live'), () => liveCamera.ask(THIS_CHAT)).then(showLiveOffer));
 orb.addEventListener('click', talk);
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') escape();
@@ -2452,6 +2453,18 @@ async function forgetChromeSite(site) {
   }
 }
 
+async function forgetProject(folder) {
+  try {
+    const { projects } = await answerOf(await api('/projects/allowed/forget', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ folder }),
+    }));
+    fillSiteList($('project-list'), projects, forgetProject, NO_PROJECTS);
+    chromeSitesStatus(`Forgot ${folder}.`);
+  } catch (error) {
+    chromeSitesStatus(`Couldn't forget ${folder}: ${error.message}`, true);
+  }
+}
+
 async function connectBrowser(name) {
   try {
     showBrowsers(await answerOf(await api('/browser/found/connect', { method: 'POST' })));
@@ -2491,9 +2504,10 @@ async function showChromeSites() {
   $('chrome-sites').hidden = false;
   chromeSitesStatus('Loading…');
   try {
-    const [{ sites }, { code }, found] = await Promise.all([answerOf(await api('/browser/sites')), answerOf(await api('/browser/pairing')),
-      answerOf(await api('/browser/found'))]);
+    const [{ sites }, { code }, found, { projects }] = await Promise.all([answerOf(await api('/browser/sites')), answerOf(await api('/browser/pairing')),
+      answerOf(await api('/browser/found')), answerOf(await api('/projects/allowed'))]);
     fillSiteList($('site-list'), sites, forgetChromeSite);
+    fillSiteList($('project-list'), projects, forgetProject, NO_PROJECTS);
     showBrowsers(found);
     $('pairing-code').textContent = code;
     chromeSitesStatus('');
@@ -2870,6 +2884,15 @@ window.arty?.onScreenLocked(() => liveCamera.stop());
 async function offerLiveCamera() {
   const view = await liveCamera.view().catch(() => null);
   $('live').hidden = view?.enabled !== true;
+  showLiveOffer();
+}
+
+function showLiveOffer() {
+  const canWatch = listedModels?.find((model) => model.id === pickedModelId)?.can_watch !== false;
+  $('live').disabled = !canWatch;
+  $('live-note').textContent = canWatch ? '' : MODEL_CANT_SEE;
+  $('live-note').hidden = canWatch || $('live').hidden;
+  liveCamera.keepToModel(canWatch);
 }
 
 const checkInAnswers = new BrainPages();

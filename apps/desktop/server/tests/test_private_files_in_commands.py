@@ -10,6 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from process.tools import computer, shell
 
+pytestmark = pytest.mark.usefixtures("all_of_home_has_a_yes")
+
 REFUSED, ASKS, RUNS = "refused", "asks first", "runs with no question"
 MADE_UP = "made-up-token-0123456789"
 PRIVATE_FILES = ["voice_print.json", ".voice_print.json.new", ".arty_token", "portal_token", ".arty_browser_pairing",
@@ -52,6 +54,7 @@ def home(tmp_path, monkeypatch):
     on_platform(monkeypatch, "linux")
     data = tmp_path / "arty" / "apps" / "desktop"
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setattr(computer, "HOME", tmp_path)
     monkeypatch.setattr(computer.cfg, "DATA_ROOT", data)
@@ -158,6 +161,18 @@ def test_another_checkout_that_shares_artys_store_asks_too(home):
     assert gate("git -C second show HEAD") == ASKS
 
 
+@needs_git
+@pytest.mark.parametrize("name", [
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE"])
+def test_git_asks_when_arty_was_started_with_a_setting_that_leads_it_elsewhere(home, monkeypatch, name):
+    lines = ["git -C proj show", "git -C proj diff", "git show"]
+    assert [gate(line) for line in lines] == [RUNS] * len(lines)
+    monkeypatch.setenv(name, str(home / "arty" / ".git"))
+    assert [gate(line) for line in lines] == [ASKS] * len(lines)
+    assert gate("git -C proj status") == RUNS
+
+
 NAMED_IN_ARTYS_FOLDER = [
     "git -C arty status", "git -C arty log --oneline -5", "git -C arty branch", "git -C arty show HEAD:README.md",
     "git -C arty diff -- README.md", "git -C arty diff --stat", "git -C arty log --name-only -3", "cat arty/README.md",
@@ -223,14 +238,15 @@ WINDOWS_ASKS = [
     r"Get-ChildItem arty\apps\desktop\server | Get-Content", "git.exe -C arty show HEAD", "& git -C arty show HEAD",
     "git -C arty worktree add C:/x", "git -C arty checkout-index -a --prefix=C:/x/", "git -C arty archive HEAD -o C:/x.zip",
     r"7z a C:\x.7z arty\apps",
+    "Copy-Item Documents/notes.txt proj", "copy Documents\\notes.txt proj", "Copy-Item -Recurse proj C:\\x", "robocopy proj C:\\x /E",
+    "Compress-Archive -Path proj -DestinationPath x.zip", "Copy-Item arty/README.md proj",
 ]
 WINDOWS_RUNS = [
     "Get-ChildItem", "dir", "ls", "Get-Content Documents/notes.txt", "type Documents\\notes.txt", "cd proj; ls", "cd proj; git status",
     "git -C proj add -A", "git -C proj show", "git -C proj log -p", "cd proj; git diff", "Get-Date", "Get-Process", "whoami", "ipconfig",
-    "Copy-Item Documents/notes.txt proj", "copy Documents\\notes.txt proj", "Copy-Item -Recurse proj C:\\x", "robocopy proj C:\\x /E",
-    "Compress-Archive -Path proj -DestinationPath x.zip", "Select-String TODO proj/src/app.py", "findstr TODO proj\\src\\app.py",
+    "Select-String TODO proj/src/app.py", "findstr TODO proj\\src\\app.py",
     "Get-ChildItem proj | Get-Content", "git -C arty status", "git -C arty log --oneline -5", "Get-Content arty/README.md",
-    "Copy-Item arty/README.md proj", "npm test", "python --version", "Test-Path proj", "mkdir new", "echo hello",
+    "npm test", "python --version", "Test-Path proj", "mkdir new", "echo hello",
 ]
 
 

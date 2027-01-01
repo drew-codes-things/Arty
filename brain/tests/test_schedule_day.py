@@ -123,6 +123,15 @@ class ScheduleDay(unittest.TestCase):
                 created, _ = self.schedule(said, FRIDAY_AFTERNOON, FRIDAY_AFTERNOON, when)
                 self.assertEqual(first_run(created), expected)
 
+    def test_a_small_hour_belongs_to_the_night_said_without_a_time(self):
+        for said, when, expected in (
+                ("remind me tonight to test Arty", "2026-12-12 01:00", "Sat 12 Dec 01:00"), ("remind me tomorrow night to test Arty", "2026-12-13 01:00", "Sun 13 Dec 01:00"),
+                ("remind me tonight to test Arty", "2026-12-12 21:00", "Fri 11 Dec 21:00"), ("remind me tomorrow to test Arty", "2026-12-13 01:00", "Sat 12 Dec 01:00"),
+                ("remind me tomorrow night to test Arty", "2026-12-15 01:00", "Sat 12 Dec 01:00"), ("remind me tomorrow night at 1am to test Arty", "2026-12-14 01:00", "Sun 13 Dec 01:00")):
+            with self.subTest(said=said, when=when):
+                created, _ = self.schedule(said, FRIDAY_AFTERNOON, FRIDAY_AFTERNOON, when)
+                self.assertEqual(first_run(created), expected)
+
     def test_only_one_relative_day_for_the_reminder_moves_its_date(self):
         for sent, said, when, expected in (
                 (FRIDAY_MORNING, 'remind me friday night at 1am', '2026-12-12 01:00', 'Sat 12 Dec 01:00'),

@@ -169,6 +169,22 @@ class TheModelSavingByItself(PrivateTurns):
                 native.assert_not_called()
                 self.assertIn(private_saves.NOT_ASKED, self.tool_results())
 
+    def test_a_job_the_person_asked_for_takes_what_the_model_left_out_from_the_request(self):
+        said = "Research tidal power in the background"
+        for given in ({}, {"title": "Tides"}, {"instructions": ""}):
+            with self.subTest(given=given), self.native_runs() as native:
+                self.chat(said, script=(calls("start_background_task", **given),), **PRIVATE)
+                self.assertEqual([call.args[:2] for call in native.call_args_list], [("start_background_task", {"instructions": said, "title": said})])
+            with self.subTest(given=given, private=False), self.native_runs() as native:
+                self.chat(said, script=(calls("start_background_task", **given),))
+                native.assert_not_called()
+
+    def test_what_no_request_fills_is_still_refused_in_a_private_chat(self):
+        with self.native_runs():
+            self.chat("request a film for tonight", script=(calls("homelab__media_request", kind="film"),), **PRIVATE)
+        self.assertEqual(self.ran("hub"), [])
+        self.assertNotIn("I need your OK", str(self.bodies))
+
     def test_a_file_or_a_tool_nobody_has_heard_of_waits_for_the_person_too(self):
         for name, asks in ((WRITE, "write that to a file called zoe.txt"), (BRAND_NEW, "start the water for the beds in zoe.txt")):
             with self.subTest(tool=name):

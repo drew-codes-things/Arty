@@ -669,6 +669,35 @@ function hideControlIndicator() {
   controlWin = null;
 }
 
+const ASIDE_LIMIT_MS = 3000;
+let isAside = false;
+let hasSteppedAside = false;
+let asideTimer = null;
+
+function stepAside() {
+  if (win?.isVisible() && (win.isFocused() || hasSteppedAside)) {
+    isAside = hasSteppedAside = true;
+    win.hide();
+  }
+  if (isAside) {
+    clearTimeout(asideTimer);
+    asideTimer = setTimeout(showAgain, ASIDE_LIMIT_MS);
+  }
+  return hasSteppedAside;
+}
+
+function comeBack() {
+  hasSteppedAside = false;
+  showAgain();
+}
+
+function showAgain() {
+  if (!isAside) return;
+  isAside = false;
+  clearTimeout(asideTimer);
+  if (!quitting && !win.isVisible()) win.showInactive();
+}
+
 function setScreenControl(enabled) {
   serviceCall('/screen-control', { method: 'POST', body: JSON.stringify({ enabled }) })
     .catch((error) => console.error(`Arty: changing screen control failed: ${error.message}`));
@@ -678,6 +707,9 @@ function watchScreenControl() {
   controlIndicator.followControl({
     fetchState: (after, seconds) => serviceCall(`/control?after=${after}&timeout=${seconds}`, { timeoutMs: (seconds + 5) * 1000 }),
     postShown: (session) => serviceCall('/control/shown', { method: 'POST', body: JSON.stringify({ session }) }).catch(() => {}),
+    postAside: (aside, isOut) => serviceCall('/control/aside', { method: 'POST', body: JSON.stringify({ aside, is_aside: isOut }) }).catch(() => {}),
+    stepAside,
+    comeBack,
     showIndicator: showControlIndicator,
     hideIndicator: hideControlIndicator,
     onEnabled: (enabled) => { screenControlOn = enabled; refreshTrayMenu(); },

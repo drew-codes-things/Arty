@@ -1,8 +1,9 @@
+import os
 import re
 from urllib.parse import unquote
 
 from process.switch_commands import SPELLED_SIGN, sign
-from process.tools import wildcards
+from process.tools import shell, wildcards
 
 FEWEST_PLAIN_CHARACTERS = 8
 _SPELLED_QUOTE = re.compile(r"\$(?=['\"])")
@@ -14,12 +15,89 @@ _EXPANSION = re.compile(r"\$\([^()]*\)|\$\{\w*\}|\$\w+|\$[@*#?!$-]")
 _SEPARATORS = (";|&()<>=,:", "=,:")
 
 
+_PRIVATE_FOLDERS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".azure"})
+_SECRETS_FOLDERS = frozenset({".secrets", "secrets"})
+_PRIVATE_FILES = frozenset("""
+    .envrc .npmrc .yarnrc.yml .pypirc .netrc _netrc pgpass .pgpass pgpass.conf .pgpass.conf .git-credentials .my.cnf .mylogin.cnf .s3cfg .boto
+    .htpasswd .dockercfg .vault-token .terraformrc terraform.rc rclone.conf kubeconfig wp-config.php keystore.properties key.properties
+    secrets.py secrets.h""".split())
+_PUBLIC_FILES = frozenset(f"{before}{word}{after}" for word in ("example", "sample", "template", "dist")
+                          for before, after in ((".env.", ""), ("", ".env")))
+_KEY_ENDINGS = frozenset("""
+    key pem p12 pfx pkcs12 p8 ppk jks jceks bks keystore keytab kdb kdbx agekey ovpn kubeconfig tfvars tfstate keychain keychain-db env""".split())
+_DATA_ENDINGS = frozenset("json yaml yml toml ini xml csv txt properties conf cfg db enc".split())
+_CODE_ENDINGS = frozenset("""
+    c cc cpp cs css cts dart ex exs go h hpp html java js jsx kt less lua md mdx mjs cjs mts php ps1 py r rb rs rst scala scss sh sql svelte swift
+    ts tsx vue""".split())
+_SSH_KEYS = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_xmss")
+_ENDINGS_OF_A_HOST = frozenset("com org net io dev".split())
+_WORDS_OF_A_PRESENTATION = frozenset("deck keynote lecture pitch presentation presentations slide slides talk".split())
+_START_OF_A_KEYNOTE_FILE = b"PK\x03\x04"
+_WORDS_OF_A_SERVICE_ACCOUNT = ("service_account", "serviceaccount", "firebase_adminsdk")
+_WORDS_OF_A_COPY = frozenset("bak old orig backup copy save swp".split())
+_WORDS_AND_SIGNS = re.compile(r"[^\W_]+|[\W_]+")
+_DOCKER_LOGIN = (".docker", "config.json")
+
+
 def folded(text):
     return text.casefold() if wildcards.folds_case() else text
 
 
 def is_one_of(name, private):
     return folded(name) in set(map(folded, private))
+
+
+def _without_marks_of_a_copy(name):
+    pieces = _WORDS_AND_SIGNS.findall(name)
+    while len(pieces) > 1 and (pieces[-1] in _WORDS_OF_A_COPY or pieces[-1].isdigit() or not pieces[-1][0].isalnum()):
+        pieces.pop()
+    return pieces
+
+
+def _is_a_private_name(name):
+    pieces = _without_marks_of_a_copy(name)
+    name = "".join(pieces)
+    stem, _dot, ending = name.rpartition(".")
+    is_data = ending in _DATA_ENDINGS
+    root = stem if is_data else name
+    if name in _PUBLIC_FILES or ending == "pub":
+        return False
+    if not _PRIVATE_FILES.isdisjoint((name, root)) or (name.startswith(".env") and not name[4:5].isalpha()) or root.endswith("credentials"):
+        return True
+    stem, _dot, key_ending = root.rpartition(".")
+    if key_ending in _KEY_ENDINGS:
+        return bool(stem) and not (key_ending == "key" and not _WORDS_OF_A_PRESENTATION.isdisjoint(pieces))
+    if name.startswith("id_"):
+        return "." not in name or ending in _ENDINGS_OF_A_HOST or (name.startswith(_SSH_KEYS) and ending not in _CODE_ENDINGS)
+    if ending == "json" and (name.startswith("client_secret") or any(word in name.replace("-", "_") for word in _WORDS_OF_A_SERVICE_ACCOUNT)):
+        return True
+    return (name.startswith("secrets.") and ending not in _CODE_ENDINGS) or (is_data and root in ("secret", ".secret"))
+
+
+def _is_in_a_private_folder(parts):
+    if _SECRETS_FOLDERS.isdisjoint(parts):
+        return not _PRIVATE_FOLDERS.isdisjoint(parts)
+    return parts[-1].rpartition(".")[2] not in _CODE_ENDINGS or not _PRIVATE_FOLDERS.isdisjoint(parts)
+
+
+def is_private(path):
+    parts = str(path).replace("\\", "/").split("/")
+    if shell.is_windows():
+        parts = [part.partition(":")[0].rstrip(". ") for part in parts]
+    parts = [part.casefold() for part in parts]
+    return _is_in_a_private_folder(parts) or tuple(parts[-2:]) == _DOCKER_LOGIN or _is_a_private_name(parts[-1])
+
+
+def only_looks_private(path):
+    if os.path.basename(path).casefold() in _SECRETS_FOLDERS:
+        return os.path.isdir(path)
+    if not str(path).casefold().endswith(".key"):
+        return False
+    try:
+        with open(path, "rb") as file:
+            return file.read(len(_START_OF_A_KEYNOTE_FILE)) == _START_OF_A_KEYNOTE_FILE
+    except OSError:
+        return False
 
 
 def _spellings(command):

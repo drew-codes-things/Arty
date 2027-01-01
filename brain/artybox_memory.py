@@ -26,6 +26,7 @@ ALREADY_SAVED = "that fact is already saved under the same name"
 FACT_ID = re.compile(rf"[0-9a-f]{{{memory_fact_ids.ID_BYTES * 2}}}")
 QUOTED_VERSION = re.compile(r'"([A-Za-z0-9._-]{1,128})"')
 MAX_TEXT_CHARS = 2000
+MAX_BODY_BYTES = 64 * 1024
 WRITTEN_SPACES = "\n\t"
 JOINERS = "\u200c\u200d"
 WITHOUT_JOINERS = str.maketrans("", "", JOINERS)

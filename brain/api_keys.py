@@ -65,6 +65,13 @@ def home_voice_device(supplied: str) -> int | None:
     return device["id"] if device is not None and device["kind"] == devices.HOME_VOICE_KIND else None
 
 
+def is_owners_app(supplied: str) -> bool:
+    if is_main_key(supplied):
+        return True
+    device = store.active_device(devices.key_hash(supplied.removeprefix("Bearer ")))
+    return device is not None and device["kind"] == phone_link.PHONE_KIND
+
+
 def device_key_hash(supplied: str) -> str:
     token = supplied.removeprefix("Bearer ")
     return devices.key_hash(token) if token.startswith(devices.DEVICE_KEY_PREFIX) else ""

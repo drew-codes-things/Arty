@@ -1,5 +1,7 @@
+import german_reminders
 import memory_control
 import memory_facts
+import passed_on
 import plain_requests
 import policy
 import turn_limits
@@ -78,18 +80,19 @@ def request_behind(typed: list[str]) -> str:
 
 
 def request_behind_every_yes(typed: list[str]) -> str:
-    return next((text for text in reversed(typed) if not policy.is_a_go_ahead(text)), request_behind(typed))
+    return next((text for text in reversed(typed) if not (policy.is_a_go_ahead(text) or policy.is_a_german_go_ahead(text))), request_behind(typed))
 
 
-def answers_a_question_of_the_brain(messages: list[dict], asked_at: int) -> bool:
+def says_yes_to_the_brain(said: str, messages: list[dict], asked_at: int) -> bool:
     before = [message for message in messages[:asked_at] if message.get("role") in ("user", "assistant")]
-    return bool(before) and before[-1]["role"] == "assistant" and policy.asked_reason(message_text(before[-1])) is not None
+    reason = policy.asked_reason(message_text(before[-1])) if before and before[-1]["role"] == "assistant" else None
+    return reason is not None and policy.is_a_go_ahead(said) or policy.agrees_to_a_reminder(said, reason)
 
 
 def since_the_request(typed: list[str], messages: list[dict]) -> list[str]:
     asked_at = [at for at, message in enumerate(messages) if message.get("role") == "user"]
     first = len(typed) - 1
-    while first > 0 and policy.is_a_go_ahead(typed[first]) and answers_a_question_of_the_brain(messages, asked_at[first]):
+    while first > 0 and says_yes_to_the_brain(typed[first], messages, asked_at[first]):
         first -= 1
     return typed[max(first, 0):]
 
@@ -97,6 +100,8 @@ def since_the_request(typed: list[str], messages: list[dict]) -> list[str]:
 def asking_words(name: str, said: str) -> str:
     if name in MEMORY_DELETES and memory_facts.forget_ask(plain_requests.own_words(plain_requests.tidied(said)), "") is not None:
         return said
+    if name == "schedule_task" and german_reminders.names_an_order(said):
+        return "" if passed_on.is_quoted(said) else said
     kinds = RUNS_WHEN_ASKED.get(name, ())
     words = plain_requests.request_words(said, kinds, name)
     only_for_this_chat = bool(words) and "keep" in kinds and memory_control.is_chat_only(plain_requests.tidied(said))

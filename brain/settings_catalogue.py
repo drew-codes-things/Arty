@@ -487,6 +487,7 @@ SERVICES = {
     "ALERT_TOKEN": "Alerts from your own monitoring",
     "ARTY_SPEECH_ADDRESS": "Arty's speaking voice",
     "ARTY_VOICE_CHECKER_URL": "Voice check",
+    "VOICE_ID_MODEL": "Voice model for the phone",
     "BRAIN_STARFIRE_URL": "starfire",
     "CALENDAR_ICS_URLS": "Calendars to read",
     "CALENDAR_OWN_ICS_URLS": "Which of those are only your own",

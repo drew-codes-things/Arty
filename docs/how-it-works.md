@@ -67,3 +67,27 @@ only the fixed core tools.
 
 **To see whether it is used**: `ai-models` on the brain's container says whether the brain marks it, for which loaded models the
 engine keeps it, what is saved, when it was last put back and why something wasn't saved.
+
+## The Same Start During a Chat
+
+The engine can only go on from a point it saved, so a message is read again from the first word when its prompt differs early on from
+the one before. The main model's template writes the tools first, then the rules. One tool more or less therefore makes the engine read
+all the rules again. This is what can differ between two messages of a chat:
+
+| Position in the prompt | What | When it changes |
+|---|---|---|
+| 1. Fixed core tools | `use_tools` and the `always_tools` | never during a chat |
+| 2. Picked groups of tools | the groups the message needs | a message needs a group the chat hasn't shown yet |
+| 3. Persona, rules, guide of the core tools | the set-up | a question about Arty's own instructions swaps the persona for the stand-in, on purpose |
+| 4. The app's instructions, guide of the picked groups | | the app sends other instructions, or the groups change |
+| 5. Earlier messages | without their notes | the chat no longer fits the window, so the oldest ones are left out |
+| 6. The newest message | memory, date and time, phone state, looked-up facts | always, so it stands last |
+
+A group of tools stays on show for the rest of the chat, in the order it first came, also when the model unlocked it or the message is
+answered from a lookup. In that last case the tools are shown but can't be used. What the message needs goes before what the chat had, and
+`tool_budget` still holds, so a group can drop out when there are too many. Every check and approval works as before. The brain remembers
+only the names of the groups, in memory, for the last 200 chats. A private chat isn't remembered, and after a restart of the brain
+a chat may be read in full once more.
+
+The first message that needs a new group is still read in full. `mark_fixed_prompt` doesn't change that: it saves reading the
+marked start after the model was loaded, not between two messages, and with a picked group on show the tools aren't marked at all.

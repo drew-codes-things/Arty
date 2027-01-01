@@ -350,7 +350,7 @@ private fun ChatTopBar(vm: ArtyViewModel, onMenu: () -> Unit) {
 @Composable
 private fun EmptyChat(onPick: (String) -> Unit) {
     Column(
-        Modifier.fillMaxSize().padding(24.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState(), reverseScrolling = true).padding(24.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -380,7 +380,7 @@ private fun MessageList(vm: ArtyViewModel) {
     val following = rememberFollowing(chatId, listState, unfolded)
     val scope = rememberCoroutineScope()
     var isQuestionSeen by remember(chatId) { mutableStateOf(false) }
-    val isAsking = vm.thinkingSince == null && ReplySteps.waitsForAnOk(messages.lastOrNull()?.timeline)
+    val isAsking = vm.thinkingSince == null && messages.lastOrNull()?.waitsForAnOk == true
     LaunchedEffect(itemCount, chatId) {
         following.resume()
         if (itemCount > 0) listState.animateScrollToItem(itemCount - 1)
@@ -697,6 +697,7 @@ private fun InputBar(vm: ArtyViewModel) {
         PendingFiles(vm.pendingFiles, vm::removePending)
         val stats = TurnStatus.chatStats(vm.current.messages.map { it.role to it.report })
         ReplyModeSwitch(vm.replyMode, vm.thinkingAvailable, vm::chooseReplyMode, stats, beside = { LiveButton(vm) })
+        LiveNote(vm)
         Row(
             Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.Bottom,

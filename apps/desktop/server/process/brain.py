@@ -694,6 +694,7 @@ def _picker_entry(entry, name, group):
     return {"id": entry["id"], "name": name, "model": str(entry.get("model") or ""), "description": entry.get("description", ""),
             "private": entry.get("private") is True, "group": group,
             "can_think": entry["can_think"] if isinstance(entry.get("can_think"), bool) else None,
+            **({"can_watch": False} if entry.get("can_watch") is False else {}),
             **({"levels": entry["levels"]} if isinstance(entry.get("levels"), dict) else {}),
             **({"tier_label": entry["tier_label"]} if entry.get("tier_label") and isinstance(entry["tier_label"], str) else {})}
 

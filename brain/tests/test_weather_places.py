@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 for key in ("BRAIN_API_KEY", "MCPO_API_KEY"):
@@ -21,7 +22,6 @@ import connections  # noqa: E402
 import weather  # noqa: E402
 from watched_calls import setUpModule  # noqa: E402,F401
 
-DAY = date.today()
 HOME = {"place": "Little Harbour", "latitude": 52.5, "longitude": -1.5}
 EDINBURGH = {"name": "Edinburgh", "country": "United Kingdom", "latitude": 55.95, "longitude": -3.19, "timezone": "Europe/London"}
 
@@ -29,7 +29,6 @@ EDINBURGH = {"name": "Edinburgh", "country": "United Kingdom", "latitude": 55.95
 LEEDS = {"name": "Leeds", "country": "United Kingdom", "latitude": 53.8, "longitude": -1.55, "timezone": "Europe/London"}
 NEW_YORK = {"name": "New York", "country": "United States", "latitude": 40.71, "longitude": -74.01, "timezone": "America/New_York"}
 PARIS = {"name": "Paris", "country": "France", "latitude": 48.85, "longitude": 2.35, "timezone": "Europe/Paris"}
-WEEK = [DAY + timedelta(days=ahead) for ahead in range(weather.MAX_DAYS)]
 
 
 class FakeOpenMeteo:
@@ -44,24 +43,36 @@ class FakeOpenMeteo:
             self.searches.append(url)
             return {"results": self.places}
         self.forecasts.append(url)
+        today = day_in(parse_qs(urlparse(url).query)["timezone"][0])
         if self.days == 2:
             return {"current": {"temperature_2m": 4, "weather_code": 0, "wind_speed_10m": 5},
-                    "daily": {"time": [DAY.isoformat(), (DAY + timedelta(days=1)).isoformat()], "weather_code": [3, 61],
+                    "daily": {"time": [today.isoformat(), (today + timedelta(days=1)).isoformat()], "weather_code": [3, 61],
                               "temperature_2m_min": [1, 2], "temperature_2m_max": [6, 8], "precipitation_probability_max": [10, 70],
                               "wind_speed_10m_max": [9, 12]}}
-        week = WEEK[:self.days]
+        week = week_from(today)[:self.days]
         return {"current": {"temperature_2m": 4, "weather_code": 0, "wind_speed_10m": 5},
                 "daily": {"time": [day.isoformat() for day in week], "weather_code": [3] * len(week),
                           "temperature_2m_min": [1] * len(week), "temperature_2m_max": [6] * len(week),
                           "precipitation_probability_max": [10] * len(week), "wind_speed_10m_max": [9] * len(week)}}
 
 
+def day_in(zone: str) -> date:
+    return datetime.now(ZoneInfo(zone)).date()
+
+
+def week_from(today: date) -> list[date]:
+    return [today + timedelta(days=ahead) for ahead in range(weather.MAX_DAYS)]
+
+
 def searched_for(fake: FakeOpenMeteo) -> list[str]:
     return [parse_qs(urlparse(url).query)["name"][0] for url in fake.searches]
 
 
-def label_for(day: date) -> str:
-    return "Today" if day == DAY else "Tomorrow" if day == DAY + timedelta(days=1) else day.strftime("%A")
+DAY = day_in(weather.HOME_TIME_ZONE)
+
+
+def label_for(day: date, today: date = DAY) -> str:
+    return "Today" if day == today else "Tomorrow" if day == today + timedelta(days=1) else day.strftime("%A")
 
 
 class WeatherForPlaces(unittest.TestCase):
@@ -148,7 +159,7 @@ class DaysTimesAndPeopleAreNotPlaces(unittest.TestCase):
             self.assertEqual(fake.searches, [], question)
 
     def test_a_named_day_gets_that_days_forecast(self):
-        for day in WEEK:
+        for day in week_from(DAY):
             reply, _ = self.ask(f"what's the forecast for {day:%A}")
             self.assertTrue(reply.startswith(label_for(day).split(" (")[0]), (day, reply))
 
@@ -180,8 +191,10 @@ class RealPlacesStillWork(unittest.TestCase):
             return weather.answer(question, HOME), fake
 
     def test_a_town_a_city_of_two_words_and_a_capital(self):
+        in_new_york = day_in(NEW_YORK["timezone"])
+        saturday = next(day for day in week_from(in_new_york) if day.weekday() == 5)
         for question, place, label in (("weather in Leeds", LEEDS, "Today"),
-                                       ("forecast for New York on Saturday", NEW_YORK, label_for(next(d for d in WEEK if d.weekday() == 5))),
+                                       ("forecast for New York on Saturday", NEW_YORK, label_for(saturday, in_new_york)),
                                        ("rain in Paris tomorrow", PARIS, "Tomorrow"),
                                        ("weather in leeds", LEEDS, "Today")):
             reply, fake = self.ask(question, place)

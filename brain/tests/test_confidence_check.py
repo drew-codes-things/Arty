@@ -438,7 +438,7 @@ class TurnsWithSteps(unittest.TestCase):
         engine = JudgedEngine(answer, judged, steps=[*steps, tool_step(WEB_SEARCH, {"query": "battle of hastings"})])
         hub = SearchHub(result)
         with unittest.mock.patch.object(connections, "hub", hub), \
-                unittest.mock.patch.object(brain.policy, "select_tools", side_effect=lambda tools, *a, **k: tools):
+                unittest.mock.patch.object(brain.policy, "tools_of_groups", side_effect=lambda tools, *a, **k: tools):
             reply, tools, _, _ = self.turn(engine, confidence=80)
         self.assertEqual(hub.calls, [WEB_SEARCH])
         self.assertEqual(len(engine.judge_prompts), 1)
@@ -481,7 +481,7 @@ class TurnsWithSteps(unittest.TestCase):
     def test_with_the_setting_off_a_tool_turn_makes_no_judge_call(self):
         engine = JudgedEngine(WRONG_FACT, verdict("A", 1), steps=[tool_step(WEB_SEARCH, {"query": "hastings"})])
         with unittest.mock.patch.object(connections, "hub", SearchHub("No results found")), \
-                unittest.mock.patch.object(brain.policy, "select_tools", side_effect=lambda tools, *a, **k: tools):
+                unittest.mock.patch.object(brain.policy, "tools_of_groups", side_effect=lambda tools, *a, **k: tools):
             reply, _, _, _ = self.turn(engine)
         self.assertEqual(engine.judge_prompts, [])
         self.assertEqual(reply, WRONG_FACT)

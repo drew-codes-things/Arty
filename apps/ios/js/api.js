@@ -186,6 +186,7 @@ export class ArtyApi {
     return listed.map((model) => ({
       id: model.id, name: model.name || model.id, model: model.model || "", description: model.description || "",
       available: model.available !== false, label: model.label || "", private: model.private === true,
+      canWatch: model.can_watch !== false,
       canThink: typeof model.can_think === "boolean" ? model.can_think : null,
       tierWords: typeof model.tier_words === "string" ? model.tier_words : "",
       tierLabel: typeof model.tier_label === "string" ? model.tier_label : "",

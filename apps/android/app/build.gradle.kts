@@ -1,3 +1,5 @@
+import com.android.build.api.variant.FilterConfiguration.FilterType.ABI
+import com.android.build.api.variant.impl.VariantOutputImpl
 import java.util.Properties
 
 plugins {
@@ -13,6 +15,49 @@ val secrets = Properties().apply {
 }
 
 fun secret(name: String): String = "\"" + secrets.getProperty(name, "").replace("\"", "\\\"") + "\""
+
+abstract class ListeningFiles : DefaultTask() {
+    @get:InputFiles
+    abstract val models: ConfigurableFileCollection
+
+    @get:InputFiles
+    abstract val licences: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val assets: DirectoryProperty
+
+    @get:Inject
+    abstract val files: FileSystemOperations
+
+    @TaskAction
+    fun copy() {
+        files.sync {
+            into(assets)
+            into("wake") { from(models) }
+            into("licences") { from(licences) }
+        }
+    }
+}
+
+val listeningFiles = tasks.register<ListeningFiles>("listeningFiles") {
+    models.from(listOf("speech_embedding.onnx", "hey_arty.npz").map { file("../../../voice/models/hey-arty/$it") })
+    licences.from(file("../NOTICE"), file("../../../LICENSE"), file("../licences/onnxruntime-1.32.0-ThirdPartyNotices.txt"))
+}
+
+val usualProcessor = "arm64-v8a"
+val olderProcessor = "armeabi-v7a"
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(listeningFiles, ListeningFiles::assets)
+        val isRelease = variant.buildType == "release"
+        variant.outputs.filterIsInstance<VariantOutputImpl>().forEach { output ->
+            val processor = output.filters.find { it.filterType == ABI }?.identifier
+            output.enabled.set(isRelease == (processor != null))
+            if (processor != olderProcessor) output.outputFileName.set("app-${variant.flavorName}-${variant.buildType}.apk")
+        }
+    }
+}
 
 android {
     namespace = "app.arty"
@@ -72,6 +117,15 @@ android {
         }
     }
 
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include(usualProcessor, olderProcessor)
+            isUniversalApk = true
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -91,6 +145,7 @@ android {
     }
 
     packaging {
+        jniLibs.useLegacyPackaging = true
         resources.excludes += setOf("META-INF/versions/**", "META-INF/*.kotlin_module", "META-INF/LICENSE*")
     }
 }
@@ -110,6 +165,7 @@ dependencies {
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation("androidx.fragment:fragment:1.8.5")
     implementation("androidx.webkit:webkit:1.14.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
     testImplementation(kotlin("test"))
     testImplementation("org.json:json:20240303")
 }

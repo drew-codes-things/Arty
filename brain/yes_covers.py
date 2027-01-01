@@ -88,8 +88,12 @@ CAN_BE_UNDONE = ADDS_SOMETHING - {"start_background_task"}
 AN_ARTICLE = re.compile(r"(?<![\w~/.-])an? (?!(?:and|und|please|bitte)\b)(?=\w{2})", re.IGNORECASE)
 ACTS_ON_A_YES = re.compile(r"\b(?:do|go) \w+", re.IGNORECASE)
 A_PLACE = re.compile(r"\b(?:to|in|on|onto|into|from|off|auf|im|ins|zu|zur|von|aus) (?:(?:the|my|your|die|der|den|dem|mein\w*|dein\w*) )?(?P<where>(?:(?!and |und )[\w-]+ ){0,3}?(?:calendar|list|notes|reminders|tasks|kalender|\w*liste|notizen|erinnerungen|aufgaben))\b", re.IGNORECASE)
+STANDS_AT_A_PLACE = re.compile(r"(?<!\S)(?:to|into|in|inside|under|from|on|onto|at|nach|zu|aus|von|auf|unter) (?:(?:the|my|your|dem|den|der|die|das|folder|directory|ordner) )*\S+", re.IGNORECASE)
+ENDS_IN_A_PLACE = re.compile(r"((?:mv|cp|rsync|move|copy) .*\S)\s+[^-\s]\S*((?:\s+-\S+)*)\s*\Z", re.IGNORECASE)
+STARTS_WITH_A_MODE = re.compile(r"(chmod(?: -\w+)*?(?= [0-7]{3,4} | [ugoa]*[+=]| [ugoa]+-)|(?:chown|chgrp)(?: -\w+)*) \S+")
 POINTS_SOMEWHERE = re.compile(r"\b(?:to|in|on|onto|into|from|about|auf|zu|von)\b", re.IGNORECASE)
 MEANS_EVERY_THING = frozenset("both all everything every alles beide beides".split())
+MEANS_TWO_THINGS = frozenset("both beide beides".split())
 POINTS_AT_IT = MEANS_EVERY_THING | frozenset("damit it that this them those these es das sie me mich".split())
 TELLS_NOTHING_APART = frozenset("the to on in my your you and und der die den of please bitte pls now jetzt mal doch do for f\u00fcr mir me mich".split())
 IN_A_CLOCK = re.compile(r"(?<=\d):(?=\d\d(?!\d))")
@@ -157,6 +161,26 @@ def lists_every_thing(wish: str, offer: str, verbs: set[str]) -> bool:
     return True
 
 
+def files_or_one(piece: str) -> int:
+    return max(1, len(owner_named.written_paths(STANDS_AT_A_PLACE.sub("", piece))))
+
+
+def holds_more_than_two(offer: str) -> bool:
+    if offer_pieces.is_a_command(offer):
+        lines = offer_pieces.commands_in(offer)
+        if len(lines) == 1:
+            offer = "run " + STARTS_WITH_A_MODE.sub(r"\1", ENDS_IN_A_PLACE.sub(r"\1\2", lines[0]))
+        return sum(map(bool, map(str.strip, offer_pieces.pieces_of(offer)))) > 2
+    what = offer.partition(" ")[2]
+    if len(owner_named.written_paths(what)) < 2:
+        return len(things_in(offer)) > 2
+    return sum(files_or_one(piece) for piece in offer_pieces.BETWEEN_SEVERAL.split(what) if names_in(piece)) > 2
+
+
+def in_one_form_for(words: frozenset, offer: str) -> set[str]:
+    return in_one_form(words - MEANS_TWO_THINGS if holds_more_than_two(offer) else words)
+
+
 def words_for_all_of_them(said: str, offer: str) -> set[str]:
     things = things_in(offer)
     numbers = {word for word, count in offer_pieces.COUNTS.items() if count == len(things)}
@@ -165,13 +189,18 @@ def words_for_all_of_them(said: str, offer: str) -> set[str]:
 
 def says_only_all_of_them(said: str, offer: str) -> bool:
     words, counted = {*in_order(said)}, words_for_all_of_them(said, offer)
-    return bool(offer_pieces.holds_several_things(offer) and words & (in_one_form(MEANS_EVERY_THING) | counted)
-                and words <= in_one_form(POINTS_AT_IT) | TELLS_NOTHING_APART | counted)
+    return bool(offer_pieces.holds_several_things(offer) and words & (in_one_form_for(MEANS_EVERY_THING, offer) | counted)
+                and words <= in_one_form_for(POINTS_AT_IT, offer) | TELLS_NOTHING_APART | counted)
+
+
+def says_both_of_more_than_two(said: str, offer: str) -> bool:
+    words = {*in_order(said)} - orders_named(offer)
+    return holds_more_than_two(offer) and bool(words & in_one_form(MEANS_TWO_THINGS)) and words <= in_one_form(POINTS_AT_IT) | TELLS_NOTHING_APART
 
 
 def points_at_the_whole(wish: str, offer: str, orders: set[str]) -> bool:
     counted = words_for_all_of_them(wish, offer)
-    words, every, pointing = {*in_order(wish)}, in_one_form(MEANS_EVERY_THING) | counted, in_one_form(POINTS_AT_IT) | counted
+    words, every, pointing = {*in_order(wish)}, in_one_form_for(MEANS_EVERY_THING, offer) | counted, in_one_form_for(POINTS_AT_IT, offer) | counted
     if words & (pointing | TELLS_NOTHING_APART) & {*in_order(" ".join(re.sub(r".*/|\.\w+\Z", "", path) for path in owner_named.written_paths(offer)))}:
         return False
     left = words - pointing - (TELLS_NOTHING_APART - {"on"} if "off" in in_order(offer) else TELLS_NOTHING_APART)
@@ -236,7 +265,7 @@ def names_a_part(said: str, offer: str) -> bool:
 
 def gives_the_reminder_a_time(said: str, reply: str) -> bool:
     reminder = reminder_in(reply)
-    answer = offered_times.answered_with_a_time(said, reminder.when, wakes=reminder.wakes) if reminder else None
+    answer = offered_times.answered_with_a_time(said, reminder.when) if reminder else None
     return bool(answer and answer.when)
 
 

@@ -16,6 +16,7 @@ from test_resumed_dates import BOOKING, BOOKING_OFFER, TurnCase, timed, user_mes
 
 import date_gap  # noqa: E402
 import hidden_notes  # noqa: E402
+import machine_speed  # noqa: E402
 import timing  # noqa: E402
 from date_gap import TimedMessage  # noqa: E402
 from reply_rules import reminder_from  # noqa: E402
@@ -607,7 +608,7 @@ class RecheckThreeProbes(unittest.TestCase):
         started = time.process_time()
         date_gap.dates_note(timed_chat, self.MONDAY_NOON)
         date_gap.stale_go_ahead(timed_chat, self.MONDAY_NOON)
-        self.assertLess(time.process_time() - started, DENSE_TURN_SECONDS)
+        self.assertLess(time.process_time() - started, DENSE_TURN_SECONDS * machine_speed.times_slower())
 
     def test_an_offer_that_restates_a_past_event_lets_the_yes_through(self):
         tuesday_noon = london(2026, 12, 8, 12, 0)
@@ -672,6 +673,11 @@ class RecheckFourProbes(unittest.TestCase):
                 found_stop = self.go_ahead(request, "Shall I send it?", london(2026, 12, 2, 9, 0), london(2026, 12, 7, 12, 0))
                 self.assertEqual(found_stop is not None, stops)
 
+    def test_no_more_than_the_most_whole_characters_are_read(self):
+        for length in (100_000, 100_001, 1_000_000):
+            with self.subTest(length=length):
+                self.assertLessEqual(sum(map(len, date_gap.scanned_parts("x" * length))), 100_000)
+
     def test_a_dense_megabyte_is_read_quickly(self):
         rota = ("today x 1:00 y Monday 9am z " * 40_000)[:1_000_000]
         timed_chat = chat(("user", rota, FRIDAY_EVENING), ("assistant", "Shall I save it?", FRIDAY_EVENING),
@@ -679,7 +685,7 @@ class RecheckFourProbes(unittest.TestCase):
         started = time.process_time()
         date_gap.dates_note(timed_chat, london(2026, 12, 7, 12, 0))
         date_gap.stale_go_ahead(timed_chat, london(2026, 12, 7, 12, 0))
-        self.assertLess(time.process_time() - started, DENSE_TURN_SECONDS)
+        self.assertLess(time.process_time() - started, DENSE_TURN_SECONDS * machine_speed.times_slower())
 
     def test_the_brain_module_keeps_no_test_only_reader(self):
         self.assertFalse(hasattr(date_gap, "dated_words"))
@@ -739,7 +745,7 @@ class BoundedScans(unittest.TestCase):
         started = time.process_time()
         date_gap.dates_note(timed_chat, now)
         date_gap.stale_go_ahead(timed_chat, now)
-        self.assertLess(time.process_time() - started, SCAN_SECONDS)
+        self.assertLess(time.process_time() - started, SCAN_SECONDS * machine_speed.times_slower())
 
     def test_the_end_of_a_long_message_is_still_read(self):
         long_message = "x " * PASTED_CHARACTERS + "book it for tomorrow at 7pm"

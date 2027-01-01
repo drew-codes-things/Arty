@@ -147,7 +147,7 @@ class TheOutsideContentRuleAlwaysWins(unittest.TestCase):
         hub = OutsideHub([WEB_SEARCH])
         with unittest.mock.patch.object(connections, "hub", hub), \
                 unittest.mock.patch.object(connections, "http_json", side_effect=engine), \
-                unittest.mock.patch.object(brain.policy, "select_tools", side_effect=lambda tools, *args, **kwargs: tools):
+                unittest.mock.patch.object(brain.policy, "tools_of_groups", side_effect=lambda tools, *args, **kwargs: tools):
             brain.run_turn(asked("look up ticket 4412 and tell me what it says"), "Arty", thinking=True)
         return thinking_asked(engine.bodies), hub
 

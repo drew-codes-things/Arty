@@ -63,6 +63,13 @@ def _is_a_plain_test(tested, is_windows):
     return not is_windows and _PATTERN_SIGNS.isdisjoint(tested) and _is_plain_word(tested, is_windows)
 
 
+def steps(line, is_windows):
+    plain = _with_plain_letters(_LONE_BACKSLASH.sub("/", line) if is_windows else line)
+    joins = [token for token in _TOKEN.finditer(plain) if token["join"]]
+    starts, ends = [0, *(join.end() for join in joins)], [*(join.start() for join in joins), len(line)]
+    return list(zip([None, *(join["join"] for join in joins)], starts, ends))
+
+
 def words(line, is_windows=False):
     if is_windows:
         if _NET_CALL in line:

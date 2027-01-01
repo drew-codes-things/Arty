@@ -153,6 +153,28 @@ class NothingStaysBehind(TryoutTurns):
         self.assertLessEqual({"note", "list item", "deadline", "revision card", "calendar event", "reminder", "background task"}, kinds)
         self.assertNotIn("a real note", self.titles("note"))
 
+    def test_one_broken_line_or_file_record_leaves_the_rest_of_the_page(self):
+        self.chat("what do otters eat?", test=TEST_ID)
+        self.chat("first line\u2028second line", test=TEST_ID)
+        folder = tryout_places.folder_of(self.mark())
+        [log] = (folder / tryout_places.CONVERSATIONS).glob("*.jsonl")
+        whole = log.read_text(encoding="utf-8")
+        files = folder / tryout_places.FILES
+        for name, meta in (("whole", '{"name": "otters.pdf"}'), ("broken", "{}")):
+            (files / name).mkdir()
+            (files / name / "meta.json").write_text(meta, encoding="utf-8")
+        for broken in ("[]", "3", "null", '"text"', '{"user": "half', "[" * 100_000):
+            with self.subTest(broken=broken[:20]):
+                log.write_text(f"{broken}\n{whole}", encoding="utf-8")
+                (files / "broken" / "meta.json").write_text(broken, encoding="utf-8")
+                self.assertEqual(self.titles("chat message"), ["what do otters eat?", "first line\u2028second line"])
+                self.assertEqual(self.titles("file"), ["broken", "otters.pdf"])
+                self.assertEqual(self.titles("left out"), ["1 broken line of a chat"])
+        log.write_text(f"[]\n{whole}3\n", encoding="utf-8")
+        self.assertEqual(self.titles("left out"), ["2 broken lines of a chat"])
+        log.write_text(whole, encoding="utf-8")
+        self.assertEqual(self.titles("left out"), [])
+
     def test_the_quick_words_that_skip_the_model_are_kept_apart_too(self):
         before = self.live_snapshot()
         for said in ("remind me in 5 minutes to feed the cat", "add milk to my shopping list", "remember that my sister is called Zoe",

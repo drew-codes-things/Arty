@@ -153,7 +153,6 @@ HEDGE_REASON = "What you just drafted sits on the fence. Pick one side and give 
 DRIFT_REASON = "What you just drafted is a general summary, not about the newest message in the room."
 TOPIC_DRIFT_REASON = "What you just drafted goes back to the room's opening topic instead of the newest messages."
 PARAPHRASE_REASON = room_voice.PARAPHRASE_NOTE
-MEMBER_SPOKEN_KINDS = (room_text.CHAT, room_text.COUNCIL)
 FIRST_DRAFT_REASONS = (TOPIC_DRIFT_REASON, PARAPHRASE_REASON, OPENER_REASON)
 REWRITE_REASONS = (REPEAT_REASON, OPENER_REASON, SEARCH_TALK_REASON, HEDGE_REASON, DRIFT_REASON,
                    TOPIC_DRIFT_REASON, PARAPHRASE_REASON)
@@ -948,7 +947,7 @@ def answered_turn(messages: list, turn: RoomTurn) -> RoomReply:
     written = "" if room_text.is_pass(reply.answer) else reply.answer
     is_gentle_talk = reply.is_talk and (turn.is_gentle or danger == crisis_look.DESPAIR)
     begun = turn.help_line.in_front(written) if turn.help_line else written
-    begun = chat_only.with_the_gentle_words(begun, room_config(connections.load_config()).get("crisis_help")) if is_gentle_talk else begun
+    begun = chat_only.with_the_gentle_words(begun, ROOM_CRISIS_HELP) if is_gentle_talk else begun
     answer = help_in_a_room(messages, danger, begun) if danger else begun or reply.answer
     needs_the_line = is_gentle_talk or reply.is_talk and may_need_the_line(written, turn)
     return replace(reply, answer=f"{answer.rstrip()}\n\n{only_talks.LINE}" if needs_the_line else answer)
@@ -989,7 +988,7 @@ def danger_heard(messages: list, turn: RoomTurn) -> str:
 
 
 def start_the_line(turn: RoomTurn, line: help_first.LineFirst, messages: list, level: str) -> None:
-    if turn.say_first and crisis.adds_the_help(level, messages, room_config(connections.load_config()).get("crisis_help")):
+    if turn.say_first and crisis.adds_the_help(level, messages, ROOM_CRISIS_HELP):
         turn.help_line = line
         line.start()
 
@@ -1022,7 +1021,7 @@ def level_found(turn: RoomTurn, look: crisis_look.Look) -> str:
 
 
 def help_in_a_room(messages: list, danger: str, written: str = "") -> str:
-    return crisis.with_help(written, danger, messages, room_config(connections.load_config()).get("crisis_help"))
+    return crisis.with_help(written, danger, messages, ROOM_CRISIS_HELP)
 
 
 def is_said_by_me(message: dict) -> bool:
@@ -1034,9 +1033,9 @@ def messages_since_my_last(messages: list) -> list:
     return messages[last_mine + 1:]
 
 
-def screened_for_crisis(messages: list, kind: str, crisis_help: str | None) -> tuple[str, str] | None:
+def screened_for_crisis(messages: list, crisis_help: str | None) -> tuple[str, str] | None:
     trimmed = room_safety.check(text_to_screen(joined_messages(messages)), crisis_help)
-    if trimmed and trimmed[0] == "self_harm" or kind not in MEMBER_SPOKEN_KINDS:
+    if trimmed and trimmed[0] == "self_harm":
         return trimmed
     newer = joined_messages(messages_since_my_last(messages), trims=False)
     if not newer:
@@ -1053,7 +1052,7 @@ def is_still_wrong(reasons: list[str], answer: str) -> bool:
 
 def answer_for_turn(messages: list, turn: RoomTurn) -> RoomReply:
     config = room_config(room_models.applied(connections.load_config()), turn.kind, turn.app_most)
-    if declined := screened_for_crisis(messages, turn.kind, config.get("crisis_help")):
+    if declined := screened_for_crisis(messages, config.get("crisis_help")):
         kind_declined, reply = declined
         log.info("declined a %s request from the room", kind_declined)
         return RoomReply(reply, [f"safety_{kind_declined}"])

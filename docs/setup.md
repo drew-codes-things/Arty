@@ -662,6 +662,7 @@ is not set (Proxmox, Uptime Kuma, Nextcloud, PufferPanel, Arty's PC) simply says
 | `KEY_PROXY_PLAIN_HTTP` | `/srv/ai/secrets/homelab.env` | Optional: comma-separated plain http addresses the [key proxy](keys.md#the-key-proxy) may send a key to |
 | `CALENDAR_TIMEZONE` | `/srv/ai/secrets/brain.env` | Your calendar's time zone |
 | `ARTY_VOICE_CHECKER_URL` | `/srv/ai/secrets/brain.env` | Optional: your own service that helps compare drafts with your writing voice (see [Writing voice](API.md#writing-voice)); off when empty |
+| `VOICE_ID_MODEL` | `/srv/ai/secrets/brain.env` | Optional: the folder of the voice model that the [voice assistant](../voice/README.md#only-the-taught-voice-off-unless-asked-for) uses, or a copy of it on the brain's machine. The Android app can then fetch the model for "Only my voice"; without it the app says there is none |
 | `HOMELAB_NAMES` | `/srv/ai/secrets/brain.env` | Comma-separated names of your Proxmox host and guests: a message naming one gets the server status looked up first |
 | `OUTBOUND_KNOWN_HOSTS` | `/srv/ai/secrets/brain.env` | Comma-separated extra hosts the outbound request watch treats as known services, on top of the ones the brain is set up to use (see [API.md](API.md#outbound-request-watch)) |
 | `OUTBOUND_LOG` | `/srv/ai/secrets/brain.env` | Where the outbound request watch writes its log (default `/srv/ai/brain/state/outbound.log`) |

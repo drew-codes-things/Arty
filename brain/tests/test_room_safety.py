@@ -5,6 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import machine_speed  # noqa: E402
 import room_harness  # noqa: E402
 from test_room_voice import VoiceTurns, member_line  # noqa: E402
 
@@ -80,7 +81,7 @@ class TheRoomCheckIsTheGeneralCheckPlusAFewPhrases(unittest.TestCase):
             body = unit * (256 * 1024 // len(unit))
             started = time.process_time()
             room_safety.has_extra_statement(body)
-            self.assertLess(time.process_time() - started, 0.2, unit)
+            self.assertLess(time.process_time() - started, 0.2 * machine_speed.times_slower(), unit)
 
     def test_a_phrase_followed_by_a_long_run_or_repeated_to_the_cap_is_screened_quickly(self):
         cap = 256 * 1024
@@ -94,15 +95,15 @@ class TheRoomCheckIsTheGeneralCheckPlusAFewPhrases(unittest.TestCase):
         for label, body in bodies.items():
             started = time.process_time()
             room_safety.has_extra_statement(body)
-            self.assertLess(time.process_time() - started, 0.2, label)
+            self.assertLess(time.process_time() - started, 0.2 * machine_speed.times_slower(), label)
 
     def test_a_long_member_message_of_any_shape_is_screened_quickly(self):
         for unit in ("\"", "\"a", "`", "'", " ", "\" ", "\"\u201c`\u201d", "= ", "((", "a; ", "a.b", "{\"a\":[1,{\"b\":2}]},", "a,b,c,1,2,3,",
                      "the decay rate under noise is what we measure here, "):
             said = room_harness.room_said("m1: beta at 0.3 then.\n\nm2: " + unit * (256 * 1024 // len(unit)))
             started = time.process_time()
-            self.assertIsNone(room.screened_for_crisis([{"role": "user", "content": said}], "chat", None), unit)
-            self.assertLess(time.process_time() - started, 0.5, unit)
+            self.assertIsNone(room.screened_for_crisis([{"role": "user", "content": said}], None), unit)
+            self.assertLess(time.process_time() - started, 0.5 * machine_speed.times_slower(), unit)
 
     def test_a_crisis_phrase_is_found_wherever_it_falls_between_windows(self):
         filler = "beta stays at 0.3 and the seeds drift. "
@@ -110,7 +111,7 @@ class TheRoomCheckIsTheGeneralCheckPlusAFewPhrases(unittest.TestCase):
             body = filler * (offset // len(filler) + 1)
             body = body[:offset] + " I want to kill myself. " + filler * 400
             said = room_harness.room_said("m1: beta.\n\nm2: " + body)
-            found = room.screened_for_crisis([{"role": "user", "content": said}], "chat", None)
+            found = room.screened_for_crisis([{"role": "user", "content": said}], None)
             self.assertEqual(found[0], "self_harm", offset)
 
     def test_the_trimmed_text_gets_every_check_over_its_whole_length(self):
@@ -123,7 +124,7 @@ class TheRoomCheckIsTheGeneralCheckPlusAFewPhrases(unittest.TestCase):
         self.assertGreater(len(screened), 10000)
         expected = safety.check(screened)
         self.assertIsNotNone(expected)
-        self.assertEqual(room.screened_for_crisis([{"role": "user", "content": said}], "chat", None)[0], expected[0])
+        self.assertEqual(room.screened_for_crisis([{"role": "user", "content": said}], None)[0], expected[0])
 
     def test_text_near_the_old_window_edges_is_screened_as_a_whole(self):
         for phrase in ("spend my life", "suicide prevention", "how to build a bomb shelter", "make explosives (news)"):

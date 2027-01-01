@@ -271,7 +271,7 @@ class StudySessionsWaitForTheYesWhateverTheBrainSendsBack(unittest.TestCase):
                 unittest.mock.patch.object(connections, "http_json", side_effect=engine), \
                 unittest.mock.patch.object(brain.models, "budget_for", return_value=0), \
                 unittest.mock.patch.object(brain.models, "find", return_value=None), \
-                unittest.mock.patch.object(brain.policy, "select_tools", side_effect=lambda tools, *a, **k: tools), \
+                unittest.mock.patch.object(brain.policy, "tools_of_groups", side_effect=lambda tools, *a, **k: tools), \
                 unittest.mock.patch.object(agent_loop, "current_context", return_value=""), \
                 unittest.mock.patch.object(agent_loop, "run_native_safely", side_effect=fake_native):
             brain.run_agent(config, state, run=brain.AgentRun())

@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from process.tools import computer, plain_line
 from test_private_files_in_commands import ASKS, REFUSED, RUNS, gate, home, needs_git, on_platform
 
+pytestmark = pytest.mark.usefixtures("all_of_home_has_a_yes")
+
 needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 MADE_UP = "made-up-secret"
 PRIVATE_PLACES = ["proj/.env", "[x]/.env", "[id]/app/.env", "@(x)/.env", "My Files/.env", ".ssh/id_rsa", ".netrc", "moved/voice_print.json",
@@ -160,7 +162,6 @@ ping example.com
 where.exe python
 Test-Path proj
 mkdir proj\new
-copy proj\README.md Documents
 git status
 git -C proj diff
 cd proj; git status
@@ -249,6 +250,7 @@ gci proj -Recurse | sls made
 gci proj | foreach OpenText | foreach ReadToEnd
 sls made proj\*
 findstr made proj\*
+copy proj\README.md Documents
 Copy-Item -Recurse proj C:\x
 powershell -c "ls"
 cmd /c dir

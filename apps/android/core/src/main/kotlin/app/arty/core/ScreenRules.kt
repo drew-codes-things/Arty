@@ -7,6 +7,10 @@ data class AppFacts(
     val keepsPasswords: Boolean = false,
     val isAStoreOrSettings: Boolean = false,
     val isABrowser: Boolean = false,
+    val offersAVpn: Boolean = false,
+    val opensOtherComputers: Boolean = false,
+    val managesTheDevice: Boolean = false,
+    val provesIdentity: Boolean = false,
 ) {
     val shownLabel: String get() = ScreenList.shown(label).take(MOST_SHOWN)
 
@@ -101,10 +105,16 @@ class ScreenRules(private val ownPackage: String, private val ticked: Collection
         app.packageName.isBlank() -> "I can't tell which app that is."
         app.packageName == ownPackage || OWN_APP.containsMatchIn(app.packageName) -> "I never work my own app."
         app.isAStoreOrSettings || SYSTEM_PACKAGES.containsMatchIn(app.packageName) -> "I never work app stores or Android's settings, permission and install screens."
-        app.takesPayments || app.keepsPasswords || MONEY_OR_SECRETS.containsMatchIn(app.packageName) || MONEY_OR_SECRETS_NAMES.containsMatchIn(app.label) ->
+        app.takesPayments || app.keepsPasswords || BANKS_WITHOUT_THE_WORD.containsMatchIn(app.packageName) || MONEY_OR_SECRETS.containsMatchIn(app.packageName) || MONEY_OR_SECRETS_NAMES.containsMatchIn(app.label) ->
             "${app.shownLabel} looks like a bank, payment, password or sign-in code app, and I never work those."
+        app.managesTheDevice || app.provesIdentity || app.opensOtherComputers || (app.offersAVpn && !app.isABrowser) ||
+            NEVER_WORKED.containsMatchIn(app.packageName) || NEVER_WORKED_NAMES.containsMatchIn(app.label) || NEVER_WORKED_WHOLE_NAMES.matches(app.label.trim()) ->
+            "${app.shownLabel} looks like a government, tax, identity, credit score, insurance, pension, investing, private vault, terminal, remote control, VPN or " +
+                "device management app, and I never work those."
         else -> null
     }
+
+    fun losingTheirTick(apps: List<AppFacts>): Set<String> = apps.filter { it.packageName in ticked && whyItCannotBeTicked(it) != null }.map { it.packageName }.toSet()
 
     fun isStillOpening(packages: Set<String>, app: AppFacts): Boolean =
         packages.isEmpty() || (ownPackage in packages && (packages - ownPackage - app.packageName).isEmpty())
@@ -130,6 +140,27 @@ class ScreenRules(private val ownPackage: String, private val ticked: Collection
         private val MONEY_OR_SECRETS_NAMES = Regex(
             """\b(\w*bank|banking|banco|banque|sparkasse|wallet|\w*pay|paypal|payments?|credit|crypto|finance|money|passwords?|keepass\w*|1pass\w*|lastpass|nordpass|""" +
                 """proton pass|passkeys?|authenticator|2fa|otp)\b""", RegexOption.IGNORE_CASE)
+        internal val BANKS_WITHOUT_THE_WORD = Regex(
+            """\.bofa|wellsfargo|citimobile|capitalone|\.pnc\.|\.usaa\.|navyfederal|(^|\.)truist(\.|$)|\.rbs\.|\.ing\.|rabomobiel|comdirect|\.dkb\.|\.bbva|lacaixa|\.bunq|onedebit|""" +
+                """discoverfinancial|\.sofi\.|\.nordea|unicredit|intesasanpaolo|pkobp""", RegexOption.IGNORE_CASE)
+        internal val NEVER_WORKED = Regex(
+            """(^|\.)(gov|gob|gouv|govt|bund)(\.|$)|hmrc|(?<!syn)tax(?!i|o)|steuer(?!ung)|belastingdienst|impots|digid|mitid|ausweis|mobywatel|onelogin|nhsonline|\.yoti\.|hrblock|""" +
+                """clearscore|creditscore|experian|equifax|transunion|schufa|insur|versicherung|verzeker|assurance|assicura|seguros|aviva|allianz|geico|statefarm|""" +
+                """(?<!sus)pension|retirement|invest(?!ig)|trading(?!card)|traderepublic|freetrade|degiro|vanguard|webull|(^|\.)schwab(\.|$)|ledger\.live|trezor|blockchain|bitpanda|""" +
+                """vault|applock|keepsafe|lockmypix|securefolder|hidephoto|privatephoto|hld\.anzenbokusu|flatfish\.cal|hideitpro|kii\.safe|netqin\.ps|""" +
+                """calculator[._]?(?:hide|hidden|lock|secret|private|privacy|safe)|(?:hide|hidden|(?<![bc])lock|secret|private|privacy|safe)[._]?calculator|""" +
+                """termux|terminal|connectbot|juicessh|termius|(^|[._])ssh|shizuku|magisk|userland|""" +
+                """teamviewer|anydesk|rustdesk|remotedesktop|\.rdc(\.|$)|vnc|splashtop|airdroid|limelight|steamlink|vpn|wireguard|tailscale|zerotier|psiphon|torproject|""" +
+                """companyportal|clouddpc|airwatch|mobileiron|maas360|hexnode""", RegexOption.IGNORE_CASE)
+        internal val NEVER_WORKED_NAMES = Regex(
+            """\b(hmrc|gov\.uk|irs2go|\w*(?<!syn)tax(?:es)?|elster|\w*steuer(?:erklärung)?|belastingdienst|impots|impôts|digid|mitid|\w*ausweis\w*|mobywatel|digital id|e-id|(?-i:\w*eID|(?!Eid)[Ee][Ii][Dd])|id\.me|one login|nhs app|yoti|h&r block|""" +
+                """clearscore|experian|equifax|transunion|schufa|\w*insurance|\w*versicherung(?:en)?|verzekering(?:en)?|assurances?|assicurazion[ei]|seguros?|aviva|allianz|geico|state farm|""" +
+                """pension\w*|retirement|invest(?:ing|ments?|or)?|stocks|trading(?! cards?)|trade republic|freetrade|degiro|vanguard|webull|schwab|bitcoin|ledger live|trezor|""" +
+                """\w*vault|app ?lock\w*|keepsafe|secure folder|(?:private|secret|hide) (?:photos?|pictures|videos|gallery|files|space|album)|hidden (?:photos?|videos|gallery|files|space|album)|""" +
+                """calculator\W+(?:(?:\w+\W+)*(?:hide|hidden|lock|secret)|private|privacy|safe)|(?:hide|hidden|lock|secret|private|privacy|safe)\W+calculator|""" +
+                """terminal|termux|ssh|shizuku|magisk|teamviewer|anydesk|rustdesk|remote (?:desktop|support|access|pc)|vnc|splashtop|airdroid|steam link|""" +
+                """\w*vpn|wireguard|tailscale|zerotier|company portal|device policy)\b""", RegexOption.IGNORE_CASE)
+        internal val NEVER_WORKED_WHOLE_NAMES = Regex("admiral|progressive|plum|shares|eid", RegexOption.IGNORE_CASE)
     }
 }
 

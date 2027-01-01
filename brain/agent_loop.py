@@ -7,6 +7,7 @@ import time
 import urllib.error
 import uuid
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 
 import address_check
 import agreed_time
@@ -19,6 +20,8 @@ import beside_files
 import browser_apps
 import browser_sight
 import busy_voice
+import chat_groups
+import calendar_feed
 import chat_only
 import click_rules
 import code_check
@@ -36,6 +39,7 @@ import example_checks
 import file_loss
 import fixed_start
 import fresh_answer
+import german_reminders
 import held_actions
 import helper_jobs
 import later_queue
@@ -53,6 +57,7 @@ import memory_guard
 import memory_control
 import memory_recall
 import offer_pieces
+import offered_times
 import online_calls
 import online_models
 import online_replies
@@ -72,6 +77,7 @@ import kept_origin
 import named_note
 import new_asking
 import remote_tools
+import reminder_card
 import reply_steps
 import small_talk
 import thinking_choice
@@ -721,12 +727,16 @@ class AgentTurn:
     lacked_tools: bool = False
     split: split_turn.SplitTurn | None = None
     only_shown: list = field(default_factory=list)
+    shown_before: tuple[str, ...] | None = None
+    tools_on_hand: list = field(default_factory=list)
+    looked_up_names: frozenset = frozenset()
     pc: pc_pause.Place = field(default_factory=pc_pause.Place)
     is_unproven: bool = False
     is_chat_only: bool = False
     asks_for_a_deed: bool = False
     is_yes_used: bool = False
     is_offer_used: bool = False
+    offer_used_at: datetime | None = None
     offer_steps_never_started: dict[str, bool] = field(default_factory=dict)
     has_an_unknown_end: bool = False
     scheduled: tuple[dict, ...] = ()
@@ -1316,7 +1326,8 @@ def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
     turn = AgentTurn(
         config=config, state=state, run=run, messages=messages, context=context, requested=requested, toolless=toolless,
         instructions=seen, history=history, all_tools=all_tools,
-        core_tools=core_tools_shown_to(config, tools_on_hand), hidden=hidden_tools(config),
+        core_tools=core_tools_shown_to(config, tools_on_hand), hidden=hidden_tools(config), shown_before=chat_groups.shown_before(messages),
+        tools_on_hand=tools_on_hand, looked_up_names=frozenset(tool_names(tools_on_hand)) - frozenset(tool_names(all_tools)),
         request_text=request_text, rules=rules, max_rounds=max_tool_rounds(config, run.background),
         tool_log=list(looked_up[0]), steps_this_turn=steps_this_turn,
         client_names={tool["function"]["name"] for tool in run.client_tools or []}, last_request=last_request, asked=asked,
@@ -1336,6 +1347,7 @@ def start_turn(config: dict, state: dict, run: AgentRun) -> AgentTurn:
     turn.revision_offered = (revision_plan.offered_in(texts_from_the_request(history))
                              or revision_plan.declines_an_offer(own_words, reply_before_the_request(messages)))
     hold_an_unknowable_request(turn, own_words, earlier_requests(state, messages))
+    offer_the_home(turn)
     steer_the_request(turn)
     plan_a_move(turn)
     turn.split = split_for(turn)
@@ -1611,7 +1623,7 @@ def add_turn_notes(config: dict, run: AgentRun, history: list, messages: list, l
         stays_home = not content_rules.is_remote(config.get("model", ""))
         dates = date_gap.turn_note(local_zone(config)) if stays_home else ""
         said_first = quick_first.turn_note()
-        scene = config.get(live_camera.SCENE_NOTE, "")
+        scene = config.get(live_camera.SCENE_NOTE) or config.get(live_camera.WITHOUT_A_LOOK, "")
         online_sharing.allow(said_first, "" if stays_home else scene)
         context = current_context(config, recall_words(messages))
         recalled = recalled_words(context)
@@ -1842,7 +1854,7 @@ def prompt_before_the_reply(config: dict, messages: list, groups: list, run: Age
     turn = AgentTurn(
         config=config, state={}, run=run, messages=messages, context={}, requested=set(groups), toolless=toolless, instructions=instructions,
         history=[{"role": "system", "content": instructions}, *map(without_the_mark, messages)],
-        all_tools=all_tools, core_tools=core_tools_shown_to(config, all_tools), hidden=[],
+        all_tools=all_tools, core_tools=core_tools_shown_to(config, all_tools), hidden=[], shown_before=chat_groups.shown_before(messages),
         request_text=" ".join(beside_files.said_or_shown(m) for m in messages if m.get("role") == "user")[-2000:], rules={}, max_rounds=1, tool_log=[], steps_this_turn=[],
         client_names={tool["function"]["name"] for tool in run.client_tools or []}, last_request="", asked="", think=None, shown_thinking=None, chat_approved=None,
         is_unproven=is_unproven, is_chat_only=is_chat_only, withheld=withheld_from(is_unproven))
@@ -1909,6 +1921,8 @@ def agent_round(turn: AgentTurn, round_number: int) -> dict | None:
         search_for_the_model(turn)
     usable = offered_tools(turn, round_number)
     body = request_body(turn, shown_tools(turn, usable))
+    if turn.core_tools:
+        chat_groups.note(groups_shown(turn, adds_groups=bool(usable)))
     turn.state["prefix"] = prefix_for_side_jobs(turn, body)
     if not (turn.run.background or turn.run.room):
         body = crisis_look.before_the_answer(body, turn.state["prefix"])
@@ -2005,24 +2019,39 @@ def tools_for_a_remote_model(turn: AgentTurn) -> list:
     return remote_tools.picked(turn.all_tools, turn.asked, "\n".join(typed_by_user(turn)[-2:-1]))
 
 
-def offered_tools(turn: AgentTurn, round_number: int) -> list:
-    if turn.is_closing or online_replies.refuses_tools(turn.config["model"], turn.had_its_tools_refused):
-        return []
+def tools_with_the_looked_up_ones(turn: AgentTurn) -> list:
+    if not turn.looked_up_names:
+        return turn.all_tools
+    names = {*tool_names(turn.all_tools), *turn.looked_up_names}
+    return [tool for tool in turn.tools_on_hand if tool["function"]["name"] in names]
+
+
+def groups_shown(turn: AgentTurn, adds_groups: bool) -> list[str]:
+    request_text, requested = (turn.request_text, turn.requested) if adds_groups else ("", set())
+    return policy.picked_groups(tools_with_the_looked_up_ones(turn), turn.config, request_text, requested, turn.shown_before or ())
+
+
+def tools_for_the_request(turn: AgentTurn, groups: list[str] | None = None) -> list:
     is_remote = content_rules.is_remote(turn.config["model"])
+    on_hand = turn.all_tools if groups is None else tools_with_the_looked_up_ones(turn)
     tools = tools_for_a_remote_model(turn) if is_remote else \
-        policy.select_tools(turn.all_tools, turn.config, turn.request_text, turn.requested)
-    if len(tools) < len(turn.all_tools) and not is_remote:
+        policy.tools_of_groups(on_hand, turn.config, groups_shown(turn, adds_groups=True) if groups is None else groups)
+    if len(tools) < len(on_hand) and not is_remote:
         tools = [policy.use_tools_definition(turn.config)] + tools  # first: it never changes, so it stays cached
         tools = tools + [tool for tool in turn.all_tools if tool is picture_making.CHANGE_TOOL_DEFINITION or tool is phone.SCREEN_TOOL_DEFINITION]
     tools = [tool for tool in tools if tool["function"]["name"] not in turn.withheld]
     if turn.run.client_tools and not turn.toolless:
         tools = tools + [tool for tool in turn.run.client_tools if tool["function"]["name"] in turn.client_names]
+    return tools
+
+
+def offered_tools(turn: AgentTurn, round_number: int) -> list:
+    if turn.is_closing or online_replies.refuses_tools(turn.config["model"], turn.had_its_tools_refused):
+        return []
     keeps_tools = turn.run.keeps_tools_after_lookups and not turn.code_checked
     if turn.answer_from_lookups and not keeps_tools and (round_number == 0 or turn.code_checked):
-        tools = []
-    if turn.code_rewrites:
-        tools = []
-    return tools
+        return []
+    return [] if turn.code_rewrites else tools_for_the_request(turn)
 
 
 def core_tools_shown_to(config: dict, tools: list) -> list:
@@ -2030,9 +2059,12 @@ def core_tools_shown_to(config: dict, tools: list) -> list:
 
 
 def shown_tools(turn: AgentTurn, tools: list) -> list:
-    core = tool_names(turn.core_tools)
-    turn.only_shown = [name for name in core if name not in tool_names(tools)]
-    return [*turn.core_tools, *(tool for tool in tools if tool["function"]["name"] not in core)]
+    core, offered = tool_names(turn.core_tools), tool_names(tools)
+    if core and turn.shown_before is not None:
+        tools = tools_for_the_request(turn, groups_shown(turn, adds_groups=bool(tools)))
+    shown = [*turn.core_tools, *(tool for tool in tools if tool["function"]["name"] not in core)]
+    turn.only_shown = [name for name in tool_names(shown) if name not in offered]
+    return shown
 
 
 def request_part_of(turn: AgentTurn) -> str:
@@ -2472,6 +2504,19 @@ def nudge_to_use_tools(turn: AgentTurn, tools: list, answer: str):
     send_back(turn, answer, NOTHING_DONE_NOTE.format(nudge=tool_guide.nudge_tools(tool_guide.offered_names(tools))))
 
 
+def wants_a_change_at_home(turn: AgentTurn) -> bool:
+    return home_assistant.asks_to_change_a_device(private_saves.request_behind(list(own_words(turn))))
+
+
+def asks_about_the_home(turn: AgentTurn) -> bool:
+    return wants_a_change_at_home(turn) or home_assistant.asks_about_a_device("".join(own_words(turn)[-1:]))
+
+
+def offer_the_home(turn: AgentTurn) -> None:
+    if home_assistant.CHANGES in tool_names(turn.all_tools) and asks_about_the_home(turn):
+        turn.requested.add(home_assistant.TOOL_GROUP)
+
+
 def plays_at_tools(turn: AgentTurn, tools: list, answer: str) -> bool:
     room_turn_without_tools = turn.run.room and not tools
     return turn.is_chat and not turn.nudged and not room_turn_without_tools and bool(PRETEND_TOOLS.search(answer))
@@ -2570,6 +2615,8 @@ def act_on_calls(turn: AgentTurn, message: dict, calls: list) -> dict | None:
         return settled
     if any(unplanned := [refused_by_the_plan(turn, *call_parts(call)) for call in calls]):
         return refuse_what_was_read(turn, message, calls, unplanned)
+    if any(lacking := [what_a_call_lacks(turn, call) for call in calls]):
+        return refuse_calls_lacking_something(turn, message, calls, lacking)
     if standing := pc_pause.standing(turn, [call_parts(call)[0] for call in calls]):
         turn.add({"role": "assistant", "content": message.get("content") or "", "tool_calls": calls})
         return kept_off_the_pc(turn, calls, standing) or look_at_the_pc_again(turn)
@@ -2846,6 +2893,7 @@ def usual_or_auto_ask(turn: AgentTurn, name: str, arguments: dict, usual: str | 
         return card_after_a_fix(name, arguments)
     asked = auto_ask.reason(name, arguments, now, usual)
     card = turn.split.card(name, arguments, now, asked) if turn.split else asked
+    card = auto_ask.in_the_words_for(name, card)
     return auto_ask.with_what_was_seen(card, policy.seen_as(name, arguments, turn.context), policy.told_first(name, arguments, turn.context))
 
 
@@ -2864,7 +2912,7 @@ def native_hold(turn: AgentTurn, name: str, arguments: dict) -> str | None:
 
 def is_asked_here(turn: AgentTurn, reason: str, always_asks: bool = False) -> bool:
     return always_asks or turn.approvals or auto_ask.is_auto_ask(reason) or plugin_inputs.is_card(reason) or leak_guard.asks(reason) \
-        or policy.is_about_the_switch(reason)
+        or reminder_card.is_card(reason) or policy.is_about_the_switch(reason)
 
 
 def keep_calls_refused(turn: AgentTurn, message: dict, calls: list, refused: list[bool]) -> dict | None:
@@ -2918,10 +2966,15 @@ def place_of_the_request(turn: AgentTurn) -> int:
     return max(at for at, message in enumerate(turn.messages) if message.get("role") == "user")
 
 
+def says_a_yes_of_a_kind(turn: AgentTurn) -> bool:
+    said, offer = answer_to_an_offer(turn), yes_covers.offer_in(question_just_before(turn.messages))
+    return bool(short_yes.LED_BY_A_YES.match(said)) or yes_covers.says_both_of_more_than_two(said, offer)
+
+
 def offer_to_ask_again(turn: AgentTurn, name: str, arguments: dict, reply: str) -> str:
     now, usual = situation(turn), usual_approval_reason(turn, name, arguments)
     has_its_own_card = turn.is_unproven or usual or auto_ask.action_to_ask_about(name, arguments, replace(now, question_before=""))
-    if has_its_own_card or short_yes.LED_BY_A_YES.match(answer_to_an_offer(turn)) or not auto_ask.is_no_yes_to_the_offer(name, arguments, now):
+    if has_its_own_card or says_a_yes_of_a_kind(turn) or not auto_ask.is_no_yes_to_the_offer(name, arguments, now):
         return ""
     is_what_was_offered = yes_covers.is_named(name, arguments, yes_covers.Answered(reply), now.looks)
     return yes_covers.offer_answered(name, arguments, reply) if is_what_was_offered else ""
@@ -2956,10 +3009,18 @@ def words_of_a_line(line: str) -> tuple[str, str]:
     return " ".join(sorted(owner_named.from_the_top([word for word in words if not word.startswith("-")]))), " ".join(sorted(word for word in words if word.startswith("-")))
 
 
+def when_it_is(turn: AgentTurn, when: str) -> str:
+    try:
+        return str(calendar_feed.parse_when(offered_times.in_english(when), turn.offer_used_at)) if turn.offer_used_at else when
+    except (ValueError, OverflowError):
+        return when
+
+
 def what_it_does(turn: AgentTurn, name: str, arguments: dict) -> str:
     line = arguments.get("command") or arguments.get("text")
     if not line or name not in owner_named.RUNS_A_COMMAND | {owner_named.OPENS_A_PROGRAM, owner_named.TYPES_TEXT}:
-        return auto_ask.call_key(name, str(sorted(arguments.items())).casefold())
+        meant = {**arguments, yes_covers.WHEN: when_it_is(turn, str(arguments[yes_covers.WHEN]))} if yes_covers.WHEN in arguments else arguments
+        return auto_ask.call_key(name, str(sorted(meant.items())).casefold())
     words, options = words_of_a_line(str(line))
     offered = {options for order in offer_pieces.commands_in(yes_covers.offer_in(question_just_before(turn.messages))) if words_of_a_line(order)[0] == words
                for options in words_of_a_line(order)[1:]}
@@ -2980,7 +3041,7 @@ def has_run_on_this_yes(turn: AgentTurn, name: str, arguments: dict) -> bool:
 def offer_run_before(turn: AgentTurn) -> dict | None:
     if turn.is_offer_used:
         return None
-    turn.is_offer_used = True
+    turn.is_offer_used, turn.offer_used_at = True, date_gap.now_in(local_zone(turn.config)).replace(tzinfo=None)
     offered = date_gap.turn_messages()[-2:-1]
     sent = offered[0].sent if offered and offered[0].role == "assistant" else None
     answered_at = place_of_the_request(turn)
@@ -3026,10 +3087,25 @@ def ask_before_other_apps_change_things(turn: AgentTurn, message: dict, calls: l
     return spent_already(turn, card)
 
 
+def german_reminder_card(turn: AgentTurn, name: str, arguments: dict) -> str | None:
+    if name != yes_covers.REMINDS or turn.run.background:
+        return None
+    requests = private_saves.request_behind_every_yes(typed_by_user(turn)), turn.asked
+    return reminder_card.card(arguments) if any(map(german_reminders.needs_a_card, requests)) else None
+
+
+def is_left_to_the_reminder_card(turn: AgentTurn, name: str, arguments: dict) -> bool:
+    newest = next((message for message in reversed(turn.messages) if message.get("role") == "user"), {})
+    if name != yes_covers.REMINDS or who_typed.is_someone_elses(newest):
+        return False
+    is_what_the_yes_was_for = turn.chat_approved is not None and is_covered_by_the_yes(turn, turn.chat_approved, [(name, arguments)])
+    return is_what_the_yes_was_for or german_reminder_card(turn, name, arguments) is not None
+
+
 def usual_approval_reason(turn: AgentTurn, name: str, arguments: dict) -> str | None:
     if name in NATIVE_TOOLS:
         unnamed = named_note.reason(arguments, situation(turn)) if name == named_note.TOOL else None
-        return unnamed or policy.native_reason(name, arguments, turn.context, turn.rules, turn.config)
+        return unnamed or german_reminder_card(turn, name, arguments) or policy.native_reason(name, arguments, turn.context, turn.rules, turn.config)
     return plugin_card(turn, name, arguments) or policy_card(turn, name, arguments)
 
 
@@ -3090,6 +3166,25 @@ def refuse_calls_holding_private_text(turn: AgentTurn, message: dict, calls: lis
     turn.keep_groups()
     names = [(call.get("function") or {}).get("name") or "" for call, holds in zip(calls, held) if holds]
     return turn.outcome("done", answer=stop_answer(turn, names))
+
+
+def what_a_call_lacks(turn: AgentTurn, call: dict) -> list[str]:
+    name, arguments = call_parts(call)
+    if goes_to_the_app(turn, call) or not was_offered(turn, name) \
+            or private_saves.needs_a_request(name, turn.run.task) and private_saves.refusal(name, typed_since_the_request(turn), turn.run.task):
+        return []
+    return tool_arguments.lacks_for_a_card(*as_it_would_run(turn, name, arguments))
+
+
+def refuse_calls_lacking_something(turn: AgentTurn, message: dict, calls: list, lacking: list) -> dict | None:
+    names = [call_parts(call)[0] for call in calls]
+    record_refused_step(turn, message, calls, [written_calls.missing_arguments_note(name, needed) if needed else SIBLING_OF_A_LACKING_CALL
+                                               for name, needed in zip(names, lacking)])
+    log.info("not asking about %d tool call(s) without what they need (refused step %d)", sum(map(bool, lacking)), turn.refused_steps)
+    if not refused_too_often(turn):
+        return None
+    turn.keep_groups()
+    return turn.outcome("done", answer=stop_answer(turn, [name for name, needed in zip(names, lacking) if needed]))
 
 
 def tool_beyond_a_remote_model(turn: AgentTurn, name: str) -> str:
@@ -3309,11 +3404,11 @@ def run_tool_call(turn: AgentTurn, call: dict, calls: list) -> dict | None:
         record_tool_result(turn, name, arguments, NotRun(later_queue.NOT_RUN_LATER))
         return None
     fits = is_readable(call) and arguments == written and has_what_it_needs(name, arguments)
-    is_known = was_offered(turn, name) or name in tool_names(turn.core_tools)
+    is_known = was_offered(turn, name) or name in tool_names(turn.core_tools) or name in turn.only_shown
     model_levels.note_call(turn.config["model"], is_broken=not (fits and is_known))
     if not was_offered(turn, name):
         log.warning("the model called %s, which it wasn't offered this turn; not run", name)
-        is_looked_up = name in tool_names(turn.core_tools)
+        is_looked_up = name in tool_names(turn.core_tools) or name in turn.only_shown
         record_tool_result(turn, name, arguments, NotRun(
             ALREADY_LOOKED_UP if is_looked_up else written_calls.missing_tool_note([name], offered_names(turn))))
         return None
@@ -3335,7 +3430,8 @@ def run_tool_call(turn: AgentTurn, call: dict, calls: list) -> dict | None:
         record_tool_result(turn, name, arguments, NotRun(repeated_calls.ALREADY_MADE))
         return None
     if private_saves.needs_a_request(name, turn.run.task):
-        if refused := private_saves.refusal(name, typed_since_the_request(turn), turn.run.task) or refusal_of_a_used_request(turn, name, arguments):
+        refused = private_saves.refusal(name, typed_since_the_request(turn), turn.run.task) or refusal_of_a_used_request(turn, name, arguments)
+        if refused and not is_left_to_the_reminder_card(turn, name, arguments):
             log.warning("the model called %s in a private chat where nobody asked for it; not run", name)
             record_tool_result(turn, name, arguments, NotRun(refused))
             return None
@@ -3464,6 +3560,9 @@ def carried_out(turn: AgentTurn, call: dict, calls: list, name: str, arguments: 
         return None, wait_for_approval(turn, held, call, calls, [(name, arguments)])
     if held and is_asked_here(turn, held):
         agree_to_the_address(turn, name, arguments)
+    if german_reminder_card(turn, name, arguments) and (too_long := reminder_card.why_no_yes_is_possible(arguments)):
+        turn.keep_groups()
+        return None, turn.outcome("done", answer=too_long)
     if name in NATIVE_TOOLS and (held := native_hold(turn, name, arguments)) \
             and holds_for_approval(turn, held, [(name, arguments)], background_holds=False):
         if smaller := smaller_step(turn, name, arguments):
@@ -3580,15 +3679,14 @@ def talk_about_a_schedule(turn: AgentTurn) -> agreed_time.Talk:
 
 def asked_to_schedule(turn: AgentTurn) -> bool:
     talk = talk_about_a_schedule(turn)
-    if SCHEDULE_REQUEST.search(turn.asked) or agreed_time.time_in_the_answer(talk):
+    if german_reminders.names_an_order(turn.asked) or SCHEDULE_REQUEST.search(german_reminders.RUNNING_BELL.sub("", turn.asked)) or agreed_time.time_in_the_answer(talk):
         return True
     says_yes = short_yes.is_a_yes_to_anything(turn.asked) or talk.yes_to is not None and bool(talk.yes_to.reply)
     return says_yes and bool(OFFERED_A_SCHEDULE.search(talk.offered.reply) or agreed_time.reminder_offered(talk))
 
 
 def shows_a_card_for_a_remark(turn: AgentTurn, name: str, arguments: dict) -> bool:
-    has_said_yes = bool(short_yes.LED_BY_A_YES.match(answer_to_an_offer(turn)))
-    return has_said_yes and auto_ask.is_no_yes_to_the_offer(name, arguments, situation(turn)) and asks_first(turn, name, arguments)
+    return says_a_yes_of_a_kind(turn) and auto_ask.is_no_yes_to_the_offer(name, arguments, situation(turn)) and asks_first(turn, name, arguments)
 
 
 def offered_names(turn: AgentTurn) -> list[str]:
@@ -3772,22 +3870,35 @@ def question_just_before(messages: list) -> str:
     return message_text(before[-1]) if before and before[-1].get("role") == "assistant" else ""
 
 
-def has_read_outside_the_home(turn: AgentTurn, arguments: dict) -> bool:
-    now = auto_ask.looking_at(arguments, situation(turn))
+def has_read_outside_the_home(turn: AgentTurn, arguments: dict, prepared: app_actions.Prepared) -> bool:
+    before = situation(turn)
+    recent = tuple(name for name in before.recent_tools if name not in home_assistant.TOOLS)
+    now = auto_ask.looking_at(arguments, replace(before, recent_tools=recent))
     read = [name for name in now.names() if name not in home_assistant.TOOLS]
     read_apart = [source for source in turn.split.sources if source.label != turn_sources.HOME_NAMES] if turn.split else []
-    return bool(read_apart or now.follows_a_recent_chat or turn_sources.outside_kinds(read, turn.rules))
+    takes_it_from_a_recent_chat = now.follows_a_recent_chat and not says_yes_to_the_card_just_shown(turn, prepared)
+    return bool(read_apart or takes_it_from_a_recent_chat or turn_sources.outside_kinds(read, turn.rules))
+
+
+def says_yes_to_the_card_just_shown(turn: AgentTurn, prepared: app_actions.Prepared) -> bool:
+    if policy.covers(auto_ask.action_on(turn.chat_approved), auto_ask.action_on(prepared.card)):
+        return True
+    return policy.is_plain_approval(own_request(turn)) and home_assistant.is_offered_in(prepared.needs_own_words, question_just_before(turn.messages))
 
 
 def is_the_owners_own_request(turn: AgentTurn, prepared: app_actions.Prepared) -> bool:
     said = own_request(turn)
     if said not in own_words(turn)[-1:]:
         return False
-    if policy.covers(auto_ask.action_on(turn.chat_approved), auto_ask.action_on(prepared.card)):
-        return True
     if policy.is_plain_approval(said):
-        return home_assistant.is_offered_in(prepared.needs_own_words, question_just_before(turn.messages))
-    return home_assistant.is_asked_for(prepared.needs_own_words, said)
+        return says_yes_to_the_card_just_shown(turn, prepared)
+    return says_yes_to_the_card_just_shown(turn, prepared) or home_assistant.is_asked_for(prepared.needs_own_words, said)
+
+
+def why_a_device_stays_as_it_is(turn: AgentTurn, prepared: app_actions.Prepared, has_read_outside: bool) -> str:
+    if app_actions.others_take_part(turn.config):
+        return home_assistant.NOT_NAMED_TO_OTHERS
+    return home_assistant.why_not(prepared.needs_own_words, has_read_outside)
 
 
 def is_a_mail_to_the_owner(turn: AgentTurn, name: str, arguments: dict) -> bool:
@@ -3828,9 +3939,9 @@ def run_app_action(turn: AgentTurn, call: dict, calls: list, name: str, argument
     if isinstance(prepared, str):
         return prepared, None
     can_do_harm = bool(prepared.needs_own_words)
-    has_read_outside = can_do_harm and has_read_outside_the_home(turn, arguments)
+    has_read_outside = can_do_harm and has_read_outside_the_home(turn, arguments, prepared)
     if has_read_outside or can_do_harm and not is_the_owners_own_request(turn, prepared):
-        return reply_steps.failed(home_assistant.why_not(prepared.needs_own_words, has_read_outside)), None
+        return reply_steps.failed(why_a_device_stays_as_it_is(turn, prepared, has_read_outside)), None
     card = with_auto_ask(turn, name, said_by_the_model, prepared.card)
     asked_about = [(name, app_actions.with_what_it_acts_on(arguments, prepared.acts_on))]
     if holds_for_approval(turn, card, asked_about, background_holds=False, always_asks=can_do_harm):
@@ -4130,6 +4241,7 @@ HELD_CALLS_NOT_MADE = ("I stopped there without making my {calls} call{plural}: 
                        "private instructions, which I never write, send or run.")
 STEPS_THAT_WORKED = " Before that, these steps did run: {steps}."
 ASK_FOR_THE_WORDS = message_source.ASKED_FOR_THE_WORDS
+SIBLING_OF_A_LACKING_CALL = f"{written_calls.NOTHING_HAPPENED} another call in this step was made without what it needs, so none of the step ran.)"
 SIBLING_OF_A_REFUSED_CALL = (f"{written_calls.NOTHING_HAPPENED} another call in this step isn't possible here, so none of the step ran. "
                              "Make this call again on its own if it is still needed.)")
 NOTHING_SENT = "Okay, I haven't sent anything."

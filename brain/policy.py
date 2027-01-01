@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import unicodedata
+from collections.abc import Sequence
 from urllib.parse import urlparse, urlsplit
 
 import click_rules
@@ -44,6 +45,9 @@ APPROVAL_START = (r"yes|yep|yeah|yup|ok|okay|sure|go ahead|go for it|do it|appro
                   r"publish it|please do")
 APPROVAL_MORE = APPROVAL_START + r"|please|thanks|thank you|and|now|fine|sounds good|absolutely|definitely"
 PLAIN_APPROVAL = re.compile(rf"\W*(?:{APPROVAL_START})(?:\W+(?:{APPROVAL_MORE}))*\W*", re.IGNORECASE)
+GERMAN_APPROVAL = re.compile(r"\W*(?:ja|mache? das)(?:\W+(?:ja|mache? das|bitte|danke))*\W*", re.IGNORECASE)
+HALF_READ_REMINDER = "setting a reminder from a sentence I may not have understood in full: "
+REMINDER_CARDS = (HALF_READ_REMINDER, "using schedule task with ")
 COMMAND_TOOLS = {"workspace__run_command": "command", "workspace__open_app": "command", "workspace__type_text": "text"}
 PAGE_ACTIONS = {"workspace__browser_click", "workspace__browser_type", "workspace__browser_press", "workspace__browser_upload",
                 "workspace__browser_download"}
@@ -171,6 +175,14 @@ def phone_app_refusal(names: list[str], is_ticked: bool) -> str | None:
 
 def is_a_go_ahead(text: str) -> bool:
     return bool(PLAIN_APPROVAL.fullmatch(short_yes.plain_words(text))) or short_yes.says_to_send_now(text)
+
+
+def is_a_german_go_ahead(text: str) -> bool:
+    return GERMAN_APPROVAL.fullmatch(short_yes.plain_words(text)) is not None
+
+
+def agrees_to_a_reminder(said: str, reason: str | None) -> bool:
+    return reason is not None and reason.startswith(REMINDER_CARDS) and is_a_german_go_ahead(said)
 
 
 def is_plain_approval(text: str) -> bool:
@@ -916,9 +928,9 @@ def approved_reason(messages: list[dict], text_of, is_about_sending: bool = Fals
     if len(chat) < 2 or chat[-1].get("role") != "user" or chat[-2].get("role") != "assistant":
         return None
     said = text_of(chat[-1])
-    if not (is_a_go_ahead(said) if is_about_sending else is_plain_approval(said)):
-        return None
-    return asked_reason(text_of(chat[-2]))
+    reason = asked_reason(text_of(chat[-2]))
+    is_a_yes = is_a_go_ahead(said) if is_about_sending else is_plain_approval(said)
+    return reason if is_a_yes or agrees_to_a_reminder(said, reason) else None
 
 
 def asked_reason(said: str) -> str | None:
@@ -1066,24 +1078,35 @@ def named_and_grouped(gone: list[str], kept: list[str], config: dict, requested_
     return named, grouped
 
 
-def select_tools(all_tools: list[dict], config: dict, request_text: str, requested_groups: set[str]) -> list[dict]:
+def picked_groups(all_tools: list[dict], config: dict, request_text: str, requested_groups: set[str], shown_before: Sequence[str] = ()) -> list[str]:
     budget = int(config.get("tool_budget", 0))
     if budget <= 0 or len(all_tools) <= budget:
-        return all_tools
+        return []
     groups = config.get("tool_groups", {})
-    always = [tool for tool in all_tools if matches(tool["function"]["name"], config.get("always_tools", []))]
-    chosen_names = {tool["function"]["name"] for tool in always}
-    order = list(groups)
-    picked = {}
-    for group in wanted_groups(config, request_text, requested_groups):
-        members = [tool for tool in all_tools if tool["function"]["name"] not in chosen_names and matches(tool["function"]["name"], groups[group].get("tools", []))]
-        if group not in requested_groups and len(always) + sum(map(len, picked.values())) + len(members) > budget:
+    names = [tool["function"]["name"] for tool in all_tools]
+    chosen = {name for name in names if matches(name, config.get("always_tools", []))}
+    wanted, picked = wanted_groups(config, request_text, requested_groups), []
+    for group in dict.fromkeys([*wanted, *(group for group in shown_before if group in groups)]):
+        members = {name for name in names if matches(name, groups[group].get("tools", []))} - chosen
+        if group not in requested_groups and len(chosen) + len(members) > budget:
             continue
-        picked[group] = members
-        chosen_names.update(tool["function"]["name"] for tool in members)
+        picked.append(group)
+        chosen |= members
     # Score decides which groups fit; the list itself keeps one fixed order, so the model's cached
     # prompt (the tools are near its start) stays valid up to the first group that differs.
-    return always + [tool for group in order for tool in picked.get(group, [])]
+    return [group for group in shown_before if group in picked] + [group for group in groups if group in picked and group not in shown_before]
+
+
+def tools_of_groups(all_tools: list[dict], config: dict, groups: list[str]) -> list[dict]:
+    if not 0 < int(config.get("tool_budget", 0)) < len(all_tools):
+        return all_tools
+    patterns = [config.get("always_tools", []), *(config["tool_groups"][group].get("tools", []) for group in groups)]
+    selected = {tool["function"]["name"]: tool for wanted in patterns for tool in all_tools if matches(tool["function"]["name"], wanted)}
+    return list(selected.values())
+
+
+def select_tools(all_tools: list[dict], config: dict, request_text: str, requested_groups: set[str]) -> list[dict]:
+    return tools_of_groups(all_tools, config, picked_groups(all_tools, config, request_text, requested_groups))
 
 
 def use_tools_definition(config: dict) -> dict:

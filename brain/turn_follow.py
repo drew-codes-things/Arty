@@ -2,13 +2,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import allow_cards
+import cut_text
 import store
 import turn_records
 
 FOLLOW = "follow"
 EARLIER_MESSAGES = 40
 EARLIER_CHARS = 40_000
-ASKED_CHARS = 8_000
+ASKED_CHARS = 200_000
 SAID_IN_A_CHAT = ("user", "assistant")
 
 
@@ -35,7 +36,7 @@ def earlier_words(messages: list, text_of: Callable[[dict], str]) -> tuple:
 def pick_up(turn_id: str, chat_id: str, began_on: str, messages: list, text_of: Callable[[dict], str]) -> PickUp | None:
     if not turn_id or not chat_id or messages[-1].get("role") != "user":
         return None
-    return PickUp(turn_id, chat_id, began_on, text_of(messages[-1])[:ASKED_CHARS], earlier_words(messages[:-1], text_of))
+    return PickUp(turn_id, chat_id, began_on, cut_text.within(text_of(messages[-1]), ASKED_CHARS), earlier_words(messages[:-1], text_of))
 
 
 def listed(records: turn_records.TurnRecords) -> list[dict]:

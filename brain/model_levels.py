@@ -310,9 +310,9 @@ def save_check_up(model: str, digest: str, scores: dict[str, float], now: float,
         slipped = {feature for feature, count in (slips_before or {}).items() if _slips[slip_key(model, feature)] > count}
         for feature, before in (levels_before or {}).items():
             has_dropped = LEVELS.index(levels_now[feature]) < LEVELS.index(before)
-            only_the_wait_ended = (earlier.get(TIME_RAN_OUT) is True and earlier.get(BROKE_TOO_MANY_CALLS) is not True
-                                   and feature not in slipped)
-            if has_dropped and not only_the_wait_ended:
+            the_low_result_counted = TIME_RAN_OUT in earlier
+            dropped_by_itself = the_low_result_counted and earlier.get(BROKE_TOO_MANY_CALLS) is not True and feature not in slipped
+            if has_dropped and not dropped_by_itself:
                 levels[feature] = lower(levels[feature], levels_now[feature])
             if raises_nothing:
                 levels[feature] = lower(levels[feature], before)

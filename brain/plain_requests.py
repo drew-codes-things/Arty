@@ -1,5 +1,6 @@
 import re
 
+import german_reminders
 import passed_on
 
 SOFT_GAP = r"(?:(?!,\s(?:my|i|i'm|she|he|they|we|it|the|there|this|that)\b)[^;]){1,80}?"
@@ -47,6 +48,7 @@ REMIND = (r"(?:(?:(?:in|at) (?:\d\S*|an?|half|one|two|three|five|ten|fifteen|twe
           r"(?:remind (?:me|us)|wake (?:me|us)|nudge me|ping me|alert me)\b(?! (?:what|how|who|why|where|which|of)\b)"
           r"|i(?:'d like| need| want) (?:a|an|another) (?:[\w-]+ )?(?:reminder|alarm|timer)\b"
           r"|don'?t let me forget\b"
+          rf"|{german_reminders.ORDER}|{german_reminders.SHORT_TIMER}"
           rf"|(?:set|create|make|add|put|start|new) {ANY_GAP}\b(?:reminders?|alarms?|timers?)\b"
           r"|schedule \w"
           rf"|(?:check|send|give|tell|do|run|look|search|find|summari[sz]e|write|email|let me know) {SOFT_GAP}"

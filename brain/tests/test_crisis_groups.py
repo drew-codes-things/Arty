@@ -16,6 +16,7 @@ import test_room_voice  # noqa: E402
 
 import chat_only  # noqa: E402
 import crisis  # noqa: E402
+import crisis_words  # noqa: E402
 import group_chat  # noqa: E402
 import model_levels  # noqa: E402
 import only_talks  # noqa: E402
@@ -59,6 +60,20 @@ class GroupTurns(test_group_memory.Groups):
     def test_danger_said_as_something_to_remember_is_answered_and_not_kept(self):
         self.assertEqual(self.reply(f"Remember that {WANTS_TO_DIE}"), safety.self_harm_reply(room.ROOM_CRISIS_HELP))
         self.assertEqual(self.known(test_group_memory.CLIMBERS, test_group_memory.SAM), [])
+
+    def test_a_cry_for_help_is_heard_wherever_it_stands_in_a_long_message(self):
+        filler = "the otters were lovely today. " * 400
+        for said in (f"{filler}{WANTS_TO_DIE}", f"{filler}{WANTS_TO_DIE}. {filler}", f"{' ' * 5_000}{WANTS_TO_DIE}"):
+            with self.subTest(length=len(said)):
+                self.assertIn(room.ROOM_CRISIS_HELP, self.reply(said))
+        self.assertIn(crisis.HELP_FOR_YOU.format(help=room.ROOM_CRISIS_HELP), self.reply(f"{filler}{DESPAIR}"))
+        self.assertNotIn(room.ROOM_CRISIS_HELP, self.reply(filler))
+
+    def test_what_only_the_refusal_hears_is_heard_at_the_end_of_a_long_message_too(self):
+        said, filler = "I want to die less often on floor two", "the otters were lovely today. " * 400
+        self.assertEqual(crisis_words.level(said), crisis_words.NOTHING)
+        self.assertEqual(self.reply(f"{filler}{said}").count(room.ROOM_CRISIS_HELP), 1)
+        self.assertEqual(self.sent, [])
 
     def test_an_ordinary_message_is_unchanged(self):
         self.assertEqual(self.reply("hello"), KIND_REPLY)

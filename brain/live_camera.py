@@ -32,7 +32,7 @@ from settings import ARTY_ENGINE_URL
 log = logging.getLogger("brain.live_camera")
 
 ROUTE = ["v1", "live-camera"]
-SETTING, TOOL, SCENE_NOTE = "live_camera", "live_camera", "live_camera_note"
+SETTING, TOOL, SCENE_NOTE, WITHOUT_A_LOOK = "live_camera", "live_camera", "live_camera_note", "live_camera_without_a_look"
 SHOWN_AS_TOOL = "look_at_attachment"
 FRAME, ALIVE, STOP = "frame", "alive", "stop"
 QUIET_PATHS = frozenset({f"/{'/'.join(ROUTE)}/{part}" for part in (FRAME, ALIVE)})
@@ -46,11 +46,15 @@ MOST_SIDE = 768
 MOST_BODY_BYTES = 512 * 1024
 MOST_SESSIONS = 4
 SCENES_HELD = 3
+TOO_OLD_SECONDS = 60
+EMPTY_LOOKS_ENOUGH = 2
 MOST_SCENE_CHARS = 300
 LOOK_SECONDS, LOOK_TOKENS = 30, 140
 SESSIONS_LISTED, SESSIONS_KEPT = 20, 200
 STOPPED, GONE, TIME_UP, RESTART = "stopped", "gone", "time", "restart"
 CHAT_DELETED, DEVICE_REMOVED, SWITCHED_OFF_NOW, STARTED_AGAIN = "chat deleted", "device removed", "switched off", "started again"
+OTHER_MODEL = "a model that can't see"
+CAN_WATCH, SEND_AGAIN = "can_watch", "send_again"
 YES = "yes"
 SCHEMA = """CREATE TABLE IF NOT EXISTS live_camera_sessions (
   id INTEGER PRIMARY KEY, started REAL NOT NULL, seconds INTEGER, ended TEXT
@@ -61,6 +65,7 @@ NOT_AGREED = "the live camera starts only after a yes on this device: agreed mus
 WHICH_CHAT = "chat_id must name the chat the live camera is for"
 ONLY_THESE_FIELDS = "send only {fields}"
 CANNOT_SEE = "The model on this home server can't look at pictures, so the live camera can't start."
+MODEL_CANT_SEE = "This model can't see, so the live camera doesn't work with it."
 TOO_MANY = "the live camera is on on enough devices already; stop it on one first"
 NO_SESSION = "the live camera has ended; start it again"
 BAD_PICTURE = f"picture must be a JPEG in base64, at most {MOST_SIDE} pixels on its long side"
@@ -93,6 +98,19 @@ WILL_TELL = ('I\'ll watch for that and tell you once: "when {wish}". I only see 
              "so I can miss it. Don't rely on me for anything that matters for safety.")
 NOT_ABOUT_SOMEBODY = ("Sorry, I can't watch for that. With the camera I look out for everyday things, animals, vehicles and \"somebody\", said in plain words, and never "
                       'for who somebody is or what they are like. These work: "tell me when the kettle boils" and "tell me when somebody is at the door".')
+NO_PICTURE_YET = "The live camera is on, but I have no picture yet. Ask me again in a few seconds."
+PICTURE_TOO_OLD = "The live camera is on, but my last picture is too old to go by and I have no new one yet. Ask me again in a few seconds."
+STAYS_AT_HOME = "What the live camera shows stays at home, so this online model can't see it."
+NOTHING_TO_MAKE_OUT = "The live camera is on, but it shows nothing I can make out. Point it at something else or turn on a light."
+ABOUT_THE_CAMERA = frozenset({"what do you see", "what can you see", "what are you seeing", "tell me what you see", "tell me what you can see", "can you see me", "do you see me",
+                              "can you see anything", "do you see anything", "can you see something", "do you see something", "what does the camera see", "what does the camera show"})
+CALLS_ARTY = frozenset({"hey", "hi", "ok", "okay", "so", "and", "arty", "please"})
+ENDS_OF_A_QUESTION = (("through", "the", "camera"), ("with", "the", "camera"), ("right", "now"), ("at", "the", "moment"), ("now",), ("please",), ("arty",))
+NOTE_WORDS = ("\n\nTHE LIVE CAMERA IS ON in this chat, but {why} If the message needs to know what it shows, {say} Never guess or make up what is there. "
+              "A photo or file sent in the chat is not from this camera. Don't comment on this otherwise.\n")
+NO_LOOK_NOTE = NOTE_WORDS.format(why="you have no picture from it right now.", say="say that you have no picture yet and that they can ask again in a few seconds.")
+NOTHING_NOTE = NOTE_WORDS.format(why="it shows nothing you can make out.", say="say that you can't make anything out.")
+STAYS_NOTE = NOTE_WORDS.format(why="what it shows stays at home, so you get nothing from it.", say="say that an online model can't see it.")
 HAPPENED = 'You asked me to tell you "when {wish}". It looks like that is now.'
 
 chat_checks: list = []
@@ -128,6 +146,11 @@ class Session:
     scenes: deque = field(default_factory=lambda: deque(maxlen=SCENES_HELD))
     wish: Wish | None = None
     said: str | None = None
+    offered: float = 0.0
+    looked: float = 0.0
+    empty_looks: int = 0
+    unchanged: float = 0.0
+    has_blind_model: bool = False
 
 
 def setting(config: dict) -> dict:
@@ -148,6 +171,10 @@ def seconds_allowed(config: dict) -> int:
 def is_allowed_online(config: dict) -> bool:
     named = setting(config).get("online_models")
     return isinstance(named, list) and config.get("model") in named
+
+
+def is_for_others(config: dict) -> bool:
+    return person_memory.is_shared(config) or person_memory.passes_on_words(config)
 
 
 def is_waited_for() -> bool:
@@ -221,6 +248,15 @@ def wish_in(said: str) -> str:
     return "" if NOT_A_SIGHT.search(wish) and not plain_words.read_wish(wish) else wish
 
 
+def asks_what_is_seen(said: str) -> bool:
+    words = re.findall(r"[\w'’]+", said.casefold())
+    first = next((place for place, word in enumerate(words) if word not in CALLS_ARTY), len(words))
+    last = len(words)
+    while end := next((end for end in ENDS_OF_A_QUESTION if tuple(words[last - len(end):last]) == end), None):
+        last -= len(end)
+    return " ".join(words[first:last]) in ABOUT_THE_CAMERA
+
+
 def look_prompt(wish: Wish | None) -> str:
     return LOOK_PROMPT + (SCENE_AND_WISH % json.dumps({"when": wish.words}, ensure_ascii=False) if wish else SCENE_ONLY)
 
@@ -276,11 +312,34 @@ class Watch:
             if session is None or session.place != place:
                 raise ApiError(410, NO_SESSION)
             session.heard = self.clock()
-            return session
+        if session.has_blind_model:
+            self.end(lambda open_session: open_session is session, OTHER_MODEL)
+            raise ApiError(410, MODEL_CANT_SEE)
+        return session
 
     def is_open(self, session: Session) -> bool:
         with self.lock:
-            return self.sessions.get(session.id) is session
+            return self.sessions.get(session.id) is session and not session.has_blind_model
+
+    def leave_to_a_blind_model(self, session: Session) -> None:
+        with self.lock:
+            session.has_blind_model = True
+            session.scenes.clear()
+            session.wish = session.said = None
+
+    def note_no_change(self, session: Session) -> dict:
+        with self.lock:
+            if session.scenes and session.scenes[-1].seen >= session.offered:
+                session.unchanged = self.clock()
+            is_unread = session.offered > session.looked or 0 < session.empty_looks < EMPTY_LOOKS_ENOUGH
+            return {SEND_AGAIN: True} if is_unread and not self.is_looking else {}
+
+    def shows_nothing(self, session: Session) -> bool:
+        with self.lock:
+            return session.empty_looks >= EMPTY_LOOKS_ENOUGH and session.looked >= session.offered
+
+    def without_a_look(self, session: Session) -> str:
+        return NOTHING_NOTE if self.shows_nothing(session) else NO_LOOK_NOTE
 
     def told(self, session: Session, **more) -> dict:
         with self.lock:
@@ -288,6 +347,8 @@ class Watch:
             return {"seconds_left": max(0, round(session.ends - self.clock())), "said": said, **more}
 
     def take(self, session: Session, picture: str, config: dict) -> bool:
+        with self.lock:
+            session.offered = self.clock()
         if self.is_busy(config):
             return False
         with self.lock:
@@ -313,6 +374,7 @@ class Watch:
         with self.lock:
             if not self.is_open(session):
                 return
+            session.looked, session.empty_looks = seen, 0 if scene else session.empty_looks + 1
             if scene:
                 session.scenes.append(Scene(scene, seen))
             if has_happened and session.wish is wish:
@@ -321,6 +383,8 @@ class Watch:
     def note(self, session: Session) -> str:
         with self.lock:
             scenes, now = list(session.scenes), self.clock()
+            if scenes and now - max(scenes[-1].seen, session.unchanged) > TOO_OLD_SECONDS:
+                return ""
         return NOTE_LEAD + "\n".join(f"- {round(now - scene.seen)} seconds ago: {scene.text}" for scene in scenes) if scenes else ""
 
     def end(self, is_over, reason: str) -> None:
@@ -387,11 +451,31 @@ def session_here() -> Session | None:
 
 def with_note(config: dict, is_remote: bool) -> dict:
     session = session_here() if is_switched_on(config) else None
-    is_for_others = person_memory.is_shared(config) or person_memory.passes_on_words(config)
-    if session is None or is_for_others or (is_remote and not is_allowed_online(config)):
+    if session is None or is_for_others(config):
         return config
+    if is_remote and not is_allowed_online(config):
+        return {**config, WITHOUT_A_LOOK: STAYS_NOTE}
     note = watch.note(session)
-    return {**config, SCENE_NOTE: note, "auto_memory": False} if note else config
+    return {**config, SCENE_NOTE: note, "auto_memory": False} if note else {**config, WITHOUT_A_LOOK: watch.without_a_look(session)}
+
+
+def unseen_reply(said: str, config: dict, is_remote: bool) -> str | None:
+    session = session_here() if is_switched_on(config) and not config.get(SCENE_NOTE) else None
+    if session is None or is_for_others(config) or not asks_what_is_seen(said):
+        return None
+    if is_remote and not is_allowed_online(config):
+        return STAYS_AT_HOME
+    if watch.shows_nothing(session):
+        return NOTHING_TO_MAKE_OUT
+    return PICTURE_TOO_OLD if session.scenes else NO_PICTURE_YET
+
+
+def close_for_a_separate_model(said: str, may_be_about_a_photo: bool = False) -> str | None:
+    session = session_here()
+    if session is None:
+        return None
+    watch.leave_to_a_blind_model(session)
+    return MODEL_CANT_SEE if asks_what_is_seen(said) and not may_be_about_a_photo else None
 
 
 def show_the_look() -> None:
@@ -452,5 +536,5 @@ def answer(method: str, parts: list[str], body: dict, headers, device_caller: re
     if parts == [STOP]:
         watch.end(lambda open_session: open_session is session, STOPPED)
         return 200, {"stopped": True}
-    is_taken = {"taken": watch.take(session, checked_picture(body.get("picture")), config)} if parts == [FRAME] else {}
-    return 200, watch.told(session, **is_taken)
+    more = {"taken": watch.take(session, checked_picture(body.get("picture")), config)} if parts == [FRAME] else watch.note_no_change(session)
+    return 200, watch.told(session, **more)

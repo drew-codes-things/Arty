@@ -1,4 +1,4 @@
-const CACHE = "arty-ios-v55";
+const CACHE = "arty-ios-v56";
 const SHELL = [
   "./", "index.html", "app.css", "manifest.webmanifest",
   "js/answerguard.js", "js/api.js", "js/app.js", "js/approvecomputer.js", "js/appupdate.js", "js/artybox.js", "js/authorise.js", "js/branches.js", "js/cardpager.js", "js/chat.js", "js/checkins.js", "js/computers.js", "js/confidence.js", "js/confidencesetting.js", "js/connection.js", "js/connectionfields.js", "js/conversations.js", "js/dom.js", "js/extraruntimes.js", "js/forgetask.js", "js/heldwatch.js", "js/hiddentext.js", "js/homedevices.js", "js/homevoicepage.js", "js/jobanswers.js", "js/laterpage.js", "js/links.js", "js/live.js", "js/livecamera.js", "js/manage.js", "js/markdown.js", "js/memory.js", "js/memoryedit.js", "js/memorylive.js", "js/memoryorigin.js", "js/memorytext.js", "js/memorytextpage.js", "js/messagestamp.js",

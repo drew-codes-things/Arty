@@ -234,6 +234,19 @@ class Transcript(unittest.TestCase):
         self.assertEqual(len(events[0]["text"]), remote_sessions.MAX_TEXT_CHARS)
         self.assertNotIn("secret", events[0])
 
+    def test_what_is_left_out_of_a_long_text_is_said_in_its_last_line(self):
+        whole, long = "y" * remote_sessions.MAX_TEXT_CHARS, "rm -r old\n" + "x" * 20_000
+        self.sessions.add_events(LAPTOP, self.session_id, [
+            {"type": "assistant", "text": whole}, {"type": "permission", "request_id": "q1", "tool": "Bash", "text": long}])
+        read = self.sessions.events(PHONE, self.session_id, 0, 0)
+        shown = read["events"][1]["text"]
+        kept, _, said = shown.rpartition("\n")
+        self.assertEqual(read["events"][0]["text"], whole)
+        self.assertTrue(long.startswith(kept))
+        self.assertEqual(said, f"({len(long) - len(kept):,} more characters are left out here.)")
+        self.assertEqual(len(shown), remote_sessions.MAX_TEXT_CHARS)
+        self.assertEqual(read["session"]["waiting_for"][0]["text"], shown)
+
     def test_only_the_newest_events_are_kept_and_a_late_reader_is_told(self):
         with unittest.mock.patch.object(remote_sessions, "MAX_EVENTS_KEPT", 3):
             self.sessions.add_events(LAPTOP, self.session_id, [{"type": "assistant", "text": str(n)} for n in range(5)])

@@ -1,4 +1,5 @@
 import errno
+import functools
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import uuid
 from pathlib import Path
 
 from process.config import DATA_ROOT, write_private
+from process.tools import shell
 
 RESTORE_FOLDER = DATA_ROOT / "restore_points"
 MANIFEST_NAME = "manifest.json"
@@ -22,6 +24,7 @@ PRIVATE_FOLDER_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
 HIGHEST_FILE_MODE = 0o7777
 COPY_SUFFIX = ".copy"
+OTHER_VERSION_SUFFIX = ".other-version"
 PUTTING_BACK_INFIX = "-putting-back-"
 WRITING_INFIX = ".arty-write-"
 NEW_FILE_MODE = 0o666
@@ -63,6 +66,14 @@ class ChangedMeanwhile(RestoreError):
     pass
 
 
+class StoppedPartway(RestoreError):
+    pass
+
+
+class LeftMixed(StoppedPartway):
+    pass
+
+
 def change_lock(path):
     with _change_locks_guard:
         return _change_locks.setdefault(str(path), threading.Lock())
@@ -91,6 +102,7 @@ def _is_valid_point(point):
     after, mode, intended = point.get("after"), point.get("mode"), point.get("intended")
     return (isinstance(point.get("id"), str) and POINT_ID.fullmatch(point["id"]) is not None
             and "after" in point and "intended" in point and isinstance(point.get("putting_back", False), bool)
+            and isinstance(point.get("is_back", False), bool)
             and _is_number(point.get("time")) and _is_number(point.get("size"))
             and isinstance(point.get("existed"), bool) and point.get("tool") in UNDOABLE_TOOLS
             and isinstance(point.get("path"), str) and Path(point["path"]).is_absolute()
@@ -151,8 +163,17 @@ def _fingerprint(path):
     return digest.hexdigest()
 
 
+def _remove_leftover(path):
+    try:
+        path.unlink(missing_ok=True)
+    except PermissionError as error:
+        if not shell.is_windows():
+            raise
+        print(f"[restore] couldn't remove {path}, which is no longer needed ({error})", flush=True)
+
+
 def _forget(point):
-    _stored_path(point).unlink(missing_ok=True)
+    _remove_leftover(_stored_path(point))
 
 
 def _age(path, now):
@@ -182,7 +203,7 @@ def _sweep_untracked_copies(points):
     now = time.time()
     _drop_expired_set_asides(now)
     named = _named_ids() | {point["id"] for point in points}
-    for copy in RESTORE_FOLDER.glob(f"*{COPY_SUFFIX}"):
+    for copy in [*RESTORE_FOLDER.glob(f"*{COPY_SUFFIX}"), *RESTORE_FOLDER.glob(f"*{OTHER_VERSION_SUFFIX}")]:
         if copy.stem not in named and _age(copy, now) > UNTRACKED_COPY_GRACE_SECONDS:
             copy.unlink(missing_ok=True)
 
@@ -236,6 +257,8 @@ def finish(point):
             if kept["id"] == point["id"]:
                 kept["after"] = _fingerprint(point["path"]) if Path(point["path"]).is_file() else None
         _write_points(points)
+        if shell.is_windows():
+            _leave_no_mark(point)
 
 
 def _drop(point):
@@ -274,8 +297,47 @@ def _finish_or_log(point):
               "with Arty's text and the saved copy instead", flush=True)
 
 
+def _write_some(handle, data):
+    return handle.write(data)
+
+
+def _fill(handle, data):
+    handle.seek(0)
+    left = memoryview(data)
+    while left:
+        left = left[_write_some(handle, left):]
+    handle.truncate(len(data))
+    os.fsync(handle.fileno())
+
+
+def _is_filled_again(handle, former):
+    try:
+        _fill(handle, former)
+    except OSError:
+        return False
+    return True
+
+
+def _overwrite_without_emptying(path, data, may_replace=None):
+    with open(path, "r+b", buffering=0) as handle:
+        former = handle.read()
+        if may_replace is not None and not may_replace(former):
+            return False
+        try:
+            _fill(handle, data)
+        except OSError as error:
+            stopped = f"writing to {path} stopped partway ({error.strerror}). The file"
+            if _is_filled_again(handle, former):
+                raise StoppedPartway(f"{stopped} holds what it held before.") from error
+            raise LeftMixed(f"{stopped} may hold part of both versions now.") from error
+    return True
+
+
 def _write_in_place(path, data):
-    path.write_bytes(data)
+    if shell.is_windows() and path.is_file():
+        _overwrite_without_emptying(path, data)
+    else:
+        path.write_bytes(data)
 
 
 def _swap_in(temporary, path, data):
@@ -407,39 +469,61 @@ def _holds_what_arty_left(point, current):
     return current in _states_of_an_unfinished_write(point)
 
 
-def _is_a_prefix_of_the_copy(point):
-    path, stored = Path(point["path"]), _stored_path(point)
-    if not stored.is_file() or path.stat().st_size > stored.stat().st_size:
-        return False
-    with path.open("rb") as current, stored.open("rb") as saved:
-        for chunk in iter(lambda: current.read(HASH_CHUNK_BYTES), b""):
-            if saved.read(len(chunk)) != chunk:
-                return False
-    return True
+def _is_already_back(point):
+    return point.get("putting_back", False) and _matches_the_copy(point)
+
+
+def _is_only_the_cleanup_left(point):
+    return point.get("is_back", False) and (not _stored_path(point).is_file() or _matches_the_copy(point))
 
 
 def _changed_since(point):
     path = Path(point["path"])
     if not path.is_file() or _holds_what_arty_left(point, _fingerprint(path)):
         return False
-    return not (point.get("putting_back") and _is_a_prefix_of_the_copy(point))
+    return not _is_already_back(point)
+
+
+def _give_the_mode(handle, mode):
+    if hasattr(os, "fchmod"):
+        os.fchmod(handle.fileno(), mode)
 
 
 def _write_copy(point, destination):
     descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, point["mode"])
     with os.fdopen(descriptor, "wb") as handle, _stored_path(point).open("rb") as source:
         shutil.copyfileobj(source, handle)
-        os.fchmod(handle.fileno(), point["mode"])
+        _give_the_mode(handle, point["mode"])
 
 
-def _mark_putting_back(point):
-    point["putting_back"] = True
+def _note(point, **facts):
+    point.update(facts)
     with _lock:
         points = _read_points()
         for kept in points:
             if kept["id"] == point["id"]:
-                kept["putting_back"] = True
+                kept.update(facts)
         _write_points(points)
+
+
+def _mark_putting_back(point):
+    _note(point, putting_back=True)
+
+
+def _note_it_is_back_or_log(point):
+    try:
+        _note(point, is_back=True)
+    except OSError as error:
+        print(f"[restore] couldn't note that {point['path']} is back ({error})", flush=True)
+
+
+def _leave_no_mark(point):
+    if point.get("putting_back"):
+        _note(point, putting_back=False)
+
+
+def _may_replace(point, recheck, former):
+    return not recheck or _holds_what_arty_left(point, hashlib.sha256(former).hexdigest())
 
 
 def _stage_in_restore_folder(point, staged):
@@ -451,6 +535,8 @@ def _put_back_in_place(point, recheck):
     path = Path(point["path"])
     if recheck and _changed_since(point):
         return False
+    if shell.is_windows():
+        return _overwrite_without_emptying(path, _stored_path(point).read_bytes(), functools.partial(_may_replace, point, recheck))
     staged = RESTORE_FOLDER / f"{point['id']}{PUTTING_BACK_INFIX}{uuid.uuid4().hex}{COPY_SUFFIX}"
     try:
         _stage_in_restore_folder(point, staged)
@@ -458,7 +544,7 @@ def _put_back_in_place(point, recheck):
             _mark_putting_back(point)
             handle.truncate(0)
             shutil.copyfileobj(source, handle)
-            os.fchmod(handle.fileno(), point["mode"])
+            _give_the_mode(handle, point["mode"])
     finally:
         staged.unlink(missing_ok=True)
     return True
@@ -476,7 +562,38 @@ def _written_beside(point, temporary):
     return True
 
 
+def _check_it_holds_the_copy(point):
+    try:
+        is_back = _matches_the_copy(point)
+    except OSError as error:
+        raise StoppedPartway(f"{point['path']} was written but could not be read back ({error.strerror}).") from error
+    if not is_back:
+        _leave_no_mark(point)
+        raise StoppedPartway(f"{point['path']} was written but does not hold the saved copy now.")
+
+
 def _put_back(point, recheck=True):
+    if not shell.is_windows():
+        return _swap_or_write_back(point, recheck)
+    if _is_already_back(point):
+        return True
+    _mark_putting_back(point)
+    try:
+        is_put_back = _swap_or_write_back(point, recheck)
+    except LeftMixed:
+        _finish_or_log(point)
+        raise
+    except OSError:
+        _leave_no_mark(point)
+        raise
+    if is_put_back:
+        _check_it_holds_the_copy(point)
+    else:
+        _leave_no_mark(point)
+    return is_put_back
+
+
+def _swap_or_write_back(point, recheck):
     path = Path(point["path"])
     if _has_other_links(path):
         return _put_back_in_place(point, recheck)
@@ -486,13 +603,26 @@ def _put_back(point, recheck=True):
             return _put_back_in_place(point, recheck)
         if recheck and _changed_since(point):
             return False
-        os.replace(temporary, path)
+        try:
+            os.replace(temporary, path)
+        except PermissionError:
+            if not shell.is_windows():
+                raise
+            return _put_back_in_place(point, recheck)
     finally:
-        temporary.unlink(missing_ok=True)
+        _remove_leftover(temporary)
     return True
 
 
+def _where_the_copy_is(point):
+    return f" The saved copy is kept in {_stored_path(point)}." if point["existed"] else ""
+
+
 def _changed_refusal(point):
+    return _changed_text(point) + _where_the_copy_is(point)
+
+
+def _changed_text(point):
     path = point["path"]
     if point["after"] is None:
         return (f"Didn't undo: Arty's write to {path} may not have finished, and the file now holds something other than "
@@ -530,6 +660,22 @@ def _dead_end(point, may_restore):
 
 
 def _undo_point(point, may_restore):
+    try:
+        return _undo_or_drop(point, may_restore)
+    except StoppedPartway as problem:
+        return f"Didn't finish the undo: {problem} The saved copy is kept in {_stored_path(point)}, so ask for the undo again later.", False
+    except PermissionError as error:
+        if not shell.is_windows():
+            raise
+        return (f"Didn't undo: another program has {point['path']} open, or Windows won't let Arty change it "
+                f"({error.strerror}). Nothing was changed. Close it there, then ask for the undo again."), False
+
+
+def _undo_or_drop(point, may_restore):
+    if _is_only_the_cleanup_left(point):
+        _forget(point)
+        return (f"{point['path']} was already put back the way it was before Arty's change; only the cleanup after that undo "
+                "was left, and it is done now."), True
     dead_end = _dead_end(point, may_restore)
     if dead_end:
         _forget(point)
@@ -539,13 +685,15 @@ def _undo_point(point, may_restore):
     try:
         outcome = _restored(point)
     except OSError as error:
-        if not _is_unwritable(error):
+        if shell.is_windows() or not _is_unwritable(error):
             raise
         _forget(point)
         return (f"Didn't undo: Arty can't write to {point['path']} or its folder ({error.strerror}). Nothing was changed, "
                 "and that restore point was dropped so older changes can still be undone."), True
     if outcome is None:
         return _changed_refusal(point), False
+    if point["existed"]:
+        _note_it_is_back_or_log(point)
     _forget(point)
     return outcome, True
 

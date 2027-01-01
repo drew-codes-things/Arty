@@ -4,7 +4,7 @@ import re
 import sqlite3
 import time
 import unicodedata
-from datetime import date, datetime
+from datetime import datetime, timedelta
 from typing import NamedTuple
 
 import calendar_feed
@@ -16,6 +16,7 @@ import reply_rules
 import schedules
 import spoken_time
 import store
+import timing
 import who_typed
 import yes_covers
 
@@ -35,6 +36,9 @@ SAYS_IT_REPEATS = re.compile(r"\b(?:every\w*|each|daily|weekly|fortnightly|month
                              r"chaque|tou(?:s|tes) les|anniversaire|cada|tod[oa]s l[oa]s|cumplea\u00f1os)\b", re.IGNORECASE)
 COUNTS_FROM_A_DAY = re.compile(r"\b(?:before|after|until|till|earlier|later|vor|nach|bis|eve)\b", re.IGNORECASE)
 MADE_BY = {TICKS: ("list_add",), MOVES: ("calendar_add", "calendar_change"), ENDS: ("schedule_task",)}
+HALF_A_DAY = timedelta(hours=12)
+HALF_HOURS = (0, 30)
+HOURS_INSIDE = {"morning": range(6, 12), "afternoon": range(12, 18), "evening": range(17, 23)}
 MOST_CHARS = 500
 MOST_TURNS_BACK = 3
 MOST_WORDS_MEANT = 5
@@ -408,8 +412,9 @@ def moves_as_ordered(arguments: dict, phrases: list[str], event: dict) -> bool:
     if len(phrases) > 2 or len(phrases) == 2 and not fits(phrases[0], starts, now):
         return False
     ordered = time_ordered(phrases[-1], event, now)
-    given, is_all_day, repeat = calendar_feed.moved_to(in_english(when), event, now)
-    return ordered is not None and not is_all_day and repeat is None and abs((given - ordered).total_seconds()) < A_MINUTE
+    names_no_clock = calendar_feed.parse_when(in_english(when), now)[1]
+    given, _, repeat = calendar_feed.moved_to(in_english(when), event, now)
+    return ordered is not None and not names_no_clock and repeat is None and abs((given - ordered).total_seconds()) < A_MINUTE
 
 
 def moves_into_the_past(arguments: dict) -> bool:
@@ -556,21 +561,54 @@ def is_for_another_list(arguments: dict, said: str) -> bool:
 def is_for_another_time(when: str, said: str, typed: tuple) -> bool:
     now = datetime.now()
     try:
-        given, _, repeat = calendar_feed.parse_when(offered_times.in_english(when), now)
+        given, is_all_day, repeat = calendar_feed.parse_when(offered_times.in_english(when), now)
     except (ValueError, OverflowError):
         return False
     if repeat:
         return not SAYS_IT_REPEATS.search(" ".join(typed[-MOST_TURNS_BACK - 1:]))
-    days = [day for phrase in spoken_times(said)[0] if (day := day_said(phrase, now))]
-    return bool(days) and given.date() not in days and not COUNTS_FROM_A_DAY.search(said)
+    phrases, parts = spoken_times(said)[0], parts_named(said)
+    moments = [moment for phrase in phrases if (moment := moment_said(phrase, given, is_all_day, now, parts))]
+    return bool(moments) and given not in moments and not COUNTS_FROM_A_DAY.search(said)
 
 
-def day_said(phrase: str, now: datetime) -> date | None:
+def parts_named(said: str) -> set[str]:
+    parts = {spoken_time.read(phrase).part for phrase in spoken_times(said)[0]}
+    return parts | {"morning"} if offered_times.WAKES.search(said) else parts
+
+
+def moment_in_the_part(part: str, phrase: str, given: datetime, now: datetime) -> datetime:
+    as_today = phrase.lower().replace(f"this {part}", "today")
+    day = calendar_feed.parse_when(as_today, now)[0].date()
+    is_half_an_hour_inside = given.hour in HOURS_INSIDE[part] and given.minute in HALF_HOURS
+    names_the_day = as_today == phrase.lower()
+    fits_the_part = is_half_an_hour_inside or names_the_day and (given.hour, given.minute) >= timing.SMALL_HOURS_END
+    return given if given.date() == day and fits_the_part else datetime.combine(day, given.time()).replace(hour=HOURS_INSIDE[part].start, minute=0)
+
+
+def is_the_other_half(spoken: spoken_time.Spoken, said: datetime, given: datetime, now: datetime, parts: set[str]) -> bool:
+    if not spoken.is_open() or given.date() != said.date() or abs(given - said) != HALF_A_DAY:
+        return False
+    clock = given.hour, given.minute
+    is_in_a_part_named = any(spoken.clock.in_part(part) == clock for part in parts)
+    return clock >= timing.SMALL_HOURS_END and (said <= now or is_in_a_part_named)
+
+
+def moment_said(phrase: str, given: datetime, is_all_day: bool, now: datetime, parts: set[str]) -> datetime | None:
     spoken = spoken_time.read(phrase)
     try:
-        return calendar_feed.parse_when(phrase, now)[0].date() if spoken and spoken.day else None
+        if spoken.day and not spoken.clock and spoken.part in HOURS_INSIDE and not is_all_day:
+            return moment_in_the_part(spoken.part, phrase, given, now)
+        said, names_no_clock, _ = calendar_feed.parse_when(phrase, now)
     except (ValueError, OverflowError):
         return None
+    is_in_the_small_hours = (said.hour, said.minute) < timing.SMALL_HOURS_END
+    if not (spoken.day or spoken.names_only_a_clock() and is_in_the_small_hours):
+        return None
+    if names_no_clock and not is_all_day:
+        clock = given.hour, given.minute
+        nights_on = timing.nights_small_hours_shift((said.date() - now.date()).days, clock, phrase.lower(), now)
+        return datetime.combine(said.date() + timedelta(days=nights_on), given.time())
+    return given if is_the_other_half(spoken, said, given, now, parts) else said
 
 
 def things_that_fit(name: str, arguments: dict, said: str) -> list[tuple[str, bool]]:

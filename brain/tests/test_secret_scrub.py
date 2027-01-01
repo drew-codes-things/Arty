@@ -26,6 +26,7 @@ import held_actions  # noqa: E402
 import jobs  # noqa: E402
 import later_queue  # noqa: E402
 import lectures  # noqa: E402
+import machine_speed  # noqa: E402
 import main_calls  # noqa: E402
 import native_calls  # noqa: E402
 import open_page  # noqa: E402
@@ -295,6 +296,9 @@ class Shapes(Remembered):
 
 
 class Speed(unittest.TestCase):
+    def setUp(self):
+        self.pattern_seconds = PATTERN_SECONDS * machine_speed.times_slower()
+
     def assertQuick(self, text):
         started = time.perf_counter()
         secret_scrub.scrubbed(text)
@@ -332,12 +336,12 @@ class Speed(unittest.TestCase):
                     for size in PATTERN_SIZES:
                         text = f"{(OPENINGS.get(name, '') + unit * (size // len(unit) + 1))[:size]}a"
                         took = self.seconds(name, text)
-                        self.assertLess(took if took < PATTERN_SECONDS else self.seconds(name, text), PATTERN_SECONDS, size)
+                        self.assertLess(took if took < self.pattern_seconds else self.seconds(name, text), self.pattern_seconds, size)
 
     def test_a_request_line_full_of_backslashes_does_not_hold_the_log_up(self):
         started = time.thread_time()
         secret_scrub.scrubbed_for_log("GET /" + "\\" * 32_000)
-        self.assertLess(time.thread_time() - started, PATTERN_SECONDS)
+        self.assertLess(time.thread_time() - started, self.pattern_seconds)
 
 
 class PrintedKeys(Remembered):

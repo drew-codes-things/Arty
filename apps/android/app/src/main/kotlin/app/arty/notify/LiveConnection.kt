@@ -20,6 +20,7 @@ import app.arty.Connection
 import app.arty.R
 import app.arty.core.ArtyException
 import app.arty.newArtyClient
+import app.arty.wake.HeyArty
 import kotlin.concurrent.thread
 
 /**
@@ -125,6 +126,7 @@ class StartAfterBoot : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             LiveConnection.start(context)
+            HeyArty.tellAfterRestart(context)
         }
     }
 }

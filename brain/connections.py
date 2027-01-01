@@ -400,7 +400,7 @@ class ToolList:
                 ref = (((operation.get("requestBody") or {}).get("content") or {}).get("application/json") or {}).get("schema", {}).get("$ref")
                 if ref:
                     schema = inline_refs(schemas.get(ref.split("/")[-1], {}), schemas)
-                    parameters = {"type": "object", "properties": schema.get("properties", {}), "required": schema.get("required", [])}
+                    parameters = {"type": "object", "properties": schema.get("properties", {}), "required": tool_arguments.names_required(schema)}
                 tools.append({"type": "function", "function": {"name": name, "description": (operation.get("description") or operation.get("summary") or "")[:1024], "parameters": parameters}})
                 routes[name] = f"{HUB_URL}/{server}{path}"
         self.silent_servers = frozenset(server for server in SERVERS if not any(name.startswith(tool_start(server)) for name in routes))

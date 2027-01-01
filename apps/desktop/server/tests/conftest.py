@@ -7,6 +7,7 @@ STARFIRE_NAME = "starfire Desktop"
 REAL_SCREEN_CONTROL = "real_screen_control"
 INTERNET_ADDRESS = "93.184.215.14"
 HAS_POSIX_MODES = os.name == "posix"
+IS_WINDOWS = os.name == "nt"
 
 
 def pytest_configure(config):
@@ -128,6 +129,19 @@ def no_real_windows_are_named_or_raised(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def the_real_windows_desktop_is_never_read_or_typed_into(monkeypatch):
+    from process.tools import win_desktop
+
+    def not_touched():
+        raise RuntimeError("the real Windows desktop is not used in tests")
+
+    if IS_WINDOWS:
+        monkeypatch.setattr(win_desktop, "_user", not_touched)
+        monkeypatch.setattr(win_desktop, "front_window", lambda: None)
+        monkeypatch.setattr(win_desktop, "window_titles", dict)
+
+
+@pytest.fixture(autouse=True)
 def the_real_session_is_never_asked_if_it_is_locked(monkeypatch):
     monkeypatch.delenv("XDG_SESSION_ID", raising=False)
 
@@ -153,6 +167,14 @@ def the_front_window_is_not_asked_of_kwin_by_default(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def the_real_accessibility_bus_is_never_asked(monkeypatch):
+    from process.tools import accessibility, session
+
+    monkeypatch.setattr(accessibility, "open_dbus_connection", None)
+    session.forget_last_known_front()
+
+
+@pytest.fixture(autouse=True)
 def restore_points_stay_in_the_test_folder(tmp_path, monkeypatch):
     from process.tools import restore_points
 
@@ -172,6 +194,35 @@ def the_list_of_files_arty_wrote_stays_in_the_test_folder(tmp_path, monkeypatch)
     from process.tools import written_files
 
     monkeypatch.setattr(written_files, "LIST_PATH", tmp_path / "written_by_arty.json")
+
+
+@pytest.fixture(autouse=True)
+def the_projects_with_a_yes_stay_in_the_test_folder(tmp_path, monkeypatch):
+    from process.tools import trusted_projects
+
+    monkeypatch.setattr(trusted_projects, "LIST_PATH", tmp_path / "projects_allowed.json")
+
+
+def say_yes_to(*folders):
+    from process.tools import computer, trusted_projects
+
+    trusted_projects.allow({project: computer._state_of(project) for project in map(os.path.realpath, folders)})
+
+
+@pytest.fixture
+def projects_count_as_unchanged(monkeypatch):
+    from process.tools import project_state
+
+    monkeypatch.setattr(project_state, "is_as_it_was", lambda seen, project, git_folders: True)
+
+
+@pytest.fixture
+def all_of_home_has_a_yes(monkeypatch):
+    from process.tools import computer
+
+    monkeypatch.setattr(computer, "_project_of", lambda place: os.path.realpath(computer.HOME))
+    monkeypatch.setattr(computer, "_has_a_yes", lambda project: True)
+    monkeypatch.setattr(computer, "_projects_held_by", lambda project: ([], True))
 
 
 @pytest.fixture(autouse=True)

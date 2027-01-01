@@ -22,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
@@ -115,8 +116,10 @@ import app.arty.data.ConversationStore
 import app.arty.data.MessagePatch
 import app.arty.data.Retries
 import app.arty.phone.InstalledApp
+import app.arty.phone.PhoneRequests
 import app.arty.phone.ScreenService
 import app.arty.phone.ScreenSwitch
+import app.arty.phone.startWork
 import app.arty.data.MessageIdentity
 import app.arty.data.identity
 import app.arty.data.StoredMessage
@@ -131,6 +134,7 @@ import app.arty.phone.PhoneSenses
 import app.arty.ui.ArtyMedia
 import app.arty.ui.PhoneEar
 import app.arty.ui.speakableText
+import app.arty.wake.HeyArty
 import app.arty.widget.ArtyWidget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -180,6 +184,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         const val HISTORY_STEP = 8
         const val GIVE_UP_MS = 20 * 60 * 1000L
         const val LATER_KEY = "later"
+        const val TALKING_IN_THE_CHAT = "chat"
         const val UNDO_KEY = "undo"
         const val CHECK_IN_CHAT_TITLE = "Check-in"
         const val NO_READ_ALOUD = "Read-aloud isn't available: install or enable a text-to-speech engine in Android settings."
@@ -291,11 +296,15 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     var noticeFile by mutableStateOf<Uri?>(null)
     val pendingFiles = mutableStateListOf<PendingFile>()
     /** A call or text to open now (see PhoneActionHandler): from a reply that just came in, or its button. */
-    var phoneRequest by mutableStateOf<PhoneAction?>(null); private set
+    val phoneRequests = PhoneRequests()
 
     fun openPhoneAction(action: PhoneAction) {
         if (action.kind == PhoneAction.CAMERA) return requestPhoto(action)
-        phoneRequest = action
+        startOnThePhone(action)
+    }
+
+    private fun startOnThePhone(action: PhoneAction) {
+        phoneRequests.take(action)?.let { notice = it }
     }
 
     private var screenChatId: String? = null
@@ -303,10 +312,17 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun screenReadingOf(plan: ScreenPlan): ScreenReading? = screenReadings.of(plan, current.id, SystemClock.elapsedRealtime())
 
-    fun workScreen(plan: ScreenPlan, app: InstalledApp) {
-        val card = screenReadings.useFor(plan, app.packageName, current.id, SystemClock.elapsedRealtime()) ?: return askToLookAgain(plan)
-        screenChatId = current.id
-        ScreenService.start(plan, app, card.shownBefore, ::tellWhatTheScreenShowed)?.let { notice = it }
+    suspend fun workScreen(plan: ScreenPlan, app: InstalledApp, isStillOpen: () -> Boolean) {
+        val chatId = current.id
+        startWork({ ScreenSwitch.factsOf(getApplication(), app) }, isStillOpen) { facts ->
+            val card = screenReadings.useFor(plan, app.packageName, chatId, SystemClock.elapsedRealtime())
+            if (card == null) {
+                askToLookAgain(plan)
+                return@startWork null
+            }
+            screenChatId = chatId
+            ScreenService.start(plan, facts, card.shownBefore, ::tellWhatTheScreenShowed)
+        }?.let { notice = it }
     }
 
     fun askToLookAgain(plan: ScreenPlan) {
@@ -351,10 +367,6 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun photoNotTaken() {
         photoAskedFor = null
-    }
-
-    fun phoneRequestHandled() {
-        phoneRequest = null
     }
 
     /** Bumped to bring the Chat tab to the front (something was shared into Arty). */
@@ -923,9 +935,10 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
             Announcements.showReply(getApplication(), conversationId, reply.content, reply.failed)
         }
         // Just asked for: open the call or text straight away (it still waits for the user to press call or send).
-        if (onScreen) PhoneAction.fromJson(reply.phoneAction)?.takeIf { it.startsWhenTheReplyArrives }?.let { phoneRequest = it }
+        if (onScreen) PhoneAction.fromJson(reply.phoneAction)?.takeIf { it.startsWhenTheReplyArrives }?.let(::startOnThePhone)
         if (current.id == conversationId) {
             update(updated)
+            live.keepToModel(canWatch)
             thinkingSince = null
             turnChanged()
             thinkingPick = null
@@ -1197,6 +1210,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         prefs.edit().putString(PREF_MODEL_CHOICE, model).apply()
         current = current.copy(model = model)
         if (current.messages.isNotEmpty()) store.save(current)
+        live.keepToModel(canWatch)
     }
 
     fun refreshModels() = viewModelScope.launch {
@@ -1206,6 +1220,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
             if (current.messages.isEmpty() && models.isNotEmpty() && models.none { it.id == current.model }) {
                 current = current.copy(model = TurnStatus.defaultModel(models))
             }
+            live.keepToModel(canWatch)
         } catch (error: ArtyException) {
             notice = error.message
         }
@@ -1296,6 +1311,8 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
         autoSpeak = !autoSpeak
         prefs.edit().putBoolean(PREF_AUTO_SPEAK, autoSpeak).apply()
     }
+
+    val canWatch: Boolean get() = models.firstOrNull { it.id == current.model }?.canWatch != false
 
     val thinkingAvailable: Boolean get() = ReplyMode.thinkingAvailable(models, current.model)
 
@@ -1815,6 +1832,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
     val updateSource = AppUpdate.sourceFor(BuildConfig.ARTY_BASE_URL)
 
     init {
+        viewModelScope.launch { snapshotFlow { speaking || inCall }.collect { HeyArty.setTalking(TALKING_IN_THE_CHAT, it) } }
         viewModelScope.launch(Dispatchers.IO) {
             delay(AppUpdate.FIRST_CHECK_DELAY_MS)
             while (isActive) {
@@ -1856,6 +1874,7 @@ class ArtyViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         screenReadings.forget()
+        HeyArty.setTalking(TALKING_IN_THE_CHAT, false)
         live.close()
         networkCallback?.let { getApplication<Application>().getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(it) }
         Announcements.onFresh = null

@@ -5,6 +5,7 @@ Under Wayland a program can't ask which window is in front or move the mouse
 the way it can under X11, so everything here answers None, "" or {} when the
 desktop won't say, and callers carry on without.
 """
+import contextlib
 import os
 import re
 import shutil
@@ -127,7 +128,13 @@ def _kwin_windows():
 FRONT_WINDOW_CACHE_SECONDS = 1.0
 FRONT_RECORD_FIELDS = ("id", "app", "title")
 FrontAnswer = namedtuple("FrontAnswer", "window problem")
+LAST_KNOWN_SECONDS = 10.0
+SECRET_LAST_KNOWN_SECONDS = 60.0
+SaidByGnome = namedtuple("SaidByGnome", "asked_at answered_at record problem")
 _front_answer = {}
+_last_said = {}
+_gnome_lock = threading.Lock()
+_silence = {"is_noticed": False, "is_told": False}
 _front_reading = threading.local()
 
 
@@ -144,6 +151,24 @@ def kwin_names_the_front():
 def forget_front_window():
     _front_answer.clear()
     _front_reading.problem = None
+
+
+def forget_last_known_front():
+    _last_said.clear()
+
+
+def last_known_front():
+    said = _last_said.get("gnome")
+    return (said.record["app"], said.record["title"]) if said and said.record else None
+
+
+@contextlib.contextmanager
+def relying_on_the_last_known_front(is_secret=lambda front: False):
+    _front_reading.relies_on_last_known, _front_reading.is_secret = True, is_secret
+    try:
+        yield
+    finally:
+        _front_reading.relies_on_last_known = False
 
 
 def last_front_problem():
@@ -167,16 +192,141 @@ def _ask_kwin_for_the_front():
     return record, None
 
 
-def _kwin_front():
-    cached = _front_answer.get("kwin")
+def _remembered_front(who, ask):
+    cached = _front_answer.get(who)
     if cached is None or time.monotonic() - cached[0] >= FRONT_WINDOW_CACHE_SECONDS:
-        answer = _ask_kwin_for_the_front()
+        answer = ask()
         cached = (time.monotonic(), *answer)
-        _front_answer["kwin"] = cached
+        _front_answer[who] = cached
     _answered_at, record, problem = cached
     if problem:
         raise FrontWindowUnknown(problem)
     return record
+
+
+def _kwin_front():
+    return _remembered_front("kwin", _ask_kwin_for_the_front)
+
+
+def gnome_names_the_front():
+    from process.tools import accessibility
+
+    return kind() == "wayland" and not have("kdotool") and accessibility.reachable()
+
+
+def _ask_gnome_for_the_front():
+    from process.tools import accessibility
+
+    asked_at = time.monotonic()
+    try:
+        record, problem, is_answer = accessibility.front_window_record(), None, True
+    except accessibility.AccessibilityOff:
+        record, problem, is_answer = None, None, True
+    except (accessibility.GnomeItselfInFront, accessibility.NamesNoWindow) as error:
+        record, problem, is_answer = None, error, True
+    except accessibility.AccessibilityError as error:
+        record, problem, is_answer = None, error, False
+    return _keep_the_newest(SaidByGnome(asked_at, time.monotonic(), record, problem), is_answer)
+
+
+def _keep_the_newest(said, is_answer):
+    with _gnome_lock:
+        newest = _last_said.get("gnome")
+        if newest is not None and newest.asked_at > said.asked_at:
+            said = newest
+        elif is_answer:
+            _last_said["gnome"] = said
+            _silence.update(is_noticed=False, is_told=False)
+        _front_answer["gnome"] = said
+        return said
+
+
+def did_gnome_answer():
+    said = _front_answer.get("gnome")
+    return said is None or said == _last_said.get("gnome")
+
+
+def has_gnome_just_gone_silent():
+    with _gnome_lock:
+        is_news = _silence["is_noticed"] and not _silence["is_told"]
+        _silence["is_told"] = _silence["is_noticed"]
+        return is_news
+
+
+def _seconds_it_counts(said):
+    is_secret = said.record and _front_reading.is_secret((said.record["app"], said.record["title"]))
+    return SECRET_LAST_KNOWN_SECONDS if is_secret else LAST_KNOWN_SECONDS
+
+
+def _last_said_while_it_counts():
+    with _gnome_lock:
+        said = _last_said.get("gnome")
+        if said is None or time.monotonic() - said.answered_at < _seconds_it_counts(said):
+            return said
+        _silence["is_noticed"] = True
+        return None
+
+
+def _gnome_front():
+    said = _front_answer.get("gnome")
+    if said is None or time.monotonic() - said.answered_at >= FRONT_WINDOW_CACHE_SECONDS:
+        said = _ask_gnome_for_the_front()
+    if said.problem and getattr(_front_reading, "relies_on_last_known", False):
+        said = _last_said_while_it_counts() or said
+    if said.problem:
+        raise FrontWindowUnknown(said.problem)
+    return said.record
+
+
+def _known_not_to_be_a_window(problem):
+    from process.tools import accessibility
+
+    return str(problem) if isinstance(problem, accessibility.GnomeItselfInFront) else None
+
+
+def _gnome_front_answer():
+    try:
+        record = _gnome_front()
+    except FrontWindowUnknown as unknown:
+        return FrontAnswer(None, _known_not_to_be_a_window(*unknown.args))
+    return FrontAnswer((record["app"], record["title"]) if record else None, None)
+
+
+def _front_through_gnome():
+    try:
+        return _gnome_front()
+    except FrontWindowUnknown:
+        return None
+
+
+def is_accessibility_off():
+    if not gnome_names_the_front():
+        return False
+    try:
+        return _gnome_front() is None
+    except FrontWindowUnknown:
+        return False
+
+
+def does_gnome_name_no_window():
+    from process.tools import accessibility
+
+    if not gnome_names_the_front():
+        return False
+    try:
+        _gnome_front()
+    except FrontWindowUnknown as unknown:
+        return isinstance(*unknown.args, accessibility.NamesNoWindow)
+    return False
+
+
+def _gnome_windows():
+    from process.tools import accessibility
+
+    try:
+        return accessibility.window_records()
+    except accessibility.AccessibilityError:
+        return []
 
 
 def _kwin_front_answer():
@@ -226,6 +376,8 @@ def checked_front_window():
         return _kdotool_front()
     if kwin_names_the_front():
         return _kwin_front_answer()
+    if gnome_names_the_front():
+        return _gnome_front_answer()
     return FrontAnswer(None, None)
 
 
@@ -236,7 +388,7 @@ def _front_through_kwin():
         return None
 
 
-def _kwin_titles(records):
+def _titles_by_app(records):
     out = {}
     for record in records:
         if record["title"]:
@@ -264,7 +416,10 @@ def front_window_id():
         return found.group().lower() if found and int(found.group(), 16) else None
     if kind() == "wayland" and have("kdotool"):
         return run(["kdotool", "getactivewindow"]) or None
-    front = _front_through_kwin() if kwin_names_the_front() else None
+    if gnome_names_the_front():
+        front = _front_through_gnome()
+    else:
+        front = _front_through_kwin() if kwin_names_the_front() else None
     return front["id"] if front else None
 
 
@@ -302,8 +457,10 @@ def window_titles():
         return win_desktop.window_titles()
     if kind() == "macos":
         return _asked_of_the_mac(mac_desktop.window_titles, {})
+    if gnome_names_the_front():
+        return _titles_by_app(_gnome_windows())
     if kind() == "wayland":
-        return _kwin_titles(_kwin_windows() or [])
+        return _titles_by_app(_kwin_windows() or [])
     if kind() != "x11":
         return {}
     return _x11_client_titles()
@@ -347,7 +504,7 @@ def window_listing():
     if kind() == "wayland":
         records = _kwin_windows()
         if records is not None:
-            return _kwin_titles(records), True
+            return _titles_by_app(records), True
     if kind() == "wayland" and os.environ.get("DISPLAY"):
         return _x11_client_titles(), False
     return {}, False

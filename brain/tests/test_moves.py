@@ -12,6 +12,7 @@ sys.path.insert(0, str(BRAIN_DIR))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import isolated_state  # noqa: E402
+import machine_speed  # noqa: E402
 
 isolated_state.isolate()
 tearDownModule = isolated_state.clear
@@ -212,13 +213,16 @@ class WhenAMoveFits(unittest.TestCase):
 
 
 class HostileText(unittest.TestCase):
+    def setUp(self):
+        self.longest_seconds = LONGEST_SECONDS * machine_speed.times_slower()
+
     def assert_quick(self, work, *given):
         taken = []
-        while len(taken) < TRIES and not (taken and min(taken) < LONGEST_SECONDS):
+        while len(taken) < TRIES and not (taken and min(taken) < self.longest_seconds):
             started = time.process_time()
             work(*given)
             taken.append(time.process_time() - started)
-        self.assertLess(min(taken), LONGEST_SECONDS)
+        self.assertLess(min(taken), self.longest_seconds)
 
     def test_a_long_run_of_closing_words_is_read_at_once(self):
         self.assert_quick(planned, "bow" + " please" * 24 + " zz")

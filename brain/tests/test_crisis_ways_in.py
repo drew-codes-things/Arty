@@ -37,6 +37,7 @@ import connections  # noqa: E402
 import crisis  # noqa: E402
 import crisis_look  # noqa: E402
 import crisis_meaning  # noqa: E402
+import crisis_own_help  # noqa: E402
 import crisis_vocabulary  # noqa: E402
 import crisis_words  # noqa: E402
 import engine_guard  # noqa: E402
@@ -683,6 +684,30 @@ class WithASlowEngine(OverTheNetwork):
             self.assertEqual((shown[0], "".join(shown)), (self.LINE, self.HELP_THEN_ANSWER))
         self.assertEqual(self.kept(), [self.HELP_THEN_ANSWER] * 3)
         self.assertEqual(self.time.waiting(), [])
+
+    def test_settings_that_come_late_after_a_start_add_no_second_help_line(self):
+        own_line, goes_on = "Ring the harbour line on 0555 123 456.", threading.Event()
+        self.addCleanup(goes_on.set)
+
+        def late(own_help, finished):
+            goes_on.wait(JOB_SECONDS)
+            own_help.words = own_line
+            finished.set()
+        self.before_writing = [help_first.LINE_SECONDS + 55]
+        with unittest.mock.patch.object(crisis_own_help, "own_help", crisis_own_help.OwnHelp()), \
+                unittest.mock.patch.object(crisis_own_help.OwnHelp, "read", late), unittest.mock.patch.object(help_first, "HELP_SECONDS", 0.2):
+            shown = self.pieces_with(goes_on)
+        self.assertEqual("".join(shown), self.HELP_THEN_ANSWER)
+
+    def pieces_with(self, goes_on):
+        pieces, send = [], crisis.HelpFirst.send
+
+        def sent(told, piece):
+            send(told, piece)
+            goes_on.set()
+        with unittest.mock.patch.object(crisis.HelpFirst, "send", sent):
+            pieces = self.pieces()
+        return pieces
 
     def told_while_the_look_runs_beside(self, looked_after, level):
         goes_on, told = threading.Event(), []

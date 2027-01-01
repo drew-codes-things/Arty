@@ -31,6 +31,7 @@ from wake import wake_rules
 LONG = 90
 SHORT = 20
 SETTLING = 40
+JUST_SWITCHED_ON_SECONDS = 60.0
 ASKED = "Hey Arty, what is on my calendar tomorrow"
 DANGER = "Hey Arty, she won't wake up"
 HELP = "Call the emergency number now."
@@ -40,7 +41,7 @@ OVER_HER = "please stop talking now and tell me about the garden instead of the 
 class Clock:
 
     def __init__(self):
-        self.now = 1000.0
+        self.now = 0.0
 
     def __call__(self):
         return self.now
@@ -552,6 +553,17 @@ def test_five_sentences_teach_the_voice_and_the_switch_stays_off(monkeypatch, tm
         await house.hears(GUEST, ASKED)
         await house.hears(OWNER, ASKED)
         assert len(house.questions) == 1
+
+    at_home(monkeypatch, guard_in(tmp_path), steps)
+
+
+def test_a_lesson_goes_on_on_a_computer_that_was_just_switched_on(monkeypatch, tmp_path):
+    async def steps(house):
+        collector = house.assistant.senses.new_collector()
+        collector.clock = lambda: JUST_SWITCHED_ON_SECONDS
+        monkeypatch.setattr(house.assistant.senses, "new_collector", lambda: collector)
+        await lesson(house, [OWNER])
+        assert len(house.gate.teaching.samples) == 1
 
     at_home(monkeypatch, guard_in(tmp_path), steps)
 

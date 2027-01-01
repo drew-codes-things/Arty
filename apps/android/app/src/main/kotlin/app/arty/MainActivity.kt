@@ -11,6 +11,7 @@ import androidx.core.content.ContextCompat
 import app.arty.notify.Announcements
 import app.arty.notify.CheckInCalls
 import app.arty.notify.LiveConnection
+import app.arty.wake.HeyArty
 import app.arty.widget.ArtyWidget
 import android.net.Uri
 import androidx.core.content.IntentCompat
@@ -78,8 +79,10 @@ import app.arty.phone.ScreenCards
 import app.arty.ui.ArtyTheme
 import app.arty.ui.LocalArtyMedia
 import app.arty.ui.CallScreen
+import app.arty.core.HeyArtyWords
 import app.arty.lectures.LectureRecorder
 import app.arty.ui.CalendarScreen
+import app.arty.ui.HeyArtyScreen
 import app.arty.ui.LaterScreen
 import app.arty.ui.LiveQuestion
 import app.arty.ui.LiveSign
@@ -130,6 +133,7 @@ internal enum class Tab(val label: String, val icon: ImageVector, val inBar: Boo
     ArtyBox("ArtyBox", ArtyIcons.Person, inBar = false),
     Notifications("Notifications", ArtyIcons.Bell, inBar = false),
     WorkApps("Work other apps", ArtyIcons.Computer, inBar = false),
+    HeyArty(HeyArtyWords.TITLE, ArtyIcons.Mic, inBar = false),
 }
 
 class MainActivity : ComponentActivity() {
@@ -169,6 +173,12 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         vm.setOnScreen(true)
+        HeyArty.isArtyOnScreen = true
+    }
+
+    override fun onResume() {
+        super.onResume()
+        HeyArty.startWhileOpen(this)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -188,6 +198,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        HeyArty.isArtyOnScreen = false
         vm.setOnScreen(false)
         super.onStop()
     }
@@ -243,7 +254,7 @@ class MainActivity : ComponentActivity() {
 private fun ArtyApp(vm: ArtyViewModel) {
     // Calls and texts Arty sets up, from any tab (or a voice call with Arty).
     val screenCards = remember(vm) { ScreenCards(vm::screenReadingOf, vm::workScreen, vm::askToLookAgain) }
-    PhoneActionHandler(vm.phoneRequest, onHandled = vm::phoneRequestHandled, onNotice = { vm.notice = it }, screenCards = screenCards)
+    PhoneActionHandler(vm.phoneRequests, onNotice = { vm.notice = it }, screenCards = screenCards)
     if (vm.inCall) {
         CallScreen(vm)
         InPageWindowsHost()
@@ -359,6 +370,7 @@ private fun ArtyTabs(vm: ArtyViewModel) {
                     Tab.ArtyBox -> ArtyBoxScreen()
                     Tab.Notifications -> NotificationsScreen()
                     Tab.WorkApps -> ScreenSwitchScreen()
+                    Tab.HeyArty -> HeyArtyScreen()
                 }
             }
         }

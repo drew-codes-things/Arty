@@ -232,7 +232,7 @@ class BackgroundReports(unittest.TestCase):
                 unittest.mock.patch.object(brain.models, "budget_for", return_value=0), \
                 unittest.mock.patch.object(brain.models, "find", return_value=None), \
                 unittest.mock.patch.object(agent_loop, "current_context", return_value=""), \
-                unittest.mock.patch.object(brain.policy, "select_tools", side_effect=lambda tools, *args, **kwargs: tools):
+                unittest.mock.patch.object(brain.policy, "tools_of_groups", side_effect=lambda tools, *args, **kwargs: tools):
             outcome = brain.run_agent(dict(PRIVATE_CONFIG, approval={}), state, run=brain.AgentRun(background=True))
         self.assertTrue(outcome["answer"].startswith("Task done."), outcome["answer"])
         self.assertFalse(shares_a_run(outcome["answer"], prompting.BACKGROUND_INSTRUCTIONS), outcome["answer"])
@@ -718,7 +718,7 @@ class HubTurns(unittest.TestCase):
                 unittest.mock.patch.object(brain.models, "find", return_value=None), \
                 unittest.mock.patch.object(agent_loop, "current_context", return_value=""), \
                 unittest.mock.patch.object(brain.policy, "untrusted_reason", return_value=None), \
-                unittest.mock.patch.object(brain.policy, "select_tools", side_effect=lambda tools, *args, **kwargs: tools):
+                unittest.mock.patch.object(brain.policy, "tools_of_groups", side_effect=lambda tools, *args, **kwargs: tools):
             brain.run_agent(dict(PRIVATE_CONFIG, approval={}), state, run=brain.AgentRun(background=True))
         return hub.calls, native, state["messages"]
 
@@ -1223,7 +1223,7 @@ class RepeatedRefusals(unittest.TestCase):
                 unittest.mock.patch.object(brain.models, "find", return_value=None), \
                 unittest.mock.patch.object(agent_loop, "current_context", return_value=""), \
                 unittest.mock.patch.object(brain.policy, "untrusted_reason", return_value=None), \
-                unittest.mock.patch.object(brain.policy, "select_tools", side_effect=lambda tools, *args, **kwargs: tools):
+                unittest.mock.patch.object(brain.policy, "tools_of_groups", side_effect=lambda tools, *args, **kwargs: tools):
             outcome = brain.run_agent(dict(PRIVATE_CONFIG, approval={}), state,
                                       run=brain.AgentRun(background=True, looked_up=looked_up))
         return outcome, len(engine.chat_bodies), hub.calls, native, state["messages"]

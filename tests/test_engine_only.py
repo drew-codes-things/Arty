@@ -20,6 +20,7 @@ BANNED_WORDS = (OLD_BACKEND, MODEL_FAMILY + ".cpp", MODEL_FAMILY + "-server", MO
                 "".join(("gg", "ml")))
 OLD_PORTS = re.compile(r"(?<![0-9])(?:%s)(?![0-9])" % "|".join(("".join(("114", "34")), "".join(("114", "36")))))
 RECORDS = ("".join((".cla", "ude/history.md")), "docs/release-notes-")
+LICENCE_TEXTS_KEPT_WORD_FOR_WORD = {"apps/android/licences/onnxruntime-1.32.0-ThirdPartyNotices.txt": ["gg" + "ml"]}
 UNIT_FILES = ("services/*.service", "services/*.timer")
 
 
@@ -132,7 +133,7 @@ class NothingNamesTheOldBackend(unittest.TestCase):
             words = banned_words_in(text) + banned_words_in(name)
             if words:
                 named[name] = sorted(set(words))
-        self.assertEqual({}, named)
+        self.assertEqual(LICENCE_TEXTS_KEPT_WORD_FOR_WORD, named)
 
     def test_the_banned_words_cover_the_old_runtime_and_its_files(self):
         probe = " ".join((MODEL_FAMILY + ".cpp", f"({MODEL_FAMILY}-server)", "with", "gg" + "ml", "weights"))

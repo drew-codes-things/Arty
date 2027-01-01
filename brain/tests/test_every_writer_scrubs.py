@@ -42,7 +42,7 @@ LEFT_ALONE = {
     "an answer to the app that asked": {
         "brain.Handler.answer_chat", "brain.Handler.answer_pictures", "brain.Handler.own_pc_answer",
         "brain.Handler.replay_turn", "brain.Handler.send_answer", "brain.Handler.send_app_file", "brain.Handler.send_artybox_listing",
-        "brain.Handler.send_file", "brain.Handler.send_html", "brain.Handler.send_json", "brain.Handler.send_served", "brain.Handler.send_speech",
+        "brain.Handler.send_html", "brain.Handler.send_json", "brain.Handler.send_served", "brain.Handler.send_speech", "brain.Handler.send_the_rest",
         "brain.Handler.stream_after_headers", "brain.RoomStream.finish", "brain.chunk_sender.send_chunk", "brain.finish_stopped_stream",
         "brain.finish_stream", "engine_bridge.Handler.passed_on", "engine_bridge.Handler.send_json", "engine_bridge.Handler.send_line",
         "first_run.Handler.send", "keepalive.Stream.__enter__", "keepalive.Stream._keep_sending", "keepalive.Stream.write"},
